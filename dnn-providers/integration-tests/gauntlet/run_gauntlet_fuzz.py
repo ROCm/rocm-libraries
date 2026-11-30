@@ -42,7 +42,8 @@ Control (a flag overrides its environment variable)::
 Sample ``i`` of a space has shape seed ``S + i``; batches are drawn round-robin over the
 spaces. Without ``--samples`` and with ``--time-budget`` (or with ``--samples 0``) the run is
 continuous: fresh seeds every batch until the time budget ends, the sample cap is hit or
-SIGINT arrives (the current batch finishes, then the report is written). A crash costs one
+SIGINT arrives (the current batch finishes, then the report is written). SIGTERM (Ctrl-Break on
+Windows) kills the running binary at once, then writes the report. A crash costs one
 case, not the run.
 
 ``--row FILE`` runs one explicit sample instead of drawing any. The file holds
@@ -123,10 +124,11 @@ where the record has ``kernels`` the part of each after its last ``/`` should eq
 (``kernel_mismatch``: listed and printed, not a failure, since a log-format difference is not an engine
 bug).
 
-Probe expectations. A space may declare ``expect`` (``space.py``): ``declined`` or ``declined_or_pass`` per
-case, from an expression over the sample's axes. A probe space without ``expect`` expects
+Probe expectations. A space may declare ``expect`` (``space.py``): ``declined``, ``declined_or_pass`` or ``pass``
+per case, from an expression over the sample's axes. A probe space without ``expect`` expects
 ``declined_or_pass``; a case whose ``purpose`` is not ``probe`` has no expectation. ``declined`` is met by
-``DECLINED`` only; ``declined_or_pass`` by ``DECLINED``, ``PASS`` and ``UNCLAIMED_PASS``. ``WRONG`` and
+``DECLINED`` only; ``declined_or_pass`` by ``DECLINED``, ``PASS`` and ``UNCLAIMED_PASS``; ``pass`` by ``PASS`` and
+``UNCLAIMED_PASS`` only (a ``DECLINED`` violates it: ``declined where a pass was expected``). ``WRONG`` and
 ``CRASH`` always violate it, and so does ``UNEXERCISED``: an accept nothing verified is no evidence. A probe
 case at ``enforcement_level`` ``applicability`` or ``buildable`` that the engine accepted is recorded
 ``UNEXERCISED`` with the reason ``accepted above the oracle ceiling``, never ``PASS`` (the binary stops it
@@ -143,7 +145,7 @@ usage and space errors).
 
 One driver per work directory. A run (any mode but ``--coverage-of``) holds ``<work>/.gauntlet.lock``,
 created exclusively with its pid, host, start time and command line, and removes it on exit (normal,
-error or SIGINT). A second driver on that directory exits 2 with ``work dir in use by pid P on host H
+error, SIGINT, SIGTERM). A second driver on that directory exits 2 with ``work dir in use by pid P on host H
 since T``. A lock whose process is dead on this host is taken over with a warning; one from another host
 is never taken over (delete it by hand when no driver is running).
 """
@@ -173,6 +175,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import analyze_runs  # noqa: E402
 import pairwise  # noqa: E402
 import sampler  # noqa: E402
 import space as space_lib  # noqa: E402
@@ -359,8 +362,9 @@ def expectation_verdict(expect, outcome, reason):
     expectation, ``""`` when it met it, else the reason it did not.
 
     ``WRONG`` and ``CRASH`` always violate. ``declined`` is met by ``DECLINED`` only;
-    ``declined_or_pass`` also by ``PASS`` and ``UNCLAIMED_PASS`` (the output was verified).
-    ``UNEXERCISED`` meets neither: an engine that accepted a case nothing verified, or a case
+    ``declined_or_pass`` by ``DECLINED``, ``PASS`` and ``UNCLAIMED_PASS`` (the output was verified);
+    ``pass`` by ``PASS`` and ``UNCLAIMED_PASS`` only: a ``DECLINED`` is a violation.
+    ``UNEXERCISED`` meets none: an engine that accepted a case nothing verified, or a case
     that never ran, is not evidence either way.
     """
     if expect is None:
@@ -368,12 +372,12 @@ def expectation_verdict(expect, outcome, reason):
     if outcome in FAILING:
         return outcome
     if outcome == "DECLINED":
-        return ""
+        return "declined where a pass was expected" if expect == "pass" else ""
     if outcome == "UNEXERCISED":
         if reason.startswith(ACCEPTED_ABOVE_CEILING):
             return ACCEPTED_ABOVE_CEILING
         return "unexercised: " + (reason or "no reason given")
-    if expect == "declined_or_pass":
+    if expect in ("declined_or_pass", "pass"):
         return ""
     return "accepted where a decline was expected"
 
@@ -403,6 +407,26 @@ def log_tail(path):
         return ""
     lines = data.decode("utf-8", errors="replace").splitlines()
     return "\n".join(lines[-LOG_TAIL_LINES:]) + "\n"
+
+
+def case_block(path, test):
+    """``test``'s own gtest block (from its ``[ RUN      ]`` line to its ``[       OK ]`` /
+    ``[  FAILED  ]`` line, or to the end of the log when the binary died inside it) out of the whole
+    log file ``path``, bounded like ``log_tail``; '' when the log has no such block. The batch tail
+    ``log_tail`` is the end of every test of the batch, so it often has none of an early case.
+    """
+    if path is None or not test:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            blocks, _ = analyze_runs.gtest_blocks(f.read())
+    except OSError:
+        return ""
+    block = blocks.get(test)
+    if block is None:
+        return ""
+    text = block[0].encode("utf-8")[-LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-LOG_TAIL_LINES:]) + "\n"
 
 
 _ROCM_VERSION_CACHE = []
@@ -665,14 +689,15 @@ def pairwise_data_seed(space_id, seed, k):
 
 
 def pair_json(pair):
-    """A tuple ``((axisA, valueA), (axisB, valueB))`` as JSON: ``[[axisA, valueA], [axisB, valueB]]``."""
-    return [[pair[0][0], pair[0][1]], [pair[1][0], pair[1][1]]]
+    """A tuple ``((axisA, valueA), (axisB, valueB))`` as JSON: ``[[axisA, valueA], [axisB, valueB]]``;
+    in a space of one axis ``((axis, value),)`` as ``[[axis, value]]``."""
+    return [[axis, value] for axis, value in pair]
 
 
 def pair_key(pair):
     """A hashable key of a tuple, in the form ``pair_json`` gives as well as the one ``pairwise``
     returns (``repr`` keeps ``1``, ``True`` and ``1.0`` apart)."""
-    return (pair[0][0], repr(pair[0][1]), pair[1][0], repr(pair[1][1]))
+    return tuple(part for axis, value in pair for part in (axis, repr(value)))
 
 
 def finding_json(finding):
@@ -1362,11 +1387,14 @@ class Fuzz:
             self.abort.set()
 
     def _install_signals(self):
+        """Handle SIGINT (finish the batch), and SIGTERM / SIGBREAK (kill the binary now), so a
+        stopped driver still writes ``summary.json`` and releases the lock. Returns the handlers
+        it replaced (``None`` off the main thread)."""
         if threading.current_thread() is not threading.main_thread():
             return None
-        previous = signal.getsignal(signal.SIGINT)
+        previous = {signal.SIGINT: signal.getsignal(signal.SIGINT)}
 
-        def handler(_signum, _frame):
+        def on_interrupt(_signum, _frame):
             if self.stop.is_set():
                 print("\nSIGINT again: killing the running binary", flush=True)
                 self.request_stop(abort=True)
@@ -1377,7 +1405,20 @@ class Fuzz:
                 )
                 self.request_stop()
 
-        signal.signal(signal.SIGINT, handler)
+        def on_terminate(signum, _frame):
+            print(
+                f"\n{signal.Signals(signum).name}: killing the running binary, then writing"
+                " the report",
+                flush=True,
+            )
+            self.request_stop(abort=True)
+
+        signal.signal(signal.SIGINT, on_interrupt)
+        for name in ("SIGTERM", "SIGBREAK"):  # SIGBREAK exists on Windows only
+            signum = getattr(signal, name, None)
+            if signum is not None:
+                previous[signum] = signal.getsignal(signum)
+                signal.signal(signum, on_terminate)
         return previous
 
     # -- run -------------------------------------------------------------
@@ -1426,7 +1467,8 @@ class Fuzz:
             self._outcomes_file.close()
             self._samples_file.close()
             if previous is not None:
-                signal.signal(signal.SIGINT, previous)
+                for signum, handler in previous.items():
+                    signal.signal(signum, handler)
             if self._pairwise:
                 self._write_pairwise_reports()
             summary = self.summarize()
@@ -2286,7 +2328,12 @@ class Fuzz:
             result["replay"] = self._replay_text(sp, sample)
             if log is None:
                 log = log_tail(attempt.log_path) if attempt is not None else ""
-            self._write_failure(sp, sample, result, record, log)
+            block = (
+                case_block(attempt.log_path, result["test"])
+                if attempt is not None
+                else ""
+            )
+            self._write_failure(sp, sample, result, record, log, block)
             print(f"  {outcome}: {sp.space_id} {sample.case_id}: {reason}", flush=True)
             print(f"    artifacts: {result['failure_dir']}", flush=True)
             print(f"    replay: {result['replay']}", flush=True)
@@ -2452,7 +2499,7 @@ class Fuzz:
         except OSError:
             pass
 
-    def _write_failure(self, sp, sample, result, record, tail):
+    def _write_failure(self, sp, sample, result, record, tail, block=""):
         """``<work>/failures/<case>/``: everything needed to replay or freeze a finding."""
         case = self._case_dir_name(sp, sample)
         explicit = is_explicit_row(sample)
@@ -2528,6 +2575,8 @@ class Fuzz:
         json_dump(folder / "repro.json", repro)
         json_dump(folder / "outcome.json", {"result": result, "record": record})
         write_text(folder / "log_tail.txt", tail)
+        if block:
+            write_text(folder / "log_case_block.txt", block)
 
         axes_text = json.dumps(sample.axis_values, sort_keys=True)
         if explicit:

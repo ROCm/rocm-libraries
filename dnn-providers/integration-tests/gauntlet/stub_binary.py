@@ -436,6 +436,8 @@ def main(argv):
         name = f"{suite}.{test}"
         bundle = f"{sweep}#{case_id}"
         print(f"[ RUN      ] {name}", flush=True)
+        for i in range(int(control.get("noise_lines", 0))):  # a test that prints a lot
+            print(f"stub output {i} of {name}", flush=True)
         report.write({"event": "started", "test": name, "bundle": bundle})
         if kind == "crash":
             sys.stderr.write(f"stub: segmentation fault in {name}\n")

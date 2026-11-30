@@ -2331,15 +2331,18 @@ def test_a_toy_space_renders_tensor_patches_into_the_row_and_one_without_has_non
         ),
         ([{"uid": "3", "set": {"alignment": 4}}], r"uid' must be an integer"),
         ([{"uid": True, "set": {"alignment": 4}}], r"uid' must be an integer"),
-        ([{"uid": 1, "set": {"alignment": 4, "dims": 2}}], "only key is 'alignment'"),
-        ([{"uid": 1, "set": {"data_type": "half"}}], "only key is 'alignment'"),
+        ([{"uid": 1, "set": {"alignment": 4, "dims": 2}}], r"dims' must be a list of"),
+        ([{"uid": 1, "set": {"alignmnt": 4}}], "keys are among"),
+        ([{"uid": 1, "set": {"uid": 2}}], "keys are among"),
+        ([{"uid": 1, "remove": ["dims"]}], "must be a list of keys among"),
         ([{"uid": 1, "set": {"alignment": "x"}}], r"alignment' must be an integer"),
         ([{"uid": 1, "set": {"alignment": 1.5}}], r"alignment' must be an integer"),
     ],
 )
 def test_tensor_patches_declarations_are_validated(tmp_path, patches, message):
-    # bug caught: a patch that sets anything but the alignment, or with a uid the harness
-    # would reject, loads and fails every case at run time instead of at load
+    # bug caught: a patch that sets a key the harness never reads (a typo that does nothing) or
+    # removes a required one, or with a uid the harness would reject, loads and fails every case
+    # at run time instead of at load
     with pytest.raises(space_lib.SpaceError, match=f"Toy/Default.*{message}"):
         _toy_patch_space(tmp_path, patches)
 
@@ -8758,3 +8761,811 @@ def test_flydsl_sdpa_bwd_spaces_are_the_generators_output():
         assert (
             generated == shipped
         ), f"{name}: regenerate with generators/flydsl_sdpa_bwd_spaces.py"
+
+
+# --------------------------------------------------------------------------
+# Report tool: per-case logs, space folders, runs without a summary
+# --------------------------------------------------------------------------
+
+
+def _tensor_failure(case, tensor, pct, nonfinite=0):
+    """The harness's text for one tensor that missed the oracle, as it sits in a gtest log."""
+    lines = [
+        "harness.cpp(2137): error: Failed",
+        "",
+        "Comparison FAILED",
+        f"  Bundle: bundles/gauntlet/Op/Space/sweep.json#{case}",
+        f"  Tensor: Op_0::{tensor} (UID 2, output)",
+        "  Shape:  [1, 2, 65, 65]  FLOAT",
+        "  Tolerance: atol=0.004 rtol=0.004",
+        f'  Tensor diff for "Op_0::{tensor}":',
+        "    Total elements: 8450",
+        f"    Mismatched:     {round(8450 * pct / 100)} ({pct:.2f}%)",
+    ]
+    if nonfinite:
+        lines.append(
+            f"    Non-finite:     {nonfinite} of them NaN/Inf or unwritten-output elements"
+        )
+    lines += ["    Max abs diff:   1.615745e+00 at [0, 1, 16, 35]", "", ""]
+    return lines
+
+
+def _gtest_block(suite, case, state, *failures, head=0):
+    """One test's lines in a gtest log: `[ RUN      ]` .. `[       OK ]` or `[  FAILED  ]`; `state`
+    None leaves the block open (the binary died). `head` drops that many leading lines (a log tail
+    cut inside the block)."""
+    lines = [f"[ RUN      ] {suite}.{case}"]
+    for tensor, pct, nonfinite in failures:
+        lines += _tensor_failure(case, tensor, pct, nonfinite)
+    lines.append(f"[ VERIFIER ] cpu_ref: bundles/gauntlet/Op/Space/sweep.json#{case}")
+    if state == "FAILED":
+        lines.append(f"[  FAILED  ] {suite}.{case} (776 ms)")
+    elif state == "OK":
+        lines.append(f"[       OK ] {suite}.{case} (12 ms)")
+    return lines[head:]
+
+
+def _gtest_summary(suite, failed, ran=16):
+    return [
+        f"[==========] {ran} tests from 1 test suite ran. (9000 ms total)",
+        f"[  PASSED  ] {ran - len(failed)} tests.",
+        f"[  FAILED  ] {len(failed)} tests, listed below:",
+    ] + [f"[  FAILED  ] {suite}.{c}" for c in failed]
+
+
+def _fake_run_dir(root, name, rows, summary=True):
+    """A work dir as the driver leaves it. `rows`: (space id, case, outcome, log text or None);
+    the log is each failing case's `failures/<slug>_<case>/log_tail.txt`, as the driver keeps it.
+    """
+    work = Path(root) / name
+    (work / "failures").mkdir(parents=True)
+    outcomes, samples = [], []
+    for space_id, case, outcome, log in rows:
+        suite = "gauntlet_" + space_id.replace("/", "_")
+        outcomes.append(
+            {
+                "space": space_id, "case": case, "test": f"{suite}.{case}", "data_seed": 7,
+                "outcome": outcome, "stage": "compare", "reason": f"{outcome} reason of {case}",
+                "engine": "ENGINE", "arch": "archX",
+            }
+        )  # fmt: skip
+        samples.append({"space": space_id, "case": case, "axes": {"family": case}})
+        if log is not None:
+            folder = work / "failures" / f"{space_id.replace('/', '_')}_{case}"
+            folder.mkdir()
+            (folder / "log_tail.txt").write_text(log, encoding="utf8")
+            (folder / "row.json").write_text("{}", encoding="utf8")
+    for fname, records in (("outcomes.jsonl", outcomes), ("samples.jsonl", samples)):
+        (work / fname).write_text(
+            "".join(json.dumps(r) + "\n" for r in records), encoding="utf8"
+        )
+    if summary:
+        (work / "summary.json").write_text(
+            json.dumps(
+                {
+                    "mode": "random", "seed": 1, "data_seed": 7, "stopped_because": "sample-cap",
+                    "elapsed_seconds": 12.0, "arch": "archX", "engine": "ENGINE",
+                    "outcomes": {o: [r["outcome"] for r in outcomes].count(o) for o in {r["outcome"] for r in outcomes}},
+                }
+            ),
+            encoding="utf8",
+        )  # fmt: skip
+    return work
+
+
+def _collect(tmp_path, runs):
+    out = tmp_path / "report"
+    proc = subprocess.run(
+        [sys.executable, str(HERE / "collect_report.py"), "--root", str(tmp_path / "work")]
+        + [arg for r in runs for arg in ("--run", r)]
+        + ["--out", str(out)],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    return out
+
+
+def _case_md(report, run_name, space_slug, case):
+    return (report / "graphs" / run_name / space_slug / case / "case.md").read_text(
+        encoding="utf8"
+    )
+
+
+def test_a_failing_case_gets_only_its_own_block_of_a_batch_with_several_failures(
+    tmp_path,
+):
+    # bug caught: pw1 matched `sweep.json#pw12` (a prefix), a case whose block was cut from the log
+    # tail was given the whole log, and its category was guessed from another row's tensors
+    suite, space_id = "gauntlet_Op_Space", "Op/Space"
+    log = (
+        "\n".join(
+            _gtest_block(
+                suite, "pw9", "FAILED", ("Y", 100.0, 0), head=7
+            )  # tail starts inside pw9
+            + _gtest_block(suite, "pw10", "OK")
+            + _gtest_block(suite, "pw12", "FAILED", ("INV_VARIANCE", 33.33, 1))
+            + _gtest_block(suite, "pw14", "FAILED", ("DX", 0.5, 0), ("DW", 0.2, 0))
+            + _gtest_summary(suite, ["pw1", "pw9", "pw12", "pw14"])
+        )
+        + "\n"
+    )
+    rows = [(space_id, c, "WRONG", log) for c in ("pw1", "pw9", "pw12", "pw14")]
+    _fake_run_dir(tmp_path / "work", "r", rows)
+    report = _collect(tmp_path, ["r"])
+    md = {
+        c: _case_md(report, "r", "Op_Space", c) for c in ("pw1", "pw9", "pw12", "pw14")
+    }
+
+    assert "**INV_VARIANCE**" in md["pw12"] and "**DX**" not in md["pw12"]
+    assert "Non-finite output" in md["pw12"].splitlines()[0]
+    assert "**DX**" in md["pw14"] and "**DW**" in md["pw14"]
+    assert "INV_VARIANCE" not in md["pw14"] and "Tolerance: large error" in md["pw14"]
+    # the block of pw1 is not in the kept tail: no numbers, no guessed category, said so in the folder
+    assert "log not found" in md["pw1"]
+    assert "Tolerance: size unknown" in md["pw1"].splitlines()[0]
+    assert not any(t in md["pw1"] for t in ("INV_VARIANCE", "**DX**", "**Y**"))
+    assert not (report / "graphs" / "r" / "Op_Space" / "pw1" / "log_case.txt").exists()
+    assert "log_case.txt" in {
+        p.name for p in (report / "graphs/r/Op_Space/pw12").iterdir()
+    }
+    # a tail cut inside the block still holds that case's own end of the log
+    assert "starts inside this case's output" in md["pw9"]
+    # every case names the other failing rows of the batch
+    assert "other failing row(s) in the same batch log" in md["pw12"]
+    assert "pw9, pw14, pw1" in md["pw12"]
+    index = {i["case"]: i for i in json.loads((report / "index.json").read_text())}
+    assert index["pw1"]["log_found"] is False and index["pw12"]["log_found"] is True
+    assert sorted(index["pw14"]["batch_other_failures"]) == ["pw1", "pw12", "pw9"]
+    own = (report / "graphs/r/Op_Space/pw14/log_case.txt").read_text(encoding="utf8")
+    assert "DX" in own and "INV_VARIANCE" not in own and own.startswith("[ RUN      ] ")
+
+
+def test_a_crashed_case_does_not_inherit_another_cases_out_of_memory_text(tmp_path):
+    # bug caught: the crash category was read from the whole batch log, so an out-of-memory
+    # message of the case before it made every later crash an out-of-memory row
+    suite, space_id = "gauntlet_Op_Space", "Op/Space"
+    oom = _gtest_block(suite, "pw2", "FAILED")
+    oom.insert(1, "hipErrorMemoryAllocation: out of memory")
+    log = (
+        "\n".join(oom + _gtest_block(suite, "pw3", None)) + "\n"
+    )  # pw3 died: no end marker
+    _fake_run_dir(
+        tmp_path / "work",
+        "r",
+        [(space_id, "pw3", "CRASH", log), (space_id, "pw2", "CRASH", log)],
+    )
+    report = _collect(tmp_path, ["r"])
+    assert "Crash or hang" in _case_md(report, "r", "Op_Space", "pw3").splitlines()[0]
+    assert "Out of memory" in _case_md(report, "r", "Op_Space", "pw2").splitlines()[0]
+
+
+def test_two_spaces_with_the_same_suffix_keep_their_problems_in_separate_folders(
+    tmp_path,
+):
+    # bug caught: the folder dropped the operation (`Batchnorm/MlopsProbe` and `Layernorm/MlopsProbe`
+    # both wrote graphs/<run>/MlopsProbe/pw0), so one overwrote the other
+    rows = []
+    for space_id, tensor in (
+        ("Batchnorm/MlopsProbe", "BN_Y"),
+        ("Layernorm/MlopsProbe", "LN_Y"),
+    ):
+        suite = "gauntlet_" + space_id.replace("/", "_")
+        log = "\n".join(_gtest_block(suite, "pw0", "FAILED", (tensor, 100.0, 0))) + "\n"
+        rows.append((space_id, "pw0", "WRONG", log))
+    _fake_run_dir(tmp_path / "work", "r", rows)
+    report = _collect(tmp_path, ["r"])
+    assert "**BN_Y**" in _case_md(report, "r", "Batchnorm_MlopsProbe", "pw0")
+    assert "**LN_Y**" in _case_md(report, "r", "Layernorm_MlopsProbe", "pw0")
+    assert sorted(p.name for p in (report / "graphs" / "r").iterdir()) == [
+        "Batchnorm_MlopsProbe",
+        "Layernorm_MlopsProbe",
+    ]
+    index = json.loads((report / "index.json").read_text())
+    assert len({i["folder"] for i in index}) == 2
+    issues = (report / "ISSUES.md").read_text(encoding="utf8")
+    assert "Batchnorm/MlopsProbe" in issues and "Layernorm/MlopsProbe" in issues
+
+
+@pytest.mark.parametrize("damage", ["missing", "truncated"])
+def test_a_run_without_a_readable_summary_is_reported_from_its_outcomes(
+    tmp_path, damage
+):
+    # bug caught: a run the driver never finished (no summary.json) made the report tool die with
+    # FileNotFoundError, so none of its 224 outcomes could be reported
+    suite, space_id = "gauntlet_Op_Space", "Op/Space"
+    log = "\n".join(_gtest_block(suite, "pw1", "FAILED", ("Y", 100.0, 0))) + "\n"
+    rows = [
+        (space_id, "pw0", "PASS", None),
+        (space_id, "pw1", "WRONG", log),
+        (space_id, "pw3", "UNEXERCISED", None),
+    ]
+    work = _fake_run_dir(tmp_path / "work", "r", rows, summary=False)
+    if damage == "truncated":
+        (work / "summary.json").write_text('{"mode": "random", "se', encoding="utf8")
+    with (work / "outcomes.jsonl").open("a", encoding="utf8") as f:
+        f.write(
+            '{"space": "Op/Space", "case": "pw2", "outc'
+        )  # a half-written last line
+    report = _collect(tmp_path, ["r"])
+    text = (report / "REPORT.md").read_text(encoding="utf8")
+    assert "no summary.json in this run" in text
+    assert "'PASS': 1, 'WRONG': 1, 'UNEXERCISED': 1" in text
+    assert "ENGINE" in text and "archX" in text
+    assert "NO summary.json" in (report / "analysis_r.txt").read_text(encoding="utf8")
+    assert "**Y**" in _case_md(report, "r", "Op_Space", "pw1")
+    row = json.loads((report / "graphs/r/Op_Space/pw3/row.json").read_text())
+    assert row["data_seed"] == 7  # from the outcome row: there is no summary to ask
+
+
+def test_sigterm_ends_a_run_with_its_summary_and_releases_the_lock(run):
+    # bug caught: a SIGTERM killed the driver where it stood: no summary.json and a stale lock
+    run.control(delay=0.2)
+    before = signal.getsignal(signal.SIGTERM)
+    seen = []
+
+    def terminate():
+        deadline = time.monotonic() + 30
+        while (
+            not (run.work / "outcomes.jsonl").exists() and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        seen.append(_lock_path(run).exists())
+        signal.raise_signal(signal.SIGTERM)
+
+    timer = threading.Thread(target=terminate)
+    timer.start()
+    code = run.run("--samples", "0", "--time-budget", "5m", "--batch-size", "2")
+    timer.join()
+    assert code == 0 and seen == [True]
+    assert run.summary["stopped_because"] == "interrupted"
+    assert run.summary["outcomes"]["CRASH"] == 0 and run.summary["reconciled"] is True
+    assert not _lock_path(run).exists()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+# --------------------------------------------------------------------------
+# Fuzzer fixes: the `pass` expectation, one-axis pairwise, tensor patches, mixed fills
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "outcome, reason, verdict",
+    [
+        ("PASS", "", ""),
+        ("UNCLAIMED_PASS", "", ""),
+        ("DECLINED", "no plan", "declined where a pass was expected"),
+        ("WRONG", "", "WRONG"),
+        ("CRASH", "", "CRASH"),
+        ("UNEXERCISED", "no oracle", "unexercised: no oracle"),
+        (
+            "UNEXERCISED",
+            f"{fuzz.ACCEPTED_ABOVE_CEILING} (enforcement_level=buildable)",
+            fuzz.ACCEPTED_ABOVE_CEILING,
+        ),
+    ],
+)
+def test_the_pass_expectation_is_met_by_a_verified_accept_only(
+    outcome, reason, verdict
+):
+    # bug caught: a family the engine must serve was graded like a probe that may be declined, so
+    # an engine that declines it passed the check; and an unverified accept met the expectation
+    assert fuzz.expectation_verdict("pass", outcome, reason) == verdict
+
+
+def test_the_pass_expectation_leaves_the_other_expectations_as_they_were():
+    # bug caught: the new token changed what `declined` and `declined_or_pass` accept
+    for expect in ("declined", "declined_or_pass"):
+        assert fuzz.expectation_verdict(expect, "DECLINED", "") == ""
+        assert fuzz.expectation_verdict(expect, "UNEXERCISED", "x") == "unexercised: x"
+    assert fuzz.expectation_verdict("declined_or_pass", "PASS", "") == ""
+    assert (
+        fuzz.expectation_verdict("declined", "PASS", "")
+        == "accepted where a decline was expected"
+    )
+    assert fuzz.expectation_verdict(None, "DECLINED", "") is None
+
+
+def test_a_declined_case_of_a_pass_expectation_is_a_reported_violation(run, tmp_path):
+    # bug caught: an engine that declines a graph the space says it must serve is "met"
+    code, space = _expect_run(
+        run,
+        tmp_path,
+        expect="pass",
+        match=_by_a({1: "pass", 2: "declined", 3: "pass"}),
+    )
+    declined = [o for o in run.outcome_list if o["outcome"] == "DECLINED"]
+    served = [o for o in run.outcome_list if o["outcome"] == "PASS"]
+    assert declined and served
+    assert all(
+        o["expect"] == "pass"
+        and o["expectation"] == "violated"
+        and o["violation"] == "declined where a pass was expected"
+        for o in declined
+    )
+    assert all(o["expectation"] == "met" and "violation" not in o for o in served)
+    ex = space["expectations"]
+    assert (ex["met"], ex["violated"]) == (len(served), len(declined))
+    assert {v["reason"] for v in ex["violations"]} == {
+        "declined where a pass was expected"
+    }
+    assert all(v["expected"] == "pass" for v in ex["violations"])
+    assert code == 0  # a violation of this kind never changes the exit status
+
+
+def test_a_wrong_or_crashing_case_still_violates_a_pass_expectation(run, tmp_path):
+    # bug caught: `pass` treated an executed case as met whatever its result
+    code, space = _expect_run(
+        run, tmp_path, expect="pass", match=_by_a({1: "wrong", 2: "crash_engine"})
+    )
+    bad = {o["outcome"] for o in run.outcome_list if o["expectation"] == "violated"}
+    assert bad == {"WRONG", "CRASH"}
+    assert code == 1
+
+
+def test_an_accepted_case_above_the_oracle_ceiling_stays_unexercised_under_pass(
+    run, tmp_path
+):
+    # bug caught: the ceiling rule skipped for the new token, so an unverified accept counted
+    # as the pass the space asked for
+    code, space = _expect_run(
+        run,
+        tmp_path,
+        expect="pass",
+        metadata={"purpose": "probe", "enforcement_level": "buildable"},
+        default="pass",
+    )
+    assert {o["outcome"] for o in run.outcome_list} == {"UNEXERCISED"}
+    assert {v["reason"] for v in space["expectations"]["violations"]} == {
+        fuzz.ACCEPTED_ABOVE_CEILING
+    }
+    assert space["expectations"]["met"] == 0
+
+
+def test_expect_pass_is_an_expression_result_and_a_declaration_the_loader_accepts(
+    tmp_path,
+):
+    # bug caught: `pass` accepted as a literal but refused as a rendered value, or the reverse
+    literal = space_lib.load_space(write_space(tmp_path, expect="pass"))
+    assert sampler.sample(literal, 1).expect == "pass"
+    mixed = space_lib.load_space(
+        write_space(tmp_path, expect="${'pass' if a == 1 else 'declined'}")
+    )
+    seen = {
+        s.axis_values["a"]: s.expect
+        for s in (sampler.sample(mixed, seed) for seed in range(40))
+    }
+    assert seen == {1: "pass", 2: "declined", 3: "declined"}
+
+
+def _one_axis_space(tmp_path, values=("x", "y", "z", "w"), constraints=()):
+    return space_lib.load_space(
+        write_space(
+            tmp_path,
+            axes={"mode": {"values": list(values)}},
+            derive={},
+            constraints=list(constraints),
+            case={"values": {"mode": "${mode}"}, "metadata": {"purpose": "probe"}},
+        )
+    )
+
+
+def test_a_space_of_one_axis_builds_one_row_per_level(tmp_path):
+    # bug caught: a one-axis space has no pair, so its covering set was empty and the space ran
+    # nothing in a pairwise run
+    sp = _one_axis_space(tmp_path)
+    result = pairwise.build(sp, 1)
+    assert sorted(r["mode"] for r in result.rows) == ["w", "x", "y", "z"]
+    assert result.tuples_total == 4 and result.lower_bound == 4
+    assert result.illegal == result.dead == result.unproven == []
+    assert result.budget_exceeded == [] and result.generation_complete
+
+
+def test_a_one_axis_range_has_a_row_for_each_boundary_and_its_interior_level(tmp_path):
+    # bug caught: the level count of a one-axis range counted as a product of two axes
+    sp = space_lib.load_space(
+        write_space(
+            tmp_path,
+            axes={"n": {"range": [1, 100], "boundaries": [1, 100]}},
+            derive={},
+            constraints=[],
+            case={"values": {"n": "${n}"}, "metadata": {"purpose": "probe"}},
+        )
+    )
+    result = pairwise.build(sp, 4)
+    assert sorted(r["n"] for r in result.rows) == sorted(result.levels["n"])
+    assert len(result.rows) == result.tuples_total == result.lower_bound == 3
+
+
+def test_a_one_axis_level_no_legal_row_holds_is_illegal_and_names_one_value(tmp_path):
+    # bug caught: an illegal level of a one-axis space got a row, or was dropped unreported
+    sp = _one_axis_space(
+        tmp_path, constraints=[{"rule": "mode != 'y'", "reason": "y is refused"}]
+    )
+    result = pairwise.build(sp, 1)
+    assert sorted(r["mode"] for r in result.rows) == ["w", "x", "z"]
+    assert [f.pair for f in result.illegal] == [(("mode", "y"),)]
+    assert "y is refused" in result.illegal[0].detail
+    assert result.dead == [] and result.tuples_total == 4
+
+
+def test_a_one_axis_row_is_covered_and_a_drawn_level_that_passed_is_counted(tmp_path):
+    # bug caught: pair coverage of a one-axis space was zero tuples, so nothing could ever be
+    # passed or declined-only
+    sp = _one_axis_space(tmp_path)
+    result = pairwise.build(sp, 1)
+    outcomes = {"x": "PASS", "y": "DECLINED", "z": "UNCLAIMED_PASS", "w": "WRONG"}
+    records = [(row, outcomes[row["mode"]]) for row in result.rows]
+    found = pairwise.pair_coverage(sp, records, result.levels)
+    assert found["tuples"] == 4 and found["drawn"] == 4
+    assert found["passed"] == 2 and found["declined_only"] == 1
+    assert found["never_passed"] == 2
+    assert sorted(found["not_passed"]) == [(("mode", "w"),), (("mode", "y"),)]
+    targets = pairwise.repair_targets(sp, records, result.levels)
+    assert targets.targets == [(("mode", "y"),)]
+    # y never passed, so no repair row can be built from the levels that did
+    fixed = pairwise.repair(
+        sp,
+        1,
+        targets.targets,
+        targets.allowed,
+        round_number=1,
+        witness=targets.witness,
+    )
+    assert fixed.rows == [] and fixed.never_passed == [(("mode", "y"),)]
+
+
+def test_a_pairwise_run_of_a_one_axis_space_runs_each_level_and_reports_one_value_tuples(
+    run, tmp_path, capsys
+):
+    # bug caught: the driver's pairwise path ran zero rows for a one-axis space, and its report
+    # and summary lines assumed a pair
+    spaces = tmp_path / "spaces"
+    spaces.mkdir()
+    write_space(
+        spaces,
+        file_name="Toy.Default.space.json",
+        axes={"mode": {"values": ["x", "y", "z", "w"]}},
+        derive={},
+        constraints=[{"rule": "mode != 'y'", "reason": "y is refused"}],
+        case={"values": {"mode": "${mode}"}, "metadata": {"purpose": "probe"}},
+    )
+    assert _pw_run(run, spaces, "--batch-size", "100") == 0
+    out = capsys.readouterr().out
+    assert re.search(
+        r"pairwise Toy/Default: 3 rows \(lower bound 4\), 4 tuples, 1 illegal", out
+    )
+    outcomes = run.outcome_list
+    assert sorted(_pw_samples(run)[k]["axes"]["mode"] for k in range(3)) == [
+        "w",
+        "x",
+        "z",
+    ]
+    assert [o["outcome"] for o in outcomes] == ["PASS"] * 3
+    report = _pw_report(run.work)
+    assert report["tuples_total"] == 4 and report["lower_bound"] == 4
+    assert report["rows"] == 3
+    assert [f["pair"] for f in report["illegal"]] == [[["mode", "y"]]]
+    assert report["dead"] == [] and report["unproven"] == []
+    coverage = run.summary["pair_coverage"]["Toy/Default"]
+    assert coverage["tuples"] == 4 and coverage["illegal"] == 1
+    assert coverage["passed"] == 3 and coverage["not_passed"] == []
+    # the coverage of a finished run is read back from the same report
+    work = run.work
+    offline = fuzz.coverage_of(work, work / "pairwise", spaces_dir=spaces)[
+        "Toy/Default"
+    ]
+    assert offline["tuples"] == 4 and offline["passed"] == 3
+
+
+def test_tensor_patches_set_a_by_value_literal_and_remove_the_fields_it_replaces(
+    tmp_path,
+):
+    # bug caught: the validator refused `value` and `value_type`, so a space could not set the
+    # epsilon of a pass-by-value tensor that the harness's applier upserts without complaint
+    path = write_space(
+        tmp_path,
+        case={
+            "values": {"a": "${a}", "n": "${n}"},
+            "metadata": {"purpose": "probe"},
+            "tensor_patches": [
+                {
+                    "uid": 12,
+                    "set": {"value_type": "Float64Value", "value": "${a * 0.5}"},
+                },
+                {
+                    "uid": 13,
+                    "set": {"is_runtime_pass_by_value": True},
+                    "remove": ["value", "value_type"],
+                },
+            ],
+        },
+    )
+    (tmp_path / "toy.template.json").write_text(
+        json.dumps(
+            {
+                "nodes": [],
+                "tensors": [
+                    {
+                        "uid": 12,
+                        "name": "eps",
+                        "value_type": "Float32Value",
+                        "value": 1e-5,
+                    },
+                    {
+                        "uid": 13,
+                        "name": "mom",
+                        "value_type": "Float32Value",
+                        "value": 0.1,
+                    },
+                ],
+            }
+        )
+    )
+    sp = space_lib.load_space(path)
+    s = sampler.sample(sp, 5)
+    a = s.axis_values["a"]
+    assert s.row["tensor_patches"] == [
+        {"uid": 12, "set": {"value_type": "Float64Value", "value": a * 0.5}},
+        {
+            "uid": 13,
+            "set": {"is_runtime_pass_by_value": True},
+            "remove": ["value", "value_type"],
+        },
+    ]
+    template = json.loads((tmp_path / "toy.template.json").read_text())
+    graph = expanded_graph(template, s.row)
+    eps, mom = graph["tensors"]
+    assert (eps["value_type"], eps["value"]) == ("Float64Value", a * 0.5)
+    assert mom["is_runtime_pass_by_value"] is True
+    assert "value" not in mom and "value_type" not in mom
+
+
+@pytest.mark.parametrize(
+    "key, expression, message",
+    [
+        ("value_type", "'Float33Value'", "set.value_type must be one of Float32Value"),
+        ("value_type", "'NONE'", "set.value_type must be one of"),
+        ("value", "'x'", "set.value must be a finite number"),
+        ("value", "1e308 * 10", "set.value must be a finite number"),
+        ("is_runtime_pass_by_value", "1", "set.is_runtime_pass_by_value must be true"),
+        ("dims", "[1, 'x']", "set.dims must be a list of integers"),
+        ("alignment", "0", "set.alignment must be an integer of at least 1"),
+        ("ragged_offset_multiplier", "0", "set.ragged_offset_multiplier must be"),
+    ],
+)
+def test_a_rendered_tensor_patch_value_of_the_wrong_type_is_an_error(
+    tmp_path, key, expression, message
+):
+    # bug caught: a value the harness's tensor conversion rejects (or reads as something else)
+    # reaches it and fails every case at load instead of naming the space
+    sp = _toy_patch_space(tmp_path, [{"uid": 3, "set": {key: "${%s}" % expression}}])
+    with pytest.raises(space_lib.SpaceError, match=f"Toy/Default.*{message}"):
+        sampler.sample(sp, 5)
+
+
+def test_a_tensor_patch_may_remove_alone_and_a_rendered_row_holds_no_substitution(
+    tmp_path,
+):
+    # bug caught: `remove` without `set` refused, or a substitution left unrendered in a name
+    sp = _toy_patch_space(tmp_path, [{"uid": 3, "remove": ["value", "value_type"]}])
+    assert sampler.sample(sp, 5).row["tensor_patches"] == [
+        {"uid": 3, "remove": ["value", "value_type"]}
+    ]
+    bad = _toy_patch_space(tmp_path, [{"uid": 3, "set": {"name": "${'x${y'}"}}])
+    with pytest.raises(space_lib.SpaceError, match="still holds a '\\$\\{'"):
+        sampler.sample(bad, 5)
+
+
+def test_a_space_sets_a_flat_node_key_and_the_graph_fields_through_template_placeholders(
+    tmp_path,
+):
+    # bug caught: no space idiom was known for a flat node key (`padding_mode`) or the graph-level
+    # `io_data_type` and `compute_data_type`; the placeholder machinery already reaches them when
+    # the template writes `${case...}` at that spot (documented in file-formats.md)
+    template_path = (
+        BUNDLES / "quick" / "ResampleBwd" / "Default" / "graph.template.json"
+    )
+    template = json.loads(template_path.read_text())
+    assert template["nodes"][0]["padding_mode"] == "${case.attributes.padding_mode}"
+    assert template["io_data_type"] == "${case.io_data_type}"
+    # a template that also spells the compute type as a placeholder, as the SdpaFwdPlan ones do
+    template["compute_data_type"] = "${case.compute_data_type}"
+    tensors = [
+        {
+            "uid": uid,
+            "dims": [1, 2, "${n}", 4],
+            "strides": ["${n * 8}", "${n * 4}", 4, 1],
+            "data_type": "${io_dtype}",
+        }
+        for uid in (0, 1, 2)
+    ]
+    path = write_space(
+        tmp_path,
+        axes={
+            "n": {"values": [2, 3]},
+            "io_dtype": {"values": ["half", "bfloat16"]},
+            "compute_dtype": {"values": ["float", "double"]},
+            "padding_mode": {"values": ["zero_pad", "neg_inf_pad", "edge_pad"]},
+        },
+        derive={},
+        constraints=[],
+        case={
+            "values": {
+                "io_data_type": "${io_dtype}",
+                "compute_data_type": "${compute_dtype}",
+                "attributes": {
+                    "padding_mode": "${padding_mode}",
+                    "post_padding": [1, 1],
+                    "pre_padding": [1, 1],
+                    "stride": [2, 2],
+                    "window": [3, 3],
+                },
+                "tensors": tensors,
+            },
+            "metadata": {"purpose": "probe"},
+        },
+    )
+    (tmp_path / "toy.template.json").write_text(json.dumps(template))
+    sp = space_lib.load_space(path)
+    seen = set()
+    for seed in range(30):
+        s = sampler.sample(sp, seed)
+        graph = expanded_graph(template, s.row)
+        assert "${" not in json.dumps(graph)
+        axes = s.axis_values
+        assert graph["nodes"][0]["padding_mode"] == axes["padding_mode"]
+        assert graph["io_data_type"] == axes["io_dtype"]
+        assert graph["compute_data_type"] == axes["compute_dtype"]
+        assert graph["nodes"][0]["resample_mode"] == "maxpool"  # a literal stays
+        seen.add(axes["padding_mode"])
+    assert seen == {"zero_pad", "neg_inf_pad", "edge_pad"}
+
+
+MIXED_FILL_RECIPES = [
+    {"kind": "values", "values": [2, 3], "repeat": False},
+    {"kind": "free", "lo": -1.0, "hi": 1.0},
+    {"kind": "fixed", "value": 0.5},
+]
+# What InputFillRecipes.hpp accepts per entry: the `values` kind its own four keys, every other
+# kind the combined set of scalar keys (a key the kind does not read is ignored).
+VALUES_KIND_KEYS = {"kind", "values", "repeat", "seed"}
+SCALAR_KIND_KEYS = {"kind", "lo", "hi", "value", "scale", "special", "fraction", "seed"}
+
+
+def _mixed_fill_space(tmp_path):
+    return space_lib.load_space(
+        write_space(
+            tmp_path,
+            axes={
+                "pick": {"values": [0, 1]},
+                "recs": {"values": [MIXED_FILL_RECIPES]},
+            },
+            derive={},
+            constraints=[],
+            case={
+                "values": {"pick": "${pick}"},
+                "metadata": {
+                    "purpose": "probe",
+                    "inputs": {
+                        "1": "${recs[pick]}",
+                        "2": "${recs[1]}",
+                        "3": "${recs[2]}",
+                    },
+                },
+            },
+        )
+    )
+
+
+def test_one_metadata_block_mixes_values_free_and_fixed_fills_at_format_two(tmp_path):
+    # bug caught: a claim that the `values` fill cannot share a metadata block with `free` and
+    # `fixed` fills (the sampler and the harness's parser both accept it, from format 2 on)
+    sp = _mixed_fill_space(tmp_path)
+    s = sampler.sample_from_axes(sp, {"pick": 0, "recs": MIXED_FILL_RECIPES}, 7)
+    meta = s.row["metadata"]
+    assert meta["format_version"] == 2
+    assert {u: r["kind"] for u, r in meta["inputs"].items()} == {
+        "1": "values",
+        "2": "free",
+        "3": "fixed",
+    }
+    assert meta["inputs"]["1"] == MIXED_FILL_RECIPES[0]
+    for recipe in meta["inputs"].values():
+        allowed = VALUES_KIND_KEYS if recipe["kind"] == "values" else SCALAR_KIND_KEYS
+        assert set(recipe) <= allowed, recipe
+    assert "${" not in json.dumps(s.row)
+
+
+def test_the_format_version_follows_the_rendered_fills_not_the_space(tmp_path):
+    # bug caught: the format decided once per space, so a row of the same space with no `values`
+    # recipe carried format 2 (or one with it, format 1, which the harness rejects)
+    sp = _mixed_fill_space(tmp_path)
+    versions = {}
+    for pick in (0, 1):
+        s = sampler.sample_from_axes(sp, {"pick": pick, "recs": MIXED_FILL_RECIPES}, 7)
+        versions[pick] = s.row["metadata"]["format_version"]
+        kinds = {r["kind"] for r in s.row["metadata"]["inputs"].values()}
+        assert ("values" in kinds) == (pick == 0)
+    assert versions == {0: 2, 1: 1}
+
+
+def test_a_declined_case_of_a_pass_probe_is_graded_as_an_applicability_finding():
+    # bug caught: the report put a violated `pass` expectation under "Other" (rank 9), after the
+    # harness gaps, because only the accepted-but-should-decline direction had a category
+    analyze = _load_by_path("gauntlet_test_analyze_runs", HERE / "analyze_runs.py")
+    violation = "declined where a pass was expected"
+    category, rank, _ = analyze.categorize(
+        "DECLINED", "no plan", "", [], "-", violation, "pass", False
+    )
+    assert category == "Applicability: declined a graph it should serve" and rank == 2
+    assert category in analyze.CATEGORY_RANK
+    other, other_rank, _ = analyze.categorize(
+        "DECLINED", "no plan", "", [], "-", "", "declined_or_pass", False
+    )
+    assert (other, other_rank) == ("Other", 9)
+
+
+# --------------------------------------------------------------------------
+# Failure folders: each case's own gtest block
+# --------------------------------------------------------------------------
+
+
+def test_each_failing_case_keeps_its_own_block_even_when_the_batch_tail_lost_it(
+    run, tmp_path
+):
+    # bug caught: the folder kept only the last 200 lines of the batch log, so the first of several
+    # failing rows of one batch had none of its own output (and the report could not grade it)
+    cases = {"s3000": "wrong", "s3001": "wrong", "s3002": "wrong"}
+    run.control(cases=cases, noise_lines=80)
+    assert run.run("--samples", "6", "--batch-size", "6", "--seed", "3000") == 1
+    names = {c: gtest("SdpaFwd/Default", int(c[1:])) for c in cases}
+    for case, name in names.items():
+        folder = run.failure_dir(case)
+        tail = (folder / "log_tail.txt").read_text()
+        block = (folder / "log_case_block.txt").read_text()
+        assert f"[ RUN      ] {name}" not in tail  # the batch tail lost the block...
+        assert block.startswith(f"[ RUN      ] {name}\n")  # ...the folder still has it
+        assert f"stub output 79 of {name}" in block and block.count(" of ") == 80
+        assert all(
+            f"of {other}" not in block for c, other in names.items() if c != case
+        )
+        assert block.rstrip().endswith(f"] {name}")  # up to its own end marker
+    # the report tool reads that block: the case is graded from it, not "log not found"
+    out = tmp_path / "report"
+    proc = subprocess.run(
+        [sys.executable, str(HERE / "collect_report.py"), "--root", str(tmp_path),
+         "--run", "work", "--out", str(out)],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    for case, name in names.items():
+        folder = out / "graphs" / "work" / "SdpaFwd_Default" / case
+        own = (folder / "log_case.txt").read_text(encoding="utf8")
+        assert f"stub output 0 of {name}" in own and own.count(" of ") == 80
+        assert "log not found" not in (folder / "case.md").read_text(encoding="utf8")
+        assert not (folder / "log_case_block.txt").exists()
+
+
+def test_the_case_block_is_cut_by_test_name_and_bounded(tmp_path):
+    # bug caught: a name that is the prefix of another (pw1, pw12) must not take the other's block,
+    # and a crashed case's block ends where the log ends
+    log = tmp_path / "batch.log"
+    lines = [
+        "[ RUN      ] s.pw1",
+        "one",
+        "[       OK ] s.pw1 (1 ms)",
+        "[ RUN      ] s.pw12",
+    ]
+    lines += [f"twelve {i}" for i in range(fuzz.LOG_TAIL_LINES + 50)]
+    log.write_text("\n".join(lines) + "\n", encoding="utf8")
+    assert (
+        fuzz.case_block(log, "s.pw1")
+        == "[ RUN      ] s.pw1\none\n[       OK ] s.pw1 (1 ms)\n"
+    )
+    crashed = fuzz.case_block(log, "s.pw12").splitlines()
+    assert (
+        len(crashed) == fuzz.LOG_TAIL_LINES
+        and crashed[-1] == f"twelve {fuzz.LOG_TAIL_LINES + 49}"
+    )
+    assert fuzz.case_block(log, "s.pw2") == ""  # no such block: nothing is substituted
+    assert fuzz.case_block(tmp_path / "missing.log", "s.pw1") == ""

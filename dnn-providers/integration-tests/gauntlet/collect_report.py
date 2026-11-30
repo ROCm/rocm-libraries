@@ -13,7 +13,7 @@ Layout of <out>:
                    graph it should decline; crash or hang; harness gap), what was wrong, engine class, verdict and evidence
                    (the last two empty: the triager fills them)
   analysis_<run>.txt   analyze_runs.py's full output for each run
-  graphs/<run>/<Space>/<case>/   for every WRONG / CRASH: the concrete graph (<case>.json), its fill metadata
+  graphs/<run>/<Op>_<Space>/<case>/   for every WRONG / CRASH: the concrete graph (<case>.json), its fill metadata
                    (<case>.meta.json), row.json or repro.json (replay with `--row`), outcome.json, replay.sh,
                    shrunk/ (with --shrink), and case.md (what, kind, class, outcome, replay command)
                    for every UNEXERCISED row and every probe violation: case.md and row.json built from the
@@ -118,14 +118,22 @@ for run in a.run:
         continue
     s = run_data["s"]
     report.append(f"## {run}\n")
-    report.append(
-        f"- engine `{s.get('engine') or s.get('test_engine')}`, arch `{s.get('arch')}`, mode `{s['mode']}`, "
-        f"seed {s['seed']}, data seed {s.get('data_seed')}, stopped because `{s['stopped_because']}`, "
-        f"{round(s['elapsed_seconds'])} s"
-    )
-    report.append(
-        f"- binary `{s.get('binary')}`, plugin `{s.get('test_article')}`, config `{s.get('test_config')}`"
-    )
+    if s.get("derived"):
+        report.append(
+            "- **no summary.json in this run** (it is missing or unreadable: the driver was stopped hard or crashed "
+            "before it wrote one). The counts below are derived from `outcomes.jsonl`; mode, seeds, elapsed time "
+            "and the stop reason are unknown."
+        )
+        report.append(f"- engine `{s.get('engine')}`, arch `{s.get('arch')}`")
+    else:
+        report.append(
+            f"- engine `{s.get('engine') or s.get('test_engine')}`, arch `{s.get('arch')}`, mode `{s['mode']}`, "
+            f"seed {s['seed']}, data seed {s.get('data_seed')}, stopped because `{s['stopped_because']}`, "
+            f"{round(s['elapsed_seconds'])} s"
+        )
+        report.append(
+            f"- binary `{s.get('binary')}`, plugin `{s.get('test_article')}`, config `{s.get('test_config')}`"
+        )
     report.append(f"- outcomes: {s['outcomes']}\n")
     per = collections.defaultdict(collections.Counter)
     for (sp, case), r in run_data["o"].items():
@@ -183,43 +191,40 @@ for run in a.run:
         if r["outcome"] in ("WRONG", "CRASH", "UNEXERCISED") or viol or aot_fail:
             problems.append((key, r, viol))
     for (sp, case), r, viol in sorted(problems):
-        folder = os.path.join(
-            a.out,
-            "graphs",
-            run,
-            slug(sp).split("_", 1)[1] if "_" in slug(sp) else slug(sp),
-            case,
-        )
+        folder = os.path.join(a.out, "graphs", run, slug(sp), case)
         os.makedirs(folder, exist_ok=True)
         src = os.path.join(d, "failures", f"{slug(sp)}_{case}")
         axes = run_data["a"].get((sp, case), {})
-        log = analyze.log_tail(run_data, sp, case)
-        ts = analyze.tensors(log, case) if log else []
+        cl = analyze.case_log(run_data, sp, case)
+        log = cl[
+            "text"
+        ]  # this case's own gtest block only: '' when the kept batch log has none
+        ts = analyze.tensors(log) if log else []
         kind, hints = analyze.classify(ts, axes) if ts else ("-", [])
         if r["outcome"] == "CRASH":
             kind = "CRASH"
         copied = []
         if os.path.isdir(src):
             for f in os.listdir(src):
-                if f == "log_tail.txt":
-                    continue  # the batch log: this case's slice is written below
+                if f in ("log_tail.txt", "log_case_block.txt"):
+                    continue  # the batch log tail and this case's block: the block is written below as log_case.txt
                 p = os.path.join(src, f)
                 if os.path.isdir(p):
                     shutil.copytree(p, os.path.join(folder, f), dirs_exist_ok=True)
                 else:
                     shutil.copy2(p, os.path.join(folder, f))
                 copied.append(f)
-            i = log.find("sweep.json#" + case)
-            blk = log[i:] if i >= 0 else log
-            j = blk.find("[  FAILED")
-            open(os.path.join(folder, "log_case.txt"), "w").write(
-                blk[: j if j > 0 else len(blk)]
-            )
+            if cl["found"]:
+                open(os.path.join(folder, "log_case.txt"), "w").write(log)
         else:
             row = {
                 "space": sp,
                 "axes": axes,
-                "data_seed": s.get("data_seed"),
+                "data_seed": (
+                    s.get("data_seed")
+                    if s.get("data_seed") is not None
+                    else r.get("data_seed")
+                ),
                 "case_id": case,
             }
             json.dump(row, open(os.path.join(folder, "row.json"), "w"), indent=1)
@@ -239,7 +244,7 @@ for run in a.run:
             r.get("expect"),
             class_pass,
         )
-        what = analyze.detail(log, case) if log else ""
+        what = analyze.detail(log) if log else ""
         av = aot.get(f"{run}/{case}")
         aot_failed = bool(av) and "tensors" in av and not av["pass"]
         if aot_failed and r["outcome"] == "PASS":
@@ -258,6 +263,13 @@ for run in a.run:
                 for n, t in av["tensors"].items()
                 if not t["pass"]
             )
+        if (
+            r["outcome"] == "WRONG"
+            and not cl["found"]
+            and os.path.isdir(src)
+            and not aot_failed
+        ):
+            what_md += " (log not found: no tensor numbers; see case.md)"
         worst_ratio = analyze.tolerance_badness(ts)[0]
         with open(os.path.join(folder, "case.md"), "w") as f:
             f.write(f"# {sp} {case}: {category}\n\n")
@@ -270,6 +282,9 @@ for run in a.run:
                 f"- run `{run}`, engine `{s.get('engine') or s.get('test_engine')}`, arch `{s.get('arch')}`\n"
             )
             f.write(f"- axes: `{json.dumps(axes, separators=(',', ':'))}`\n")
+            note = analyze.log_note(cl) if os.path.isdir(src) else ""
+            if note:
+                f.write(f"- **log:** {note}\n")
             if what:
                 f.write(
                     "- **what was wrong:**\n"
@@ -324,6 +339,8 @@ for run in a.run:
                 "score": score,
                 "folder": rel,
                 "files": sorted(os.listdir(folder)),
+                "log_found": cl["found"],
+                "batch_other_failures": cl["others"],
             }
         )
         rows_md.append(
@@ -335,7 +352,7 @@ for run in a.run:
                 sp,
                 case,
                 f"| {category} | {('non-finite' if kind == 'NONFINITE' or worst_ratio in (float('inf'), float('nan')) else format(worst_ratio, '.3g') + 'x') if worst_ratio else ''} | "
-                f"{rule_txt + ' | ' if a.aot_rule else ''}{run} | {sp.split('/')[-1]} | [{case}]({rel}/case.md) | "
+                f"{rule_txt + ' | ' if a.aot_rule else ''}{run} | {sp} | [{case}]({rel}/case.md) | "
                 f"{what_md} | {ce} | |",
             )
         )

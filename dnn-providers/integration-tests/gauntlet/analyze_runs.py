@@ -18,13 +18,46 @@ NONFINITE, and the axis signature that usually explains it). `--findings OUT.md`
 table the report can quote, with empty `verdict` and `evidence` columns that triage must fill (domain
 A/B replay, baseline on a shipped engine, shrunk repro). WRONG is a measurement against a tolerance,
 never a verdict.
+
+A run with no readable summary.json (the driver was killed hard) is read from outcomes.jsonl alone: the counts are
+derived and the mode, seeds and elapsed time are unknown. A failing case's log is cut from the batch log by gtest's
+per-test markers (case_log): a case whose own block is not in the kept log tail has no tensor numbers and no guessed
+category, and the other failing rows of that batch are named.
 """
 import argparse, collections, json, os, re, sys
 
 
 def jl(path):
+    """The records of a JSON Lines file. A last line cut short by a killed writer is dropped."""
     with open(path) as f:
-        return [json.loads(l) for l in f if l.strip()]
+        lines = [l for l in f if l.strip()]
+    out = []
+    for n, l in enumerate(lines):
+        try:
+            out.append(json.loads(l))
+        except ValueError:
+            if n != len(lines) - 1:
+                raise
+    return out
+
+
+def derive_summary(out):
+    """The parts of summary.json that outcomes.jsonl alone can tell, for a run that ended without a
+    readable summary.json (the driver was killed or crashed hard). Everything else is unknown, and
+    `derived` says so."""
+    rows = list(out.values())
+    first = lambda key: next((r[key] for r in rows if r.get(key)), None)  # noqa: E731
+    return {
+        "derived": True,
+        "mode": "unknown",
+        "seed": None,
+        "data_seed": None,
+        "stopped_because": "no summary.json (the driver did not finish)",
+        "elapsed_seconds": None,
+        "outcomes": dict(collections.Counter(r["outcome"] for r in rows)),
+        "arch": first("arch"),
+        "engine": first("engine"),
+    }
 
 
 def load(root, name):
@@ -35,15 +68,31 @@ def load(root, name):
     axes = {
         (r["space"], r["case"]): r["axes"] for r in jl(os.path.join(d, "samples.jsonl"))
     }
-    with open(os.path.join(d, "summary.json")) as f:
-        summary = json.load(f)
+    try:
+        with open(os.path.join(d, "summary.json")) as f:
+            summary = json.load(f)
+    except (OSError, ValueError):
+        summary = derive_summary(out)
     return {"dir": d, "o": out, "a": axes, "s": summary}
 
 
-def log_tail(run, space, case):
-    p = os.path.join(
-        run["dir"], "failures", f"{space.replace('/', '_')}_{case}", "log_tail.txt"
+def describe(s):
+    """One line of a run's summary: mode, why it stopped, how long, arch, outcome counts."""
+    if s.get("derived"):
+        return (
+            "NO summary.json (missing or unreadable; the driver was stopped hard or crashed): counts below are"
+            f" derived from outcomes.jsonl, mode, seeds and elapsed time are unknown, outcomes={s['outcomes']}"
+            f" arch={s.get('arch')}"
+        )
+    return (
+        f"{s['mode']} stopped_because={s['stopped_because']} elapsed={round(s['elapsed_seconds'])}s"
+        f" arch={s.get('arch')} outcomes={s['outcomes']}"
     )
+
+
+def failure_file(run, space, case, name):
+    """The text of `name` in the case's failures/ folder, '' when there is no such file."""
+    p = os.path.join(run["dir"], "failures", f"{space.replace('/', '_')}_{case}", name)
     try:
         with open(p, errors="replace") as f:
             return f.read()
@@ -51,14 +100,128 @@ def log_tail(run, space, case):
         return ""
 
 
-def detail(text, case):
-    """One line per failing tensor: name, mismatched count, max abs diff, tolerance, non-finite."""
-    i = text.find("sweep.json#" + case)
-    blk = text[i:] if i >= 0 else text
-    j = blk.find("[  FAILED")
-    blk = blk[:j] if j > 0 else blk
+def batch_log(run, space, case):
+    """The log_tail.txt kept for a failing case: the last lines of the log of the gtest batch it ran in,
+    so it holds the output of every test that ran at the end of that batch, not only this case's. '' when
+    there is no such file."""
+    return failure_file(run, space, case, "log_tail.txt")
+
+
+# `[ RUN      ] suite.case`, `[       OK ] suite.case (12 ms)`, `[  FAILED  ] suite.case (12 ms)`, `[  SKIPPED ] ...`
+GTEST_RE = re.compile(r"^\[\s*(RUN|OK|FAILED|SKIPPED)\s*\]\s+(\S+\.\S+?)(?:,|\s|$)")
+# `[==========] 16 tests from 1 test suite ran. (9 ms total)`: after it come the summary lists, not test output
+GTEST_END_RE = re.compile(r"^\[=+\]\s+\d+ tests? from .* ran\.")
+
+
+def gtest_blocks(text):
+    """Split a gtest log (or the tail of one) into one block per test, by gtest's own markers.
+
+    Returns ({test name: (block text, state, partial)}, [names of the failed tests, in log order]). A block
+    runs from its `[ RUN      ]` line to its `[       OK ]` / `[  FAILED  ]` / `[  SKIPPED ]` line; state is
+    that marker or `running` when the log ends (or the next test starts) before one (a crash). A tail cut
+    inside a test starts with that test's last lines: that block is `partial`, and is named by the marker
+    that ends it. The `[  FAILED  ]` list gtest prints after the run adds names to the failed list only.
+    """
+    blocks, failed = {}, []
+    cur, buf, seen_run, summary = None, [], False, False
+    for line in text.splitlines():
+        if GTEST_END_RE.match(line):
+            if cur is not None:
+                blocks[cur] = ("\n".join(buf) + "\n", "running", False)
+                cur = None
+            summary = True
+            continue
+        m = GTEST_RE.match(line)
+        if summary:
+            if m and m.group(1) == "FAILED" and m.group(2) not in failed:
+                failed.append(m.group(2))
+            continue
+        if m is None:
+            if cur is not None or not seen_run:
+                buf.append(line)
+            continue
+        kind, name = m.groups()
+        if kind == "RUN":
+            if cur is not None:
+                blocks[cur] = ("\n".join(buf) + "\n", "running", False)
+            cur, buf, seen_run = name, [line], True
+            continue
+        if cur == name:
+            buf.append(line)
+            blocks[name] = ("\n".join(buf) + "\n", kind, False)
+            cur, buf = None, []
+        elif cur is None and not seen_run:
+            buf.append(line)
+            blocks[name] = ("\n".join(buf) + "\n", kind, True)
+            buf, seen_run = [], True
+        else:
+            buf.append(line)
+        if kind == "FAILED" and name not in failed:
+            failed.append(name)
+    if cur is not None:
+        blocks[cur] = ("\n".join(buf) + "\n", "running", False)
+    return blocks, failed
+
+
+def case_log(run, space, case):
+    """A case's own output: dict(text, found, partial, others, have_log). The driver keeps the case's own
+    gtest block of the full batch log in log_case_block.txt: that is used when present. Otherwise the block is
+    cut from log_tail.txt (the last lines of the batch) by the gtest markers; `text` is '' and `found` False
+    when that tail has no block of this case (the block of an early case is gone): nothing else is ever
+    substituted, for another row's tensors would be read as this row's. `others` lists the case ids of the
+    other tests the batch log tail shows as failed: the batch had more than one failing row. `have_log` is
+    False when there is no log file."""
+    raw = batch_log(run, space, case)
+    own = failure_file(run, space, case, "log_case_block.txt")
+    blocks, failed = gtest_blocks(raw)
+    test = run["o"].get((space, case), {}).get("test")
+    names = [test] if test else [n for n in blocks if n.rsplit(".", 1)[-1] == case]
+    name = names[0] if len(names) == 1 else None
+    block = (
+        (own, "OK", not own.startswith("[ RUN"))
+        if own
+        else blocks.get(name) if name else None
+    )
+    return {
+        "text": block[0] if block else "",
+        "found": block is not None,
+        "partial": bool(block and block[2]),
+        "others": [n.rsplit(".", 1)[-1] for n in failed if n != name],
+        "have_log": bool(raw or own),
+    }
+
+
+def log_note(cl):
+    """Plain words on what case_log() could not give for a case: its block missing, cut at the start, or other
+    failing rows in the same batch log. '' when the block was found whole and alone."""
+    parts = []
+    if not cl["have_log"]:
+        parts.append("log not found: no log_tail.txt was kept for this case")
+    elif not cl["found"]:
+        parts.append(
+            "log not found: the kept log (the last lines of the batch) has no output block of this case,"
+            " so no tensor numbers are given and the category is not guessed from another row's text"
+        )
+    elif cl["partial"]:
+        parts.append(
+            "the kept log starts inside this case's output: the beginning of its block is missing"
+        )
+    if cl["others"]:
+        shown = ", ".join(cl["others"][:12]) + (
+            ", ..." if len(cl["others"]) > 12 else ""
+        )
+        parts.append(
+            f"{len(cl['others'])} other failing row(s) in the same batch log: {shown}"
+            " (each has its own block; this log is not shared)"
+        )
+    return "; ".join(parts)
+
+
+def detail(text):
+    """One line per failing tensor of a case's own log block (case_log()['text']): name, mismatched count,
+    max abs diff, tolerance, non-finite."""
     out = []
-    for t in blk.split("Tensor: ")[1:]:
+    for t in text.split("Tensor: ")[1:]:
         name = t.split("\n")[0].split("::")[-1].split(" ")[0]
         mm = re.search(r"Mismatched:\s+(\S+ \(\S+\))", t)
         mx = re.search(r"Max abs diff:\s+(\S+)", t)
@@ -72,14 +235,11 @@ def detail(text, case):
     return " ; ".join(out)
 
 
-def tensors(text, case):
-    """Per failing tensor: dict(name, mism, pct, max, atol, rtol, nonfinite). Same parse as detail()."""
-    i = text.find("sweep.json#" + case)
-    blk = text[i:] if i >= 0 else text
-    j = blk.find("[  FAILED")
-    blk = blk[:j] if j > 0 else blk
+def tensors(text):
+    """Per failing tensor of a case's own log block: dict(name, mism, pct, max, atol, rtol, nonfinite).
+    Same parse as detail()."""
     out = []
-    for t in blk.split("Tensor: ")[1:]:
+    for t in text.split("Tensor: ")[1:]:
         name = t.split("\n")[0].split("::")[-1].split(" ")[0]
         mm = re.search(r"Mismatched:\s+(\d+) \(([\d.]+)%\)", t)
         mx = re.search(r"Max abs diff:\s+(\S+)", t)
@@ -178,7 +338,8 @@ OOM_RE = re.compile(
 
 # Report order: the worst problems first. rank 0 out of memory; 1 the biggest tolerance failures (non-finite,
 # a bulk of an output off, error >= 20x the tolerance), worst first; 2 crashes/hangs and applicability
-# (an engine that accepts a graph it must decline); 3 smaller tolerance failures; 4 failures that pass at the
+# (an engine that accepts a graph it must decline, or declines one it must serve) and WRONG rows whose log block is
+# missing, so their size is unknown; 3 smaller tolerance failures; 4 failures that pass at the
 # engine's own class tolerance; 5 accepted but not gradable.
 CATEGORY_RANK = {
     "Out of memory": 0,
@@ -187,6 +348,8 @@ CATEGORY_RANK = {
     "Tolerance: large error": 1,
     "Crash or hang": 2,
     "Applicability: accepted a graph it should decline": 2,
+    "Applicability: declined a graph it should serve": 2,
+    "Tolerance: size unknown (the batch log has no block for this case)": 2,
     "Tolerance: few elements near the limit": 3,
     "Tolerance: only at the flat limit (passes at the engine's class tolerance)": 4,
     "Harness gap: accepted but could not be graded": 5,
@@ -218,6 +381,9 @@ def categorize(outcome, reason, log, ts, kind, violation, expect, class_passes):
     ):
         cat = "Applicability: accepted a graph it should decline"
         return cat, CATEGORY_RANK[cat], ratio
+    if violation and expect == "pass" and outcome == "DECLINED":
+        cat = "Applicability: declined a graph it should serve"
+        return cat, CATEGORY_RANK[cat], 0.0
     if outcome == "UNEXERCISED":
         cat = "Harness gap: accepted but could not be graded"
         return cat, CATEGORY_RANK[cat], 0.0
@@ -226,6 +392,8 @@ def categorize(outcome, reason, log, ts, kind, violation, expect, class_passes):
             cat = "Non-finite output (NaN or unwritten)"
         elif class_passes:
             cat = "Tolerance: only at the flat limit (passes at the engine's class tolerance)"
+        elif not ts:
+            cat = "Tolerance: size unknown (the batch log has no block for this case)"
         elif kind == "BULK":
             cat = "Tolerance: bulk mismatch"
         elif kind == "LARGE":
@@ -285,7 +453,7 @@ def write_findings(path, name, findings, pr, cls=None, replay=None):
             )
             axes = json.dumps(pr["a"][k], separators=(",", ":"))
             f.write(
-                f"| {k[0].split('/')[-1]} | {k[1]} | {pr['o'][k]['outcome']} | {kind} | {what} | "
+                f"| {k[0]} | {k[1]} | {pr['o'][k]['outcome']} | {kind} | {what} | "
                 f"{'; '.join(hints)} | {class_entry(cls or {}, replay or {}, name, k)} | `{axes}` | | |\n"
             )
 
@@ -320,16 +488,9 @@ def main():
     if pr is None:
         sys.exit(f"no outcomes in {a.root}/{a.pr}")
     s = pr["s"]
-    print(
-        f"pr  : {s['mode']} stopped_because={s['stopped_because']} elapsed={round(s['elapsed_seconds'])}s"
-        f" arch={s.get('arch')} outcomes={s['outcomes']}"
-    )
+    print(f"pr  : {describe(s)}")
     if base:
-        b = base["s"]
-        print(
-            f"base: {b['mode']} stopped_because={b['stopped_because']} elapsed={round(b['elapsed_seconds'])}s"
-            f" arch={b.get('arch')} outcomes={b['outcomes']}"
-        )
+        print(f"base: {describe(base['s'])}")
     pairwise = s["mode"] == "pairwise"
     rows = {sp: c["rows"] for sp, c in s.get("pair_coverage", {}).items()}
     for sp, c in s.get("pair_coverage", {}).items():
@@ -387,10 +548,10 @@ def main():
     nonfinite = []
     findings = []
     for k in sorted(bad):
-        txt = log_tail(pr, *k)
-        d = detail(txt, k[1])
-        ts = tensors(txt, k[1])
-        kind, hints = classify(ts, pr["a"][k])
+        cl = case_log(pr, *k)
+        d = detail(cl["text"])
+        ts = tensors(cl["text"])
+        kind, hints = classify(ts, pr["a"][k]) if ts else ("-", [])
         if pr["o"][k]["outcome"] == "CRASH":
             kind = "CRASH"
         if "NONFINITE" in d:
@@ -399,9 +560,11 @@ def main():
         findings.append((k, kind, hints, ts, bo))
         if len(findings) <= a.list:
             why = f"{kind}" + (": " + "; ".join(hints) if hints else "")
+            note = log_note(cl)
             print(
-                f" {k[0].split('/')[-1]} {k[1]} {pr['o'][k]['outcome']} base={bo} {short(pr['a'][k])}\n"
+                f" {k[0]} {k[1]} {pr['o'][k]['outcome']} base={bo} {short(pr['a'][k])}\n"
                 f"     what: {d or (pr['o'][k].get('reason') or '')[:200]}\n     why? {why}"
+                + (f"\n     log: {note}" if note else "")
             )
             ce = class_entry(cls, replay, a.pr, k)
             if ce:
@@ -458,7 +621,7 @@ def main():
         if r.get("expectation") not in (None, "met"):
             viol[
                 (
-                    k[0].split("/")[-1],
+                    k[0],
                     pr["a"][k].get("family"),
                     r["outcome"],
                     r.get("expect"),
@@ -475,7 +638,7 @@ def main():
                     if kk in base["o"]
                     and base["o"][kk].get("expectation") not in (None, "met")
                     and (
-                        kk[0].split("/")[-1],
+                        kk[0],
                         base["a"].get(kk, {}).get("family"),
                         base["o"][kk]["outcome"],
                         base["o"][kk].get("expect"),

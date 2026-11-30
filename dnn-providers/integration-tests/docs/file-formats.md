@@ -178,6 +178,28 @@ Resolution rules (`IntegrationTestBundle.hpp`):
   from registration with an `ERROR` log line. A `values` key that no placeholder
   uses causes a warning (`Unused sweep value '…'`).
 
+**Node keys and graph-level fields from a gauntlet space.** A space can vary only what the template
+turns into a placeholder; `node_patches` reaches the `attributes`, `parameters`, `inputs` and
+`outputs` sections of a node and `tensor_patches` the tensors, so a flat key of the node itself
+(`padding_mode`, `resample_mode`) and a graph-level field (`compute_data_type`, `io_data_type`) are
+changed through the template's placeholder, filled from the case `values` by its dotted path. The
+quick `ResampleBwd` template has `"padding_mode": "${case.attributes.padding_mode}"` on its node and
+`"io_data_type": "${case.io_data_type}"` on the graph, so a space sets them with
+
+```json
+"case": { "values": {
+  "io_data_type": "${io_dtype}",
+  "attributes": { "padding_mode": "${padding_mode}", "stride": [2, 2], "window": [3, 3],
+                  "pre_padding": [1, 1], "post_padding": [1, 1] },
+  "tensors": [ ... ] } }
+```
+
+and a template that spells `"compute_data_type": "${case.compute_data_type}"` (the comprehensive
+`SdpaFwdPlan` templates do) takes `"compute_data_type": "${compute_dtype}"` the same way. A key the
+template writes as a literal (`"compute_data_type": "float"`, `"resample_mode": "maxpool"`) cannot
+be changed by a space: give the space its own copy of the template with the placeholder, and give
+every `values` it renders the key (a placeholder with no value fails the case at load).
+
 ### `sweep.json`
 
 ```json
@@ -259,6 +281,20 @@ A gauntlet [space](running-tests.md#gauntlet-fuzz-runs) writes this patch from i
 tensor alignment differs from the template's, so a frozen finding keeps the alignment
 it failed at. Pair it with [`placement`](#placement-and-placement_uid) to put the
 device pointers there.
+
+A gauntlet space's `case.tensor_patches` writes the same entries from its axes (`uid` and every
+`set` value may be a `"${expr}"` string). Its `set` may name `alignment`, `value` and `value_type`
+(a pass-by-value literal such as an epsilon: `{"uid": 12, "set": {"value": "${eps}", "value_type":
+"Float32Value"}}`), `is_runtime_pass_by_value`, `data_type`, `dims`, `strides`, `virtual`, `name`,
+`ragged_offset_multiplier` and `ragged_offset_tensor_uid`, the keys the harness reads from a tensor
+(the harness upserts any key, but one it does not read would do nothing, so a misspelt key is a
+load error naming the space); `uid` cannot be patched. Its `remove` may name the optional keys
+(`alignment`, `value`, `value_type`, `is_runtime_pass_by_value` and the two ragged keys). A rendered
+value of the wrong type (an alignment below 1, a `value_type` outside `Float32Value`,
+`Float16Value`, `BFloat16Value`, `Float8Value`, `Int32Value`, `Int64Value`, `Float64Value` and
+`BoolValue`, a non-finite `value`) is an error naming the space. A patch cannot add or remove a
+tensor: that is [`add_tensors`](#add_tensors-and-node_patches), and a template tensor cannot be
+removed by a case.
 
 #### `add_tensors` and `node_patches`
 
@@ -401,7 +437,7 @@ parses it.
 | `no_cpu_reference` | bool | Default `false`. `true`: the CPU reference executor is not an oracle for this bundle. A non-boolean value (`"yes"`, `1`, `null`) rejects the metadata. See [Disabling a reference oracle](#disabling-a-reference-oracle--no_cpu_reference-and-no_gpu_reference). |
 | `no_gpu_reference` | bool | Default `false`. `true`: the GPU reference executor is not an oracle for this bundle. Same type rule. If both flags are `true`, the bundle must declare golden data (rule R4). |
 | `expected_rejection` | bool | Default `false`. `true`: the graph is invalid on purpose and the engine under test must reject it. The harness never executes or compares it. A non-boolean value rejects the metadata. Overrides `enforcement_level`; `no_cpu_reference`, `no_gpu_reference`, `seed` and `inputs` are ignored. See [Expected-rejection bundles](#expected-rejection-bundles). |
-| `purpose` | string | `claim`, `probe` or `regression`; absent when not set. Why the case exists: a graph an engine claims, a legal graph whose expected outcome is "decline with a reason, or accept and be correct", or a frozen fuzz finding. A tag only: it changes no verdict, and the [outcome report](running-tests.md#outcome-report) copies it into each record. Any other value rejects the metadata. A gauntlet probe space may add an `expect` (`declined` or `declined_or_pass`) per case that the fuzz driver, not the binary, judges the outcome against; probe spaces are committed but their cases are never frozen into a checked-in bundle (see [Rejection probes](running-tests.md#gauntlet-fuzz-runs)). |
+| `purpose` | string | `claim`, `probe` or `regression`; absent when not set. Why the case exists: a graph an engine claims, a legal graph whose expected outcome is "decline with a reason, or accept and be correct", or a frozen fuzz finding. A tag only: it changes no verdict, and the [outcome report](running-tests.md#outcome-report) copies it into each record. Any other value rejects the metadata. A gauntlet probe space may add an `expect` (`declined`, `declined_or_pass` or `pass`: the engine must serve the graph, a decline is a violation) per case that the fuzz driver, not the binary, judges the outcome against; probe spaces are committed but their cases are never frozen into a checked-in bundle (see [Rejection probes](running-tests.md#gauntlet-fuzz-runs)). |
 | `validator` | string | `default` (when absent) or `match_nonfinite`: how float outputs are graded beyond the tolerance; see [`validator`](#validator). Any other value rejects the metadata. |
 | `placement` | string | `default` (when absent), `exact` or `under`: where the engine run's device pointers sit relative to each tensor's declared `alignment`; see [`placement` and `placement_uid`](#placement-and-placement_uid). Any other value rejects the metadata. |
 | `placement_uid` | int | The tensor `placement: "under"` misaligns. **Required** when `placement` is `under`; ignored by every other placement, so a space can always render it. A non-integer rejects the metadata. |
@@ -480,6 +516,15 @@ other kind is checked against the combined key set (`kind`, `lo`, `hi`, `value`,
 regardless of which fields it reads; only a key outside the set is rejected. **A key
 of that set that the kind does not read is ignored**, whatever it holds, so a space can
 render every field for every kind and select the kind with one expression.
+
+Entries of different kinds share one `inputs` block: `values`, `free` and `fixed` entries for
+different uids load together, and the block needs `format_version` 2 because it holds a `values`
+entry (the gauntlet sampler writes 2 for a row whose rendered `inputs` hold one, and 1 for
+every other row of the same space). The limit is inside one entry: a `values` entry takes none of
+`lo`, `hi`, `value`, `scale`, `special` or `fraction`, and the other kinds take neither `values`
+nor `repeat`, so one entry cannot switch between `values` and another kind with a `kind`
+expression alone. A space renders such an entry whole, for example `"7": "${rec[i]}"` with an axis
+whose values are lists of entries.
 
 Whether a data type can hold a kind is known only when the tensor is filled. A kind the
 type cannot hold (the "Unsupported" entries above) makes the case `UNEXERCISED`, never a pass.

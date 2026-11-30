@@ -35,16 +35,23 @@ space, and the sampler draws it from a stream of its own so the earlier axes kee
 Late axes come last.
 
 The optional top-level ``expect`` says what a probe case must do: ``declined`` (the engine must not take
-the graph) or ``declined_or_pass`` (it may take it, and then it must be right). It is one of those two
-strings or a ``"${expr}"`` evaluated per sample over the axes and derived values, so one space can mix
-families with different expectations. A probe (``case.metadata.purpose`` ``probe``, the default) without
-``expect`` expects ``declined_or_pass``; the driver (``run_gauntlet_fuzz.py``) judges each outcome against it.
+the graph), ``declined_or_pass`` (it may take it, and then it must be right) or ``pass`` (the engine must
+serve it and be right: a decline is a violation). It is one of those strings or a ``"${expr}"`` evaluated
+per sample over the axes and derived values, so one space can mix families with different expectations.
+A probe (``case.metadata.purpose`` ``probe``, the default) without ``expect`` expects ``declined_or_pass``;
+the driver (``run_gauntlet_fuzz.py``) judges each outcome against it.
 Probe spaces are committed, but their cases are never frozen into a checked-in bundle.
 
 The optional ``case.tensor_patches`` is the sweep case's own key of that name: a list of
-``{"uid": <int>, "set": {"alignment": <int >= 1>}}`` entries (``alignment`` is the only key a
-space may set) whose ``uid`` and ``alignment`` may be ``${expr}`` strings. A rendered patch
-with a non-integer uid or an alignment below 1 is an error naming the space.
+``{"uid": <int>, "set": {...}, "remove": [...]}`` entries (``set`` and ``remove`` each optional, one
+required). ``set`` upserts tensor fields: ``alignment``, ``value`` and ``value_type`` (a
+pass-by-value literal such as an epsilon), ``is_runtime_pass_by_value``, ``data_type``, ``dims``,
+``strides``, ``virtual``, ``name``, ``ragged_offset_multiplier`` and ``ragged_offset_tensor_uid``
+(the keys the harness reads from a tensor; ``uid`` cannot be patched); ``remove`` erases optional
+ones (``alignment``, ``value``, ``value_type``, ``is_runtime_pass_by_value``, the two ragged
+keys). The ``uid`` and every ``set`` value may be ``${expr}`` strings. A rendered patch whose uid
+is not an integer or whose value has the wrong type (an alignment below 1, a ``value_type`` the
+harness does not know) is an error naming the space.
 
 The optional ``case.add_tensors`` and ``case.node_patches`` are the sweep case's own keys of
 those names (see ``docs/file-formats.md``, "add_tensors and node_patches"): lists of literal
@@ -54,7 +61,6 @@ entries. Any value in them may be a ``${expr}`` string. An entry may also carry
 and the key itself never reaches the sweep row. That is how a sample switches a feature on or
 off. ``section`` is one of ``attributes``, ``parameters``, ``inputs``, ``outputs``. A rendered
 entry that is malformed, or that still holds a ``${``, is an error naming the space.
-``tensor_patches`` stays limited to alignment, as above.
 
 In ``case``, a string that starts with ``${`` and ends with ``}`` is replaced by the value
 of the expression between them, keeping its JSON type; every other string is copied.
@@ -64,6 +70,7 @@ import ast
 import copy
 import hashlib
 import json
+import math
 import operator
 import re
 from pathlib import Path
@@ -71,8 +78,9 @@ from pathlib import Path
 SPACE_FILE_SUFFIX = ".space.json"
 DEFAULT_SPACE_NAME = "Default"
 SPACE_VERSION = 1
-# What a probe case may be expected to do: the engine declines it, or it declines or passes.
-EXPECT_VALUES = ("declined", "declined_or_pass")
+# What a probe case may be expected to do: the engine declines it, it declines or passes, or it
+# serves it (a decline is then the finding).
+EXPECT_VALUES = ("declined", "declined_or_pass", "pass")
 DEFAULT_PROBE_EXPECT = "declined_or_pass"
 DEFAULT_SPACES_DIR = Path(__file__).resolve().parent / "spaces"
 
@@ -322,32 +330,114 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_positive_int(value):
+    return _is_int(value) and value >= 1
+
+
+def _is_flag(value):
+    return isinstance(value, bool)
+
+
+def _is_text(value):
+    return isinstance(value, str)
+
+
+def _is_int_list(value):
+    return isinstance(value, list) and all(_is_int(v) for v in value)
+
+
+def _is_scalar(value):
+    return isinstance(value, bool) or (
+        isinstance(value, (int, float)) and math.isfinite(value)
+    )
+
+
+# The ``value_type`` spellings of the harness's tensor JSON (``NONE`` is not one a graph can carry).
+TENSOR_VALUE_TYPES = (
+    "Float32Value",
+    "Float16Value",
+    "BFloat16Value",
+    "Float8Value",
+    "Int32Value",
+    "Int64Value",
+    "Float64Value",
+    "BoolValue",
+)
+# What a tensor patch may set: the keys the harness's tensor JSON conversion reads (``uid`` names
+# the tensor and cannot be patched), each with the check a rendered value passes and how an error
+# says it. The harness's applier upserts any key, and a key the conversion never reads would do
+# nothing, so a misspelt key is refused here.
+_TENSOR_PATCH_SET = {
+    "alignment": (_is_positive_int, "an integer of at least 1"),
+    "ragged_offset_multiplier": (_is_positive_int, "an integer of at least 1"),
+    "ragged_offset_tensor_uid": (_is_int, "an integer"),
+    "is_runtime_pass_by_value": (_is_flag, "true or false"),
+    "virtual": (_is_flag, "true or false"),
+    "name": (_is_text, "a string"),
+    "data_type": (_is_text, "a string"),
+    "dims": (_is_int_list, "a list of integers"),
+    "strides": (_is_int_list, "a list of integers"),
+    "value_type": (
+        lambda v: v in TENSOR_VALUE_TYPES,
+        f"one of {', '.join(TENSOR_VALUE_TYPES)}",
+    ),
+    "value": (_is_scalar, "a finite number or true or false"),
+}
+# What a tensor patch may remove: the optional keys of the tensor JSON (the others are required).
+_TENSOR_PATCH_REMOVE = (
+    "alignment",
+    "ragged_offset_multiplier",
+    "ragged_offset_tensor_uid",
+    "is_runtime_pass_by_value",
+    "value_type",
+    "value",
+)
+
+
 def _check_declared_patches(space_name, patches):
-    """``case.tensor_patches`` as declared: a list of ``{"uid", "set": {"alignment"}}``, the
-    uid and the alignment each an integer or a ``${expr}`` string."""
+    """``case.tensor_patches`` as declared: a list of ``{"uid", "set", "remove"}`` (``set`` or
+    ``remove`` or both). The uid and each ``set`` value are of the right type, or a ``${expr}``
+    string checked when it renders; ``set`` names only keys of ``_TENSOR_PATCH_SET`` and
+    ``remove`` only keys of ``_TENSOR_PATCH_REMOVE``."""
     where = "case.tensor_patches"
     if not isinstance(patches, list):
         raise SpaceError(f"space '{space_name}': '{where}' must be a list")
     for i, patch in enumerate(patches):
         at = f"{where}[{i}]"
-        if not isinstance(patch, dict) or set(patch) != {"uid", "set"}:
+        if (
+            not isinstance(patch, dict)
+            or "uid" not in patch
+            or not ({"set", "remove"} & set(patch))
+            or set(patch) - {"uid", "set", "remove"}
+        ):
             raise SpaceError(
                 f"space '{space_name}': '{at}' must be an object with 'uid' and 'set'"
+                " and/or 'remove'"
             )
         if not (_is_int(patch["uid"]) or _is_subst(patch["uid"])):
             raise SpaceError(
                 f"space '{space_name}': '{at}.uid' must be an integer or a ${{expression}}"
             )
-        values = patch["set"]
-        if not isinstance(values, dict) or set(values) != {"alignment"}:
+        values = patch.get("set", {})
+        if not isinstance(values, dict) or set(values) - set(_TENSOR_PATCH_SET):
             raise SpaceError(
-                f"space '{space_name}': '{at}.set' must be an object whose only key is"
-                " 'alignment'"
+                f"space '{space_name}': '{at}.set' must be an object whose keys are among"
+                f" {', '.join(_TENSOR_PATCH_SET)}"
             )
-        if not (_is_int(values["alignment"]) or _is_subst(values["alignment"])):
+        for key, value in values.items():
+            check, what = _TENSOR_PATCH_SET[key]
+            if _leftover_substitution(value, "") is None and not check(value):
+                raise SpaceError(
+                    f"space '{space_name}': '{at}.set.{key}' must be {what} or a"
+                    " ${expression}"
+                )
+        remove = patch.get("remove", [])
+        if not isinstance(remove, list) or not all(
+            k in _TENSOR_PATCH_REMOVE for k in remove
+        ):
             raise SpaceError(
-                f"space '{space_name}': '{at}.set.alignment' must be an integer or a"
-                " ${expression}"
+                f"space '{space_name}': '{at}.remove' must be a list of keys among"
+                f" {', '.join(_TENSOR_PATCH_REMOVE)}"
             )
 
 
@@ -459,12 +549,19 @@ def _render_entries(space, key, compiled, env):
 
 def _check_rendered_patches(space, patches):
     for i, patch in enumerate(patches):
-        alignment = patch["set"]["alignment"]
-        if not _is_int(patch["uid"]) or not _is_int(alignment) or alignment < 1:
+        at = f"space '{space.space_id}': rendered case.tensor_patches[{i}] is {patch}:"
+        if not _is_int(patch["uid"]):
+            raise SpaceError(f"{at} the uid must be an integer")
+        left = _leftover_substitution(patch, f"rendered case.tensor_patches[{i}]")
+        if left is not None:
             raise SpaceError(
-                f"space '{space.space_id}': rendered case.tensor_patches[{i}] is {patch}:"
-                " the uid must be an integer and the alignment an integer of at least 1"
+                f"space '{space.space_id}': {left} still holds a '${{' after rendering;"
+                " sweep case values must be literal JSON"
             )
+        for key, value in patch.get("set", {}).items():
+            check, what = _TENSOR_PATCH_SET[key]
+            if not check(value):
+                raise SpaceError(f"{at} set.{key} must be {what}")
 
 
 class Axis:
@@ -577,8 +674,8 @@ class Space:
         return row
 
     def expectation(self, env, purpose):
-        """What a case of this sample must do, ``declined`` or ``declined_or_pass``: only a probe
-        has one, the space's ``expect`` rendered for the sample, else ``declined_or_pass``; a case
+        """What a case of this sample must do, ``declined``, ``declined_or_pass`` or ``pass``: only a
+        probe has one, the space's ``expect`` rendered for the sample, else ``declined_or_pass``; a case
         of any other ``purpose`` has ``None`` (no expectation) even when the space sets ``expect``.
         ``purpose`` is the case's ``metadata.purpose``."""
         if purpose != "probe":

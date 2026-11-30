@@ -638,8 +638,8 @@ says what it draws, why each constraint exists and which tensor each axis touche
 **Padded leading strides (`*Stride` spaces).** The padded-stride probes draw a `pad`, in
 elements, that widens the leading (row) stride of the tensors `pad_on` names; the batch and head
 strides follow, and the `pad` elements after each row are gap elements that belong to no
-element. Strides enter the case through `derive` (a space's `tensor_patches` may set only the
-alignment). The harness fills and compares the elements and never the gaps: a gap element is not
+element. Strides enter the case through `derive` (or a `tensor_patches` entry that sets `strides`,
+see [file-formats](file-formats.md#tensor_patches)). The harness fills and compares the elements and never the gaps: a gap element is not
 written by a host fill or by the device fill of the `nonzero`, `zeros`, `large`, `subnormal`
 and `special` kinds (a device fill of a `free` range draws over the whole allocation, gaps
 included, with finite values), the output sentinel and the placement shadows cover the whole
@@ -650,19 +650,20 @@ wrongly. The spaces are probe-only (`purpose: probe`) and never frozen into a bu
 their graphs vary, the pairwise completeness test covers them.
 
 **Rejection probes (`expect`).** A probe space (`purpose: probe`) may declare a top-level
-`expect`: `declined` (the engine must not take the graph) or `declined_or_pass` (it may take it,
-and then it must be right), as one of the two strings or a `"${expr}"` evaluated per sample over
+`expect`: `declined` (the engine must not take the graph), `declined_or_pass` (it may take it,
+and then it must be right) or `pass` (the engine must serve it and be right: a decline is the
+finding), as one of the three strings or a `"${expr}"` evaluated per sample over
 the axes and derived values, so one space can hold families with different expectations. A probe
 space without `expect` expects `declined_or_pass`; a case whose `purpose` is not `probe` has none.
 The driver judges each outcome against it and writes `expect`, `expectation` (`met` or
 `violated`) and `violation` into the record:
 
-| Outcome | `declined` | `declined_or_pass` |
-|---|---|---|
-| `DECLINED` | met | met |
-| `PASS`, `UNCLAIMED_PASS` | violated: `accepted where a decline was expected` | met |
-| `WRONG`, `CRASH` | violated | violated |
-| `UNEXERCISED` | violated: nothing verified the accept (or the case never ran) | violated |
+| Outcome | `declined` | `declined_or_pass` | `pass` |
+|---|---|---|---|
+| `DECLINED` | met | met | violated: `declined where a pass was expected` |
+| `PASS`, `UNCLAIMED_PASS` | violated: `accepted where a decline was expected` | met | met |
+| `WRONG`, `CRASH` | violated | violated | violated |
+| `UNEXERCISED` | violated: nothing verified the accept (or the case never ran) | violated | violated |
 
 `summary.json` gives each space `expectations: {met, violated, violations: [{case, outcome,
 expected, reason}]}` and the report prints it. A violation is a finding to triage, not a failure
@@ -817,7 +818,10 @@ driver and are passed through; `--binary-arg` adds any other binary flag. Other 
 nothing is pre-built: each batch draws fresh random samples (new seeds, round-robin
 over the spaces) until the budget ends, a `--samples` cap is hit, or you press Ctrl-C.
 The current batch finishes and the report is still written. A crash is logged and the
-run continues.
+run continues. SIGTERM (and Ctrl-Break on Windows) kills the running binary at once and
+then writes the report (the cases it cut short are `UNEXERCISED`), so `summary.json` and the
+lock are still written and released; a hard kill (SIGKILL, process termination) cannot be
+caught and leaves neither (the report tools read such a run from `outcomes.jsonl`, see below).
 
 **One explicit sample (`--row`).** `--row <file>` runs exactly one sample whose axis values
 you give, instead of drawing any. It replays a finding at a modified axis, runs a size
@@ -934,7 +938,7 @@ the expanded graph (`<case>.json`, tensor UIDs in canonical order), its metadata
 (`<case>.meta.json`, `purpose: regression`), `repro.json` (space, hashes of the space
 and template, shape seed and axis values, data seed, host or device fill, engine, arch,
 ROCm and git versions, flags and `HIPDNN_*` environment), the outcome record, the
-binary's log tail, and `replay.sh`: one command that regenerates the same graph and the
+binary's log tail (`log_tail.txt`) and the case's own gtest block (`log_case_block.txt`), and `replay.sh`: one command that regenerates the same graph and the
 same input tensors (for a [`--row`](#gauntlet-fuzz-runs) run, `row.json` holds the row it
 replays from). Device-filled inputs differ from the host fill's, so a replay uses
 the fill path of the original run. To turn a finding into a checked-in case, see
@@ -981,7 +985,7 @@ answer is stable to the rounding of their own inputs, or a correct engine fails 
 - **Test an extreme parameter with inputs that keep the case judgeable.** The probe family `scale_limit` checks the matcher's
   largest scale, 2^20, with Q and K magnitudes in [5e-4, 1e-3] (fill kind `large`, scale 1e-3).
 - **Never put a family the engine may accept at `buildable` enforcement.** An accepted case there ends `UNEXERCISED`, which
-  neither `declined` nor `declined_or_pass` allows.
+  none of `declined`, `declined_or_pass` and `pass` allows.
 
 The FlyDSL backward spaces are generated by `gauntlet/generators/flydsl_sdpa_bwd_spaces.py`: change the script, regenerate
 (`python gauntlet/generators/flydsl_sdpa_bwd_spaces.py`), re-pin (`pairwise_pins.json`). A test fails when a shipped space differs
@@ -991,8 +995,21 @@ from the script's output.
 
 - `python gauntlet/collect_report.py --root <dir> --run <work dir> [--run ...] --out <report dir> [--aot-rule <dir>]` builds a
   findings folder: `REPORT.md` (what ran, outcome counts), `ISSUES.md` (every problem, worst first, with empty verdict and evidence
-  columns for the triager), `index.json`, and per problem `graphs/<run>/<space>/<case>/` (the graph, `row.json` for `--row`
-  replays, the log slice, `case.md`). It calls `gauntlet/analyze_runs.py`, which also compares a base and a PR run directly.
+  columns for the triager), `index.json`, and per problem `graphs/<run>/<Op>_<Space>/<case>/` (the full space slug with `/`
+  written `_`, e.g. `Batchnorm_MlopsProbe`, so two spaces that share a suffix never share a folder; the graph, `row.json` for
+  `--row` replays, `log_case.txt`, `case.md`). It calls `gauntlet/analyze_runs.py`, which also compares a base and a PR run directly.
+- A failing case's log comes only from its own gtest block, found by the `[ RUN      ]` / `[       OK ]` / `[  FAILED  ]` markers.
+  Each `failures/<case>/` folder holds `log_tail.txt` (the last 200 lines of the whole batch log) and `log_case_block.txt` (that
+  case's own block, cut from the full batch log, at most 200 lines and 32 KiB: its end if longer; a crashed or hung case's block
+  runs to the end of the log). The report tool reads the block file and writes it as `log_case.txt`. Without it (a work dir
+  from an older driver) it cuts the block from `log_tail.txt`, where the block of an early row of a batch is often gone: then
+  `case.md` says `log not found`, no tensor numbers are given, a WRONG row gets the category `Tolerance: size unknown` (it is
+  never classified from another row's text), and `log_case.txt` is not written. A block cut at its start is used and marked as
+  such. `case.md` and `index.json` (`batch_other_failures`) name the other failing rows seen in the batch log tail.
+- A run directory without a readable `summary.json` (the driver was killed hard) is still read: `analyze_runs.py` and
+  `collect_report.py` derive the outcome counts, engine and arch from `outcomes.jsonl` (a half-written last line is dropped) and
+  say so (`NO summary.json` in the analysis, `no summary.json in this run` in `REPORT.md`); mode, seeds, elapsed time and the stop
+  reason are then unknown.
 - `run_gauntlet_fuzz.py --dump-dir DIR` writes every compared case's tensors there (`HIPDNN_TEST_DUMP_DIR`, see above); several MB
   a case. `python gauntlet/tools/sdpa_bwd_aotriton_check.py --dumps DIR --out aot_<run>.json` grades them with AOTriton's rule
   (needs torch on the CPU): against the truth recomputed from Q, K and V and against the backward of the O and LSE the engine was
@@ -1041,6 +1058,12 @@ A value is **live** in a row when some other level of its axis gives a legal row
 case differs (the graph values, tensor patches, added tensors, node patches, input recipes,
 validator and placement; the id, notes and seeds do not count). A pair counts as covered by a row
 only if both values are live in it.
+
+**A space of one axis** has no pair: its tuples are its levels, one each (`tuples_total` is the level
+count, `lower_bound` too), and the covering set is one row per level, each in a legal row. No other
+axis can mask the value, so liveness is not asked (a one-level axis still gets its row). A level no
+legal row holds is `illegal`, listed as `[[axis, value]]`. `dead` is always empty. The repair rounds
+and `--coverage-of` read the same one-element tuples.
 
 **Pairs no row covers are proven, not dropped.** Each one is reported as
 
@@ -1116,8 +1139,10 @@ row. The repair rows are `pw<k>` after the main rows and run through the same ba
 
 **Report.** `<work-dir>/pairwise/<Op>_<Space>.json`: `levels` (axis to level values),
 `tuples_total`, `rows` (the number of main rows), `lower_bound` (the largest product of two axes'
-level counts: no covering set is smaller), `illegal`, `dead`, `unproven` and `budget_exceeded`
-(each a list of `{"pair": [[axisA, valueA], [axisB, valueB]], "detail"}`), `generation_complete`
+level counts: no covering set is smaller; the level count of the axis in a space of one axis),
+`illegal`, `dead`, `unproven` and `budget_exceeded`
+(each a list of `{"pair": [[axisA, valueA], [axisB, valueB]], "detail"}`; `[[axis, value]]` in a
+space of one axis), `generation_complete`
 (`false` when the budget cut the build or a repair round), `repair` (`max_rounds`, `rows`, one entry
 per round with `targets`, `retried`, `never_passed`, `unreachable`, `budget_exceeded`, `rows`,
 `first_row`, and the `never_passed` pairs of the last round) and `timings` of the generator

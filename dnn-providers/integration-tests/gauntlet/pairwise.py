@@ -6,7 +6,9 @@ Seeded pairwise generation over gauntlet spaces (RFC 0023, section 6).
 
 ``build(space, seed)`` returns rows (axis-value dicts, ready for ``sampler.sample_from_axes``) in
 which every value of every axis meets every value of every other axis, in a legal row where both
-values *matter*. Three definitions carry the whole module.
+values *matter*. A space of one axis has no pair: its tuples are its levels alone, and each level gets
+one legal row (no other axis can mask the value, so liveness is not asked). Three definitions carry
+the whole module.
 
 **Levels.** A ``values`` axis has its values, deduplicated in order. A ``range`` axis has its
 declared boundaries plus one interior level drawn from the seed: strictly between the lowest and
@@ -437,6 +439,8 @@ class Liveness:
                 continue
 
     def _is_live(self, values, axis):
+        if len(self.names) == 1:
+            return True  # nothing else in the row can mask the only axis
         legal = self.touching[axis]
         for alt in self._differing(values, axis):
             try:
@@ -868,27 +872,34 @@ class _Builder:
         self.unproven_at = (
             {}
         )  # tuple -> Finding, for the tuples whose search passed the cap
-        # The tuples of axes x < y occupy one block each, indexed lx * size[y] + ly.
-        self.block_start = {}
+        # The tuples of axes x < y occupy one block each, indexed lx * size[y] + ly. In a space of
+        # one axis a tuple is a level alone: its one block is indexed lx. A block is (x, y,
+        # offset, step of x's level, step of y's level).
+        self.blocks = []
         self.starts = []
-        self.pairs = []
         total = 0
-        for x in range(self.n):
-            for y in range(x + 1, self.n):
-                self.block_start[x, y] = total
-                self.starts.append(total)
-                self.pairs.append((x, y))
-                total += self.size[x] * self.size[y]
+        if self.n == 1:
+            self.blocks.append((0, 0, 0, 1, 0))
+            self.starts.append(0)
+            total = self.size[0]
+        else:
+            for x in range(self.n):
+                for y in range(x + 1, self.n):
+                    self.blocks.append((x, y, total, self.size[y], 1))
+                    self.starts.append(total)
+                    total += self.size[x] * self.size[y]
         self.total = total
         self.settled_base = 0  # tuples settled by retargets before the current one
         self.phase_total = total  # tuples the current target set holds
         self.report_total = total  # the total a progress record gives
         self.uncovered = bytearray(b"\x01") * total
-        # slot[x][y] = (offset, step of x's level, step of y's level) for either order.
+        # slot[x][y] = (offset, step of x's level, step of y's level) for either order; a space of
+        # one axis has slot[0][0] alone.
         self.slot = [[None] * self.n for _ in range(self.n)]
-        for (x, y), start in self.block_start.items():
-            self.slot[x][y] = (start, self.size[y], 1)
-            self.slot[y][x] = (start, 1, self.size[y])
+        for x, y, start, step_x, step_y in self.blocks:
+            self.slot[x][y] = (start, step_x, step_y)
+            if x != y:
+                self.slot[y][x] = (start, step_y, step_x)
         self.avoid = bytearray(total)
         self.has_avoid = bool(avoid)
         for pair in avoid or ():
@@ -896,15 +907,20 @@ class _Builder:
         if targets is not None:
             self.retarget(targets)
 
+    def index_at(self, x, y, lx, ly):
+        """The position in ``uncovered`` of the tuple of level ``lx`` of axis ``x`` and ``ly`` of
+        axis ``y`` (x <= y; the same axis in a space of one axis)."""
+        start, step_x, step_y = self.slot[x][y]
+        return start + lx * step_x + ly * step_y
+
     def index_of(self, pair):
-        """The position in ``uncovered`` of a tuple ``((axisA, valueA), (axisB, valueB))``."""
-        (a, va), (b, vb) = pair
+        """The position in ``uncovered`` of a tuple ``((axisA, valueA), (axisB, valueB))``, or of
+        ``((axis, value),)`` in a space of one axis."""
+        (a, va), (b, vb) = pair if len(pair) == 2 else (pair[0], pair[0])
         x, y = self.names.index(a), self.names.index(b)
         if x > y:
             x, y, va, vb = y, x, vb, va
-        lx = self._level_index(x, va)
-        ly = self._level_index(y, vb)
-        return self.block_start[x, y] + lx * self.size[y] + ly
+        return self.index_at(x, y, self._level_index(x, va), self._level_index(y, vb))
 
     def retarget(self, pairs):
         """Make these tuples the only ones left to cover."""
@@ -949,24 +965,29 @@ class _Builder:
 
     def decode(self, index):
         k = bisect_right(self.starts, index) - 1
-        x, y = self.pairs[k]
-        local = index - self.starts[k]
-        return x, y, local // self.size[y], local % self.size[y]
+        x, y, start, step_x, _ = self.blocks[k]
+        local = index - start
+        if x == y:
+            return x, y, local, local
+        return x, y, local // step_x, local % step_x
 
     def tuple_of(self, x, y, lx, ly):
         lv = self.liveness.level_values
+        if x == y:  # one axis: the tuple is its value alone
+            return ((self.names[x], copy.deepcopy(lv[x][lx])),)
         return (
             (self.names[x], copy.deepcopy(lv[x][lx])),
             (self.names[y], copy.deepcopy(lv[y][ly])),
         )
 
     def row_pairs(self, row):
-        """The uncovered tuples a row holds, as (x, y) axis positions."""
+        """The uncovered tuples a row holds, as (x, y) axis positions (the same position twice
+        in a space of one axis)."""
         unc = self.uncovered
         return [
             (x, y)
-            for (x, y), start in self.block_start.items()
-            if unc[start + row[x] * self.size[y] + row[y]]
+            for x, y, start, step_x, step_y in self.blocks
+            if unc[start + row[x] * step_x + row[y] * step_y]
         ]
 
     def fill(self, fixed, rng):
@@ -1037,17 +1058,15 @@ class _Builder:
         if not self.has_avoid:
             return 0
         return sum(
-            self.avoid[start + row[x] * self.size[y] + row[y]]
-            for (x, y), start in self.block_start.items()
+            self.avoid[start + row[x] * step_x + row[y] * step_y]
+            for x, y, start, step_x, step_y in self.blocks
         )
 
     def credit(self, row):
         live = self.liveness
         for x, y in self.row_pairs(row):
             if live.live_index(row, x) and live.live_index(row, y):
-                self.uncovered[
-                    self.block_start[x, y] + row[x] * self.size[y] + row[y]
-                ] = 0
+                self.uncovered[self.index_at(x, y, row[x], row[y])] = 0
         for x, y, lx, ly in list(self.unproven_at):
             if (
                 row[x] == lx
@@ -1625,9 +1644,9 @@ class _Builder:
         capped = _Search(
             "unproven", None, f"the search passed its cap of {self.cap} nodes"
         )
-        both = ((a, la), (b, lb))
+        both = ((a, la),) if a == b else ((a, la), (b, lb))
         try:
-            row, rejected, nodes, _ = self._solve(both, ())
+            row, rejected, nodes, searched = self._solve(both, ())
             if row is None:
                 if not rejected:
                     return _Search("illegal", None, "no legal row")
@@ -1639,6 +1658,8 @@ class _Builder:
                     f"'{rule}' rejected {count} partial rows of {nodes + 1}"
                     + (f" ({reason})" if reason else ""),
                 )
+            if a == b:  # one axis: its tuple is a legal row holding the level
+                return _Search("found", row, "", searched)
             seen_a = self._possible(a, la)
             seen_b = self._possible(b, lb)
             if seen_a and seen_b:
@@ -1726,7 +1747,8 @@ def build(
     result.levels = {n: copy.deepcopy(b.level_map[n]) for n in b.names}
     result.tuples_total = b.total
     result.lower_bound = max(
-        (b.size[x] * b.size[y] for x, y in b.pairs), default=max(b.size, default=0)
+        (b.size[x] * b.size[y] for x, y, *_ in b.blocks if x != y),
+        default=max(b.size, default=0),
     )
     result.liveness = b.liveness
     kinds = {"illegal": result.illegal, "dead": result.dead}
@@ -1784,9 +1806,22 @@ def _unsettled(b):
     ]
 
 
+def _held_pairs(held, count):
+    """The axis positions a record draws a tuple of: every pair of the live ``held`` positions,
+    or, in a space of one axis, the axis with itself (its tuple is its value alone)."""
+    if count == 1:
+        return [(p, p) for p in held]
+    return itertools.combinations(held, 2)
+
+
 def _universe(names, level_map):
     """Every tuple of the levels as ``((x, lx, y, ly), ((axisX, valueX), (axisY, valueY)))``,
-    axes in space order (x before y)."""
+    axes in space order (x before y); in a space of one axis, ``((0, lx, 0, lx), ((axis,
+    value),))``: the tuple is that value alone."""
+    if len(names) == 1:
+        for lx, vx in enumerate(level_map[names[0]]):
+            yield (0, lx, 0, lx), ((names[0], copy.deepcopy(vx)),)
+        return
     for x, y in itertools.combinations(range(len(names)), 2):
         for lx, vx in enumerate(level_map[names[x]]):
             for ly, vy in enumerate(level_map[names[y]]):
@@ -1817,7 +1852,7 @@ def _tally(space, records, level_map, liveness):
             if witness is None and len(index) == len(names):
                 witness = copy.deepcopy(values)
         held = sorted(p for p in index if liveness.live(values, names[p]))
-        for x, y in itertools.combinations(held, 2):
+        for x, y in _held_pairs(held, len(names)):
             drawn.setdefault((x, index[x], y, index[y]), set()).add(outcome)
     return drawn, passing, witness
 
@@ -1911,7 +1946,7 @@ class Repair:
 
 
 def _pair_key(pair):
-    return (pair[0][0], repr(pair[0][1]), pair[1][0], repr(pair[1][1]))
+    return tuple(part for axis, value in pair for part in (axis, repr(value)))
 
 
 def repair(
@@ -1956,8 +1991,9 @@ def repair(
 
     retry = []
     for pair in targets:
-        (a, va), (b, vb) = pair
-        (retry if usable(a, va) and usable(b, vb) else result.never_passed).append(pair)
+        (retry if all(usable(a, v) for a, v in pair) else result.never_passed).append(
+            pair
+        )
     result.retried = retry
     if not retry:
         return result
