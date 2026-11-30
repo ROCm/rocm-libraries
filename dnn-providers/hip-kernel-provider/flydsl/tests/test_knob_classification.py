@@ -4,9 +4,11 @@
 """An engine exposes as knobs only performance alternatives, never feature fields.
 
 A UED's ``knobs`` are what a caller may pin and what autotune and the UHD tooling treat
-as the variant space. A field the graph fixes (``has_bias``, ``dtype``) or a tier
-bound the matcher gates on (``head_dim_max``) is no choice: offering it would have a
-caller pin, and a model rank on, a value the graph already decided.
+as the variant space. A field the graph fixes (``has_bias``, ``dtype``) is no choice: offering it
+would have a caller pin, and a model rank on, a value the graph already decided. The exception is
+a graph-determined field that alone tells apart two kernels serving one graph (``head_dim_max``
+on the generic tiers of ``sdpa_aiw`` and ``sdpa_rdna``), which ``FORWARD_ALTERNATIVE_KNOBS``
+enrols.
 ``gen_descriptors.py`` classifies every metadata field into one of three sets and
 exposes ``TUNING_FIELDS`` plus, for an SDPA op, the graph-determined fields its kernels
 differ in while serving the same graph (``ALTERNATIVE_KNOBS``, ``FORWARD_ALTERNATIVE_KNOBS``); these tests hold

@@ -18,10 +18,11 @@
 # -control-* siblings, so a control cannot land in a different tier from the entry it
 # watches. The census sits in quick, and through the cascade in every tier, because a
 # census run is host-only and filtered to one suite -- except the knob-tuple suites: the
-# CDNA sweep takes 15-25 s per arch, and the dual-wave, RDNA, RDNA-decode and aiw suites follow
-# it by the shared `KnobTuples` suffix. A suite whose name ends in `KnobTuples` is standard-only:
-# standard names its entries and controls by regex, and quick and ffm-quick drop them with
-# `exclude_tests`, since the regex dialect CMake evaluates has no lookahead.
+# CDNA sweep takes 15-25 s per arch, and the other FlyDSL SDPA sweeps (dual-wave, CDNA decode,
+# RDNA, RDNA-decode and aiw) follow it by the shared `KnobTuples` suffix. A suite whose name ends
+# in `KnobTuples` is standard-only: standard names its entries and controls by regex, and quick
+# and ffm-quick drop them with `exclude_tests`, since the regex dialect CMake evaluates has no
+# lookahead.
 #
 # The quick block's three descriptive labels are load-bearing for the pytest entries,
 # whose add_test() sets none. _hkp_add_census_test() sets the same three on each census

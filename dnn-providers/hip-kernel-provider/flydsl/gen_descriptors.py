@@ -399,7 +399,8 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 #   bias_kstrided  a vectorized and a key-strided bias object
 #   any_diagonal   (dual-wave) an object for a zero diagonal offset and one for any offset
 # Each set is the smallest that separates every pair of kernels serving one graph on every shipped
-# arch. `sdpa_cdna_decode` has no entry: no graph has two candidates.
+# arch. `sdpa_cdna_decode` has no entry: no graph has two candidates, which
+# `TestFlydslSdpaCdnaDecodeKnobTuples` checks.
 FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_cdna": frozenset(
         {"head_dim", "head_dim_v", "qk_mask", "kv_align", "bias_kstrided"}

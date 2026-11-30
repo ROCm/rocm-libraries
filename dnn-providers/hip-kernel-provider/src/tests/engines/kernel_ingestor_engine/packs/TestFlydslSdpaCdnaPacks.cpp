@@ -29,6 +29,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
@@ -40,9 +41,9 @@
  * One kernel family per engine: the generic MFMA kernel's prefill objects
  * (hipkernel:flydsl_sdpa_cdna), gfx950's dual-wave kernel (..._cdna_dualwave) and the
  * generic kernel's split-KV decode objects (..._cdna_decode). One suite each, over the
- * shared checks below. The knob-tuple sweep of the generic and dual-wave engines is a suite of
- * its own (Test<Engine>KnobTuples): the generic sweep runs 15-25 s per arch and the dual-wave
- * suite follows it by the shared KnobTuples suffix, so HKP_PACK_test_categories_external.yaml
+ * shared checks below. The knob-tuple sweep of each engine is a suite of its own
+ * (Test<Engine>KnobTuples): the generic sweep runs 15-25 s per arch and every such suite
+ * follows it by the shared KnobTuples suffix, so HKP_PACK_test_categories_external.yaml
  * places those census entries in the standard tier and keeps the other census entries in quick.
  *
  * Every case opens by reading loadedSet(), none skips, and none touches a device, so an
@@ -342,97 +343,24 @@ constexpr PackSymbols DUALWAVE_MATCHERS{"hipkernel:flydsl_sdpa_cdna_dualwave",
                                         "",
                                         "",
                                         ""};
-
-/// The kernel @p kernel of @p pack as the engine's matchers read it, promoted from the loaded
-/// descriptors. A kernel may narrow the arch list its pack claims but never reach outside it,
-/// so an empty list on the kernel means "the pack's".
-template <typename Pack, typename Kernel>
-KernelDefinition definitionOf(const Pack& pack, const Kernel& kernel)
-{
-    return KernelDefinition{kernel.id,
-                            pack.id,
-                            pack.dispatchId,
-                            kernel.source,
-                            kernel.metadata,
-                            kernel.priority,
-                            kernel.arch.empty() ? pack.arch : kernel.arch,
-                            kernel.originDirectory,
-                            kernel.name,
-                            kernel.treeRoot,
-                            kernel.sources,
-                            nullptr,
-                            nullptr};
-}
-
-/// The first pair of @p kernels (the candidates of one graph) whose tuples of @p knobs are
-/// equal, as "name and name"; nullopt when every tuple is unique.
-///
-/// The predicate of GenericPlanBuilder's enumeration ("Ambiguous enrolled knob tuple"): two
-/// candidates with the same value of every enrolled knob cannot be told apart by an
-/// EngineVariant's knob settings. A kernel enters with the knobs it carries.
-std::optional<std::string> ambiguousKnobTuple(const std::vector<const KernelDefinition*>& kernels,
-                                              const std::vector<std::string>& knobs)
-{
-    std::map<std::vector<std::pair<std::string, MetadataValue>>, std::string> identities;
-    for(const auto* kernel : kernels)
-    {
-        std::vector<std::pair<std::string, MetadataValue>> tuple;
-        for(const auto& knob : knobs)
-        {
-            const auto found = kernel->metadata.find(knob);
-            if(found != kernel->metadata.end())
-            {
-                tuple.emplace_back(knob, found->second);
-            }
-        }
-        const auto inserted = identities.emplace(std::move(tuple), kernel->name);
-        if(!inserted.second)
-        {
-            return inserted.first->second + " and " + kernel->name;
-        }
-    }
-    return std::nullopt;
-}
-
-/// The bias of kind @p kind (0 none, 1 packed in the query dtype, 2 packed FLOAT, 3 keys not
-/// contiguous, 4 broadcast along the keys) on @p spec.
-void setCensusBias(SdpaGraphSpec& spec, int kind)
-{
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-
-    spec.withBias = kind != 0;
-    const auto sq = spec.seqLenQ;
-    const auto skv = spec.seqLenKv;
-    switch(kind)
-    {
-    case 1:
-        spec.biasDataType = spec.dataType;
-        break;
-    case 2:
-        spec.biasDataType = DataType::FLOAT;
-        break;
-    case 3:
-        spec.biasDataType = spec.dataType;
-        spec.biasDims = {1, 1, sq, skv};
-        spec.biasStrides = {2 * sq * skv, 2 * sq * skv, 2 * skv, 2};
-        break;
-    case 4:
-        spec.biasDataType = spec.dataType;
-        spec.biasDims = {1, 1, sq, 1};
-        spec.biasStrides = {sq, sq, 1, 1};
-        break;
-    default:
-        break;
-    }
-}
+constexpr PackSymbols DECODE_MATCHERS{"hipkernel:flydsl_sdpa_cdna_decode",
+                                      "hipkernel.flydsl_sdpa_cdna_decode.graph_match",
+                                      "",
+                                      "hipkernel.flydsl_sdpa_cdna_decode.kernel_match",
+                                      "",
+                                      "",
+                                      "",
+                                      "",
+                                      ""};
 
 /// Per engine and census arch, every pair of candidates (the kernels the engine's graph and
-/// kernel matchers both admit) of one graph has distinct values of the UED's knobs. Over the
-/// graph set of the knob census: f16, bf16 and f32; the head dims of a fixed ladder and of the
-/// shipped objects, each within 8 of them; a V head dim equal to Q/K's or one of 32 to 512; every
-/// mask kind; aligned and unaligned key lengths, with and without a diagonal offset; no bias, a
-/// packed bias in the query dtype and in FLOAT, a bias with non-contiguous keys and one
-/// broadcast along the keys; a sink; dropout.
+/// kernel matchers both admit) of one graph has distinct values of the UED's knobs; and every
+/// kernel of the shard is a candidate of some graph, so the sweep leaves no object unchecked.
+/// Over the graph set of the knob census: f16, bf16 and f32; the head dims of a fixed ladder and
+/// of the shipped objects, each within 8 of them; a V head dim equal to Q/K's or one of 32 to
+/// 512; every mask kind; aligned and unaligned key lengths, with and without a diagonal offset;
+/// no bias, a packed bias in the query dtype and in FLOAT, a bias with non-contiguous keys and
+/// one broadcast along the keys; a sink; dropout.
 void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackSymbols& matchers)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
@@ -491,6 +419,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
     const auto kernelMatch = kernelMatcher(matchers);
 
     std::set<std::vector<const KernelDefinition*>> seen;
+    std::set<const KernelDefinition*> reached;
     std::set<std::string> failures;
     size_t checked = 0;
     for(const auto& [dtypeName, dtype] : dtypes)
@@ -544,6 +473,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
                                         if(kernelMatch(fixture.context(), *bound, *kernel))
                                         {
                                             candidates.push_back(kernel);
+                                            reached.insert(kernel);
                                         }
                                     }
                                     if(candidates.empty() || !seen.insert(candidates).second)
@@ -571,6 +501,11 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
         }
     }
     EXPECT_GT(checked, 0U) << "no graph of the set is served by " << engine.name << " on " << arch;
+    for(const auto* kernel : kernels)
+    {
+        EXPECT_TRUE(reached.count(kernel) != 0)
+            << kernel->name << " is a candidate of no graph of the set on " << arch;
+    }
     std::ostringstream report;
     size_t shown = 0;
     for(const auto& failure : failures)
@@ -963,6 +898,14 @@ TEST(TestFlydslSdpaCdnaDecodePacks, EveryKernelDeclaresItsFamilysSignature)
 TEST(TestFlydslSdpaCdnaDecodePacks, DeclaresItsNumericalNotes)
 {
     expectAnExplicitEmptyNumericalNoteList(DECODE);
+}
+
+/// The knob census: per arch, the candidates of every graph of the set have distinct knob tuples,
+/// as the plan builder's enumeration requires. The decode engine needs no entry in
+/// FORWARD_ALTERNATIVE_KNOBS (gen_descriptors.py): its enrolled knobs alone tell its objects apart.
+TEST(TestFlydslSdpaCdnaDecodeKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
+{
+    expectDistinctKnobTuplesForEveryGraph(DECODE, DECODE_MATCHERS);
 }
 
 } // namespace

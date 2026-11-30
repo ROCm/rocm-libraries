@@ -8,10 +8,11 @@ in which two kernels have the same tuple of UED knob values (``GenericPlanBuilde
 enrolled knob tuple"). ``gen_descriptors.FORWARD_ALTERNATIVE_KNOBS`` lists, per forward engine, the
 graph-determined fields that tell apart the kernels serving one graph; the generator turns them
 into knobs. The ``Test<Engine>KnobTuples`` census suites (``TestFlydslSdpaCdnaKnobTuples``,
-``TestFlydslSdpaCdnaDualwaveKnobTuples``, ``TestFlydslSdpaAiwKnobTuples``,
-``TestFlydslSdpaRdnaKnobTuples`` and ``TestFlydslSdpaRdnaDecodeKnobTuples``: a census over the
-shipped kernels and a graph set) check that the tuples are distinct; these tests hold the dict to
-the shipped UEDs and KMDs, which need no ``dvc pull``. ``sdpa_cdna_decode`` has no entry: no graph
+``TestFlydslSdpaCdnaDualwaveKnobTuples``, ``TestFlydslSdpaCdnaDecodeKnobTuples``,
+``TestFlydslSdpaAiwKnobTuples``, ``TestFlydslSdpaRdnaKnobTuples`` and
+``TestFlydslSdpaRdnaDecodeKnobTuples``: a census over the shipped kernels and a graph set) check
+that the tuples are distinct; these tests hold the dict to the shipped UEDs and KMDs, which need
+no ``dvc pull``. ``sdpa_cdna_decode`` has no entry, and its census suite checks that no graph
 has two candidates.
 """
 

@@ -2745,6 +2745,76 @@ inline std::function<float()> sdpaInputValueSource(const SdpaGraphSpec& spec, ui
     return Normal{seed * 0x9E3779B97F4A7C15ULL + 1ULL, std::nullopt};
 }
 
+/// The first pair of @p kernels (the candidates of one graph) whose tuples of @p knobs are
+/// equal, as "name and name"; nullopt when every tuple is unique.
+///
+/// The predicate of GenericPlanBuilder's enumeration ("Ambiguous enrolled knob tuple"): two
+/// candidates with the same value of every enrolled knob cannot be told apart by an
+/// EngineVariant's knob settings. A kernel enters with the knobs it carries.
+inline std::optional<std::string> ambiguousKnobTuple(
+    const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& kernels,
+    const std::vector<std::string>& knobs)
+{
+    using Tuple = std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::MetadataValue>>;
+
+    std::map<Tuple, std::string> identities;
+    for(const auto* kernel : kernels)
+    {
+        Tuple tuple;
+        for(const auto& knob : knobs)
+        {
+            const auto found = kernel->metadata.find(knob);
+            if(found != kernel->metadata.end())
+            {
+                tuple.emplace_back(knob, found->second);
+            }
+        }
+        const auto inserted = identities.emplace(std::move(tuple), kernel->name);
+        if(!inserted.second)
+        {
+            return inserted.first->second + " and " + kernel->name;
+        }
+    }
+    return std::nullopt;
+}
+
+/// The bias of kind @p kind (0 none, 1 packed in the query dtype, 2 packed FLOAT, 3 keys not
+/// contiguous, 4 broadcast along the keys) on @p spec. @p alignFloatBias declares the 32-byte base
+/// alignment of the FLOAT bias, which the aiw kernels' vector load of it needs.
+inline void setCensusBias(SdpaGraphSpec& spec, int kind, bool alignFloatBias = false)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+
+    spec.withBias = kind != 0;
+    const auto sq = spec.seqLenQ;
+    const auto skv = spec.seqLenKv;
+    switch(kind)
+    {
+    case 1:
+        spec.biasDataType = spec.dataType;
+        break;
+    case 2:
+        spec.biasDataType = DataType::FLOAT;
+        if(alignFloatBias)
+        {
+            spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 32;
+        }
+        break;
+    case 3:
+        spec.biasDataType = spec.dataType;
+        spec.biasDims = {1, 1, sq, skv};
+        spec.biasStrides = {2 * sq * skv, 2 * sq * skv, 2 * skv, 2};
+        break;
+    case 4:
+        spec.biasDataType = spec.dataType;
+        spec.biasDims = {1, 1, sq, 1};
+        spec.biasStrides = {sq, sq, 1, 1};
+        break;
+    default:
+        break;
+    }
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

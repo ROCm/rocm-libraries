@@ -1620,14 +1620,16 @@ generator's `FORWARD_ALTERNATIVE_KNOBS`:
 
 Each set is the smallest that separates every pair on every shipped arch; no feature field
 (`has_dropout`, `v_mask`) is needed. On `sdpa_aiw`, `sdpa_rdna` and `sdpa_rdna_decode`
-`head_dim_v` separates the same pairs as `head_dim` (the exact objects carry both, the
-generic ones neither), and `head_dim` is the one enrolled. `sdpa_cdna_decode` has no entry: no
-graph of the census has two candidates. The fields stay in the kernel matchers, and the unique
+`head_dim_v` separates the same pairs as `head_dim` (every kernel's kdp carries both, the exact
+objects at their baked widths and the generic ones at 0/0), and `head_dim` is the one enrolled.
+`sdpa_cdna_decode` has no entry: no graph of the census has two candidates, which
+`TestFlydslSdpaCdnaDecodeKnobTuples` checks. The fields stay in the kernel matchers, and the unique
 ids, bindings and objects do not change. Tested: the `Test<Engine>KnobTuples` suites
 (`TestFlydslSdpaCdnaKnobTuples`, `TestFlydslSdpaCdnaDualwaveKnobTuples`,
-`TestFlydslSdpaAiwKnobTuples`, `TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`),
-each with `EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per
-arch; their census entries run in the standard tier, the other census entries in quick), and
+`TestFlydslSdpaCdnaDecodeKnobTuples`, `TestFlydslSdpaAiwKnobTuples`,
+`TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`), each with
+`EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per arch; their
+census entries run in the standard tier, the other census entries in quick), and
 `flydsl/tests/test_sdpa_fwd_enumeration.py`.
 
 Each tensor is passed as FlyDSL's

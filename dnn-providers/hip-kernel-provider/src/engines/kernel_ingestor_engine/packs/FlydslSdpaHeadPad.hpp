@@ -79,8 +79,9 @@
  *   tokens, so a sequence at `origin + length > B * S` would be written past it. Only the sides
  *   whose lengths the graph gives are rebased -- with `seq_len_kv` alone (`seqused_k`) K and V,
  *   with `seq_len_q` as well Q and O too; a side without lengths keeps its table, copied as the
- *   table's difference says, so its origins plus lengths must stay within `B * S` tokens. A rebased operand's copy in gathers each sequence from its table
- *   entry to `b * S`, and its copy back reverses that. The padded graph packs each rebased
+ *   table's difference says, so its origins plus lengths must stay within `B * S` tokens. A rebased
+ *   operand's copy in gathers each sequence from its table entry to `b * S`, and its copy back
+ *   reverses that. The padded graph packs each rebased
  *   operand through a compact token table `[0, S, ..., B * S]`, a tensor it adds under a new
  *   uid (one per distinct original table and sequence extent: Q and K sharing a table with
  *   different extents get two) that the first copy through it writes into the workspace, and the

@@ -29,6 +29,7 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/FlydslRmsNormTestGraphs.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
 
 /**
@@ -521,101 +522,30 @@ const int64_t* tryGetIntegerField(const MetadataValues& values, const char* fiel
     return it == values.end() ? nullptr : std::get_if<int64_t>(&it->second);
 }
 
-/// The kernel @p kernel of @p pack as the engine's matchers read it, promoted from the loaded
-/// descriptors. A kernel may narrow the arch list its pack claims but never reach outside it,
-/// so an empty list on the kernel means "the pack's".
-template <typename Pack, typename Kernel>
-KernelDefinition definitionOf(const Pack& pack, const Kernel& kernel)
+/// The graph-set axes of one engine's census beyond the ones every RDNA-family kernel match
+/// branches on (dtype, head_dim, head_dim_v, has_sink, has_dropout, which every census sweeps in
+/// full). Each engine lists the values its own matchers tell apart; the constant that defines a
+/// list says why the values left out add no candidate set.
+struct SweepAxes
 {
-    return KernelDefinition{kernel.id,
-                            pack.id,
-                            pack.dispatchId,
-                            kernel.source,
-                            kernel.metadata,
-                            kernel.priority,
-                            kernel.arch.empty() ? pack.arch : kernel.arch,
-                            kernel.originDirectory,
-                            kernel.name,
-                            kernel.treeRoot,
-                            kernel.sources,
-                            nullptr,
-                            nullptr};
-}
-
-/// The first pair of @p kernels (the candidates of one graph) whose tuples of @p knobs are
-/// equal, as "name and name"; nullopt when every tuple is unique.
-///
-/// The predicate of GenericPlanBuilder's enumeration ("Ambiguous enrolled knob tuple"): two
-/// candidates with the same value of every enrolled knob cannot be told apart by an
-/// EngineVariant's knob settings. A kernel enters with the knobs it carries.
-std::optional<std::string> ambiguousKnobTuple(const std::vector<const KernelDefinition*>& kernels,
-                                              const std::vector<std::string>& knobs)
-{
-    std::map<std::vector<std::pair<std::string, MetadataValue>>, std::string> identities;
-    for(const auto* kernel : kernels)
-    {
-        std::vector<std::pair<std::string, MetadataValue>> tuple;
-        for(const auto& knob : knobs)
-        {
-            const auto found = kernel->metadata.find(knob);
-            if(found != kernel->metadata.end())
-            {
-                tuple.emplace_back(knob, found->second);
-            }
-        }
-        const auto inserted = identities.emplace(std::move(tuple), kernel->name);
-        if(!inserted.second)
-        {
-            return inserted.first->second + " and " + kernel->name;
-        }
-    }
-    return std::nullopt;
-}
-
-/// The bias of kind @p kind (0 none, 1 packed in the query dtype, 2 packed FLOAT, 3 keys not
-/// contiguous, 4 broadcast along the keys) on @p spec. The FLOAT bias declares the 32-byte base
-/// alignment the aiw kernels' vector load of it needs.
-void setCensusBias(SdpaGraphSpec& spec, int kind)
-{
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-
-    spec.withBias = kind != 0;
-    const auto sq = spec.seqLenQ;
-    const auto skv = spec.seqLenKv;
-    switch(kind)
-    {
-    case 1:
-        spec.biasDataType = spec.dataType;
-        break;
-    case 2:
-        spec.biasDataType = DataType::FLOAT;
-        spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 32;
-        break;
-    case 3:
-        spec.biasDataType = spec.dataType;
-        spec.biasDims = {1, 1, sq, skv};
-        spec.biasStrides = {2 * sq * skv, 2 * sq * skv, 2 * skv, 2};
-        break;
-    case 4:
-        spec.biasDataType = spec.dataType;
-        spec.biasDims = {1, 1, sq, 1};
-        spec.biasStrides = {sq, sq, 1, 1};
-        break;
-    default:
-        break;
-    }
-}
+    /// (query length, key length) pairs.
+    std::vector<std::pair<int64_t, int64_t>> lengths;
+    /// The K/V head counts, against 8 query heads.
+    std::vector<int64_t> kvHeads;
+    std::vector<SdpaMask> masks;
+    /// setCensusBias kinds.
+    std::vector<int> biasKinds;
+};
 
 /// Per census arch, every pair of candidates (the kernels @p matchers' graph and kernel matchers
 /// both admit) of one graph has distinct values of the UED's knobs; and every kernel of the shard
 /// is a candidate of some graph, so the sweep leaves no object unchecked. Over the graph set of
 /// the knob census: f16, bf16 and f32; the head dims of a fixed ladder and of the shipped
-/// objects, each within 8 of them, up to 640; a V head dim equal to Q/K's or one of 32 to 512;
-/// every mask kind; aligned and unaligned key lengths, with and without a diagonal offset, and
-/// decode-sized query lengths; MHA and grouped heads; no bias, a packed bias in the query dtype
-/// and in FLOAT, a bias with non-contiguous keys and one broadcast along the keys; a sink;
-/// dropout.
-void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
+/// objects, each within 8 of them, up to 640; a V head dim equal to Q/K's or one of 32 to 512; a
+/// sink; dropout; and the @p axes of the engine: mask kinds, query and key lengths, K/V head
+/// counts and bias kinds (none, packed in the query dtype and in FLOAT, with non-contiguous keys,
+/// broadcast along the keys).
+void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const SweepAxes& axes)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
@@ -662,20 +592,6 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
 
     const std::array<std::pair<const char*, DataType>, 3> dtypes
         = {{{"f16", DataType::HALF}, {"bf16", DataType::BFLOAT16}, {"f32", DataType::FLOAT}}};
-    const std::array<SdpaMask, 4> masks = {SdpaMask::NONE,
-                                           SdpaMask::TOP_LEFT_CAUSAL,
-                                           SdpaMask::BOTTOM_RIGHT_CAUSAL,
-                                           SdpaMask::SLIDING_WINDOW};
-    const std::array<std::pair<int64_t, int64_t>, 10> lengths = {{{256, 256},
-                                                                  {128, 256},
-                                                                  {256, 252},
-                                                                  {256, 100},
-                                                                  {256, 334},
-                                                                  {1, 256},
-                                                                  {1, 252},
-                                                                  {1, 1000},
-                                                                  {4, 256},
-                                                                  {16, 334}}};
 
     // Resolved once: each lookup copies the registered function and builds its name string.
     const auto graphMatch = graphMatcher(matchers);
@@ -692,13 +608,13 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
             const std::set<int64_t> valueHeadDims = {headDim, 32, 64, 128, 256, 512};
             for(const int64_t valueHeadDim : valueHeadDims)
             {
-                for(const auto mask : masks)
+                for(const auto mask : axes.masks)
                 {
-                    for(const auto& [seqLenQ, seqLenKv] : lengths)
+                    for(const auto& [seqLenQ, seqLenKv] : axes.lengths)
                     {
-                        for(const int64_t kvHeads : {int64_t{2}, int64_t{8}})
+                        for(const int64_t kvHeads : axes.kvHeads)
                         {
-                            for(int bias = 0; bias < 5; ++bias)
+                            for(const int bias : axes.biasKinds)
                             {
                                 for(const bool sink : {false, true})
                                 {
@@ -723,7 +639,7 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
                                         {
                                             setDropout(spec, 0.1F);
                                         }
-                                        setCensusBias(spec, bias);
+                                        setCensusBias(spec, bias, true);
 
                                         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec),
                                                                    properties);
@@ -789,6 +705,51 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
                                   << report.str();
 }
 
+// The axes of each engine's graph set. All three engines share the graph match
+// (flydslSdpaRdnaGraphMatchesFor), whose checks on these axes are accept-or-decline, and a
+// declined graph has no candidates; the kernel matchers decide which candidate set an accepted
+// graph has, and each list below holds the values they tell apart.
+//
+// Mask kinds: the RDNA and decode kernel matches read the mask as the `causal` token alone
+// (right bound >= 0, familyMatches), so NONE and one causal kind stand for all four kinds; the
+// window bounds and the diagonal alignment travel to dispatch as tokens. The aiw kernel match
+// reads whether any bound applies (needsMask) and, for padded or packed graphs only
+// (maskServesEverySequence), which kind; the set has no padded or packed graph. NONE and one
+// causal kind stand for all four there as well.
+//
+// K/V head counts: the prefill and aiw kernel matches see the head counts only through the grid
+// (heads) and the graph match's divisibility check, which 8 over 2 and 8 over 8 both pass. The
+// decode kernel match packs the GQA group into its row tile (decodeServes, decodeRowTiles), so
+// it keeps both.
+//
+// Lengths: the prefill kernel match reads them only through the launch grid and the 32-bit extents
+// of the K, V and bias slices (candidateGrid, kvSliceFits), none of which the set's lengths
+// approach, so one pair stands for all. The aiw kernel match reads the key length through a bias
+// whose rows must start on an 8-element boundary unless the object is key-strided
+// (flydslSdpaAiwKernelMatches): one aligned and one unaligned key length. The decode kernel match
+// reads the query length through its row tile and the key length through the splits and the
+// bias reach (decodeServes, decodeSplits, decodeBiasFits), so it keeps all of them.
+//
+// Bias kinds: the prefill kernel match reads a bias as absent, or present in the query dtype or
+// FLOAT (bias_q), so kinds 0 to 2; the layout (kinds 3 and 4) is dispatch's. The aiw kernel match
+// also reads whether the key axis is contiguous (kinds 3 and 4 need a key-strided object), and
+// the decode kernel match reads the layout through decodeBiasFits, so both keep all five.
+const std::vector<std::pair<int64_t, int64_t>> DECODE_LENGTHS = {{256, 256},
+                                                                 {128, 256},
+                                                                 {256, 252},
+                                                                 {256, 100},
+                                                                 {256, 334},
+                                                                 {1, 256},
+                                                                 {1, 252},
+                                                                 {1, 1000},
+                                                                 {4, 256},
+                                                                 {16, 334}};
+const std::vector<SdpaMask> CAUSAL_OR_NOT = {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL};
+
+const SweepAxes RDNA_AXES{{{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}};
+const SweepAxes AIW_AXES{{{256, 256}, {256, 252}}, {2}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
+const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
+
 /// The knob census of the three engines of the RDNA kernel family, which share one graph builder:
 /// per arch, the candidates of every graph of the set have distinct knob tuples, as the plan
 /// builder's enumeration requires. One suite per engine, because each registration pins its own
@@ -796,17 +757,17 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers)
 /// (HKP_PACK_test_categories_external.yaml).
 TEST(TestFlydslSdpaRdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA);
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA, RDNA_AXES);
 }
 
 TEST(TestFlydslSdpaRdnaDecodeKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE);
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE, DECODE_AXES);
 }
 
 TEST(TestFlydslSdpaAiwKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_AIW);
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_AIW, AIW_AXES);
 }
 
 } // namespace
