@@ -2649,6 +2649,36 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     memcpy(buf, &mode, sizeof(uint32_t));
                 }
                 break;
+            case ROCBLASLT_MATMUL_DESC_C_SCALE_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid scaleC buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->scaleC, sizeof(void*));
+                break;
+            case ROCBLASLT_MATMUL_DESC_D_SCALE_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid scaleD buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->scaleD, sizeof(void*));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid scaleAux buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->scaleE, sizeof(void*));
+                break;
             case ROCBLASLT_MATMUL_DESC_POINTER_MODE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
@@ -2668,6 +2698,36 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->bias_type, sizeof(int32_t));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid e buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->e, sizeof(void*));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes < sizeof(int64_t))
+                {
+                    log_error(__func__, "invalid lde buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->lde, sizeof(int64_t));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes < sizeof(int64_t))
+                {
+                    log_error(__func__, "invalid stride_e buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->stride_e, sizeof(int64_t));
                 break;
             case ROCBLASLT_MATMUL_DESC_AMAX_D_POINTER:
                 if(sizeWritten)
@@ -2718,6 +2778,26 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->compute_input_typeB, sizeof(int32_t));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(float);
+                if(sizeInBytes < sizeof(float))
+                {
+                    log_error(__func__, "invalid act arg0 buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->act0, sizeof(float));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(float);
+                if(sizeInBytes < sizeof(float))
+                {
+                    log_error(__func__, "invalid act arg1 buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->act1, sizeof(float));
                 break;
             case ROCBLASLT_MATMUL_DESC_SM_COUNT_TARGET:
                 if(sizeWritten)
