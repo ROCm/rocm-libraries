@@ -3748,6 +3748,33 @@ class TestNewTargetIntrinsics(unittest.TestCase):
             r"  br i1 \3, label %flag\.done\.\d+, label %\1\n",
         )
 
+    @arch_specific(("gfx950",), reason=_SAME_IR)
+    def test_global_flag_wait_eq_monotonic_is_a_relaxed_spin_loop(self):
+        def build(b):
+            flags = self._flag_kernel(b)
+            b.global_flag_wait_eq(
+                flags, b.const_i32(2), b.const_i32(1), ordering="monotonic"
+            )
+
+        ll = self._lower("flagwtmono", build)
+        self.assertRegex(
+            ll,
+            r"(?s)br label %(flag\.wait\.\d+)\n\1:\n"
+            r"  (%flag\.\d+) = load atomic i32, ptr addrspace\(1\) %gep\.\d+ "
+            r'syncscope\("agent"\) monotonic, align 4\n'
+            r"  (%flag\.hit\.\d+) = icmp eq i32 \2, 1\n"
+            r"  br i1 \3, label %flag\.done\.\d+, label %\1\n",
+        )
+        self.assertNotIn("acquire", ll)
+
+    def test_global_flag_wait_eq_rejects_an_unknown_ordering(self):
+        b = self._builder("flagwtbadorder")
+        flags = self._flag_kernel(b)
+        with self.assertRaisesRegex(ValueError, "unknown flag wait ordering"):
+            b.global_flag_wait_eq(
+                flags, b.const_i32(0), b.const_i32(1), ordering="release"
+            )
+
     def test_flag_ops_lower_to_hip_atomics(self):
         from rocke.core.lower_hip import lower_kernel_to_hip
 

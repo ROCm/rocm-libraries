@@ -139,3 +139,11 @@ __all__ = [
     "tune",
     "tune_candidate",
 ]
+
+# Wire this package's search engine into the helpers-layer Autotuner's
+# ``strategy=`` registry (platform/AGENTS.md's layout puts helpers below
+# dispatch, so ``rocke.helpers.autotune`` cannot import this package itself).
+from ....helpers.autotune import register_search_engine  # noqa: E402
+
+register_search_engine(Budget, flatten_spec, search_configs)
+del register_search_engine

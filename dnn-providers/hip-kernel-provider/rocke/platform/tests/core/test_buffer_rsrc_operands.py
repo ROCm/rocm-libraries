@@ -148,3 +148,44 @@ def test_the_hip_lowering_keeps_an_i32_num_bytes_and_a_constant_space_pointer(
         "__builtin_amdgcn_make_buffer_rsrc((void*)X, /*stride=*/(short)0, "
         "/*num_records=*/(int)n, " in hip
     )
+
+
+# -- word3: an explicit per-resource DWORD3 overrides the target's default ---
+
+_WORD3_OVERRIDE = 0x00020000  # hipBLASLt's / CK's gfx94x/gfx950 DATA_FORMAT value
+
+
+def _rsrc_kernel_word3(name, *, word3):
+    """Like ``_rsrc_kernel`` but passes ``word3`` through to ``buffer_rsrc``."""
+    b = IRBuilder(name)
+    x = b.param("X", PtrType(F32, "global"))
+    y = b.param("Y", PtrType(F32, "global"))
+    n = b.param("n", I32)
+    rsrc = b.buffer_rsrc(x, n, word3=word3)
+    value = b.buffer_load_vN(rsrc, b.const_i32(0), b.const_i32(0), F32, 1)
+    b.global_store(y, b.const_i32(0), b.vec_extract(value, 0))
+    b.ret()
+    return b.kernel
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
+def test_word3_override_replaces_the_default_in_the_llvm_lowering(flavor, engine):
+    kernel = _rsrc_kernel_word3("rsrc_word3", word3=_WORD3_OVERRIDE)
+    ir = lower_with_engine(kernel, ARCH, engine=engine, llvm_flavor=flavor)
+    assert f"i32 {_WORD3_OVERRIDE})" in ir
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_word3_override_replaces_the_default_in_the_hip_lowering(engine):
+    kernel = _rsrc_kernel_word3("rsrc_word3_hip", word3=_WORD3_OVERRIDE)
+    hip = lower_hip_with_engine(kernel, ARCH, engine=engine)
+    assert f"/*flags=*/(int)0x{_WORD3_OVERRIDE:08X});" in hip
+
+
+def test_word3_rejects_a_value_outside_u32_range():
+    b = IRBuilder("rsrc_word3_bad")
+    x = b.param("X", PtrType(F32, "global"))
+    n = b.const_i32(0)
+    with pytest.raises(ValueError, match="word3 must be a u32"):
+        b.buffer_rsrc(x, n, word3=1 << 32)

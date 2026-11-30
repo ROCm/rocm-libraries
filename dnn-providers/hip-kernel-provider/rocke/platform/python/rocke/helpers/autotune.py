@@ -77,9 +77,46 @@ __all__ = [
     "AutotuneKey",
     "AutotuneResult",
     "Autotuner",
+    "SearchEngine",
     "autotune_sweep",
     "make_autotune_key",
+    "register_search_engine",
 ]
+
+
+@dataclass(frozen=True)
+class SearchEngine:
+    """The three callables ``Autotuner``'s ``strategy=`` search needs from
+    :mod:`rocke.dispatch.tuning.search`.
+
+    ``helpers`` sits below ``dispatch`` (see ``platform/AGENTS.md``'s layout),
+    so this module cannot import that package itself. ``dispatch.tuning.search``
+    calls :func:`register_search_engine` with its own ``Budget``, ``flatten_spec``
+    and ``search_configs`` at import time instead -- the dependency points the
+    one way the layering allows, dispatch wiring itself into the registry
+    helpers exposes.
+    """
+
+    budget_cls: Callable[..., Any]
+    flatten_spec: Callable[[Any, str], Dict[str, object]]
+    search_configs: Callable[..., Any]
+
+
+_SEARCH_ENGINE: Optional[SearchEngine] = None
+
+
+def register_search_engine(
+    budget_cls: Callable[..., Any],
+    flatten_spec: Callable[[Any, str], Dict[str, object]],
+    search_configs: Callable[..., Any],
+) -> None:
+    """Register the search engine a ``strategy=`` :class:`Autotuner` uses.
+
+    Called by ``rocke.dispatch.tuning.search`` at import time. A process that
+    never imports that package (no strategy search requested) never needs it.
+    """
+    global _SEARCH_ENGINE
+    _SEARCH_ENGINE = SearchEngine(budget_cls, flatten_spec, search_configs)
 
 
 @dataclass(frozen=True)
@@ -456,9 +493,18 @@ class Autotuner:
     def _search(
         self, bench: Callable[[AutotuneConfig], float], runtime_args: dict[str, Any]
     ) -> tuple[AutotuneConfig, list[AutotuneResult]]:
-        """Search the config list with ``self.strategy`` (lazy import: the
-        search engine lives in the dispatch layer)."""
-        from ..dispatch.tuning.search import Budget, flatten_spec, search_configs
+        """Search the config list with ``self.strategy`` (the search engine
+        lives in the dispatch layer; see :func:`register_search_engine`)."""
+        if _SEARCH_ENGINE is None:
+            raise RuntimeError(
+                "Autotuner: strategy search needs rocke.dispatch.tuning.search "
+                "imported first (it registers the search engine on import)"
+            )
+        Budget, flatten_spec, search_configs = (
+            _SEARCH_ENGINE.budget_cls,
+            _SEARCH_ENGINE.flatten_spec,
+            _SEARCH_ENGINE.search_configs,
+        )
 
         budget = self.budget or max(8, math.ceil(len(self.configs) / 4))
         budget = min(int(budget), len(self.configs))
