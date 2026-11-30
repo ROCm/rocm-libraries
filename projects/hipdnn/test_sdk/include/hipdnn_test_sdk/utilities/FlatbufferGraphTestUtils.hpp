@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
@@ -35,6 +37,18 @@ inline flatbuffers::FlatBufferBuilder createEmptyValidGraph()
         &tensorAttributes,
         &nodes);
     builder.Finish(graphOffset);
+    return builder;
+}
+
+/// Unpacks a serialized graph, applies `mutate(GraphT&)`, and re-serializes the result.
+template <typename Mutate>
+flatbuffers::FlatBufferBuilder mutateGraph(const flatbuffers::FlatBufferBuilder& source,
+                                           Mutate&& mutate)
+{
+    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(source.GetBufferPointer());
+    mutate(*graph);
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateGraph(builder, graph.get()));
     return builder;
 }
 
@@ -1937,10 +1951,13 @@ inline flatbuffers::FlatBufferBuilder
                              bool withEpilogue = false,
                              bool swapDequantOrder = false,
                              hipdnn_flatbuffers_sdk::data_objects::DataType xTypeB
-                             = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
+                             = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
+                             const std::vector<int64_t>& scaleAStridesIn = {},
+                             const std::vector<int64_t>& scaleBStridesIn = {})
 {
     // B's input type defaults to A's (xType); pass xTypeB to build a mixed A/B
-    // graph (e.g. FP8 OCP A + FP4 B), which the MX path supports.
+    // graph (e.g. FP8 OCP A + FP4 B), which the MX path supports. Scale strides
+    // default to row-major; pass scaleAStridesIn/scaleBStridesIn to override.
     const auto effectiveXTypeB
         = (xTypeB == hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET) ? xType : xTypeB;
 
@@ -1949,7 +1966,7 @@ inline flatbuffers::FlatBufferBuilder
         tensorAttributes;
 
     // Row-major contiguous strides for a shape; used for the derived virtual dequant
-    // outputs and the scale tensors, whose strides no test varies.
+    // outputs and, unless overridden, the scale tensors.
     const auto rowMajorStrides = [](const std::vector<int64_t>& dims) {
         std::vector<int64_t> strides(dims.size(), 1);
         for(size_t i = dims.size() - 1; i > 0; --i)
@@ -1967,7 +1984,8 @@ inline flatbuffers::FlatBufferBuilder
         builder, xAUid, "x_a", xType, &xAStrides, &xADims));
 
     // A scale (non-virtual)
-    const std::vector<int64_t> scaleAStrides = rowMajorStrides(scaleADims);
+    const std::vector<int64_t> scaleAStrides
+        = scaleAStridesIn.empty() ? rowMajorStrides(scaleADims) : scaleAStridesIn;
     const int64_t scaleAUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, scaleAUid, "scale_a", scaleAType, &scaleAStrides, &scaleADims));
@@ -1990,7 +2008,8 @@ inline flatbuffers::FlatBufferBuilder
         builder, xBUid, "x_b", effectiveXTypeB, &xBStrides, &xBDims));
 
     // B scale (non-virtual)
-    const std::vector<int64_t> scaleBStrides = rowMajorStrides(scaleBDims);
+    const std::vector<int64_t> scaleBStrides
+        = scaleBStridesIn.empty() ? rowMajorStrides(scaleBDims) : scaleBStridesIn;
     const int64_t scaleBUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, scaleBUid, "scale_b", scaleBType, &scaleBStrides, &scaleBDims));
@@ -2730,7 +2749,8 @@ inline flatbuffers::FlatBufferBuilder
                                     std::optional<float> swishBeta = std::nullopt,
                                     hipdnn_flatbuffers_sdk::data_objects::DataType dataType
                                     = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-                                    std::optional<float> reluLowerClipSlope = std::nullopt)
+                                    std::optional<float> reluLowerClipSlope = std::nullopt,
+                                    bool biasInFirstOperand = false)
 {
     flatbuffers::FlatBufferBuilder builder;
 
@@ -2794,8 +2814,8 @@ inline flatbuffers::FlatBufferBuilder
             flatbuffers::nullopt,
             flatbuffers::nullopt,
             flatbuffers::nullopt,
-            cMatmulTensorUid,
-            biasTensorUid,
+            biasInFirstOperand ? biasTensorUid : cMatmulTensorUid,
+            biasInFirstOperand ? cMatmulTensorUid : biasTensorUid,
             flatbuffers::nullopt,
             cBiasTensorUid);
         nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -2841,6 +2861,15 @@ inline flatbuffers::FlatBufferBuilder
     return builder;
 }
 
+/// Which sides of an SDPA forward graph carry a cumulative sequence length tensor.
+enum class CuSeqLenSides
+{
+    NONE,
+    Q,
+    KV,
+    BOTH,
+};
+
 inline flatbuffers::FlatBufferBuilder
     createValidSdpaFwdGraph(const std::vector<int64_t>& qDims,
                             const std::vector<int64_t>& qStrides,
@@ -2860,7 +2889,8 @@ inline flatbuffers::FlatBufferBuilder
                             bool causalMask = false,
                             bool overrideShapeEnabled = false,
                             hipdnn_flatbuffers_sdk::data_objects::DataType mmaCoreMode
-                            = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
+                            = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
+                            CuSeqLenSides cuSeqLenSides = CuSeqLenSides::NONE)
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
@@ -2936,6 +2966,35 @@ inline flatbuffers::FlatBufferBuilder
         statsUid = flatbuffers::Optional<int64_t>(stUid);
     }
 
+    flatbuffers::Optional<int64_t> cuSeqLenQUid = flatbuffers::nullopt;
+    flatbuffers::Optional<int64_t> cuSeqLenKvUid = flatbuffers::nullopt;
+    const bool withCuSeqLenQ
+        = cuSeqLenSides == CuSeqLenSides::Q || cuSeqLenSides == CuSeqLenSides::BOTH;
+    const bool withCuSeqLenKv
+        = cuSeqLenSides == CuSeqLenSides::KV || cuSeqLenSides == CuSeqLenSides::BOTH;
+    // cu_seq_len_q / cu_seq_len_kv: INT32 [batch + 1, 1, 1, 1]
+    const std::vector<int64_t> cuSeqLenDims = {qDims[0] + 1, 1, 1, 1};
+    const std::vector<int64_t> cuSeqLenStrides = {1, 1, 1, 1};
+    const auto addCuSeqLen
+        = [&](bool enabled, const char* name, flatbuffers::Optional<int64_t>& uidOut) {
+              if(!enabled)
+              {
+                  return;
+              }
+              const auto cuUid = uid++;
+              tensorAttributes.push_back(
+                  hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+                      builder,
+                      cuUid,
+                      name,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
+                      &cuSeqLenStrides,
+                      &cuSeqLenDims));
+              uidOut = flatbuffers::Optional<int64_t>(cuUid);
+          };
+    addCuSeqLen(withCuSeqLenQ, "cu_seq_len_q", cuSeqLenQUid);
+    addCuSeqLen(withCuSeqLenKv, "cu_seq_len_kv", cuSeqLenKvUid);
+
     auto sdpaAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateSdpaAttributes(
         builder,
         qUid,
@@ -2977,7 +3036,10 @@ inline flatbuffers::FlatBufferBuilder
         flatbuffers::nullopt, // right_bound
         flatbuffers::nullopt, // max_seq_len_kv
         hipdnn_flatbuffers_sdk::data_objects::DiagonalAlignment::TOP_LEFT,
-        mmaCoreMode);
+        mmaCoreMode,
+        hipdnn_flatbuffers_sdk::data_objects::AttentionImplementation::AUTO,
+        cuSeqLenQUid,
+        cuSeqLenKvUid);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -3021,7 +3083,8 @@ inline flatbuffers::FlatBufferBuilder
                             bool causalMask = false,
                             bool overrideShapeEnabled = false,
                             hipdnn_flatbuffers_sdk::data_objects::DataType mmaCoreMode
-                            = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET)
+                            = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
+                            CuSeqLenSides cuSeqLenSides = CuSeqLenSides::NONE)
 {
     return createValidSdpaFwdGraph(qDims,
                                    qStrides,
@@ -3040,7 +3103,8 @@ inline flatbuffers::FlatBufferBuilder
                                    paddingMask,
                                    causalMask,
                                    overrideShapeEnabled,
-                                   mmaCoreMode);
+                                   mmaCoreMode,
+                                   cuSeqLenSides);
 }
 
 inline flatbuffers::FlatBufferBuilder createValidBlockScaleQuantizeGraph(
@@ -3413,52 +3477,136 @@ inline flatbuffers::FlatBufferBuilder createValidCustomOpGraph()
     return builder;
 }
 
-inline flatbuffers::FlatBufferBuilder createValidReductionGraph()
+// One of the two tensors of a single-node reduction graph built by createReductionGraph().
+struct ReductionTensorSpec
 {
+    // A dense, non-virtual tensor that is part of the graph.
+    static ReductionTensorSpec
+        dense(int64_t uid, std::vector<int64_t> dims, std::vector<int64_t> strides)
+    {
+        ReductionTensorSpec tensor;
+        tensor.uid = uid;
+        tensor.dims = std::move(dims);
+        tensor.strides = std::move(strides);
+        return tensor;
+    }
+
+    int64_t uid = 0;
+    std::vector<int64_t> dims;
+    // nullopt leaves the strides field out of the flatbuffer.
+    std::optional<std::vector<int64_t>> strides;
+    bool isVirtual = false;
+    bool isRuntimePassByValue = false;
+    // A value baked into the graph (TensorValue::Float32Value); nullopt writes no value.
+    std::optional<float> bakedValue;
+    std::optional<int64_t> raggedOffsetTensorUid;
+    // false leaves the tensor out of the graph, so the node's reference to `uid` dangles.
+    bool inGraph = true;
+};
+
+// Configuration for a single-node ReductionAttributes graph. The defaults describe a valid graph:
+// an fp32 ADD over the H and W axes of a packed NCHW tensor.
+struct ReductionGraphSpec
+{
+    static constexpr int64_t X_UID = 1;
+    static constexpr int64_t Y_UID = 2;
+
+    // `mode` over the axes where `yDims` is 1, with packed strides on both tensors.
+    static ReductionGraphSpec packed(hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode,
+                                     const std::vector<int64_t>& xDims,
+                                     const std::vector<int64_t>& yDims,
+                                     hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+                                     = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+    {
+        ReductionGraphSpec spec;
+        spec.mode = mode;
+        spec.x.dims = xDims;
+        spec.x.strides = hipdnn_data_sdk::utilities::generateStrides(xDims);
+        spec.y.dims = yDims;
+        spec.y.strides = hipdnn_data_sdk::utilities::generateStrides(yDims);
+        spec.dataType = dataType;
+        return spec;
+    }
+
+    // The data type of y: yDataType when set, otherwise the same as x.
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputDataType() const
+    {
+        return yDataType.value_or(dataType);
+    }
+
+    hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode
+        = hipdnn_flatbuffers_sdk::data_objects::ReductionMode::ADD;
+    ReductionTensorSpec x = ReductionTensorSpec::dense(X_UID, {2, 3, 4, 5}, {60, 20, 5, 1});
+    ReductionTensorSpec y = ReductionTensorSpec::dense(Y_UID, {2, 3, 1, 1}, {3, 1, 1, 1});
+    // The data type of x, and of y unless yDataType overrides it.
+    hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> yDataType;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    bool isDeterministic = false;
+    bool overrideShapeEnabled = false;
+};
+
+// Builds a single-node ReductionAttributes graph from `spec`; the default spec is the valid graph
+// ReductionGraphSpec describes. Graph tensor uids are unique, so an in-place spec
+// (y.uid == x.uid) emits the x tensor only, and the node references it twice.
+inline flatbuffers::FlatBufferBuilder createReductionGraph(const ReductionGraphSpec& spec = {})
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+
     flatbuffers::FlatBufferBuilder builder;
-    std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
-        tensorAttributes;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensorAttributes;
 
-    const std::vector<int64_t> inDims = {4, 8};
-    const std::vector<int64_t> inStrides = {8, 1};
-    const std::vector<int64_t> outDims = {1, 8};
-    const std::vector<int64_t> outStrides = {8, 1};
+    const auto addTensor
+        = [&](const ReductionTensorSpec& tensor, const char* name, data_objects::DataType type) {
+              if(!tensor.inGraph)
+              {
+                  return;
+              }
+              const data_objects::Float32Value bakedValue(tensor.bakedValue.value_or(0.0f));
+              tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(
+                  builder,
+                  tensor.uid,
+                  name,
+                  type,
+                  tensor.strides.has_value() ? &tensor.strides.value() : nullptr,
+                  &tensor.dims,
+                  tensor.isVirtual,
+                  tensor.bakedValue.has_value() ? data_objects::TensorValue::Float32Value
+                                                : data_objects::TensorValue::NONE,
+                  tensor.bakedValue.has_value() ? builder.CreateStruct(bakedValue).Union()
+                                                : flatbuffers::Offset<void>(),
+                  tensor.isRuntimePassByValue,
+                  tensor.raggedOffsetTensorUid));
+          };
 
-    tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder,
-        1,
-        "input",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        &inStrides,
-        &inDims));
-    tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder,
-        2,
-        "output",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        &outStrides,
-        &outDims));
+    addTensor(spec.x, "x", spec.dataType);
+    if(spec.y.uid != spec.x.uid)
+    {
+        addTensor(spec.y, "y", spec.outputDataType());
+    }
 
-    auto reductionAttr = hipdnn_flatbuffers_sdk::data_objects::CreateReductionAttributes(
-        builder, hipdnn_flatbuffers_sdk::data_objects::ReductionMode::ADD, 1, 2);
+    const auto reductionAttributes = data_objects::CreateReductionAttributes(
+        builder, spec.mode, spec.x.uid, spec.y.uid, spec.isDeterministic);
 
-    std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
-        builder,
-        "reduction",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ReductionAttributes,
-        reductionAttr.Union()));
+    const std::vector<flatbuffers::Offset<data_objects::Node>> nodes{
+        data_objects::CreateNodeDirect(builder,
+                                       "reduction",
+                                       spec.computeDataType,
+                                       data_objects::NodeAttributes::ReductionAttributes,
+                                       reductionAttributes.Union())};
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
-        builder,
-        "test",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        &tensorAttributes,
-        &nodes);
-    builder.Finish(graphOffset);
+    const auto graph = data_objects::CreateGraphDirect(builder,
+                                                       "test",
+                                                       data_objects::DataType::FLOAT,
+                                                       data_objects::DataType::FLOAT,
+                                                       data_objects::DataType::FLOAT,
+                                                       &tensorAttributes,
+                                                       &nodes,
+                                                       flatbuffers::nullopt,
+                                                       spec.overrideShapeEnabled);
+    builder.Finish(graph);
     return builder;
 }
 
@@ -3535,6 +3683,208 @@ inline flatbuffers::FlatBufferBuilder
         &tensorAttributes,
         &nodes);
     builder.Finish(graphOffset);
+    return builder;
+}
+
+// A tensor of a ResampleFwdGraphSpec.
+struct ResampleFwdTensorSpec
+{
+    // A dense, non-virtual tensor that is part of the graph.
+    static ResampleFwdTensorSpec dense(int64_t uid,
+                                       std::vector<int64_t> dims,
+                                       std::vector<int64_t> strides,
+                                       hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+                                       = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+    {
+        ResampleFwdTensorSpec tensor;
+        tensor.uid = uid;
+        tensor.dims = std::move(dims);
+        tensor.strides = std::move(strides);
+        tensor.dataType = dataType;
+        return tensor;
+    }
+
+    int64_t uid = 0;
+    std::vector<int64_t> dims;
+    // nullopt leaves the strides field out of the flatbuffer.
+    std::optional<std::vector<int64_t>> strides;
+    hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    bool isVirtual = false;
+    bool isRuntimePassByValue = false;
+    std::optional<int64_t> raggedOffsetTensorUid;
+    // false leaves the tensor out of the graph, so the node's reference to `uid` dangles.
+    bool inGraph = true;
+};
+
+// Configuration for a single-node ResampleFwdAttributes graph. The defaults describe a valid graph:
+// fp32 max pooling of a packed NCHW 2x3x6x6 tensor with a 3x3 window, stride 2 and padding 1
+// (NEG_INF_PAD) into 2x3x3x3, without an index.
+struct ResampleFwdGraphSpec
+{
+    static constexpr int64_t X_UID = 1;
+    static constexpr int64_t Y_UID = 2;
+    static constexpr int64_t INDEX_UID = 3;
+
+    // Pools `xDims` with `window`, `stride` and the same `padding` before and after every spatial
+    // dimension: packed channels-first X and Y of `dataType`, Y sized by the floor-mode formula, and
+    // NEG_INF_PAD for MAXPOOL or ZERO_PAD for the average modes. With `indexType`, the node
+    // generates an index into a packed channels-first tensor shaped like Y.
+    static ResampleFwdGraphSpec
+        packed(hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode,
+               const std::vector<int64_t>& xDims,
+               const std::vector<int64_t>& window,
+               const std::vector<int64_t>& stride,
+               const std::vector<int64_t>& padding,
+               hipdnn_flatbuffers_sdk::data_objects::DataType dataType
+               = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+               std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> indexType
+               = std::nullopt)
+    {
+        using hipdnn_data_sdk::utilities::generateStrides;
+
+        std::vector<int64_t> yDims{xDims.at(0), xDims.at(1)};
+        for(size_t i = 0; i + 2 < xDims.size(); ++i)
+        {
+            yDims.push_back((xDims[i + 2] + 2 * padding.at(i) - window.at(i)) / stride.at(i) + 1);
+        }
+
+        ResampleFwdGraphSpec spec;
+        spec.mode = mode;
+        spec.paddingMode = mode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
+                               ? hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD
+                               : hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD;
+        spec.x = ResampleFwdTensorSpec::dense(X_UID, xDims, generateStrides(xDims), dataType);
+        spec.y = ResampleFwdTensorSpec::dense(Y_UID, yDims, generateStrides(yDims), dataType);
+        if(indexType.has_value())
+        {
+            spec.index = ResampleFwdTensorSpec::dense(
+                INDEX_UID, yDims, generateStrides(yDims), indexType.value());
+            spec.generateIndex = true;
+        }
+        spec.window = window;
+        spec.stride = stride;
+        spec.setPadding(padding);
+        return spec;
+    }
+
+    // Gives X and Y packed channels-last strides (NHWC, NDHWC). The index keeps its strides.
+    void makeChannelsLast()
+    {
+        using hipdnn_data_sdk::utilities::generateStrides;
+        using hipdnn_data_sdk::utilities::strideOrderNhwc;
+        x.strides = generateStrides(x.dims, strideOrderNhwc(x.dims.size()));
+        y.strides = generateStrides(y.dims, strideOrderNhwc(y.dims.size()));
+    }
+
+    // Sets the same padding before and after every spatial dimension.
+    void setPadding(const std::vector<int64_t>& padding)
+    {
+        prePadding = padding;
+        postPadding = padding;
+    }
+
+    hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode
+        = hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL;
+    hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode
+        = hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD;
+    ResampleFwdTensorSpec x = ResampleFwdTensorSpec::dense(X_UID, {2, 3, 6, 6}, {108, 36, 6, 1});
+    ResampleFwdTensorSpec y = ResampleFwdTensorSpec::dense(Y_UID, {2, 3, 3, 3}, {27, 9, 3, 1});
+    // Sets the node's index_tensor_uid; nullopt leaves it unset.
+    std::optional<ResampleFwdTensorSpec> index;
+    // nullopt leaves the vector out of the node.
+    std::optional<std::vector<int64_t>> window = std::vector<int64_t>{3, 3};
+    std::optional<std::vector<int64_t>> stride = std::vector<int64_t>{2, 2};
+    std::optional<std::vector<int64_t>> prePadding = std::vector<int64_t>{1, 1};
+    std::optional<std::vector<int64_t>> postPadding = std::vector<int64_t>{1, 1};
+    std::optional<bool> generateIndex;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+    bool overrideShapeEnabled = false;
+    // Number of identical resample nodes in the graph.
+    uint32_t nodeCount = 1;
+};
+
+// Builds a ResampleFwdAttributes graph from `spec`. Graph tensor uids are unique, so a tensor
+// whose uid an earlier one already has is emitted once, and the node references it twice.
+inline flatbuffers::FlatBufferBuilder createResampleFwdGraph(const ResampleFwdGraphSpec& spec)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensorAttributes;
+    std::vector<int64_t> emittedUids;
+
+    const auto addTensor = [&](const ResampleFwdTensorSpec& tensor, const char* name) {
+        if(!tensor.inGraph
+           || std::find(emittedUids.begin(), emittedUids.end(), tensor.uid) != emittedUids.end())
+        {
+            return;
+        }
+        emittedUids.push_back(tensor.uid);
+        tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(
+            builder,
+            tensor.uid,
+            name,
+            tensor.dataType,
+            tensor.strides.has_value() ? &tensor.strides.value() : nullptr,
+            &tensor.dims,
+            tensor.isVirtual,
+            data_objects::TensorValue::NONE,
+            0,
+            tensor.isRuntimePassByValue,
+            tensor.raggedOffsetTensorUid));
+    };
+
+    addTensor(spec.x, "x");
+    addTensor(spec.y, "y");
+    if(spec.index.has_value())
+    {
+        addTensor(spec.index.value(), "index");
+    }
+
+    const auto optionalVector = [](const std::optional<std::vector<int64_t>>& values) {
+        return values.has_value() ? &values.value() : nullptr;
+    };
+    const auto indexUid = spec.index.has_value()
+                              ? ::flatbuffers::Optional<int64_t>(spec.index->uid)
+                              : ::flatbuffers::Optional<int64_t>(::flatbuffers::nullopt);
+
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    for(uint32_t i = 0; i < spec.nodeCount; ++i)
+    {
+        const auto attributes
+            = data_objects::CreateResampleFwdAttributesDirect(builder,
+                                                              spec.x.uid,
+                                                              spec.y.uid,
+                                                              indexUid,
+                                                              optionalVector(spec.prePadding),
+                                                              optionalVector(spec.postPadding),
+                                                              optionalVector(spec.stride),
+                                                              optionalVector(spec.window),
+                                                              spec.mode,
+                                                              spec.paddingMode,
+                                                              spec.generateIndex);
+
+        const auto name = "resample_fwd_" + std::to_string(i);
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           name.c_str(),
+                                           spec.computeDataType,
+                                           data_objects::NodeAttributes::ResampleFwdAttributes,
+                                           attributes.Union()));
+    }
+
+    const auto graph = data_objects::CreateGraphDirect(builder,
+                                                       "test",
+                                                       data_objects::DataType::FLOAT,
+                                                       data_objects::DataType::FLOAT,
+                                                       data_objects::DataType::FLOAT,
+                                                       &tensorAttributes,
+                                                       &nodes,
+                                                       flatbuffers::nullopt,
+                                                       spec.overrideShapeEnabled);
+    builder.Finish(graph);
     return builder;
 }
 

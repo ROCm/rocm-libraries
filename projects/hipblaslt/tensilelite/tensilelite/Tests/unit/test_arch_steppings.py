@@ -56,6 +56,7 @@ from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.Types import IsaInfo, IsaVersion
 from tensilelite.SolutionStructs.Naming import getKernelNameMin, getSolutionNameMin
 from tensilelite.SolutionStructs.Solution import Solution
+from tensilelite.SolutionStructs.Validators.MatrixInstruction import validateMIParameters
 from toolchain_test_helpers import (
     copy_isa_info_map,
     shared_assembler,
@@ -88,6 +89,9 @@ CAP_XCNT = "RequiresXCntForVolatileVMEM"
 CAP_ARB_STALL_OFFSET = "WmmaArbStallBitOffset"
 
 FP4_32X16_REASON = "does not support the fp4 32x16 matrix-instruction shape"
+UNSUPPORTED_32X16_F8F6F4 = (
+    "Invalid WMMA configuration: MatrixInstruction [32, 16, 128, 1] with input data types"
+)
 
 _PRISTINE_DEFAULT_SOLUTION = copy.deepcopy(dict(defaultSolution))
 
@@ -485,6 +489,12 @@ def _derive(iim, capsys, mi, **overrides):
     return sol, capsys.readouterr().out
 
 
+def _rejects_in_mi_validator(sol, iim, capsys):
+    """Run the standalone MatrixInstruction validator and return its rejection text."""
+    assert validateMIParameters(sol, iim, True) is False
+    return capsys.readouterr().out
+
+
 # =========================================================================== #
 # fp4 32x16 gating.
 # =========================================================================== #
@@ -559,37 +569,39 @@ MIXED_MAC_PARAMS = dict(
 )
 
 
-def test_mixed_mac_type_fp4_is_covered_by_the_same_gate(
-    _gp_gfx1250, gfx1250_iim, gfx1250_strict_iim, capsys
+def test_mixed_mac_type_fp4_32x16_rejected_by_mi_validator(
+    _gp_gfx1250, gfx1250_iim, capsys
 ):
-    """The opcode is selected by the WMMA operand format (MacDataType), so a gate
-    keyed on the memory format (DataTypeA/B) would look like a hole for configs
-    such as sk_mxf8f4gemm_tdm.yaml (``MacDataTypeA: F8, MacDataTypeB: F4``).
+    """A mixed fp8/fp4 operand pair has no 32x16 opcode either.
 
-    It is not one: ``DataTypeB`` is *defaulted from* ``MacDataTypeB`` whenever the
-    config does not set it explicitly (Problem.py), and ``getRealDataTypeB`` only
-    remaps the F8/BF8 pair -- never fp4. So MacDataType fp4 always implies
-    DataType fp4 and the two keys cannot diverge here. This pins that equivalence
-    so the gate is not "fixed" into keying on something it need not.
-
-    The v1 leg is what makes the gfx1250-strict reject meaningful: it shows the config is
-    derivable, so the rejection comes from the stepping and not from the config.
+    The existing MatrixInstruction validator should reject it through the
+    StinkyTofu mnemonic table, not through a separate Solution-level dtype rule.
     """
-    v1, _ = _derive(
-        gfx1250_iim, capsys, FP4_32X16_MI,
-        ProblemType=dict(MIXED_MAC), **MIXED_MAC_PARAMS
+    sol, out = _derive(
+        gfx1250_iim, capsys, FP4_32X16_MI, ProblemType=dict(MIXED_MAC), **MIXED_MAC_PARAMS
     )
-    assert v1.get("Valid") is True, "mixed-operand config must be derivable on v1"
-    assert v1["ProblemType"]["MacDataTypeB"].isFloat4()
-    assert v1["ProblemType"]["DataTypeB"].isFloat4()
-    assert v1["MIBlock"][0] == 32 and v1["MIBlock"][1] == 16
+    assert sol.get("Valid") is True, out
+    out = _rejects_in_mi_validator(sol, gfx1250_iim, capsys)
+    assert UNSUPPORTED_32X16_F8F6F4 in out
+    assert "v_wmma_scale_f32_32x16x128_f8f6f4" in out
 
-    v0, out = _derive(
-        gfx1250_strict_iim, capsys, FP4_32X16_MI,
-        ProblemType=dict(MIXED_MAC), **MIXED_MAC_PARAMS
+
+@pytest.mark.parametrize("data_type", ["F6", "B6", "F8", "B8"])
+def test_non_fp4_32x16_rejected_on_gfx1250(_gp_gfx1250, gfx1250_iim, capsys, data_type):
+    """v_wmma_scale_f32_32x16x128_f4 is the only 32x16 opcode and accepts only fp4.
+
+    Rocisa must name fp6/fp8 requests as the missing f8f6f4 opcode so the existing
+    validateMIParameters/unsupportedMatrixInstructionMnemonic path rejects them.
+    """
+    sol, out = _derive(
+        gfx1250_iim, capsys, FP4_32X16_MI,
+        ProblemType={"DataType": data_type, "DataTypeMXSA": "E8", "DataTypeMXSB": "E8"},
+        **MIXED_MAC_PARAMS,
     )
-    assert v0.get("Valid") is False
-    assert FP4_32X16_REASON in out
+    assert sol.get("Valid") is True, out
+    out = _rejects_in_mi_validator(sol, gfx1250_iim, capsys)
+    assert UNSUPPORTED_32X16_F8F6F4 in out
+    assert "v_wmma_scale_f32_32x16x128_f8f6f4" in out
 
 
 # =========================================================================== #
@@ -1688,7 +1700,7 @@ def _run_createlibrary(monkeypatch, tmp_path, arch, logicFiles=()):
     monkeypatch.setattr(
         RunModule,
         "_buildGroupsSeparately",
-        lambda groups, _jobs: captured.__setitem__("groups", groups),
+        lambda groups, _jobs, argv=None: captured.__setitem__("groups", groups),
     )
 
     try:
@@ -2566,7 +2578,7 @@ def _spawnedCommands(monkeypatch, groups, argv=PARENT_ARGV, requestedJobs=-1):
     """The argv and environment of every child _buildGroupsSeparately starts.
 
     ``requestedJobs`` is the parsed ``CpuThreads``; -1 is its default, meaning
-    "every CPU".
+    "the whole pool budget".
     """
     from tensilelite.create_library import run as Run
 
@@ -2583,11 +2595,13 @@ def _spawnedCommands(monkeypatch, groups, argv=PARENT_ARGV, requestedJobs=-1):
         spawned.append((cmd, env))
         return _Proc()
 
-    monkeypatch.setattr(Run.sys, "argv", ["TensileCreateLibrary"] + argv)
+    # The dispatcher's command line, so a child built from sys.argv instead of
+    # the argv handed in would carry the command name.
+    monkeypatch.setattr(Run.sys, "argv", ["tensilelite", "create-library"] + argv)
     monkeypatch.setattr(Run.subprocess, "Popen", _popen)
     # Pinned so the job split is the machine-independent part of the arithmetic.
     monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
-    Run._buildGroupsSeparately(groups, requestedJobs)
+    Run._buildGroupsSeparately(groups, requestedJobs, argv)
     return spawned
 
 
@@ -2619,6 +2633,50 @@ def test_everything_the_caller_asked_for_survives_into_the_children(monkeypatch)
             "/build/Tensile",
             "HIP",
         ]
+
+
+@pytest.mark.parametrize("argument_source", ["list", "tuple", "sys.argv"])
+def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path, argument_source):
+    """In-process calls must not hand children the benchmark's command line."""
+    from unittest.mock import MagicMock
+    from tensilelite.create_library import run as Run
+
+    argv = [
+        "--architecture=gfx1250;gfx1250-strict",
+        "--jobs=8",
+        "--disable-asm-comments",
+        str(tmp_path / "logic"),
+        str(tmp_path / "out"),
+        "HIP",
+    ]
+    original = list(argv)
+    if argument_source == "sys.argv":
+        monkeypatch.setattr(sys, "argv", ["TensileCreateLibrary", *argv])
+        explicit = None
+    else:
+        monkeypatch.setattr(sys, "argv", ["Tensile", "/host/config.yaml", "/host/out"])
+        explicit = tuple(argv) if argument_source == "tuple" else argv
+
+    spawned = []
+
+    def popen(cmd, env=None):
+        spawned.append(cmd)
+        return MagicMock(wait=lambda: 0, poll=lambda: 0)
+
+    monkeypatch.setattr(Run.subprocess, "Popen", popen)
+    monkeypatch.setattr(Run, "validateToolchain", lambda *args: ("cxx", None, "bundler", None))
+    monkeypatch.setattr(Run, "setVerbosity", lambda value: None)
+    monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
+
+    Run.main(explicit)
+
+    assert spawned == [
+        [sys.executable, "-m", "tensilelite.create_library", "--disable-asm-comments",
+         str(tmp_path / "logic"), str(tmp_path / "out"), "HIP",
+         f"--architecture={arch}", "--jobs=4"]
+        for arch in (GFX1250, GFX1250_STRICT)
+    ]
+    assert argv == original
 
 
 def test_the_requested_parallelism_is_split_across_the_groups(monkeypatch):
@@ -2709,13 +2767,12 @@ def test_a_failed_group_is_not_swallowed(monkeypatch):
             return self._rc
 
     returnCodes = iter([0, 1])
-    monkeypatch.setattr(Run.sys, "argv", ["TensileCreateLibrary"] + PARENT_ARGV)
     monkeypatch.setattr(
         Run.subprocess, "Popen", lambda cmd, env=None: _Proc(next(returnCodes))
     )
 
     with pytest.raises(SystemExit):
-        Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1)
+        Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
 
 
 def test_the_attached_form_of_the_jobs_flag_is_replaced_too(monkeypatch):
@@ -2748,10 +2805,45 @@ def test_windows_caps_the_thread_count_it_shares_out(monkeypatch):
     handles, which CPUThreadCount already respects."""
     from tensilelite.create_library import run as Run
 
+    # Standalone: no pytest-xdist workers or pod request shrinking the budget.
+    monkeypatch.delenv("PYTEST_XDIST_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("KUBE_CPU_REQUEST", raising=False)
     monkeypatch.setattr(Run.os, "name", "nt")
     monkeypatch.setattr(Run.os, "cpu_count", lambda: 128)
 
     assert Run._cpuCount() == 61
+
+
+@pytest.mark.parametrize(
+    "affinity, workers, kube, budget",
+    [
+        (64, None, None, 64),  # standalone: every CPU, as before
+        (25, "4", None, 12),  # one of 4 pytest-xdist workers on 25 CPUs
+        (192, None, "25", 25),  # a pod that sees the whole node but requested 25
+    ],
+)
+def test_the_groups_share_the_pool_budget_of_one_process(
+    monkeypatch, affinity, workers, kube, budget
+):
+    """The groups build in place of this one process, so together they get what
+    CPUThreadCount would give it: under pytest-xdist or a pod's CPU request that
+    is less than the machine, and counting the machine would oversubscribe it."""
+    from tensilelite.create_library import run as Run
+
+    Parallel = importlib.import_module("tensilelite.Common.Parallel")
+    monkeypatch.setattr(Parallel.os, "sched_getaffinity", lambda pid: set(range(affinity)))
+    monkeypatch.setattr(Parallel, "lokyCpuCount", lambda: affinity)
+    monkeypatch.setattr(Parallel, "_cgroupMemoryLimit", lambda: None)
+    for name, value in (("PYTEST_XDIST_WORKER_COUNT", workers), ("KUBE_CPU_REQUEST", kube)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    assert Run._cpuCount() == budget
+    groups = [[GFX1250], [GFX1250_STRICT]]
+    assert Run._jobsPerGroup(-1, groups) == [budget // 2] * 2
+    assert Run._jobsPerGroup(100, groups) == [budget // 2] * 2
 
 
 def test_a_child_still_running_is_stopped_when_a_spawn_fails(monkeypatch):
@@ -2780,13 +2872,62 @@ def test_a_child_still_running_is_stopped_when_a_spawn_fails(monkeypatch):
             raise nxt
         return nxt
 
-    monkeypatch.setattr(Run.sys, "argv", ["TensileCreateLibrary"] + PARENT_ARGV)
     monkeypatch.setattr(Run.subprocess, "Popen", _popen)
 
     with pytest.raises(OSError):
-        Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1)
+        Run._buildGroupsSeparately([[GFX1250], [GFX1250_STRICT]], -1, PARENT_ARGV)
 
     assert len(terminated) == 1
+
+
+def test_a_dispatched_build_hands_its_children_only_its_own_arguments(
+    monkeypatch, tmp_path
+):
+    """``tensilelite create-library`` and ``python -m tensilelite create-library``
+    leave the command name in sys.argv. A request for two architectures that share
+    an ISA (gfx1250 and gfx1250-strict) splits into one child per group, and a
+    child handed that name would take it for its LogicPath and shift every
+    positional after it."""
+    from types import SimpleNamespace
+
+    from tensilelite import cli
+
+    Run = importlib.import_module("tensilelite.create_library.run")
+    outputPath = str(tmp_path / "out")
+    argv = [f"--architecture={GFX1250};{GFX1250_STRICT}", "/src/library", outputPath, "HIP"]
+    spawned = []
+
+    class _Proc:
+        def wait(self):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def _popen(cmd, env=None):
+        spawned.append(cmd)
+        return _Proc()
+
+    monkeypatch.setattr(Run.sys, "argv", ["tensilelite", "create-library"] + argv)
+    monkeypatch.delenv(Run._GROUP_BUILD_ENV, raising=False)
+    monkeypatch.setattr(Run, "setVerbosity", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        Run,
+        "validateToolchain",
+        lambda *a: ("/fake/hipcc", None, "/fake/bundler", None),
+    )
+    # Replaced on the module rather than patched on subprocess itself: a
+    # failing assertion here reaches the report hook in Tests/conftest.py, which
+    # runs a real subprocess of its own.
+    monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
+
+    assert cli.main(["create-library"] + argv) == 0
+
+    assert len(spawned) == 2
+    for cmd in spawned:
+        assert cmd[1:3] == ["-m", "tensilelite.create_library"]
+        assert "create-library" not in cmd
+        assert cmd[3:6] == ["/src/library", outputPath, "HIP"]
 
 
 def test_the_architecture_flag_is_replaced_whatever_its_spelling(monkeypatch):
@@ -3305,8 +3446,8 @@ def test_the_two_steppings_do_not_share_a_cache_entry(tmp_path, monkeypatch):
     inc.mkdir()
     (inc / "Kernels.h").write_text("")
 
-    compiler = MagicMock()
-    compiler.default_args = []
+    compiler = MagicMock(path=Path("amdclang++"))
+    compiler.default_args = [compiler.path]
 
     keys = {
         HKC._computeCacheKey(tmp_path / "Kernels.cpp", inc, [arch], compiler)
@@ -4201,3 +4342,21 @@ def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
                                 "global_wb scope:SCOPE_DEV", "s_wait_loadcnt 0", "s_wait_storecnt 0"]
         assert "global_inv scope:SCOPE_DEV" in acquire
     assert acquire.index("global_inv") < acquire.index("s_wait_loadcnt 0")
+
+
+@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+"])
+def test_the_asan_xnack_mode_is_registered_as_a_spec_of_its_own(spec):
+    """Nothing in Python writes these, which is exactly why they need pinning.
+
+    A device ASAN build names the mode rather than leaving it to the driver, so
+    the spec arrives from cmake and no caller here spells it -- it reads as a
+    dead entry to anyone tidying the map. Dropping it configures cleanly and
+    then fails inside TensileCreateLibrary, because the two checks between a
+    request and codegen do not ask the same question: Tensile.py checks
+    baseArchName, which a qualified spec passes on the strength of its base
+    alone, while splitArchsFromPredicates matches the spec as written.
+    """
+    from tensilelite.Common.Architectures import splitArchsFromPredicates
+
+    archs, _ = splitArchsFromPredicates([spec])
+    assert archs == [spec]
