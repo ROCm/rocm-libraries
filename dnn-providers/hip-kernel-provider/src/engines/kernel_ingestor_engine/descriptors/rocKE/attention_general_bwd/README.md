@@ -43,8 +43,10 @@ slot has one candidate per graph and no ranker.
   `hipdnn-uhd` skill), plus dense graphs around the rocKE backward census. The graph sets and
   the judging scripts are not in the repository. THD graphs are not timed (`hipdnn_bench` does
   not fill the ragged offset tables of a graph, so a THD run reads an invalid table) and keep
-  the engine's pick. This is a temporary limit: lift the THD rule in `mainCandidatePlanOf` once
-  the bench times THD and a model is trained on it.
+  the engine's pick. This is a temporary limit: lift the THD rule in `resolveCandidate`
+  (`AttentionGeneralBwdGeometry.hpp`) and its Python twin `_declined_reason`
+  (`general_bwd_alternates.py`) once the bench times THD and a model is trained on it, then
+  regenerate `alternates_<arch>.jsonl`.
 - Validated on held-out graphs (never trained on) offline and at runtime on each arch, native
   tree against model tree on the same graphs. On gfx950 a few held-out graphs are not ranked at
   least as well as by the native pick; the measured results are in the PR description, not here.
