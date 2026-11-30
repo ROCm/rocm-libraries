@@ -942,6 +942,29 @@ def idle_partition_src(request):
     return _emit_dual_period_kernel(mi=request.param)
 
 
+def test_main_loop_lds_checks_run_during_a_half_disjoint_build():
+    """checkMainLoopLdsOverwrites/Reads are invoked on a half-disjoint emit.
+    Guards against the call sites being dropped from the scheduler."""
+    from tensilelite.Components.Subtile import InstructionScheduler
+    seen = set()
+    real_reads = InstructionScheduler.checkMainLoopLdsReads
+    real_over = InstructionScheduler.checkMainLoopLdsOverwrites
+
+    def spy_reads(*a, **k):
+        seen.add("reads")
+        return real_reads(*a, **k)
+
+    def spy_over(*a, **k):
+        seen.add("overwrites")
+        return real_over(*a, **k)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(InstructionScheduler, "checkMainLoopLdsReads", spy_reads)
+        mp.setattr(InstructionScheduler, "checkMainLoopLdsOverwrites", spy_over)
+        _emit_dual_period_kernel()
+    assert seen == {"reads", "overwrites"}
+
+
 def test_idle_partition_b_loads_follow_a_drain_and_barrier_after_their_reads(
         idle_partition_src):
     """Each B MT=n+2 load comes after lgkmcnt(0) and s_barrier, in that order,
