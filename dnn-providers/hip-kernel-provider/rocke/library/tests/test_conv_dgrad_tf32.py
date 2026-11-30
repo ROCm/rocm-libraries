@@ -491,6 +491,42 @@ class TestTf32GlobalPresplit(unittest.TestCase):
         both = self._pre(tf32_global_presplit_a=True, tf32_global_presplit_b=True, **kw)
         self.assertEqual(tf32_global_presplit_groups(both), (2, 4))
 
+    def test_aot_twins(self):
+        # gfx950 TF32: a filter-only twin of the 4-wide pre-split kernels,
+        # each with its plain kernel; none for fp32.
+        from dataclasses import replace as _replace
+
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+
+        target = ArchTarget.from_gfx("gfx950")
+        jobs = list(aj._dgrad_jobs("gfx950", "tf32", 64, "mma", target, 1024))
+        labels = {j.identity.label() for j in jobs}
+        twins = [
+            j
+            for j in jobs
+            if j.identity.tf32_global_presplit_a or j.identity.tf32_global_presplit_b
+        ]
+        self.assertTrue(twins)
+        for j in twins[:: max(1, len(twins) // 64)]:
+            i = j.identity
+            self.assertTrue(i.tf32_global_presplit_b)
+            self.assertFalse(i.tf32_global_presplit_a)
+            self.assertEqual((i.vector_size_a, i.vector_size_b), (4, 4))
+            plain = _replace(
+                i, tf32_global_presplit_a=False, tf32_global_presplit_b=False
+            )
+            self.assertIn(plain.label(), labels)
+            # The raw grid holds jobs the build later rejects (block size,
+            # LDS); none for the pre-split knob.
+            try:
+                aj.spec_for_job(j, "tf32").validate()
+            except ValueError as e:
+                self.assertNotIn("tf32_global_presplit", str(e))
+        fp32 = aj._dgrad_jobs("gfx950", "fp32", 64, "mma", target, 1024)
+        self.assertFalse(any(j.identity.tf32_global_presplit_b for j in fp32))
+
     def test_rejections(self):
         from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
         from kernels.common._conv_implicit_gemm_common import ConvDataSpec

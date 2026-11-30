@@ -1254,7 +1254,12 @@ class TestAotSplitKCoverF32(unittest.TestCase):
             jobs = list(
                 aj._dgrad_jobs("gfx950", dtype, 64, "mma", target, 64, geometries=geos)
             )
-            split = [j.identity for j in jobs if j.identity.split_k > 1]
+            # The TF32 global pre-split twins (gpsb) copy split kernels.
+            split = [
+                j.identity
+                for j in jobs
+                if j.identity.split_k > 1 and not j.identity.tf32_global_presplit_b
+            ]
             with self.subTest(dtype=dtype):
                 if dtype == "fp16":
                     self.assertFalse(

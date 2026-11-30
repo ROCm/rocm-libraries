@@ -2253,6 +2253,43 @@ def _dgrad_m_outer_twin(dtype_b: str, lds_k_outer: bool) -> bool:
     return lds_k_outer and dtype_b in ("fp32", "tf32")
 
 
+# Arches whose TF32 dgrad kernels get TF32 global pre-split twins
+# (DgradConvSpec.tf32_global_presplit_*): the emulated BF16x3 atoms with the
+# pre-split tiles.
+_DGRAD_GPS_ARCHS = frozenset({"gfx950"})
+# The load width (A and B) of the kernels that get the twins: the widest
+# fp32 one, which every pre-split winner uses; the narrow-load kernels serve
+# odd channel runs, where the twins would only add binaries.
+_DGRAD_GPS_VEC = 4
+# The pre-split operand sets built: the filter (B = W) alone. Its pre-pass is
+# small; dY's costs about what skipping its split saves (dY is re-split once
+# per filter tap row and N tile, too few times to pay for an 8 B / element
+# pre-pass on these tiles), so the both-operand twin is not built.
+_DGRAD_GPS_TWINS = ({"tf32_global_presplit_b": True},)
+
+
+def _dgrad_gps(
+    arch: str,
+    dtype_b: str,
+    wave_size: int,
+    pipeline: str,
+    tile_k: int,
+    lds_k_outer: bool,
+    k_pad: Optional[int],
+) -> bool:
+    """Whether a dgrad kernel gets TF32 global pre-split twins: it stages the
+    pre-split tiles (_dgrad_tf32_presplit: TF32, K-outer B tile, wave64, not
+    the wavelet loop, an A row stride that is a multiple of 8)."""
+    from kernels.common.conv_implicit_gemm_dgrad import _default_lds_k_pad
+
+    if arch not in _DGRAD_GPS_ARCHS or dtype_b != "tf32" or not lds_k_outer:
+        return False
+    if wave_size != 64 or pipeline == "wavelet":
+        return False
+    pad = _default_lds_k_pad(tile_k) if k_pad is None else k_pad
+    return (tile_k + pad) % 8 == 0
+
+
 def _dgrad_jobs(
     arch,
     dtype,
@@ -2350,29 +2387,37 @@ def _dgrad_jobs(
             # uniform_k_decode loop and serves only problems whose kpg is a
             # multiple of tile_k (supports_problem).
             base_cfg = cfg
+            # TF32 global pre-split twins of the kernels that stage pre-split
+            # tiles: the operands are read as images the pre-pass writes.
+            gps = vec_a == vec_bc == _DGRAD_GPS_VEC and _dgrad_gps(
+                arch, db, wave_size, pipeline, tile_k, lds_k_outer, k_pad
+            )
+            gps_sets = ({},) + (_DGRAD_GPS_TWINS if gps else ())
             for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline):
                 if tapk:
                     cfg = {**cfg, "uniform_k_decode": False, "tap_outer_k": True}
-                yield BuildJob(
-                    identity=KernelIdentity(
-                        arch=arch,
+                for gps_set in gps_sets:
+                    gcfg = {**cfg, **gps_set}
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=caps.get("stride", 0),
+                            stride_w=caps.get("stride", 0),
+                            dilation_h=caps.get("dilation", 0),
+                            dilation_w=caps.get("dilation", 0),
+                            **gcfg,
+                        ),
                         direction="dgrad",
-                        algorithm="implicit_gemm",
-                        llvm_flavor=flavor,
-                        dtype_a=da,
-                        dtype_b=db,
-                        dtype_d=dd,
-                        grouped=grouped,
-                        stride_h=caps.get("stride", 0),
-                        stride_w=caps.get("stride", 0),
-                        dilation_h=caps.get("dilation", 0),
-                        dilation_w=caps.get("dilation", 0),
-                        **cfg,
-                    ),
-                    direction="dgrad",
-                    spec_kwargs=cfg,
-                    caps=caps,
-                )
+                        spec_kwargs=gcfg,
+                        caps=caps,
+                    )
             if _dgrad_m_outer_twin(db, lds_k_outer):
                 # The M-outer B tile next to the fp32 / TF32 K-outer default: the
                 # wide-vector uniform-decode kernel still wins some small
@@ -2436,26 +2481,28 @@ def _dgrad_jobs(
                     if epilogue == "cshuffle"
                     else vec_c,
                 }
-                yield BuildJob(
-                    identity=KernelIdentity(
-                        arch=arch,
+                for gps_set in gps_sets:
+                    gcfg = {**skcfg, **gps_set}
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=0,
+                            stride_w=0,
+                            dilation_h=0,
+                            dilation_w=0,
+                            **gcfg,
+                        ),
                         direction="dgrad",
-                        algorithm="implicit_gemm",
-                        llvm_flavor=flavor,
-                        dtype_a=da,
-                        dtype_b=db,
-                        dtype_d=dd,
-                        grouped=grouped,
-                        stride_h=0,
-                        stride_w=0,
-                        dilation_h=0,
-                        dilation_w=0,
-                        **skcfg,
-                    ),
-                    direction="dgrad",
-                    spec_kwargs=skcfg,
-                    caps=caps,
-                )
+                        spec_kwargs=gcfg,
+                        caps=caps,
+                    )
 
         # The dY halo mode of the tap-outer loop (stride 1 / dilation 1, the
         # filter and the widest Wo baked), on the halo tiles only.
@@ -2898,7 +2945,36 @@ def count_jobs(
             elif direction == "dgrad":
                 from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
 
-                total += vecs * sum(
+                def _gps_n(vec_bc):
+                    # The TF32 global pre-split twins (_dgrad_gps) of a
+                    # kernel at load width vec_bc (= vec_a).
+                    if vec_bc != _DGRAD_GPS_VEC:
+                        return 0
+                    kouter = DgradConvSpec.default_lds_k_outer(
+                        arch=target.gfx,
+                        dtype_b=storage_dtype(db),
+                        warp_tile_n=geo[5],
+                        cpg=vec_bc,
+                        wave_size=wave_size,
+                        pipeline=pipeline,
+                        tf32=db == "tf32",
+                        tile_n=geo[1],
+                    )
+                    k_pad = DgradConvSpec.default_lds_k_pad(
+                        arch=target.gfx,
+                        tile_k=geo[2],
+                        dtype_a=da,
+                        dtype_b=db,
+                        lds_k_outer=kouter,
+                        wave_size=wave_size,
+                        pipeline=pipeline,
+                    )
+                    gps = _dgrad_gps(
+                        target.gfx, db, wave_size, pipeline, geo[2], kouter, k_pad
+                    )
+                    return len(_DGRAD_GPS_TWINS) if gps else 0
+
+                total += (vecs + _gps_n(_DGRAD_GPS_VEC)) * sum(
                     len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
                     for caps in _dgrad_caps()
                 )
@@ -2924,7 +3000,7 @@ def count_jobs(
                 if (4 if f32s else 8) in _VECS:
                     # The split-K (atomic dX) variants of the widest kernel.
                     w = 4 if f32s else 8
-                    total += sum(
+                    total += (1 + _gps_n(w)) * sum(
                         len(
                             _dgrad_split_ks(
                                 target.gfx,
