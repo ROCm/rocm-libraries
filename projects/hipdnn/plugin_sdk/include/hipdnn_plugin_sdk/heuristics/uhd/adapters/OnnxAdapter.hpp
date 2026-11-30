@@ -44,6 +44,16 @@ namespace hipdnn_plugin_sdk::uhd
 /// calls on one session, so concurrent score() calls are safe. Every ONNX Runtime error is
 /// caught: a model that fails to load yields nullptr, and a run that fails declines every
 /// row (NaN) instead of throwing into selection.
+///
+/// Fork hazard: the first adapter that loads starts an ONNX Runtime thread in the process,
+/// and the runtime keeps it for the life of the process. A child made by fork() without
+/// exec has only the calling thread, and if it then calls exit() it can hang in the
+/// runtime's exit handlers. A caller that forks after an onnx adapter has loaded must exec
+/// in the child or leave it with _exit(). GoogleTest death tests must use the "threadsafe"
+/// style, which re-executes the binary instead of forking it.
+///
+/// Model files are trusted input. The size bound, the digest and the contract checks refuse
+/// a wrong model, but ONNX Runtime runs the graph with no time limit or memory cap here.
 class OnnxAdapter : public IUhdAdapter
 {
 public:
@@ -135,7 +145,7 @@ namespace onnx_detail
 /// The model's value for @p key, and whether it has one.
 inline bool metadata(const Ort::ModelMetadata& metadata, const char* key, std::string& value)
 {
-    Ort::AllocatorWithDefaultOptions allocator;
+    const Ort::AllocatorWithDefaultOptions allocator;
     const auto text = metadata.LookupCustomMetadataMapAllocated(key, allocator);
     if(text == nullptr)
     {
@@ -198,9 +208,15 @@ inline std::unique_ptr<OnnxAdapter> OnnxAdapter::load(const std::string& modelPa
     }
 
     const auto size = file.tellg();
-    if(size <= 0 || static_cast<size_t>(size) > MAX_ARTIFACT_BYTES)
+    if(size <= 0)
     {
-        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: '" << modelPath << "' is empty or too large");
+        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: '" << modelPath << "' is empty");
+        return nullptr;
+    }
+    if(static_cast<size_t>(size) > MAX_ARTIFACT_BYTES)
+    {
+        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: '" << modelPath << "' is larger than the limit of "
+                                              << MAX_ARTIFACT_BYTES << " bytes");
         return nullptr;
     }
 
@@ -208,6 +224,7 @@ inline std::unique_ptr<OnnxAdapter> OnnxAdapter::load(const std::string& modelPa
     file.seekg(0);
     if(!file.read(reinterpret_cast<char*>(buffer.data()), size))
     {
+        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: cannot read '" << modelPath << "'");
         return nullptr;
     }
 
@@ -222,8 +239,16 @@ inline std::unique_ptr<OnnxAdapter>
                                 const std::string& expectedMetric,
                                 const std::string& expectedModelHash)
 {
-    if(buffer == nullptr || size == 0 || size > MAX_ARTIFACT_BYTES)
+    if(buffer == nullptr || size == 0)
     {
+        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: the model buffer is null or empty");
+        return nullptr;
+    }
+    if(size > MAX_ARTIFACT_BYTES)
+    {
+        HIPDNN_SDK_LOG_ERROR("OnnxAdapter: the model buffer of "
+                             << size << " bytes is larger than the limit of " << MAX_ARTIFACT_BYTES
+                             << " bytes");
         return nullptr;
     }
 
@@ -286,7 +311,7 @@ inline Ort::Env& OnnxAdapter::environment()
 {
     // Never destroyed: cached adapters may outlive any static destructor that would run
     // before theirs, and a session must not outlive its environment.
-    static Ort::Env* s_environment = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "hipdnn_uhd");
+    static auto* s_environment = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "hipdnn_uhd");
     return *s_environment;
 }
 
@@ -337,7 +362,7 @@ inline std::string OnnxAdapter::build(const uint8_t* buffer, size_t size, OnnxAd
         return "the output must be a float or double tensor of shape [N, 1]";
     }
 
-    Ort::AllocatorWithDefaultOptions allocator;
+    const Ort::AllocatorWithDefaultOptions allocator;
     adapter._inputName = session.GetInputNameAllocated(0, allocator).get();
     adapter._outputName = session.GetOutputNameAllocated(0, allocator).get();
     adapter._memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);

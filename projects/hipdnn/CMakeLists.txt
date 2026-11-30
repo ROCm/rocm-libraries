@@ -72,10 +72,11 @@ else()
     message(STATUS "hipDNN: kernel ingestor disabled")
 endif()
 
-# Builds the UHD `onnx` adapter (RFC 0019 §7) into the targets that score UHD models in this
-# tree, against an installed ONNX Runtime that hipDNN never fetches. Off by default: the
-# runtime is a large dependency, and only a binary that defines HIPDNN_UHD_ENABLE_ONNX and
-# links it can build the adapter; every other binary refuses an `onnx` descriptor by name.
+# Builds the UHD `onnx` adapter (RFC 0019 §7) against an installed ONNX Runtime that hipDNN
+# never fetches. Off by default: the runtime is a large dependency. When ON, hipdnn_plugin_sdk
+# exports HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link, so every target that links the SDK
+# builds the adapter, in this tree and in the installed package. When OFF, no binary
+# compiles it and every one refuses an `onnx` descriptor by name.
 option(HIPDNN_ENABLE_UHD_ONNX
     "Build the UHD onnx adapter against an installed ONNX Runtime (RFC 0019 §7)" OFF
 )

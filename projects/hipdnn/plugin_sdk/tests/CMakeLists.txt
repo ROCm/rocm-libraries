@@ -195,6 +195,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 good.onnx
                 good_test_hash.onnx
                 float_io.onnx
+                multi_arch.onnx
                 wrong_width.onnx
                 two_inputs.onnx
                 two_output_columns.onnx
@@ -217,10 +218,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             FILES ${_onnx_fixture_files}
             INSTALL_DESTINATION "${HIPDNN_TEST_DATA_INSTALL_DIR}/${_onnx_fixture_subdir}")
         add_dependencies(hipdnn_plugin_sdk_tests hipdnn_plugin_sdk_test_onnx_fixtures)
+        # HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link come from hipdnn_plugin_sdk.
         target_compile_definitions(hipdnn_plugin_sdk_tests PRIVATE
-            HIPDNN_UHD_ENABLE_ONNX
             HIPDNN_UHD_ONNX_FIXTURE_SUBDIR="${_onnx_fixture_subdir}")
-        target_link_libraries(hipdnn_plugin_sdk_tests onnxruntime::onnxruntime)
     endif()
 
     target_compile_definitions(hipdnn_plugin_sdk_tests PRIVATE

@@ -18,6 +18,7 @@
 #include "../../TestResourcePaths.hpp"
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -58,6 +59,58 @@ std::filesystem::path uniqueDirectory(const std::string& stem)
 {
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
     return std::filesystem::temp_directory_path() / (stem + "_" + std::to_string(now));
+}
+
+// OnnxAdapter's artifact size bound.
+constexpr size_t SIZE_LIMIT = size_t{64} * 1024 * 1024;
+
+void appendVarint(std::vector<uint8_t>& out, uint64_t value)
+{
+    while(value >= 0x80)
+    {
+        out.push_back(static_cast<uint8_t>(value | 0x80U));
+        value >>= 7;
+    }
+    out.push_back(static_cast<uint8_t>(value));
+}
+
+// The start of a model that is valid but `totalSize` bytes long: good.onnx followed by an
+// unknown protobuf field (number 9999, length delimited) whose payload makes up the rest of
+// the size. The payload is zeros and is left to the caller, so a test can resize a file or a
+// buffer to `totalSize` instead of writing it. Only the size can make this model unusable.
+std::vector<uint8_t> paddedModelPrefix(size_t totalSize)
+{
+    constexpr uint64_t UNKNOWN_FIELD_TAG = (uint64_t{9999} << 3U) | 2U;
+    auto bytes = bytesOf(fixture("good.onnx"));
+    std::vector<uint8_t> header;
+    appendVarint(header, UNKNOWN_FIELD_TAG);
+    // The payload length is a varint whose own size depends on the length, so try each size.
+    for(size_t lengthSize = 1; lengthSize <= 5; ++lengthSize)
+    {
+        const size_t payload = totalSize - bytes.size() - header.size() - lengthSize;
+        std::vector<uint8_t> length;
+        appendVarint(length, payload);
+        if(length.size() == lengthSize)
+        {
+            header.insert(header.end(), length.begin(), length.end());
+            bytes.insert(bytes.end(), header.begin(), header.end());
+            return bytes;
+        }
+    }
+    return {};
+}
+
+// Writes the model padded to `totalSize` bytes as a sparse file.
+std::filesystem::path writePaddedModel(const std::filesystem::path& directory, size_t totalSize)
+{
+    const auto path = directory / "padded.onnx";
+    const auto prefix = paddedModelPrefix(totalSize);
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(prefix.data()),
+               static_cast<std::streamsize>(prefix.size()));
+    file.close();
+    std::filesystem::resize_file(path, totalSize);
+    return path;
 }
 
 // Scores the fixtures' tree gives: feature 0 <= 96 scores 1, otherwise 9.
@@ -177,18 +230,72 @@ TEST(TestOnnxAdapter, RefusesAModelOutsideTheContract)
 
 TEST(TestOnnxAdapter, RefusesAMissingFile)
 {
+    auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(loadFixture("not_written.onnx"), nullptr);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "cannot open"))
+        << recorder.getRecordedLogsAsString();
 }
 
-TEST(TestOnnxAdapter, RefusesAnArtifactPastTheSizeLimit)
+TEST(TestOnnxAdapter, RefusesAnEmptyFile)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("onnx_empty"));
+    const auto path = dir.path() / "empty.onnx";
+    std::ofstream(path, std::ios::binary).close();
+
+    auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    EXPECT_EQ(OnnxAdapter::load(path.string(), SIGNATURE_HASH, METRIC), nullptr);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "is empty"))
+        << recorder.getRecordedLogsAsString();
+}
+
+// The padded model is a valid model, so a refusal one byte past the limit can only come from
+// a size check. A model exactly at the limit loads, which also shows the padding is valid.
+// load() checks the size before it reads the file and loadFromBuffer() checks it again, so the
+// test looks for the log line that names the file, which only load()'s own check writes.
+TEST(TestOnnxAdapter, RefusesAFileOnlyBecauseItIsPastTheSizeLimit)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("onnx_oversized"));
-    const auto path = dir.path() / "huge.onnx";
-    std::filesystem::copy_file(fixture("good.onnx"), path);
-    // Sparse on most filesystems: the size check comes before any read.
-    std::filesystem::resize_file(path, std::uintmax_t{64} * 1024 * 1024 + 1);
 
-    EXPECT_EQ(OnnxAdapter::load(path.string(), SIGNATURE_HASH, METRIC), nullptr);
+    const auto atLimit = writePaddedModel(dir.path(), SIZE_LIMIT);
+    ASSERT_EQ(std::filesystem::file_size(atLimit), SIZE_LIMIT);
+    const auto accepted = OnnxAdapter::load(atLimit.string(), SIGNATURE_HASH, METRIC);
+    ASSERT_NE(accepted, nullptr);
+    expectScoresOfTheTree(*accepted);
+
+    const auto pastLimit = writePaddedModel(dir.path(), SIZE_LIMIT + 1);
+    ASSERT_EQ(std::filesystem::file_size(pastLimit), SIZE_LIMIT + 1);
+    auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    EXPECT_EQ(OnnxAdapter::load(pastLimit.string(), SIGNATURE_HASH, METRIC), nullptr);
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_ERROR, "padded.onnx' is larger than the limit"))
+        << recorder.getRecordedLogsAsString();
+}
+
+TEST(TestOnnxAdapter, RefusesABufferOnlyBecauseItIsPastTheSizeLimit)
+{
+    auto atLimit = paddedModelPrefix(SIZE_LIMIT);
+    ASSERT_FALSE(atLimit.empty());
+    atLimit.resize(SIZE_LIMIT);
+    const auto accepted
+        = OnnxAdapter::loadFromBuffer(atLimit.data(), atLimit.size(), SIGNATURE_HASH, METRIC);
+    ASSERT_NE(accepted, nullptr);
+    expectScoresOfTheTree(*accepted);
+
+    auto pastLimit = paddedModelPrefix(SIZE_LIMIT + 1);
+    ASSERT_FALSE(pastLimit.empty());
+    pastLimit.resize(SIZE_LIMIT + 1);
+    auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    EXPECT_EQ(
+        OnnxAdapter::loadFromBuffer(pastLimit.data(), pastLimit.size(), SIGNATURE_HASH, METRIC),
+        nullptr);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR,
+                                          "model buffer of " + std::to_string(SIZE_LIMIT + 1)
+                                              + " bytes is larger than the limit"))
+        << recorder.getRecordedLogsAsString();
 }
 
 TEST(TestOnnxAdapter, RefusesABufferThatIsNotAModel)
@@ -197,7 +304,74 @@ TEST(TestOnnxAdapter, RefusesABufferThatIsNotAModel)
     ASSERT_FALSE(bytes.empty());
     EXPECT_EQ(OnnxAdapter::loadFromBuffer(bytes.data(), bytes.size(), SIGNATURE_HASH, METRIC),
               nullptr);
+}
+
+TEST(TestOnnxAdapter, RefusesANullOrEmptyBufferAndSaysSo)
+{
+    const auto bytes = bytesOf(fixture("good.onnx"));
+    ASSERT_FALSE(bytes.empty());
+    auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(OnnxAdapter::loadFromBuffer(nullptr, 0, SIGNATURE_HASH, METRIC), nullptr);
+    EXPECT_EQ(OnnxAdapter::loadFromBuffer(nullptr, bytes.size(), SIGNATURE_HASH, METRIC), nullptr);
+    EXPECT_EQ(OnnxAdapter::loadFromBuffer(bytes.data(), 0, SIGNATURE_HASH, METRIC), nullptr);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "null or empty"))
+        << recorder.getRecordedLogsAsString();
+}
+
+TEST(TestOnnxAdapter, ScoresTheRowsInTheExpectedScoresFile)
+{
+    std::ifstream file(fixture("expected_scores.json"));
+    ASSERT_TRUE(file.is_open());
+    const auto expected = nlohmann::json::parse(file);
+    const auto rows = expected.at("rows").get<std::vector<std::vector<double>>>();
+    ASSERT_FALSE(rows.empty());
+    const size_t width = rows.front().size();
+    std::vector<double> flat;
+    for(const auto& row : rows)
+    {
+        ASSERT_EQ(row.size(), width);
+        flat.insert(flat.end(), row.begin(), row.end());
+    }
+
+    ASSERT_FALSE(expected.at("models").empty());
+    for(const auto& [name, scores] : expected.at("models").items())
+    {
+        SCOPED_TRACE(name);
+        // The models carry different features hashes, so only the contract is checked here.
+        const auto adapter = OnnxAdapter::load(fixture(name), "", "");
+        ASSERT_NE(adapter, nullptr);
+        ASSERT_EQ(adapter->expectedFeatureCount(), width);
+        EXPECT_EQ(adapter->scoreBatch(FeatureRows{flat.data(), rows.size(), width}).raw,
+                  scores.get<std::vector<double>>());
+    }
+}
+
+TEST(TestOnnxAdapter, KnowsSeveralTrainedArchitecturesAroundSpacesAndEmptyEntries)
+{
+    // The model lists " gfx90a , gfx942 ,, gfx1100 ".
+    const auto adapter = loadFixture("multi_arch.onnx");
+    ASSERT_NE(adapter, nullptr);
+    EXPECT_TRUE(adapter->isTrainedForArch("gfx90a"));
+    EXPECT_TRUE(adapter->isTrainedForArch("gfx942"));
+    EXPECT_TRUE(adapter->isTrainedForArch("gfx1100"));
+    EXPECT_TRUE(adapter->isTrainedForArch("gfx942:sramecc+:xnack-"));
+    EXPECT_FALSE(adapter->isTrainedForArch("gfx1201"));
+    EXPECT_FALSE(adapter->isTrainedForArch("gfx9"));
+    EXPECT_FALSE(adapter->isTrainedForArch(""));
+}
+
+TEST(TestOnnxAdapter, SplitsAListAtCommasAndTrimsSpacesAndTabs)
+{
+    using onnx_detail::splitList;
+    using Entries = std::vector<std::string>;
+    EXPECT_EQ(splitList(""), Entries{});
+    EXPECT_EQ(splitList("gfx942"), Entries{"gfx942"});
+    EXPECT_EQ(splitList(" gfx90a , gfx942 ,, \tgfx1100\t"),
+              (Entries{"gfx90a", "gfx942", "gfx1100"}));
+    EXPECT_EQ(splitList("gfx942,"), Entries{"gfx942"});
+    EXPECT_EQ(splitList(", ,\t,"), Entries{});
+    EXPECT_EQ(splitList("gfx 942"), Entries{"gfx 942"});
 }
 
 TEST(TestOnnxAdapter, LoadsFromABufferItDoesNotKeep)

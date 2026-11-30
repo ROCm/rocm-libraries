@@ -2669,6 +2669,31 @@ TEST(TestDescriptorLoader, RejectsAnOnnxModelInABuildWithoutTheRuntime)
 }
 #endif
 
+/// The list of adapters an unknown name is refused with names only the adapters this binary
+/// can build, so a build without ONNX Runtime does not offer `onnx`. The parser rejects an
+/// unknown adapter before the loader sees it, so the converter is called directly.
+TEST(TestDescriptorLoader, ListsOnlyTheAdaptersThisBuildCanBuildForAnUnknownName)
+{
+    std::string message;
+    try
+    {
+        detail::uhdAdapterFromString("future_kind", "set.uhd.json");
+        FAIL() << "an unknown adapter name was accepted";
+    }
+    catch(const std::exception& error)
+    {
+        message = error.what();
+    }
+
+    EXPECT_NE(message.find("future_kind"), std::string::npos) << message;
+    EXPECT_NE(message.find("mlp_data"), std::string::npos) << message;
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+    EXPECT_NE(message.find("mlp_data, onnx or custom_library)"), std::string::npos) << message;
+#else
+    EXPECT_NE(message.find("mlp_data or custom_library)"), std::string::npos) << message;
+#endif
+}
+
 /// The packer copies a shared model UHD and its artifact into every arch shard. Each copy
 /// resolves its artifact to a different absolute path, but they author the same relative
 /// path and digest the same bytes, so they are one definition and the model stays bound.

@@ -575,8 +575,11 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     }
 #endif
     fail("unknown or unsupported UHD adapter '" + text + "' in " + where
-         + " (expected static_order, native, tree_data, table, linear_data, mlp_data, onnx or "
-           "custom_library)");
+         + " (expected static_order, native, tree_data, table, linear_data, mlp_data"
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+           ", onnx"
+#endif
+           " or custom_library)");
 }
 
 inline MatchScope matchScopeFromString(const std::string& text, const std::string& where)

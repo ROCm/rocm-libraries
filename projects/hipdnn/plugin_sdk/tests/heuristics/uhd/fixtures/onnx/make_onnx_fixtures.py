@@ -105,6 +105,8 @@ def build_models():
         "good.onnx": standard(GOOD_PROPS),
         "good_test_hash.onnx": standard(with_props(features_hash="sha256:test")),
         "float_io.onnx": standard(GOOD_PROPS, elem_type=TensorProto.FLOAT),
+        # Several architectures, with spaces around them and an empty entry between two commas.
+        "multi_arch.onnx": standard(with_props(trained_archs=" gfx90a , gfx942 ,, gfx1100 ")),
         # Metadata for the 2-feature signature, but the graph takes 3 features.
         "wrong_width.onnx": standard(GOOD_PROPS, width=3),
         "fixed_batch.onnx": standard(GOOD_PROPS, batch=1),
@@ -176,7 +178,10 @@ def main():
     scores = [LEAVES[0] if row[0] <= SPLIT else LEAVES[1] for row in PROBE_ROWS]
     expected = {
         "rows": PROBE_ROWS,
-        "models": {name: scores for name in ("good.onnx", "good_test_hash.onnx", "float_io.onnx")},
+        "models": {
+            name: scores
+            for name in ("good.onnx", "good_test_hash.onnx", "float_io.onnx", "multi_arch.onnx")
+        },
     }
     (out / "expected_scores.json").write_text(json.dumps(expected, indent=2) + "\n")
     check_with_runtime(out, expected)

@@ -2055,10 +2055,13 @@ layer shapes, widths of at most 512, finiteness), its metric and `features_hash`
 ### 7.7 `onnx`
 
 The UHD names this adapter as `"adapter": "onnx"` and points `onnx.artifact` at a model in ONNX
-format, with the artifact's `hash` as for `tree_data`. The adapter is compiled only into a binary
-built with `HIPDNN_ENABLE_UHD_ONNX=ON` (default `OFF`), which links ONNX Runtime found on
-`CMAKE_PREFIX_PATH`; the build never fetches it. A binary without the option refuses an `onnx` UHD
-at discovery, naming the option, so its engine ranks by `priority`, then `id`.
+format, with the artifact's `hash` as for `tree_data`. With `HIPDNN_ENABLE_UHD_ONNX=ON` (default
+`OFF`) the `hipdnn_plugin_sdk` target exports the `HIPDNN_UHD_ENABLE_ONNX` definition and a link to
+ONNX Runtime found on `CMAKE_PREFIX_PATH`, so every binary that links the SDK, in this tree or
+through the installed package, compiles the adapter and links the runtime. The installed package
+configuration finds the runtime again on the consumer's side. The build never fetches it. A binary
+built without the option refuses an `onnx` UHD at discovery, naming the option, so its engine ranks
+by `priority`, then `id`.
 
 The graph takes one tensor of shape `[N, F]` (float or double, `N` symbolic, `F` the length of the
 feature vector, at most 4096) and returns one tensor of shape `[N, 1]`: one raw score per row, in the
@@ -2078,7 +2081,21 @@ format key, the input and output count and shapes, the metric and the `features_
 every ONNX Runtime error, refuses the model with the reason logged and takes the
 [Section 5](#5-selection-flow) step 8 path. Each adapter holds one CPU session, single threaded with
 thread spinning disabled, built from the artifact's bytes; concurrent scores share it. A run that
-fails declines every row instead of throwing into selection.
+fails declines every row instead of throwing into selection. The refusal reasons include an
+unreadable file and a null, empty or oversized buffer.
+
+Model files are trusted input. The size bound, the digest and the contract checks refuse a wrong
+model, but ONNX Runtime runs the graph with no run time limit or memory cap here, so a model built
+to allocate a very large tensor loads and is bounded only by the process's memory. External tensor
+data and custom operators are refused. A descriptor pack from a source the operator does not
+control should be reviewed before an `onnx` build loads it, or loaded by a build without `onnx`.
+
+Fork hazard: the first adapter that loads starts an ONNX Runtime thread in the process, and the
+runtime keeps it until the process ends. A child made by `fork()` without `exec` has only the
+calling thread, and if it calls `exit()` it can hang in the runtime's exit handlers. After an
+`onnx` adapter has loaded, a caller that forks must `exec` in the child or end it with `_exit()`.
+GoogleTest death tests in such a binary must use the `threadsafe` style, which re-executes the
+binary instead of forking it, as the descriptor loader's death test does in an ON build.
 
 ---
 

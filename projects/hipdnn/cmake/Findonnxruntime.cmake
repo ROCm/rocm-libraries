@@ -8,11 +8,28 @@
 # Otherwise the headers and the shared library are searched for under CMAKE_PREFIX_PATH,
 # which covers the NuGet package and distribution layouts that ship no CMake files.
 #
-# Result variables: onnxruntime_FOUND, onnxruntime_INCLUDE_DIR, onnxruntime_LIBRARY.
+# Result variables: onnxruntime_FOUND, onnxruntime_INCLUDE_DIR, onnxruntime_LIBRARY. With a
+# CMake package the last two are read back from the imported target and may be empty if the
+# package does not set the matching target properties.
+#
+# No minimum version is checked here. The headers decide the API version the adapter is built
+# against, and the dynamic loader refuses a library older than the one linked.
 
 find_package(onnxruntime CONFIG QUIET)
 if(TARGET onnxruntime::onnxruntime)
     set(onnxruntime_FOUND TRUE)
+    get_target_property(_onnxruntime_type onnxruntime::onnxruntime TYPE)
+    if(NOT _onnxruntime_type STREQUAL "INTERFACE_LIBRARY")
+        get_target_property(onnxruntime_LIBRARY onnxruntime::onnxruntime LOCATION)
+    endif()
+    get_target_property(onnxruntime_INCLUDE_DIR onnxruntime::onnxruntime INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_onnxruntime_var onnxruntime_LIBRARY onnxruntime_INCLUDE_DIR)
+        if(NOT ${_onnxruntime_var})
+            set(${_onnxruntime_var} "")
+        endif()
+    endforeach()
+    unset(_onnxruntime_type)
+    unset(_onnxruntime_var)
     return()
 endif()
 

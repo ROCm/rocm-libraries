@@ -76,6 +76,23 @@ set(HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON "${_generic_targets_build_copy}"
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_compile_definitions(hipdnn_plugin_sdk INTERFACE HIPDNN_ENABLE_KERNEL_INGESTOR)
 
+    # The UHD `onnx` adapter (RFC 0019 section 7.7) is compiled into every binary that
+    # includes these headers and defines HIPDNN_UHD_ENABLE_ONNX, and that binary must link
+    # ONNX Runtime. Exporting both from this target keeps the two together, in the build tree
+    # and in the installed package, so no consumer can define the macro without the library
+    # or the other way round.
+    if(HIPDNN_ENABLE_UHD_ONNX)
+        target_compile_definitions(hipdnn_plugin_sdk INTERFACE HIPDNN_UHD_ENABLE_ONNX)
+        target_link_libraries(hipdnn_plugin_sdk INTERFACE onnxruntime::onnxruntime)
+        # The Config finds ONNX Runtime through this module. It sits beside the build-tree
+        # Config here, as the installed copy sits beside the installed Config.
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Findonnxruntime.cmake"
+            "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/hipdnn_plugin_sdk/Findonnxruntime.cmake"
+            COPYONLY
+        )
+    endif()
+
     # The descriptor loader and UHD parser include <nlohmann/json.hpp> directly, even when the
     # FlatBuffers SDK's optional JSON helpers are disabled.
     if(NOT TARGET nlohmann_json::nlohmann_json)
@@ -136,6 +153,16 @@ install(
     DESTINATION ${HIP_DNN_PLUGIN_SDK_INSTALL_INCLUDE_DIR}/hipdnn_plugin_sdk
     COMPONENT Development
 )
+
+# The installed package finds ONNX Runtime again through this module, so a consumer needs no
+# module of its own (see hipdnn_plugin_sdkConfig.cmake.in).
+if(HIPDNN_ENABLE_UHD_ONNX)
+    install(
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Findonnxruntime.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/hipdnn_plugin_sdk
+        COMPONENT Development
+    )
+endif()
 
 install(
     FILES "${HIPDNN_GPU_GENERIC_TARGETS_JSON_SOURCE}"
