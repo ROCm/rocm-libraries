@@ -989,6 +989,14 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_unified_lse_numeric.py",
     ),
+    *_waiting(
+        _TORCH_CASES,
+        "its torch-caller cases (graph replay, the concurrent workspace on torch "
+        "streams and in graphs, the prepared decode lifecycle under graph capture) "
+        "take torch tensors and skip without torch; their device-array ports run",
+        _LIBRARY,
+        "library/tests/test_strided_kv_decode_numeric.py",
+    ),
     _TORCH_CASES.waiting(
         "library/tests/test_attention_builds.py",
         "its parity-harness timer cases load a builder whose reference imports "
