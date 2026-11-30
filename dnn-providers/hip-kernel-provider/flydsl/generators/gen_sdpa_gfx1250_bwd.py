@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,8 @@ _SYMBOLS = {
     "dq": "fmha_bwd_dq_gfx1250_kernel_0",
     "dbias_reduce": "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "tailzero": "fmha_bwd_tailzero_gfx11_kernel_0",
+    "c2_producer": "fmha_bwd_dkdv_c2_gfx1250_kernel_0",
+    "c2_merge": "fmha_bwd_c2_merge_gfx1250",
 }
 _FP32_SYMBOLS = {
     "prep": "fmha_bwd_prep_f32_gfx11_kernel_0",
@@ -82,7 +85,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     }
     rows = []
     for instance in instances_for(op, env.TARGET):
-        guarded = instance.knobs.get("gfx1250_long_causal_bshd", 0) == 1
+        guarded = bool(instance.knobs.get("gfx1250_long_causal_bshd", 0))
         lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
@@ -107,7 +110,7 @@ def cohort_digest(op: str) -> str:
         raise GeneratorError(f"missing concrete backward kernels: {root}")
     paths = set(generator_modules(FLYDSL_DIR, "sdpa_gfx1250_bwd"))
     paths.update(
-        p for p in root.rglob("*") if p.suffix in (".py", ".json") and p.is_file()
+        p for p in root.rglob("*") if p.suffix in (".py", ".json", ".hip") and p.is_file()
     )
     for path in sorted(paths):
         if path.parent.name == "generators" and path.name in (
@@ -123,6 +126,8 @@ def cohort_digest(op: str) -> str:
 
 
 def companion_specs(op: str) -> tuple[str, ...]:
+    if op == "sdpa_bwd_dkdv":
+        return ("c2_merge,bf16;arch=gfx1250",)
     if op != "sdpa_bwd_dq":
         return ()
     return tuple(
@@ -133,6 +138,16 @@ def companion_specs(op: str) -> tuple[str, ...]:
 
 
 def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
+    if kind == "c2_producer":
+        signature, _, args = _expected_arguments("dkdv")
+        extra = (("global_buffer", 8, 440), ("global_buffer", 8, 448))
+        return signature + extra, 456, args + arg_records(("part_k", "part_v"), extra)
+    if kind == "c2_merge":
+        names = ("partK", "partV", "dk", "dv", "batchK", "headK", "rowK",
+                 "batchV", "headV", "rowV", "scale", "length")
+        signature = tuple(("global_buffer" if i < 4 else "by_value", 8, i * 8)
+                          for i in range(10)) + (("by_value", 4, 80), ("by_value", 4, 84))
+        return signature, 88, arg_records(names, signature)
     params = TAILZERO_PARAMS if kind == "tailzero" else abi._PARAMS[kind]
     signature, names = abi._signature(params)
     size = signature[-1][1] + signature[-1][2]
@@ -140,6 +155,10 @@ def _expected_arguments(kind: str) -> tuple[tuple, int, list[dict]]:
 
 
 def _threads(kind: str, knobs: dict) -> int:
+    if kind == "c2_merge":
+        return 128
+    if kind == "c2_producer":
+        return 256
     if kind in ("dkdv", "dq"):
         threads = knobs.get("block_threads")
         if type(threads) is not int or threads not in (128, 256, 512):
@@ -154,6 +173,8 @@ def verify_record(
     kind: str, record: dict, blob: bytes, described: dict, where: str
 ) -> None:
     """Check every slot or companion against the native dispatch wire contract."""
+    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") == 2:
+        kind = "c2_producer"
     verify_target(blob, described, where)
     signature, size, args = _expected_arguments(kind)
     if described["signature"] != signature or described["kernarg_segment_size"] != size:
@@ -193,7 +214,8 @@ def verify_record(
         raise GeneratorError(f"{where}: LDS usage exceeds the gfx1250 limit")
 
 
-def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *, tile=None, transpose_load=False):
+def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
+              tile=None, transpose_load=False, split_kv=False):
     if kind == "tailzero":
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
 
@@ -305,8 +327,32 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *, tile=Non
             )
         if knobs.lds_bytes > LDS_LIMIT:
             raise GeneratorError(f"{kind}: widened tile exceeds the concrete LDS limit")
-    launch = builder(meta, knobs, runtime_axes=())
+    launch = (builder(meta, knobs, runtime_axes=(), split_kv=True)
+              if split_kv else builder(meta, knobs, runtime_axes=()))
     return launch, abi._hints_of(mod, spec), knobs
+
+
+def _compile_c2_merge() -> tuple[bytes, dict]:
+    sdk = Path(os.environ["ROCM_PATH"])
+    src = env.KERNELS_SRC_DIR / "kernels/attention_bwd_gfx1250/c2_merge.hip"
+    with tempfile.TemporaryDirectory(prefix="flydsl-c2-merge-") as scratch:
+        bundle = Path(scratch) / "merge.bundle"
+        obj = Path(scratch) / "merge.hsaco"
+        subprocess.run([str(sdk / "llvm/bin/clang++"), "-x", "hip", "--cuda-device-only",
+                        "--offload-arch=gfx1250", "-O3", "-fno-fast-math", "-ffp-contract=off",
+                        f"--rocm-path={sdk}", str(src), "-o", str(bundle)], check=True)
+        subprocess.run([str(sdk / "llvm/bin/clang-offload-bundler"), "--type=o",
+                        f"--input={bundle}", "--targets=hipv4-amdgcn-amd-amdhsa--gfx1250",
+                        f"--output={obj}", "--unbundle"], check=True)
+        blob = obj.read_bytes()
+    _, size, args = _expected_arguments("c2_merge")
+    symbol = _SYMBOLS["c2_merge"]
+    record = dict(spec=companion_specs("sdpa_bwd_dkdv")[0], dtype="bf16",
+                  file="sdpa_bwd_dkdv_c2_merge.hsaco", symbol=symbol, args=args,
+                  kernarg_segment_size=size, block=[128, 1, 1], sha256=sha256(blob),
+                  bytes=len(blob), **verify_launch(blob, symbol, 128, str(src)))
+    verify_record("c2_merge", record, blob, describe(blob, str(src)), str(src))
+    return blob, record
 
 
 def _compile(task: tuple) -> tuple[bytes, dict]:
@@ -315,12 +361,16 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     from flydsl.compiler.kernel_function import CompilationContext
 
     kind, dtype, instance, spec = task
+    if kind == "c2_merge":
+        return _compile_c2_merge()
+    split_kv = bool(instance and instance.knobs.get("gfx1250_long_causal_bshd") == 2)
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
         launch, hints, tuning = _launcher(
             kind, dtype, spec, tile=tile,
             transpose_load=bool(instance and instance.knobs.get("gfx1250_long_causal_bshd", 0)),
+            split_kv=split_kv,
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
         if tuning is not None:
@@ -341,7 +391,7 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
             blob, _ = hsaco_from_dump(dump)
         described = describe(blob, label)
         threads = _threads(kind, instance.knobs if instance is not None else {})
-        _, size, args = _expected_arguments(kind)
+        _, size, args = _expected_arguments("c2_producer" if split_kv else kind)
         record = instance.to_record() if instance else {"spec": label}
         if instance:
             record.update(

@@ -69,8 +69,9 @@
  *   symbol of their own code object, the 16-bit f32-bias rows the fp32 reduce companion built
  *   from the gfx11 kernel.
  * - gfx942: the gfx90a inventory, every dkdv row launched head-fastest.
- * - gfx1250: 36 prep, 204 dkdv and 204 dq rows, evenly split across bf16, f16 and fp32.
- *   The padded bk ladder has 11 rungs through 256 and a plain/causal, no-dropout 512 tier
+ * - gfx1250: 36 prep, 207 dkdv and 206 dq rows. The attention slots add
+ *   guarded exact causal BF16 D128 rows (including the C2 producer/merge
+ *   pair and its scoped unsplit fallback) to the padded bk ladder of 11 rungs through 256
  *   with exclusive floor 384. The 66 dB-storing dq rows use standalone reduce objects;
  *   all bias rows are unstaged. No sink, packed GQA, independent V heads, separate V-width
  *   specializations or f32 bias beside a 16-bit query.
@@ -264,7 +265,7 @@ const SplitContent GFX942_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX1250_CONTENT{
-    {{{"prep", 36, 12, 12, 12}, {"dkdv", 204, 68, 68, 68}, {"dq", 204, 68, 68, 68}}},
+    {{{"prep", 36, 12, 12, 12}, {"dkdv", 207, 71, 68, 68}, {"dq", 206, 70, 68, 68}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
@@ -436,6 +437,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAK
             }
         }
     }
+    else
+    {
+        expectedDispatches.insert("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
+    }
     std::set<std::string> dispatches;
     for(const auto& dispatch : set.dispatches)
     {
@@ -492,11 +497,13 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         const std::string slotName = expected.slot;
         const auto& slot = slotOf(set, expected.slot);
         std::map<std::string, size_t> perDtype;
-        // gfx1250 has exactly one row per functional cell, with no tuning alternatives.
-        std::set<std::tuple<std::string, int64_t, int64_t, int64_t, int64_t>> concreteCells;
+        // One padded row per functional cell, plus the guarded exact BF16 D128 row.
+        std::set<std::tuple<std::string, int64_t, int64_t, int64_t, int64_t, int64_t>>
+            concreteCells;
+        size_t guardedRows = 0;
         if(concrete)
         {
-            EXPECT_EQ(slot.packs.size(), slotName == "dq" ? 2U : 1U);
+            EXPECT_EQ(slot.packs.size(), slotName == "prep" ? 1U : 2U);
         }
         size_t kernels = 0;
         for(const auto& pack : slot.packs)
@@ -552,14 +559,37 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     SCOPED_TRACE(kernel.name);
                     EXPECT_EQ(kernel.arch, (std::vector<std::string>{"gfx1250"}));
                     EXPECT_EQ(integer("head_dim_v"), headDim);
-                    EXPECT_EQ(integer("padded"), 1);
+                    const auto guarded
+                        = slotName == "prep" ? int64_t{0} : integer("gfx1250_long_causal_bshd");
+                    ASSERT_TRUE(guarded >= 0 && guarded <= 3 && (guarded != 2 || slotName == "dkdv"));
+                    EXPECT_EQ(integer("padded"), guarded != 0 ? 0 : 1);
                     EXPECT_EQ(integer("hints"), 1);
+                    if(guarded != 0)
+                    {
+                        ++guardedRows;
+                        EXPECT_EQ(dtype, "bf16");
+                        EXPECT_EQ(headDim, 128);
+                        EXPECT_EQ(integer("causal"), 1);
+                        EXPECT_FALSE(hasBias);
+                        EXPECT_EQ(integer("has_dropout"), 0);
+                        if(slotName == "dkdv")
+                        {
+                            EXPECT_EQ(integer("block_q"), 32);
+                            EXPECT_EQ(integer("block_kv"), 64);
+                        }
+                        else
+                        {
+                            EXPECT_EQ(integer("block_m"), 64);
+                            EXPECT_EQ(integer("block_n"), 32);
+                        }
+                    }
                     EXPECT_TRUE(concreteCells
                                     .emplace(dtype,
                                              headDim,
                                              integer("causal"),
                                              integer("has_bias"),
-                                             integer("has_dropout"))
+                                             integer("has_dropout"),
+                                             guarded)
                                     .second);
                     if(slotName == "prep" || headDim == 512)
                     {
@@ -574,7 +604,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     else
                     {
-                        EXPECT_EQ(floorLabel, headDim == 512 ? "384" : "g1");
+                        EXPECT_EQ(floorLabel, guarded != 0 ? "tail" : headDim == 512 ? "384" : "g1");
                         const auto waves = integer("num_waves");
                         EXPECT_TRUE(waves == 4 || waves == 8 || waves == 16);
                         EXPECT_EQ(integer("block_threads"), 32 * waves);
@@ -583,12 +613,21 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     // gfx1250 entry points. The companion symbols are checked separately.
                     ASSERT_TRUE(slotName != "dq" || kernel.sources.count(DQ_LAUNCH) == 1)
                         << kernel.name;
-                    const auto& primary = slotName == "dq" ? kernel.sources.at(DQ_LAUNCH)
-                                                           : kernel.source;
-                    const auto symbol = "fmha_bwd_" + slotName + (dtype == "fp32" ? "_f32" : "")
-                                        + (slotName == "prep" ? "_gfx11" : "_gfx1250")
-                                        + "_kernel_0";
-                    EXPECT_EQ(primary.symbol, symbol);
+                    if(guarded == 2)
+                    {
+                        ASSERT_EQ(kernel.sources.count("producer"), 1U);
+                        ASSERT_EQ(kernel.sources.count("merge"), 1U);
+                        EXPECT_EQ(kernel.sources.at("producer").symbol, "fmha_bwd_dkdv_c2_gfx1250_kernel_0");
+                        EXPECT_EQ(kernel.sources.at("merge").symbol, "fmha_bwd_c2_merge_gfx1250");
+                    }
+                    else
+                    {
+                        const auto& primary = slotName == "dq" ? kernel.sources.at(DQ_LAUNCH)
+                                                               : kernel.source;
+                        const auto symbol = "fmha_bwd_" + slotName + (dtype == "fp32" ? "_f32" : "")
+                                            + (slotName == "prep" ? "_gfx11" : "_gfx1250") + "_kernel_0";
+                        EXPECT_EQ(primary.symbol, symbol);
+                    }
                 }
 
                 // C1: the f32-bias flag and the V-head role of dkdv and dq rows. An f32 bias
@@ -610,10 +649,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     if(slotName == "dkdv")
                     {
-                        EXPECT_EQ(packDispatch, role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH)
-                            << kernel.name;
-                        // dK-only and dV-only launches exactly on a V-head row.
-                        EXPECT_EQ(!kernel.sources.empty(), role == "dk") << kernel.name;
+                        if(concrete && integer("gfx1250_long_causal_bshd") == 2)
+                        {
+                            EXPECT_EQ(packDispatch, "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
+                            EXPECT_EQ(kernel.sources.size(), 2U);
+                        }
+                        else
+                        {
+                            EXPECT_EQ(packDispatch, role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH)
+                                << kernel.name;
+                            EXPECT_EQ(!kernel.sources.empty(), role == "dk") << kernel.name;
+                        }
                         if(role == "dk")
                         {
                             EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
@@ -800,6 +846,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     EXPECT_EQ(kernel.source.kind, KernelSourceKind::KPACK) << kernel.name;
                 }
             }
+        }
+        if(concrete)
+        {
+            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 3U : 2U);
         }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);

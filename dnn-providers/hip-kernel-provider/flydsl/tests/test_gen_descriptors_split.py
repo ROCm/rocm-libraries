@@ -28,6 +28,7 @@ from generators import _manifest  # noqa: E402
 from generators._instances import instances_for  # noqa: E402
 from generators._ops import OP_KERNEL_DIRS  # noqa: E402
 from hkp_pack.generic_targets import DEFAULT_TABLE_PATH, GenericTargets  # noqa: E402
+from hkp_pack.agreement import complete_metadata, validate_consumer  # noqa: E402
 
 ARCH = "gfx950"
 SLOT_OPS = ("sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq")
@@ -362,6 +363,74 @@ def test_check_covers_the_descriptor_only_ued_folder(tmp_path: Path) -> None:
     assert any(
         "stale.ued.json: names no object" in p for p in gd._check(tmp_path, folders)
     )
+
+
+def _restored_default_contracts(tmp_path: Path) -> dict:
+    """Restored legacy KDPs beside a shared KMD with a newly added default."""
+    folders = _split()
+    gd._write(tmp_path, folders)
+    for op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq"):
+        for name, expected in folders[Path(op) / ARCH].items():
+            if not name.endswith(".kdp.json"):
+                continue
+            restored = json.loads(gd._serialize(expected))
+            (consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
+            consumer["matcher_only_fields"].remove("gfx1250_long_causal_bshd")
+            (tmp_path / op / ARCH / name).write_text(gd._serialize(restored), encoding="utf-8")
+    return folders
+
+
+def test_restored_packs_migrate_shared_defaults_without_changing_kernel_metadata(
+    tmp_path: Path,
+) -> None:
+    folders = _restored_default_contracts(tmp_path)
+    op = "sdpa_bwd_dkdv"
+    path = tmp_path / op / ARCH / f"flydsl_{op}.kdp.json"
+    restored = json.loads(path.read_text(encoding="utf-8"))
+    kmd = folders[Path(op)][f"flydsl_{op}.kmd.json"]
+    (old_consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
+    with pytest.raises(gd.HkpPackError, match="exhaustively partition"):
+        validate_consumer(old_consumer, kmd)
+
+    gd._refresh_default_contracts(tmp_path, folders)
+    migrated = json.loads(path.read_text(encoding="utf-8"))
+    (consumer,) = migrated["provenance"]["specialization_contract"]["consumers"]
+    validate_consumer(consumer, kmd)
+    assert migrated["kernelDescriptors"] == restored["kernelDescriptors"]
+    assert all(
+        complete_metadata(kernel["metadata"], kmd)["gfx1250_long_causal_bshd"] == 0
+        for kernel in migrated["kernelDescriptors"]
+    )
+    assert gd._check(tmp_path, folders) == []
+
+
+@pytest.mark.parametrize(
+    "drift", ["metadata", "metadata_type", "mandatory_field", "binding", "missing"]
+)
+def test_default_contract_migration_refuses_other_drift_before_any_write(
+    tmp_path: Path, drift: str
+) -> None:
+    folders = _restored_default_contracts(tmp_path)
+    op = "sdpa_bwd_dq"  # Sorted after dkdv: its refusal must not partially migrate dkdv.
+    path = tmp_path / op / ARCH / f"flydsl_{op}.kdp.json"
+    restored = json.loads(path.read_text(encoding="utf-8"))
+    (consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
+    if drift == "metadata":
+        restored["kernelDescriptors"][0]["metadata"]["head_dim"] = 128
+    elif drift == "metadata_type":
+        restored["kernelDescriptors"][0]["metadata"]["head_dim"] = 64.0
+    elif drift == "mandatory_field":
+        consumer["matcher_only_fields"].remove("dtype")
+    elif drift == "binding":
+        consumer["bindings"] = {"dtype": {"field": "dtype"}}
+    if drift == "missing":
+        path.unlink()
+    else:
+        path.write_text(gd._serialize(restored), encoding="utf-8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
+    with pytest.raises(gd.HkpPackError, match="drift|migration|missing"):
+        gd._refresh_default_contracts(tmp_path, folders)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json")} == before
 
 
 # ---------------------------------------------------------------------------
@@ -855,7 +924,7 @@ def test_a_u2_dispatch_name_is_the_slot_then_u2_and_no_two_ops_share_a_pack_file
         if op in SLOT_OPS
         for stem in packs.values()
     ]
-    assert sorted(files) == ["dq_u2.kdp.json", "reduce.kdp.json", "u2.kdp.json"]
+    assert len(files) == len(set(files))
     folders = _split()
     for op, slot in (("sdpa_bwd_dq", "dq"), ("sdpa_bwd_dkdv", "dkdv")):
         udd = folders[Path(op)][f"flydsl_{op}_u2.udd.json"]

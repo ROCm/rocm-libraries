@@ -707,20 +707,26 @@ on the incumbent staging order. V pitch and BF16 residual compensation
 are unchanged. Dispatch is limited to packed, batch-one, top-left BF16
 D128 square GQA at 32704 or 32768 tokens, with head pairs Hq/Hkv of
 32/4, 32/8, 48/4 or 64/4. Other head groupings and shorter squares
-keep their existing schedule. The integer
-`gfx1250_long_causal_bshd=1` metadata is matcher-only, not an autotuning knob.
-All other targets and rows use the shared schema default of zero.
+keep their existing schedule for policy `gfx1250_long_causal_bshd=1`.
+Policy 2 is the two-launch C2 row, restricted to B1, Hkv=Hv=4,
+Hq=24–40 in multiples of four, and square S2048–4096, subject to the
+33 MiB total cap. Policy 3 emits the scoped unsplit fallback and dQ.
+The three policies are matcher-only. The merge is compiled for wave32
+from `c2_merge.hip` using the `ROCM_PATH` SDK, with fast math and
+contraction disabled. The cap and exact/missing-row fallback are part of
+the generated bundle's qualification; the shared schema default is zero.
 
-Since the backward KMD is shared across architectures, regenerate the
-standard descriptors in a private copy of the incumbent content before
-generating this cohort. No HSACO, manifest, or DVC pointer is replaced by
-this schema migration. Use the existing pinned 0.3.4 interpreter for the
-legacy descriptor commands and the checked 0.5.0 interpreter for gfx1250:
+Since the backward KMD is shared across architectures, refresh the
+matcher-only declarations in a private copy of the restored incumbent
+content before generating this cohort. `--refresh-default-contracts` accepts
+only added defaulted fields; if another descriptor field differs, stop and
+audit that drift separately. This does not replace any HSACO, manifest, or DVC
+pointer. Use the pinned 0.3.4 interpreter for legacy checks and 0.5.0 for gfx1250:
 
 ```bash
 cp -a "$CONTENT" "$BWD_SCHEMA_REFERENCE"
 for ARCH in gfx11-generic gfx950 gfx942 gfx90a; do
-  "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE"
+  "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE" --refresh-default-contracts
   "$PY_LEGACY" gen_descriptors.py --arch "$ARCH" --content-dir "$BWD_SCHEMA_REFERENCE" --check
 done
 HIP_VISIBLE_DEVICES= ROCR_VISIBLE_DEVICES= "$PY" \

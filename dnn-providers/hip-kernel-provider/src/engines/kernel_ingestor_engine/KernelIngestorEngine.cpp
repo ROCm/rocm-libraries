@@ -326,6 +326,17 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
         engine.advertiseWorkspaceLimit = true;
     }
 #endif
+    if(engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+       && std::any_of(set.slots.begin(), set.slots.end(), [](const auto& slot) {
+              return std::any_of(slot.packs.begin(), slot.packs.end(), [](const auto& pack) {
+                  return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& k) {
+                      return k.sources.count("producer") != 0 && k.sources.count("merge") != 0;
+                  });
+              });
+          }))
+    {
+        engine.advertiseWorkspaceLimit = true;
+    }
     auto& notes = engine.behaviorNotes;
     if(supportsExecutionPlanSerialization(set)
        && std::find(notes.begin(), notes.end(), SERIALIZATION_NOTE) == notes.end())

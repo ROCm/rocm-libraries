@@ -1036,7 +1036,19 @@ bool matchesLocalSchedule(const MatchContext& context,
         context, a.stats_tensor_uid(), heads, facts.seqLenQ, 1, data_objects::DataType::FLOAT);
 }
 
-bool matchesLongCausalBshd(const MatchContext& context, const GraphFacts& facts)
+constexpr size_t C2_WORKSPACE_CEILING = 33 * 1024 * 1024;
+
+size_t c2PartialBytes(int64_t length)
+{
+    return static_cast<size_t>(length) * 4 * 128 * 2 * 2 * sizeof(float);
+}
+
+size_t c2SharedBytes(int64_t length, int64_t heads)
+{
+    return 2 * native::alignedUp(static_cast<size_t>(length * heads) * sizeof(float));
+}
+
+bool matchesLongCausalBshd(const MatchContext& context, const GraphFacts& facts, bool c2 = false)
 {
     namespace local = flydsl_sdpa_local_schedule;
     const auto sq = facts.seqLenQ;
@@ -1047,9 +1059,12 @@ bool matchesLongCausalBshd(const MatchContext& context, const GraphFacts& facts)
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.batch != 1
        || facts.headDimQk != 128 || facts.headDimV != 128 || facts.numVHeads != kvHeads
-       || (heads != 32 && heads != 48 && heads != 64) || (kvHeads != 4 && kvHeads != 8)
-       || ((heads == 48 || heads == 64) && kvHeads != 4)
-       || sq != facts.seqLenKv || (sq != 32704 && sq != 32768)
+       || sq != facts.seqLenKv
+       || (c2 ? (sq < 2048 || sq > 4096 || heads < 24 || heads > 40 || heads % 4 != 0
+                 || kvHeads != 4 || c2SharedBytes(sq, heads) + c2PartialBytes(sq) > C2_WORKSPACE_CEILING)
+              : ((heads != 32 && heads != 48 && heads != 64) || (kvHeads != 4 && kvHeads != 8)
+                 || ((heads == 48 || heads == 64) && kvHeads != 4)
+                 || (sq != 32704 && sq != 32768)))
        || facts.dropout || facts.dbias || context.graph.nodeCount() != 1)
     {
         return false;
@@ -1142,7 +1157,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         const auto* policy = std::get_if<int64_t>(&it->second);
         if(policy == nullptr
            || (*policy != 0
-               && (*policy != 1 || SLOT == Slot::PREP || !matchesLongCausalBshd(context, *facts))))
+               && (SLOT == Slot::PREP
+                   || (*policy == 1 ? !matchesLongCausalBshd(context, *facts)
+                       : (!((*policy == 2 && SLOT == Slot::DKDV) || *policy == 3)
+                          || !matchesLongCausalBshd(context, *facts, true))))))
         {
             return false;
         }
@@ -1240,6 +1258,9 @@ struct SplitPlan : native::BwdPlanCommon
 {
     Slot slot = Slot::PREP;
     Grid grid;
+    size_t c2PartK = 0;
+    size_t c2PartV = 0;
+    size_t c2Bytes = 0;
     /// The row serves a graph whose V heads differ from K's (`u2_role` not `none`): the
     /// kernel takes `num_head_v`, and the dq slot's tail-zero launch is the V-head object.
     bool u2 = false;
@@ -2034,7 +2055,54 @@ private:
  *
  * Split handlers do not save plans: supportsSaving() is the SDK default, false.
  */
-template <Slot SLOT, bool SOURCES = false, bool DQ_U2 = false>
+struct C2ProducerArgs : DkdvKernargs
+{
+    void* partK;
+    void* partV;
+    auto tie() const { return std::tuple_cat(DkdvKernargs::tie(), std::tie(partK, partV)); }
+};
+
+struct C2MergeArgs
+{
+    void* partK;
+    void* partV;
+    void* dK;
+    void* dV;
+    bwd::Strides strideDK;
+    bwd::Strides strideDV;
+    float scale;
+    int32_t length;
+    auto tie() const
+    {
+        return std::tie(partK, partV, dK, dV, strideDK.batch, strideDK.head, strideDK.seq,
+                        strideDV.batch, strideDV.head, strideDV.seq, scale, length);
+    }
+};
+
+struct C2Layout
+{
+    size_t partK;
+    size_t partV;
+    size_t bytes;
+};
+
+C2Layout c2Layout(const bwd::SdpaBwdProblem& problem, const native::WorkspaceLayout& shared)
+{
+    const auto length = problem.seqLenKv;
+    if(length < 2048 || length > 4096 || problem.seqLenQ != length || problem.batch != 1
+       || problem.numHeads < 24 || problem.numHeads > 40 || problem.numHeads % 4 != 0
+       || problem.numKvHeads != 4
+       || problem.headDimQk != 128 || problem.headDimV != 128 || shared.reduces
+       || shared.scratchOffset != c2SharedBytes(length, problem.numHeads)
+       || shared.scratchOffset + c2PartialBytes(length) > C2_WORKSPACE_CEILING)
+    {
+        native::failBadParam(ERROR_SCOPE, "C2 shape or workspace outside contract");
+    }
+    const auto bytes = c2PartialBytes(length);
+    return {shared.scratchOffset, shared.scratchOffset + bytes / 2, bytes};
+}
+
+template <Slot SLOT, bool SOURCES = false, bool DQ_U2 = false, bool C2 = false>
 class FlydslSdpaBwdSplitDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
@@ -2049,6 +2117,10 @@ public:
 
     std::set<std::string> launchNames() const override
     {
+        if constexpr(C2)
+        {
+            return {"producer", "merge"};
+        }
         if constexpr(SLOT == Slot::DKDV && SOURCES)
         {
             return {std::string(DKDV_LAUNCH), std::string(DVONLY_LAUNCH)};
@@ -2070,6 +2142,11 @@ public:
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& /*kernel*/) const override
     {
+        if constexpr(C2)
+        {
+            const auto problem = problemOf(context);
+            return c2Layout(problem, native::workspaceLayout(problem, requestFor(problem))).bytes;
+        }
         if constexpr(SLOT == Slot::DQ)
         {
             const auto problem = problemOf(context);
@@ -2084,6 +2161,37 @@ public:
                                               const KernelDefinition& kernel) const override
     {
         auto plan = planFor(SLOT, context, bound, kernel);
+        if constexpr(C2)
+        {
+            const auto facts = readFacts(bound);
+            const auto row = readRow(kernel, SLOT);
+            const auto policy = kernel.metadata.find("gfx1250_long_causal_bshd");
+            if(!facts || !matchesLongCausalBshd(context, *facts, true) || !row
+               || policy == kernel.metadata.end() || std::get_if<int64_t>(&policy->second) == nullptr
+               || std::get<int64_t>(policy->second) != 2
+               || row->blockQ != 32 || row->blockKv != 64 || plan.blockThreads != 256
+               || plan.grid.z != 1 || plan.u2)
+            {
+                native::failBadParam(ERROR_SCOPE, "C2 invocation outside contract");
+            }
+            const auto layout = c2Layout(plan.problem, plan.workspace);
+            plan.c2PartK = layout.partK;
+            plan.c2PartV = layout.partV;
+            plan.c2Bytes = layout.bytes;
+            const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
+            auto producer = buildIngestorKernelCode(
+                _kernelCompiler, _kpackLoader, context, launchKernelDefinition(kernel, "producer"),
+                options, native::signatureOf<C2ProducerArgs>());
+            producer.setBlockSize(256, 1, 1);
+            producer.setGridSize(plan.grid.x, plan.grid.y, 2);
+            auto merge = buildIngestorKernelCode(
+                _kernelCompiler, _kpackLoader, context, launchKernelDefinition(kernel, "merge"),
+                options, native::signatureOf<C2MergeArgs>());
+            merge.setBlockSize(128, 1, 1);
+            merge.setGridSize(plan.grid.x, plan.grid.y, 1);
+            return std::make_unique<PreparedFlydslSdpaBwdSplit>(
+                std::move(plan), std::move(producer), std::nullopt, std::move(merge), std::nullopt);
+        }
 
         // Every launch's definition is resolved, and the reduce and tail-zero launches'
         // argument lists checked, before any code object loads, so a row that lacks a launch
@@ -2231,6 +2339,27 @@ public:
         const auto arguments
             = launchArguments(preparedSplit.plan(), deviceBuffers, numDeviceBuffers, workspace);
         const auto stream = handle.getStream();
+        if constexpr(C2)
+        {
+            const auto& plan = preparedSplit.plan();
+            const auto& d = std::get<DkdvKernargs>(arguments.kernel);
+            auto* partK = static_cast<char*>(workspace) + plan.c2PartK;
+            auto* partV = static_cast<char*>(workspace) + plan.c2PartV;
+            if(hipMemsetAsync(partK, 0, plan.c2Bytes, stream) != hipSuccess)
+            {
+                native::failBadParam(ERROR_SCOPE, "C2 workspace initialization failed");
+            }
+            const C2ProducerArgs producer{d, partK, partV};
+            std::apply([&](const auto&... args) {
+                preparedSplit.kernelForStream(stream).launch(stream, args...);
+            }, producer.tie());
+            const C2MergeArgs merge{partK, partV, d.dK, d.dV, d.strideDK, d.strideDV,
+                                    d.smScale, d.maxSeqlenK};
+            std::apply([&](const auto&... args) {
+                preparedSplit.reduceForStream(stream).launch(stream, args...);
+            }, merge.tie());
+            return;
+        }
 
         if(arguments.seedUpload.has_value())
         {
@@ -2319,6 +2448,11 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(DQ_KERNEL_MATCHER_SYMBOL), &flydslSdpaBwdSplitKernelMatches<Slot::DQ>);
     scope.add(std::string(PREP_DISPATCH_SYMBOL), &flydslSdpaBwdSplitDispatchHandler<Slot::PREP>());
     scope.add(std::string(DKDV_DISPATCH_SYMBOL), &flydslSdpaBwdSplitDispatchHandler<Slot::DKDV>());
+    static const HipMlopsKernelCompiler c2Compiler;
+    static const compilation::KpackKernelLoader c2Loader(flydslSdpaBwdSplitKpackModuleCache());
+    static const FlydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, true>
+        c2Handler(c2Compiler, c2Loader);
+    scope.add("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch", &c2Handler);
     scope.add(std::string(DQ_DISPATCH_SYMBOL), &flydslSdpaBwdSplitDispatchHandler<Slot::DQ>());
     scope.add(std::string(DQ_REDUCE_DISPATCH_SYMBOL),
               &flydslSdpaBwdSplitDispatchHandler<Slot::DQ, true>());

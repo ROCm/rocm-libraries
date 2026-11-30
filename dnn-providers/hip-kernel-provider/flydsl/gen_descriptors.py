@@ -59,6 +59,10 @@ arch holds the content of the slot ops, and then of all three.
 
 ``--check`` re-derives the documents and compares them to what is checked in,
 then runs the packer's own authoring validator over the whole FlyDSL folder.
+
+``--refresh-default-contracts`` migrates restored KDP specialization declarations
+when a shared KMD adds defaulted fields. It requires every other descriptor byte
+to match regeneration and never changes kernel metadata, manifests or objects.
 """
 
 from __future__ import annotations
@@ -181,7 +185,7 @@ SPLIT_SHARED_WORKSPACE = "ws.bytes"
 # stem of its file ``<arch>.<stem>.kdp.json``; ``extra_pack`` names the pack a row belongs to.
 EXTRA_PACKS = {
     "sdpa_bwd_dq": {"reduce": "reduce", "u2": "dq_u2"},
-    "sdpa_bwd_dkdv": {"u2": "u2"},
+    "sdpa_bwd_dkdv": {"u2": "u2", "c2": "c2"},
     "sdpa_bwd_merged": {"reduce": "reduce"},
 }
 # The companion roles (the first field of a companion's ``spec``): the standalone dBias reduce of a gfx11 dQ row (the reduce of a
@@ -401,9 +405,8 @@ def knob_fields(op: str, fields: Any) -> list[str]:
     ]
 
 
-# Every op that owns its engine carries an engine estimate (RFC 0019 §3.1 `predict_engine`,
-# L1); the slotted split engine (`sdpa_bwd_split`) writes a UED of its own but has none, and no
-# slot is planned for it. The estimate is the expected tflops of the engine's own pick, which engine
+# Some legacy ops declare a default engine estimate (RFC 0019 §3.1 `predict_engine`,
+# L1). The estimate is the expected tflops of the engine's own pick, which engine
 # selection reads before any catalog is enumerated. An engine without one is ordered by
 # static rules whatever the graph, and FlyDSL's engines compete for graphs: on gfx1201
 # sdpa_rdna, sdpa_rdna_decode and sdpa_aiw each match nearly every graph of the others'
@@ -831,6 +834,11 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 )
                 if (source_role, dtype) in by_key
             }
+            if op == "sdpa_bwd_dkdv" and knobs.get("gfx1250_long_causal_bshd") == 2:
+                merge = by_key.get(("c2_merge", record["dtype"]))
+                if merge is None or not backward:
+                    raise HkpPackError(f"{path}: missing concrete C2 merge object")
+                row_companions["merge"] = merge
             # A dQ or merged row that stores dB through a reduce names its symbol; the reduce is a standalone companion object (gfx11) or a
             # second kernel of the row's own object (gfx950; a gfx942/gfx90a ``ship: combined`` fp32 row, beside 16-bit rows whose reduce is
             # a standalone companion), launched through ``sources`` either way. A row with no ``reduce_symbol`` launches none.
@@ -1094,9 +1102,9 @@ class OpDescriptors:
             **ued,
             "graph_match": {"native": f"{self.symbols}.graph_match"},
         }
-        # New gfx1250 engines bind only implemented roles; installed trained
-        # models can add prediction roles without an unregistered native slot.
-        has_default_estimate = self.op not in GFX1250_OPS
+        # These engines bind only implemented roles. Explicit L1 collection and
+        # promotion do not need an unregistered native estimate in the shipped UED.
+        has_default_estimate = self.op not in GFX1250_OPS and self.op != "sdpa_rdna_decode"
         roles: dict[str, dict[str, list[tuple[str | None, str]]]] = {
             "sort_kernel_catalog": {"default": [(None, self.uhd_id)]},
         }
@@ -1363,6 +1371,8 @@ def extra_pack(entry: KernelEntry) -> str | None:
     if entry.op == "sdpa_bwd_merged":
         return "reduce" if REDUCE_ROLE in companions else None
     if entry.op == "sdpa_bwd_dkdv":
+        if "merge" in companions:
+            return "c2"
         return "u2" if DVONLY_ROLE in companions else None
     return None
 
@@ -1423,7 +1433,7 @@ def _arch_documents(
                     f"is not the symbol {reduce['symbol']!r} of its dbias_reduce source"
                 )
             document["sources"] = {
-                LAUNCH_NAME[entry.op]: {
+                ("producer" if "merge" in entry.companions else LAUNCH_NAME[entry.op]): {
                     "kind": "hsaco",
                     "file": record["file"],
                     "symbol": record["symbol"],
@@ -1434,7 +1444,7 @@ def _arch_documents(
                         "file": entry.companions[role]["file"],
                         "symbol": entry.companions[role]["symbol"],
                     }
-                    for role in (REDUCE_ROLE, DVONLY_ROLE, TAILZERO_ROLE)
+                    for role in (REDUCE_ROLE, DVONLY_ROLE, TAILZERO_ROLE, "merge")
                     if role in entry.companions
                 },
             }
@@ -1635,6 +1645,60 @@ def _check(
     return problems
 
 
+def _refresh_default_contracts(
+    content_dir: Path, folders: dict[Path, dict[str, dict[str, Any]]]
+) -> int:
+    """Refresh only exhaustive matcher declarations for newly defaulted KMD fields.
+
+    Validate the entire migration before writing anything. Restored DVC pins remain
+    authoritative: any drift outside the declaration requires normal regeneration.
+    """
+    updates: list[tuple[Path, str]] = []
+    for rel, documents in sorted(folders.items()):
+        present = {path.name for path in _descriptor_files(content_dir / rel)}
+        if present != set(documents):
+            raise HkpPackError(f"{rel}: missing or stale descriptors; regenerate")
+        for name, expected in sorted(documents.items()):
+            path = content_dir / rel / name
+            text = path.read_text(encoding="utf-8")
+            wanted = _serialize(expected)
+            if text == wanted:
+                continue
+            if type_from_filename(path) != "kdp":
+                raise HkpPackError(f"{rel / name}: non-contract drift; regenerate")
+            actual = json.loads(text)
+            try:
+                (old,) = actual["provenance"]["specialization_contract"]["consumers"]
+                (new,) = expected["provenance"]["specialization_contract"]["consumers"]
+                old_fields = old["matcher_only_fields"]
+                new_fields = new["matcher_only_fields"]
+                added = set(new_fields) - set(old_fields)
+                defaults = KMD_DEFAULTS.get(rel.parts[0], {})
+                if (
+                    not added
+                    or not added <= defaults.keys()
+                    or set(old_fields) - set(new_fields)
+                    or len(old_fields) != len(set(old_fields))
+                ):
+                    raise HkpPackError(f"{rel / name}: not an additive default contract migration")
+                old["matcher_only_fields"] = new_fields
+            except (KeyError, TypeError, ValueError) as exc:
+                raise HkpPackError(f"{rel / name}: invalid specialization contract") from exc
+            if actual != expected:
+                raise HkpPackError(f"{rel / name}: non-contract drift; regenerate")
+            # Require exact generator bytes apart from this single field list.
+            unchanged = json.loads(wanted)
+            unchanged["provenance"]["specialization_contract"]["consumers"][0][
+                "matcher_only_fields"
+            ] = old_fields
+            if text != _serialize(unchanged):
+                raise HkpPackError(f"{rel / name}: non-contract byte drift; regenerate")
+            updates.append((path, wanted))
+    for path, text in updates:
+        path.write_text(text, encoding="utf-8")
+    return len(updates)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Generate or verify the authored descriptors for FlyDSL kernels"
@@ -1652,10 +1716,17 @@ def main() -> int:
         default=CONTENT_DIR,
         help=f"FlyDSL content root holding <op>/<arch>/ (default: {CONTENT_DIR})",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check",
         action="store_true",
         help="Validate the checked-in descriptors and exit; write nothing",
+    )
+    mode.add_argument(
+        "--refresh-default-contracts",
+        action="store_true",
+        help="Migrate only KDP matcher declarations for added shared KMD defaults; "
+        "refuse all other descriptor drift",
     )
     parser.add_argument(
         "--generic-targets-json",
@@ -1671,6 +1742,9 @@ def main() -> int:
         entries = collect(args.content_dir, args.arch)
         require_rne_pins(entries)
         folders = build_documents(entries, args.arch, args.content_dir)
+        if args.refresh_default_contracts:
+            count = _refresh_default_contracts(args.content_dir, folders)
+            print(f"Refreshed {count} default-field contract(s) for {args.arch}")
     except (
         FileNotFoundError,
         ValueError,
@@ -1681,7 +1755,7 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    if not args.check:
+    if not args.check and not args.refresh_default_contracts:
         count = sum(len(documents) for documents in folders.values())
         print(f"Writing {count} descriptor(s) for {args.arch}...")
         _write(args.content_dir, folders)

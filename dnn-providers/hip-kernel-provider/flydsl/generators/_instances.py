@@ -7426,6 +7426,16 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 padded=0, floor="tail", gfx1250_long_causal_bshd=1
             ),
         ))
+        long_row = instances[-1]
+        instances.append(replace(
+            long_row, priority=long_row.priority + 1,
+            knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 3},
+        ))
+        if kind == "dkdv":
+            instances.append(replace(
+                long_row, priority=long_row.priority + 2,
+                knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 2},
+            ))
     return instances
 
 
