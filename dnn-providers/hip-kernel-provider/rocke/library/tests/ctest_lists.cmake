@@ -392,6 +392,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_strided_runner.py"
     "test_attention_dense_stride_reads.py"
     "test_attention_ab_stats.py"
+    "test_attention_dense_strided_ab_dryrun.py"
     "test_attention_3d_workspace_i32_guard.py"
     "test_attention_bwd_dq_refusal_rows.py"
     "test_attention_bwd_layout_spill_rows.py"
