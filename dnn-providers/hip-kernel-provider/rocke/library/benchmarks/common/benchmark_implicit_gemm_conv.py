@@ -6629,7 +6629,10 @@ def _cached_bind_batch(
     and ``run`` issues them in order. A binary of any direction on TF32
     global pre-split operands goes through :func:`_cached_bind_gps` first.
     """
-    if not _gps_done and (ident.tf32_global_presplit_a or ident.tf32_global_presplit_b):
+    if not _gps_done and (
+        getattr(ident, "tf32_global_presplit_a", False)
+        or getattr(ident, "tf32_global_presplit_b", False)
+    ):
         return _cached_bind_gps(batch_chunks, direction, problem, ident, *rest)
     if len(batch_chunks) == 1:
         return _cached_bind(direction, problem, ident, *rest)
