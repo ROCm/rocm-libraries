@@ -52,15 +52,15 @@ def qscale_template_arg(qscale: str) -> str:
     return "" if qscale == "no" else f", {QSCALE_MAP[qscale]}"
 
 
-# K/V page layout of the split-kv api; vec5d is sglang's 5D pages (one page per tile)
+# K/V page layout of the split-kv api; vectorized is sglang's 5D pages (one page per tile)
 KV_LAYOUT_MAP = {
     "linear": "ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT",
-    "vec5d": "ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT",
+    "vectorized": "ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT",
 }
 
 
 def kvlayout_template_arg(qscale: str, kvlayout: str) -> str:
-    # Follows the descale as a trailing, defaulted template argument; a 5D instance without a
+    # Follows the descale as a trailing, defaulted template argument; a vectorized instance without a
     # descale spells the default descale out.
     if kvlayout == "linear":
         return ""
@@ -97,7 +97,7 @@ using fmha_shape = ck_tile::TileFmhaShape<fmha_block_tile,
                                           ck_tile::sequence<{F_wm1}, {F_wn1}, {F_wk1}>,
                                           {F_vlayout}>;
 
-using fmha_trait = {F_kv5d_open}ck_tile::TileFmhaFwdSplitKVTraits<{F_spad},
+using fmha_trait = ck_tile::TileFmhaFwdSplitKVTraits<{F_spad},
                                                      {F_skpad},
                                                      {F_dpad},
                                                      {F_dvpad},
@@ -110,7 +110,7 @@ using fmha_trait = {F_kv5d_open}ck_tile::TileFmhaFwdSplitKVTraits<{F_spad},
                                                      {F_uneven},
                                                      kMergeNumHeadGroupsSeqLenQ,
                                                      {F_occupancy},
-                                                     {F_sink}{F_qscale}>{F_kv5d_close};
+                                                     {F_sink}{F_qscale}{F_kvlayout}>;
 
 using fmha_pipeline_problem = ck_tile::BlockFmhaFwdSplitKVPipelineProblem<
     typename FmhaFwdTypeConfig<fmha_dtype_{F_idx}>::QDataType,
@@ -383,7 +383,7 @@ float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a
 float fmha_fwd_splitkv(fmha_fwd_splitkv_traits t, fmha_fwd_splitkv_args a, const ck_tile::stream_config& s) {{
     float r = -1;
 
-    // sglang's 5D pages: the fp8bf16 d128 batch-mode instances only, one 64-token page per tile,
+    // the vectorized pages (sglang's 5D shuffle): the fp8bf16 d128 batch-mode instances only, one 64-token page per tile,
     // lengths from seqlen_k_ptr, and one page / head offset for K and V
     if(t.kv_memory_layout != ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT &&
        !(t.data_type == "fp8bf16" && t.hdim_q == 128 && t.hdim_v == 128 && !t.is_group_mode &&
@@ -585,11 +585,11 @@ class FmhaFwdSplitKVPipeline:
     F_sink: str  # t/f
     F_mask: str  # value from MASK_MAP
     F_qscale: str = "no"  # no/pertensor/dynq
-    F_kvlayout: str = "linear"  # linear/vec5d
+    F_kvlayout: str = "linear"  # linear/vectorized
 
     @property
-    def kv5d(self) -> bool:
-        return self.F_kvlayout == "vec5d"
+    def vectorized(self) -> bool:
+        return self.F_kvlayout == "vectorized"
 
     @property
     def name(self) -> str:
@@ -655,8 +655,8 @@ class FmhaFwdSplitKVPipeline:
             n += "_nsink"
         if self.F_qscale != "no":
             n += f"_{self.F_qscale}"
-        if self.kv5d:
-            n += "_kv5d"  # as FmhaFwdSplitKVKernel::GetName
+        if self.vectorized:
+            n += "_vectorized"  # as FmhaFwdSplitKVKernel::GetName
         return n
 
 
@@ -816,12 +816,6 @@ class FmhaFwdSplitKVKernel:
     @property
     def template(self) -> str:
         assert self.F_pipeline.F_lse == "t"
-        # the traits wrapping TileFmhaFwdSplitKVTraits, as (open, close)
-        kv5d_traits = (
-            ("ck_tile::TileFmhaPaged5DTraits<", ">")
-            if self.F_pipeline.kv5d
-            else ("", "")
-        )
         return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_KERNEL_BODY.format(
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -872,8 +866,6 @@ class FmhaFwdSplitKVKernel:
             F_uneven="true"
             if self.F_pipeline.tag in TDM_PIPELINES_TAG
             else "kHasUnevenSplits",
-            F_kv5d_open=kv5d_traits[0],
-            F_kv5d_close=kv5d_traits[1],
             F_pipeline_enum=PIPELINE_ENUM_MAP[self.F_pipeline.tag],
             F_mask=get_mask_map(self.mask_impl)[self.F_pipeline.F_mask],
             F_mode=MODE_MAP[self.F_mode],
@@ -1136,14 +1128,14 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
                 for mask in get_mask_map(mask_impl).keys():
                     pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "f", "f", "f", "f", "no", "t", "f", "f", "f", mask, "pertensor"))  # fmt: skip
                     pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "t", "f", "f", "f", "no", "t", "f", "f", "f", mask, "pertensor"))  # fmt: skip
-                # sglang's 5D paged KV, page 64 = bn0 of the first tile (get_fwd_splitkv_blobs);
+                # the vectorized paged KV, page 64 = bn0 of the first tile (get_fwd_splitkv_blobs);
                 # lengths come from seqlen_k_ptr, so only the padded seqlen_k entry
                 for mask in (
                     ["s_no", "s_mask"]
                     if mask_impl == "simplified"
                     else ["no", "generic"]
                 ):
-                    pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "t", "f", "f", "f", "no", "t", "f", "t", "f", mask, "pertensor", "vec5d"))  # fmt: skip
+                    pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "t", "f", "f", "f", "no", "t", "f", "t", "f", mask, "pertensor", "vectorized"))  # fmt: skip
                 # dynamic Q: the same pipelines on bf16 Q, quantized per row in the kernel
                 pipelines += [replace(p, F_qscale="dynq") for p in pipelines]
         elif dtype in ["fp8fp16"]:
@@ -1242,7 +1234,7 @@ def get_fwd_splitkv_blobs(
                     if mode == "group" or receipt != 0:
                         continue
                     # one 64-token page per tile
-                    if pipeline.kv5d and tile.F_bn0 != 64:
+                    if pipeline.vectorized and tile.F_bn0 != 64:
                         continue
                     # dynamic Q: the 64-key tile only
                     if pipeline.F_qscale == "dynq" and tile.F_bn0 != 64:

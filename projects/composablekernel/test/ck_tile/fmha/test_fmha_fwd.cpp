@@ -3824,12 +3824,12 @@ TEST_P(SplitKVFp8PerTensor, DataTypeConfig)
     ASSERT_EQ(result, fwd_result::success);
 }
 
-// sglang's 5D paged fp8 KV (kv_layout=vec5d) on the gfx1250 split-KV pingpong tile: page 64, a
-// 1152 wide block table whose spare entries name a NaN page, NaN (or finite) slots past every
-// sequence's end, one length per sequence.
+// Vectorized paged fp8 KV (kv_layout=vectorized, sglang's vectorized shuffle) on the gfx1250
+// split-KV pingpong tile: page 64, a 1152 wide block table whose spare entries name a NaN page, NaN
+// (or finite) slots past every sequence's end, one length per sequence.
 constexpr ck_tile::index_t kSglangBlockTableWidth = 1152;
 
-struct Paged5DCase
+struct VectorizedKVCase
 {
     std::string name;
     int batch;
@@ -3837,20 +3837,20 @@ struct Paged5DCase
     std::vector<int> seqlen_k; // one per sequence
     int num_splits;
     std::string mask;
-    fmha_fwd_kv_options kv{"vec5d", "", kSglangBlockTableWidth};
+    fmha_fwd_kv_options kv{"vectorized", "", kSglangBlockTableWidth};
     int pack_gqa = 1;
     bool lse     = true;
     int rerun    = 0; // reruns on NaN outputs and workspace, each bitwise equal to the first
 };
 
-static Paged5DCase Paged5D(std::string name,
-                           int batch,
-                           int nhead_k,
-                           std::vector<int> seqlen_k,
-                           int num_splits,
-                           std::string mask)
+static VectorizedKVCase VectorizedKV(std::string name,
+                                     int batch,
+                                     int nhead_k,
+                                     std::vector<int> seqlen_k,
+                                     int num_splits,
+                                     std::string mask)
 {
-    return Paged5DCase{
+    return VectorizedKVCase{
         std::move(name), batch, nhead_k, std::move(seqlen_k), num_splits, std::move(mask)};
 }
 
@@ -3861,7 +3861,7 @@ static Case With(Case c, Edit&& edit)
     return c;
 }
 
-static std::vector<Paged5DCase> Paged5DCases()
+static std::vector<VectorizedKVCase> VectorizedKVCases()
 {
     const std::string no_mask = "0";
     const std::string swa     = "b:2047,0"; // gpt-oss sliding window
@@ -3877,71 +3877,72 @@ static std::vector<Paged5DCase> Paged5DCases()
     return {
         // one sequence: 129 over 3 splits ends a split inside the last page, 2080 ends a tile at
         // 32 keys, 3000 starts the window mid page, ctx 1 over 32 splits leaves 31 empty
-        Paged5D("ctx1_ns1", 1, 1, {1}, 1, no_mask),
-        Paged5D("ctx63_ns2_swa", 1, 1, {63}, 2, swa),
-        Paged5D("ctx64_ns3", 1, 1, {64}, 3, no_mask),
-        Paged5D("ctx65_ns1", 1, 1, {65}, 1, no_mask),
-        Paged5D("ctx127_ns2_swa", 1, 1, {127}, 2, swa),
-        Paged5D("ctx129_ns3", 1, 1, {129}, 3, no_mask),
-        Paged5D("ctx1000_ns7_swa", 1, 1, {1000}, 7, swa),
-        Paged5D("ctx2049_ns8_swa", 1, 1, {2049}, 8, swa),
-        Paged5D("ctx2080_ns3", 1, 1, {2080}, 3, no_mask),
-        Paged5D("ctx3000_ns16_swa", 1, 1, {3000}, 16, swa),
-        Paged5D("ctx8191_ns32", 1, 1, {8191}, 32, no_mask),
-        Paged5D("ctx1_ns32", 1, 1, {1}, 32, no_mask),
-        Paged5D("ctx8191_ns0", 1, 1, {8191}, 0, no_mask), // the runner's split heuristic
+        VectorizedKV("ctx1_ns1", 1, 1, {1}, 1, no_mask),
+        VectorizedKV("ctx63_ns2_swa", 1, 1, {63}, 2, swa),
+        VectorizedKV("ctx64_ns3", 1, 1, {64}, 3, no_mask),
+        VectorizedKV("ctx65_ns1", 1, 1, {65}, 1, no_mask),
+        VectorizedKV("ctx127_ns2_swa", 1, 1, {127}, 2, swa),
+        VectorizedKV("ctx129_ns3", 1, 1, {129}, 3, no_mask),
+        VectorizedKV("ctx1000_ns7_swa", 1, 1, {1000}, 7, swa),
+        VectorizedKV("ctx2049_ns8_swa", 1, 1, {2049}, 8, swa),
+        VectorizedKV("ctx2080_ns3", 1, 1, {2080}, 3, no_mask),
+        VectorizedKV("ctx3000_ns16_swa", 1, 1, {3000}, 16, swa),
+        VectorizedKV("ctx8191_ns32", 1, 1, {8191}, 32, no_mask),
+        VectorizedKV("ctx1_ns32", 1, 1, {1}, 32, no_mask),
+        VectorizedKV("ctx8191_ns0", 1, 1, {8191}, 0, no_mask), // the runner's split heuristic
         // finite slots past the end: only the S mask keeps them out
-        With(Paged5D("ctx65_ns3_finite", 1, 1, {65}, 3, no_mask), finite_tail),
-        With(Paged5D("ctx3000_ns8_swa_finite", 1, 1, {3000}, 8, swa), finite_tail),
+        With(VectorizedKV("ctx65_ns3_finite", 1, 1, {65}, 3, no_mask), finite_tail),
+        With(VectorizedKV("ctx3000_ns8_swa_finite", 1, 1, {3000}, 8, swa), finite_tail),
         // batches, a length per sequence; ctx 0 between two others, ctx 1 reads table[0]
-        Paged5D("b4_ns8", 4, 1, b4, 8, no_mask),
-        Paged5D("b4_ns3_swa", 4, 1, b4, 3, swa),
-        Paged5D("b32_ns16", 32, 1, b32, 16, swa),
-        Paged5D("hk2_ns3", 2, 2, {65, 129}, 3, no_mask),
-        Paged5D("hk2_ns8_swa", 2, 2, {2049, 3000}, 8, swa),
-        Paged5D("ctx0_mixed_ns4", 3, 1, {70, 0, 1}, 4, no_mask),
+        VectorizedKV("b4_ns8", 4, 1, b4, 8, no_mask),
+        VectorizedKV("b4_ns3_swa", 4, 1, b4, 3, swa),
+        VectorizedKV("b32_ns16", 32, 1, b32, 16, swa),
+        VectorizedKV("hk2_ns3", 2, 2, {65, 129}, 3, no_mask),
+        VectorizedKV("hk2_ns8_swa", 2, 2, {2049, 3000}, 8, swa),
+        VectorizedKV("ctx0_mixed_ns4", 3, 1, {70, 0, 1}, 4, no_mask),
         // args.seqlen_k apart from the device lengths; a replay with longer lengths on the same
         // workspace first, which reads the slots past s_k (finite here)
-        With(Paged5D("b4_host_sk1", 4, 1, b4, 8, no_mask), [](auto& c) { c.kv.host_seqlen_k = 1; }),
-        With(Paged5D("warm_b2_ns8", 2, 1, {65, 3000}, 8, swa),
+        With(VectorizedKV("b4_host_sk1", 4, 1, b4, 8, no_mask),
+             [](auto& c) { c.kv.host_seqlen_k = 1; }),
+        With(VectorizedKV("warm_b2_ns8", 2, 1, {65, 3000}, 8, swa),
              [](auto& c) {
                  c.kv.warm_seqlen_k = {4000, 9000};
                  c.kv.tail_fill     = "finite";
                  c.rerun            = 2;
              }),
         // spare entries name a page outside the pool
-        With(Paged5D("fault_ctx0_mixed", 3, 1, {70, 0, 1}, 4, no_mask), fault),
-        With(Paged5D("fault_ctx65_ns1", 1, 1, {65}, 1, no_mask), fault),
+        With(VectorizedKV("fault_ctx0_mixed", 3, 1, {70, 0, 1}, 4, no_mask), fault),
+        With(VectorizedKV("fault_ctx65_ns1", 1, 1, {65}, 1, no_mask), fault),
         // packed Q heads off, LSE off
-        With(Paged5D("ctx1000_ns3_nopack", 1, 1, {1000}, 3, no_mask),
+        With(VectorizedKV("ctx1000_ns3_nopack", 1, 1, {1000}, 3, no_mask),
              [](auto& c) { c.pack_gqa = 0; }),
-        With(Paged5D("ctx1000_ns3_nolse", 1, 1, {1000}, 3, no_mask),
+        With(VectorizedKV("ctx1000_ns3_nolse", 1, 1, {1000}, 3, no_mask),
              [](auto& c) { c.lse = false; }),
         // bitwise equal to the linear split kernel on the same bytes
-        With(Paged5D("diff_ctx129_ns3", 1, 1, {129}, 3, no_mask), diff_linear),
-        With(Paged5D("diff_b4_ns8_swa", 4, 1, b4, 8, swa), diff_linear),
-        With(Paged5D("diff_hk2_ns3", 2, 2, {2049, 3000}, 3, no_mask), diff_linear),
+        With(VectorizedKV("diff_ctx129_ns3", 1, 1, {129}, 3, no_mask), diff_linear),
+        With(VectorizedKV("diff_b4_ns8_swa", 4, 1, b4, 8, swa), diff_linear),
+        With(VectorizedKV("diff_hk2_ns3", 2, 2, {2049, 3000}, 3, no_mask), diff_linear),
     };
 }
 
-class SplitKVPaged5D : public TestWithParam<Paged5DCase>
+class SplitKVVectorizedKV : public TestWithParam<VectorizedKVCase>
 {
 };
 
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKVPaged5D);
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKVVectorizedKV);
 
 INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
-                         SplitKVPaged5D,
+                         SplitKVVectorizedKV,
                          ValuesIn(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>
-                                      ? Paged5DCases()
-                                      : std::vector<Paged5DCase>{}),
+                                      ? VectorizedKVCases()
+                                      : std::vector<VectorizedKVCase>{}),
                          [](const auto& test_info) { return test_info.param.name; });
 
-TEST_P(SplitKVPaged5D, DataTypeConfig)
+TEST_P(SplitKVVectorizedKV, DataTypeConfig)
 {
     if(!ck_tile::is_gfx125_supported())
-        GTEST_SKIP() << "the 5D paged split-kv instances exist only on gfx1250";
-    const Paged5DCase& c = GetParam();
+        GTEST_SKIP() << "the vectorized paged split-kv instances exist only on gfx1250";
+    const VectorizedKVCase& c = GetParam();
 
     // stream_config.log_level_ 1 has the api print the kernel names
     testing::internal::CaptureStdout();
@@ -3991,15 +3992,15 @@ TEST_P(SplitKVPaged5D, DataTypeConfig)
         fmha_fwd_splitkv_options{c.rerun, 4});
     const std::string out = testing::internal::GetCapturedStdout();
     ASSERT_EQ(result, fwd_result::success) << out;
-    // the 5D instance ran, through the split-kv api even with one split
+    // the vectorized instance ran, through the split-kv api even with one split
     EXPECT_NE(out.find("_b16x64x128x128x64x128_"), std::string::npos) << out;
-    EXPECT_NE(out.find("_pagedkv_nsink_pertensor_kv5d"), std::string::npos) << out;
+    EXPECT_NE(out.find("_pagedkv_nsink_pertensor_vectorized"), std::string::npos) << out;
     if(c.kv.diff_linear)
     {
         EXPECT_NE(out.find("_npagedkv_nsink_pertensor, "), std::string::npos) << out;
         // equal, or up to the rounding of P: the paged instances take a main loop of their own
-        EXPECT_TRUE(out.find("vec5d_diff:same") != std::string::npos ||
-                    out.find("vec5d_diff:close") != std::string::npos)
+        EXPECT_TRUE(out.find("vectorized_diff:same") != std::string::npos ||
+                    out.find("vectorized_diff:close") != std::string::npos)
             << out;
     }
 }
@@ -4008,12 +4009,12 @@ TEST_P(SplitKVPaged5D, DataTypeConfig)
 // page, since sglang's row entries past a sequence may hold stale ids of other requests. An empty
 // sequence has no page to clamp to (table_index(0, 0) is -1): the pipeline leaves before its
 // first lookup.
-TEST(TestCkTileFmhaFwd, Paged5DNavigatorClamp)
+TEST(TestCkTileFmhaFwd, SplitKVVectorizedKVNavigatorClamp)
 {
     constexpr ck_tile::index_t kPage       = 64;
     constexpr ck_tile::index_t kHdim       = 128;
     constexpr ck_tile::index_t kPageStride = 2 * kPage * kHdim; // two kv heads per page
-    using Nav = ck_tile::Paged5DTileNavigator<ck_tile::fp8_t, ck_tile::fp8_t, kPage, kHdim>;
+    using Nav = ck_tile::VectorizedKVPageNavigator<ck_tile::fp8_t, ck_tile::fp8_t, kPage, kHdim>;
     static_assert(Nav::table_index(0, 1) == 0 && Nav::table_index(1, 1) == 0 &&
                   Nav::table_index(3, 3) == 2);
     constexpr int32_t kStalePage = 0x7fffffff;
@@ -4036,17 +4037,17 @@ TEST(TestCkTileFmhaFwd, Paged5DNavigatorClamp)
     }
 }
 
-// Direct fmha_fwd_splitkv() calls on a valid 5D decode (1 sequence of 64 keys, 16 Q heads over 1 K
-// head, one split). Paged5DReject changes one field the api must refuse; the accepted case shows
-// the refusals are not an api that refuses everything.
-struct Paged5DApi
+// Direct fmha_fwd_splitkv() calls on a valid vectorized decode (1 sequence of 64 keys, 16 Q heads
+// over 1 K head, one split). SplitKVVectorizedKVReject changes one field the api must refuse; the
+// accepted case shows the refusals are not an api that refuses everything.
+struct VectorizedKVApi
 {
     std::vector<std::unique_ptr<ck_tile::DeviceMem>> buffers;
     fmha_fwd_splitkv_traits traits{};
     fmha_fwd_splitkv_args args{};
 };
 
-static Paged5DApi MakePaged5DApi()
+static VectorizedKVApi MakeVectorizedKVApi()
 {
     using TypeConfig                    = FmhaFwdTypeConfig<FmhaFwdFp8Bf16>;
     constexpr ck_tile::index_t kNheadQ  = 16;
@@ -4054,7 +4055,7 @@ static Paged5DApi MakePaged5DApi()
     constexpr ck_tile::index_t kPage    = 64;
     constexpr ck_tile::index_t kSeqlenK = kPage;
 
-    Paged5DApi api;
+    VectorizedKVApi api;
     // a zeroed device buffer, filled from host when given
     const auto device_buffer = [&](std::size_t bytes, const void* host = nullptr) {
         api.buffers.push_back(std::make_unique<ck_tile::DeviceMem>(bytes));
@@ -4117,7 +4118,7 @@ static Paged5DApi MakePaged5DApi()
     a.stride_v     = kHdim;
     a.stride_o_acc = kHdim;
     a.stride_o     = kHdim;
-    // K and V: the nhead / batch strides are the 5D pool's head / page strides
+    // K and V: the nhead / batch strides are the vectorized pool's head / page strides
     a.nhead_stride_q       = kHdim;
     a.nhead_stride_k       = kPage * kHdim;
     a.nhead_stride_v       = kPage * kHdim;
@@ -4142,31 +4143,31 @@ static Paged5DApi MakePaged5DApi()
     return api;
 }
 
-TEST(TestCkTileFmhaFwd, Paged5DApiAccepts)
+TEST(TestCkTileFmhaFwd, SplitKVVectorizedKVApiAccepts)
 {
     if(!std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16> || !ck_tile::is_gfx125_supported())
-        GTEST_SKIP() << "the 5D paged split-kv instances exist only for fp8bf16 on gfx1250";
-    auto api = MakePaged5DApi();
+        GTEST_SKIP() << "the vectorized paged split-kv instances exist only for fp8bf16 on gfx1250";
+    auto api = MakeVectorizedKVApi();
     testing::internal::CaptureStdout();
     const float rc =
         fmha_fwd_splitkv(api.traits, api.args, ck_tile::stream_config{nullptr, false, 1});
     const std::string out = testing::internal::GetCapturedStdout();
     HIP_CHECK_ERROR(hipDeviceSynchronize());
     ASSERT_GE(rc, 0) << out;
-    EXPECT_NE(out.find("_pertensor_kv5d"), std::string::npos) << out;
+    EXPECT_NE(out.find("_pertensor_vectorized"), std::string::npos) << out;
 }
 
-struct Paged5DRejectCase
+struct VectorizedKVRejectCase
 {
     const char* name;
     void (*edit)(fmha_fwd_splitkv_traits&, fmha_fwd_splitkv_args&);
 };
 
-static std::vector<Paged5DRejectCase> Paged5DRejectCases()
+static std::vector<VectorizedKVRejectCase> VectorizedKVRejectCases()
 {
     using Layout = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
-    // R1 - R11 break one precondition of the 5D api, R12 one dispatch condition of its instances,
-    // R14 leaves out a descale the kernel would read
+    // R1 - R11 break one precondition of the vectorized api, R12 one dispatch condition of its
+    // instances, R14 leaves out a descale the kernel would read
     return {
         {"R1_fp16", [](auto& traits, auto&) { traits.data_type = "fp16"; }},
         {"R2_hdim64",
@@ -4191,55 +4192,55 @@ static std::vector<Paged5DRejectCase> Paged5DRejectCases()
         {"R12_squant", [](auto& traits, auto&) { traits.do_fp8_static_quant = true; }},
         {"R12_col_v", [](auto& traits, auto&) { traits.is_v_rowmajor = false; }},
         {"R12_32_rows", [](auto&, auto& args) { args.nhead_q = 32; }},
-        // a linear request on a page-64 table finds no 5D kernel either
+        // a linear request on a page-64 table finds no vectorized kernel either
         {"R13_linear",
          [](auto& traits, auto&) { traits.kv_memory_layout = Layout::LINEAR_LAYOUT; }},
         {"R14_no_v_descale", [](auto&, auto& args) { args.v_descale_ptr = nullptr; }},
     };
 }
 
-class Paged5DReject : public TestWithParam<Paged5DRejectCase>
+class SplitKVVectorizedKVReject : public TestWithParam<VectorizedKVRejectCase>
 {
 };
 
-GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Paged5DReject);
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKVVectorizedKVReject);
 
 INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
-                         Paged5DReject,
+                         SplitKVVectorizedKVReject,
                          ValuesIn(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>
-                                      ? Paged5DRejectCases()
-                                      : std::vector<Paged5DRejectCase>{}),
+                                      ? VectorizedKVRejectCases()
+                                      : std::vector<VectorizedKVRejectCase>{}),
                          [](const auto& test_info) { return std::string(test_info.param.name); });
 
-TEST_P(Paged5DReject, DataTypeConfig)
+TEST_P(SplitKVVectorizedKVReject, DataTypeConfig)
 {
     if(!ck_tile::is_gfx125_supported())
-        GTEST_SKIP() << "the 5D paged split-kv instances exist only on gfx1250";
-    auto api = MakePaged5DApi();
+        GTEST_SKIP() << "the vectorized paged split-kv instances exist only on gfx1250";
+    auto api = MakeVectorizedKVApi();
     GetParam().edit(api.traits, api.args);
     testing::internal::CaptureStdout();
     const float rc =
         fmha_fwd_splitkv(api.traits, api.args, ck_tile::stream_config{nullptr, false, 1});
     const std::string out = testing::internal::GetCapturedStdout();
     HIP_CHECK_ERROR(hipDeviceSynchronize());
-    // R13 may find a linear paged instance, but never the 5D one
+    // R13 may find a linear paged instance, but never the vectorized one
     if(std::string_view{GetParam().name} == "R13_linear" && 0 <= rc)
-        EXPECT_EQ(out.find("_kv5d"), std::string::npos) << out;
+        EXPECT_EQ(out.find("_vectorized"), std::string::npos) << out;
     else
         EXPECT_LT(rc, 0) << out;
 }
 
 // qscale=dynq on the gfx1250 split-kv pingpong tile: bf16 Q, quantized per row in the kernel, on
-// linear and 5D K/V. A representative part of the matrix the runner runs with -qscale=dynq.
+// linear and vectorized K/V. A representative part of the matrix the runner runs with -qscale=dynq.
 struct DynQCase
 {
     std::string name;
     int batch;
     int nhead_k;
-    std::vector<int> seqlen_k; // 5D: one per sequence
+    std::vector<int> seqlen_k; // vectorized: one per sequence
     int num_splits;
     std::string mask;
-    bool vec5d;
+    bool vectorized;
     fmha_fwd_dynq_options dynq{};
     bool lse     = true;
     float p_drop = 0.0f;
@@ -4251,10 +4252,15 @@ static DynQCase DynQ(std::string name,
                      std::vector<int> seqlen_k,
                      int num_splits,
                      std::string mask,
-                     bool vec5d)
+                     bool vectorized)
 {
-    return DynQCase{
-        std::move(name), batch, nhead_k, std::move(seqlen_k), num_splits, std::move(mask), vec5d};
+    return DynQCase{std::move(name),
+                    batch,
+                    nhead_k,
+                    std::move(seqlen_k),
+                    num_splits,
+                    std::move(mask),
+                    vectorized};
 }
 
 static std::vector<DynQCase> DynQCases()
@@ -4280,7 +4286,7 @@ static std::vector<DynQCase> DynQCases()
         DynQ("lin_hk2_ctx129_ns3", 1, 2, {129}, 3, no_mask, false),
         With(DynQ("lin_ctx1000_ns3_swa_nolse", 1, 1, {1000}, 3, swa, false),
              [](auto& c) { c.lse = false; }),
-        // 5D pages; ctx 0 among the batch
+        // vectorized pages; ctx 0 among the batch
         DynQ("v5_ctx1_ns1", 1, 1, {1}, 1, no_mask, true),
         DynQ("v5_ctx65_ns3_swa", 1, 1, {65}, 3, swa, true),
         DynQ("v5_ctx2049_ns8_swa", 1, 1, {2049}, 8, swa, true),
@@ -4327,9 +4333,9 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
         GTEST_SKIP() << "the dynamic Q split-kv instances exist only on gfx1250";
     const DynQCase& c = GetParam();
     fmha_fwd_kv_options kv;
-    if(c.vec5d)
-        kv = fmha_fwd_kv_options{"vec5d", "", kSglangBlockTableWidth};
-    const ck_tile::index_t page_block_size = c.vec5d ? 64 : 0;
+    if(c.vectorized)
+        kv = fmha_fwd_kv_options{"vectorized", "", kSglangBlockTableWidth};
+    const ck_tile::index_t page_block_size = c.vectorized ? 64 : 0;
 
     // stream_config.log_level_ 1 has the api print the kernel names
     testing::internal::CaptureStdout();
@@ -4380,7 +4386,7 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
     ASSERT_EQ(result, fwd_result::success) << out;
     // the dynamic Q instance ran, through the split-kv api even with one split
     EXPECT_NE(out.find("_b16x64x128x128x64x128_"), std::string::npos) << out;
-    const std::string kernel_tail = c.vec5d ? "_nsink_dynq_kv5d, " : "_nsink_dynq, ";
+    const std::string kernel_tail = c.vectorized ? "_nsink_dynq_vectorized, " : "_nsink_dynq, ";
     EXPECT_NE(out.find(kernel_tail), std::string::npos) << out;
     if(c.dynq.diff_pt)
     {
@@ -4389,12 +4395,12 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
     }
 }
 
-// MakePaged5DApi's decode as dynamic Q: bf16 Q, the K and V descales only; on linear K/V the
+// MakeVectorizedKVApi's decode as dynamic Q: bf16 Q, the K and V descales only; on linear K/V the
 // 64-key page is one sequence. DynQReject changes one field the api must refuse; DynQApiAccepts
 // shows the refusals are not an api that refuses everything.
-static Paged5DApi MakeDynQApi(bool vec5d)
+static VectorizedKVApi MakeDynQApi(bool vectorized)
 {
-    auto api = MakePaged5DApi();
+    auto api = MakeVectorizedKVApi();
     const std::size_t q_bytes =
         static_cast<std::size_t>(api.args.nhead_q) * api.args.hdim_q * sizeof(ck_tile::bf16_t);
     api.buffers.push_back(std::make_unique<ck_tile::DeviceMem>(q_bytes));
@@ -4402,7 +4408,7 @@ static Paged5DApi MakeDynQApi(bool vec5d)
     api.args.q_ptr         = api.buffers.back()->GetDeviceBuffer();
     api.args.q_descale_ptr = nullptr;
     api.traits.qscale_type = quant_scale_enum::dynamic_q;
-    if(!vec5d)
+    if(!vectorized)
     {
         api.traits.kv_memory_layout = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
         api.args.block_table_ptr    = nullptr;
@@ -4416,16 +4422,16 @@ TEST(TestCkTileFmhaFwd, DynQApiAccepts)
 {
     if(!std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16> || !ck_tile::is_gfx125_supported())
         GTEST_SKIP() << "the dynamic Q split-kv instances exist only for fp8bf16 on gfx1250";
-    for(const bool vec5d : {false, true})
+    for(const bool vectorized : {false, true})
     {
-        auto api = MakeDynQApi(vec5d);
+        auto api = MakeDynQApi(vectorized);
         testing::internal::CaptureStdout();
         const float rc =
             fmha_fwd_splitkv(api.traits, api.args, ck_tile::stream_config{nullptr, false, 1});
         const std::string out = testing::internal::GetCapturedStdout();
         HIP_CHECK_ERROR(hipDeviceSynchronize());
         ASSERT_GE(rc, 0) << out;
-        const std::string kernel_tail = vec5d ? "_nsink_dynq_kv5d, " : "_nsink_dynq, ";
+        const std::string kernel_tail = vectorized ? "_nsink_dynq_vectorized, " : "_nsink_dynq, ";
         EXPECT_NE(out.find(kernel_tail), std::string::npos) << out;
     }
 }
@@ -4458,10 +4464,10 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                          Combine(ValuesIn(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>
                                               ? DynQRejectCases()
                                               : std::vector<DynQRejectCase>{}),
-                                 Bool()), // vec5d
+                                 Bool()), // vectorized
                          [](const auto& test_info) {
                              const std::string layout =
-                                 std::get<1>(test_info.param) ? "_vec5d" : "_linear";
+                                 std::get<1>(test_info.param) ? "_vectorized" : "_linear";
                              return std::get<0>(test_info.param).name + layout;
                          });
 
@@ -4469,8 +4475,8 @@ TEST_P(DynQReject, DataTypeConfig)
 {
     if(!ck_tile::is_gfx125_supported())
         GTEST_SKIP() << "the dynamic Q split-kv instances exist only on gfx1250";
-    const auto& [reject, vec5d] = GetParam();
-    auto api                    = MakeDynQApi(vec5d);
+    const auto& [reject, vectorized] = GetParam();
+    auto api                         = MakeDynQApi(vectorized);
     reject.edit(api.traits, api.args);
     testing::internal::CaptureStdout();
     const float rc =

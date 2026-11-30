@@ -269,17 +269,17 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmDefa
     }
 };
 
-// Policy of BlockFmhaPipelineQRKSVSTdmDecodePagedKV, qr_tdm_pingpong's gemms on 5D paged KV (see
-// Paged5DTileNavigator), one page per K tile: each warp's TDM box copies whole rows of a page into
-// unpadded LDS, which keeps the page layout, and the reads go through that layout. V needs no
-// transposed read: a page holds V token-minor.
-struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
+// Policy of BlockFmhaPipelineQRKSVSTdmDecodePagedKV, qr_tdm_pingpong's gemms on vectorized paged KV
+// (see VectorizedKVPageNavigator), one page per K tile: each warp's TDM box copies whole rows of a
+// page into unpadded LDS, which keeps the page layout, and the reads go through that layout. V
+// needs no transposed read: a page holds V token-minor.
+struct BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
     template <typename Problem>
-    using Page = Paged5DTileNavigator<typename Problem::KDataType,
-                                      typename Problem::VDataType,
-                                      Problem::BlockFmhaShape::kN0,
-                                      Problem::BlockFmhaShape::kQKHeaddim>;
+    using Page = VectorizedKVPageNavigator<typename Problem::KDataType,
+                                           typename Problem::VDataType,
+                                           Problem::BlockFmhaShape::kN0,
+                                           Problem::BlockFmhaShape::kQKHeaddim>;
 
     template <typename Problem>
     using LdsPaddingConfigK = detail::LdsPaddingConfig<false, 0, 0>;
@@ -337,7 +337,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVS
     }
 
     // The keys of a page a gemm_0 warp reads, (d / X, key * X): every warp copies its own with
-    // one TDM box (see Paged5DTileNavigator::make_k_keys_view) into a block of its own, so
+    // one TDM box (see VectorizedKVPageNavigator::make_k_keys_view) into a block of its own, so
     // K takes no barrier.
     template <typename Problem>
     static constexpr index_t kKeysPerWarp =
@@ -429,7 +429,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVS
         return MakeWarpRowsDramTileDistribution<Problem, P::kVRows, P::kHeadDim * P::kX>();
     }
 
-    // see Paged5DTileNavigator::make_v_tail_view: warp w copies the X tokens of rows
+    // see VectorizedKVPageNavigator::make_v_tail_view: warp w copies the X tokens of rows
     // [w * kHeadDim, (w + 1) * kHeadDim), the same bytes as its row of the full V box
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeVTailDramTileDistribution()

@@ -39,8 +39,8 @@ index_t KeyLength(index_t num_tiles, index_t tile_width, index_t last_tile_short
     return num_tiles * tile_width - last_tile_shortfall;
 }
 
-// The 5D paged KV pipeline reads the page of a split's first tile from where the split starts:
-// through the split-KV mask, every non-empty split starts on a multiple of the tile width.
+// The vectorized paged KV pipeline reads the page of a split's first tile from where the split
+// starts: through the split-KV mask, every non-empty split starts on a multiple of the tile width.
 template <typename Mask, index_t TileHeight, index_t TileWidth>
 ::testing::AssertionResult NonEmptySplitsStartOnTiles(const Mask& mask,
                                                       index_t i_y,

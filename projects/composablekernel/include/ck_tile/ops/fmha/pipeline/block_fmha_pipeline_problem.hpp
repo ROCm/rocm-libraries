@@ -304,9 +304,10 @@ struct BlockFmhaFwdSplitKVPipelineProblem
     // Q is read as QInputDataType and quantized per row to QDataType in the pipeline
     static constexpr bool kDynamicQ       = QScaleEnum == BlockAttentionQuantScaleEnum::DYNAMIC_Q;
     using QInputDataType                  = std::conditional_t<kDynamicQ, bf16_t, QDataType>;
-    static constexpr auto kKVMemoryLayout = kTraitsKVMemoryLayout<Traits>;
-    // sglang's 5D paged KV, read by the pingpong pipeline (detail::is_kv_layout_5d_v)
-    static constexpr bool kKVLayout5D =
+    static constexpr auto kKVMemoryLayout = Traits::kKVMemoryLayout;
+    // the vectorized paged KV (sglang's 5D shuffle), read by the pingpong pipeline
+    // (detail::is_kv_vectorized_layout_v)
+    static constexpr bool kIsVectorizedLayout =
         kKVMemoryLayout == BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT;
 
     // qr_tdm LDS-arena knobs read by the shared qr_tdm policy. The split-kv

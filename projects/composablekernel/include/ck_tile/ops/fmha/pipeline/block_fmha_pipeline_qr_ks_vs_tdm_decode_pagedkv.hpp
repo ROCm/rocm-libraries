@@ -9,14 +9,14 @@
 namespace ck_tile {
 
 // qr_tdm_pingpong's gemms and register layouts on the vectorized-layout paged fp8 KV cache (see
-// Paged5DTileNavigator), with a main loop of two barriers a tile:
+// VectorizedKVPageNavigator), with a main loop of two barriers a tile:
 // - The softmax runs on gemm_0's result as it is: a warp holds 16 keys of every row, so it
 //   computes P for its own keys only. The warps exchange the row max and the row sum of the
 //   tile through LDS, and P reaches gemm_1 as fp8 (the scores themselves never go to LDS).
 // - A warp copies the K of its own keys, so K takes no barrier. K and V have three LDS
 //   buffers each: a tile's transfers are issued two trips ahead of the gemms that read it,
 //   which covers their latency.
-template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy>
+template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy>
 struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     : BlockFmhaPipelineQRKSVSTdmPingPong<Problem_, Policy_>
 {
@@ -42,20 +42,20 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     using Base::kFp8P;
     using Base::kHasSink;
     using Base::kHasUnevenSplits;
+    using Base::kIsVectorizedLayout;
     using Base::kK0;
     using Base::kK1;
     using Base::kM0;
     using Base::kN0;
     using Base::kN1;
     using Base::kNWarp;
-    using Base::kPaged5D;
     using Base::kPScale;
     using Base::kQKHeaddim;
     using Base::kStoreLSE;
     using Base::kSubQKHeaddim;
 
     static_assert(
-        kPaged5D && kFp8P && kNWarp > 1 && kK0 == kQKHeaddim && kK1 == kN0,
+        kIsVectorizedLayout && kFp8P && kNWarp > 1 && kK0 == kQKHeaddim && kK1 == kN0,
         "qr_tdm decode pagedkv: fp8 P, the gemm_0 warps on N, one WMMA per warp and gemm");
 
     using Layout = typename Policy::template DecodeLdsLayout<Problem>;
@@ -553,7 +553,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         static_assert(kM0 == QDramBlockWindowTmp{}.get_window_lengths()[I0] &&
                           kSubQKHeaddim == QDramBlockWindowTmp{}.get_window_lengths()[I1],
                       "wrong!");
-        // the K / V windows are a page (see Paged5DTileNavigator)
+        // the K / V windows are a page (see VectorizedKVPageNavigator)
         static_assert(Nav::kPageSize == kN0 && Nav::kHeadDim == kQKHeaddim &&
                       Nav::kKRows == KDramBlockWindowTmp{}.get_window_lengths()[I0] &&
                       Nav::kPageSize * Nav::kX == KDramBlockWindowTmp{}.get_window_lengths()[I1] &&

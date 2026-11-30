@@ -335,33 +335,35 @@ struct PageBlockNavigator
 
 namespace detail {
 
-// Problems with kKVLayout5D set read K/V through Paged5DTileNavigator; the others are linear.
+// Problems with kIsVectorizedLayout set read K/V through VectorizedKVPageNavigator; the others are
+// linear.
 template <typename Problem, typename = void>
-struct is_kv_layout_5d : std::false_type
+struct is_kv_vectorized_layout : std::false_type
 {
 };
 
 template <typename Problem>
-struct is_kv_layout_5d<Problem, std::void_t<decltype(Problem::kKVLayout5D)>>
-    : bool_constant<Problem::kKVLayout5D>
+struct is_kv_vectorized_layout<Problem, std::void_t<decltype(Problem::kIsVectorizedLayout)>>
+    : bool_constant<Problem::kIsVectorizedLayout>
 {
 };
 
 template <typename Problem>
-inline constexpr bool is_kv_layout_5d_v = is_kv_layout_5d<Problem>::value;
+inline constexpr bool is_kv_vectorized_layout_v = is_kv_vectorized_layout<Problem>::value;
 
 } // namespace detail
 
-// sglang's 5D paged KV cache with one page per tile: per (page, kv head), K is [d / X][token][X]
-// and V is [token / X][d][X], X elements = 16 bytes, so every page of a head is contiguous. Tile
-// i of a sequence reads the page row[min(i, num_pages - 1)] of its block table row; the clamp
-// keeps the lookup ahead of the last tile inside the sequence's pages.
+// The vectorized paged KV cache (VECTORIZED_LAYOUT, sglang's 5D shuffle), one page per tile: per
+// (page, kv head), K is [d / X][token][X] and V is [token / X][d][X], X elements = 16 bytes, so
+// every page of a head is contiguous. Tile i of a sequence reads the page row[min(i, num_pages -
+// 1)] of its block table row; the clamp keeps the lookup ahead of the last tile inside the
+// sequence's pages.
 template <typename KDataType_,
           typename VDataType_,
           index_t kPageSize_,
           index_t kHeadDim_,
           amd_buffer_coherence_enum Coherence = amd_buffer_coherence_enum::coherence_default>
-struct Paged5DTileNavigator
+struct VectorizedKVPageNavigator
 {
     using KDataType = KDataType_;
     using VDataType = VDataType_;

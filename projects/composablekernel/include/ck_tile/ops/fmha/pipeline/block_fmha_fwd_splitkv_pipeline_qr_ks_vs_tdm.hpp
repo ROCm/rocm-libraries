@@ -1164,8 +1164,8 @@ struct BlockFmhaFwdSplitKVPingPongProblem : Problem_
 };
 
 template <typename Problem_,
-          typename Policy_ = std::conditional_t<detail::is_kv_layout_5d_v<Problem_>,
-                                                BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy,
+          typename Policy_ = std::conditional_t<detail::is_kv_vectorized_layout_v<Problem_>,
+                                                BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy,
                                                 BlockFmhaPipelineQRKSVSTdmPingPongPolicy>>
 struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
     : BlockFmhaPipelineQRKSVSTdmPingPong<BlockFmhaFwdSplitKVPingPongProblem<Problem_>, Policy_>
@@ -1177,12 +1177,13 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
     using Problem  = remove_cvref_t<Problem_>;
     using FmhaMask = remove_cvref_t<typename Problem::FmhaMask>;
 
-    // qr_tdm_pingpong reads K and V through one tensor view each (paged: one page each, 5D
+    // qr_tdm_pingpong reads K and V through one tensor view each (paged: one page each, vectorized
     // only), and would fold the sink logit into the softmax of every split.
-    static_assert(Problem::kIsPagedKV == Base::kPaged5D && !Problem::kHasSink &&
-                      !Problem::kDoFp8StaticQuant,
-                  "qr_tdm_pingpong split-kv supports paged kv only in the 5D layout, and neither "
-                  "sink nor fp8 static quant");
+    static_assert(
+        Problem::kIsPagedKV == Base::kIsVectorizedLayout && !Problem::kHasSink &&
+            !Problem::kDoFp8StaticQuant,
+        "qr_tdm_pingpong split-kv supports paged kv only in the vectorized layout, and neither "
+        "sink nor fp8 static quant");
 
     // the paged instances run their own main loop, with its own LDS layout
     using DecodePagedKV =
@@ -1191,7 +1192,7 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
 
     CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
     {
-        if constexpr(Base::kPaged5D)
+        if constexpr(Base::kIsVectorizedLayout)
             return DecodePagedKV::GetSmemSize();
         else
             return Base::GetSmemSize();
@@ -1226,7 +1227,7 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
                                         void* smem_ptr,
                                         float sink_v) const
     {
-        if constexpr(Base::kPaged5D)
+        if constexpr(Base::kIsVectorizedLayout)
         {
             // the K / V windows start on a page; the pipeline turns the pages
             using Nav = remove_cvref_t<KPageBlockNavigator>;

@@ -102,21 +102,23 @@ struct FmhaFwdSplitKVKernel
     static_assert(!kUsesUntransposedVKernelPath || kUsesTdmAffineDramPath,
                   "untransposed V requires the TDM affine DRAM path");
 
-    // sglang's 5D paged KV (see Paged5DTileNavigator); seqlen_k comes from seqlen_k_ptr
-    static constexpr bool kKVLayout5D = detail::is_kv_layout_5d_v<typename FmhaPipeline::Problem>;
-    static_assert(!kKVLayout5D ||
+    // the vectorized paged KV (see VectorizedKVPageNavigator); seqlen_k comes from seqlen_k_ptr
+    static constexpr bool kIsVectorizedLayout =
+        detail::is_kv_vectorized_layout_v<typename FmhaPipeline::Problem>;
+    static_assert(!kIsVectorizedLayout ||
                       (kIsPagedKV && !kIsGroupMode && !kHasSink && kUsesTdmAffineDramPath),
-                  "5D paged kv: batch mode TDM pipelines, without sink");
-    // the split qr_tdm is on the TDM path too, but only qr_tdm_pingpong turns the 5D pages
-    static_assert(!kKVLayout5D || std::string_view{FmhaPipeline::name} == "qr_tdm_pingpong",
-                  "5D paged kv: qr_tdm_pingpong only");
+                  "vectorized paged kv: batch mode TDM pipelines, without sink");
+    // the split qr_tdm is on the TDM path too, but only qr_tdm_pingpong turns the vectorized pages
+    static_assert(!kIsVectorizedLayout || std::string_view{FmhaPipeline::name} == "qr_tdm_pingpong",
+                  "vectorized paged kv: qr_tdm_pingpong only");
 
-    // see FmhaFwdKernel::kKVCoherence. The 5D paged (decode) instances take the hint for every
-    // data type: a workgroup holds all q heads of its kv head and reads each K / V page once.
+    // see FmhaFwdKernel::kKVCoherence. The vectorized paged (decode) instances take the hint for
+    // every data type: a workgroup holds all q heads of its kv head and reads each K / V page once.
 #if defined(__gfx125__)
-    static constexpr auto kKVCoherence = detail::uses_kv_nt_ht_hint_v<FmhaPipeline> || kKVLayout5D
-                                             ? amd_buffer_coherence_enum::NT_HT
-                                             : amd_buffer_coherence_enum::coherence_default;
+    static constexpr auto kKVCoherence =
+        detail::uses_kv_nt_ht_hint_v<FmhaPipeline> || kIsVectorizedLayout
+            ? amd_buffer_coherence_enum::NT_HT
+            : amd_buffer_coherence_enum::coherence_default;
 #else
     static constexpr auto kKVCoherence = amd_buffer_coherence_enum::coherence_default;
 #endif
@@ -200,7 +202,7 @@ struct FmhaFwdSplitKVKernel
             (kHasMask ? "_" + _SS_(FmhaMask::name) : "_nmask") + (kStoreLSE ? "_lse" : "_nlse" ) +
             (kDoFp8StaticQuant ? "_squant" : "_nsquant") + (kIsPagedKV ? "_pagedkv" : "_npagedkv" ) + (kHasSink ? "_sink" : "_nsink" ) +
             (QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE ? _SS_("") : (_SS_("_") + BlockAttentionQuantScaleEnumToStr<QScaleEnum>::name)) +
-            (kKVLayout5D ? "_kv5d" : "");
+            (kIsVectorizedLayout ? "_vectorized" : "");
         #undef _SS_
         #undef _TS_
         // clang-format on
@@ -1150,16 +1152,16 @@ struct FmhaFwdSplitKVKernel
         }();
 
         auto k_page_block_navigator = [&, i_batch_ = i_batch]() {
-            if constexpr(kKVLayout5D)
+            if constexpr(kIsVectorizedLayout)
             {
                 // K and V share it, and the page and head strides (checked by the api)
                 const long_index_t head_off =
                     static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_k;
-                return Paged5DTileNavigator<KDataType,
-                                            VDataType,
-                                            FmhaPipeline::kN0,
-                                            FmhaPipeline::kQKHeaddim,
-                                            kKVCoherence>{
+                return VectorizedKVPageNavigator<KDataType,
+                                                 VDataType,
+                                                 FmhaPipeline::kN0,
+                                                 FmhaPipeline::kQKHeaddim,
+                                                 kKVCoherence>{
                     reinterpret_cast<const int32_t*>(kargs.block_table_ptr) +
                         i_batch_ * kargs.batch_stride_block_table,
                     integer_divide_ceil(kargs.seqlen_k, FmhaPipeline::kN0),
@@ -1197,7 +1199,7 @@ struct FmhaFwdSplitKVKernel
         }();
 
         auto v_page_block_navigator = [&, i_batch_ = i_batch]() {
-            if constexpr(kKVLayout5D)
+            if constexpr(kIsVectorizedLayout)
             {
                 return k_page_block_navigator;
             }

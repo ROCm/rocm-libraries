@@ -68,16 +68,17 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                   "qr_tdm_pingpong has its own K/V buffering");
     static_assert(kSubQKHeaddim == kQKHeaddim, "qr_tdm_pingpong stages whole K rows");
 
-    // sglang's 5D paged fp8 KV (see Paged5DTileNavigator and the Paged5D policy): a K tile is a
-    // page, and the warps of the V tail split a page's tokens into kX chunks
-    static constexpr bool kPaged5D = detail::is_kv_layout_5d_v<Problem>;
-    static_assert(!kPaged5D ||
-                      (std::is_same_v<KDataType, fp8_t> && std::is_same_v<VDataType, fp8_t> &&
-                       kN0 == 64 && kQKHeaddim == 128 && kK0 == kQKHeaddim && kN1 == kQKHeaddim &&
-                       kK1 == kN0 && kHasUnevenSplits && !kHasSink && !Problem::kIsGroupMode &&
-                       BiasEnum == BlockAttentionBiasEnum::NO_BIAS),
-                  "qr_tdm_pingpong 5D paged kv: fp8 d128 batch mode, one 64-token page per tile, "
-                  "uneven splits, no sink or bias");
+    // the vectorized paged fp8 KV (see VectorizedKVPageNavigator and the decode pipeline's policy):
+    // a K tile is a page, and the warps of the V tail split a page's tokens into kX chunks
+    static constexpr bool kIsVectorizedLayout = detail::is_kv_vectorized_layout_v<Problem>;
+    static_assert(
+        !kIsVectorizedLayout ||
+            (std::is_same_v<KDataType, fp8_t> && std::is_same_v<VDataType, fp8_t> && kN0 == 64 &&
+             kQKHeaddim == 128 && kK0 == kQKHeaddim && kN1 == kQKHeaddim && kK1 == kN0 &&
+             kHasUnevenSplits && !kHasSink && !Problem::kIsGroupMode &&
+             BiasEnum == BlockAttentionBiasEnum::NO_BIAS),
+        "qr_tdm_pingpong vectorized paged kv: fp8 d128 batch mode, one 64-token page per tile, "
+        "uneven splits, no sink or bias");
 
     // P is summed on the matrix unit when one gemm_1 warp tile of columns spans a row,
     // i.e. the gemm_1 warps are all on M; the short-query tile spends them on N and
@@ -472,8 +473,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                                           index_t seqlen_k_end,
                                           bool_constant<kClampTail> = {})
     {
-        // 5D K has no TDM tail clamp; mask its scores before softmax.
-        static_assert(!kPaged5D || (kHasUnevenSplits && kClampTail));
+        // Vectorized K has no TDM tail clamp; mask its scores before softmax.
+        static_assert(!kIsVectorizedLayout || (kHasUnevenSplits && kClampTail));
 
         if constexpr(kHasUnevenSplits && kClampTail)
         {
@@ -590,8 +591,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                           kM0 == BiasDramBlockWindowTmp{}.get_window_lengths()[I0] &&
                           kN0 == BiasDramBlockWindowTmp{}.get_window_lengths()[I1],
                       "wrong!");
-        static_assert(!kPaged5D,
-                      "the 5D paged instances run BlockFmhaPipelineQRKSVSTdmDecodePagedKV");
+        static_assert(!kIsVectorizedLayout,
+                      "the vectorized paged instances run BlockFmhaPipelineQRKSVSTdmDecodePagedKV");
         // Block GEMM
         constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
         constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();

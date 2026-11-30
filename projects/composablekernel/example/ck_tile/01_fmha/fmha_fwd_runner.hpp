@@ -254,7 +254,7 @@ struct ScalesConfig<TypeConfig, true>
 // sglang vectorized_5d paged cache (kvcache/shuffle_5d_cache.py), X = 16 / sizeof(T):
 // K (blocks, nhead_k, hdim / X, page, X), V (blocks, nhead_k, page / X, hdim, X).
 template <typename T>
-std::vector<T> to_vec5d_k(const ck_tile::HostTensor<T>& k, bool i_perm)
+std::vector<T> to_vectorized_k(const ck_tile::HostTensor<T>& k, bool i_perm)
 {
     constexpr ck_tile::index_t X  = 16 / sizeof(T);
     const ck_tile::index_t blocks = k.get_length(0);
@@ -279,7 +279,7 @@ std::vector<T> to_vec5d_k(const ck_tile::HostTensor<T>& k, bool i_perm)
 
 // takes a row-major V: (blocks, nhead_k, page, hdim) or (blocks, page, nhead_k, hdim)
 template <typename T>
-std::vector<T> to_vec5d_v(const ck_tile::HostTensor<T>& v, bool i_perm)
+std::vector<T> to_vectorized_v(const ck_tile::HostTensor<T>& v, bool i_perm)
 {
     constexpr ck_tile::index_t X  = 16 / sizeof(T);
     const ck_tile::index_t blocks = v.get_length(0);
@@ -301,19 +301,20 @@ std::vector<T> to_vec5d_v(const ck_tile::HostTensor<T>& v, bool i_perm)
     return out;
 }
 
-// Paged K/V options beyond page_block_size. vec5d is sglang's 5D pool (to_vec5d_k / to_vec5d_v)
-// read by the split-kv api, with one length per sequence from seqlen_k_ptr.
+// Paged K/V options beyond page_block_size. vectorized is sglang's 5D pool (to_vectorized_k /
+// to_vectorized_v) read by the split-kv api, with one length per sequence from seqlen_k_ptr.
 struct fmha_fwd_kv_options
 {
-    std::string layout = "linear"; // linear | vec5d
-    std::string dump_vec5d;        // vec5d: write the host K/V, block table and meta, then exit
-    ck_tile::index_t bt_width = 0; // vec5d: block table row width, 0 = the longest sequence's pages
-    std::string bt_fill   = "poison"; // vec5d entries past a sequence: poison (NaN page) | fault
-    std::string tail_fill = "nan";    // vec5d slots past seqlen_k in a last page: zero|finite|nan
-    // vec5d: run once with these lengths first, on the same splits and workspace, unvalidated
+    std::string layout = "linear"; // linear | vectorized
+    std::string dump_vec5d; // vectorized: write the host K/V, block table and meta, then exit
+    ck_tile::index_t bt_width =
+        0; // vectorized: block table row width, 0 = the longest sequence's pages
+    std::string bt_fill = "poison"; // vectorized entries past a sequence: poison (NaN page) | fault
+    std::string tail_fill = "nan"; // vectorized slots past seqlen_k in a last page: zero|finite|nan
+    // vectorized: run once with these lengths first, on the same splits and workspace, unvalidated
     std::vector<ck_tile::index_t> warm_seqlen_k{};
-    ck_tile::index_t host_seqlen_k = -1;    // vec5d: args.seqlen_k, -1 = the longest sequence
-    bool diff_linear               = false; // vec5d: rerun on linear K/V, O / LSE bitwise equal
+    ck_tile::index_t host_seqlen_k = -1; // vectorized: args.seqlen_k, -1 = the longest sequence
+    bool diff_linear = false;            // vectorized: rerun on linear K/V, O / LSE bitwise equal
 };
 
 struct fmha_fwd_splitkv_options
@@ -705,60 +706,61 @@ fwd_result fmha_fwd_run(mode_enum mode,
         page_block_size = 0;
     }
 #endif
-    const bool kv_vec5d  = kv.layout == "vec5d";
+    const bool kv_vectorized = kv.layout == "vectorized";
     const bool dynamic_q = quant_scale_info::decode(qscale_str).type == quant_scale_enum::dynamic_q;
-    // vec5d and dynamic Q run on the split-kv api alone, whatever the split count
-    const bool force_split = kv_vec5d || dynamic_q;
-    if(kv.layout != "linear" && !kv_vec5d)
+    // vectorized and dynamic Q run on the split-kv api alone, whatever the split count
+    const bool force_split = kv_vectorized || dynamic_q;
+    if(kv.layout != "linear" && !kv_vectorized)
     {
-        std::cerr << "kv_layout must be linear or vec5d" << std::endl;
+        std::cerr << "kv_layout must be linear or vectorized" << std::endl;
         return fwd_result::invalid_args;
     }
-    // vec5d: the split-kv api reads it (page 64, batch mode, the same head dim for K and V)
-    if(kv_vec5d && (page_block_size != 64 || !is_v_rowmajor || mode != mode_enum::batch ||
-                    ck_tile::numeric_traits<KDataType>::PackedSize != 1 ||
-                    ck_tile::numeric_traits<VDataType>::PackedSize != 1 ||
-                    hdim_q % static_cast<ck_tile::index_t>(16 / sizeof(KDataType)) != 0 ||
-                    hdim_v != hdim_q || 0 < seqlen_knew || 0 < rotary_dim || 0.f < p_drop))
+    // vectorized: the split-kv api reads it (page 64, batch mode, the same head dim for K and V)
+    if(kv_vectorized && (page_block_size != 64 || !is_v_rowmajor || mode != mode_enum::batch ||
+                         ck_tile::numeric_traits<KDataType>::PackedSize != 1 ||
+                         ck_tile::numeric_traits<VDataType>::PackedSize != 1 ||
+                         hdim_q % static_cast<ck_tile::index_t>(16 / sizeof(KDataType)) != 0 ||
+                         hdim_v != hdim_q || 0 < seqlen_knew || 0 < rotary_dim || 0.f < p_drop))
     {
-        std::cerr
-            << "kv_layout=vec5d needs page_block_size=64, vlayout=r, batch mode, unpacked K/V, "
-               "hdim_q a multiple of 16 bytes, hdim_v == hdim_q, no appendkv and no dropout"
-            << std::endl;
+        std::cerr << "kv_layout=vectorized needs page_block_size=64, vlayout=r, batch mode, "
+                     "unpacked K/V, "
+                     "hdim_q a multiple of 16 bytes, hdim_v == hdim_q, no appendkv and no dropout"
+                  << std::endl;
         return fwd_result::invalid_args;
     }
     const bool valid_bt_fill = kv.bt_fill == "poison" || kv.bt_fill == "fault";
     const bool valid_tail_fill =
         kv.tail_fill == "zero" || kv.tail_fill == "finite" || kv.tail_fill == "nan";
-    if(kv_vec5d && (kv.bt_width < 0 || !valid_bt_fill || !valid_tail_fill))
+    if(kv_vectorized && (kv.bt_width < 0 || !valid_bt_fill || !valid_tail_fill))
     {
-        std::cerr << "kv_layout=vec5d needs bt_width >= 0, bt_fill poison|fault and tail_fill "
+        std::cerr << "kv_layout=vectorized needs bt_width >= 0, bt_fill poison|fault and tail_fill "
                      "zero|finite|nan"
                   << std::endl;
         return fwd_result::invalid_args;
     }
     // the gpu reference (-v=2) reads K/V as linear pages
-    if(kv_vec5d && do_validation == 2)
+    if(kv_vectorized && do_validation == 2)
     {
-        std::cerr << "kv_layout=vec5d validates on the host only (-v=0 or 1)" << std::endl;
+        std::cerr << "kv_layout=vectorized validates on the host only (-v=0 or 1)" << std::endl;
         return fwd_result::invalid_args;
     }
     // both run after the host validation
     if(splitkv.rerun < 0 || ((0 < splitkv.rerun || kv.diff_linear) && do_validation != 1))
     {
-        std::cerr << "rerun needs to be >= 0; rerun and vec5d_diff need -v=1" << std::endl;
+        std::cerr << "rerun needs to be >= 0; rerun and vectorized_diff need -v=1" << std::endl;
         return fwd_result::invalid_args;
     }
-    if(kv.diff_linear && !kv_vec5d)
+    if(kv.diff_linear && !kv_vectorized)
     {
-        std::cerr << "vec5d_diff needs kv_layout=vec5d" << std::endl;
+        std::cerr << "vectorized_diff needs kv_layout=vectorized" << std::endl;
         return fwd_result::invalid_args;
     }
     // batch_prefill supports flexible page sizes (not just multiples of 128)
     const bool need_128_aligned_page =
         (CK_TILE_FMHA_FWD_APPENDKV_API || CK_TILE_FMHA_FWD_SPLITKV_API ||
          CK_TILE_FMHA_FWD_PAGEDKV_API);
-    if(need_128_aligned_page && !kv_vec5d && 0 < page_block_size && !(page_block_size % 128 == 0))
+    if(need_128_aligned_page && !kv_vectorized && 0 < page_block_size &&
+       !(page_block_size % 128 == 0))
     {
         std::cerr << "only paged-kvcache block size divisible by 128 are currently supported"
                   << std::endl;
@@ -814,34 +816,36 @@ fwd_result fmha_fwd_run(mode_enum mode,
         return fwd_result::invalid_args;
     }
 
-    // vec5d keeps one seqlen_k per sequence (batch mode otherwise takes the first s_k only); a
+    // vectorized keeps one seqlen_k per sequence (batch mode otherwise takes the first s_k only); a
     // shorter list repeats its last value
-    std::vector<ck_tile::index_t> vec5d_seqlen_ks, vec5d_warm_seqlen_ks;
-    if(kv_vec5d)
+    std::vector<ck_tile::index_t> vectorized_seqlen_ks, vectorized_warm_seqlen_ks;
+    if(kv_vectorized)
     {
-        vec5d_seqlen_ks = seqlen_ks;
-        vec5d_seqlen_ks.resize(batch, seqlen_ks.back());
+        vectorized_seqlen_ks = seqlen_ks;
+        vectorized_seqlen_ks.resize(batch, seqlen_ks.back());
         if(!kv.warm_seqlen_k.empty())
         {
-            vec5d_warm_seqlen_ks = kv.warm_seqlen_k;
-            vec5d_warm_seqlen_ks.resize(batch, kv.warm_seqlen_k.back());
+            vectorized_warm_seqlen_ks = kv.warm_seqlen_k;
+            vectorized_warm_seqlen_ks.resize(batch, kv.warm_seqlen_k.back());
         }
         const auto has_negative = [](const std::vector<ck_tile::index_t>& lengths) {
             return std::any_of(
                 lengths.begin(), lengths.end(), [](ck_tile::index_t len) { return len < 0; });
         };
-        if(has_negative(vec5d_seqlen_ks) || has_negative(vec5d_warm_seqlen_ks))
+        if(has_negative(vectorized_seqlen_ks) || has_negative(vectorized_warm_seqlen_ks))
         {
-            std::cerr << "kv_layout=vec5d needs every s_k (and vec5d_warm_sk) >= 0" << std::endl;
+            std::cerr << "kv_layout=vectorized needs every s_k (and vectorized_warm_sk) >= 0"
+                      << std::endl;
             return fwd_result::invalid_args;
         }
         // a warm-up longer than s_k would take the NaN slots past s_k for keys
         bool warm_past_seqlen_k = false;
-        for(std::size_t wb = 0; wb < vec5d_warm_seqlen_ks.size(); ++wb)
-            warm_past_seqlen_k |= vec5d_seqlen_ks[wb] < vec5d_warm_seqlen_ks[wb];
+        for(std::size_t wb = 0; wb < vectorized_warm_seqlen_ks.size(); ++wb)
+            warm_past_seqlen_k |= vectorized_seqlen_ks[wb] < vectorized_warm_seqlen_ks[wb];
         if(warm_past_seqlen_k && kv.tail_fill == "nan")
         {
-            std::cerr << "kv_layout=vec5d with tail_fill=nan needs every vec5d_warm_sk <= its s_k"
+            std::cerr << "kv_layout=vectorized with tail_fill=nan needs every vectorized_warm_sk "
+                         "<= its s_k"
                       << std::endl;
             return fwd_result::invalid_args;
         }
@@ -857,8 +861,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                  /*seqlen_k_min=*/0 < seqlen_knew ? seqlen_knew : 0,
                                  need_append_kvcache,
                                  random_engine);
-    if(kv_vec5d)
-        seqlen_ks = vec5d_seqlen_ks;
+    if(kv_vectorized)
+        seqlen_ks = vectorized_seqlen_ks;
 
     if(ck_tile::numeric_traits<VDataType>::PackedSize != 0)
     {
@@ -1104,21 +1108,21 @@ fwd_result fmha_fwd_run(mode_enum mode,
         }
     }
 
-    // vec5d also maps the pages the warm-up lengths need
+    // vectorized also maps the pages the warm-up lengths need
     ck_tile::index_t paged_seqlen_k = max_seqlen_k;
-    for(const ck_tile::index_t warm_seqlen_k : vec5d_warm_seqlen_ks)
+    for(const ck_tile::index_t warm_seqlen_k : vectorized_warm_seqlen_ks)
         paged_seqlen_k = std::max(paged_seqlen_k, warm_seqlen_k);
     const ck_tile::index_t max_num_page_blocks =
         (0 < page_block_size
              ? batch * std::max(1, ck_tile::integer_divide_ceil(paged_seqlen_k, page_block_size))
              : 0);
-    // vec5d: the pool ends with one poison page, all NaN, named by the unused table entries
-    const ck_tile::index_t num_pool_pages = max_num_page_blocks + (kv_vec5d ? 1 : 0);
+    // vectorized: the pool ends with one poison page, all NaN, named by the unused table entries
+    const ck_tile::index_t num_pool_pages = max_num_page_blocks + (kv_vectorized ? 1 : 0);
     const ck_tile::index_t max_pages_per_seq =
         (0 < page_block_size ? max_num_page_blocks / batch : 0);
-    // vec5d rows may be wider than the longest sequence, as sglang's are
+    // vectorized rows may be wider than the longest sequence, as sglang's are
     const ck_tile::index_t block_table_cols =
-        (kv_vec5d && 0 < kv.bt_width ? kv.bt_width : max_pages_per_seq);
+        (kv_vectorized && 0 < kv.bt_width ? kv.bt_width : max_pages_per_seq);
     if(block_table_cols < max_pages_per_seq)
     {
         std::cerr << "bt_width " << block_table_cols << " is below the " << max_pages_per_seq
@@ -1234,13 +1238,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 power_of_two(std::min({kMaxClusters,
                                        kLongWorkgroup / (num_heads * max_cluster),
                                        num_kv_tiles / (kLongTiles * max_cluster)}));
-            if(kv_vec5d && 1 < clusters && kGroupedTiles <= num_kv_tiles)
+            if(kv_vectorized && 1 < clusters && kGroupedTiles <= num_kv_tiles)
                 num_splits = clusters * max_cluster;
-            else if(kv_vec5d && kWideTiles * wide_splits <= num_kv_tiles &&
+            else if(kv_vectorized && kWideTiles * wide_splits <= num_kv_tiles &&
                     kWideFromLongTiles * long_splits <= num_kv_tiles &&
                     num_kv_tiles <= kWideTilesEnd * wide_splits)
                 num_splits = wide_splits;
-            else if(kv_vec5d)
+            else if(kv_vectorized)
             {
                 const int wave_splits = kLongTiles * long_splits <= num_kv_tiles
                                             ? long_splits
@@ -1651,7 +1655,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                               ck_tile::index_t d) -> auto& {
         return i_perm ? tensor(page, h, s, d) : tensor(page, s, h, d);
     };
-    if(kv_vec5d)
+    if(kv_vectorized)
     {
         // sglang's pool: row wb of the block table names sequence wb's pages, scattered over the
         // pool; the entries past them name the poison page (bt_fill=poison) or an id outside the
@@ -1665,8 +1669,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
         for(ck_tile::index_t wb = 0; wb < batch; ++wb)
         {
             ck_tile::index_t mapped_seqlen_k = seqlen_ks[wb];
-            if(!vec5d_warm_seqlen_ks.empty())
-                mapped_seqlen_k = std::max(mapped_seqlen_k, vec5d_warm_seqlen_ks[wb]);
+            if(!vectorized_warm_seqlen_ks.empty())
+                mapped_seqlen_k = std::max(mapped_seqlen_k, vectorized_warm_seqlen_ks[wb]);
             const ck_tile::index_t used_pages =
                 ck_tile::integer_divide_ceil(mapped_seqlen_k, page_block_size);
             for(ck_tile::index_t j = 0; j < block_table_cols; ++j)
@@ -1765,20 +1769,20 @@ fwd_result fmha_fwd_run(mode_enum mode,
             }
         }
     }
-    if(kv_vec5d && !kv.dump_vec5d.empty())
+    if(kv_vectorized && !kv.dump_vec5d.empty())
     {
         const auto write = [&](const std::string& suffix, const void* data, std::size_t size) {
             std::ofstream file(kv.dump_vec5d + suffix, std::ios::binary);
             file.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
             return static_cast<bool>(file);
         };
-        const auto k_vec5d = to_vec5d_k(k_host, i_perm);
-        const auto v_vec5d = to_vec5d_v(v_host, i_perm);
+        const auto k_vectorized = to_vectorized_k(k_host, i_perm);
+        const auto v_vectorized = to_vectorized_v(v_host, i_perm);
         bool written =
             write("_k_paged.bin", k_host.data(), k_host.get_element_space_size_in_bytes()) &&
             write("_v_paged.bin", v_host.data(), v_host.get_element_space_size_in_bytes()) &&
-            write("_k_vec5d.bin", k_vec5d.data(), k_vec5d.size() * sizeof(KDataType)) &&
-            write("_v_vec5d.bin", v_vec5d.data(), v_vec5d.size() * sizeof(VDataType)) &&
+            write("_k_vec5d.bin", k_vectorized.data(), k_vectorized.size() * sizeof(KDataType)) &&
+            write("_v_vec5d.bin", v_vectorized.data(), v_vectorized.size() * sizeof(VDataType)) &&
             write("_block_table.bin",
                   block_table_host.data(),
                   block_table_host.get_element_space_size_in_bytes());
@@ -1795,8 +1799,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
             for(std::size_t i = 0; i < seqlen_ks.size(); ++i)
                 meta << (i == 0 ? "" : ", ") << seqlen_ks[i];
             meta << "], \"warm_seqlen_k\": [";
-            for(std::size_t i = 0; i < vec5d_warm_seqlen_ks.size(); ++i)
-                meta << (i == 0 ? "" : ", ") << vec5d_warm_seqlen_ks[i];
+            for(std::size_t i = 0; i < vectorized_warm_seqlen_ks.size(); ++i)
+                meta << (i == 0 ? "" : ", ") << vectorized_warm_seqlen_ks[i];
             meta << "]}\n";
             written = written && static_cast<bool>(meta);
         }
@@ -1809,9 +1813,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
         return fwd_result::success;
     }
 #if !CK_TILE_FMHA_FWD_SPLITKV_API
-    if(kv_vec5d)
+    if(kv_vectorized)
     {
-        std::cerr << "kv_layout=vec5d runs through the split-kv api, which is not built"
+        std::cerr << "kv_layout=vectorized runs through the split-kv api, which is not built"
                   << std::endl;
         return fwd_result::invalid_args;
     }
@@ -1876,10 +1880,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
         q_buf.ToDevice(q_in_host.data());
     else
         q_buf.ToDevice(q_host.data());
-    if(kv_vec5d)
+    if(kv_vectorized)
     {
-        k_buf.ToDevice(to_vec5d_k(k_host, i_perm).data());
-        v_buf.ToDevice(to_vec5d_v(v_host, i_perm).data());
+        k_buf.ToDevice(to_vectorized_k(k_host, i_perm).data());
+        v_buf.ToDevice(to_vectorized_v(v_host, i_perm).data());
     }
     else
     {
@@ -1969,8 +1973,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
         }
         std::cout << "]";
     };
-    if(kv_vec5d)
-        print_vec("vec5d s_k", seqlen_ks);
+    if(kv_vectorized)
+        print_vec("vectorized s_k", seqlen_ks);
     if(dynamic_q)
         std::cout << ", q_fill:" << dynq.q_fill;
 
@@ -2041,8 +2045,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
             {
                 traits.qscale_type = qscale.type;
                 traits.kv_memory_layout =
-                    kv_vec5d ? ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT
-                             : ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
+                    kv_vectorized
+                        ? ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::VECTORIZED_LAYOUT
+                        : ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
             }
             else if constexpr(std::is_same_v<fmha_fwd_pagedkv_traits,
                                              std::decay_t<decltype(traits)>>)
@@ -2452,9 +2457,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ((mode == mode_enum::batch && use_kvcache) || 0 <= k_paddings_[0]
                          ? seqlen_k_buf.GetDeviceBuffer()
                          : nullptr);
-                if(kv_vec5d)
+                if(kv_vectorized)
                 {
-                    // sglang's 5D pool is (pages, nhead_k, ...) whatever i_perm says, one
+                    // the vectorized pool is (pages, nhead_k, ...) whatever i_perm says, one
                     // page * hdim block per (page, head) for K and V alike; stride_k / stride_v
                     // are not read
                     args.nhead_stride_k = page_block_size * hdim_q;
@@ -2635,13 +2640,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
         o_acc_buf.SetBytePattern(nan_byte);
         lse_acc_buf.SetBytePattern(nan_byte);
     }
-    if(kv_vec5d)
+    if(kv_vectorized)
     {
         // a graph replay: the same splits and workspace with other lengths, nothing of which
         // may reach the validated run
-        if(!vec5d_warm_seqlen_ks.empty())
+        if(!vectorized_warm_seqlen_ks.empty())
         {
-            seqlen_k_buf.ToDevice(vec5d_warm_seqlen_ks.data());
+            seqlen_k_buf.ToDevice(vectorized_warm_seqlen_ks.data());
             if(run_fwd(ck_tile::stream_config{stream_config.stream_id_, false, 0}) < 0.0f)
             {
                 std::cout << ", not supported yet" << std::flush << std::endl;
@@ -2866,7 +2871,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         lse_buf.FromDevice(lse_host.data());
         randval_buf.FromDevice(randval_host.data());
 #if CK_TILE_FMHA_FWD_SPLITKV_API
-        if(kv_vec5d && kv.diff_linear)
+        if(kv_vectorized && kv.diff_linear)
         {
             // the linear split-kv kernel on the same fp8 bytes, descales and splits: O and LSE
             // must match bit for bit
@@ -2965,7 +2970,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     }
                 }
             }
-            std::cout << ", vec5d_diff:" << diff_result << std::flush;
+            std::cout << ", vectorized_diff:" << diff_result << std::flush;
             pass &= same;
         }
         if(dynq.diff_pt)
