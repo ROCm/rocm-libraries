@@ -296,6 +296,9 @@ class _SetupNewTilePapTdmWriter:
     def papTdmRestoreLdsBank(self, kernel, tpa, tpb):
         return self._module("papTdmRestoreLdsBank")
 
+    def papDiscardPrimedZeroIterSlice(self, kernel):
+        return self._module("papDiscardPrimedZeroIterSlice")
+
     def isSwapGlobalReadOrderForDtvOrDtl(self, kernel, prefetch1=False):
         return False
 
@@ -937,6 +940,8 @@ def test_setup_new_tile_releases_waveidx_for_pap_wave_separated_tdm(monkeypatch)
     assert "undefineSgpr_WaveIdx" in pap_module_names
     assert "undefineSgpr_WaveIdx" in non_pap_module_names
     assert pap_module_names.index("undefineSgpr_WaveIdx") < pap_module_names.index("papTdmRestoreLdsBank")
+    # A primed zero-iteration slice drops its PAP state before the bank restore reads it.
+    assert pap_module_names.index("papDiscardPrimedZeroIterSlice") < pap_module_names.index("papTdmRestoreLdsBank")
 
 
 def test_setup_new_tile_releases_waveidx_after_stagger_for_wave_separated_tdm(monkeypatch):
@@ -1143,6 +1148,24 @@ def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_ta
     assert len(checks) == len(skips) == len(joins) == 1
     assert checks[0] < skips[0] < gr_a
     assert gr_b < joins[0] < primed
+
+
+def test_halfplr_streamk_zero_iteration_slice_discards_primed_pap_state(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """HalfPLR has no no-load loop, so a StreamK slice with no full DepthU iteration
+    branches from the loop head past the first-PGR merge. PAP may have primed it
+    (loads skipped), so the head discards the state on a zero loop count, before
+    the bank restore and the zero-iteration branch."""
+    _, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, HalfPLR=1,
+                       StreamKForceDPOnly=0, AssertSummationElementMultiple=32)
+    assert asm, capsys.readouterr().out
+    lines = [line.split("//", 1)[0].strip() for line in asm.splitlines()]
+    cmov = lines.index("s_cmov_b32 s[sgprPersistentPrefetchState], 0")
+    assert lines[cmov - 1] == "s_cmp_eq_u32 s[sgprLoopCounterL], 0"
+    restore = next(i for i, line in enumerate(asm.splitlines()) if "not primed, skip bank restore" in line)
+    zero = next(i for i in range(cmov, len(lines)) if lines[i].startswith("s_cbranch_scc1")
+                and "numIter==0" in asm.splitlines()[i])
+    assert cmov < restore < zero
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):

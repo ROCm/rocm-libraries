@@ -210,26 +210,39 @@ def test_halfplr_pap_supports_tail_capable_solution(
 
 
 # ---------------------------------------------------------------------------
-# Guard 1: HalfPLR + PrefetchAcrossPersistent outside the narrowly validated
-# StreamK=3 + StreamKForceDPOnly=1 path -> rejected.
+# HalfPLR + PrefetchAcrossPersistent with StreamK: accepted with or without a K
+# tail, except with spatial clusters, where StreamK refuses
+# PrefetchAcrossPersistent on its own.
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("half_plr", [1, 2, 3])
-def test_halfplr_pap_rejects_without_force_dp_only(
-    _gp_gfx1250, gfx1250_iim, assembler, capsys, half_plr
-):
-    # Same knobs as the accept test above with StreamKForceDPOnly flipped to 0:
-    # only the DP-only handoff has been validated for the out-of-line PAP block.
+def test_halfplr_pap_supports_streamk(_gp_gfx1250, gfx1250_iim, assembler, capsys):
     sol, out = _derive(
         gfx1250_iim,
         assembler,
         capsys,
-        HalfPLR=half_plr,
+        HalfPLR=1,
         PrefetchAcrossPersistent=1,
         StreamKForceDPOnly=0,
+        AssertSummationElementMultiple=32,
+    )
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol.get("TileProcessingStrategy") == "StreamK"
+    assert sol.get("_PrefetchAcrossPersistentEnabled") is True
+
+
+def test_halfplr_pap_streamk_spatial_cluster_rejects(
+    _gp_gfx1250, gfx1250_iim, assembler, capsys
+):
+    sol, out = _derive(
+        gfx1250_iim,
+        assembler,
+        capsys,
+        PrefetchAcrossPersistent=1,
+        StreamKForceDPOnly=0,
+        ClusterDim=[2, 1],
         AssertSummationElementMultiple=256,
     )
     assert sol.get("Valid") is False
-    assert "HalfPLR + PrefetchAcrossPersistent requires DataParallel/StaticGrid" in out
+    assert "StreamK spatial clustering requires PrefetchAcrossPersistent=0" in out, out
 
 
 @pytest.mark.parametrize("streamk", [1, 2])
