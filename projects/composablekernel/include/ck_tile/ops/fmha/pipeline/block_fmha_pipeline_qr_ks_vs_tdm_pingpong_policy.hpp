@@ -269,9 +269,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongPolicy : BlockFmhaPipelineQRKSVSTdmDefa
     }
 };
 
-// qr_tdm_pingpong on 5D paged KV (see Paged5DTileNavigator), one page per K tile: each warp's
-// TDM box copies whole rows of a page into unpadded LDS, which keeps the page layout, and the
-// reads go through that layout. V needs no transposed read: a page holds V token-minor.
+// Policy of BlockFmhaPipelineQRKSVSTdmDecodePagedKV, qr_tdm_pingpong's gemms on 5D paged KV (see
+// Paged5DTileNavigator), one page per K tile: each warp's TDM box copies whole rows of a page into
+// unpadded LDS, which keeps the page layout, and the reads go through that layout. V needs no
+// transposed read: a page holds V token-minor.
 struct BlockFmhaPipelineQRKSVSTdmPingPongPaged5DPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
     template <typename Problem>

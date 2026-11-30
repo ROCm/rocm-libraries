@@ -60,6 +60,18 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
 
     using Layout = typename Policy::template DecodeLdsLayout<Problem>;
 
+    // An opaque def of v in its SGPR: placed behind a sched_barrier, it keeps v's users, and so
+    // the wait for v's load, behind the barrier.
+    CK_TILE_DEVICE static index_t PinToSgpr(index_t v)
+    {
+        asm volatile("" : "+s"(v));
+        return v;
+    }
+
+    // log2(kPScale): kPScale * p is computed in one step as exp2(s * scale + kLog2PScale - row max)
+    static constexpr SMPLComputeDataType kLog2PScale = 8.807354922057604f;
+    static_assert(kPScale == 448.f, "kLog2PScale is log2(kPScale)");
+
     CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
     {
         return Layout::kArenaBytes;
@@ -281,7 +293,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             page_ids[i] = page_nav.page_id(i_page_start + i_warp + i * kNumWarps);
         __builtin_amdgcn_sched_barrier(0);
         for(index_t i = 0; i < kStages; ++i)
-            asm volatile("" : "+s"(page_ids[i]));
+            page_ids[i] = PinToSgpr(page_ids[i]);
         for(index_t i = 0; i + 1 < kStages; ++i)
             if(i < num_trips)
                 issue_tile(page_ids[i], i);
@@ -341,7 +353,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 // a zero row has scale 0, and 0 times a masked score (-inf) would be NaN
                 if constexpr(kDynamicQ)
                     return max(row_scale.get_thread_buffer()[0],
-                               std::numeric_limits<SMPLComputeDataType>::min());
+                               numeric<SMPLComputeDataType>::min());
                 else
                     return scale_s;
             }();
@@ -374,8 +386,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
 
             // kPScale * p in one step: exp2(s * s_scale + log2(kPScale) - row max). l_w sums
             // it, so it is kPScale times the row sum until the merge.
-            constexpr SMPLComputeDataType kLog2PScale = 8.807354922057604f;
-            static_assert(kPScale == 448.f);
             const SMPLComputeDataType p_bias = kLog2PScale - row_exp;
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s.get_tile_distribution());
@@ -643,8 +653,8 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
 
             // the page ids' users, and so their wait, stay behind the loads above
             __builtin_amdgcn_sched_barrier(0);
-            asm volatile("" : "+s"(page_id));
-            asm volatile("" : "+s"(page_id_1));
+            page_id   = PinToSgpr(page_id);
+            page_id_1 = PinToSgpr(page_id_1);
             // page id * page stride of the first tile, shared by its K and V
             const long_index_t page_off = page_nav.page_offset(page_id);
 
@@ -831,7 +841,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 const SMPLComputeDataType s_scale = [&]() {
                     if constexpr(kDynamicQ)
                         return max(row_scale.get_thread_buffer()[0],
-                                   std::numeric_limits<SMPLComputeDataType>::min());
+                                   numeric<SMPLComputeDataType>::min());
                     else
                         return scale_s;
                 }();
@@ -894,8 +904,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 auto p_compute =
                     make_static_distributed_tensor<SMPLComputeDataType>(s.get_tile_distribution());
                 // kPScale * p in one step; l sums it until the end of the loop
-                constexpr SMPLComputeDataType kLog2PScale = 8.807354922057604f;
-                static_assert(kPScale == 448.f);
                 const SMPLComputeDataType p_bias = kLog2PScale - row_exp;
                 static_for<0, decltype(p_compute)::get_thread_buffer_size(), 1>{}([&](auto i) {
                     p_compute.get_thread_buffer()(i) =

@@ -207,6 +207,11 @@ CK_TILE_HOST auto make_kernel(KernelImpl /*f*/,
 }
 #endif
 
+// devices the per-device caches of make_cluster_kernel and get_max_cluster_size cover
+inline constexpr int kMaxCachedDevices = 64;
+// workgroups in a cluster at most (gfx1250)
+inline constexpr int kMaxClusterWorkgroups = 16;
+
 #if CK_TILE_ENABLE_CLUSTER_LAUNCH
 // An empty kernel to ask the runtime about clusters with (see get_max_cluster_size).
 template <typename = void>
@@ -220,7 +225,10 @@ __global__ void kentry_cluster_probe()
 // gets as a launch attribute (the make_kernel overload above), while the capture of
 // hipDrvLaunchKernelEx keeps it. Attr selects the entry as in make_kernel.
 //
-template <int MinBlockPerCu, typename Attr, typename KernelImpl, typename... Args>
+template <int MinBlockPerCu = CK_TILE_MIN_BLOCK_PER_CU,
+          typename Attr     = void,
+          typename KernelImpl,
+          typename... Args>
 CK_TILE_HOST auto make_cluster_kernel(KernelImpl /*f*/,
                                       dim3 cluster_dim,
                                       dim3 grid_dim,
@@ -230,12 +238,13 @@ CK_TILE_HOST auto make_cluster_kernel(KernelImpl /*f*/,
 {
     return [=](const stream_config& s) {
         // hipGetFuncBySymbol returns the handle for the current device: one per device
-        static std::array<std::atomic<hipFunction_t>, 64> per_device{};
+        static std::array<std::atomic<hipFunction_t>, kMaxCachedDevices> per_device{};
         const void* sym = []() {
             if constexpr(std::is_void_v<Attr>)
                 return reinterpret_cast<const void*>(&kentry<MinBlockPerCu, KernelImpl, Args...>);
             else if constexpr(kattr_max_waves_per_eu_v<Attr> > 0)
             {
+                static_assert(!kattr_no_packed_fp32_ops_v<Attr>);
                 static_assert(MinBlockPerCu <= 0, "kentry_max_waves ignores MinBlockPerCu");
                 return reinterpret_cast<const void*>(&kentry_max_waves<Attr, KernelImpl, Args...>);
             }
@@ -278,12 +287,12 @@ CK_TILE_HOST auto make_cluster_kernel(KernelImpl /*f*/,
 }
 #endif
 
-// Workgroups one cluster can hold on the current device: at most 16, fewer when the device (or
-// the partition it runs in) has fewer workgroup processors per shader engine, 1 without cluster
-// launch. A launch with a larger cluster fails with hipErrorInvalidClusterSize.
+// Workgroups one cluster can hold on the current device: at most kMaxClusterWorkgroups, fewer when
+// the device (or the partition it runs in) has fewer workgroup processors per shader engine, 1
+// without cluster launch. A launch with a larger cluster fails with hipErrorInvalidClusterSize.
 CK_TILE_HOST int get_max_cluster_size()
 {
-    static std::array<std::atomic<int>, 64> per_device{};
+    static std::array<std::atomic<int>, kMaxCachedDevices> per_device{};
     int dev = 0;
     if(hipGetDevice(&dev) != hipSuccess)
         return 1;
@@ -304,7 +313,7 @@ CK_TILE_HOST int get_max_cluster_size()
                &limit, reinterpret_cast<const void*>(&kentry_cluster_probe<>), &config) ==
                hipSuccess &&
            limit > 1)
-            size = std::min(limit, 16);
+            size = std::min(limit, kMaxClusterWorkgroups);
     }
 #endif
     if(cached)

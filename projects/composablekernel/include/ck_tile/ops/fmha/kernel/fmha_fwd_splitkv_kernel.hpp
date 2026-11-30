@@ -788,6 +788,28 @@ struct FmhaFwdSplitKVKernel
         return ck_tile::max(FmhaPipeline::GetSmemSize(), EpiloguePipeline::GetSmemSize());
     }
 
+    // Issues a load of every cache line of kargs at once. The decode prologue reads its arguments
+    // group by group and would pay a memory round trip per line it has not touched yet.
+    CK_TILE_DEVICE static void FetchKargs(const Kargs& kargs)
+    {
+#if defined(__HIP_DEVICE_COMPILE__)
+        constexpr index_t kLine = 64;
+        uint32_t touched        = 0;
+        // line 0 is loaded by the first argument reads anyway
+        constexpr index_t kLines = (sizeof(Kargs) - sizeof(uint32_t)) / kLine;
+        static_for<1, kLines + 1, 1>{}([&](auto i) {
+            uint32_t word;
+            __builtin_memcpy(
+                &word, reinterpret_cast<const char*>(&kargs) + i * kLine, sizeof(word));
+            touched |= word;
+        });
+        // the empty use keeps the loads here
+        asm volatile("" : : "s"(touched));
+#else
+        ignore = kargs;
+#endif
+    }
+
     CK_TILE_DEVICE void operator()(Kargs kargs) const { Run<false>(kargs); }
 
     // Kernel entry for a tile of several workgroup clusters (combine.group_splits > 0). An
@@ -813,7 +835,7 @@ struct FmhaFwdSplitKVKernel
 
         // the decode instances are short enough for the argument round trips to show
         if constexpr(kClusterCombine)
-            fetch_kernel_arguments(kargs);
+            FetchKargs(kargs);
 
         // The decode instances issue the sequence length's load here, first of the prologue:
         // the key range, the page ids and the K / V transfers wait on it in turn. The lengths
@@ -1556,7 +1578,7 @@ struct FmhaFwdSplitKVKernel
                         kargs.hdim_v,
                         kargs.combine.counters_ptr +
                             (static_cast<long_index_t>(i_batch) * kargs.combine.counter_heads +
-                             blockIdx.y) *
+                             i_nhead) *
                                 kMaxClusterSplits,
                         smem_ptr);
                 else

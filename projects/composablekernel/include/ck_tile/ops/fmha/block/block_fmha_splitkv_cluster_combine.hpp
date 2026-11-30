@@ -112,11 +112,11 @@ struct BlockFmhaSplitKVClusterCombine
             parts, out, i_m0, i_first, 1, count, i_local, count, num_group_rows, hdim_v);
 
         // every wave's stores are acknowledged before the workgroup counts
-        asm volatile("s_wait_storecnt 0x0" ::: "memory");
+        buffer_store_fence(0);
         int32_t* const is_last = static_cast<int32_t*>(smem);
         block_sync_lds();
         const index_t clusters = num_splits / count;
-        if(threadIdx.x == 0)
+        if(get_thread_id() == 0)
         {
             int32_t* const counter = counters + i_local;
             const bool last =
@@ -188,8 +188,8 @@ struct BlockFmhaSplitKVClusterCombine
         const index_t rows_per = (kM0 + num_shares - 1) / num_shares;
         const index_t row0     = i_share * rows_per;
         const index_t row_end  = min(row0 + rows_per, num_rows);
-        const index_t i_slot   = threadIdx.x / kThreads;
-        const index_t i_d      = (threadIdx.x % kThreads) * kDims;
+        const index_t i_slot   = get_thread_id() / kThreads;
+        const index_t i_d      = (get_thread_id() % kThreads) * kDims;
         if(i_d >= hdim_v || row0 + i_slot >= row_end)
             return;
 
@@ -223,8 +223,8 @@ struct BlockFmhaSplitKVClusterCombine
                 if constexpr(kDeviceScope)
                 {
                     constexpr auto kScope  = amd_buffer_coherence_enum::DEVICE;
-                    const auto o_acc_res   = make_wave_buffer_resource(o_acc, 0x7ffffffe);
-                    const auto lse_acc_res = make_wave_buffer_resource(lse_acc, 0x7ffffffe);
+                    const auto o_acc_res   = make_wave_buffer_resource(o_acc);
+                    const auto lse_acc_res = make_wave_buffer_resource(lse_acc);
                     lse[j][s]              = amd_buffer_load_impl<LSEDataType, 1, kScope>(
                         lse_acc_res, lse_at[j][s], 0)[number<0>{}];
                     part[j][s] = amd_buffer_load_impl<FinalODataType, kDims, kScope>(
@@ -291,8 +291,8 @@ struct BlockFmhaSplitKVClusterCombine
             {
                 // Only this workgroup reads the rows it writes to the slot, and it has issued
                 // those loads.
-                const auto o_acc_res   = make_wave_buffer_resource(o_acc, 0x7ffffffe);
-                const auto lse_acc_res = make_wave_buffer_resource(lse_acc, 0x7ffffffe);
+                const auto o_acc_res   = make_wave_buffer_resource(o_acc);
+                const auto lse_acc_res = make_wave_buffer_resource(lse_acc);
                 PartVec v;
                 for(index_t d = 0; d < kDims; ++d)
                     v[d] = type_convert<FinalODataType>(acc[d] * rcp);
