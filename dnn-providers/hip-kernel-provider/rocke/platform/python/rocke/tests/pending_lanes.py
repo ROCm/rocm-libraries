@@ -1908,27 +1908,36 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
     ),
     # Keyed by LLVM major, not commit: CI's compiler moves with each TheRock
-    # update, and each of its builds measured here miscompiles one kernel.
+    # update, and each of its builds measured here miscompiles this kernel.
     QuarantinedTest(
-        f"{_DGRAD_CORRECTNESS}FullSample",
+        f"{_DGRAD_CORRECTNESS}FullSample::test_fp16_depthwise_stride2",
         _SGPR_SPLIT_SPILL_ISSUE,
-        "the full sample builds every candidate of the dgrad sweep sample, and "
-        "LLVM 24 builds miscompile some of them on gfx950. With the build a ROCm "
-        f"install ships (llvm-project {_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd "
-        "kernels return NaN in the stride-1 tests and test_fp16_resnet_shape "
-        "(tile 256x128x64, warp tile 32x32x16, compv3) and the stride-2 tests "
-        "(tile 256x16x64, warp tile 16x16x32, compv4), and ukd kernels at tiles "
-        "128x16x64 and 256x16x32, warp tile 16x16x32, compv4 miscompare in the "
-        "depthwise large-filter test "
-        f"(rel_err 1.33). With CI's builds ({_LLVM_24_CI_COMMIT} and "
-        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}), the kernel at tile 256x64x32, warp "
-        "tile 32x32x16, compv4 miscompares in the depthwise stride-2 test "
-        "(rel_err 0.89). One record holds the seven out with every LLVM 24 "
-        f"build: {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        "the full sample builds every candidate of the dgrad sweep sample; with "
+        f"CI's LLVM 24 builds ({_LLVM_24_CI_COMMIT} and "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}) the kernel at tile 256x64x32, warp "
+        "tile 32x32x16, compv4 miscompares on gfx950 in this test (rel_err "
+        f"0.89): {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
         _LIBRARY,
         _SGPR_SPLIT_SPILL_EXPIRES,
         arches=("gfx950",),
         compilers=_LLVM_24,
+    ),
+    QuarantinedTest(
+        f"{_DGRAD_CORRECTNESS}FullSample",
+        _SGPR_SPLIT_SPILL_ISSUE,
+        "the full sample builds every candidate of the dgrad sweep sample; with "
+        "the LLVM 24 build a ROCm install ships (llvm-project "
+        f"{_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd kernels return NaN on gfx950 "
+        "in the stride-1 tests and test_fp16_resnet_shape (tile 256x128x64, warp "
+        "tile 32x32x16, compv3) and the stride-2 tests (tile 256x16x64, warp tile "
+        "16x16x32, compv4), and ukd kernels at tiles 128x16x64 and 256x16x32, "
+        "warp tile 16x16x32, compv4 miscompare in the depthwise large-filter test "
+        "(rel_err 1.33). CI's LLVM 24 builds build all six correctly: "
+        f"{_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        _LIBRARY,
+        _SGPR_SPLIT_SPILL_EXPIRES,
+        arches=("gfx950",),
+        compilers=Compilers(llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
         tests=(
             "test_bf16_depthwise_large_filter",
             "test_bf16_stride1",
@@ -1936,7 +1945,6 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
             "test_fp16_resnet_shape",
             "test_fp16_stride1",
             "test_fp16_stride2",
-            "test_fp16_depthwise_stride2",
         ),
     ),
     QuarantinedTest(
