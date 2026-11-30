@@ -249,22 +249,22 @@ class TestRegistrySplit(unittest.TestCase):
         content_cases = {
             "cu_start": (
                 "cu_seqlens_q",
-                _Tensor((2,), "torch.int32", [1, 1024]),
+                _array((2,), "i32", [1, 1024]),
                 "must start at 0",
             ),
             "cu_end": (
                 "cu_seqlens_q",
-                _Tensor((2,), "torch.int32", [0, 1000]),
+                _array((2,), "i32", [0, 1000]),
                 "end at total_q",
             ),
             "block_table_negative": (
                 "block_table",
-                _Tensor((1, 64), "torch.int32", [[-1] + list(range(1, 64))]),
+                _array((1, 64), "i32", [[-1] + list(range(1, 64))]),
                 r"block_table\[0, 0\]=-1 is outside",
             ),
             "block_table_past_cache": (
                 "block_table",
-                _Tensor((1, 64), "torch.int32", [[64] + list(range(1, 64))]),
+                _array((1, 64), "i32", [[64] + list(range(1, 64))]),
                 r"block_table\[0, 0\]=64 is outside \[0, 64\)",
             ),
         }
@@ -295,8 +295,8 @@ class TestRegistrySplit(unittest.TestCase):
         # contents, even though this sequence's 1000 tokens fit.
         problem = attention_problem(_req())
         tensors = _paged_tensors()
-        tensors["seqused_k"] = _Tensor((1,), "torch.int32", [1000])
-        tensors["block_table"] = _Tensor((1, 63), "torch.int32", [list(range(63))])
+        tensors["seqused_k"] = _array((1,), "i32", [1000])
+        tensors["block_table"] = _array((1, 63), "i32", [list(range(63))])
         for validate_contents in (True, False):
             with self.subTest(validate_contents=validate_contents):
                 with self.assertRaisesRegex(ValueError, "max_seqlen_k=1024"):
@@ -308,8 +308,8 @@ class TestRegistrySplit(unittest.TestCase):
         # ceil(1000 / 16) = 63 columns hold 1008 >= 1000 tokens.
         problem = attention_problem(_req(seqlen_k=1000))
         tensors = _paged_tensors()
-        tensors["seqused_k"] = _Tensor((1,), "torch.int32", [1000])
-        tensors["block_table"] = _Tensor((1, 63), "torch.int32", [list(range(63))])
+        tensors["seqused_k"] = _array((1,), "i32", [1000])
+        tensors["block_table"] = _array((1, 63), "i32", [list(range(63))])
         self.assertEqual(
             attention_bindings.validate_tuning_attention_tensors(problem, tensors), 64
         )
