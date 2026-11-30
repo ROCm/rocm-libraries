@@ -271,6 +271,14 @@ namespace
         return hardware;
     }
 
+    // The CU count library logic is selected by, or 0 when the device cannot
+    // be described.
+    int currentCUCount()
+    {
+        const auto* gpu = dynamic_cast<const TensileLite::AMDGPU*>(currentHardware().get());
+        return gpu != nullptr ? gpu->computeUnitCount : 0;
+    }
+
     // The solution record behind an enumerated algorithm, or null with a
     // populated reason. This is metadata only: getSolutionByIndex pulls in a
     // placeholder's .dat on demand and never touches the code objects.
