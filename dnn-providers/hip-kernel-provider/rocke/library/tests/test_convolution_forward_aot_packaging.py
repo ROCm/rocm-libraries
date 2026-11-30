@@ -19,6 +19,7 @@ import functools
 import itertools
 import json
 import random
+import re
 from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
@@ -56,6 +57,7 @@ from kernels.common.conv_direct_nongrouped import _OOB_BASE
 from rocke.core.arch import ArchTarget
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import LLVM_FLAVORS
+from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.host_cpus import available_cpus
 
 _SEED = 2026
@@ -1536,7 +1538,8 @@ def test_direct_knobs_round_trip_rockes_spelling():
     assert aot_direct_fields_from_knobs(
         "tiled", {"block_w": 4, "block_h": 1, "block_waves": 1, "unroll_rows": True}
     ) == {"block_w": 4, "block_h": 1, "block_waves": 1, "unroll_rows": 1}
-    with pytest.raises(ValueError, match="bool"):
+    message = bool_flag_refusal("unroll_rows", 1, what="aot_direct_fields_from_knobs")
+    with pytest.raises(ValueError, match=re.escape(message)):
         aot_direct_fields_from_knobs(
             "tiled", {"block_w": 4, "block_h": 1, "block_waves": 1, "unroll_rows": 1}
         )

@@ -30,6 +30,9 @@ from typing import NamedTuple
 
 import numpy as np
 import pytest
+from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
 )
@@ -44,8 +47,6 @@ from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx950Spec3D,
 )
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
-from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 
 @pytest.fixture(scope="module")
