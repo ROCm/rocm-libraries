@@ -682,6 +682,23 @@ TEST(TestPointwiseSignatureKey, PlanBuildersRegisteredForImplementedBinaryModes)
     }
 }
 
+TEST(TestPointwiseSignatureKeyFp32, PlanBuildersRegisteredForFusedBiasWithHalfOperand)
+{
+    const auto planBuilders = PointwiseSignatureKey::getPlanBuilders();
+
+    // A convolution with a bias add: the convolution output is a virtual fp32 tensor, the bias is
+    // fp16 or bf16 and the add computes in the bias type. The key order is mode, input0, compute,
+    // output, input1.
+    for(auto mode : {PointwiseMode::ADD, PointwiseMode::SUB, PointwiseMode::MUL})
+    {
+        for(auto narrow : {DataType::HALF, DataType::BFLOAT16})
+        {
+            const PointwiseSignatureKey key{mode, DataType::FLOAT, narrow, DataType::FLOAT, narrow};
+            EXPECT_EQ(planBuilders.count(key), 1u) << key;
+        }
+    }
+}
+
 TEST(TestPointwiseSignatureKey, PlanBuildersRegisteredForGenIndexInt32Output)
 {
     const auto planBuilders = PointwiseSignatureKey::getPlanBuilders();
@@ -726,4 +743,128 @@ TEST(TestPointwiseSignatureKey, PlanBuildersRegisteredForLogicalOperations)
     const PointwiseSignatureKey floatNotKey{
         PointwiseMode::LOGICAL_NOT, DataType::FLOAT, DataType::FLOAT, DataType::BOOLEAN};
     EXPECT_EQ(planBuilders.count(floatNotKey), 0u);
+}
+
+TEST(TestPointwiseSignatureKey, PlanBuildersCoverAddedDataTypes)
+{
+    const auto builders = PointwiseSignatureKey::getPlanBuilders();
+    const auto isRegistered
+        = [&builders](const PointwiseSignatureKey& key) { return builders.count(key) == 1; };
+
+    // FP64 supports every non-logical mode, including all comparisons and GEN_INDEX
+    EXPECT_TRUE(
+        isRegistered({PointwiseMode::ABS, DataType::DOUBLE, DataType::DOUBLE, DataType::DOUBLE}));
+    EXPECT_TRUE(isRegistered({PointwiseMode::ADD,
+                              DataType::DOUBLE,
+                              DataType::DOUBLE,
+                              DataType::DOUBLE,
+                              DataType::DOUBLE}));
+    for(const auto comparison : {PointwiseMode::CMP_EQ,
+                                 PointwiseMode::CMP_NEQ,
+                                 PointwiseMode::CMP_GT,
+                                 PointwiseMode::CMP_GE,
+                                 PointwiseMode::CMP_LT,
+                                 PointwiseMode::CMP_LE})
+    {
+        EXPECT_TRUE(isRegistered(
+            {comparison, DataType::DOUBLE, DataType::DOUBLE, DataType::BOOLEAN, DataType::DOUBLE}));
+    }
+    EXPECT_TRUE(isRegistered(
+        {PointwiseMode::GEN_INDEX, DataType::DOUBLE, DataType::DOUBLE, DataType::INT32}));
+    EXPECT_TRUE(isRegistered({PointwiseMode::BINARY_SELECT,
+                              DataType::DOUBLE,
+                              DataType::DOUBLE,
+                              DataType::DOUBLE,
+                              DataType::DOUBLE,
+                              DataType::BOOLEAN}));
+
+    // INT32 computes in FP32 and supports only some modes
+    EXPECT_TRUE(
+        isRegistered({PointwiseMode::RELU_FWD, DataType::INT32, DataType::FLOAT, DataType::INT32}));
+    EXPECT_TRUE(isRegistered({PointwiseMode::MAX_OP,
+                              DataType::INT32,
+                              DataType::FLOAT,
+                              DataType::INT32,
+                              DataType::INT32}));
+    // ABS and NEG overflow int32 at INT32_MIN, and the transcendental modes do not apply
+    for(const auto mode : {PointwiseMode::ABS,
+                           PointwiseMode::NEG,
+                           PointwiseMode::SIGMOID_FWD,
+                           PointwiseMode::TANH_FWD})
+    {
+        EXPECT_FALSE(isRegistered({mode, DataType::INT32, DataType::FLOAT, DataType::INT32}));
+    }
+
+    // BOOLEAN supports only BINARY_SELECT among the non-logical modes
+    EXPECT_TRUE(isRegistered({PointwiseMode::BINARY_SELECT,
+                              DataType::BOOLEAN,
+                              DataType::FLOAT,
+                              DataType::BOOLEAN,
+                              DataType::BOOLEAN,
+                              DataType::BOOLEAN}));
+    for(const auto mode : {PointwiseMode::RELU_FWD, PointwiseMode::ABS, PointwiseMode::NEG})
+    {
+        EXPECT_FALSE(isRegistered({mode, DataType::BOOLEAN, DataType::FLOAT, DataType::BOOLEAN}));
+    }
+    for(const auto mode : {PointwiseMode::ADD, PointwiseMode::CMP_GT})
+    {
+        EXPECT_FALSE(isRegistered(
+            {mode, DataType::BOOLEAN, DataType::FLOAT, DataType::BOOLEAN, DataType::BOOLEAN}));
+    }
+
+    // FP8 computes in FP32, with an FP8 or FP32 output, and compares with CMP_GT only
+    for(const auto fp8 : {DataType::FP8_E4M3, DataType::FP8_E5M2})
+    {
+        EXPECT_TRUE(isRegistered({PointwiseMode::ABS, fp8, DataType::FLOAT, fp8}));
+        EXPECT_TRUE(isRegistered({PointwiseMode::ABS, fp8, DataType::FLOAT, DataType::FLOAT}));
+        EXPECT_TRUE(isRegistered({PointwiseMode::ADD, fp8, DataType::FLOAT, fp8, fp8}));
+        EXPECT_TRUE(
+            isRegistered({PointwiseMode::CMP_GT, fp8, DataType::FLOAT, DataType::BOOLEAN, fp8}));
+        for(const auto comparison : {PointwiseMode::CMP_EQ,
+                                     PointwiseMode::CMP_NEQ,
+                                     PointwiseMode::CMP_GE,
+                                     PointwiseMode::CMP_LT,
+                                     PointwiseMode::CMP_LE})
+        {
+            EXPECT_FALSE(isRegistered({comparison, fp8, DataType::FLOAT, DataType::BOOLEAN, fp8}));
+        }
+        EXPECT_TRUE(isRegistered(
+            {PointwiseMode::BINARY_SELECT, fp8, DataType::FLOAT, fp8, fp8, DataType::BOOLEAN}));
+    }
+
+    // CMP_GT with inputs of different floating-point types, and only CMP_GT
+    EXPECT_TRUE(isRegistered({PointwiseMode::CMP_GT,
+                              DataType::FLOAT,
+                              DataType::FLOAT,
+                              DataType::BOOLEAN,
+                              DataType::HALF}));
+    EXPECT_TRUE(isRegistered({PointwiseMode::CMP_GT,
+                              DataType::BFLOAT16,
+                              DataType::FLOAT,
+                              DataType::BOOLEAN,
+                              DataType::HALF}));
+    EXPECT_TRUE(isRegistered({PointwiseMode::CMP_GT,
+                              DataType::FLOAT,
+                              DataType::DOUBLE,
+                              DataType::BOOLEAN,
+                              DataType::DOUBLE}));
+    EXPECT_FALSE(isRegistered({PointwiseMode::CMP_GT,
+                               DataType::HALF,
+                               DataType::DOUBLE,
+                               DataType::BOOLEAN,
+                               DataType::DOUBLE}));
+    EXPECT_FALSE(isRegistered({PointwiseMode::CMP_GT,
+                               DataType::BFLOAT16,
+                               DataType::DOUBLE,
+                               DataType::BOOLEAN,
+                               DataType::DOUBLE}));
+    for(const auto comparison : {PointwiseMode::CMP_EQ,
+                                 PointwiseMode::CMP_NEQ,
+                                 PointwiseMode::CMP_GE,
+                                 PointwiseMode::CMP_LT,
+                                 PointwiseMode::CMP_LE})
+    {
+        EXPECT_FALSE(isRegistered(
+            {comparison, DataType::FLOAT, DataType::FLOAT, DataType::BOOLEAN, DataType::HALF}));
+    }
 }
