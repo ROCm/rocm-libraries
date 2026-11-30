@@ -75,14 +75,15 @@ def test_gfx950_token_gather_rejects_wave_page_id_load():
     with pytest.raises(
         ValueError, match="paged gather does not support use_wave_page_id_load"
     ):
-        _spec(block_size=16, tile_size_override=32)
+        # Unmarked P16/T32 is legacy whole-page DMA, not token gather.
+        _spec(block_size=1, tile_size_override=32)
 
 
 @pytest.mark.parametrize("entry", ["lower_llvm", "serialize_ir", "verify"])
 def test_gfx950_native_token_gather_rejects_wave_page_id_load(entry):
     engine = pytest.importorskip("rocke_engine")
     spec = asdict(
-        _spec(block_size=16, tile_size_override=32, use_wave_page_id_load=False)
+        _spec(block_size=1, tile_size_override=32, use_wave_page_id_load=False)
     )
     spec["use_wave_page_id_load"] = True
     with pytest.raises(
