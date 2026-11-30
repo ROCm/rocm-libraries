@@ -57,6 +57,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <hip/hip_runtime_api.h>
 #include <map>
@@ -2374,6 +2375,14 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
     {
         log_error(__func__, "invalid pointer: buf can't be nullptr if sizeInBytes isn't 0");
         return rocblaslt_status_invalid_pointer;
+    }
+    else if(sizeInBytes == 0)
+    {
+        // A size query reads into scratch so it succeeds and reports the size. Every
+        // attribute value fits in 16 bytes.
+        alignas(std::max_align_t) unsigned char scratch[16];
+        return rocblaslt_matmul_desc_get_attribute(
+            matmulDesc, matmulAttr, scratch, sizeof(scratch), sizeWritten);
     }
     else
     {

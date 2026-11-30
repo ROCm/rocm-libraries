@@ -128,10 +128,9 @@ namespace
             ASSERT_EQ(hipblasLtMatmulDescSetAttribute(desc, c.attr, c.value.data(), size),
                       HIPBLAS_STATUS_SUCCESS);
 
-            // Only the reported size is checked here. The status of a size query disagrees
-            // with the header for every attribute, which is a separate problem.
             size_t sizeWritten = 0;
-            hipblasLtMatmulDescGetAttribute(desc, c.attr, nullptr, 0, &sizeWritten);
+            EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc, c.attr, nullptr, 0, &sizeWritten),
+                      HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(sizeWritten, size);
 
             std::vector<uint8_t> out(size, 0xA5);
@@ -150,12 +149,20 @@ namespace
         }
     }
 
+    TEST_F(HostUnitMatmulDescAttribute, smoke_SizeQueryRejectsUnknownAttribute)
+    {
+        size_t sizeWritten = 0;
+        EXPECT_EQ(hipblasLtMatmulDescGetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_MAX, nullptr, 0, &sizeWritten),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
     // A new settable attribute fails here until it is added to settableAttributes(), so
     // its getter is tested by the round trip above.
     TEST_F(HostUnitMatmulDescAttribute, smoke_EverySettableAttributeIsInTheRoundTripTable)
     {
         const auto cases = settableAttributes();
-        for(int value = 0; value < 512; ++value)
+        for(int value = 0; value < HIPBLASLT_MATMUL_DESC_MAX; ++value)
         {
             const auto attr    = static_cast<hipblasLtMatmulDescAttributes_t>(value);
             const bool inTable = std::any_of(
