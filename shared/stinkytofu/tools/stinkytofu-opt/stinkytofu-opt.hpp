@@ -214,7 +214,7 @@ const std::vector<PassInfo> availablePasses = {
     //                       cannot select a VGPR bank. allocate places it under
     //                       a ceiling, before the free blocks; hold keeps the
     //                       register the producer chose; auto (default) tries
-    //                       allocate and falls back to hold
+    //                       hold and falls back to allocate
     //   matrix=pin|accumulators|shape|auto — how matrix operands are placed.
     //                       pin (default) keeps the producer's registers; shape
     //                       keeps its grouping and lets the tuples move;
