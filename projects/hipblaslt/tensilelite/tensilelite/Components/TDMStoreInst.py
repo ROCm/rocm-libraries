@@ -46,10 +46,11 @@ holds, and generateBetaModules picks the TDM blocks of a cascade with tdmStoreBl
 with tdmStoreRejectReason and its store vectors with tdmStoreVectorRejectReason, and reserves the staged tile with
 tdmStoreLdsBytes, at _TDMStoreLdsOffset after the epilogue vectors, over the main-loop buffers.
 
-TDMStoreWorkspace, independent of TDMStoreInst, sends the workspace store of a GlobalSplitU MultipleBuffer kernel
-through the same block: in the GSU>1 pass each workgroup stores its tile of its GSU slice, which has the shape of D
-and the compute type, and the PostGSU kernel reduces the slices. tensor_dim bounds the slice like D, so the store
-reaches generateBetaModules as one block too (tdmStoreSinglePath). The block then stages compute-type elements
+TDMStoreWorkspace, independent of TDMStoreInst, sends the workspace store of a GlobalSplitU MultipleBuffer kernel,
+and the parallel-reduction copy of a StreamK kernel, through the same block: in the GSU>1 pass each workgroup
+stores its tile of its GSU slice, which has the shape of D and the compute type, and the PostGSU kernel reduces the
+slices. tensor_dim bounds the slice like D, so the store reaches generateBetaModules as one block too
+(tdmStoreSinglePath). The block then stages compute-type elements
 (tdmStagedBpe), Solution checks the configuration with tdmStoreWorkspaceRejectReason and its vectors with
 tdmStoreWorkspaceVectorRejectReason, and tdmStoreLdsBytes reserves the wider of the two staged tiles. Every other
 workspace write keeps buffer_store.
@@ -66,7 +67,7 @@ from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SCBr
 
 from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore
 from ..Common import persistentSpatialCluster
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
 from ..SolutionStructs.Problem import isFusedA2A
 from .NonTemporal import tdmCacheModifiers
 
@@ -194,21 +195,26 @@ def tdmStoreWorkspaceRejectReason(state):
   """Return why a TDMStoreWorkspace solution is outside the configurations its TDM block is built for, or None.
 
   Solution rejects TDMStoreWorkspace without the HasTDM assembler capability before it asks this. TDMStoreWorkspace
-  stores the GSU>1 pass of a non-persistent MultipleBuffer kernel, GlobalSplitU=-1 or a static GlobalSplitU > 1,
-  through the TDM block: each workgroup stages its tile of its GSU slice in the fp32 compute type and stores it at
+  stores the GSU>1 pass of a MultipleBuffer kernel, GlobalSplitU=-1 or a static GlobalSplitU > 1, and the
+  parallel-reduction copy of a StreamK kernel, which globalWriteElements generates as a static-grid MultipleBuffer
+  pass, through the TDM block: each workgroup stages its tile of its GSU slice in the fp32 compute type and stores it at
   SrdD, which computeStoreSrdStartCommon moves to the slice, with the strides of D, which the host sets to the
   workspace's. The pass stores no beta*C, which the PostGSU kernel adds, so the block loads no C. The PostGSU kernel
   reads the slices after this kernel ends. A GSU MultipleBuffer kernel is not persistent, so its flush emits no wait
-  for the store: the kernel ends after it, and s_endpgm waits for outstanding tensor stores (_storeWaitNeeded).
+  for the store: the kernel ends after it, and s_endpgm waits for outstanding tensor stores (_storeWaitNeeded). The
+  copy runs in a persistent kernel, whose next tile reuses the staged LDS, so its flush waits for its store and fences
+  the staged tile as the tile handoff of that kernel needs, with the tdmStorePersistentFlush globalWriteElements takes
+  before it makes the pass static.
 
   Every other workspace write keeps buffer_store, and a solution without the writes above is rejected rather than
   left without a TDM store. The TDM has no atomic store (its instructions are TENSOR_LOAD_TO_LDS,
   TENSOR_STORE_FROM_LDS, TENSOR_SAVE and TENSOR_STOP), so neither SingleBuffer and AtomicDest, which add
-  their GSU slices atomically, nor StreamKAtomic, which adds its tiles, can use it. The MultipleBufferSingleKernel
-  slots, the StreamK partial tiles and the StreamK parallel-reduction copy, which a persistent kernel runs as its
-  GSU>1 pass, keep buffer_store for now, as does the GSU>1 pass of AdaptiveGemmGSUA, which also holds the
-  MultipleBufferSingleKernel store. With PrefetchAcrossPersistent the next tile's tensor_load_to_lds can be in flight
-  at the store, and the tensor operations of a wave complete in order, so the wait for the store would
+  their GSU slices atomically, nor StreamKAtomic, which adds its tiles, can use it, and a DataParallel kernel writes
+  no workspace. The MultipleBufferSingleKernel slots and the StreamK partial tiles keep buffer_store for now, as do
+  the GSU>1 pass of AdaptiveGemmGSUA, which also holds the MultipleBufferSingleKernel store, and the copy of a
+  StreamK kernel with AdaptiveGemmGSUA or another GlobalSplitUAlgorithm. With PrefetchAcrossPersistent the next
+  tile's tensor_load_to_lds can be in flight at the store, and the tensor operations of a wave complete in order,
+  so the wait for the store would
   also wait for the prefetch. Per-element outputs beyond C and D (hasEpilogueSideEffects) would need the masked edge
   blocks that TDMStoreInst keeps for them; without them the store is one TDM block (tdmStoreSinglePath), the same for
   either AdaptiveGemm, which only shapes the store-width cascade and its edge checks. AdaptiveGemm=1 is therefore
@@ -228,18 +234,21 @@ def tdmStoreWorkspaceRejectReason(state):
   if state["StreamKAtomic"]:
     return "TDMStoreWorkspace does not support StreamKAtomic: the kernel adds its tiles to D atomically, and the TDM " \
            "has no atomic store"
+  if isPersistentDataParallel(state):
+    return "TDMStoreWorkspace requires a workspace write, which a DataParallel kernel does not have"
   if isPersistent(state):
-    return "TDMStoreWorkspace does not support persistent kernels yet: their StreamK partial tiles and " \
-           "parallel-reduction copy keep buffer_store"
-  if state["GlobalSplitU"] != -1 and state["GlobalSplitU"] <= 1:
+    if state["GlobalSplitUAlgorithm"] != "MultipleBuffer" or state["AdaptiveGemmGSUA"]:
+      return "TDMStoreWorkspace requires GlobalSplitUAlgorithm MultipleBuffer without AdaptiveGemmGSUA in a StreamK " \
+             "kernel, whose parallel-reduction copy it stores as a MultipleBuffer slice"
+  elif state["GlobalSplitU"] != -1 and state["GlobalSplitU"] <= 1:
     return "TDMStoreWorkspace requires GlobalSplitU=-1 or > 1, whose GSU>1 pass writes the workspace"
-  if state["GlobalSplitUAlgorithm"] in ("SingleBuffer", "AtomicDest"):
+  elif state["GlobalSplitUAlgorithm"] in ("SingleBuffer", "AtomicDest"):
     return "TDMStoreWorkspace does not support GlobalSplitUAlgorithm %s: it adds the GSU slices atomically, and the " \
            "TDM has no atomic store" % state["GlobalSplitUAlgorithm"]
-  if state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
+  elif state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
     return "TDMStoreWorkspace requires GlobalSplitUAlgorithm MultipleBuffer: the MultipleBufferSingleKernel slots " \
            "keep buffer_store"
-  if state["AdaptiveGemmGSUA"]:
+  elif state["AdaptiveGemmGSUA"]:
     return "TDMStoreWorkspace does not support AdaptiveGemmGSUA: its GSU>1 pass also holds the " \
            "MultipleBufferSingleKernel store"
   if state["SuppressNoLoadLoop"] and state["TDMInst"] and not (state["HalfPLR"] or state["ReuseAcrossPersistent"]):
@@ -383,7 +392,7 @@ def storesFinalD(kernel, atomic):
 def storesWorkspace(kernel, atomic):
   """Whether a store block writes the workspace of a GSU MultipleBuffer kernel, the store TDMStoreWorkspace covers:
   not atomically, in its GSU>1 pass. A persistent kernel runs that pass as its StreamK parallel-reduction copy, also
-  as a MultipleBuffer, which tdmStoreWorkspaceRejectReason keeps out of TDMStoreWorkspace kernels."""
+  as a MultipleBuffer, whose per-split slice TDMStoreWorkspace stores the same way."""
   return not atomic and kernel["_GlobalAccumulation"] == "MultipleBuffer"
 
 
@@ -763,6 +772,25 @@ def _storeWaitNeeded(kernel):
   return isPersistent(kernel)
 
 
+def tdmStorePersistentFence(kernel):
+  """How emitTDMStoreFlush fences the staged tile of a persistent kernel against the next tile's LDS writes: None
+  when the kernel is not persistent, its tile handoff already ends with a barrier (_handoffBarriersLds), or it has
+  one wave and no cluster barrier, for which syncThreads emits no barrier; "hybrid" when it lacks one on the static
+  arm of a Hybrid kernel only (_hybridStaticArmOnly), and "all" otherwise."""
+  if not isPersistent(kernel) or _handoffBarriersLds(kernel):
+    return None
+  if kernel["NumThreads"] <= kernel["WavefrontSize"] and not kernel.get("ClusterBarrier"):
+    return None
+  return "hybrid" if _hybridStaticArmOnly(kernel) else "all"
+
+
+def tdmStorePersistentFlush(kernel):
+  """(wait, fence) of emitTDMStoreFlush in kernel: whether each wave waits for its store (_storeWaitNeeded) and how the
+  staged tile is fenced (tdmStorePersistentFence). globalWriteElements records them for the StreamK parallel-reduction
+  copy before it generates the copy as a static-grid MultipleBuffer, which shows neither."""
+  return _storeWaitNeeded(kernel), tdmStorePersistentFence(kernel)
+
+
 def emitTDMStoreFlush(gwb) -> Module:
   """Store the staged D tile with one tensor_store_from_lds per wave.
 
@@ -779,6 +807,9 @@ def emitTDMStoreFlush(gwb) -> Module:
   sizeJ = kw.sizeRef(gwb.kernel["ProblemType"]["Index1"])
   skipStore = Label(kw.labels.getNameInc("TDMStoreSkip"), "no column of this wave is inside D")
   tdm = TensorDataMoverStore([_stagedTileToken(gwb)])
+  # globalWriteElements generates the StreamK parallel-reduction copy as a static-grid MultipleBuffer, so the copy
+  # takes the wait and the fence of its persistent kernel from tdmStoreCopyFlush.
+  wait, fence = getattr(kw.states, "tdmStoreCopyFlush", None) or tdmStorePersistentFlush(gwb.kernel)
   with kw.allocTmpSgpr(8, alignment=4, tag="TDMStoreInst store descriptor group1") as group1, \
       kw.allocTmpSgpr(4, alignment=4, tag="TDMStoreInst store descriptor group0") as group0:
     with kw.allocTmpSgpr(2, tag="TDMStoreInst store temporaries") as tmp:
@@ -788,14 +819,12 @@ def emitTDMStoreFlush(gwb) -> Module:
       module.add(_skipTest(gwb, sizeJ, tmp))
       module.add(SCBranchSCC1(labelName=skipStore.getLabelName(), comment="skip the store"))
       module.add(tdm.issueStore(group0.idx, group1.idx, tensor=tdmStoreModifiers(kw.states.asmCaps, gwb.kernel)))
-      if _storeWaitNeeded(gwb.kernel):
+      if wait:
         module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store"))
       module.add(skipStore)
-  k = gwb.kernel
-  # syncThreads emits no barrier for one wave without a cluster barrier; the Hybrid branch would then skip nothing.
-  if isPersistent(k) and not _handoffBarriersLds(k) and (k["NumThreads"] > k["WavefrontSize"] or k.get("ClusterBarrier")):
-    sync = kw._syncThreads(k, "every TDM store is done with the staged tile before the next tile writes LDS")
-    if _hybridStaticArmOnly(gwb.kernel):
+  if fence:
+    sync = kw._syncThreads(gwb.kernel, "every TDM store is done with the staged tile before the next tile writes LDS")
+    if fence == "hybrid":
       dynamicArm = Label(kw.labels.getNameInc("TDMStoreFlushDynamicArm"), "the queue handoff barrier fences this arm")
       module.add(SCmpEQU32(src0=sgpr("WorkAssignmentMode"), src1=0, comment="Hybrid: static assignment selected?"))
       module.add(SCBranchSCC0(labelName=dynamicArm.getLabelName(), comment="dynamic arm: DynamicWorkQueue.closeLoop fences"))

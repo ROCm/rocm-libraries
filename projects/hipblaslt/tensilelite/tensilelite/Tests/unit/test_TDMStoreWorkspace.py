@@ -5,6 +5,8 @@
 workspace write it does not cover, the kernel-name token, the store blocks it picks, the LDS it reserves, and the
 workspace stores it emits."""
 
+import re
+
 import pytest
 
 from tensilelite.Common.DataType import DataType
@@ -14,7 +16,7 @@ from tensilelite.Components.TDMStoreInst import TDM_TILE_DIM_MAX, storesWorkspac
   tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreWorkspaceRejectReason, tdmStoreWorkspaceVectorRejectReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
-from test_TDMStoreInst import _ADAPTIVE, _VECTOR_WIDTHS, _emit_asm, _kernel, _state, _stores
+from test_TDMStoreInst import _ADAPTIVE, _FLUSH_BARRIER, _MT128, _VECTOR_WIDTHS, _emit_asm, _kernel, _state, _stores
 
 pytestmark = pytest.mark.unit
 
@@ -56,9 +58,19 @@ def test_independent_of_tdm_store_inst():
   assert tdmStoreWorkspaceRejectReason(state) is None
 
 
+@pytest.mark.parametrize("assignment", ["StaticGrid", "DynamicWorkQueue", "Hybrid"])
+@pytest.mark.parametrize("rap", [0, 1])
+def test_accepts_the_streamk_parallel_reduction_copy(assignment, rap):
+  """A non-atomic StreamK kernel writes its parallel-reduction copy as a MultipleBuffer slice, with every work
+  assignment and with ReuseAcrossPersistent."""
+  state = _workspaceState(**dict(_STREAMK, WorkAssignment=assignment, ReuseAcrossPersistent=rap))
+  assert tdmStoreWorkspaceRejectReason(state) is None
+
+
 _COMPUTE = "TDMStoreWorkspace requires an fp32 compute type, whose partials the MultipleBuffer workspace holds"
-_PERSISTENT = "TDMStoreWorkspace does not support persistent kernels yet: their StreamK partial tiles and " \
-  "parallel-reduction copy keep buffer_store"
+_DATA_PARALLEL = "TDMStoreWorkspace requires a workspace write, which a DataParallel kernel does not have"
+_STREAMK_COPY = "TDMStoreWorkspace requires GlobalSplitUAlgorithm MultipleBuffer without AdaptiveGemmGSUA in a " \
+  "StreamK kernel, whose parallel-reduction copy it stores as a MultipleBuffer slice"
 _GSU = "TDMStoreWorkspace requires GlobalSplitU=-1 or > 1, whose GSU>1 pass writes the workspace"
 _ATOMIC = "TDMStoreWorkspace does not support GlobalSplitUAlgorithm %s: it adds the GSU slices atomically, and the " \
   "TDM has no atomic store"
@@ -77,9 +89,9 @@ _STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
   (dict(_STREAMK, StreamKAtomic=1),
    "TDMStoreWorkspace does not support StreamKAtomic: the kernel adds its tiles to D atomically, and the TDM has no "
    "atomic store"),
-  (_STREAMK, _PERSISTENT),
-  (dict(_STREAMK, WorkAssignment="DynamicWorkQueue"), _PERSISTENT),
-  ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0}, _PERSISTENT),
+  ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0}, _DATA_PARALLEL),
+  (dict(_STREAMK, GlobalSplitUAlgorithm="MultipleBufferSingleKernel"), _STREAMK_COPY),
+  (dict(_STREAMK, AdaptiveGemmGSUA=1), _STREAMK_COPY),
   ({"GlobalSplitU": 1}, _GSU),
   ({"GlobalSplitU": 0}, _GSU),
   ({"GlobalSplitUAlgorithm": "SingleBuffer"}, _ATOMIC % "SingleBuffer"),
@@ -113,10 +125,11 @@ def test_rejects_what_it_does_not_cover(overrides, reason):
 
 @pytest.mark.parametrize("overrides", [
   {"GlobalSplitU": -1}, {"GlobalSplitU": 2},
-], ids=["mb_dynamic", "mb_static"])
+  _STREAMK,
+], ids=["mb_dynamic", "mb_static", "streamk"])
 def test_accepts_adaptive_gemm(overrides):
-  """The workspace store does not depend on AdaptiveGemm, which only shapes the store-width cascade: the MultipleBuffer
-  store is one TDM block either way. So TDMStoreWorkspace takes AdaptiveGemm=1."""
+  """The workspace stores do not depend on AdaptiveGemm, which only shapes the store-width cascade: the MultipleBuffer
+  store and the StreamK copy are one TDM block either way. So TDMStoreWorkspace takes AdaptiveGemm=1."""
   assert tdmStoreWorkspaceRejectReason(_workspaceState(AdaptiveGemm=1, **overrides)) is None
 
 
@@ -236,6 +249,33 @@ def test_solution_rejects_with_the_reason(gp_gfx1250, gfx1250_iim, assembler, ca
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreWorkspace=True)
   assert not sol.get("Valid") and asm is None
   assert _GSU in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tdmInst, fenced", [(0, True), (3, False)], ids=["no_tdm_loads", "tdm_loads"])
+def test_streamk_parallel_reduction_copy_stores_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                     tdmInst, fenced):
+  """StreamK 3 with TDMStoreWorkspace alone: the parallel-reduction copy, MB, is one TDM block in place of its cascade,
+  with no buffer_store to SrdD left in it, and no other store goes through the TDM block. The next tile reuses the
+  staged LDS, so the copy's flush waits for its store, and it fences the staged tile as the persistent tile handoff
+  needs: with TDM loads the handoff ends with a barrier and the flush adds none; without them a StaticGrid handoff has
+  none, and the flush keeps its own after the wait."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreWorkspace=True, TDMInst=tdmInst, StreamK=3)
+  assert sol.get("Valid"), capsys.readouterr().out
+  stores = _stores(asm)
+  copy = stores[("MB", "0")]
+  assert len(copy["then"]) == 1 and copy["tdm"] == copy["then"], copy
+  assert not copy["nonEdge"] and not copy["buffer"], copy
+  for path, block in stores.items():
+    if path != ("MB", "0"):
+      assert not block["tdm"] and not block["nonEdgeTdm"], path
+  wait = _STORE_WAIT.search(asm)
+  assert wait, "the copy's flush does not wait for its store"
+  assert (_FLUSH_BARRIER in asm) == fenced
+  if fenced:
+    assert wait.start() < asm.index(_FLUSH_BARRIER)
+
+
+_STORE_WAIT = re.compile(r"^\s*s_wait_tensorcnt\b[^\n]*//\s*wait for the TDM store\s*$", re.M)
 
 
 def test_adaptive_gemm_keeps_the_workspace_store_one_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
