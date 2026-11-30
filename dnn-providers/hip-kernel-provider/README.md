@@ -234,6 +234,12 @@ policies are maintained in hipDNN:
 - [Contributing Guidelines](../../projects/hipdnn/CONTRIBUTING.md)
 - [Security Policy](../../projects/hipdnn/SECURITY.md)
 
+## Acknowledgements
+
+hip-kernel-provider uses kernels and code from the AITER, AOTriton and FlyDSL teams. See [ACKNOWLEDGEMENTS.md](./ACKNOWLEDGEMENTS.md).
+
 ## License
 
 This project is licensed under the terms described in [LICENSE](./LICENSE).
+
+It bundles third-party code and kernels from AITER, AOTriton and FlyDSL; their license notices are in [flydsl/THIRD_PARTY_LICENSES.md](./flydsl/THIRD_PARTY_LICENSES.md) and [src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md](./src/engines/asm_sdpa_engine/asm/asm_kernels/THIRD_PARTY_LICENSES.md).
