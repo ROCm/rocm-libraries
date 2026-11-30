@@ -677,8 +677,8 @@ ones. The skips cover three fp16 F25 bias variants MIOpen accepts: full-size and
 scalar biases are read as per-channel (ALMIOPEN-3009 / 3014), and a bias as the
 add's first operand runs but no reference implements that order (ALMIOPEN-3227).
 X4 fp16 (accumulation length 18,432) varies run to run by up to 0.17 against the
-GPU reference, so it has an interim fp16 class at atol 0.2 until the dynamic
-tolerance of ALMIOPEN-3187. No claim case fails on either architecture. Claims are
+GPU reference; the dynamic fp16 tolerance (MIOpen's `lambda` of 12) covers it, so
+it has no override. No claim case fails on either architecture. Claims are
 harvested from these runs: 2,448 on gfx942 and 1,698 on gfx90a.
 
 ---

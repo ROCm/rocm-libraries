@@ -91,15 +91,6 @@ filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
 atol = 0.002
 rtol = 0.012
 
-# X4 fp16 (2D, C 2048, 3x3: accumulation length 18,432). MIOpen's fp16 output varies
-# from run to run at this length, by up to 0.17 against the GPU reference (one element
-# of 12,544 above the default 0.1 in some runs). Interim class until the dynamic fp16
-# tolerance replaces the fixed one (ALMIOPEN-3187).
-[[tolerance_overrides]]
-filters = ["*_ConvolutionFwd*.x4_*_fp16_*"]
-atol = 0.2
-rtol = 0.1
-
 # MatmulPointwise Variant3 bf16 swish — single-element ULP mismatch at
 # magnitude ~2.0 (diff=3.125e-2, one bf16 ULP). Default atol=0.01 is
 # tighter than bf16 precision allows at this magnitude.
