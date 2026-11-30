@@ -15,9 +15,9 @@ Every kernel instance file defines:
 * a ``<op>_grid(...)`` helper that computes the launch grid (usually
   ``(ceil_div(N, tile_n), ceil_div(M, tile_m), batch)``).
 
-These four chunks are formulaic and duplicated 7+ times. This module
-provides the shared primitives so a new instance is ~10 lines of
-glue instead of ~40.
+This module holds the shared primitives for those four chunks, and the one
+refusal of a spec or request flag that is not a ``bool``
+(:func:`bool_flag_reason`, :func:`require_bool`, :func:`require_bool_fields`).
 """
 
 from __future__ import annotations
@@ -121,10 +121,12 @@ def bool_flag_reason(
 
     A flag is a ``bool`` (or ``None`` too, with ``allow_none``). It is checked,
     never coerced: ``bool("false")`` is ``True``, and ``1`` or ``"yes"`` would
-    silently change a kernel's identity. ``numpy.bool_`` is not a ``bool``, so
-    it is refused. The text is the ``{param}={value!r}, expected {constraint}``
-    part of the error template, so an ``(ok, reason)`` gate returns it as its
-    reason and the caller that raises supplies ``{what} failed``.
+    silently change a kernel's identity. The check is ``type(value) is bool``;
+    ``bool`` cannot be subclassed, so that is the same as ``isinstance(value,
+    bool)``, and ``numpy.bool_``, a separate type, is refused like ``1``. The
+    text is the ``{param}={value!r}, expected {constraint}`` part of the error
+    template, so an ``(ok, reason)`` gate returns it as its reason and the
+    caller that raises supplies ``{what} failed``.
     """
     if type(value) is bool or (allow_none and value is None):
         return None
@@ -138,9 +140,10 @@ def require_bool(
     """Raise ``ValueError`` unless ``value`` can be the flag ``name``.
 
     ``what`` names the spec, request or call that refuses the flag; the message
-    is ``"{what} failed - "`` followed by :func:`bool_flag_reason`. It raises
-    ``ValueError`` because dispatch reads that as "this spec cannot run"; a
-    call that takes a flag as an argument refuses it the same way.
+    is ``"{what} failed - "`` followed by the reason :func:`bool_flag_reason`
+    gives. It raises ``ValueError`` because dispatch reads that as "this spec
+    cannot run"; a call that takes a flag as an argument refuses it the same
+    way.
     """
     reason = bool_flag_reason(name, value, allow_none=allow_none)
     if reason is not None:

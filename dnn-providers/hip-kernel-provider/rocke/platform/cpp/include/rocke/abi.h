@@ -140,11 +140,10 @@ extern "C" {
  *     returns long long (it returned int), which changes its signature.
  * 21: rocke_attention_tiled_2d_spec_t gained use_v_hbm_direct and
  *     use_k_hbm_direct after use_q_direct_global, which moves every later
- *     field.
- * 22: rocke_hip_arch_t lost has_wmma and family, which changes its size (it is
- *     returned by value from rocke_hip_arch_from_gfx); rocke_hip_waitcnt_family_t
- *     gained ROCKE_HIP_WAITCNT_NONE at its end.
- * 23: rocke_img2col_spec_t holds the conv family's rocke_conv_problem_t, whose
+ *     field. rocke_hip_arch_t lost has_wmma and family, which changes its size
+ *     (it is returned by value from rocke_hip_arch_from_gfx);
+ *     rocke_hip_waitcnt_family_t gained ROCKE_HIP_WAITCNT_NONE at its end.
+ *     rocke_img2col_spec_t holds the conv family's rocke_conv_problem_t, whose
  *     groups field sits in the spec's old padding after problem: size and
  *     offsets unchanged, but an old caller leaves groups unset. The
  *     rocke_img2col_conv_problem_* functions are removed (the conv
@@ -165,13 +164,13 @@ extern "C" {
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
  *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
- * 24: rocke_fwd_flex_mfma_spec_t gained 15 knob fields (xcd, kmaj, c_tail, bx,
+ * 22: rocke_fwd_flex_mfma_spec_t gained 15 knob fields (xcd, kmaj, c_tail, bx,
  *     cs, wt, ds, h1, zf, zl, k_tail, flat, xt8, grp, sw) before name, so its
  *     size and the offsets of name and wave_size change.
  *     rocke_direct_transpose_weights_dgrad_spec_t gained tiled in its padding;
  *     its size and offsets are unchanged. The open gfx950 PRs share this bump;
  *     whichever lands second re-bumps. */
-#define ROCKE_ABI_VERSION 24
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

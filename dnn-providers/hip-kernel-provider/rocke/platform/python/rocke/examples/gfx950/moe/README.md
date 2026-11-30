@@ -27,7 +27,7 @@ opposite kernel structure).
 | [`tune_gate_up_silu.py`](tune_gate_up_silu.py) | tile-shape × activation-barrier (`packed`/`dual`/`interleaved`) sweep for the fused gate/up/SiLU GEMM |
 | [`fused_moe_preshuffle_check.py`](fused_moe_preshuffle_check.py) | end-to-end parity + perf for the preshuffled-B and active-tile-skip knobs on `FusedMoeForward` (HIP-graph-replayed, 6 scenarios) |
 | [`preshuffle_b_check.py`](preshuffle_b_check.py) | standalone parity + perf for `trait.preshuffle_b=True` on a single `BatchedGemm` |
-| [`active_tile_skip_check.py`](active_tile_skip_check.py) | standalone parity + perf for `trait.active_tile_skip=True` on a single `BatchedGemm` (all-active = zero overhead, all-inactive ≈ 13× faster) |
+| [`active_tile_skip_check.py`](active_tile_skip_check.py) | standalone parity + perf for `trait.active_tile_skip=True` on a single `BatchedGemm` (all-active = zero overhead, all-inactive far faster) |
 | `__init__.py` | package marker |
 
 The two `tune_*` / `fused_moe_e2e_perf.py` scripts share input

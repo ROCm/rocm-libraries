@@ -105,6 +105,16 @@ def test_salted_kernel_name():
 _NOT_BOOLS = ("false", "", 0, 1, 0.0, np.bool_(True), np.bool_(False))
 
 
+def test_the_exact_type_check_matches_isinstance():
+    """``bool_flag_reason`` checks ``type(value) is bool``: ``bool`` cannot be
+    subclassed, so no ``isinstance`` bool is refused, and ``numpy.bool_`` is a
+    separate type, refused like ``1``."""
+    with pytest.raises(TypeError):
+        type("BoolSubclass", (bool,), {})
+    assert not isinstance(np.bool_(True), bool)
+    assert bool_flag_reason("emit_lse", np.bool_(True)) is not None
+
+
 @pytest.mark.parametrize("flag", (True, False))
 def test_a_bool_passes(flag):
     assert bool_flag_reason("emit_lse", flag) is None
