@@ -31,7 +31,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <exception>
 #include <thread>
 
 #ifndef _WIN32
@@ -233,7 +232,6 @@ extern "C" amdsmi_status_t amdsmi_get_clk_freq(amdsmi_processor_handle processor
 namespace
 {
     constexpr int kChildPassed      = 0;
-    constexpr int kChildNoAmdsmi    = 2;
     constexpr int kChildNotEnabled  = 3;
     constexpr int kChildNoSysclkXcd = 4;
 
@@ -248,14 +246,7 @@ namespace
         auto monitor       = EfficiencyMonitor::create();
         if(!monitor->enabled())
             std::_Exit(kChildNotEnabled);
-        try
-        {
-            monitor->setDeviceId(0);
-        }
-        catch(const std::exception&)
-        {
-            std::_Exit(kChildNoAmdsmi);
-        }
+        monitor->setDeviceId(0);
         monitor->start();
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         monitor->stop();
@@ -267,21 +258,26 @@ namespace
         std::_Exit(kChildPassed);
     }
 
+    bool amdsmiSeesAGpu()
+    {
+        if(amdsmi_init(AMDSMI_INIT_AMD_GPUS) != AMDSMI_STATUS_SUCCESS)
+            return false;
+        uint32_t sockets = 0;
+        bool     found
+            = amdsmi_get_socket_handles(&sockets, nullptr) == AMDSMI_STATUS_SUCCESS && sockets > 0;
+        amdsmi_shut_down();
+        return found;
+    }
+
     void expectMonitorSurvives(int answers)
     {
         int count = 0;
         if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
             GTEST_SKIP() << "No GPU available";
+        if(!amdsmiSeesAGpu())
+            GTEST_SKIP() << "AMD-SMI cannot see a GPU on this machine";
         GTEST_FLAG_SET(death_test_style, "threadsafe");
-
-        bool noAmdsmi   = false;
-        auto passOrSkip = [&noAmdsmi](int status) {
-            noAmdsmi = ::testing::ExitedWithCode(kChildNoAmdsmi)(status);
-            return noAmdsmi || ::testing::ExitedWithCode(kChildPassed)(status);
-        };
-        EXPECT_EXIT(runMonitorChild(answers), passOrSkip, "");
-        if(noAmdsmi)
-            GTEST_SKIP() << "AMD-SMI or HIP could not open GPU 0 for clock monitoring";
+        EXPECT_EXIT(runMonitorChild(answers), ::testing::ExitedWithCode(kChildPassed), "");
     }
 
     TEST(EfficiencyMonitorSmoke, smoke_MonitorSurvivesZeroXcds)
