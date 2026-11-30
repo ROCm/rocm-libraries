@@ -48,9 +48,46 @@ static rocke_direct_conv_problem_t
     return p;
 }
 
+/* "+"-separated flag list: is `f` one of its flags. */
+static int has_flag(const char* flags, const char* f)
+{
+    size_t n = strlen(f);
+    const char* p = flags;
+    while(*p)
+    {
+        const char* end = strchr(p, '+');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if(len == n && strncmp(p, f, n) == 0)
+        {
+            return 1;
+        }
+        p += len + (end ? 1 : 0);
+    }
+    return 0;
+}
+
+/* The integer of the first flag "<prefix><int>" in a "+"-separated list, or 0. */
+static int flag_int(const char* flags, const char* prefix)
+{
+    size_t n = strlen(prefix);
+    const char* p = flags;
+    while(*p)
+    {
+        const char* end = strchr(p, '+');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if(len > n && strncmp(p, prefix, n) == 0)
+        {
+            return atoi(p + n);
+        }
+        p += len + (end ? 1 : 0);
+    }
+    return 0;
+}
+
 /* The spec knobs of one AOT geometry-table row (nchw_fwd_knobs; _aot() in the
- * Python emitter). xc is the chiplet chunk, 0 = no chiplet_swizzle; flags is
- * "wh" (whole_halo), "cs" (col_split), "sk" (smallk) or "". */
+ * Python emitter). xc is the chiplet chunk, 0 = no chiplet_swizzle; flags is a
+ * "+"-separated list of "wh" (whole_halo), "cs" (col_split), "sk" (smallk),
+ * "ps<N>" (persist N), "pe" (persist_ep), or "". */
 static void set_aot(rocke_direct_nchw_fwd_spec_t* spec,
                     const char* atom,
                     int ti,
@@ -83,9 +120,11 @@ static void set_aot(rocke_direct_nchw_fwd_spec_t* spec,
     spec->chiplet_chunk = xc ? xc : 64;
     spec->commit_skew = skew;
     spec->load_spread = ls;
-    spec->whole_halo = strcmp(flags, "wh") == 0;
-    spec->col_split = strcmp(flags, "cs") == 0;
-    spec->smallk = strcmp(flags, "sk") == 0;
+    spec->whole_halo = has_flag(flags, "wh");
+    spec->col_split = has_flag(flags, "cs");
+    spec->smallk = has_flag(flags, "sk");
+    spec->persist = flag_int(flags, "ps");
+    spec->persist_ep = has_flag(flags, "pe");
 }
 
 /* Fill the config for index `idx`. Returns 0 on success, -1 if unknown. */
@@ -219,6 +258,38 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
     case 31: /* fp16 smallk K 4, ck 64, 8 waves, chiplet_chunk 16. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 4);
         set_aot(spec, "16x16x32", 4, 64, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk");
+        break;
+    case 32: /* fp16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 2 + persist_ep (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe");
+        break;
+    case 33: /* bf16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 1, no load_spread (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1");
+        break;
+    case 34: /* bf16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 2 + persist_ep (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
+        set_aot(spec, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh+ps2+pe");
+        break;
+    case 35: /* fp16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 1 (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
+        set_aot(spec, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 0, "wh+ps1");
+        break;
+    case 36: /* fp16 3x3 s1, persist 2 with narrow halo loads, ck 64. */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
+        set_aot(spec, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "ps2");
+        break;
+    case 37: /* bf16 3x3 s2, col_split + persist 2 + persist_ep (K 128). */
+        spec->problem = make_problem_ck(3, 3, 2, 1, "bf16", 64, 128);
+        set_aot(spec, "16x16x32", 4, 64, 128, 32, 2, 2, 4, 0, 0, 1, 64, 3, 8, "cs+ps2+pe");
+        break;
+    case 38: /* fp16 3x3 s1, whole_halo + persist 2, no chiplet_swizzle (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 0, 2, 0, "wh+ps2");
+        break;
+    case 39: /* bf16 3x3 s1, whole_halo + persist 2 + persist_ep, no commit_skew (K 128). */
+        spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
+        set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 16, 1, 64, 0, 0, "wh+ps2+pe");
         break;
     default:
         return -1;

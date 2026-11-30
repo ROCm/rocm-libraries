@@ -459,6 +459,112 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             self.fail("no plain NCHW plan")
 
 
+class TestFwdNchwPersistHost(unittest.TestCase):
+    """The persistent-workgroup knobs ``persist`` / ``persist_ep``."""
+
+    def test_validation(self):
+        p = _problem(1, 32, 32, 128, 64)
+        for kw in (
+            dict(persist=1),
+            dict(persist=2, persist_ep=1),
+            dict(persist=1, num_cus=64),
+            dict(persist=2, whole_halo=True, chiplet_swizzle=True, load_spread=4),
+        ):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(p, **kw))
+            self.assertTrue(ok, f"{kw}: {why}")
+        for kw, piece in (
+            (dict(persist=-1), "persist"),
+            (dict(persist=1, num_cus=100), "num_cus"),
+            (dict(persist=1, num_cus=0), "num_cus"),
+            (dict(persist_ep=1), "persist_ep"),
+            (dict(persist=1, persist_ep=2), "persist_ep"),
+            (dict(persist=1, split_c=2), "split_c 1 only"),
+        ):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(p, **kw))
+            self.assertFalse(ok, kw)
+            self.assertIn(piece, why)
+
+    def test_grid(self):
+        # 2 x 8 spatial tiles x 4 k tiles x 8 images = 512 tiles.
+        p = _problem(8, 64, 64, 64, 256)
+        tiles = _spec(p).grid()[0]
+        self.assertEqual(tiles, 512)
+        self.assertEqual(_spec(p, persist=1).grid(), (256, 1, 1))
+        self.assertEqual(_spec(p, persist=2, persist_ep=1).grid(), (512, 1, 1))
+        self.assertEqual(_spec(p, persist=4).grid(), (512, 1, 1))
+        self.assertEqual(_spec(p, persist=2, num_cus=64).grid(), (128, 1, 1))
+        # Fewer tiles than workgroups: one workgroup per tile.
+        small = _problem(1, 16, 16, 64, 64)
+        self.assertEqual(_spec(small, persist=2).grid(), _spec(small).grid())
+
+    def test_kernel_name(self):
+        p = _problem(1, 32, 32, 64, 64)
+        base = _spec(p).kernel_name()
+        self.assertNotIn("_ps", base)
+        self.assertNotIn("_pe", base)
+        n1 = _spec(p, persist=1).kernel_name()
+        n2 = _spec(p, persist=2).kernel_name()
+        ne = _spec(p, persist=2, persist_ep=1).kernel_name()
+        self.assertTrue(n1.endswith("_ps1"), n1)
+        self.assertTrue(ne.endswith("_ps2_pe1"), ne)
+        self.assertTrue(
+            _spec(_problem(1, 32, 32, 64, 64, dtype="bf16"), persist=1)
+            .kernel_name()
+            .endswith("_ps1_bf16")
+        )
+        self.assertEqual(len({base, n1, n2, ne}), 4)
+
+    def test_knob_rows(self):
+        from kernels.common.conv_direct_nchw_fwd import _AOT_GEOMS
+
+        def has(row, flag):
+            return any(f.startswith(flag) for f in row[-1].split("+"))
+
+        rows = [k for s in (1, 2) for k in nchw_fwd_knobs(s)]
+        persist = [k for k in rows if k.get("persist")]
+        self.assertEqual(len(persist), sum(has(r, "ps") for r in _AOT_GEOMS))
+        self.assertTrue(persist)
+        self.assertEqual({k["persist"] for k in persist}, {1, 2})
+        ep = [k for k in rows if k.get("persist_ep")]
+        self.assertEqual(len(ep), sum(has(r, "pe") for r in _AOT_GEOMS))
+        self.assertTrue(ep)
+        self.assertTrue(all(k["persist_ep"] == 1 and k["persist"] for k in ep))
+        self.assertTrue(all(k.get("split_c", 1) == 1 for k in persist))
+        # Combined flags keep their other knobs.
+        self.assertTrue(any(k.get("whole_halo") for k in persist))
+        self.assertTrue(any(k.get("col_split") for k in persist))
+        self.assertFalse(any(k.get("persist") for k in nchw_fwd_knobs(1, 3)))
+
+    def test_build_and_lower(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ll(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        p = _problem(1, 32, 32, 64, 64)
+        base = ll(_spec(p))
+        # num_cus only matters with persist.
+        self.assertEqual(ll(_spec(p, num_cus=128)), base)
+        seen = set()
+        for kw in (
+            dict(persist=1),
+            dict(persist=2, persist_ep=1),
+            dict(persist=2, load_spread=4, whole_halo=True),
+            dict(persist=1, persist_ep=1, chiplet_swizzle=True, commit_skew=2),
+        ):
+            out = ll(_spec(p, **kw))
+            self.assertIn("llvm.amdgcn.mfma", out)
+            self.assertIn("ps_t", out)
+            self.assertNotEqual(out, base)
+            seen.add(out)
+        self.assertEqual(len(seen), 4)
+        p2 = _problem(1, 32, 64, 64, 64, stride=2)
+        out = ll(_spec(p2, col_split=True, persist=2, persist_ep=1))
+        self.assertIn("ps_t", out)
+
+
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestFwdNchwProtoGpu(unittest.TestCase):
     """On silicon: Y against torch's native-NCHW ``conv2d``."""
