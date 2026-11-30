@@ -252,11 +252,26 @@ typedef enum {
 
 /*! \ingroup types_module
  *  \brief Specifies the attributes that define the details of the matrix.
+ *
+ *  \details
+ *  Size limit: the rows, columns, leading dimension, and batch stride are set as 64-bit
+ *  values, but the GPU kernels receive them as 32-bit unsigned integers. The library refuses
+ *  a matmul when M, N, K, the leading dimension of A, B, C, or D, or (for a batch count above
+ *  1) the batch stride of A, B, C, or D is 2^32 (4294967296) elements or more. With a batch
+ *  count of 1 the batch stride is not used, so it is not checked. For a refused problem,
+ *  ``hipblasLtMatmulAlgoGetHeuristic`` returns ``HIPBLAS_STATUS_SUCCESS`` with
+ *  ``returnAlgoCount`` set to 0, and ``hipblasLtMatmul`` returns
+ *  ``HIPBLAS_STATUS_INTERNAL_ERROR``. With error logging on (``HIPBLASLT_LOG_LEVEL=1`` or
+ *  higher), the log says that sizes, leading dimensions and batch strides of 2^32 elements or
+ *  more are not supported. The ``hipblaslt_ext`` ``Gemm`` and ``GroupedGemm`` ``setProblem``
+ *  functions return ``HIPBLAS_STATUS_INTERNAL_ERROR`` for the same problems. Grouped layouts
+ *  (``HIPBLASLT_BATCH_MODE_GROUPED``) have the same 32-bit limit, but the library does not
+ *  check all of it; see ``hipblasLtGroupedMatrixLayoutCreate``.
  */
 
 typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT = 0,         /**<Number of batches of this matrix. Default value is 1. Data type: ``int32_t``. */
-  HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET = 1, /**<Stride (in elements) to the next matrix for the strided batch operation. Default value is 0. Data type: ``int64_t``. */
+  HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET = 1, /**<Stride (in elements) to the next matrix for the strided batch operation. With a batch count above 1, a stride of 2^32 elements or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``. Default value is 0. Data type: ``int64_t``. */
   /** Data type. See ``hipDataType``.
    *
    * ``uint32_t``
@@ -280,7 +295,8 @@ typedef enum {
 
   /** Number of rows.
    *
-   * Typically only values that can be expressed as ``int32_t`` are supported.
+   * Typically only values that can be expressed as ``int32_t`` are supported. A matmul
+   * with 2^32 rows or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``uint64_t``
    */
@@ -288,7 +304,8 @@ typedef enum {
 
   /** Number of columns.
    *
-   * Typically only values that can be expressed as ``int32_t`` are supported.
+   * Typically only values that can be expressed as ``int32_t`` are supported. A matmul
+   * with 2^32 columns or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``uint64_t``
    */
@@ -301,6 +318,8 @@ typedef enum {
    *
    * Currently only non-negative values are supported. The value must be large enough so that matrix memory locations are not
    * overlapping (that is, greater or equal to ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` in the case of ``HIPBLASLT_ORDER_COL``).
+   * A matmul with a leading dimension of 2^32 elements or more is refused; see
+   * ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``int64_t``
    */
@@ -329,21 +348,24 @@ typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_OFFSET = 8,
 
   /** Grouped layouts only: device array of ``groupCount`` row counts, or NULL to use
-   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group.
+   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group. Each value must be less than 2^32;
+   * see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY = 9,
 
   /** Grouped layouts only: device array of ``groupCount`` column counts, or NULL to
-   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group.
+   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group. Each value must be less than
+   * 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY = 10,
 
   /** Grouped layouts only: device array of ``groupCount`` leading dimensions, or
-   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group.
+   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group. Each value must be less
+   * than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
@@ -455,8 +477,8 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER = 8,            /**<Equivalent to ``HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER`` for matrix D. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER = 9, /**<Not supported: no kernel applies a scale to the AUX output. Setting a non-NULL pointer returns ``HIPBLAS_STATUS_NOT_SUPPORTED``; setting NULL succeeds. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER = 10,      /**<Epilogue auxiliary buffer pointer in the device memory. Data type: ``void*`` / ``const void*``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. Data type: ``int64_t``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. The kernels receive it as a 32-bit unsigned integer, so it must be less than 2^32 elements. The library does not check this, and a larger value is undefined behavior. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. With a batch count above 1 it must be less than 2^32 elements, for the same reason as ``HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD``, and the library does not check it either. Data type: ``int64_t``. */
   HIPBLASLT_MATMUL_DESC_POINTER_MODE = 13,              /**<Specifies that alpha and beta are passed by reference, whether they are scalars on the host or on the device, or device vectors. Default value is: ``HIPBLASLT_POINTER_MODE_HOST`` (on the host). Data type: ``int32_t`` based on ``hipblasLtPointerMode_t``. */
   HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER = 14,           /**<Device pointer to the memory location that on completion will be set to the maximum of the absolute values in the output matrix. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE = 22,    /**<Type of the auxiliary vector in the device memory. Default value is: ``HIPBLASLT_DATATYPE_INVALID`` (using D matrix type). Data type: ``int32_t`` based on ``hipDataType``. */
@@ -1019,6 +1041,9 @@ hipblasStatus_t hipblasLtSetDeviceComm(hipblasLtHandle_t handle,
  * number of elements to jump to reach the next column. Therefore, ld >= m (number of
  * rows).
  *
+ *  This function accepts any \p rows, \p cols, and \p ld, but a matmul refuses values of
+ *  2^32 or more; see \ref hipblasLtMatrixLayoutAttribute_t.
+ *
  *  \retval HIPBLAS_STATUS_SUCCESS If the descriptor was created successfully.
  *  \retval HIPBLAS_STATUS_ALLOC_FAILED If the memory could not be allocated.
  */
@@ -1034,6 +1059,14 @@ hipblasStatus_t hipblasLtMatrixLayoutCreate(
  *  ``groupCount`` groups has its own shape, read on the device when ``hipblasLtMatmul`` runs.
  *  In grouped mode, the matrix arguments of ``hipblasLtMatmul`` are device arrays of
  *  ``groupCount`` pointers.
+ *
+ *  The kernels receive each group's M, N, K, and leading dimensions as 32-bit unsigned
+ *  integers, so every value must be less than 2^32. The library does not check the values
+ *  it reads from the device arrays or the leading dimension, and a larger value is undefined
+ *  behavior. Arrays of the default
+ *  ``HIPBLASLT_INTEGER_WIDTH_32`` cannot hold such a value; the limit matters for
+ *  ``HIPBLASLT_INTEGER_WIDTH_64`` arrays and for the ``HIPBLASLT_MATRIX_LAYOUT_ROWS``,
+ *  ``_COLS``, and ``_LD`` values used when an array is NULL.
  *
  *  @param[out]
  *  matLayout Pointer to the grouped layout descriptor.
@@ -1474,7 +1507,10 @@ hipblasStatus_t hipblasLtMatmulPreferenceGetAttribute(hipblasLtMatmulPreference_
  * operation hipblasLtMatmul() with the given input matrices A, B, and
  * C, and the output matrix D. The output is placed in ``heuristicResultsArray``
  * in order of increasing estimated compute time. Note that the wall duration
- * increases if the ``requestedAlgoCount`` increases.
+ * increases if the ``requestedAlgoCount`` increases. For a problem (other than a grouped
+ * one) with a size, leading dimension, or batch stride of 2^32 elements or more, it returns
+ * ``HIPBLAS_STATUS_SUCCESS`` with \p returnAlgoCount set to 0; see
+ * \ref hipblasLtMatrixLayoutAttribute_t.
  *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the
@@ -1578,6 +1614,9 @@ hipblasStatus_t
  * HIPBLAS_STATUS_INVALID_VALUE     If the parameters are unexpectedly NULL, in
  * conflict, or in an impossible configuration. For example, when
  * workspaceSizeInBytes is less than the workspace required by the configured algorithm.
+ *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size, leading dimension, or batch stride
+ * of a non-grouped problem is 2^32 elements or more (see
+ * \ref hipblasLtMatrixLayoutAttribute_t), or if another internal step fails.
  *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
  * initialized.
  */
