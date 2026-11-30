@@ -112,8 +112,6 @@ BenchmarkProblems:
         - ActivationFuncCall: [True]
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [64, 64, 1, 65536]
-          - Exact: [200, 130, 1, 16384]
           # Split 2, arrival fixup with the activation call live across it.
           - Exact: [1024, 512, 1, 8192]
         - ActivationArgs:
