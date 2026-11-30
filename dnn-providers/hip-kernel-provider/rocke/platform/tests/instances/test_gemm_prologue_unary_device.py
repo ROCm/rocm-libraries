@@ -19,18 +19,15 @@ import copy
 import dataclasses
 import math
 
+import numpy as np
 import pytest
 
-# The device through torch (the references are torch tensors), before rocKE's runtime starts: a
-# HIP runtime started first by rocKE can leave torch's own without a visible device, while rocKE
-# reuses the HIP library of an imported torch.
 _ARCH = None
 try:
-    import torch as _torch
+    from rocke.runtime.hip_module import get_device_arch
 
-    if _torch.cuda.is_available():
-        _ARCH = _torch.cuda.get_device_properties(0).gcnArchName.split(":")[0]
-except Exception:  # noqa: BLE001 - no torch / no device
+    _ARCH = get_device_arch(0)
+except Exception:  # noqa: BLE001 - no runtime / no device
     _ARCH = None
 
 pytestmark = [
@@ -61,16 +58,16 @@ OPS = [
 ]  # fmt: skip
 
 
-def _domain(op, n, g, torch):
-    u = torch.rand(n, generator=g, device="cuda", dtype=torch.float64)
+def _domain(op, n, rng):
+    u = rng.random(n)
     if op in ("sqrt", "log"):
-        return torch.exp2(u * 20 - 10)
+        return np.exp2(u * 20 - 10)
     if op == "rcp":
-        return torch.where(u < 0.5, -1.0, 1.0) * torch.exp2(torch.rand_like(u) * 12 - 6)
+        return np.where(u < 0.5, -1.0, 1.0) * np.exp2(rng.random(n) * 12 - 6)
     if op in ("asin", "acos", "atanh"):
         return u * 1.9 - 0.95
     if op == "acosh":
-        return 1 + torch.exp2(u * 12 - 8)
+        return 1 + np.exp2(u * 12 - 8)
     if op in ("exp", "sinh", "cosh"):
         return u * 16 - 8
     if op in ("sin", "cos"):
@@ -82,20 +79,19 @@ def _domain(op, n, g, torch):
     return u * 8 - 4
 
 
-def _ref(op, x, torch):
+def _ref(op, x):
     f = {
-        "relu": lambda t: torch.where(t > 0, t, torch.zeros_like(t)),
-        "abs": torch.abs,
-        "neg": torch.neg,
-        "sqrt": torch.sqrt,
-        "rcp": torch.reciprocal,
-        "exp": torch.exp,
-        "log": torch.log,
-        "sigmoid": torch.sigmoid,
-        "tanh": torch.tanh,
-        "ceil": torch.ceil,
-        "floor": torch.floor,
-    }.get(op) or getattr(torch, op)
+        "relu": lambda t: np.where(t > 0, t, 0.0),
+        "neg": np.negative,
+        "rcp": np.reciprocal,
+        "sigmoid": lambda t: 1 / (1 + np.exp(-t)),
+        "asin": np.arcsin,
+        "acos": np.arccos,
+        "atan": np.arctan,
+        "asinh": np.arcsinh,
+        "acosh": np.arccosh,
+        "atanh": np.arctanh,
+    }.get(op) or getattr(np, op)
     return f(x)
 
 
@@ -122,11 +118,12 @@ def _launcher(kd):
 
 def _run(ua, ub, *, bf16=False, M=200, N=136, K=96, seed=3):
     """(bad outputs, worst bound ratio) of D = ua(A) ub(B)^T."""
-    import torch
     from rocke.dispatch.gemm.cf32 import plan_f32_gemm
     from rocke.instances.common.gemm_prologue import attach_prologue, get_prologue
     from rocke.instances.common.gemm_universal import build_universal_gemm
-    from rocke.runtime.launcher import LaunchConfig
+    from rocke.numeric.storage import decode, encode, round_to
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     plan = plan_f32_gemm(M, N, K // 2 if bf16 else K, body="RIW")
     spec = copy.copy(plan.spec)
@@ -137,16 +134,16 @@ def _run(ua, ub, *, bf16=False, M=200, N=136, K=96, seed=3):
     attach_prologue(spec, pro)
     kd = build_universal_gemm(spec, "gfx950")
     L = _launcher(kd)
-    g = torch.Generator(device="cuda")
-    g.manual_seed(seed)
-    A = _domain(ua or "x", M * K, g, torch).view(M, K)
-    B = _domain(ub or "x", N * K, g, torch).view(N, K)
-    st = torch.bfloat16 if bf16 else torch.float32
-    As, Bs = A.to(st), B.to(st)
-    D = torch.full((M, N), float("nan"), device="cuda")
+    rng = np.random.default_rng(seed)
+    A = _domain(ua or "x", M * K, rng).reshape(M, K)
+    B = _domain(ub or "x", N * K, rng).reshape(N, K)
+    st = "bf16" if bf16 else "fp32"
+    # the stored operands: bf16 bits, or f32 words read by the kernel as bf16 halves
+    As, Bs = encode(A, st), encode(B, st)
+    D = DeviceArray(np.full((M, N), np.nan, dtype=np.float32))
     vals = {
-        "A": As if bf16 else As.view(torch.bfloat16),
-        "B": Bs if bf16 else Bs.view(torch.bfloat16),
+        "A": DeviceArray(As, st),
+        "B": DeviceArray(Bs, st),
         "C": D,
         **plan.dims,
     }
@@ -154,25 +151,26 @@ def _run(ua, ub, *, bf16=False, M=200, N=136, K=96, seed=3):
         {p.name: vals[p.name] for p in kd.params},
         config=LaunchConfig(grid=plan.grid, block=plan.block, fence=False),
     )
-    torch.cuda.synchronize()
+    synchronize_and_release()
 
     def opd(op, x):
-        y = x.double() if not op else _ref(op, x.double(), torch)
-        y = y.float()  # the operator's f32 result
-        return (y.to(torch.bfloat16) if bf16 else y).double()
+        x = decode(x, st).astype(np.float64)
+        y = x if not op else _ref(op, x)
+        y = y.astype(np.float32)  # the operator's f32 result
+        return (round_to(y, "bf16") if bf16 else y).astype(np.float64)
 
     Ar, Br = opd(ua, As), opd(ub, Bs)
-    ref = Ar @ Br.t()
-    bnd = Ar.abs() @ Br.abs().t()
+    ref = Ar @ Br.T
+    bnd = np.abs(Ar) @ np.abs(Br).T
     op_err = (ULPS.get(ua, 0.501) if ua else 0) + (ULPS.get(ub, 0.501) if ub else 0)
     u_in = 2.0**-8 if bf16 else 0.0  # the bf16 rounding of an operator's f32 result
     tol = (
-        2 * 2.0**-24 * ref.abs()
+        2 * 2.0**-24 * np.abs(ref)
         + bnd * (2.0**-23 + 2 * K * 2.0**-23 + op_err * 2.0**-23 + 2 * u_in)
         + 2.0**-126
     )
-    got = D.double()
-    q = torch.nan_to_num((got - ref).abs() / tol, nan=float("inf"))
+    got = D.read().astype(np.float64)
+    q = np.nan_to_num(np.abs(got - ref) / tol, nan=np.inf)
     return int((q > 1).sum()), float(q.max())
 
 
@@ -201,11 +199,11 @@ def test_nan_results_reach_d():
     """NaN operator results (sqrt(-1), asin(2), acosh(1/2), log(-1)) reach exactly their row of
     D. (An infinite f32 operand becomes NaN in the x6 split, inf - inf, whatever its source: the
     route's ``cap`` knob, not the operators.)"""
-    import torch
     from rocke.dispatch.gemm.cf32 import plan_f32_gemm
     from rocke.instances.common.gemm_prologue import attach_prologue, get_prologue
     from rocke.instances.common.gemm_universal import build_universal_gemm
-    from rocke.runtime.launcher import LaunchConfig
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     M, N, K = 64, 64, 32
     for op, x, want in (
@@ -219,15 +217,14 @@ def test_nan_results_reach_d():
         spec = copy.copy(plan.spec)
         attach_prologue(spec, dataclasses.replace(get_prologue(plan.spec), unary_a=op))
         kd = build_universal_gemm(spec, "gfx950")
-        A = torch.full((M, K), 0.5, device="cuda")
-        if op == "acosh":
-            A.fill_(2.0)
+        A = np.full((M, K), 2.0 if op == "acosh" else 0.5, dtype=np.float32)
         A[3, 7] = x
-        B = torch.full((N, K), 0.25, device="cuda")
-        D = torch.zeros((M, N), device="cuda")
+        B = np.full((N, K), 0.25, dtype=np.float32)
+        D = DeviceArray(np.zeros((M, N), dtype=np.float32))
+        # the f32 operands, read by the kernel as bf16 halves
         vals = {
-            "A": A.view(torch.bfloat16),
-            "B": B.view(torch.bfloat16),
+            "A": DeviceArray(A),
+            "B": DeviceArray(B),
             "C": D,
             **plan.dims,
         }
@@ -235,11 +232,12 @@ def test_nan_results_reach_d():
             {p.name: vals[p.name] for p in kd.params},
             config=LaunchConfig(grid=plan.grid, block=plan.block, fence=False),
         )
-        torch.cuda.synchronize()
-        row = D[3].double().cpu()
+        synchronize_and_release()
+        Dh = D.read().astype(np.float64)
+        row = Dh[3]
         if math.isnan(want):
-            assert bool(torch.isnan(row).all()), (op, row[:4])
+            assert bool(np.isnan(row).all()), (op, row[:4])
         else:
             assert bool((row == want).all()), (op, row[:4])
-        others = torch.cat([D[:3], D[4:]]).double()
-        assert bool(torch.isfinite(others).all()), op
+        others = np.concatenate([Dh[:3], Dh[4:]])
+        assert bool(np.isfinite(others).all()), op

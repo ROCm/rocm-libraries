@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Tensor pack kernel (``instances.common.tensor.pack``): form selection and
 validity on the CPU; on a gfx950 device every form is checked bit-exactly
-against ``torch.permute(...).contiguous()``, including ragged tiles."""
+against a numpy transpose of the source, including ragged tiles."""
 
 from __future__ import annotations
 
@@ -87,10 +87,12 @@ def _arch():
     ],
 )
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
-def test_device_matches_torch_permute(dst, form, dtype):
-    torch = pytest.importorskip("torch")
+def test_device_matches_numpy_transpose(dst, form, dtype):
+    import numpy as np
     from rocke.core.ir import PtrType
     from rocke.helpers.compile import compile_kernel
+    from rocke.numeric.storage import encode
+    from rocke.runtime.device_array import DeviceArray
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     # ragged tiles on both tile axes of the tiled form (O = 1050, I = 104)
@@ -109,18 +111,18 @@ def test_device_matches_torch_permute(dst, form, dtype):
             else {"name": prm.name, "type": str(nm)}
         )
     L = KernelLauncher(hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig)
-    tdt = torch.float16 if dtype == "fp16" else torch.bfloat16
-    X = torch.randn([ext[m] for m in _SRC], device="cuda").to(tdt)
-    Y = torch.full([ext[m] for m in dst], float("nan"), device="cuda", dtype=tdt)
+    rng = np.random.default_rng(0)
+    X = encode(rng.standard_normal([ext[m] for m in _SRC], dtype=np.float32), dtype)
+    Y = DeviceArray(np.full([ext[m] for m in dst], encode(np.nan, dtype)), dtype)
     from rocke.instances.common.tensor.pack import tensor_pack_block
 
     L(
-        {"X": X, "Y": Y},
+        {"X": DeviceArray(X, dtype), "Y": Y},
         config=LaunchConfig(grid=tensor_pack_grid(sp), block=tensor_pack_block(sp)),
     )
-    torch.cuda.synchronize()
-    ref = X.permute([_SRC.index(m) for m in dst]).contiguous()
-    assert torch.equal(Y.view(torch.int16), ref.view(torch.int16))
+    ref = np.ascontiguousarray(np.transpose(X, [_SRC.index(m) for m in dst]))
+    # bit-exact: compare the 16-bit patterns
+    assert np.array_equal(Y.read().view(np.int16), ref.view(np.int16))
 
 
 def test_tiled_needs_4_byte_aligned_pairs():

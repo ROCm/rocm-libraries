@@ -71,7 +71,7 @@ def _launcher(kd):
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("M,N,K", _SHAPES, ids=[f"{m}x{n}x{k}" for m, n, k in _SHAPES])
 def test_fused_bias_relu_on_row_interleave_pick(M, N, K, dtype):
-    import torch
+    import numpy as np
 
     from rocke.core.ir import BF16, F16
     from rocke.dispatch.gemm import (
@@ -86,7 +86,9 @@ def test_fused_bias_relu_on_row_interleave_pick(M, N, K, dtype):
         build_universal_gemm,
         is_valid_spec,
     )
-    from rocke.runtime.launcher import LaunchConfig
+    from rocke.numeric.storage import decode, encode
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import LaunchConfig, synchronize_and_release
 
     disp = dispatch_gemm_bf16 if dtype == "bf16" else dispatch_gemm_fp16
     req = GemmRequest(M=M, N=N, K=K, arch="gfx950", dtype=dtype)
@@ -105,27 +107,37 @@ def test_fused_bias_relu_on_row_interleave_pick(M, N, K, dtype):
     kd = build_universal_gemm(spec, arch="gfx950")
     launch = _launcher(kd)
 
-    tdt = torch.bfloat16 if dtype == "bf16" else torch.float16
-    g = torch.Generator(device="cuda")
-    g.manual_seed(11)
-    A = (torch.rand(M, K, device="cuda", generator=g) * 2 - 1).to(tdt)
-    B = (torch.rand(N, K, device="cuda", generator=g) * 2 - 1).to(tdt)
-    bias = (torch.rand(N, device="cuda", generator=g) * 2 - 1).to(tdt)
-    C = torch.full((M, N), float("nan"), dtype=tdt, device="cuda")
-    vals = {"A": A, "B": B, "C": C, "M": M, "N": N, "K": K, "bias": bias}
+    rng = np.random.default_rng(11)
+    A = encode(rng.random((M, K), dtype=np.float32) * 2 - 1, dtype)
+    B = encode(rng.random((N, K), dtype=np.float32) * 2 - 1, dtype)
+    bias = encode(rng.random(N, dtype=np.float32) * 2 - 1, dtype)
+    C = DeviceArray(np.full((M, N), encode(np.nan, dtype)), dtype)
+    vals = {
+        "A": DeviceArray(A, dtype),
+        "B": DeviceArray(B, dtype),
+        "C": C,
+        "M": M,
+        "N": N,
+        "K": K,
+        "bias": DeviceArray(bias, dtype),
+    }
     vals = {p.name: vals[p.name] for p in kd.params}
     grid = tuple(int(x) for x in _grid(spec, req))
     launch(vals, config=LaunchConfig(grid=grid, block=(spec.block_size, 1, 1)))
-    torch.cuda.synchronize()
+    synchronize_and_release()
+
+    def f64(x):
+        return decode(x, dtype).astype(np.float64)
 
     u = 2.0**-7 if dtype == "bf16" else 2.0**-10
-    acc = A.double() @ B.double().t()
-    absb = A.double().abs() @ B.double().abs().t()
-    ref = torch.relu(acc + bias.double())
+    A64, B64, bias64 = f64(A), f64(B), f64(bias)
+    acc = A64 @ B64.T
+    absb = np.abs(A64) @ np.abs(B64).T
+    ref = np.maximum(acc + bias64, 0.0)
     # the accumulator is rounded to the output type, the bias added there and
     # rounded again; plus the f32 accumulation error over K
-    tol = (acc.abs() + bias.double().abs()) * (2 * u) + absb * (K * 2.0**-23) + 2.0**-24
-    err = ((C.double() - ref).abs() / tol).nan_to_num(nan=float("inf"))
+    tol = (np.abs(acc) + np.abs(bias64)) * (2 * u) + absb * (K * 2.0**-23) + 2.0**-24
+    err = np.nan_to_num(np.abs(f64(C.read()) - ref) / tol, nan=np.inf)
     worst = float(err.max())
     nbad = int((err > 1.0).sum())
     assert worst <= 1.0, f"{nbad} of {M * N} outputs wrong (worst {worst:.3g})"

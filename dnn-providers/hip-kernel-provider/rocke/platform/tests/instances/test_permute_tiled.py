@@ -311,11 +311,15 @@ device = pytest.mark.skipif(_ARCH is None, reason="no HIP device")
 
 
 def _run(sp, x, arch):
-    import torch
-
+    """Permute the host array ``x`` on the device; returns the flat output."""
     from rocke.core.ir import PtrType
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     k = PT.build_permute_tiled(sp, arch)
     art = compile_kernel(k, arch=arch, capture_ir_text=False)
@@ -330,37 +334,32 @@ def _run(sp, x, arch):
         if isinstance(p.type, PtrType)
     ]
     L = KernelLauncher(hsaco=art.hsaco, kernel_name=k.name, signature=sig)
-    y = torch.full((x.numel(),), 0x55, dtype=x.dtype, device=x.device)
+    X = DeviceArray(x)
+    Y = DeviceArray(np.full(x.size, 0x55, dtype=x.dtype))
     L.bind(
-        {"X": x.data_ptr(), "Y": y.data_ptr()},
+        {"X": X.data_ptr(), "Y": Y.data_ptr()},
         config=LaunchConfig(
-            grid=PT.permute_tiled_grid(sp),
-            block=(sp.block_size, 1, 1),
-            stream=torch.cuda.current_stream().cuda_stream,
+            grid=PT.permute_tiled_grid(sp), block=(sp.block_size, 1, 1)
         ),
     )()
-    torch.cuda.synchronize()
-    return y
+    synchronize_and_release()
+    return Y.read()
 
 
 def _bits(shape, es, seed=0):
-    import torch
-
-    g = torch.Generator(device="cuda")
-    g.manual_seed(seed)
+    """Random bit patterns of ``es``-byte elements (NaN payloads included)."""
+    rng = np.random.default_rng(seed)
     if es == 8:
-        hi = torch.randint(
-            -(2**31), 2**31, shape, dtype=torch.int64, device="cuda", generator=g
-        )
-        lo = torch.randint(
-            0, 2**32, shape, dtype=torch.int64, device="cuda", generator=g
-        )
+        hi = rng.integers(-(2**31), 2**31, shape, dtype=np.int64)
+        lo = rng.integers(0, 2**32, shape, dtype=np.int64)
         return (hi << 32) | lo
     lim = 2 ** (8 * es - 1)
-    dt = {2: torch.int16, 4: torch.int32}[es]
-    return torch.randint(
-        -lim, lim, shape, dtype=torch.int64, device="cuda", generator=g
-    ).to(dt)
+    return rng.integers(-lim, lim, shape, dtype={2: np.int16, 4: np.int32}[es])
+
+
+def _permuted(x, perm):
+    """``x`` permuted by ``perm``, flat (the reference of :func:`_run`)."""
+    return np.ascontiguousarray(np.transpose(x, perm)).reshape(-1)
 
 
 SMALL = [
@@ -389,7 +388,7 @@ SMALL = [
 def test_device_bit_exact(shape, perm, dtype, stage):
     es = PT.ELEM_BYTES[dtype]
     x = _bits(shape, es)
-    ref = x.permute(*perm).contiguous().reshape(-1)
+    ref = _permuted(x, perm)
     sp = PT.plan_permute_tiled(shape, perm, dtype, _ARCH, stage=stage)
     y = _run(sp, x, _ARCH)
     assert int((y != ref).sum()) == 0, sp.kernel_name()
@@ -403,7 +402,7 @@ def test_device_bit_exact(shape, perm, dtype, stage):
 def test_device_persistent_loop_with_remainder(tpc, go, tail):
     shape, perm = (26, 64, 96), (2, 0, 1)
     x = _bits(shape, 2, seed=3)
-    ref = x.permute(*perm).contiguous().reshape(-1)
+    ref = _permuted(x, perm)
     sp = PT.plan_permute_tiled(
         shape,
         perm,
@@ -439,7 +438,7 @@ def test_device_ragged_thread_count(tail, stage):
     assert PT.is_valid_spec(sp, _ARCH)[0]
     assert sp.phase1_units % sp.block_size
     x = _bits(shape, 2, seed=5)
-    ref = x.permute(*perm).contiguous().reshape(-1)
+    ref = _permuted(x, perm)
     y = _run(sp, x, _ARCH)
     assert int((y != ref).sum()) == 0
 
@@ -452,8 +451,6 @@ def test_device_ragged_thread_count(tail, stage):
 @pytest.mark.parametrize("stage", ("lds", "reg", "gather"))
 @pytest.mark.parametrize("big_side", ("out", "in"))
 def test_device_beyond_2_pow_31_elements(stage, big_side):
-    import torch
-
     # 2^31 + 2^17 f16 elements (4.3 GB per tensor): the output (big_side="out") or the input
     # (big_side="in") tile bases pass 2^31 bytes
     n = 2**27 + 2**13
@@ -464,12 +461,11 @@ def test_device_beyond_2_pow_31_elements(stage, big_side):
     assert sp.stage == stage
     x = _bits(shape, 2, seed=9)
     y = _run(sp, x, _ARCH)
-    ref = x.permute(*perm).contiguous().reshape(-1)
+    ref = _permuted(x, perm)
     tail = 2**20
     assert int((y[-tail:] != ref[-tail:]).sum()) == 0
     assert int((y != ref).sum()) == 0
     del x, y, ref
-    torch.cuda.empty_cache()
 
 
 @pytest.mark.gpu
@@ -487,7 +483,7 @@ def test_device_beyond_2_pow_31_elements(stage, big_side):
 )
 def test_device_grid_skew_is_a_bijection(skew, go, shape, perm):
     x = _bits(shape, 2, seed=11)
-    ref = x.permute(*perm).contiguous().reshape(-1)
+    ref = _permuted(x, perm)
     sp = PT.plan_permute_tiled(
         shape,
         perm,
@@ -536,6 +532,6 @@ def test_device_rank_ten():
     shape = (2, 2, 2, 3, 2, 4, 2, 4, 3, 10)
     perm = (1, 3, 5, 7, 9, 0, 2, 4, 6, 8)
     x = _bits(shape, 2, seed=13)
-    ref = x.permute(*perm).contiguous().reshape(-1)
+    ref = _permuted(x, perm)
     y = _run(PT.plan_permute_tiled(shape, perm, "f16", _ARCH), x, _ARCH)
     assert int((y != ref).sum()) == 0
