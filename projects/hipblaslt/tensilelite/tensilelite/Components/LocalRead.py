@@ -865,7 +865,7 @@ class LocalReadMFMA(LocalRead):
         windows = segOff.get("readAddressWindows" + tc)
         compNO, readStride = None, 0
         if bool(segOff) and segOff.get("footprintPacked", False) and not segOff.get("bBaseline", False) \
-                and geom.waveTile // geom.vw > 1:
+                and not geom.contiguous and geom.waveTile // geom.vw > 1:
             compNO     = geom.nORows // (kernel["NumWaves"] // 2)   # nO rows per LDS component
             readStride = segOff.get("readStrideBytes" + tc, segOff["writeStrideBytes"])
         for nt, sub, r in itertools.product(range(geom.waveTile), range(geom.stack), range(geom.numKChunk)):
