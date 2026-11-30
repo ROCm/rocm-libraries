@@ -23,10 +23,11 @@ size-1 s: both are ``(h*d, d, 0, 1)`` on b, h, s, d. Both are ``sbhd``, so
 an expand along s of a bhsd q is ``sbhd`` too. An expand along h,
 ``(s*d, 0, d, 1)``, would be the uncatalogued ``hbsd``, so it is ``bhsd``.
 
-The forward catalog also names a ``bhsd`` or ``bshd`` q with a stride larger than
-the dense product ``_padded``: a packed QKV buffer, a batch slice, a padded token
-stride. The backward catalog keeps the plain names, so a padded backward q stays
-``bhsd`` or ``bshd``.
+A q whose strides are not the dense product of its stride order gets the spacing
+appended to its order (``layout_spacing``): ``bshd_padded`` when every stride is at
+least the dense product and one is larger (a packed QKV buffer, a batch slice, a
+padded token stride), ``bshd_overlapping`` when a stride is smaller, so rows share
+memory. Every catalogued order has both forms, forward and backward alike.
 
 Exclusive groups (exactly one feature per graph): ``dtype``, ``head_dim``,
 ``heads``, ``layout``, ``mask``, ``seq``, ``scale``. ``dtype`` is q's. The rest
@@ -112,8 +113,30 @@ LAYOUTS = {
     (0, 2, 3, 1): "bsdh",
     (2, 0, 1, 3): "sbhd",
 }
-# Forward only: the padded form of a LAYOUTS name (``padded_layout``).
-PADDED_LAYOUTS = {"bhsd": "bhsd_padded", "bshd": "bshd_padded"}
+# How q's rows sit in memory when its strides are not the dense product of its
+# stride order (``layout_spacing``): the suffix of the layout name -> what it means.
+LAYOUT_SPACINGS = {
+    "padded": "a stride larger than the dense product",
+    "overlapping": "a stride smaller than the dense product: rows share memory",
+}
+
+
+def layout_features(layouts: dict[tuple[int, ...], str]) -> tuple[Feature, ...]:
+    """The ``layout`` features of a catalog's stride orders: each order's name,
+    then its name with every ``LAYOUT_SPACINGS`` suffix."""
+    return (
+        *(Feature(f"layout:{name}", ("q_tensor_uid",)) for name in layouts.values()),
+        *(
+            Feature(
+                f"layout:{name}_{spacing}",
+                ("q_tensor_uid",),
+                f"{name} order, {meaning}",
+            )
+            for name in layouts.values()
+            for spacing, meaning in LAYOUT_SPACINGS.items()
+        ),
+    )
+
 
 FEATURES = (
     Feature("dtype:bf16", ("q_tensor_uid",)),
@@ -127,15 +150,7 @@ FEATURES = (
     Feature("heads:mha", QK_FIELDS, "as many k/v heads as q heads"),
     Feature("heads:gqa", QK_FIELDS, "fewer k/v heads than q heads, more than one"),
     Feature("heads:mqa", QK_FIELDS, "one k/v head"),
-    *(Feature(f"layout:{name}", ("q_tensor_uid",)) for name in LAYOUTS.values()),
-    *(
-        Feature(
-            f"layout:{name}",
-            ("q_tensor_uid",),
-            f"{plain} order, a stride larger than the dense product",
-        )
-        for plain, name in PADDED_LAYOUTS.items()
-    ),
+    *layout_features(LAYOUTS),
     Feature("layout:ragged", ("q_tensor_uid",), "q packed by per-batch offsets"),
     *(
         Feature(
@@ -302,32 +317,33 @@ def broadcast(tensor: dict) -> bool:
     )
 
 
-def padded_layout(
-    q: dict, name: str, order: tuple[int, ...], padded: dict[str, str]
-) -> str:
-    """``padded[name]`` when every stride of q is at least the dense product of
-    its ``order`` and one is larger, else ``name``.
+def layout_spacing(q: dict, order: tuple[int, ...]) -> str | None:
+    """How q's rows sit against the dense product of its stride ``order``: a key
+    of ``LAYOUT_SPACINGS``, or None when every stride is the dense product.
 
-    Dims of extent one hold no memory of their own: they are left out of the
-    dense product and their strides are not judged. A stride-0 (broadcast) dim
-    counts in the product but its stride is not judged. Rows that overlap (a
-    stride below its dense product), and a padded layout ``padded`` has no name
-    for (``sbhd``, ``bsdh``), keep the plain name.
+    ``overlapping`` when some stride is below its dense product, else
+    ``padded`` when some stride is above it. Dims of extent one hold no memory
+    of their own: they are left out of the dense product and their strides are
+    not judged. A stride-0 (broadcast) dim has no stride to judge, and the
+    strides cannot tell an expanded size-1 dim (no memory) from a zeroed stride
+    on a dense tensor (its extent's memory): a dim outside it is dense at
+    either product.
     """
-    if name not in padded:
-        return name
     dims, strides = q["dims"], q["strides"]
     spanned = [dim for dim in order if dims[dim] != 1]
-    dense, extent = {}, 1
+    # (dense stride without the broadcast dims' extents, dense stride with them)
+    dense, compact, full = {}, 1, 1
     for dim in reversed(spanned):
-        dense[dim] = extent
-        extent *= dims[dim]
+        dense[dim] = (compact, full)
+        full *= dims[dim]
+        if strides[dim] != 0:
+            compact *= dims[dim]
     judged = [dim for dim in spanned if strides[dim] != 0]
-    if any(strides[dim] < dense[dim] for dim in judged) or all(
-        strides[dim] == dense[dim] for dim in judged
-    ):
-        return name
-    return padded[name]
+    if any(strides[dim] < dense[dim][0] for dim in judged):
+        return "overlapping"
+    if any(strides[dim] not in dense[dim] for dim in judged):
+        return "padded"
+    return None
 
 
 def core_features(
@@ -341,7 +357,6 @@ def core_features(
     decode: bool,
     ragged: bool,
     mixed_input: bool,
-    padded_layouts: dict[str, str] | None = None,
 ) -> set[str]:
     """The exclusive groups shared by forward and backward.
 
@@ -352,9 +367,8 @@ def core_features(
     ``mixed_input`` says whether a k or v dtype other than q's adds
     ``precision:mixed_input`` or raises. ``dtypes`` maps a data_type as
     serialized to its dtype value; ``head_dims`` and ``layouts`` are the
-    catalogued values of their groups, keyed as ``HEAD_DIMS`` and ``LAYOUTS``.
-    ``padded_layouts`` maps a layout name to its padded form (``padded_layout``),
-    as the forward catalog does; without it a padded q keeps its plain name.
+    catalogued values of their groups, keyed as ``HEAD_DIMS`` and ``LAYOUTS``;
+    a q whose strides are not dense gets its ``layout_spacing`` appended.
     """
     inputs = node.get("inputs") or {}
     q, k, v = (tensors_by_uid[inputs[f"{port}_tensor_uid"]] for port in "qkv")
@@ -391,8 +405,9 @@ def core_features(
         if order not in layouts:
             raise FeatureError(f"q stride order {order} is not a catalogued layout")
         layout = layouts[order]
-        if padded_layouts:
-            layout = padded_layout(q, layout, order, padded_layouts)
+        spacing = layout_spacing(q, order)
+        if spacing is not None:
+            layout = f"{layout}_{spacing}"
 
     features = {
         f"dtype:{dtypes[dtype]}",
@@ -454,7 +469,6 @@ def extract(node: dict, tensors_by_uid: dict) -> set[str]:
         decode=True,
         ragged=True,
         mixed_input=True,
-        padded_layouts=PADDED_LAYOUTS,
     )
 
     for port in "qkv":

@@ -51,7 +51,7 @@ FEATURES = (
     Feature("heads:mha", sdpa.QK_FIELDS, "as many k/v heads as q heads"),
     Feature("heads:gqa", sdpa.QK_FIELDS, "fewer k/v heads than q heads, more than one"),
     Feature("heads:mqa", sdpa.QK_FIELDS, "one k/v head"),
-    *(Feature(f"layout:{name}", ("q_tensor_uid",)) for name in LAYOUTS.values()),
+    *sdpa.layout_features(LAYOUTS),
     Feature("layout:ragged", ("q_tensor_uid",), "q packed by per-batch offsets"),
     Feature("mask:none", sdpa.MASK_FIELDS),
     Feature("mask:causal_top_left", sdpa.MASK_FIELDS),

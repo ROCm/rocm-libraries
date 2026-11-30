@@ -1099,6 +1099,20 @@ _bhsd_strides = _packed_strides((0, 1, 2, 3))
 _bshd_strides = _packed_strides((0, 2, 1, 3))
 
 
+def _spaced_strides(order: tuple[int, ...], spacing: str):
+    """Strides in ``order`` that are not dense: ``padded`` doubles every stride but
+    the innermost, ``overlapping`` takes one element off the outermost."""
+
+    def strides(dims: list[int]) -> list[int]:
+        result = _strides_for_order(dims, order)
+        if spacing == "padded":
+            return [2 * stride if stride != 1 else 1 for stride in result]
+        result[order[0]] -= 1
+        return result
+
+    return strides
+
+
 def _sbhd_strides(dims: list[int]) -> list[int]:
     b, h, s, d = dims
     return [h * d, d, b * h * d, 1]
@@ -1353,12 +1367,17 @@ class TestSdpaExtract:
     @pytest.mark.parametrize(
         "strides, expected",
         [
-            # Rows overlap: the token stride is below the heads it holds.
+            # Rows overlap: the head stride is below the tokens it holds.
             (
                 lambda dims: [dims[2] * dims[1] * dims[3], dims[3], dims[3], 1],
-                "layout:bhsd",
+                "layout:bhsd_overlapping",
             ),
-            # A padded sbhd: the catalog has no padded name for it.
+            # Rows overlap in bshd order: the token stride is below its heads.
+            (
+                lambda dims: [dims[2] * dims[1] * dims[3], dims[3], 2 * dims[3], 1],
+                "layout:bshd_overlapping",
+            ),
+            # A padded sbhd: a batch stride past its heads.
             (
                 lambda dims: [
                     dims[1] * dims[3] + 64,
@@ -1366,11 +1385,21 @@ class TestSdpaExtract:
                     2 * _sbhd_strides(dims)[2],
                     1,
                 ],
-                "layout:sbhd",
+                "layout:sbhd_padded",
+            ),
+            # A padded bsdh: a token stride past its head dims and heads.
+            (
+                lambda dims: [
+                    dims[2] * (dims[3] * dims[1] + 32),
+                    1,
+                    dims[3] * dims[1] + 32,
+                    dims[1],
+                ],
+                "layout:bsdh_padded",
             ),
         ],
     )
-    def test_layouts_with_no_padded_name_keep_the_plain_name(
+    def test_every_order_names_its_padded_and_overlapping_forms(
         self, strides, expected: str
     ) -> None:
         assert self._group("layout", strides=strides) == expected
@@ -1378,13 +1407,10 @@ class TestSdpaExtract:
     def test_catalog_lists_the_new_layouts(self) -> None:
         ids = {f.id for f in sdpa.FEATURES}
         assert {
-            "layout:bhsd",
-            "layout:bshd",
-            "layout:sbhd",
-            "layout:bhsd_padded",
-            "layout:bshd_padded",
-            "layout:ragged",
-        } <= ids
+            f"layout:{order}{spacing}"
+            for order in ("bhsd", "bshd", "bsdh", "sbhd")
+            for spacing in ("", "_padded", "_overlapping")
+        } | {"layout:ragged"} <= ids
 
     @pytest.mark.parametrize(
         "strides", [_bshd_strides, _bhsd_strides, lambda dims: [1, 2, 3, 4]]
@@ -1630,6 +1656,11 @@ class TestSdpaExtract:
                     "amax_s_tensor_uid": 23,
                 },
             },
+            *(
+                {"strides": _spaced_strides(order, spacing)}
+                for order in sdpa.LAYOUTS
+                for spacing in sdpa.LAYOUT_SPACINGS
+            ),
         ):
             reached |= self._extract(**kwargs)
         reached |= self._extract(dtype="float")
@@ -1723,12 +1754,12 @@ class TestSdpaBackwardExtract:
     @pytest.mark.parametrize(
         "strides, expected",
         [
-            (_padded_token_strides, "layout:bshd"),
-            (_packed_qkv_strides, "layout:bshd"),
-            (_batch_slice_strides, "layout:bhsd"),
+            (_padded_token_strides, "layout:bshd_padded"),
+            (_packed_qkv_strides, "layout:bshd_padded"),
+            (_batch_slice_strides, "layout:bhsd_padded"),
         ],
     )
-    def test_padded_layouts_keep_their_plain_name(self, strides, expected: str) -> None:
+    def test_padded_layouts_are_named_padded(self, strides, expected: str) -> None:
         assert self._group("layout", strides=strides) == expected
 
     def test_sbhd_is_not_a_backward_layout(self) -> None:
@@ -1737,7 +1768,11 @@ class TestSdpaBackwardExtract:
 
     def test_catalog_has_no_forward_only_layout(self) -> None:
         layouts = {f.id for f in sdpa_backward.FEATURES if f.id.startswith("layout:")}
-        assert layouts == {"layout:bhsd", "layout:bshd", "layout:ragged"}
+        assert layouts == {
+            f"layout:{order}{spacing}"
+            for order in ("bhsd", "bshd")
+            for spacing in ("", "_padded", "_overlapping")
+        } | {"layout:ragged"}
 
     def test_kv_dtype_not_q_raises(self) -> None:
         node, tensors = _sdpa_backward()
@@ -1816,6 +1851,11 @@ class TestSdpaBackwardExtract:
                 "inputs": {"attn_mask_tensor_uid": 11},
                 "outputs": {"dbias_tensor_uid": 20},
             },
+            *(
+                {"strides": _spaced_strides(order, spacing)}
+                for order in sdpa_backward.LAYOUTS
+                for spacing in sdpa.LAYOUT_SPACINGS
+            ),
         ):
             reached |= self._extract(**kwargs)
         assert reached == {feature.id for feature in sdpa_backward.FEATURES}
@@ -7766,21 +7806,22 @@ class TestRealBundleTree:
                 plain = module.LAYOUTS.get(order)
                 assert plain, f"{unit.bundle}: q stride order {order}"
                 # Dims of extent one are not judged, nor are broadcast (stride-0)
-                # dims, though their extent counts in the dense product.
+                # dims; a dim outside a broadcast one is dense with or without
+                # the broadcast extent in its dense product.
                 spanned = [dim for dim in order if dims[dim] != 1]
-                inner = {
-                    dim: math.prod(dims[d] for d in spanned[i + 1 :])
+                dense = {
+                    dim: {
+                        math.prod(dims[d] for d in spanned[i + 1 :]),
+                        math.prod(dims[d] for d in spanned[i + 1 :] if strides[d]),
+                    }
                     for i, dim in enumerate(spanned)
                 }
                 judged = [dim for dim in spanned if strides[dim]]
-                padded = all(strides[dim] >= inner[dim] for dim in judged) and any(
-                    strides[dim] > inner[dim] for dim in judged
-                )
-                if (
-                    padded
-                    and node_type == "SdpaAttributes"
-                    and plain in sdpa.PADDED_LAYOUTS
-                ):
+                overlapping = any(strides[dim] < min(dense[dim]) for dim in judged)
+                padded = any(strides[dim] not in dense[dim] for dim in judged)
+                if overlapping:
+                    assert layouts == {f"layout:{plain}_overlapping"}, unit.bundle
+                elif padded:
                     assert layouts == {f"layout:{plain}_padded"}, unit.bundle
                 else:
                     assert layouts == {f"layout:{plain}"}, unit.bundle
