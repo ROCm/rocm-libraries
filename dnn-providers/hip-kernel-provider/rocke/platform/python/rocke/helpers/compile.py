@@ -681,9 +681,6 @@ def compile_kernel_via_hip(
     )
 
 
-compile_kernel_via_hipcc = compile_kernel_via_hip  # backward compat alias
-
-
 def _hip_compiler_llvm_major() -> int:
     """The LLVM major of ``amdclang++`` on ``PATH``.
 
@@ -706,9 +703,6 @@ def _hip_compiler_llvm_major() -> int:
             f"<major>.<minor>...'; output:\n{proc.stdout[-2000:]}{proc.stderr[-2000:]}"
         )
     return int(match.group(1))
-
-
-_hipcc_llvm_major = _hip_compiler_llvm_major  # backward compat alias
 
 
 def emit_device_llvm_ir_via_hip(
@@ -791,4 +785,3 @@ def emit_device_llvm_ir_via_hip(
         return "".join(parts)
 
 
-emit_device_llvm_ir_via_hipcc = emit_device_llvm_ir_via_hip  # backward compat alias

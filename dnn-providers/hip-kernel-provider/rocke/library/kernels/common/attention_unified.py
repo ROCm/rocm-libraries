@@ -126,7 +126,7 @@ class UnifiedAttentionProblem:
     #     where the HIP route (amdclang++) is measurably faster (≈5% on
     #     ``b4_q1000_kv1000``) thanks to clang's heavier scheduling.
     #   - ``"llvm"``: always use the LLVM-direct path (~90ms compile).
-    #   - ``"hip"``: always lower to HIP C++ and compile via amdclang++
+    #   - ``"hipcc"``: always lower to HIP C++ and compile via amdclang++
     #     (~450ms compile but ~5% faster on long-running kernels).
     # See ``probe_hip_lowering.py`` for the per-shape comparison.
     compile_backend: Optional[str] = None
@@ -1314,8 +1314,8 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # confirmed this should stay FP8-only: for bf16 SW long-prefill the
     # correctness-clean winner was T=64, not T=32
     # (``trace_bench/sweep_attention2d_configs.json``:
-    # bf16_sw_n16_q1000_k1050 best T=64/mw16/hip at ~257us; T=32
-    # variants were >=258us and often incorrect under hip).
+    # bf16_sw_n16_q1000_k1050 best T=64/mw16/hipcc at ~257us; T=32
+    # variants were >=258us and often incorrect under hipcc).
     if problem.use_fp8 and problem.sliding_window > 0 and problem.max_seqlen_q > 256:
         return problem.block_size
     # gfx942 full-causal sink prefill: T=2*block_size (paired with mw16, LDS still
@@ -3492,8 +3492,8 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
 
       - **bf16 long-prefill SW**, ``n=16 q=1000 k=1050 sw=128``:
         the broad sweep revised the earlier local result: correctness-
-        clean best is ``mw=16 T=64 hip`` at ~257us. ``mw=32`` and
-        T=32 do not beat it consistently, and several hip T=32
+        clean best is ``mw=16 T=64 hipcc`` at ~257us. ``mw=32`` and
+        T=32 do not beat it consistently, and several hipcc T=32
         combinations are numerically wrong. Keep bf16 SW on mw=16.
 
     Cost: VGPR pressure rises (each warp tracks 32 rows × QK_N_TILES +
@@ -5812,11 +5812,8 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     """
     if arch == "gfx1250":
         return "llvm"
-    backend = problem.compile_backend
-    if backend == "hipcc":
-        backend = "hip"  # legacy alias
-    if backend in ("llvm", "hip"):
-        return backend
+    if problem.compile_backend in ("llvm", "hipcc"):
+        return problem.compile_backend
     # Auto: HIP for large-batch bf16/fp16 prefill workloads where
     # the HIP backend's heavier scheduler measurably wins. FP8 stays on LLVM
     # until the HIP path is exercised on the dequant-loader kernels.
@@ -5847,7 +5844,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     # LLVM-direct. The HIP scheduler's heavier unrolled-loop pass only pays
     # off on the LARGE multi-batch grid; for the single-seq grid it is a big
     # REGRESSION (same-session A/B: d128
-    # S1024 none_hip 95us vs none_llvm 49us; d128 S2048 hip ~174us vs llvm
+    # S1024 none_hipcc 95us vs none_llvm 49us; d128 S2048 hipcc ~174us vs llvm
     # 143us). The total_work rule below would otherwise pick HIP for these
     # long single-seq shapes, so gate them to LLVM explicitly.
     if _enable_single_batch_combo(problem, arch):
@@ -5874,7 +5871,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
         return "llvm"
     total_work = problem.num_seqs * max(problem.max_seqlen_q, 1)
     if problem.max_seqlen_q > 512 and total_work > 1024:
-        return "hip"
+        return "hipcc"
     return "llvm"
 
 
@@ -5916,7 +5913,7 @@ def _get_2d_launcher(
         else:
             kernel = _tiled_2d_kernel(problem, arch)
             backend = _select_2d_compile_backend(problem, arch)
-        if backend == "hip":
+        if backend == "hipcc":
             from rocke.helpers.compile import compile_kernel_via_hip
 
             artifact = compile_kernel_via_hip(kernel)
