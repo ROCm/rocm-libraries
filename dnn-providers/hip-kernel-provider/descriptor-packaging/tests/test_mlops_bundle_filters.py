@@ -6,7 +6,8 @@ external integration check passes a GTEST_FILTER over those folders at every tie
 under YAML categorization its CTest suites take theirs from
 hipkernel_<engine>_test_categories_integration.yaml instead, one per category. Both must
 name the same folders, so editing one without the other fails here. Every HipMlops engine
-must have a row, every row its TOML, and every graph-capture engine a row.
+must have a row, every row its TOML, and every graph-capture engine a row and a quick
+suite of its folders in the graph-capture filter, which must match its category YAML.
 
 A pattern is "<tier>_<folder>_*.*", <tier> one of the four bundle tier directories or "*"
 for all of them. Each category selects every folder at each tier it runs, and the
@@ -34,6 +35,7 @@ TIERS = ("quick", "standard", "comprehensive", "full")
 PATTERN = re.compile(
     r"(?P<tier>quick|standard|comprehensive|full|\*)_(?P<folder>\w+?)_\*\.\*"
 )
+QUICK_SUITE = re.compile(r"quick_(?P<folder>\w+?)_\w+\.\*")
 
 
 def cmake_list(name):
@@ -87,6 +89,37 @@ def test_graph_capture_engines_have_rows():
     assert (
         not unknown
     ), f"{SRC_CMAKE}: {GRAPH_CAPTURE} names {sorted(unknown)}, not in {TABLE}"
+
+
+def graph_capture_suites():
+    """The positive quick suites of HKP_GRAPH_CAPTURE_GTEST_FILTER, quotes dropped."""
+    patterns = [p.strip('"') for p in cmake_list("HKP_GRAPH_CAPTURE_GTEST_FILTER")]
+    return patterns[: patterns.index("-*DISABLED*")]
+
+
+def test_graph_capture_filter_matches_its_yaml():
+    """The legacy-label filter and the categorized lanes capture the same suites."""
+    path = PROVIDER / "GRAPH_CAPTURE_test_categories_integration.yaml"
+    categories = yaml.safe_load(path.read_text(encoding="utf-8"))["test_categories"]
+    for category, info in categories.items():
+        assert info["test_patterns"] == graph_capture_suites(), (
+            f"{path} {category}: patterns differ from HKP_GRAPH_CAPTURE_GTEST_FILTER "
+            f"in {SRC_CMAKE}"
+        )
+
+
+@pytest.mark.parametrize("local", cmake_list(GRAPH_CAPTURE))
+def test_each_graph_capture_engine_serves_a_capture_suite(local):
+    """A graph-capture lane whose engine serves none of the suites selects nothing."""
+    folders = {
+        folder for _, row_local, row in ROWS if row_local == local for folder in row
+    }
+    matches = (QUICK_SUITE.fullmatch(suite) for suite in graph_capture_suites())
+    served = [match[0] for match in matches if match and match["folder"] in folders]
+    assert served, (
+        f"{SRC_CMAKE}: {GRAPH_CAPTURE} names {local}, but HKP_GRAPH_CAPTURE_GTEST_FILTER "
+        f"names no quick suite of its folders {sorted(folders)}"
+    )
 
 
 def selection(patterns, where):

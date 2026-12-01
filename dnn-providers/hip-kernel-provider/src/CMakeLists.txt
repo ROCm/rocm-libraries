@@ -292,7 +292,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     set(HKP_GRAPH_CAPTURE_GTEST_FILTER
         "quick_Batchnorm_Default.*"
         "quick_BatchnormBackward_Default.*"
+        "quick_BatchnormInference_Default.*"
         "quick_Layernorm_Default.*"
+        "quick_LayernormBackward_Default.*"
+        "quick_ResampleFwd_Default.*"
+        "quick_ResampleBwd_Default.*"
         "quick_RMSNorm_Default.*"
         "quick_RMSNorm_Variant2.*"
         "quick_RMSNorm_Variant3.*"
@@ -420,10 +424,10 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # reason the attention entries below give: a legacy-label build would otherwise run the
     # whole bundle tree pinned to the engine, without TEST_ENVIRONMENT.
     #
-    # Every one of these engines reports supports_graph_capture, but the shared graph-capture
-    # suites (HKP_GRAPH_CAPTURE_GTEST_FILTER) name quick bundle suites only those in
-    # _hkp_mlops_graph_capture_engines serve: the retired HIP_MLOPS_ENGINE graph-capture lane's
-    # coverage. A lane for another would select nothing.
+    # Every one of these engines reports supports_graph_capture, and the shared graph-capture
+    # suites (HKP_GRAPH_CAPTURE_GTEST_FILTER) name a quick bundle suite each engine in
+    # _hkp_mlops_graph_capture_engines serves, so each gets a graph-capture lane. An engine
+    # added there needs a suite it serves in that filter, or its lane would select nothing.
     set(HKP_MLOPS_INGESTOR_ENGINES
         resample_fwd        ResampleFwd        ResampleFwd
         resample_bwd        ResampleBwd        ResampleBwd
@@ -436,7 +440,8 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         batchnorm_backward  BatchnormBackward  BatchnormBackward,BatchnormInferencePointwiseBatchnormBackward
     )
     set(_hkp_mlops_graph_capture_engines
-        LayernormFwd RmsNormFwd RmsNormBwd BatchnormTraining BatchnormBackward)
+        ResampleFwd ResampleBwd LayernormFwd LayernormBwd RmsNormFwd RmsNormBwd
+        BatchnormInference BatchnormTraining BatchnormBackward)
     if(HIPDNN_ENABLE_KERNEL_INGESTOR AND TARGET hipdnn_integration_tests)
         set(_engines ${HKP_MLOPS_INGESTOR_ENGINES})
         while(_engines)
