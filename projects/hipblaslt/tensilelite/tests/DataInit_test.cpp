@@ -1000,6 +1000,11 @@ namespace
             // Exercise the host layout code on any HIP device; no gfx950 kernel is launched.
             m_mxScaleLayout = MXScaleLayout::GFX950;
         }
+        void useGfx1250ScaleLayout()
+        {
+            // Exercise the host layout code on any HIP device; no gfx1250 kernel is launched.
+            m_mxScaleLayout = MXScaleLayout::GFX1250;
+        }
         std::vector<uint8_t> canonicalBytes(int tensor, TensorDescriptor const& descriptor) const
         {
             auto const& pristine = m_vdata[tensor].pristine.at(descriptor.dataType());
@@ -1592,15 +1597,27 @@ TEST(DataInitializationMafUnitScale, BatchedAndBroadcastOperandsGetTheirOwnDraws
         auto const& scaleDesc = gemm.tensors()[s.scale];
         auto const  scales
             = dataInit.cpuBytes(s.scale, scaleDesc.dataType(), scaleDesc.totalAllocatedBytes());
-        size_t unit = 0;
-        for(uint8_t v : scales)
-        {
-            ASSERT_TRUE(v == 0x7F || v == 0x00) << (s.isMatrixA ? "A" : "B") << " scale " << int(v);
-            unit += v == 0x7F;
-        }
-        size_t const perBatch = rows * cols / 32;
-        EXPECT_GT(unit, 0u);
-        EXPECT_EQ(unit % perBatch, 0u) << (s.isMatrixA ? "A" : "B");
+        // Every batch, read through the scale descriptor: each (free element, K block) the data
+        // has is a unit scale (0x7F), and the descriptor's padding stays 0x00. A batch whose
+        // scales were never written fails here even if another batch's are.
+        size_t const boundIdx = s.isMatrixA ? gemm.boundIndices()[0].a : gemm.boundIndices()[0].b;
+        size_t const freeIdx  = 1 - boundIdx;
+        size_t const kBlocks  = (desc.sizes()[boundIdx] + 31) / 32;
+        size_t const freeExt  = desc.sizes()[freeIdx];
+        auto const&  ss       = scaleDesc.strides();
+        size_t const scaleBatches = scaleDesc.sizes().size() > 2 ? scaleDesc.sizes()[2] : 1;
+        for(size_t b = 0; b < scaleBatches; b++)
+            for(size_t i0 = 0; i0 < scaleDesc.sizes()[0]; i0++)
+                for(size_t i1 = 0; i1 < scaleDesc.sizes()[1]; i1++)
+                {
+                    size_t const coord[2] = {i0, i1};
+                    bool const   active   = coord[boundIdx] < kBlocks && coord[freeIdx] < freeExt;
+                    size_t const at = i0 * ss[0] + i1 * ss[1] + (scaleBatches > 1 ? b * ss[2] : 0);
+                    ASSERT_LT(at, scales.size());
+                    ASSERT_EQ(scales[at], active ? 0x7F : 0x00)
+                        << (s.isMatrixA ? "A" : "B") << " batch " << b << " scale (" << i0 << ", "
+                        << i1 << ")";
+                }
     }
     ASSERT_EQ(batchesOfA.size(), 2u);
     EXPECT_NE(batchesOfA[0], batchesOfA[1]) << "the two batches of A must be drawn apart";
@@ -1647,6 +1664,203 @@ INSTANTIATE_TEST_SUITE_P(Modes,
                                            TensileLite::Client::InitMode::Maf2_0,
                                            TensileLite::Client::InitMode::Maf2_0UnitScale),
                          [](auto const& info) { return TensileLite::Client::ToString(info.param); });
+
+// Non-transposed A keeps K along its stored columns; its scales are one per (m, K block),
+// K-block-major, and fill the scale tensor the client allocates, never more. 40 x 128 used to
+// write 256 scales into 160, and 48 x 128 with two free elements per scaling tile 256 into a
+// 192-byte staging buffer; 64 x 33 has a partial trailing K block. Each scale must equal the
+// generator's (with free tiles, the first draw of each tile), read through the descriptor's
+// strides so either architecture's padding works.
+struct MXKAlongColumnsParam
+{
+    size_t m, k, freeBlock;
+};
+class DataInitializationMXKAlongColumns : public ::testing::TestWithParam<MXKAlongColumnsParam>
+{
+};
+
+TEST_P(DataInitializationMXKAlongColumns, ScalesFillTheirTensorExactly)
+{
+    using namespace TensileLite::Client;
+    auto const p    = GetParam();
+    auto       args = makeMXLaunchArgs({{p.m, 64, 1, p.k}});
+    // NN: A is [M, K] with M contiguous, so K runs along its stored columns.
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "mx-a-free-block", int(p.freeBlock));
+    for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+        setOption(args, name, InitMode::Maf2_0);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_FALSE(gemm.transA());
+
+    constexpr uint8_t sentinel = 0xA5;
+    constexpr size_t  slack    = 64;
+    auto const&       sa       = gemm.mxsa();
+    size_t const      bytes    = dataInit.guardCPUTail(
+        ContractionProblemGemm::TENSOR::MXSA, sa.dataType(), slack, sentinel);
+    dataInit.initializeCPUInputs(gemm);
+    auto const scales
+        = dataInit.cpuBytes(ContractionProblemGemm::TENSOR::MXSA, sa.dataType(), bytes + slack);
+    size_t written = 0;
+    for(size_t i = bytes; i < scales.size(); i++)
+        written += scales[i] != sentinel;
+    EXPECT_EQ(written, 0u) << "scales written past the " << bytes << "-byte allocation";
+
+    size_t const         kBlocks = (p.k + 31) / 32;
+    std::vector<uint8_t> data(p.m * p.k), natural(p.m * kBlocks + slack, sentinel);
+    generateMXInput(HIP_R_8F_E4M3,
+                    HIP_R_8F_UE8M0,
+                    data.data(),
+                    natural.data(),
+                    p.m,
+                    p.k,
+                    gemm.a().strides()[1],
+                    /*isTranspose=*/false,
+                    32,
+                    1,
+                    /*isMatrixA=*/true,
+                    MXScaleLayout::None,
+                    "maf2_0",
+                    -1.0f,
+                    1.0f,
+                    "maf2_0",
+                    /*seedIndex=*/0);
+    for(size_t i = p.m * kBlocks; i < natural.size(); i++)
+        ASSERT_EQ(natural[i], sentinel) << "generator wrote past m * ceil(k / 32) scales";
+    size_t const tiles = (p.m + p.freeBlock - 1) / p.freeBlock;
+    for(size_t kb = 0; kb < kBlocks; kb++)
+        for(size_t t = 0; t < tiles; t++)
+            ASSERT_EQ(scales[t * sa.strides()[0] + kb * sa.strides()[1]],
+                      natural[kb * p.m + t * p.freeBlock])
+                << "scale (tile " << t << ", K block " << kb << ")";
+    // Padding of the free dimension (gfx950 rounds it up to 32) and of the K blocks stays zero.
+    for(size_t kb = 0; kb < sa.sizes()[1]; kb++)
+        for(size_t t = 0; t < sa.sizes()[0]; t++)
+            if(kb >= kBlocks || t >= tiles)
+                ASSERT_EQ(scales[t * sa.strides()[0] + kb * sa.strides()[1]], 0)
+                    << "padding (tile " << t << ", K block " << kb << ")";
+}
+
+INSTANTIATE_TEST_SUITE_P(Shapes,
+                         DataInitializationMXKAlongColumns,
+                         ::testing::Values(MXKAlongColumnsParam{40, 128, 1},
+                                           MXKAlongColumnsParam{64, 33, 1},
+                                           MXKAlongColumnsParam{48, 128, 2}),
+                         [](auto const& info) {
+                             return "M" + std::to_string(info.param.m) + "_K"
+                                    + std::to_string(info.param.k) + "_FreeBlock"
+                                    + std::to_string(info.param.freeBlock);
+                         });
+
+// GFX1250 swizzle of a batched non-transposed A (64 x 128, two batches): the natural scales are
+// [K block][M], so each batch is uploaded as preSwizzleScalesGFX1250(slow = K blocks, fast = M)
+// at the descriptor's batch stride. Swizzling it as [M][K block] used to size the upload as
+// K x M / 32 and fail the copy, or overrun the next batch.
+TEST(DataInitializationMXKAlongColumns, Gfx1250UploadSwizzlesEachBatchFromTheNaturalLayout)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "verify-upload-skip", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel runs
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    ASSERT_FALSE(gemm.transA());
+    ContractionSolution swizzle;
+    setMXSolution(swizzle, 1, 128);
+    init.preProblem(problem);
+    init.prepareCPUInputs(problem);
+    init.preSolution(&swizzle);
+    auto const inputs = init.prepareGPUInputs(problem);
+    init.postSolution();
+
+    auto const&  sa = gemm.mxsa();
+    size_t const m = 64, kBlocks = 4, mxBlock = 32;
+    size_t const batchStep = sa.strides()[2];
+    auto const   canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
+    auto const   device    = deviceMXScaleA(inputs, gemm);
+    for(size_t b = 0; b < 2; b++)
+    {
+        std::vector<uint8_t> natural(kBlocks * m);
+        for(size_t kb = 0; kb < kBlocks; kb++)
+            for(size_t i = 0; i < m; i++)
+                natural[kb * m + i]
+                    = canonical[b * batchStep + kb * sa.strides()[1] + i * sa.strides()[0]];
+        auto const expected = DGen::preSwizzleScalesGFX1250(natural, kBlocks, m, mxBlock);
+        ASSERT_LE(b * batchStep + expected.size(), device.size());
+        EXPECT_TRUE(std::equal(expected.begin(), expected.end(), device.begin() + b * batchStep))
+            << "batch " << b;
+    }
+    init.postProblem();
+}
+
+// With K along the columns the GFX1250 swizzle pads MN to 128 / block while the gfx1250 scale tensor
+// pads only K blocks, so for M = 50, K = 128 one swizzled batch needs 4 x 52 = 208 bytes where the
+// tensor holds 4 x 50 = 200 per batch. The upload must refuse rather than write past the device
+// buffer (one batch) or into the next batch (two batches). With two free elements per scaling tile
+// the 25 tiles pad to 28 the same way. On a gfx950 device the descriptor pads the free dimension to
+// 32 and K blocks to 8, the batch fits, and the upload goes ahead.
+TEST(DataInitializationMXKAlongColumns, Gfx1250UploadRefusesAScaleBatchLargerThanItsSlot)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+    struct Case
+    {
+        size_t batches, freeBlock;
+    };
+    for(Case c : {Case{1, 1}, Case{2, 1}, Case{2, 2}})
+    {
+        size_t const batches = c.batches;
+        SCOPED_TRACE("batches " + std::to_string(batches) + " free block "
+                     + std::to_string(c.freeBlock));
+        auto args = makeMXLaunchArgs({{50, 64, batches, 128}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+        setOption(args, "mx-a-free-block", int(c.freeBlock));
+        setOption(args, "verify-upload-skip", true);
+        TensileLite::Client::ClientProblemFactory factory(args);
+        MXReuseProbe                              init(args, factory);
+        init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel
+        auto*               problem = factory.problems()[0].get();
+        auto const&         sa      = dynamic_cast<ContractionProblemGemm const&>(*problem).mxsa();
+        // One swizzled batch: K blocks (the descriptor's, padded, with free tiles) by the free extent
+        // (50, or 25 tiles) padded to 128 / 32.
+        size_t const        swizzledBatch = c.freeBlock > 1 ? sa.sizes()[1] * 28 : 4 * 52;
+        size_t const        slot = batches > 1 ? sa.strides()[2] : sa.totalAllocatedBytes();
+        ContractionSolution swizzle;
+        setMXSolution(swizzle, 1, 128);
+        init.preProblem(problem);
+        // The swizzled device copy is built as soon as the CPU inputs are, and again when a
+        // solution is selected, so any of these steps may refuse.
+        auto upload = [&] {
+            init.prepareCPUInputs(problem);
+            init.preSolution(&swizzle);
+            init.prepareGPUInputs(problem);
+        };
+        if(swizzledBatch <= slot)
+        {
+            EXPECT_NO_THROW(upload()) << "slot " << slot << " bytes";
+            continue;
+        }
+        try
+        {
+            upload();
+            ADD_FAILURE() << "expected the GFX1250 scale upload to be refused (slot " << slot
+                          << " bytes)";
+        }
+        catch(std::runtime_error const& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("bytes the scale tensor holds per batch"),
+                      std::string::npos)
+                << e.what();
+        }
+    }
+}
 
 namespace
 {
@@ -1930,6 +2144,22 @@ TEST(NaturalMXScaleFromCanonical, CopiesPrefixWhenNotRestrided)
     EXPECT_EQ(dt::naturalMXScaleFromCanonical(canonical.data(), 40, true, 5, 8, 8, 1), prefix);
 }
 
+// K-slow with a padded free dimension (gfx950 pads it to a multiple of 32): each K block's row of
+// 40 free-element scales sits 64 apart in the canonical copy; the natural scales are the rows
+// packed back together.
+TEST(NaturalMXScaleFromCanonical, UnpacksKSlowRowsFromAPaddedFreeStride)
+{
+    size_t const         free = 40, kBlocks = 3, paddedFree = 64;
+    std::vector<uint8_t> natural(free * kBlocks);
+    std::iota(natural.begin(), natural.end(), uint8_t{1});
+    std::vector<uint8_t> canonical(paddedFree * kBlocks, 0xEE);
+    for(size_t kb = 0; kb < kBlocks; kb++)
+        std::copy_n(natural.begin() + kb * free, free, canonical.begin() + kb * paddedFree);
+    EXPECT_EQ(dt::naturalMXScaleFromCanonical(
+                  canonical.data(), natural.size(), false, free, kBlocks, kBlocks, 1, paddedFree),
+              natural);
+}
+
 // -----------------------------------------------------------------------------
 // 4.11 detail::swizzleNaturalMXScale
 //      Swizzling the natural scales must give exactly what generateMXInput
@@ -1960,7 +2190,8 @@ TEST_P(SwizzleNaturalMXScaleTest, MatchesGenerateMXInputWithLayout)
     size_t const      dataBytes = p.dataType == static_cast<hipDataType>(HIP_R_4F_E2M1)
                                       ? (rows * cols + 1) / 2
                                       : rows * cols;
-    size_t const      naturalBytes = ((rows + mxBlock - 1) / mxBlock) * cols;
+    // One scale per MN element and K block, a partial trailing block included.
+    size_t const naturalBytes = p.MN * ((p.K + mxBlock - 1) / mxBlock);
 
     auto generate = [&](MXScaleLayout layout, std::vector<uint8_t>& scale) {
         std::vector<uint8_t> data(dataBytes);
@@ -2006,7 +2237,8 @@ INSTANTIATE_TEST_SUITE_P(
                 for(bool isMatrixA : {true, false})
                     for(bool transposed : {true, false})
                         for(auto [K, MN] : {std::pair<size_t, size_t>{512, 128},
-                                            std::pair<size_t, size_t>{576, 96}})
+                                            std::pair<size_t, size_t>{576, 96},
+                                            std::pair<size_t, size_t>{33, 40}})
                             params.push_back({dataType, layout, isMatrixA, transposed, K, MN});
         return params;
     }()),

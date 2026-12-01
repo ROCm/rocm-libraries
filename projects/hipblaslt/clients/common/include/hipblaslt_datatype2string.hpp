@@ -274,9 +274,10 @@ inline size_t blockScaleBufferSize(int64_t                  dataRow,
         return scaleBufferSize(dataRow, dataCol, s);
     }
 
+    // A partial trailing K block has its own scale.
     size_t const bs        = blockSize(s);
     size_t const dimk      = 128 / bs;
-    size_t const kDim      = (kAlongRows ? dataRow : dataCol) / bs;
+    size_t const kDim      = ((kAlongRows ? dataRow : dataCol) + bs - 1) / bs;
     size_t const mnDim     = kAlongRows ? dataCol : dataRow;
     size_t const padDim    = kAlongRows ? kDim : mnDim;
     size_t const paddedDim = (padDim + dimk - 1) / dimk * dimk;

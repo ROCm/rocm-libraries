@@ -59,15 +59,12 @@ TEST_P(MXDataGenFP4Test, ZeroFrequencyWithinBounds)
 {
     auto [rows, cols, mxBlock, isTranspose] = GetParam();
 
-    if(rows == 2048u && cols == 514u && mxBlock == 32 && !isTranspose)
-        GTEST_SKIP() << "AIHPBLAS-3506: known segfault for this (rows, cols, mxBlock, isTranspose) "
-                        "combination, first observed on gfx950/MI350. generateMXInput has no "
-                        "architecture parameter, so this skip is unconditional (all hosts hit the "
-                        "same data-shape bug); remove it once the underlying issue is fixed.";
-
     const uint64_t numElements  = rows * cols;
     const uint64_t numPacked    = (numElements + 1) / 2;
-    const size_t   numScales    = ((rows + mxBlock - 1) / mxBlock) * cols;
+    // Matrix A: K runs along the stored rows when transposed, along the columns otherwise, and
+    // there is one scale per MN element and K block (a partial trailing block included).
+    const size_t numScales = isTranspose ? ((rows + mxBlock - 1) / mxBlock) * cols
+                                         : rows * ((cols + mxBlock - 1) / mxBlock);
 
     std::vector<uint8_t> dataBuffer(numPacked, 0);
     std::vector<uint8_t> scaleBuffer(numScales, 0);
@@ -856,12 +853,9 @@ TEST_P(MXDataGenReferenceOptOutTest, SameBytesWithoutReference)
                                            returnReference);
                 };
 
-                // integer_exact refuses swizzled scales unless K runs along the stored rows,
-                // and Tile128x4 has the same orientation restriction for every init mode.
-                // Both restrictions apply with or without the returned reference.
-                if(!kMajor
-                   && (shape.layout == MXScaleLayout::Tile128x4
-                       || (initMethod == "integer_exact" && shape.layout != MXScaleLayout::None)))
+                // Tile128x4 needs K along the stored rows for every init mode, with or without
+                // the returned reference.
+                if(!kMajor && shape.layout == MXScaleLayout::Tile128x4)
                 {
                     EXPECT_THROW(run(dataRef, scaleRef, true), std::runtime_error);
                     EXPECT_THROW(run(dataNoRef, scaleNoRef, false), std::runtime_error);

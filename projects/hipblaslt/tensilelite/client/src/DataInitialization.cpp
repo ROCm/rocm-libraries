@@ -2420,8 +2420,10 @@ namespace TensileLite
                   // layouts (bound dim at index 0) the compact and padded K-block counts
                   // can differ, so we must restride the canonical buffer in place so the
                   // kernel and CPU reference read every (free, k_block) at the right byte
-                  // (develop #7683). K-slow layouts keep K as the slow axis and the
-                  // pre-memset zero tail already covers the padding.
+                  // (develop #7683). K-slow layouts keep K as the slow axis, so padded
+                  // K blocks fall in the pre-memset zero tail, but gfx950 also pads the
+                  // free dimension to a multiple of 32, and each K block's row of scales
+                  // is restrided to that padded length.
                   auto const  boundIdx = isMatrixA ? problem.boundIndices()[0].a
                                                    : problem.boundIndices()[0].b;
                   auto const  freeIdx  = isMatrixA ? problem.freeIndicesA()[0].i
@@ -2432,9 +2434,13 @@ namespace TensileLite
                   size_t const compactFree   = dataDesc.sizes()[freeIdx];
                   size_t const scaleElemSize = DataTypeInfo::Get(scaleDesc.dataType()).elementSize;
                   bool const   kFast         = (boundIdx == 0);
-                  // Bytes generateMXInput emits per batch, before K-block padding.
-                  size_t const naturalBytes
-                      = ((rows + mxBlock - 1) / mxBlock) * cols * scaleElemSize;
+                  // K-slow layouts store one row of free-dimension scales per K block, and
+                  // gfx950 pads that row to a multiple of 32: rows of the compact
+                  // [K block][free] scales generateMXInput emits move to this stride.
+                  size_t const paddedFree = kFast ? 0 : scaleDesc.strides()[boundIdx];
+                  // Bytes generateMXInput emits per batch, before K-block padding: one
+                  // scale per free element and K block, a partial trailing block included.
+                  size_t const naturalBytes = compactFree * compactKBlocks * scaleElemSize;
 
                   // Free-dim extent of one scaling tile. At 1 tiledFree ==
                   // compactFree and no staging buffer is allocated, so this
@@ -2484,13 +2490,17 @@ namespace TensileLite
                               compactFree,
                               compactKBlocks,
                               paddedKBlocks,
-                              scaleElemSize);
+                              scaleElemSize,
+                              paddedFree);
                           auto* scalePtr = static_cast<uint8_t*>(pristineScale.cpuInput.valid.get())
                                            + b * scaleBatchStrideBytes;
                           std::memcpy(scalePtr, natural.data(), naturalBytes);
                           if(kFast)
                               restrideMXScaleBufferKFast(
                                   scalePtr, compactFree, compactKBlocks, paddedKBlocks, scaleElemSize);
+                          else
+                              restrideMXScaleBufferKFast(
+                                  scalePtr, compactKBlocks, compactFree, paddedFree, scaleElemSize);
                       }
                   }
                   else if(!descriptorsUnchanged)
@@ -2542,6 +2552,9 @@ namespace TensileLite
                           if(kFast)
                               restrideMXScaleBufferKFast(
                                   scalePtr, tiledFree, compactKBlocks, paddedKBlocks, scaleElemSize);
+                          else // same row spread, with K blocks as the rows
+                              restrideMXScaleBufferKFast(
+                                  scalePtr, compactKBlocks, tiledFree, paddedFree, scaleElemSize);
                       }
                   }
 
@@ -2572,12 +2585,11 @@ namespace TensileLite
                           = (mxBlock > 0) ? (kExtentSw + mxBlock - 1) / mxBlock : 0;
 
                       // gfx1250 dimk pads the fast dim up to dimk = 128/mxBlock.
-                      // 1xK: slow = data free dim, fast = K/MXBlock.
-                      // 2D: same permute on the compressed free dim.
-                      size_t slowDim = static_cast<size_t>(cols);
-                      size_t fastDim = (mxBlock > 0)
-                          ? static_cast<size_t>(rows) / static_cast<size_t>(mxBlock)
-                          : 0;
+                      // 1xK: the natural layout is [MN][K block] (fast = K blocks) with
+                      // K along the rows and [K block][MN] (fast = MN) with K along the
+                      // columns. 2D: same permute on the compressed free dim.
+                      size_t slowDim = kIsRows ? mnExtentSw : kBlocksSw;
+                      size_t fastDim = kIsRows ? kBlocksSw : mnExtentSw;
                       if(mxBlockFree > 1)
                       {
                           if(kFast)
@@ -2608,7 +2620,22 @@ namespace TensileLite
                               = (dimk == 0) ? fastDim
                                             : ((fastDim + dimk - 1) / dimk) * dimk;
                           size_t const paddedElemsPerBatch = slowDim * paddedFast;
-                          size_t const totalPaddedElems    = paddedElemsPerBatch * batchCount;
+                          // Each batch is copied in at the descriptor's batch stride, into a
+                          // device buffer sized from the descriptor. With K along the columns
+                          // the swizzle pads the free dimension (or, with MXBlockFree > 1, the
+                          // free tiles) while the descriptor pads K blocks, so a swizzled batch
+                          // can be larger than its slot.
+                          size_t const slotBytes = batchCount > 1 ? scaleBatchStrideBytes
+                                                                  : scaleDesc.totalAllocatedBytes();
+                          if(paddedElemsPerBatch * eltSize > slotBytes)
+                              throw std::runtime_error(
+                                  "GFX1250 swizzled MX scales take "
+                                  + std::to_string(paddedElemsPerBatch * eltSize)
+                                  + " bytes per batch, more than the " + std::to_string(slotBytes)
+                                  + " bytes the scale tensor holds per batch");
+                          size_t const totalPaddedElems
+                              = (batchCount - 1) * (scaleBatchStrideBytes / eltSize)
+                                + paddedElemsPerBatch;
                           if(totalPaddedElems > swizzledScaleElems)
                               swizzledScaleElems = totalPaddedElems;
                       }
@@ -2663,7 +2690,8 @@ namespace TensileLite
                                       compactFree,
                                       compactKBlocks,
                                       paddedKBlocks,
-                                      scaleElemSize);
+                                      scaleElemSize,
+                                      paddedFree);
                                   auto const swizzled = swizzleNaturalMXScale(
                                       natural, swizzleLayout, rows, cols, mxBlock, kIsRows);
                                   std::memcpy(gpuScaleBuf.data() + b * scaleBatchStrideBytes,
@@ -2822,10 +2850,11 @@ namespace TensileLite
                       : 0;
 
             // Non-MX inputs have no scale tensor; the generator still emits one
-            // E8M0 byte per block, which is discarded.
+            // E8M0 byte per block along K, which is discarded. K runs along the rows or
+            // the columns depending on the operand, so size for either.
+            size_t const         blk = kNonMXGeneratorBlock;
             std::vector<uint8_t> scratchScale(
-                ((rows + kNonMXGeneratorBlock - 1) / kNonMXGeneratorBlock)
-                * ((stride * cols + rows - 1) / rows));
+                std::max((rows + blk - 1) / blk * cols, rows * ((cols + blk - 1) / blk)));
 
             for(size_t b = 0; b < batchCount; b++)
             {

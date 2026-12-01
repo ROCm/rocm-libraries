@@ -88,6 +88,21 @@ namespace
         }
     }
 
+    // The generator gives a partial trailing K block its own scale, so the default layout
+    // counts ceil(K / block) K blocks before padding them (K along the rows) or MN (K along the
+    // columns) to 128 / block. Rounding K down sized K = 17 along the columns at 0 bytes.
+    TEST(ScaleBufferSize, smoke_PartialKBlockHasItsOwnScale)
+    {
+        auto const format = hipblaslt_scaling_format::Block_32_UE8M0;
+        // K along the columns: ceil(K / 32) K blocks by MN padded to 4.
+        EXPECT_EQ(blockScaleBufferSize(16, 17, format, false, false), 16u);
+        EXPECT_EQ(blockScaleBufferSize(3, 33, format, false, false), 8u);
+        EXPECT_EQ(blockScaleBufferSize(64, 33, format, false, false), 128u);
+        // K along the rows: MN by ceil(K / 32) K blocks padded to 4.
+        EXPECT_EQ(blockScaleBufferSize(17, 16, format, true, false), 64u);
+        EXPECT_EQ(blockScaleBufferSize(129, 2, format, true, false), 16u);
+    }
+
     TEST(ScaleBufferSize, smoke_OtherFormatsKeepTheirExistingPadding)
     {
         for(auto format : {hipblaslt_scaling_format::Block_32_UE8M0,

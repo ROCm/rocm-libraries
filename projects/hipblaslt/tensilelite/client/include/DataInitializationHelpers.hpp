@@ -219,13 +219,16 @@ namespace TensileLite
             //                those scales for `layout`; rows/cols are the data
             //                tensor's sizes()[0] / sizes()[1].
             // ----------------------------------------------------------------
+            // paddedFree is the canonical stride between K blocks of a K-slow layout (the
+            // descriptor pads the free dimension on gfx950); 0 means compactFree.
             inline std::vector<uint8_t> naturalMXScaleFromCanonical(uint8_t const* canonical,
                                                                     size_t         naturalBytes,
                                                                     bool           kFast,
                                                                     size_t         compactFree,
                                                                     size_t         compactKBlocks,
                                                                     size_t         paddedKBlocks,
-                                                                    size_t         elemBytes)
+                                                                    size_t         elemBytes,
+                                                                    size_t         paddedFree = 0)
             {
                 std::vector<uint8_t> natural(naturalBytes);
                 if(kFast && compactKBlocks != paddedKBlocks)
@@ -235,6 +238,15 @@ namespace TensileLite
                     for(size_t f = 0; f < compactFree; f++)
                         std::memcpy(
                             natural.data() + f * compactRow, canonical + f * paddedRow, compactRow);
+                }
+                else if(!kFast && paddedFree != 0 && paddedFree != compactFree)
+                {
+                    size_t const compactRow = compactFree * elemBytes;
+                    size_t const paddedRow  = paddedFree * elemBytes;
+                    for(size_t kb = 0; kb < compactKBlocks; kb++)
+                        std::memcpy(natural.data() + kb * compactRow,
+                                    canonical + kb * paddedRow,
+                                    compactRow);
                 }
                 else
                 {
@@ -249,36 +261,35 @@ namespace TensileLite
                                                               size_t                      mxBlock,
                                                               bool                        kIsRows)
             {
+                // natural is [MN][K block] with K along the rows and [K block][MN] with K
+                // along the columns, one scale per partial trailing K block included.
+                size_t const kExtent  = kIsRows ? rows : cols;
+                size_t const mnExtent = kIsRows ? cols : rows;
+                size_t const kBlocks  = mxBlock > 0 ? (kExtent + mxBlock - 1) / mxBlock : 0;
+                if(layout != MXScaleLayout::None && mxBlock > 0
+                   && natural.size() != mnExtent * kBlocks)
+                    throw std::runtime_error("MX scales do not form an MN by K block grid: "
+                                             + std::to_string(mnExtent) + " x "
+                                             + std::to_string(kBlocks) + " covers "
+                                             + std::to_string(mnExtent * kBlocks) + " of "
+                                             + std::to_string(natural.size()) + " scales");
                 if(layout == MXScaleLayout::GFX950)
                 {
-                    size_t const kExtent = kIsRows ? rows : cols;
-                    size_t const kBlocks = mxBlock > 0 ? (kExtent + mxBlock - 1) / mxBlock : 0;
-                    if(!kIsRows && mxBlock > 0 && kExtent % mxBlock != 0)
-                        throw std::runtime_error(
-                            "GFX950 scales with K along the columns require K to be a multiple of "
-                            + std::to_string(mxBlock) + ", got " + std::to_string(kExtent));
-                    size_t const mnExtent = (kBlocks > 0 && natural.size() % kBlocks == 0)
-                                                ? natural.size() / kBlocks
-                                                : (kIsRows ? cols : rows);
-                    if(mnExtent * kBlocks != natural.size())
-                        throw std::runtime_error("GFX950 scales do not form an MN by K block grid: "
-                                                 + std::to_string(mnExtent) + " x "
-                                                 + std::to_string(kBlocks) + " covers "
-                                                 + std::to_string(mnExtent * kBlocks) + " of "
-                                                 + std::to_string(natural.size()) + " scales");
                     if(kIsRows)
                         return DGen::preSwizzleScalesGFX950(natural, {mnExtent, kBlocks});
-                    // The swizzle reads [MN][K block]; a free-dim contiguous operand's
-                    // natural scales are [K block][MN].
+                    // The swizzle reads [MN][K block].
                     std::vector<uint8_t> mnMajor(natural.size());
                     for(size_t kb = 0; kb < kBlocks; ++kb)
                         for(size_t mn = 0; mn < mnExtent; ++mn)
                             mnMajor[mn * kBlocks + kb] = natural[kb * mnExtent + mn];
                     return DGen::preSwizzleScalesGFX950(mnMajor, {mnExtent, kBlocks});
                 }
+                // Slow and fast describe the natural layout (see preSwizzleScalesGFX1250).
                 if(layout == MXScaleLayout::GFX1250 && mxBlock > 0)
-                    return DGen::preSwizzleScalesGFX1250(
-                        natural, cols, (rows + mxBlock - 1) / mxBlock, mxBlock);
+                    return DGen::preSwizzleScalesGFX1250(natural,
+                                                         kIsRows ? mnExtent : kBlocks,
+                                                         kIsRows ? kBlocks : mnExtent,
+                                                         mxBlock);
                 return natural;
             }
             inline float decodeMXElement(rocisa::DataType dataType,
