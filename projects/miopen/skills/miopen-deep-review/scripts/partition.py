@@ -132,6 +132,8 @@ AREA_ROWS = [
 # a fusion plan or the find and immediate paths decide whether a problem is served.
 APPL_PREFIXES = (
     "projects/miopen/src/solver/",
+    "projects/miopen/src/mlo_dir_conv.cpp",
+    "projects/miopen/src/convolution_api.cpp",
     "projects/miopen/src/solver.cpp",
     "projects/miopen/src/include/miopen/solver/",
     "projects/miopen/src/include/miopen/solver.hpp",

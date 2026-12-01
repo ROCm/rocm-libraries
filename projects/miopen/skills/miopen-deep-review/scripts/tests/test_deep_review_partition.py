@@ -581,6 +581,16 @@ def test_packets_appl_takes_trigger_files_only(part, tmp_path, capsys):
     assert "APPL: no changed file in scope, N/A" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("filename", ["mlo_dir_conv.cpp", "convolution_api.cpp"])
+def test_appl_packet_for_dispatch_source_only(part, tmp_path, filename):
+    path = f"projects/miopen/src/{filename}"
+    rd = make_round(tmp_path, [(1, 0, path)])
+    run(part, "areas", rd)
+    run(part, "plan", rd)
+    run(part, "packets", rd, "--lanes", "APPL")
+    assert path in (rd / "packets" / "APPL.md").read_text()
+
+
 def test_leak_sweep_allowlist_covers_every_report_lane(part):
     # catches: a report lane missing from the LEAK sweep's finding-ID allow-list, so its
     # finding IDs are flagged as leaks

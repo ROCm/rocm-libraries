@@ -17,7 +17,8 @@ A property counts only if it reaches the changed solver. Trace the layers that e
    `GetEnvFindOnlySolver()` (`MIOPEN_DEBUG_FIND_ONLY_SOLVER`) and, when `ExecutionContext::use_dynamic_solutions_only` is set
    (Dynamic Hybrid find, `projects/miopen/src/convolution.cpp`), by `IsDynamic()`. These filters only remove solvers; they never replace a gate.
 2. **`IsApplicable`.** Called by those searches after the filters, by `GetSolutions` and `GetSolutionsFallback`
-   (`projects/miopen/src/hip/convolutionocl.cpp`) per find-db or ranked candidate, and by `GetSolutionWorkspaceSize`.
+   (`projects/miopen/src/hip/convolutionocl.cpp`) per find-db or ranked candidate. `GetSolutionWorkspaceSize` calls it only when
+   `MayNeedWorkspace()` is true; otherwise the query returns `0` before checking applicability.
 3. **Perf config.** For tunable solvers `FindSolutionImpl` accepts a perf-db or user-string config only after
    `IsValidPerformanceConfig`; the LGBM picker walks ranked candidates the same way; the last resort is
    `GetDefaultPerformanceConfig`, which `solver.hpp` requires to be valid for every applicable problem.
@@ -43,9 +44,10 @@ from the caller. Public-API validation (`Problem::ValidateGroupCount`, tensor va
    gates here; the rest of the change is `SIBLING`.
 5. Check every path that builds or sizes a solution without the gate, and name each as a `bypass-path` or clear it:
    `GetSolution` / `FindSolution` reached with a stored record; `GetWorkspaceSize`; `ConvolutionDescriptor::CompileSolution` and
-   the `*Immediate` entry points, which call `LoadOrPrepareInvoker` on the caller's solver id (the workspace-size query is the
-   only one that calls `IsApplicable`); `GetSolutionsFallback` (AI ranked list from `ai::immed_mode::PredictSolver` in
-   `projects/miopen/src/conv/heuristics/ai_heuristics.cpp`, then WTI scan); find-db and user-db records (`FindDbRecord`,
+   the `*Immediate` entry points, which reach `LoadOrPrepareInvoker` on the caller's solver id without an applicability check.
+   Do not infer applicability from a successful zero-byte `GetSolutionWorkspaceSize` query: when `MayNeedWorkspace()` is false,
+   the query returns `0` without calling `IsApplicable`. Also check `GetSolutionsFallback` (AI ranked list from
+   `ai::immed_mode::PredictSolver` in `projects/miopen/src/conv/heuristics/ai_heuristics.cpp`, then WTI scan); find-db and user-db records (`FindDbRecord`,
    workspace values not trusted); perf-db strings and AI/LGBM candidate lists; `MIOPEN_DEBUG_FIND_ONLY_SOLVER` runs.
 6. Decline tests: one per property value with boundary rows (below, at, above the limit), each a legal problem, failing when
    the guard is removed. Pattern: `test/gtest/unit_conv_solver_<Solver>.cpp` over `ConvTestCase`
@@ -82,7 +84,7 @@ served problem change only the property, assert `IsApplicable` is false, and ass
 
 | Property | Checked means | Decline test |
 |---|---|---|
-| Data and compute type | Every tensor dtype (`IsFp32/IsFp16/IsBfp16/IsInt8/IsFp8/IsBfp8`, which test any of in, weights, out), mixed combinations and cast types (`IsTensorsCasted`), `UseTF32()` / `IsTF32Supported`, fp8 fnuz vs OCP (`UsesIeeeExponentBias`) are in the served set per arch | One row per unsupported dtype per role; mixed triples; TF32 on a non-TF32 arch |
+| Data and compute type | `IsFp32`, `IsFp16` and `IsBfp16` require matching input, weights and output types; `IsInt8` requires INT8 input and weights plus an allowed output type; `IsFp8` and `IsBfp8` match any operand of the corresponding type. A false homogeneous check does not rule out that type on individual operands: read each dtype for mixed combinations. Check cast types (`IsTensorsCasted`), `UseTF32()` / `IsTF32Supported`, and FP8 FNUZ vs OCP (`UsesIeeeExponentBias`) against the served set per arch | One row per unsupported dtype per role; mixed triples; TF32 on a non-TF32 arch |
 | Dims, element counts, byte spans | Rank (`Is3d`), `AllDimsFitIntoInt` / `AllLengthsFitIntoInt`, element and byte spans in `size_t` against the real addressing width (`IsIndexRangeLargeEnough` 2 GiB, asm gtc wrw limit, `conv_wino_fury_RxS.cpp` `IsShaderConstraintsMet`). A per-dimension fit (`AllDimsFitIntoInt`) does not bound flattened element counts or byte spans: when the kernel indexes with 32-bit values (kernel side `[INFERENCE]` if unreadable) check the product. Extents the kernel rounds up (batch padding, gemm-k splits, tile multiples) are bounded after rounding, per perf config, not on the logical tensor | Rows at limit-1, limit, limit+1 on each tensor, from a legal shape |
 | Strides, layout, packing | `IsLayoutDefault/NHWC/NCHWc` (plus each solver's own 3D NDHWC test) as the addressing formula needs; `HasNonPackedTensors` declined where the kernel assumes packed; zero or padded strides | Non-packed row stride, permuted order, each layout |
 | Groups, depthwise | Group count versus channels, per-group tile divisibility, depthwise-only solvers reject `group_count == 1` and the reverse | Groups 1, C, a non-divisor |
