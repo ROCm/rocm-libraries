@@ -446,7 +446,8 @@ namespace TensileLite
             d.totalItems
                 = static_cast<uint32_t>((in.totalTiles - skTiles) + skTiles * size_t{d.split});
             // Whole tiles never touch the flag region, so only a launch that
-            // splits tiles keeps its grid within the flag slots.
+            // splits tiles keeps its grid within the flag slots. Arrival splits
+            // use the flags; parallel splits don't but share the bound.
             size_t gridBound = in.residentGrid;
             if(skTiles > 0 && in.flagSlots > 0)
                 gridBound = gridBound > 0 ? std::min(gridBound, in.flagSlots) : in.flagSlots;
