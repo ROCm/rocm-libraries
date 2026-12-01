@@ -76,7 +76,7 @@ Program::Program(std::string kernelFileName, const std::vector<std::string>& opt
     const auto started = std::chrono::steady_clock::now();
 
     // Load source/includes
-    auto kernelSrc = hip_plugin::getKernelSrc(_programName.c_str());
+    const auto kernelSrc = hip_plugin::getKernelSrc(_programName.c_str());
     std::vector<std::string_view> includeTexts;
     std::vector<const char*> includeNames;
     hip_plugin::getKernelIncList(includeTexts, includeNames);
@@ -155,7 +155,8 @@ Program::Program(std::string kernelFileName, const std::vector<std::string>& opt
         optPtrs.push_back(opt.c_str());
     }
 
-    auto result = hiprtcCompileProgram(prog, static_cast<int>(optPtrs.size()), optPtrs.data());
+    const auto result
+        = hiprtcCompileProgram(prog, static_cast<int>(optPtrs.size()), optPtrs.data());
     if(result != HIPRTC_SUCCESS)
     {
         // Get compilation log (check return values gracefully — we are already
@@ -208,7 +209,7 @@ Program::~Program()
 {
     if(_module != nullptr)
     {
-        auto result = hipModuleUnload(_module);
+        const auto result = hipModuleUnload(_module);
         if(result != hipSuccess)
         {
             // Log the error for debugging purposes

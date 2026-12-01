@@ -43,7 +43,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32
   GlobalStoreB128, GlobalStoreB32, GlobalStoreB64, Instruction, MacroInstruction, \
   MFMAInstruction, MXMFMAInstruction, SAddU32, SAndB32, SBarrier, SBranch, SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpLeU32, \
   SCSelectB32, SLShiftLeftB32, SLShiftRightB32, SMFMAInstruction, SMovB32, SMovB64, SNop, SEndpgm, SOrB32, SSetPrior, SSetRegIMM32B32, SSubU32, SWaitCnt, SWaitAlu, \
-  SLongBranchPositive, VFmaMixF32, VMadMixF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, SCMovB32, SCMovB64, t16
+  SLongBranchPositive, VFmaMixF32, VMadMixF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
 from .ir import SSchedulingFence
 from .ir import set_active_version as _set_active_ir_version
 from rocisa.register import RegisterPool
@@ -67,11 +67,10 @@ from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
 from .SolutionStructs.segment_interleave import wave_tile_span
-from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
 from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
-  INDEX_CHARS, IsaVersion, log2, clusterEnabled, \
+  INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
@@ -3554,9 +3553,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(self.openSumAtLeastUnroll(kernel, prefetch=True, isOptNLL=isOptNLL))
         usePrimedSkip = self.isPrefetchAcrossPersistentEnabled(kernel)
         lbl_prefetchPrimedMerge = Label(self.labels.getNameInc("SK_PrefetchPrimedMerge"), "")
+        # A primed tile skips the first-load cluster wait, so it waits here instead.
+        primedWait = Module()
+        if usePrimedSkip and persistentSpatialCluster(kernel):
+          primedWait = Component.WorkAssignment.find(self).persistentPrimedEntryClusterWait(self, kernel)
+        lbl_primedEntry = lbl_prefetchPrimedMerge
+        if primedWait.items():
+          lbl_primedEntry = Label(self.labels.getNameInc("SK_PrefetchPrimedClusterWait"), "")
         if usePrimedSkip:
           module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="tail prefetch already issued first PGR group?"))
-          module.add(SCBranchSCC1(labelName=lbl_prefetchPrimedMerge.getLabelName(), comment="skip first PGR group if primed"))
+          module.add(SCBranchSCC1(labelName=lbl_primedEntry.getLabelName(), comment="skip first PGR group if primed"))
         moduleTmp = self.directToLdsM0Update(kernel, 0, tensorParameters1st)
         module.add(replaceHolder(moduleTmp, 0))
 
@@ -3583,6 +3589,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           moduleTmp = self.directToLdsM0Update(kernel, 0, tPM)
           module.add(replaceHolder(moduleTmp, 0))
           module.add(self.globalReadDo(kernel, 0, tPM))
+        if primedWait.items():
+          module.add(SBranch(labelName=lbl_prefetchPrimedMerge.getLabelName(), comment="cold entry: first-load wait paired the tile-close arrive"))
+          module.add(lbl_primedEntry)
+          module.add(primedWait)
         if usePrimedSkip:
           module.add(lbl_prefetchPrimedMerge)
           module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="clear after first PGR group merge"))
@@ -3822,6 +3832,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
         lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
 
+    # A next K range holding only the partial last iteration runs no unrolled
+    # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
+    # read would start at the K-advanced base, where tensor dim1 (SizeL) no
+    # longer bounds K, and can run past the end of A/B.
+    skipZeroIterLoads = None
+    if (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
+        and self.states.currentTileWork.k_start is not None):
+      skipZeroIterLoads = Label(self.labels.getNameInc("PapSkipZeroIterLoads"), "")
+      module.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
+                           comment="PAP: next K range has no full DepthU iteration?"))
+      module.add(SCBranchSCC1(labelName=skipZeroIterLoads.getLabelName(),
+                              comment="PAP: skip loads past the next range's K extent"))
+
     staggerState = borrowedStaggerState() if papPrefetchUsesStagger else []
     if staggerState:
       numStaggerSnapshotSgprs = sum(size for _, size in staggerState)
@@ -3831,6 +3854,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         restoreBorrowedStaggerState(tmpSgprInfo.idx, staggerState)
     else:
       emitPrefetchGroup()
+    if skipZeroIterLoads is not None:
+      module.add(skipZeroIterLoads)
     module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=1, comment="first PGR group for next persistent iter prefetched"))
     if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
         and not (kernel["enableTDMA"] and kernel["enableTDMB"])):
@@ -6753,42 +6778,22 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """(plan, regionLen, reason): the interleave plan and the length of the region it takes from
     vgprIdx, or (None, 0, reason) when the kernel keeps the default layout.
 
-    By default the region is exactly the default MXSA + MXSB valu span, so the kernel's VGPR
-    count does not grow: the bank-conflict-free layout is used when it fits, otherwise the layout
-    with the fewest bank conflicts that fits (_mxsBudgetPlan). With the solution parameter
-    MXScaleVgprInterleaveExtraVgpr the region instead grows to hold the conflict-free layout."""
+    The region is never longer than the default MXSA + MXSB valu span, so the kernel's VGPR
+    count does not grow (kernels already at the 1024 limit would not assemble)."""
     plan, reason = self._mxsInterleavePlan(kernel, tPMXSA, tPMXSB)
     if plan is None:
       return None, 0, reason
-    mxsa, mxsb = self.states.mxsa, self.states.mxsb
-    mxsbStart = self._alignMXSB(kernel, vgprIdx + mxsa.numVgprValu)
-    defaultLen = mxsbStart + mxsb.numVgprValu - vgprIdx
+    defaultLen = self._alignMXSB(kernel, vgprIdx + self.states.mxsa.numVgprValu) + self.states.mxsb.numVgprValu - vgprIdx
     needed = sum(g["span"] for g in plan["groups"])
-    stacked = plan
     if needed > defaultLen:
-      # Stacked groups do not fit the default span: let the groups share their padding holes
-      # (same bank-conflict freedom). Layouts that already fit are left as they are.
-      shared, _ = self._mxsInterleavePlan(kernel, tPMXSA, tPMXSB, shareGroups=True)
-      if shared is not None and sum(g["span"] for g in shared["groups"]) < needed:
-        plan, needed = shared, sum(g["span"] for g in shared["groups"])
-    allowExtraVgpr = bool(kernel["MXScaleVgprInterleaveExtraVgpr"])
-    if needed > defaultLen and not allowExtraVgpr:
-      plan = self._mxsBudgetPlan(kernel, stacked, defaultLen, mxsbStart - vgprIdx)
-      needed = sum(g["span"] for g in plan["groups"])
-    regionLen = max(needed, defaultLen)
+      return None, 0, "the layout needs %u VGPRs, more than the default's %u" % (needed, defaultLen)
     if (not kernel["PrefetchGlobalRead"]) and not papEnabled:
       # The default layout overlaps the MXSA G2L with its valu block; the shared region cannot
       # (it also holds the MXSB scales), which would grow the VGPR count.
       return None, 0, "the MXSA G2L cannot overlap the shared region"
-    if vgprIdx + regionLen > 256:
-      return None, 0, "the region would pass v255 (%u VGPRs)" % regionLen
-    before, pairs = self._mxsLayoutConflicts(stacked, mxsbStart - vgprIdx)
-    after = plan.get("conflicts", 0)
-    print2("MXScaleVgprInterleave applied: scale bank conflicts %u -> %u of %u MXSA x MXSB scale pairs "
-           "(%.1f%% -> %.1f%%), region %u VGPRs (default layout %u): %s"
-           % (before, after, pairs, 100.0 * before / max(pairs, 1), 100.0 * after / max(pairs, 1),
-              regionLen, defaultLen, self.states.kernelName))
-    return plan, regionLen, None
+    if vgprIdx + defaultLen > 256:
+      return None, 0, "the region would pass v255 (%u VGPRs)" % defaultLen
+    return plan, defaultLen, None
 
   def _mxsDefaultBlocks(self, kernel, tc):
     """(bi, iui) -> offset of vgprValuMXS<tc>_X<bi>_I<iui> in the default layout, mirroring
@@ -6805,19 +6810,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         ri = 0
     return blocks
 
-  def _mxsInterleavePlan(self, kernel, tPMXSA, tPMXSB, shareGroups=False):
+  def _mxsInterleavePlan(self, kernel, tPMXSA, tPMXSB):
     """Group-local MXScaleVgprInterleave layout, or (None, reason) when it does not apply.
 
     The scales a WMMA reads come from the same (bi, iui) block pair, so blocks are grouped by
     pairing and each group is packed first-fit with its MXSA and MXSB pieces on disjoint banks.
-    The groups are placed in the region later (placeMXScaleInterleave).
-
-    shareGroups: only the MXSA and MXSB scales of one group are read by the same WMMA, so
-    different groups need no bank separation from each other. Instead of stacking the groups,
-    pack them into one shared set of VGPRs, trying for each group the free first-fit and the two
-    bank splits (MXSA on banks 0-3 / MXSB on 4-7 and the reverse), and keeping the one that ends
-    lowest. A group can then fill the bank-padding holes the others leave. The result is a single
-    merged group; it is never longer than the stacked layout."""
+    The groups are placed in the region later (placeMXScaleInterleave)."""
     pt = kernel["ProblemType"]
     mxsa, mxsb = self.states.mxsa, self.states.mxsb
     if not (pt["MXBlockA"] and pt["MXBlockB"]):
@@ -6869,211 +6867,28 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # The B-slot scale of the WMMA (MXSA when SourceSwap swaps the sources) is also kept out
     # of the low 8 VGPRs of the WMMA's own C/D where the region allows it (placement step).
     slotTc = "A" if kernel["SourceSwap"] else "B"
-
-    def pack(grp, used, allowed):
-      """First-fit the pieces of grp into `used` (updated); each side keeps to the banks in
-      `allowed` (None = any). Returns cells, or None when no slot exists."""
+    for grp in groups:
       lists = {tc: [(tc, off, k) for off in grp[tc] for k in range(numPieces[tc])] for tc in ("A", "B")}
       order = []
       for i in range(max(len(lists["A"]), len(lists["B"]))):
         order += [lst[i] for lst in (lists["A"], lists["B"]) if i < len(lst)]
-      banks, cells = {"A": set(), "B": set()}, {}
+      used, banks, cells = set(), {"A": set(), "B": set()}, {}
       for pc in order:
         tc = pc[0]
         size = piece[tc]
         other = banks["B" if tc == "A" else "A"]
         step = 2 if size >= 2 else 1
         p = 0
-        while any(c in used for c in range(p, p + size)) or {c % 8 for c in range(p, p + size)} & other \
-              or (allowed is not None and not {c % 8 for c in range(p, p + size)} <= allowed[tc]):
+        while any(c in used for c in range(p, p + size)) or {c % 8 for c in range(p, p + size)} & other:
           p += step
-          if p >= 4096:
-            assert allowed is not None, "MXScaleVgprInterleave: no bank-disjoint slot"
-            return None
+          assert p < 4096, "MXScaleVgprInterleave: no bank-disjoint slot"
         used.update(range(p, p + size))
         banks[tc].update(c % 8 for c in range(p, p + size))
         cells[pc] = p
-      return cells
-
-    def finish(grp, cells, used):
       grp["cells"] = cells
       grp["span"] = (max(used) + 2) // 2 * 2  # groups start on even VGPRs
       grp["slot"] = sorted(c for pc, p in cells.items() if pc[0] == slotTc for c in range(p, p + piece[slotTc]))
-
-    if shareGroups and len(groups) > 1:
-      low, high = set(range(4)), set(range(4, 8))
-      splits = (None, {"A": low, "B": high}, {"A": high, "B": low})
-      shared, used = {"A": [], "B": [], "cells": {}}, set()
-      for grp in groups:
-        best = None
-        for allowed in splits:
-          trial = set(used)
-          cells = pack(grp, trial, allowed)
-          if cells is not None and (best is None or max(trial) < max(best[1])):
-            best = (cells, trial)
-        used = best[1]
-        shared["cells"].update(best[0])
-        for tc in ("A", "B"):
-          shared[tc] += grp[tc]
-      finish(shared, shared.pop("cells"), used)
-      groups = [shared]
-    else:
-      for grp in groups:
-        used = set()
-        finish(grp, pack(grp, used, None), used)
     return {"piece": piece, "blocks": blocks, "groups": groups}, None
-
-  def _mxsLayoutConflicts(self, stacked, bBase, pos=None):
-    """(conflicts, pairs) of a layout of the planned MXS pieces: the default layout (MXSA from 0,
-    MXSB from bBase) when pos is None, else pos {(tc, blockOff, k): offset}. `pairs` counts every
-    (MXSA VGPR, MXSB VGPR) combination a pairing group's WMMAs read, `conflicts` those that share
-    a bank (index % 8), so conflicts / pairs is the share of v_wmma_scale that pay the extra cycle."""
-    piece = stacked["piece"]
-    numPieces = {"A": self.states.mxsa.numVgprValuPerBlock // piece["A"],
-                 "B": self.states.mxsb.numVgprValuPerBlock // piece["B"]}
-    conflicts = pairs = 0
-    for grp in stacked["groups"]:
-      count = {"A": [0] * 8, "B": [0] * 8}
-      for tc in ("A", "B"):
-        for off in grp[tc]:
-          for k in range(numPieces[tc]):
-            p = (0 if tc == "A" else bBase) + off + k * piece[tc] if pos is None else pos[(tc, off, k)]
-            for c in range(p, p + piece[tc]):
-              count[tc][c % 8] += 1
-      conflicts += sum(a * b for a, b in zip(count["A"], count["B"]))
-      pairs += sum(count["A"]) * sum(count["B"])
-    return conflicts, pairs
-
-  def _mxsBudgetPlan(self, kernel, stacked, budget, bBase, trace=None):
-    """Fewest-bank-conflict layout of the planned MXS pieces inside [0, budget), as one group.
-
-    A v_wmma_scale pays a cycle when its MXSA and MXSB scale VGPRs share a bank (index % 8), and
-    every MXSA scale of a pairing group meets every MXSB scale of that group, so the cost is, per
-    group, the sum over banks of (#MXSA VGPRs on the bank) * (#MXSB VGPRs on the bank). It starts
-    from the default layout (MXSB from bBase, so never worse than keeping the default layout) and
-    from a greedy placement, then relocates and swaps pieces while that lowers the cost.
-    `stacked` supplies the pieces and the pairing groups; the result has a "conflicts" total.
-    `trace`, when a list, receives ("start"|"move"|"swap"|"end", ...) events for documentation/debugging."""
-    piece, blocks, pairing = stacked["piece"], stacked["blocks"], stacked["groups"]
-    numPieces = {"A": self.states.mxsa.numVgprValuPerBlock // piece["A"],
-                 "B": self.states.mxsb.numVgprValuPerBlock // piece["B"]}
-    groupOf, keys = {}, []
-    for gi, grp in enumerate(pairing):
-      for tc in ("A", "B"):
-        for off in grp[tc]:
-          for k in range(numPieces[tc]):
-            groupOf[(tc, off, k)] = gi
-            keys.append((tc, off, k))
-    keys.sort()
-
-    def groupCost(count):
-      return sum(a * b for a, b in zip(count["A"], count["B"]))
-
-    def evaluate(pos):
-      count = [{"A": [0] * 8, "B": [0] * 8} for _ in pairing]
-      for key, p in pos.items():
-        for c in range(p, p + piece[key[0]]):
-          count[groupOf[key]][key[0]][c % 8] += 1
-      return count
-
-    def climb(pos):
-      count = evaluate(pos)
-      cost = [groupCost(c) for c in count]
-      occupied = {c for key, p in pos.items() for c in range(p, p + piece[key[0]])}
-      def bump(key, p, sign):
-        for c in range(p, p + piece[key[0]]):
-          count[groupOf[key]][key[0]][c % 8] += sign
-      for _ in range(32):
-        improved = False
-        for key in keys:
-          if key not in pos:
-            continue
-          size, gi, cur = piece[key[0]], groupOf[key], pos[key]
-          own = set(range(cur, cur + size))
-          bump(key, cur, -1)
-          bestP, bestCost = cur, None
-          for p in range(0, budget - size + 1, 2 if size >= 2 else 1):
-            cells = set(range(p, p + size))
-            if p != cur and (cells & (occupied - own)):
-              continue
-            bump(key, p, 1)
-            cst = groupCost(count[gi])
-            bump(key, p, -1)
-            if bestCost is None or cst < bestCost:
-              bestP, bestCost = p, cst
-          if bestCost is not None and bestCost < cost[gi]:
-            occupied -= own
-            occupied |= set(range(bestP, bestP + size))
-            pos[key] = bestP
-            cost[gi] = bestCost
-            improved = True
-            if trace is not None:
-              trace.append(("move", key, cur, bestP, sum(cost)))
-          bump(key, pos[key], 1)
-        # swap two pieces of the same size (a fully packed region has no free cell to move into)
-        for i, k1 in enumerate(keys):
-          for k2 in keys[i + 1:]:
-            if k1 not in pos or k2 not in pos or piece[k1[0]] != piece[k2[0]] or pos[k1] == pos[k2]:
-              continue
-            if groupOf[k1] == groupOf[k2] and k1[0] == k2[0]:
-              continue  # exchanging two scales of one side of one group changes nothing
-            g1, g2 = groupOf[k1], groupOf[k2]
-            before = cost[g1] + (cost[g2] if g2 != g1 else 0)
-            bump(k1, pos[k1], -1); bump(k2, pos[k2], -1)
-            bump(k1, pos[k2], 1); bump(k2, pos[k1], 1)
-            after = groupCost(count[g1]) + (groupCost(count[g2]) if g2 != g1 else 0)
-            if after < before:
-              pos[k1], pos[k2] = pos[k2], pos[k1]
-              cost[g1] = groupCost(count[g1]); cost[g2] = groupCost(count[g2])
-              improved = True
-              if trace is not None:
-                trace.append(("swap", k1, k2, sum(cost)))
-            else:
-              bump(k1, pos[k2], -1); bump(k2, pos[k1], -1)
-              bump(k1, pos[k1], 1); bump(k2, pos[k2], 1)
-        if not improved:
-          break
-      return sum(cost), pos
-
-    # Start 1: the default layout.
-    starts = [{key: (0 if key[0] == "A" else bBase) + key[1] + key[2] * piece[key[0]] for key in keys}]
-    # Start 2: greedy, biggest pieces first, each at the lowest slot adding the fewest conflicts.
-    greedy, occupied = {}, set()
-    count = [{"A": [0] * 8, "B": [0] * 8} for _ in pairing]
-    for key in sorted(keys, key=lambda kk: (-piece[kk[0]], kk)):
-      size, gi = piece[key[0]], groupOf[key]
-      best = None
-      for p in range(0, budget - size + 1, 2 if size >= 2 else 1):
-        if any(c in occupied for c in range(p, p + size)):
-          continue
-        other = count[gi]["B" if key[0] == "A" else "A"]
-        add = sum(other[c % 8] for c in range(p, p + size))
-        if best is None or add < best[0]:
-          best = (add, p)
-      if best is None:
-        greedy = None
-        break
-      p = best[1]
-      greedy[key] = p
-      occupied.update(range(p, p + size))
-      for c in range(p, p + size):
-        count[gi][key[0]][c % 8] += 1
-    if greedy is not None:
-      starts.append(greedy)
-
-    results = []
-    for name, st in zip(("default", "greedy"), starts):
-      if trace is not None:
-        trace.append(("start", name, dict(st), self._mxsLayoutConflicts(stacked, bBase, st)[0]))
-      results.append(climb(dict(st)))
-      if trace is not None:
-        trace.append(("end", name, dict(results[-1][1]), results[-1][0]))
-    conflicts, pos = min(results, key=lambda r: r[0])
-    slotTc = "A" if kernel["SourceSwap"] else "B"
-    merged = {"A": [off for grp in pairing for off in grp["A"]], "B": [off for grp in pairing for off in grp["B"]],
-              "cells": pos, "span": max(p + piece[key[0]] for key, p in pos.items()),
-              "slot": sorted(c for key, p in pos.items() if key[0] == slotTc for c in range(p, p + piece[slotTc]))}
-    return {"piece": piece, "blocks": blocks, "groups": [merged], "conflicts": conflicts}
 
   def placeMXScaleInterleave(self, kernel, plan, regionStart, regionEnd, cStart):
     """Place the planned groups in [regionStart, regionEnd): each at the first even offset that
@@ -7740,26 +7555,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # FIXME: Add back.
       if mEnd == 1:
-        #add misc vgpr to vgprPool
-        self.vgprPool.add(self.states.startVgprMisc , \
-          self.states.startVgpr - self.states.startVgprMisc, "misc vgpr") # Add as available
-        module.addComment1("Tail: add MISC Vgpr [%u...%u) to pool" % \
-                          (self.states.startVgprMisc, self.states.startVgpr))
-        if self.states.a.startVgprLocalReadAddr > self.states.startVgpr:
-          # Not in the MISC. Release here.
-          self.vgprPool.add(self.states.a.startVgprLocalReadAddr , \
-            self.states.a.numVgprLocalReadAddr, "LocalReadAddrA vgpr") # Add as available
-          module.addComment1("Tail: add LocalReadAddrA Vgpr [%u...%u) to pool" % \
-                            (self.states.a.startVgprLocalReadAddr, self.states.a.startVgprLocalReadAddr + self.states.a.numVgprLocalReadAddr))
-        if self.states.b.startVgprLocalReadAddr > self.states.startVgpr:
-          # Not in the MISC. Release here.
-          self.vgprPool.add(self.states.b.startVgprLocalReadAddr , \
-            self.states.b.numVgprLocalReadAddr, "LocalReadAddrB vgpr") # Add as available
-          module.addComment1("Tail: add LocalReadAddrB Vgpr [%u...%u) to pool" % \
-                            (self.states.b.startVgprLocalReadAddr, self.states.b.startVgprLocalReadAddr + self.states.b.numVgprLocalReadAddr))
+        module.add(self._releaseMiscAndLocalReadAddrVgprs())
     elif self.states.tailloopInNll:
       # always emit the skip-tail-loop label for NoTailLoop + tailloopInNll
       module.add(self.closeLoop(kernel, tensorParametersA, tensorParametersB, -1, None, emitEndLabelOnly=True))
+    elif kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+      # TailFolding: the main loop already ran the K tail, so release the VGPRs the tail
+      # loop would have released (a tail-folding kernel has no DTV/DTL/sparse, so mEnd is 1).
+      # Holding them raises the store's VGPR peak and can cost occupancy.
+      module.add(self._releaseMiscAndLocalReadAddrVgprs())
 
     if self.states.tailloopInNll:
       # generate wait code for early exit
@@ -9066,10 +8870,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                            _ds_store2_b64, _ds_store_b64, _ds_store2_b32,
                            _ds_store_b32, _ds_store_b16, _ds_store_b8 ]
         }
-
-    # Solution folds MXScaleVgprInterleaveExtraVgpr using this table (mxs_interleave_extra).
-    assert tuple((i.blockWidth, i.numOffsets, i.numAddresses) for i in self.memoryInstructions["LocalRead"]) \
-        == LOCAL_READ_SELECTION_TABLE, "LocalRead memory instructions changed: update mxs_interleave_extra.LOCAL_READ_SELECTION_TABLE"
 
     ####################################
     # choose memory instructions
@@ -12354,6 +12154,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   def tailFoldGsu(self, kernel):
     return False
 
+  def _releaseMiscAndLocalReadAddrVgprs(self):
+    """After the last local read: add the misc VGPRs and the LocalReadAddrA/B VGPRs to the pool."""
+    module = Module("releaseMiscAndLocalReadAddrVgprs")
+    self.vgprPool.add(self.states.startVgprMisc , \
+      self.states.startVgpr - self.states.startVgprMisc, "misc vgpr") # Add as available
+    module.addComment1("Tail: add MISC Vgpr [%u...%u) to pool" % \
+                      (self.states.startVgprMisc, self.states.startVgpr))
+    for tc, s in (("A", self.states.a), ("B", self.states.b)):
+      if s.startVgprLocalReadAddr > self.states.startVgpr:
+        # Not in the MISC. Release here.
+        self.vgprPool.add(s.startVgprLocalReadAddr, s.numVgprLocalReadAddr, "LocalReadAddr%s vgpr" % tc) # Add as available
+        module.addComment1("Tail: add LocalReadAddr%s Vgpr [%u...%u) to pool" % \
+                          (tc, s.startVgprLocalReadAddr, s.startVgprLocalReadAddr + s.numVgprLocalReadAddr))
+    return module
+
   def tailFoldingGL2Clamp(self, kernel):
     """TailFolding (not RAP): the last k-tile is partial, so the GL2 prefetch stops one k-tile
     earlier; a prefetch of it would reach up to DepthU - 1 elements past K."""
@@ -12440,20 +12255,26 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     modulesToScan = [rootModule]
     while modulesToScan:
       currentModule = modulesToScan.pop()
+      # An explicit cluster handshake owns its local rendezvous too: all waves
+      # must finish reading before the elected wave releases a peer's LDS bank.
+      # LDS-token transitions cannot reconstruct that peer-wide publication.
+      clusterHandoff = any(isinstance(item, SBarrier) and "-3" in str(item).split("//", 1)[0]
+                           for item in currentModule.items())
       keptItems = []
       for item in currentModule.items():
         if isinstance(item, Module):
           modulesToScan.append(item)
           keptItems.append(item)
-        elif isinstance(item, SBarrier) \
+        elif isinstance(item, SBarrier) and not clusterHandoff \
              and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in str(item):
+             and "PGR bypass sync" not in item.comment:
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast
           # prologue arrive, are placed deliberately by other components and
           # carry no LDS token, so preserve them rather than dropping a half of
-          # a cluster handshake.
+          # a cluster handshake. The PGR bypass syncs are matched on the comment
+          # attribute: str() drops comments under --disable-asm-comments.
           removedCount += 1
           continue
         else:
@@ -12468,12 +12289,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return isinstance(labelName, str) and "OptNLL_End" in labelName
 
     def _classifyTokenAccess(inst: Instruction):
-      # tensor_load / ds_write => write, ds_read => read
+      # tensor_load / ds_write => write, ds_read / tensor_store_from_lds => read
       if isinstance(inst, DSStoreInstruction):
         return "write"
       if isinstance(inst, TensorLoadToLds):
         return "write"
-      if isinstance(inst, DSLoadInstruction):
+      if isinstance(inst, (DSLoadInstruction, TensorStoreFromLds)):
         return "read"
       return None
 

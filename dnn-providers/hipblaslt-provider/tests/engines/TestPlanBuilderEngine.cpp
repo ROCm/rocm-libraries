@@ -26,17 +26,17 @@ using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 
 TEST(TestPlanBuilderEngine, ConstructorAndId)
 {
-    PlanBuilderEngine const engine(42);
+    const PlanBuilderEngine engine(42);
     EXPECT_EQ(engine.id(), 42);
 }
 
 TEST(TestPlanBuilderEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilders)
 {
-    PlanBuilderEngine const engine(1);
+    const PlanBuilderEngine engine(1);
 
-    MockGraph const mockGraph;
+    const MockGraph mockGraph;
 
-    HipdnnEnginePluginHandle const dummyHandle;
+    const HipdnnEnginePluginHandle dummyHandle;
     EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 0u);
 }
 
@@ -51,9 +51,9 @@ TEST(TestPlanBuilderEngine, WorkspaceSizeReturnsPlanBuilderWorkspace)
     PlanBuilderEngine engine(1);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
 
-    MockGraph const mockGraph;
+    const MockGraph mockGraph;
 
-    HipdnnEnginePluginHandle const dummyHandle;
+    const HipdnnEnginePluginHandle dummyHandle;
     EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 1337u);
 }
 
@@ -75,9 +75,9 @@ TEST(TestPlanBuilderEngine, WorkspaceSizeReturnsMaxPlanBuilderWorkspace)
     engine.addPlanBuilder(std::move(mockPlanBuilder));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
-    MockGraph const mockGraph;
+    const MockGraph mockGraph;
 
-    HipdnnEnginePluginHandle const dummyHandle;
+    const HipdnnEnginePluginHandle dummyHandle;
     EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 45000u);
 }
 
@@ -90,9 +90,9 @@ TEST(TestPlanBuilderEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
     PlanBuilderEngine engine(1);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
 
-    MockGraph const mockGraph;
+    const MockGraph mockGraph;
 
-    HipdnnEnginePluginHandle const dummyHandle;
+    const HipdnnEnginePluginHandle dummyHandle;
     EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 0u);
 }
 
@@ -106,8 +106,8 @@ TEST(TestPlanBuilderEngine, IsApplicableReturnsTrueIfAnyPlanBuilderApplicable)
     PlanBuilderEngine engine(0);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
 
-    MockGraph const mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const MockGraph mockGraph;
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnEnginePluginHandle dummyHandle;
     EXPECT_TRUE(engine.isApplicable(dummyHandle, mockGraph));
@@ -126,8 +126,8 @@ TEST(TestPlanBuilderEngine, IsApplicableReturnsAfterTheFirstApplicablePlanBuilde
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
-    MockGraph const mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const MockGraph mockGraph;
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnEnginePluginHandle dummyHandle;
     EXPECT_TRUE(engine.isApplicable(dummyHandle, mockGraph));
@@ -135,10 +135,10 @@ TEST(TestPlanBuilderEngine, IsApplicableReturnsAfterTheFirstApplicablePlanBuilde
 
 TEST(TestPlanBuilderEngine, IsApplicableReturnsFalseIfNoPlanBuilders)
 {
-    PlanBuilderEngine const engine(0);
+    const PlanBuilderEngine engine(0);
 
-    MockGraph const mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const MockGraph mockGraph;
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnEnginePluginHandle dummyHandle;
     EXPECT_FALSE(engine.isApplicable(dummyHandle, mockGraph));
@@ -153,8 +153,8 @@ TEST(TestPlanBuilderEngine, IsApplicableReturnsFalseIfNoPlanBuilderApplicable)
     PlanBuilderEngine engine(0);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
 
-    MockGraph const mockGraph;
-    auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const MockGraph mockGraph;
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
 
     HipdnnEnginePluginHandle dummyHandle;
     EXPECT_FALSE(engine.isApplicable(dummyHandle, mockGraph));
@@ -162,26 +162,26 @@ TEST(TestPlanBuilderEngine, IsApplicableReturnsFalseIfNoPlanBuilderApplicable)
 
 TEST(TestPlanBuilderEngine, GetDetailsReturnsSerializedEngineDetails)
 {
-    PlanBuilderEngine const engine(hipdnn_data_sdk::utilities::HIPBLASLT_ENGINE_ID);
+    const PlanBuilderEngine engine(hipdnn_data_sdk::utilities::HIPBLASLT_ENGINE_ID);
     HipdnnEnginePluginHandle dummyHandle;
 
     hipdnnPluginConstData_t result;
     engine.getDetails(dummyHandle, result);
 
-    hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper const engineDetails(
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
         result.ptr, result.size);
     EXPECT_EQ(engineDetails.engineId(), hipdnn_data_sdk::utilities::HIPBLASLT_ENGINE_ID);
 }
 
 TEST(TestPlanBuilderEngine, GetDetailsReportsGraphCaptureSupportWhenConstructedWithIt)
 {
-    PlanBuilderEngine const engine(hipdnn_data_sdk::utilities::HIPBLASLT_ENGINE_ID, true);
+    const PlanBuilderEngine engine(hipdnn_data_sdk::utilities::HIPBLASLT_ENGINE_ID, true);
     HipdnnEnginePluginHandle dummyHandle;
 
     hipdnnPluginConstData_t result;
     engine.getDetails(dummyHandle, result);
 
-    hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper const engineDetails(
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
         result.ptr, result.size);
     EXPECT_THAT(
         engineDetails.behaviorNotes(),
@@ -190,13 +190,13 @@ TEST(TestPlanBuilderEngine, GetDetailsReportsGraphCaptureSupportWhenConstructedW
 
 TEST(TestPlanBuilderEngine, GetDetailsOmitsGraphCaptureSupportByDefault)
 {
-    PlanBuilderEngine const engine(hipdnn_data_sdk::utilities::ROCBLAS_MATMUL_ENGINE_ID);
+    const PlanBuilderEngine engine(hipdnn_data_sdk::utilities::ROCBLAS_MATMUL_ENGINE_ID);
     HipdnnEnginePluginHandle dummyHandle;
 
     hipdnnPluginConstData_t result;
     engine.getDetails(dummyHandle, result);
 
-    hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper const engineDetails(
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
         result.ptr, result.size);
     EXPECT_THAT(engineDetails.behaviorNotes(),
                 ::testing::Not(::testing::Contains(
@@ -205,14 +205,14 @@ TEST(TestPlanBuilderEngine, GetDetailsOmitsGraphCaptureSupportByDefault)
 
 TEST(TestPlanBuilderEngine, GetDetailsOmitsNumericalNotesByDefault)
 {
-    PlanBuilderEngine const engine(hipdnn_data_sdk::utilities::ROCBLAS_MATMUL_ENGINE_ID);
+    const PlanBuilderEngine engine(hipdnn_data_sdk::utilities::ROCBLAS_MATMUL_ENGINE_ID);
     HipdnnEnginePluginHandle dummyHandle;
 
     hipdnnPluginConstData_t result;
     engine.getDetails(dummyHandle, result);
 
     // No field: hipDNN reports the engine NONDETERMINISTIC.
-    EngineDetailsWrapper const engineDetails(result.ptr, result.size);
+    const EngineDetailsWrapper engineDetails(result.ptr, result.size);
     EXPECT_FALSE(engineDetails.numericalNotes().has_value());
 }
 
@@ -224,13 +224,13 @@ TEST(TestPlanBuilderEngine, GetDetailsWritesItsNumericalNotesAsGiven)
                              std::vector<int32_t>{HIPDNN_NUMERICAL_NOTE_REDUCED_PRECISION_REDUCTION,
                                                   HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC}})
     {
-        PlanBuilderEngine const engine(
+        const PlanBuilderEngine engine(
             hipdnn_data_sdk::utilities::ROCBLAS_CONV_ENGINE_ID, false, notes);
         hipdnnPluginConstData_t result;
         engine.getDetails(dummyHandle, result);
 
         // An empty list is written too: it is the engine's determinism claim.
-        EngineDetailsWrapper const engineDetails(result.ptr, result.size);
+        const EngineDetailsWrapper engineDetails(result.ptr, result.size);
         ASSERT_TRUE(engineDetails.numericalNotes().has_value());
         EXPECT_EQ(*engineDetails.numericalNotes(), notes);
     }
@@ -252,8 +252,8 @@ TEST(TestPlanBuilderEngine, InitializeExecutionContextInvokesFirstApplicablePlan
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
-    MockGraph const mockGraph;
-    HipdnnEnginePluginHandle const dummyHandle;
+    const MockGraph mockGraph;
+    const HipdnnEnginePluginHandle dummyHandle;
     MockHipdnnEnginePluginExecutionContext ctx;
 
     engine.initializeExecutionContext(dummyHandle, mockGraph, ctx);
@@ -276,8 +276,8 @@ TEST(TestPlanBuilderEngine, InitializeExecutionContextSkipsNonApplicableBuilders
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
-    MockGraph const mockGraph;
-    HipdnnEnginePluginHandle const dummyHandle;
+    const MockGraph mockGraph;
+    const HipdnnEnginePluginHandle dummyHandle;
     MockHipdnnEnginePluginExecutionContext ctx;
 
     engine.initializeExecutionContext(dummyHandle, mockGraph, ctx);
@@ -299,8 +299,8 @@ TEST(TestPlanBuilderEngine, InitializeExecutionContextThrowsInternalErrorIfNoApp
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
 
-    MockGraph const mockGraph;
-    HipdnnEnginePluginHandle const dummyHandle;
+    const MockGraph mockGraph;
+    const HipdnnEnginePluginHandle dummyHandle;
     MockHipdnnEnginePluginExecutionContext ctx;
 
     try
@@ -321,9 +321,9 @@ TEST(TestPlanBuilderEngine, InitializeExecutionContextThrowsInternalErrorForUnse
     PlanBuilderEngine engine(1);
     engine.addPlanBuilder(std::make_unique<HipblasltMatmulPlanBuilder>());
 
-    auto builder = createValidBatchnormFwdTrainingGraph();
-    GraphWrapper const graph(builder.GetBufferPointer(), builder.GetSize());
-    HipdnnEnginePluginHandle const dummyHandle;
+    const auto builder = createValidBatchnormFwdTrainingGraph();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    const HipdnnEnginePluginHandle dummyHandle;
     MockHipdnnEnginePluginExecutionContext ctx;
 
     try

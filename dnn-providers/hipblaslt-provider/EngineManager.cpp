@@ -43,7 +43,7 @@ void EngineManager::getEngineDetails(
     int64_t engineId,
     hipdnnPluginConstData_t& engineDetailsOut)
 {
-    auto& engine = getEngine(engineId);
+    const auto& engine = getEngine(engineId);
     engine.getDetails(handle, engineDetailsOut);
 }
 
@@ -52,7 +52,7 @@ size_t EngineManager::getWorkspaceSize(
     int64_t engineId,
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
 {
-    auto& engine = getEngine(engineId);
+    const auto& engine = getEngine(engineId);
     return engine.getWorkspaceSize(handle, opGraph);
 }
 
@@ -99,7 +99,7 @@ void EngineManager::initializeExecutionContext(
 
 IEngine& EngineManager::getEngine(int64_t engineId) const
 {
-    auto it = _engines.find(engineId);
+    const auto it = _engines.find(engineId);
     if(it == _engines.end())
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,

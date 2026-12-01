@@ -58,6 +58,7 @@ there too, it is the kernel.
 | `--output-dir must not exist; generation never overwrites a previous run` | write each run to a new directory |
 | `generate requires a true problem holdout: 0 < --eval-fraction < 1` | pass a fraction in range, `--eval-benchmarks`, or `--recall` for a closed shape set |
 | corpus_gen refuses a pack-coverage engine | pass `--kdp-root` |
+| corpus_gen `focus <regime>: ... stopped at its share of --focus-queries`, or `SHORT of regime quotas` naming `--focus-queries` | the engine serves the regime too rarely for the focused search to fill it within the query limit; accept the shortfall (a floor tolerates it), raise `--focus-queries`, or lower the quota |
 | every graph fails collection, the engine's load error naming a kernel file or archive under `<plugin dir>/arch_content/` | the build staged no kernels for this arch ([data.md](data.md), "Kernel files") |
 | a Python traceback from `uhd_gen` | a tool bug; report it with the command and the checkout's SHA |
 

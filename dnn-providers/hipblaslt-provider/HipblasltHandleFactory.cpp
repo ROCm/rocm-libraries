@@ -22,7 +22,7 @@ void HipblasltHandleFactory::createHipblasltHandle(hipdnnEnginePluginHandle_t* h
     *handle = new HipdnnEnginePluginHandle();
 
 #ifdef HIPBLASLTPROVIDER_ENABLE_HIPBLASLT
-    hipblasStatus_t const status = hipblasLtCreate(&(*handle)->hipblasltHandle);
+    const hipblasStatus_t status = hipblasLtCreate(&(*handle)->hipblasltHandle);
 
     if(status != HIPBLAS_STATUS_SUCCESS)
     {
@@ -42,7 +42,7 @@ void HipblasltHandleFactory::destroyHipblasltHandle(hipdnnEnginePluginHandle_t h
     }
 
 #ifdef HIPBLASLTPROVIDER_ENABLE_HIPBLASLT
-    hipblasStatus_t const status = hipblasLtDestroy(handle->hipblasltHandle);
+    const hipblasStatus_t status = hipblasLtDestroy(handle->hipblasltHandle);
 
     if(status != HIPBLAS_STATUS_SUCCESS)
     {

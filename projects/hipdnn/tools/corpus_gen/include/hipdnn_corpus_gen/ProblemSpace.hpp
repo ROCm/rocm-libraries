@@ -116,6 +116,11 @@ struct ExplorationRequest
     /// to. Hitting it is a search limit, reported as such.
     int64_t budgetGrowthLimit = 64;
 
+    /// Engine queries one focused regime search (exploreRegime) may make; 0 is unlimited. The
+    /// generator hands each regime its share of `--focus-queries`. A search that spends it stops
+    /// short and says so (RegimeSearchResult::queryLimitReached).
+    int64_t focusQueryLimit = 0;
+
     /// Scales the archetype and neighbourhood quotas with @ref corpusTarget instead of fixing
     /// them at the mixture's share of the combination's first-pass count: each combination's
     /// anchored quota is the mixture share of max(its first-pass count, corpusTarget / the
@@ -1027,7 +1032,7 @@ inline std::string describe(const ProblemPoint& point)
     {
         if(!text.empty())
         {
-            text += ",";
+            text += ',';
         }
         text += name + "=";
         std::visit(
@@ -1695,7 +1700,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
 
         if(search.targetCount > 0)
         {
-            auto found = [&]() {
+            const auto found = [&]() {
                 if(!result.problems.empty() || request.probeBudget >= search.oracleBudget)
                 {
                     return buildFeasibleShapeSet(oracle, search);
@@ -1704,7 +1709,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 // something. The full search replays the probe's walk from the memo.
                 auto probe = search;
                 probe.oracleBudget = request.probeBudget;
-                auto probed = buildFeasibleShapeSet(oracle, probe);
+                const auto probed = buildFeasibleShapeSet(oracle, probe);
                 return probed.stats.distinct == 0 ? probed : buildFeasibleShapeSet(oracle, search);
             }();
             result.stats = found.stats;
@@ -1757,8 +1762,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         corpus.skippedCombinations.push_back(
             std::to_string(archetypeQuotaZero)
             + " explored combinations drew no archetype: the mixture's archetype share of their "
-              "points rounds to none (ExplorationRequest::anchorScaling, --anchor-scaling, "
-              "scales it toward the corpus target)");
+              "points rounds to none (ExplorationRequest::anchorScaling, on unless "
+              "--no-anchor-scaling, scales it toward the corpus target)");
     }
 
     // Growth toward corpusTarget: the first pass gave each combination a modest fixed target
@@ -1872,7 +1877,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 // engine declines costs the probe, not the whole budget.
                 auto probe = search;
                 probe.oracleBudget = request.probeBudget;
-                auto probed = buildFeasibleShapeSet(oracle, probe);
+                const auto probed = buildFeasibleShapeSet(oracle, probe);
                 return probed.stats.distinct == 0 ? probed : buildFeasibleShapeSet(oracle, search);
             }();
             if(untried[index] && found.stats.distinct == 0)

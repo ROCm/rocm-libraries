@@ -51,7 +51,7 @@ void PlanBuilderEngine::getDetails(HipdnnEnginePluginHandle& handle,
     {
         behaviorNotes.push_back(static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE));
     }
-    auto engineDetails = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetailsDirect(
+    const auto engineDetails = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetailsDirect(
         builder,
         _id,
         nullptr,

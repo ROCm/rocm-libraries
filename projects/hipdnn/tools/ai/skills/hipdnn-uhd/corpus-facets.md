@@ -161,17 +161,44 @@ pack-coverage engine adds its entry there on its branch.
   set's identity, so changing any of them is a new set and a full re-collection.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
   `uhd_gen generate --eval-benchmarks`; a closed shape set uses `--recall` instead.
+- Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
+  coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
+  context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
+  filter, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`) and rank
+  (`2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
+  less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS norms by
+  rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`); batchnorm by
+  rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
+  `local`); pointwise by size; reductions by rows and columns. An unlabelled corpus is one
+  regime, which sizing skips and a floor cannot spread.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
   quotas use these); `--regime-floor n` asks n in every regime the operation declares and
   reports a regime the engine does not serve as short, without failing. A regime is reported
   `saturated` only when the search proved it holds no more problems; a focused search that stops
   without that proof reports the regime `not reached`, and a quota left short then exits 3.
-- `--anchor-scaling` keeps the declared archetype/neighbourhood mixture at a large `--count`;
-  without it the anchored share falls as exploration fills the set. It changes the set, so it
-  is part of the set's identity like `--count` and `--seed`. `manifest.json`'s
-  `reports.anchored_share.<operation>` (`anchored`, `delivered`, `share`, `anchor_scaling`) gives
-  the share of the sweep's graphs delivered after the cut to `--count` that come from the
-  archetypes and their neighbourhoods, with or without it.
+- `--focus-queries n` (default 1000000; 0 is unlimited) bounds the engine queries an
+  operation's focused searches (quotas and floors) spend together, split evenly over the
+  regimes still to search, what one leaves unspent carried to the next. At 2-4 ms a query the
+  default is about 35-70 minutes; each lane was bounded but not their sum, and a NAIVE conv
+  engine's floors ran past 12 hours. A regime it stops is reported short, with
+  `focus_queries` and `focus_query_limit_reached` in `reports.regime_quota.<operation>.<regime>`;
+  a quota left short exits 3 as any other does.
+- Convolution exploration proposes filters up to 11 (11 deep), strides up to 4, dilations up to
+  8, padding up to "same", and a stride no longer than the dilated filter's extent except on an
+  axis the filter is one tap wide. These take in the UHD pipeline's `conv-geometry` limits (v1,
+  and v2's filter cap of 32, which 11 is inside), so the declarations are their one definition.
+  Larger real layers -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections,
+  wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide
+  convolution -- come from archetypes only. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is an
+  archetype one row high. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no convolution
+  engine serves fp8 or int8.
+- Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
+  `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
+  then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its
+  median K 268 against 2048). It changes the set, so it is part of the set's identity like
+  `--count` and `--seed`. `manifest.json`'s `reports.anchored_share.<operation>` (`anchored`,
+  `delivered`, `share`, `anchor_scaling`) gives the share of the sweep's graphs delivered after
+  the cut to `--count` that come from the archetypes and their neighbourhoods, either way.
 - Every archetype is drawn until one of its points is admitted, even where the archetype share
   of a combination's points rounds to none, and the cut to `--count` keeps one graph of each
   admitted archetype (counted against `--count`, as the served edges are). Which archetype a

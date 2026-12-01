@@ -454,15 +454,6 @@ validParameters = { # we need to make sure this matches develop
     # When active with LDSSegmentInterleave, requires paired LDS buffers;
     # persistent unpaired fallback (including PrefetchAcrossPersistent) is rejected.
     "WaveTileContiguousA": [False, True],
-    # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave
-    # lays MXSA/MXSB on disjoint VGPR banks so v_wmma_scale avoids the +1 cycle bank-conflict penalty.
-    #   False (default): never use more VGPRs than the default layout; when the conflict-free layout does
-    #        not fit, use the layout with the fewest bank conflicts that does.
-    #   True: let the scale region grow to hold the conflict-free layout. The kernel then uses more VGPRs
-    #        and can exceed the 1024 VGPR limit, in which case it does not build. It is rejected where the
-    #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
-    #        where the conflict-free layout already fits the default span (the kernel would be identical).
-    "MXScaleVgprInterleaveExtraVgpr": [False, True],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
@@ -1050,6 +1041,10 @@ validParameters = { # we need to make sure this matches develop
     # Used as a co-tenant load kernel for contended-perf benchmarking.
     # Termination is via process death. Requires StreamK = 3.
     "DebugPersistentKernelLoopForever": [False, True],
+    # Timing-only debug: comment out instruction classes (results are wrong).
+    #   1 = matrix (v_wmma/v_mfma), 2 = global loads, 4 = global stores,
+    #   8 = LDS loads, 16 = LDS stores. Bits combine.
+    "DebugDisableInstrMask": list(range(32)),
     # Controls desired width (#elements) for loads from global memory -> LDS.
     # and eliminates the pointer unshift logic
     # -1 : Set GlobalReadVectorWidth =  VectorWidth
@@ -1331,6 +1326,13 @@ validParameters = { # we need to make sure this matches develop
     # wave issues the deferrable one. Handled by the StinkyTofu TDMLoadWaveSyncPass;
     # gfx1250 / ScheduleIterAlg=4 path only, off by default.
     "TDMLoadWaveSync": [False, True],
+    # Store D through LDS with tensor_store_from_lds in place of buffer_store in the epilogue
+    # store paths (Components/TDMStoreInst.py). gfx1250 only.
+    # Off keeps the buffer_store epilogue. On stores every tile of a final-D store through
+    # the TDM block, bounded by tensor_dim. Without per-element outputs beyond C and D that is
+    # one store path per beta, with no edge checks. With those outputs the edge cascade stays.
+    # Off by default.
+    "TDMStoreInst": [False, True],
     # StinkyTofu module-option overrides, e.g. {WmmaBatchSize: 2}. Tuning-only:
     # Solution moves it to the internal _StinkyTofuParameters, which tags the kernel name
     # (only when set) and is dropped from the solution before the logic yaml is written.

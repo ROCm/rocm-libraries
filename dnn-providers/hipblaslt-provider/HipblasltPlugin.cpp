@@ -166,7 +166,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetAllEngineIdsImpl(int64_t* engineIds,
         else
         {
             *numEngines = 0;
-            for(auto engineId : allEngineIds)
+            for(const auto engineId : allEngineIds)
             {
                 if(*numEngines == maxEngines)
                 {
@@ -204,7 +204,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreateImpl(hipdnnEnginePluginHandle_t* ha
         else
         {
             static std::mutex s_hipblasltContainerMutex;
-            std::lock_guard<std::mutex> const lock(s_hipblasltContainerMutex);
+            const std::lock_guard<std::mutex> lock(s_hipblasltContainerMutex);
 
             // if we do have a race condition that results in threads getting locked, we want to
             // ensure that we only create one instance.  Therefore, the second thread to get
@@ -277,12 +277,13 @@ hipdnnPluginStatus_t
         throwIfNull(numEngines);
 
         auto& engineManager = handle->getEngineManager();
-        GraphWrapper const opGraphWrapper(opGraph->ptr, opGraph->size);
+        const GraphWrapper opGraphWrapper(opGraph->ptr, opGraph->size);
 
-        auto applicableEngines = engineManager.getApplicableEngineIds(*handle, opGraphWrapper);
+        const auto applicableEngines
+            = engineManager.getApplicableEngineIds(*handle, opGraphWrapper);
 
         *numEngines = 0;
-        for(auto& engineId : applicableEngines)
+        for(const auto& engineId : applicableEngines)
         {
             if(*numEngines == maxEngines)
             {
@@ -317,7 +318,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetEngineDetailsImpl(hipdnnEnginePluginHa
         throwIfNull(engineDetails);
 
         auto& engineManager = handle->getEngineManager();
-        GraphWrapper const opGraphWrapper(opGraph->ptr, opGraph->size);
+        const GraphWrapper opGraphWrapper(opGraph->ptr, opGraph->size);
 
         engineManager.getEngineDetails(*handle, opGraphWrapper, engineId, *engineDetails);
 
@@ -360,10 +361,10 @@ hipdnnPluginStatus_t
         throwIfNull(opGraph);
         throwIfNull(workspaceSize);
 
-        auto& engineManager = handle->getEngineManager();
+        const auto& engineManager = handle->getEngineManager();
 
-        EngineConfigWrapper const engineConfigWrapper(engineConfig->ptr, engineConfig->size);
-        GraphWrapper const opGraphWrapper(opGraph->ptr, opGraph->size);
+        const EngineConfigWrapper engineConfigWrapper(engineConfig->ptr, engineConfig->size);
+        const GraphWrapper opGraphWrapper(opGraph->ptr, opGraph->size);
         *workspaceSize = engineManager.getWorkspaceSize(
             *handle, engineConfigWrapper.engineId(), opGraphWrapper);
 
@@ -388,10 +389,10 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreateExecutionContextImpl(
         throwIfNull(opGraph);
         throwIfNull(executionContext);
 
-        GraphWrapper const opGraphWrapper(opGraph->ptr, opGraph->size);
-        EngineConfigWrapper const engineConfigWrapper(engineConfig->ptr, engineConfig->size);
+        const GraphWrapper opGraphWrapper(opGraph->ptr, opGraph->size);
+        const EngineConfigWrapper engineConfigWrapper(engineConfig->ptr, engineConfig->size);
 
-        auto& engineManager = handle->getEngineManager();
+        const auto& engineManager = handle->getEngineManager();
 
         auto context = new HipdnnEnginePluginExecutionContext;
 
