@@ -779,6 +779,47 @@ static const rocke_type_t* rv_type(rvm_t* vm, const jd_val_t* t)
 
 /* ------------------------------------------------------------- attr build */
 
+/* Set the float-, bool- or string-tagged attr `key` (tag `t`, value `v`) in
+ * `m`, refusing a value whose kind does not match its tag; `what` names the
+ * attr's place ("attr", "kernel attr") in the refusal. Returns false, setting
+ * nothing, for any other tag, which the caller reads its own way. */
+static bool rv_set_scalar_attr(rvm_t* vm,
+                               rocke_attr_map_t* m,
+                               const char* what,
+                               const char* key,
+                               const char* t,
+                               const jd_val_t* v)
+{
+    const char* expected = NULL;
+    double d = 0;
+    if(strcmp(t, "f") == 0)
+    {
+        if(rocke_jnum(v, &d))
+            rocke_attr_set_float(vm->b, m, key, d);
+        else
+            expected = "a number";
+    }
+    else if(strcmp(t, "b") == 0)
+    {
+        if(v->kind == JD_BOOL)
+            rocke_attr_set_bool(vm->b, m, key, v->b);
+        else
+            expected = "a bool";
+    }
+    else if(strcmp(t, "s") == 0)
+    {
+        if(v->kind == JD_STR)
+            rocke_attr_set_str(vm->b, m, key, v->str);
+        else
+            expected = "a string";
+    }
+    else
+        return false;
+    if(expected)
+        rv_fail(vm, "%s '%s' failed - tag=\"%s\", expected %s value", what, key, t, expected);
+    return true;
+}
+
 static void rv_attrs(rvm_t* vm, const jd_val_t* attrs, rocke_attr_map_t* m)
 {
     rocke_attr_map_init(m);
@@ -797,17 +838,7 @@ static void rv_attrs(rvm_t* vm, const jd_val_t* attrs, rocke_attr_map_t* m)
         }
         if(strcmp(t, "i") == 0)
             rocke_attr_set_int(vm->b, m, key, rv_int(vm, v)); /* v may be intexpr */
-        else if(strcmp(t, "f") == 0)
-        {
-            double d = 0;
-            rocke_jnum(v, &d);
-            rocke_attr_set_float(vm->b, m, key, d);
-        }
-        else if(strcmp(t, "b") == 0)
-            rocke_attr_set_bool(vm->b, m, key, v->b);
-        else if(strcmp(t, "s") == 0)
-            rocke_attr_set_str(vm->b, m, key, v->str ? v->str : "");
-        else
+        else if(!rv_set_scalar_attr(vm, m, "attr", key, t, v))
             rv_fail(vm, "attr '%s' bad kind '%s'", key, t);
     }
 }
@@ -1444,27 +1475,24 @@ static rocke_status_t rv_run_root(jd_val_t* root,
             else if(strcmp(key, "cluster_dims") == 0)
                 rv_fail(
                     &vm, "kernel attr '%s' requires tag \"l\", got \"%s\"", key, t ? t : "(none)");
-            else if(t && v && strcmp(t, "i") == 0 && rocke_jnum(v, &d))
+            /* Rejected rather than skipped: a dropped kernel attr (an LDS alias
+             * scope switch, a wave hint) builds a different kernel. */
+            else if(!t || !v)
+                rv_fail(&vm, "kernel attr '%s' failed - missing t/v, expected both", key);
+            else if(strcmp(t, "i") == 0)
             {
                 int64_t value;
-                if(!rocke_intexpr_exact_int(d, &value))
+                if(!rocke_jnum(v, &d) || !rocke_intexpr_exact_int(d, &value))
                     rv_fail(&vm, "kernel attr '%s' value is not an integer", key);
                 else
                     rocke_attr_set_int(out_builder, &k->attrs, key, value);
             }
-            else if(t && v && strcmp(t, "f") == 0 && rocke_jnum(v, &d))
-                rocke_attr_set_float(out_builder, &k->attrs, key, d);
-            else if(t && v && strcmp(t, "b") == 0 && v->kind == JD_BOOL)
-                rocke_attr_set_bool(out_builder, &k->attrs, key, v->b);
-            else if(t && v && strcmp(t, "s") == 0 && v->kind == JD_STR)
-                rocke_attr_set_str(out_builder, &k->attrs, key, v->str);
-            /* Rejected rather than skipped: a dropped kernel attr (an LDS alias
-             * scope switch, a wave hint) builds a different kernel. */
-            else
+            else if(!rv_set_scalar_attr(&vm, &k->attrs, "kernel attr", key, t, v))
                 rv_fail(&vm,
-                        "kernel attr '%s': tag \"%s\" with this value is not readable",
+                        "kernel attr '%s' failed - tag=\"%s\", expected one of \"i\", "
+                        "\"f\", \"b\", \"s\", \"l\"",
                         key,
-                        t ? t : "(none)");
+                        t);
         }
     }
 

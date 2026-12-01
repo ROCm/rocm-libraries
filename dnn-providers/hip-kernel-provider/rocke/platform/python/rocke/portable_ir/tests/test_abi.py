@@ -414,10 +414,46 @@ class TestCEngineAgrees(unittest.TestCase):
                 cbor_encode(r), ints={"D": 4}, strs={"dtype": "f32"}
             )
         self.assertIn(
-            "kernel attr 'lds_alias_scopes': tag \"b\" with this value is not "
-            "readable",
+            "kernel attr 'lds_alias_scopes' failed - tag=\"b\", expected a bool value",
             str(cm.exception),
         )
+        r["attrs"]["lds_alias_scopes"] = {"t": "q", "v": True}
+        with self.assertRaises(RuntimeError) as cm:
+            self.online.recipe_cbor_to_llvm(
+                cbor_encode(r), ints={"D": 4}, strs={"dtype": "f32"}
+            )
+        self.assertIn(
+            "kernel attr 'lds_alias_scopes' failed - tag=\"q\", expected one of",
+            str(cm.exception),
+        )
+
+    def test_c_importer_refuses_a_kernel_attr_it_cannot_read(self):
+        """The IR JSON importer refuses the same kernel attrs: one whose value
+        does not match its tag, one with an unknown tag and one without a
+        value, where it used to drop them."""
+        import json
+
+        from rocke.core import ir_export
+        from rocke.core.ir import F32, IRBuilder, PtrType
+
+        b = IRBuilder("attr_probe")
+        x = b.param("X", PtrType(F32, "global"))
+        b.global_store(x, b.thread_id_x(), b.const_f32(0.0), align=4)
+        b.ret()
+        for value, message in (
+            ({"t": "b", "v": 3}, 'tag="b", expected a bool value'),
+            ({"t": "q", "v": True}, 'tag="q", expected one of'),
+            ({"t": "b"}, "missing t/v, expected both"),
+        ):
+            with self.subTest(value=value):
+                exported = json.loads(ir_export.export_kernel_ir_json(b.kernel))
+                exported["kernel"]["attrs"]["lds_alias_scopes"] = value
+                with self.assertRaises(RuntimeError) as cm:
+                    self.online.ir_json_to_llvm(json.dumps(exported), arch="gfx942")
+                self.assertIn(
+                    f"kernel attr 'lds_alias_scopes' failed - {message}",
+                    str(cm.exception),
+                )
 
     def test_c_vm_accepts_a_stamped_current_recipe(self):
         """Stamping must be free: the block is metadata, so an artifact that

@@ -802,6 +802,46 @@ static bool import_int_value(importer_t* im, const char* context, const jval_t* 
 /* Populate a rocke_attr_map_t from a JSON typed-attr object (keys -> {"t","v"}).
  * List attrs ("l") are only used by scf.for and are handled by its dedicated
  * importer (which uses the real builder), so they are rejected here. */
+/* Set the float-, bool- or string-tagged attr `key` (tag `t`, value `v`) in
+ * `m`, refusing a value whose kind does not match its tag; `what` names the
+ * attr's place ("attr", "kernel attr") in the refusal. Returns false, setting
+ * nothing, for any other tag, which the caller reads its own way. */
+static bool import_scalar_attr(importer_t* im,
+                               rocke_attr_map_t* m,
+                               const char* what,
+                               const char* key,
+                               const char* t,
+                               const jval_t* v)
+{
+    const char* expected = NULL;
+    if(strcmp(t, "f") == 0)
+    {
+        if(v->kind == J_NUM)
+            rocke_attr_set_float(im->b, m, key, v->num);
+        else
+            expected = "a number";
+    }
+    else if(strcmp(t, "b") == 0)
+    {
+        if(v->kind == J_BOOL)
+            rocke_attr_set_bool(im->b, m, key, v->b);
+        else
+            expected = "a bool";
+    }
+    else if(strcmp(t, "s") == 0)
+    {
+        if(v->kind == J_STR)
+            rocke_attr_set_str(im->b, m, key, v->str ? v->str : "");
+        else
+            expected = "a string";
+    }
+    else
+        return false;
+    if(expected)
+        imp_fail(im, "%s '%s' failed - tag=\"%s\", expected %s value", what, key, t, expected);
+    return true;
+}
+
 static void import_attrs(importer_t* im, const jval_t* attrs, rocke_attr_map_t* m)
 {
     rocke_attr_map_init(m);
@@ -831,13 +871,7 @@ static void import_attrs(importer_t* im, const jval_t* attrs, rocke_attr_map_t* 
             if(import_int_value(im, context, v, &n))
                 rocke_attr_set_int(im->b, m, key, n);
         }
-        else if(strcmp(t, "f") == 0)
-            rocke_attr_set_float(im->b, m, key, v->num);
-        else if(strcmp(t, "b") == 0)
-            rocke_attr_set_bool(im->b, m, key, v->b);
-        else if(strcmp(t, "s") == 0)
-            rocke_attr_set_str(im->b, m, key, v->str ? v->str : "");
-        else
+        else if(!import_scalar_attr(im, m, "attr", key, t, v))
             imp_fail(im, "attr '%s' has unsupported kind '%s' (generic op)", key, t);
     }
 }
@@ -1455,8 +1489,13 @@ static void import_kernel_attrs(importer_t* im, const jval_t* attrs)
             imp_fail(im, "kernel attr '%s' requires tag \"l\", got \"%s\"", key, t ? t : "(none)");
             continue;
         }
+        /* Rejected rather than skipped: a dropped kernel attr (an LDS alias
+         * scope switch, a wave hint) builds a different kernel. */
         if(!t || !v)
+        {
+            imp_fail(im, "kernel attr '%s' failed - missing t/v, expected both", key);
             continue;
+        }
         if(strcmp(t, "i") == 0)
         {
             int64_t n;
@@ -1465,12 +1504,12 @@ static void import_kernel_attrs(importer_t* im, const jval_t* attrs)
             if(import_int_value(im, context, v, &n))
                 rocke_attr_set_int(im->b, &k->attrs, key, n);
         }
-        else if(strcmp(t, "f") == 0)
-            rocke_attr_set_float(im->b, &k->attrs, key, v->num);
-        else if(strcmp(t, "b") == 0)
-            rocke_attr_set_bool(im->b, &k->attrs, key, v->b);
-        else if(strcmp(t, "s") == 0)
-            rocke_attr_set_str(im->b, &k->attrs, key, v->str ? v->str : "");
+        else if(!import_scalar_attr(im, &k->attrs, "kernel attr", key, t, v))
+            imp_fail(im,
+                     "kernel attr '%s' failed - tag=\"%s\", expected one of \"i\", \"f\", "
+                     "\"b\", \"s\", \"l\"",
+                     key,
+                     t);
     }
 }
 
