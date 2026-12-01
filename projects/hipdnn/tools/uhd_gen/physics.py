@@ -3,18 +3,28 @@
 """Derived ("physics") features a proposed recipe adds for the operations it recognises.
 
 A tree splits on one feature at a time and cannot multiply two, so the quantities a kernel's
-speed follows -- a convolution's implicit-GEMM sizes, its groups, its work tiles -- are out of
-its reach when it sees only raw tensor dims. Raw dims are also positional: `dims[3]` is W on
-a 2-D convolution and H on a 3-D one, and a proposed recipe keeps only the fields every row
-publishes, so a corpus mixing ranks loses `dims[4]` and the third stride, padding and dilation
-altogether. The expressions here read each spatial axis counted from the innermost one, so a
-2-D graph reads as a depth-1 3-D graph, and they compute the derived sizes from those axes.
+speed actually follows -- a convolution's implicit-GEMM sizes, its groups, its work tiles -- are
+out of its reach when it sees only raw tensor dims. These expressions compute them from fields
+every graph of the operation already publishes, in the expression language the runtime
+evaluates, so training and prediction compute the same values and a stored dataset needs no
+new collection.
 
-They are written in the expression language the runtime evaluates, so training and prediction
-compute the same values and a stored dataset needs no new collection. Each references only
-fields some row of the training frame publishes (an engine serving one direction never
-publishes another direction's tensor names), and each is guarded so a graph of another
-operation reads `ABSENT` instead of failing. None reads a device field.
+Raw dims are also positional: `dims[3]` is W on a 2-D convolution and H on a 3-D one. The
+convolution family reads each spatial axis counted from the innermost one, so a 2-D graph reads
+as a depth-1 3-D graph, and computes the derived sizes from those axes.
+
+Each family is a guard and a dict of name -> expression; the guard makes a graph of another
+operation read `ABSENT` instead of failing. None reads a device field: a single-SKU corpus has
+no variation in one, and generation refuses a computed expression over a constant device field.
+
+The families are written once for every graph of their operation: a convolution in any
+direction, 2-D or 3-D. An engine publishes only the fields of the graphs it serves (a 2-D
+forward convolution has no `dx` and no `dims[4]`), and a recipe may read only what it
+publishes, so `derived_features` specializes each expression to the published names: a
+fallback whose field is never published becomes its default, a presence test of one becomes
+false, and a branch that cannot be taken goes. On every graph that publishes only those names
+the specialized expression reads the same value as the written one. A feature that specializes
+to a constant (the depth axis of a 2-D-only corpus) cannot split a tree and is left out.
 """
 from __future__ import annotations
 
@@ -23,7 +33,7 @@ import pandas as pd
 #: What a derived feature reads on a graph of another operation; outside every real value.
 ABSENT = -1
 
-_NODE = "graph.nodes[0]"
+_NODE = "$graph.nodes[0]"
 
 #: Tensor roles of a convolution node, by the name each direction gives them: the activation
 #: (x, or dx for backward data), the filter (w, or dw for backward weights) and the output
@@ -32,83 +42,64 @@ _ACTIVATION = ("x", "dx")
 _FILTER = ("w", "dw")
 _OUTPUT = ("y", "dy")
 
-#: Convolution parameter arrays, and the value a missing depth axis takes.
+#: Convolution parameter arrays, and the value a missing axis takes.
 _PARAMETERS = {"stride": 1, "dilation": 1, "pre_padding": 0, "post_padding": 0}
 
 
-def _published(frame: pd.DataFrame, column: str) -> bool:
-    return column in frame.columns and bool(frame[column].notna().any())
+def _first(references, default) -> dict:
+    """The first of `references` a graph publishes, else `default`."""
+    expression = default
+    for reference in reversed(references):
+        expression = {"value_or_default": [reference, expression]}
+    return expression
 
 
-class _Fields:
-    """References to the convolution fields the training frame publishes."""
-
-    def __init__(self, frame: pd.DataFrame) -> None:
-        self._frame = frame
-
-    def present(self, columns) -> list[str]:
-        return [column for column in columns if _published(self._frame, column)]
-
-    def first(self, columns, default):
-        """The first of `columns` a graph publishes, else `default`; only published names
-        are referenced, so a name no row carries never reaches the evaluator."""
-        expression = default
-        for column in reversed(self.present(columns)):
-            expression = {"value_or_default": ["$" + column, expression]}
-        return expression
-
-    def any_present(self, columns):
-        present = self.present(columns)
-        if not present:
-            return False
-        if len(present) == 1:
-            return {"present": ["$" + present[0]]}
-        return {"or": [{"present": ["$" + column]} for column in present]}
-
-    def dim(self, roles, index: int, default=0):
-        return self.first([f"{_NODE}.{role}.dims[{index}]" for role in roles], default)
-
-
-def _if(condition, then, otherwise):
-    """`if`, folded when the condition is a constant (a frame of one rank or direction)."""
-    if condition is True:
-        return then
-    if condition is False:
-        return otherwise
-    return {"if": [condition, then, otherwise]}
-
-
-def _product(*factors):
+def _product(*factors) -> dict:
     return {"*": list(factors)}
 
 
-def _ratio(numerator, denominator):
+def _ratio(numerator, denominator) -> dict:
     return {"/": [numerator, denominator]}
 
 
-def _convolution(fields: _Fields) -> dict:
+def _present(*paths: str) -> dict:
+    return {"present": list(paths)}
+
+
+def _if(condition, then, otherwise) -> dict:
+    return {"if": [condition, then, otherwise]}
+
+
+def _convolution() -> tuple[dict, dict]:
     """Axis-aligned geometry and the implicit-GEMM view of a convolution, for forward,
     backward-data and backward-weights, 2-D and 3-D alike.
 
     Activations are [N, C, (D,) H, W] and the filter [K, C/groups, (T,) R, S].
     """
-    three_d = fields.any_present(
-        [f"{_NODE}.{role}.dims[4]" for role in _ACTIVATION + _FILTER + _OUTPUT]
-    )
+
+    def dim(roles, index, default=0):
+        return _first([f"{_NODE}.{role}.dims[{index}]" for role in roles], default)
+
+    three_d = {
+        "or": [
+            _present(f"{_NODE}.{role}.dims[4]")
+            for role in _ACTIVATION + _FILTER + _OUTPUT
+        ]
+    }
 
     def spatial(roles):
         """(depth, height, width) of a tensor role, depth 1 on a 2-D graph."""
         return (
-            _if(three_d, fields.dim(roles, 2), 1),
-            _if(three_d, fields.dim(roles, 3), fields.dim(roles, 2)),
-            _if(three_d, fields.dim(roles, 4), fields.dim(roles, 3)),
+            _if(three_d, dim(roles, 2), 1),
+            _if(three_d, dim(roles, 3), dim(roles, 2)),
+            _if(three_d, dim(roles, 4), dim(roles, 3)),
         )
 
     def parameter(name, identity):
         """(depth, height, width) of a parameter array, `identity` on a 2-D graph."""
 
         def at(index):
-            return fields.first([f"{_NODE}.{name}[{index}]"], identity)
+            return _first([f"{_NODE}.{name}[{index}]"], identity)
 
         return (
             _if(three_d, at(0), identity),
@@ -138,16 +129,16 @@ def _convolution(fields: _Fields) -> dict:
         for axis, value in zip("dhw", params[name]):
             features[f"conv.{name}_{axis}"] = value
 
-    batch = fields.dim(_ACTIVATION, 0)
-    cin_per_group = fields.dim(_FILTER, 1)
-    groups = _ratio(fields.dim(_ACTIVATION, 1), cin_per_group)
-    cout_per_group = _ratio(fields.dim(_FILTER, 0), groups)
+    batch = dim(_ACTIVATION, 0)
+    cin_per_group = dim(_FILTER, 1)
+    groups = _ratio(dim(_ACTIVATION, 1), cin_per_group)
+    cout_per_group = _ratio(dim(_FILTER, 0), groups)
     spatial_in = _product(x_d, x_h, x_w)
     spatial_out = _product(y_d, y_h, y_w)
     filter_elems = _product(w_t, w_r, w_s)
 
-    weights_grad = fields.any_present([f"{_NODE}.dw.dims[0]"])
-    data_grad = fields.any_present([f"{_NODE}.dx.dims[0]"])
+    weights_grad = _present(f"{_NODE}.dw.dims[0]")
+    data_grad = _present(f"{_NODE}.dx.dims[0]")
 
     def by_direction(forward, backward_data, backward_weights):
         return _if(
@@ -174,16 +165,9 @@ def _convolution(fields: _Fields) -> dict:
             ]
         }
 
-    stride_d, stride_h, stride_w = params["stride"]
-    dilation_d, dilation_h, dilation_w = params["dilation"]
     unit = {
         "and": [
-            {"==": [stride_d, 1]},
-            {"==": [stride_h, 1]},
-            {"==": [stride_w, 1]},
-            {"==": [dilation_d, 1]},
-            {"==": [dilation_h, 1]},
-            {"==": [dilation_w, 1]},
+            {"==": [value, 1]} for value in (*params["stride"], *params["dilation"])
         ]
     }
     features.update(
@@ -203,36 +187,153 @@ def _convolution(fields: _Fields) -> dict:
             "conv.gemm_mn_over_k": _ratio(_product(gemm_m, gemm_n), gemm_k),
             "conv.cin_alignment": alignment(cin_per_group),
             "conv.cout_alignment": alignment(cout_per_group),
-            "conv.depthwise": {"if": [{"==": [cin_per_group, 1]}, 1, 0]},
-            "conv.pointwise": {"if": [{"==": [filter_elems, 1]}, 1, 0]},
-            "conv.3x3_unit_stride": {
-                "if": [
-                    {
-                        "and": [
-                            {"==": [w_r, 3]},
-                            {"==": [w_s, 3]},
-                            {"==": [w_t, 1]},
-                            unit,
-                        ]
-                    },
-                    1,
-                    0,
-                ]
-            },
+            "conv.depthwise": _if({"==": [cin_per_group, 1]}, 1, 0),
+            "conv.pointwise": _if({"==": [filter_elems, 1]}, 1, 0),
+            "conv.3x3_unit_stride": _if(
+                {
+                    "and": [
+                        {"==": [w_r, 3]},
+                        {"==": [w_s, 3]},
+                        {"==": [w_t, 1]},
+                        unit,
+                    ]
+                },
+                1,
+                0,
+            ),
         }
     )
-    # A feature that folds to a constant on this frame (the depth axis of a 2-D-only
-    # corpus) cannot split a tree, guarded or not, so it is left out.
-    guard = fields.any_present([f"{_NODE}.{role}.dims[0]" for role in _FILTER])
-    return {
-        name: _if(guard, value, ABSENT)
-        for name, value in features.items()
-        if _references_a_field(value)
+    is_convolution = {"or": [_present(f"{_NODE}.{role}.dims[0]") for role in _FILTER]}
+    return is_convolution, features
+
+
+_BATCHNORM_FLOPS = [
+    "graph.flops_by_type.BatchnormAttributes",
+    "graph.flops_by_type.BatchnormBackwardAttributes",
+    "graph.flops_by_type.BatchnormInferenceAttributes",
+    "graph.flops_by_type.BatchnormInferenceAttributesVarianceExt",
+]
+
+
+def _batchnorm() -> tuple[dict, dict]:
+    """Channel count and per-channel reduction length, which set a batchnorm's parallelism."""
+    x = [f"{_NODE}.x.dims[{i}]" for i in range(5)]
+    is_batchnorm = {
+        ">": [
+            {"+": [{"value_or_default": ["$" + name, 0]} for name in _BATCHNORM_FLOPS]},
+            0,
+        ]
+    }
+    return is_batchnorm, {
+        "batchnorm.channels": x[1],
+        "batchnorm.reduction_length": _product(
+            x[0], x[2], x[3], {"value_or_default": [x[4], 1]}
+        ),
     }
 
 
-def holds_convolution(frame: pd.DataFrame) -> bool:
-    return any(_published(frame, f"{_NODE}.{role}.dims[0]") for role in _FILTER)
+def _publishes(*columns: str):
+    """A frame holds the family when any row publishes one of `columns`."""
+    return lambda frame: any(
+        column in frame.columns and frame[column].notna().any() for column in columns
+    )
+
+
+#: Each family: whether a training frame holds the operation, and its (guard, features).
+_FAMILIES = (
+    (_publishes("graph.nodes[0].w.dims[0]", "graph.nodes[0].dw.dims[0]"), _convolution),
+    (
+        lambda frame: any(
+            column in frame.columns
+            and (pd.to_numeric(frame[column], errors="coerce") > 0).any()
+            for column in _BATCHNORM_FLOPS
+        ),
+        _batchnorm,
+    ),
+)
+
+
+class _Missing:
+    """A reference to a field no graph of the training rows publishes: on every one of them
+    it reads unresolved."""
+
+
+_MISSING = _Missing()
+
+
+def _specialize(expression, published: set[str]):
+    """`expression` as it evaluates on graphs publishing only `published`: equal value on
+    each, with no reference outside it, or `_MISSING` where the value depends on a reference
+    outside it in a way no expression without that reference can state (the feature is then
+    left out)."""
+    if isinstance(expression, str):
+        if expression.startswith("$"):
+            return expression if expression[1:] in published else _MISSING
+        return expression
+    if isinstance(expression, list):
+        items = [_specialize(item, published) for item in expression]
+        return _MISSING if any(item is _MISSING for item in items) else items
+    if not isinstance(expression, dict) or len(expression) != 1:
+        return expression
+    ((operator, raw),) = expression.items()
+    args = [
+        _specialize(arg, published) for arg in (raw if isinstance(raw, list) else [raw])
+    ]
+    if operator == "value_or_default":
+        # An unpublished first argument always falls back; an unpublished fallback is
+        # unresolved exactly when the first argument is, which no expression can say.
+        if args[0] is _MISSING:
+            return args[1]
+        return _MISSING if args[1] is _MISSING else {operator: args}
+    if operator == "present":
+        return False if any(arg is _MISSING for arg in args) else {operator: args}
+    if operator == "not_present":
+        kept = [arg for arg in args if arg is not _MISSING]
+        return {operator: kept} if kept else True
+    if operator in ("if", "?:"):
+        kept = []
+        for index in range(0, len(args) - 1, 2):
+            condition, result = args[index], args[index + 1]
+            if condition is False:
+                continue
+            if condition is True:
+                if result is _MISSING:
+                    return _MISSING
+                return {operator: [*kept, result]} if kept else result
+            if condition is _MISSING or result is _MISSING:
+                return _MISSING
+            kept += [condition, result]
+        if len(args) % 2 == 0:
+            # No else: no condition holding reads unresolved, as written.
+            return {operator: kept} if kept else _MISSING
+        otherwise = args[-1]
+        if otherwise is _MISSING:
+            return _MISSING
+        # Every outcome one literal, under conditions that always resolve (a presence test
+        # never reads unresolved): the value is that literal on every graph.
+        outcomes = [*kept[1::2], otherwise]
+        if all(
+            isinstance(condition, dict) and set(condition) <= {"present", "not_present"}
+            for condition in kept[0::2]
+        ) and all(
+            isinstance(outcome, (bool, int, float))
+            and type(outcome) is type(otherwise)
+            and outcome == otherwise
+            for outcome in outcomes
+        ):
+            return otherwise
+        return {operator: [*kept, otherwise]} if kept else otherwise
+    if operator in ("and", "or"):
+        decides, neutral = (False, True) if operator == "and" else (True, False)
+        if any(arg is decides for arg in args):
+            return decides
+        kept = [arg for arg in args if arg is not neutral]
+        if any(arg is _MISSING for arg in kept):
+            return _MISSING
+        if not kept:
+            return neutral
+        return kept[0] if len(kept) == 1 else {operator: kept}
+    return _MISSING if any(arg is _MISSING for arg in args) else {operator: args}
 
 
 def _references_a_field(expression) -> bool:
@@ -245,9 +346,21 @@ def _references_a_field(expression) -> bool:
     return False
 
 
-def derived_features(frame: pd.DataFrame) -> dict:
-    """name -> expression for every family the training frame holds, in a fixed order."""
+def derived_features(frame: pd.DataFrame, published: set[str] | None = None) -> dict:
+    """name -> expression for every family the training frame holds, in a fixed order,
+    specialized to `published` (default: the frame's columns some row binds) and guarded by
+    the family's operation. A feature that specializes to a constant, or that cannot be
+    stated without an unpublished field, is left out."""
+    if published is None:
+        published = {column for column in frame.columns if frame[column].notna().any()}
     features = {}
-    if holds_convolution(frame):
-        features.update(_convolution(_Fields(frame)))
+    for holds, family in _FAMILIES:
+        if not holds(frame):
+            continue
+        guard, family_features = family()
+        for name, expression in family_features.items():
+            specialized = _specialize(expression, published)
+            if specialized is _MISSING or not _references_a_field(specialized):
+                continue
+            features[name] = _specialize(_if(guard, expression, ABSENT), published)
     return features
