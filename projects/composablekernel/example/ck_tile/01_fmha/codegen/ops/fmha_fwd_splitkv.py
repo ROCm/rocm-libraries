@@ -151,7 +151,8 @@ static int cluster_splits(const fmha_fwd_splitkv_args& a)
 {{
 #if CK_TILE_ENABLE_CLUSTER_LAUNCH
     using k_ = fmha_kernel;
-    if(!k_::kClusterCombine || a.max_seqlen_q != 1 || a.o_ptr == nullptr)
+    // the entries that combine take one query token and no sink
+    if(!k_::kClusterCombine || a.max_seqlen_q != 1 || a.o_ptr == nullptr || a.sink_ptr != nullptr)
         return 0;
     const int max_cluster = std::min<int>(ck_tile::get_max_cluster_size(), k_::kMaxClusterSplits);
     if(a.num_splits <= max_cluster)

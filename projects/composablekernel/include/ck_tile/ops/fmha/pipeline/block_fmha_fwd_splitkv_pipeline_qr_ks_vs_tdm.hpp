@@ -1154,8 +1154,9 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdm
 template <typename Problem_>
 struct BlockFmhaFwdSplitKVPingPongProblem : Problem_
 {
-    using FmhaMask =
-        SplitKVAttentionMask<typename Problem_::FmhaMask, Problem_::kMergeNumHeadGroupsSeqLenQ>;
+    using FmhaMask              = SplitKVAttentionMask<typename Problem_::FmhaMask,
+                                                       Problem_::kMergeNumHeadGroupsSeqLenQ,
+                                                       SplitCountMdiv>;
     using RandValOutputDataType = uint8_t;
 
     static constexpr bool kHasDropout     = false;
@@ -1225,7 +1226,7 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
                                         const VPageBlockNavigator& v_page_block_navigator,
                                         const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
                                         LSEaccDramBlockWindowTmp& lse_acc_dram_block_window_tmp,
-                                        index_t num_splits,
+                                        const SplitCountMdiv& num_splits,
                                         index_t i_split,
                                         FmhaMask mask,
                                         PositionEncoding position_encoding,

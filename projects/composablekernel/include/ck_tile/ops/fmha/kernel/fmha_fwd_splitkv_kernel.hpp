@@ -830,7 +830,8 @@ struct FmhaFwdSplitKVKernel
     // compiler preloads into SGPRs (-amdgpu-kernarg-preload-count, scalars ahead of the first
     // aggregate only): a wave then issues those loads without the round trip to the argument
     // buffer. kPreloadWords 64-bit words is what gfx1250 preloads. These entries are for
-    // seqlen_q == 1 (see ClusterCombine): seqlen_q and its mdiv2 are constants in them.
+    // seqlen_q == 1 (see ClusterCombine) without a sink: seqlen_q and its mdiv2 are constants
+    // in them, and sink_ptr is not read.
     static constexpr index_t kPreloadWords = 15;
     struct PreloadKargs
     {
@@ -841,7 +842,7 @@ struct FmhaFwdSplitKVKernel
         const int32_t* block_table_ptr;
         const void* q_descale_ptr;
         const void* k_descale_ptr;
-        const void* sink_ptr;
+        const void* v_descale_ptr;
         mdiv2 num_splits_mdiv = {};
         ck_tile::index_t num_splits;
         ck_tile::index_t nhead_ratio_qk;
@@ -868,7 +869,6 @@ struct FmhaFwdSplitKVKernel
         f(p.v_ptr, kargs.v_ptr);
         f(p.seqlen_k_ptr, kargs.seqlen_k_ptr);
         f(p.num_splits_mdiv, kargs.num_splits_mdiv);
-        f(p.sink_ptr, kargs.sink_ptr);
         f(p.num_splits, kargs.num_splits);
         f(p.nhead_ratio_qk, kargs.nhead_ratio_qk);
         f(p.hdim_q, kargs.hdim_q);
@@ -887,6 +887,7 @@ struct FmhaFwdSplitKVKernel
         {
             f(p.q_descale_ptr, kargs.q_descale_ptr);
             f(p.k_descale_ptr, kargs.k_descale_ptr);
+            f(p.v_descale_ptr, kargs.v_descale_ptr);
         }
         if constexpr(kHasMask)
         {
@@ -1009,26 +1010,37 @@ struct FmhaFwdSplitKVKernel
 
         // The q and k descales fold into scale_s, which everything below (sink, softmax, LSE)
         // reads (with dynamic Q the pipeline scales each row by its own Q descale); v_descale
-        // scales the output. The loads of the Q and K descales are issued here. An entry with
+        // scales the output. The loads of the descales are issued here. An entry with
         // preloaded arguments folds them behind Q's loads: scale_s is not preloaded, and a wait
-        // for it here would hold those loads back.
+        // for it here would hold those loads back. Such an entry has no sink.
         [[maybe_unused]] float q_descale = 1.f;
         [[maybe_unused]] float k_descale = 1.f;
+        [[maybe_unused]] float v_descale = 1.f;
         if constexpr(kHasQKVDescale)
+        {
             k_descale = *static_cast<const float*>(kargs.k_descale_ptr);
+            v_descale = *static_cast<const float*>(kargs.v_descale_ptr);
+        }
         if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR)
             q_descale = *static_cast<const float*>(kargs.q_descale_ptr);
-        [[maybe_unused]] float v_descale = 1.f;
-        float sink_value                 = -numeric<float>::infinity();
-        const auto fold_descales         = [&]() {
+        static_assert(!kPreloaded || !kHasSink);
+        float sink_value         = -numeric<float>::infinity();
+        const auto fold_descales = [&]() {
             if constexpr(kHasQKVDescale)
-            {
                 kargs.scale_s *= q_descale * k_descale;
-                v_descale = *static_cast<const float*>(kargs.v_descale_ptr);
+#if defined(__HIP_DEVICE_COMPILE__)
+            // An opaque def of scale_s: it keeps the load of the unfolded value with the first
+            // scalar loads. Issued where the softmax needs it, it would be one more round trip
+            // ahead of the page ids.
+            if constexpr(kPreloaded)
+                asm volatile("" : "+v"(kargs.scale_s));
+#endif
+            if constexpr(!kPreloaded)
+            {
+                if(kargs.sink_ptr != nullptr)
+                    sink_value =
+                        (*(static_cast<const float*>(kargs.sink_ptr) + i_nhead)) / kargs.scale_s;
             }
-            if(kargs.sink_ptr != nullptr)
-                sink_value =
-                    (*(static_cast<const float*>(kargs.sink_ptr) + i_nhead)) / kargs.scale_s;
         };
         if constexpr(!kPreloaded)
             fold_descales();
@@ -1575,6 +1587,15 @@ struct FmhaFwdSplitKVKernel
                 return sink_value;
         }();
 
+        // batch mode: the split count with the host's magic numbers (a pipeline that takes a
+        // plain count converts it)
+        const auto num_splits = [&]() {
+            if constexpr(kIsGroupMode)
+                return kargs.num_splits;
+            else
+                return SplitCountMdiv{kargs.num_splits, kargs.num_splits_mdiv};
+        }();
+
         auto o_acc_tile = [&, i_split_ = i_split]() {
             if constexpr(kDoFp8StaticQuant)
             {
@@ -1594,7 +1615,7 @@ struct FmhaFwdSplitKVKernel
                                       scales<remove_cvref_t<decltype(kargs.scale_p)>>{
                                           kargs.scale_p}, // p_compute_element_func
                                       identity{},         // o_acc_element_func
-                                      kargs.num_splits,
+                                      num_splits,
                                       i_split_,
                                       mask,
                                       position_encoding,
@@ -1615,7 +1636,7 @@ struct FmhaFwdSplitKVKernel
                                       v_page_block_navigator,
                                       bias_dram_window,
                                       lse_acc_dram_window,
-                                      kargs.num_splits,
+                                      num_splits,
                                       i_split_,
                                       mask,
                                       position_encoding,
