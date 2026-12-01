@@ -49,7 +49,9 @@ def tree_node(inputs, output, elem_type=TensorProto.DOUBLE, n_targets=1):
         n_targets=n_targets,
         tree_roots=[0],
         nodes_featureids=[0],
-        nodes_modes=helper.make_tensor("modes", TensorProto.UINT8, [1], [0]),  # BRANCH_LEQ
+        nodes_modes=helper.make_tensor(
+            "modes", TensorProto.UINT8, [1], [0]
+        ),  # BRANCH_LEQ
         nodes_splits=helper.make_tensor("splits", elem_type, [1], [SPLIT]),
         nodes_truenodeids=[0],
         nodes_trueleafs=[1],
@@ -61,10 +63,15 @@ def tree_node(inputs, output, elem_type=TensorProto.DOUBLE, n_targets=1):
 
 
 def model(nodes, inputs, outputs, props, initializers=()):
-    graph = helper.make_graph(nodes, "hipdnn_uhd_fixture", inputs, outputs, list(initializers))
+    graph = helper.make_graph(
+        nodes, "hipdnn_uhd_fixture", inputs, outputs, list(initializers)
+    )
     result = helper.make_model(
         graph,
-        opset_imports=[helper.make_opsetid("", 21), helper.make_opsetid("ai.onnx.ml", 5)],
+        opset_imports=[
+            helper.make_opsetid("", 21),
+            helper.make_opsetid("ai.onnx.ml", 5),
+        ],
         producer_name="hipdnn make_onnx_fixtures.py",
         producer_version="1",
     )
@@ -106,12 +113,16 @@ def build_models():
         "good_test_hash.onnx": standard(with_props(features_hash="sha256:test")),
         "float_io.onnx": standard(GOOD_PROPS, elem_type=TensorProto.FLOAT),
         # Several architectures, with spaces around them and an empty entry between two commas.
-        "multi_arch.onnx": standard(with_props(trained_archs=" gfx90a , gfx942 ,, gfx1100 ")),
+        "multi_arch.onnx": standard(
+            with_props(trained_archs=" gfx90a , gfx942 ,, gfx1100 ")
+        ),
         # Metadata for the 2-feature signature, but the graph takes 3 features.
         "wrong_width.onnx": standard(GOOD_PROPS, width=3),
         "fixed_batch.onnx": standard(GOOD_PROPS, batch=1),
         "missing_features_hash.onnx": standard(with_props(features_hash=None)),
-        "wrong_features_hash.onnx": standard(with_props(features_hash="sha256:0123456789abcdef")),
+        "wrong_features_hash.onnx": standard(
+            with_props(features_hash="sha256:0123456789abcdef")
+        ),
         "wrong_metric.onnx": standard(with_props(metric="time")),
         "bad_format.onnx": standard(with_props(format="2")),
         "no_format.onnx": standard(with_props(format=None)),
@@ -156,11 +167,15 @@ def check_with_runtime(out, expected):
         print("onnxruntime not installed; skipping the score check")
         return
     for name, scores in expected["models"].items():
-        session = ort.InferenceSession(str(out / name), providers=["CPUExecutionProvider"])
+        session = ort.InferenceSession(
+            str(out / name), providers=["CPUExecutionProvider"]
+        )
         dtype = np.float32 if name == "float_io.onnx" else np.float64
         got = session.run(None, {"X": np.array(expected["rows"], dtype=dtype)})[0]
         if got.ravel().astype(np.float64).tolist() != scores:
-            raise SystemExit(f"{name}: scored {got.ravel().tolist()}, expected {scores}")
+            raise SystemExit(
+                f"{name}: scored {got.ravel().tolist()}, expected {scores}"
+            )
 
 
 def main():
@@ -180,7 +195,12 @@ def main():
         "rows": PROBE_ROWS,
         "models": {
             name: scores
-            for name in ("good.onnx", "good_test_hash.onnx", "float_io.onnx", "multi_arch.onnx")
+            for name in (
+                "good.onnx",
+                "good_test_hash.onnx",
+                "float_io.onnx",
+                "multi_arch.onnx",
+            )
         },
     }
     (out / "expected_scores.json").write_text(json.dumps(expected, indent=2) + "\n")
