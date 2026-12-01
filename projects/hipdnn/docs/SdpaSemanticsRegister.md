@@ -565,16 +565,15 @@ batch when `seq_len_q/kv` are set).
 
 ### SEM-030: Philox seed and offset operands
 
-- **Status:** Aligned (INT32 or INT64, host or device); Diverges (shape, below).
+- **Status:** Aligned (INT32 or INT64, host or device); Diverges (shape, below). Enforced on backward only.
 - **cuDNN:** the documentation table lists seed and offset as INT32 or INT64, shape `(1,1,1,1)`, CPU or GPU
   (cudnn-frontend `docs/operations/Attention.md`, "Philox RNG Dropout" rows, main branch). The frontend enforces
   none of it, and its own host scalar constructor gives dims `{1}` (`graph_properties.h:149-153`, v1.24.0).
-- **hipDNN:** forward and backward `validate()` check each present seed and offset: data type INT32 or INT64
+- **hipDNN:** backward `validate()` checks each present seed and offset: data type INT32 or INT64
   explicitly (an unset type resolves to the graph I/O type and fails), every dim 1, rank 1 to 4. Both
-  pass-by-value and device tensors are accepted; placement is not checked. Behavior change in the forward: a
-  forward graph whose seed or offset has another data type (including an unset type that resolves to a floating
-  I/O type), more than one element, or a rank outside 1 to 4 now fails `validate()` with `INVALID_VALUE`
-  (`TestSdpaFwdNode.PreValidateSeedOffsetShapeAndType`).
+  pass-by-value and device tensors are accepted; placement is not checked. Forward `validate()` does not apply
+  this check: with `dropout_probability` above 0 it requires both tensors and checks nothing about their data
+  type, shape or placement.
 - **Contract:** cuDNN's documented types and placement. The shape rule is relaxed from `(1,1,1,1)` to "all dims 1,
   rank 1 to 4" because `TensorAttributes::set_value` and cuDNN's scalar constructor produce rank 1. Listed in
   `KNOWN_DIVERGENCES.md`.

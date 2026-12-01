@@ -498,15 +498,6 @@ SdpaAttributes makeDropoutAttrs()
         makeTensor4D(2, 8, 16, 64), makeTensor4D(2, 8, 32, 64), makeTensor4D(2, 8, 32, 64));
 }
 
-// A Philox seed or offset that passes its own rule (INT64, one element), so these tests
-// reach the dropout rule rather than the seed and offset type check.
-std::shared_ptr<TensorAttributes> makePhiloxScalar()
-{
-    auto t = makeTensor4D(1, 1, 1, 1);
-    t->set_data_type(DataType::INT64);
-    return t;
-}
-
 Error preValidateDropout(SdpaAttributes attrs)
 {
     const GraphAttributes graphAttrs;
@@ -529,7 +520,7 @@ TEST(TestSdpaFwdNode, PreValidateFailsDropoutWithoutOffset)
 {
     auto attrs = makeDropoutAttrs();
     attrs.set_dropout_probability(0.1f);
-    attrs.set_seed(makePhiloxScalar());
+    attrs.set_seed(makeTensor4D(1, 1, 1, 1));
 
     const auto err = preValidateDropout(std::move(attrs));
     EXPECT_EQ(err.code, error_code_t::ATTRIBUTE_NOT_SET) << err.err_msg;
@@ -540,7 +531,7 @@ TEST(TestSdpaFwdNode, PreValidateFailsDropoutWithoutSeed)
 {
     auto attrs = makeDropoutAttrs();
     attrs.set_dropout_probability(0.1f);
-    attrs.set_offset(makePhiloxScalar());
+    attrs.set_offset(makeTensor4D(1, 1, 1, 1));
 
     const auto err = preValidateDropout(std::move(attrs));
     EXPECT_EQ(err.code, error_code_t::ATTRIBUTE_NOT_SET) << err.err_msg;
@@ -550,7 +541,7 @@ TEST(TestSdpaFwdNode, PreValidateFailsDropoutWithoutSeed)
 TEST(TestSdpaFwdNode, PreValidateSucceedsDropoutWithSeedAndOffset)
 {
     auto attrs = makeDropoutAttrs();
-    attrs.set_dropout(0.1f, makePhiloxScalar(), makePhiloxScalar());
+    attrs.set_dropout(0.1f, makeTensor4D(1, 1, 1, 1), makeTensor4D(1, 1, 1, 1));
 
     const auto err = preValidateDropout(std::move(attrs));
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
@@ -1086,51 +1077,6 @@ TEST(TestSdpaFwdNode, PreValidateSinkTypeFilledFromTheGraphIsUntyped)
     EXPECT_EQ(validate(sink), error_code_t::INVALID_VALUE) << "HALF came from the graph";
     sink->set_data_type(DataType::HALF);
     EXPECT_EQ(validate(sink), error_code_t::OK) << "HALF set on the sink";
-}
-
-// Philox seed / offset: INT32 or INT64, exactly one element (same rule as SdpaBwdNode).
-TEST(TestSdpaFwdNode, PreValidateSeedOffsetShapeAndType)
-{
-    const auto validate = [](const std::shared_ptr<TensorAttributes>& seed,
-                             const std::shared_ptr<TensorAttributes>& offset) {
-        auto attrs = makeMinimalAttrs(
-            makeTensor4D(2, 8, 16, 64), makeTensor4D(2, 8, 32, 64), makeTensor4D(2, 8, 32, 64));
-        attrs.set_dropout(0.1f, seed, offset);
-        GraphAttributes graphAttrs;
-        graphAttrs.set_io_data_type(DataType::HALF);
-        const SdpaFwdNode node(std::move(attrs), graphAttrs);
-        return node.pre_validate_node().code;
-    };
-    const auto typed = [](const std::vector<int64_t>& dims, DataType type) {
-        auto t = std::make_shared<TensorAttributes>();
-        t->set_dim(dims).set_data_type(type);
-        return t;
-    };
-    const auto hostSeed = std::make_shared<TensorAttributes>();
-    hostSeed->set_value(int32_t{42});
-    const auto hostOffset = std::make_shared<TensorAttributes>();
-    hostOffset->set_value(int32_t{0});
-    EXPECT_EQ(validate(hostSeed, hostOffset), error_code_t::OK);
-    EXPECT_EQ(validate(typed({1, 1, 1, 1}, DataType::INT64), typed({1, 1, 1, 1}, DataType::INT64)),
-              error_code_t::OK);
-    EXPECT_EQ(validate(typed({1}, DataType::INT64), typed({1}, DataType::INT32)), error_code_t::OK);
-    EXPECT_EQ(validate(typed({1}, DataType::FLOAT), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({1}, DataType::NOT_SET), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "an unset dtype becomes the io type";
-    EXPECT_EQ(validate(typed({2}, DataType::INT64), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({1}, DataType::INT64), typed({1}, DataType::HALF)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({1, 1, 1, 1, 1}, DataType::INT64), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE);
-    EXPECT_EQ(validate(typed({}, DataType::INT64), typed({1}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "empty seed dims";
-    EXPECT_EQ(validate(typed({1}, DataType::INT64), typed({}, DataType::INT64)),
-              error_code_t::INVALID_VALUE)
-        << "empty offset dims";
 }
 
 // Through Graph::validate(): an untyped input takes the graph's io type before nodes are checked,

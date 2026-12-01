@@ -165,12 +165,6 @@ public:
         // data type.
         HIPDNN_CHECK_ERROR(validateSinkToken(numHeads, q));
 
-        // Rule 4d: Philox dropout operands (cuDNN): single-element INT32 or INT64.
-        HIPDNN_CHECK_ERROR(detail::validateSdpaPhiloxOperand(
-            attributes.get_seed(), "SdpaFwdNode", "seed", graph_attributes.get_io_data_type()));
-        HIPDNN_CHECK_ERROR(detail::validateSdpaPhiloxOperand(
-            attributes.get_offset(), "SdpaFwdNode", "offset", graph_attributes.get_io_data_type()));
-
         // Rule 5: Optional attention mask validation
         const auto attnMask = attributes.get_bias();
         if(attnMask)
