@@ -326,6 +326,36 @@ void CpuPoolingBackward(const PoolCase& c,
                             (b * ch + o) * plane + (d * in[1] + h) * in[2] + v)]);
 }
 
+// MIOpen's mask index: where each window's maximum sits inside the window, (kd * Kh + kh) * Kw +
+// kw, in the logical order of the output. A window with no maximum would store 0, but every
+// window these cases use has an element in bounds, and the input holds only non-negative values.
+template <class T>
+std::vector<std::int64_t> CpuMaskIndex(const PoolCase& c, const tensor<T>& x, const tensor<T>& y)
+{
+    const Triple k = SpatialParams(c.window, 1);
+    const Triple p = SpatialParams(c.pads, 0);
+    const Triple s = SpatialParams(c.strides, 1);
+    std::vector<std::int64_t> index;
+    ForEachWindow(c, x, y, [&](const Window& w) {
+        float best         = -FLT_MAX;
+        std::int64_t where = 0;
+        for(const auto& tap : w.taps)
+        {
+            const float v = static_cast<float>(At(x, w.n, w.c, tap[0], tap[1], tap[2]));
+            if(v > best)
+            {
+                best                  = v;
+                const std::int64_t kd = tap[0] - (w.od * s[0] - p[0]);
+                const std::int64_t kh = tap[1] - (w.oh * s[1] - p[1]);
+                const std::int64_t kw = tap[2] - (w.ow * s[2] - p[2]);
+                where                 = (kd * k[1] + kh) * k[2] + kw;
+            }
+        }
+        index.push_back(where);
+    });
+    return index;
+}
+
 // ---------------------------------------------------------------------------
 // The problem on the GPU
 
@@ -774,6 +804,67 @@ TEST(GPU_HipdnnShimPoolIndex_FP32, MixedRoutesMatchCpuReference)
             }
         }
     }
+}
+
+// Mask mode, the 2-D default, is the one index format MIOpen serves and the forwarded path does
+// not (K1). This pins what MIOpen writes, so that serving it later has a format to match. It
+// calls MIOpen's own descriptor, so it runs the same in both modes. MIOpen has no 3-D backward
+// for a mask index, so 3-D checks the forward index only.
+TEST(GPU_HipdnnShimPoolIndex_FP32, NativeMaskIndexMatchesCpuReference)
+{
+    for(const auto& problem : {SmallCase(), SmallCase3D()})
+    {
+        const bool is_2d = problem.dims.size() == 4;
+        for(const auto type : {miopenIndexUint8, miopenIndexUint32})
+        {
+            SCOPED_TRACE(std::string(is_2d ? "2d-" : "3d-") + IndexName(type));
+            PoolData<float> d;
+            ASSERT_NO_FATAL_FAILURE(d.Init(problem, type, miopenPoolingWorkspaceIndexMask));
+            const auto fwd = d.Forward(Route::Native, true);
+            ASSERT_EQ(fwd.status, miopenStatusSuccess) << fwd.message << '\n' << fwd.logged;
+
+            tensor<float> reference_y{d.y.desc};
+            std::vector<std::int64_t> image_index;
+            CpuPoolingForward(problem, d.x, reference_y, &image_index);
+            ASSERT_NO_FATAL_FAILURE(ExpectSameValues(reference_y, d.y, "pooling result"));
+            ASSERT_NO_FATAL_FAILURE(ExpectIndexMatches(CpuMaskIndex(problem, d.x, reference_y),
+                                                       d.Index(image_index.size()),
+                                                       "mask index"));
+            if(!is_2d)
+                continue;
+
+            // Backward reads the mask index, and the gradient is the same as in image mode.
+            const auto bwd = d.Backward(Route::Native);
+            ASSERT_EQ(bwd.status, miopenStatusSuccess) << bwd.message << '\n' << bwd.logged;
+            tensor<float> reference_dx{d.dx.desc};
+            CpuPoolingBackward(problem, d.x, d.dy, image_index, reference_dx);
+            ASSERT_NO_FATAL_FAILURE(ExpectSameValues(reference_dx, d.dx, "pooling gradient"));
+        }
+    }
+}
+
+// A declined call must leave y, dx and the workspace as they were: a native backward that read a
+// workspace the forwarded call had half written would add gradients to the wrong pixels. Init
+// fills each with a value no result has.
+TEST(GPU_HipdnnShimPoolDeclined_FP32, DeclinedMaskCallWritesNothing)
+{
+    if(!hs::ForwardingEnabled())
+        return;
+
+    PoolData<float> d;
+    ASSERT_NO_FATAL_FAILURE(d.Init(SmallCase(), miopenIndexUint8, miopenPoolingWorkspaceIndexMask));
+
+    hs::ExpectDeclinedBecause(d.Forward(Route::Public, true), "mask mode");
+    for(const float value : d.y.data)
+        ASSERT_EQ(value, 777.0f) << "a declined forward wrote y";
+    for(const auto byte : d.ws.template Read<std::vector<std::uint8_t>>())
+        ASSERT_EQ(byte, 0x5a) << "a declined forward wrote the workspace";
+
+    hs::ExpectDeclinedBecause(d.Backward(Route::Public), "mask mode");
+    for(const float value : d.dx.data)
+        ASSERT_EQ(value, 123.0f) << "a declined backward wrote dx";
+    for(const auto byte : d.ws.template Read<std::vector<std::uint8_t>>())
+        ASSERT_EQ(byte, 0x5a) << "a declined backward wrote the workspace";
 }
 
 // ---------------------------------------------------------------------------
