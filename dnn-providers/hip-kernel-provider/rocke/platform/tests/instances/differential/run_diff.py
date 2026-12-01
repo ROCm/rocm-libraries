@@ -235,10 +235,12 @@ FAMILY_MAX_CFG = {
     "gemm_vp_pro2": 4096,
     "gemm_vp_sk": 512,
     "gfx1250_lowering": 512,
+    "gett_f64_pack": 1024,
+    "tensor_gett_aot": 512,
 }
-# Families whose every config must be compared: the GEMM kernel sets hipTensor's kernel pack
-# ships whole. Reaching the cap before the emitters' end record is an incomplete batch for
-# them (raise the cap), not a sampled family.
+# Families whose every config must be compared: the kernel sets of hipTensor's kernel pack and
+# JIT, which the pack ships whole. Reaching the cap before the emitters' end record is an
+# incomplete batch for them (raise the cap), not a sampled family.
 EXHAUSTIVE_FAMILIES = frozenset(
     {
         "gemm_vp_h16",
@@ -248,6 +250,9 @@ EXHAUSTIVE_FAMILIES = frozenset(
         "gemm_vp_pro",
         "gemm_vp_pro2",
         "gemm_vp_sk",
+        "gett_f64_pack",
+        "tensor_gett_aot",
+        "tensor_pack",
     }
 )
 TIMEOUT = 120  # seconds per emitter invocation
