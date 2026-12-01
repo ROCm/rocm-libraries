@@ -57,6 +57,9 @@ Notes
     numDims = 2 (mono), so only mono is modelled.
   - Only each sample's length is written here; the destination past it is
     not modelled.
+  - REFLECT reads src[1] with no length check, as both kernels do, so
+    it is undefined for length < 2. The model agreeing with the kernel there
+    validates nothing; the tests' lengths are all well above 2.
 */
 
 inline double pre_emphasis_border(const Rpp32f* sample, RpptAudioBorderType border) {
