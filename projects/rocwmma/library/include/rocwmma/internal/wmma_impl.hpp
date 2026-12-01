@@ -64,7 +64,8 @@ namespace rocwmma
                                             Constants::AMDGCN_ARCH_ID_GFX1171,
                                             Constants::AMDGCN_ARCH_ID_GFX1200,
                                             Constants::AMDGCN_ARCH_ID_GFX1201,
-                                            Constants::AMDGCN_ARCH_ID_GFX1250> && Cond>;
+                                            Constants::AMDGCN_ARCH_ID_GFX1250,
+                                            Constants::AMDGCN_ARCH_ID_GFX1251> && Cond>;
 
         // Enabler for all of gfx11 and gfx12
         template <uint32_t TargetId, bool Cond = true>
@@ -83,7 +84,8 @@ namespace rocwmma
                                             Constants::AMDGCN_ARCH_ID_GFX1171,
                                             Constants::AMDGCN_ARCH_ID_GFX1200,
                                             Constants::AMDGCN_ARCH_ID_GFX1201,
-                                            Constants::AMDGCN_ARCH_ID_GFX1250> && Cond>;
+                                            Constants::AMDGCN_ARCH_ID_GFX1250,
+                                            Constants::AMDGCN_ARCH_ID_GFX1251> && Cond>;
 
         /*! \class amdgcn_wmma
         *  \brief  Builtin wrapper for wmma instructions
@@ -754,7 +756,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -785,7 +788,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
             constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
@@ -943,7 +947,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -974,7 +979,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
             constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
@@ -1132,7 +1138,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1163,7 +1170,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
             constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
@@ -1321,7 +1329,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1352,7 +1361,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
             constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
@@ -1406,7 +1416,8 @@ namespace rocwmma
                            2u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
             constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
@@ -1439,7 +1450,8 @@ namespace rocwmma
                            4u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
             constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
@@ -1468,6 +1480,85 @@ namespace rocwmma
                                                              (bool)ReuseB)};
                 return result;
             }
+        };
+
+        // f64: pad partial fragments to native K=4; larger K repeats K=4 operations.
+        template <uint32_t GfxTargetId>
+        struct amdgcn_wmma<float64_t,
+                           float64_t,
+                           float64_t,
+                           16u,
+                           16u,
+                           2u,
+                           GfxTargetId,
+                           enable_target_id_t<GfxTargetId,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
+        {
+            // Packed register types
+            using ARegsT = VRegF64x1;
+            using BRegsT = VRegF64x1;
+            using CRegsT = AccRegF64x8;
+            using DRegsT = AccRegF64x8;
+
+            using PaddedFwd
+                = amdgcn_wmma<float64_t, float64_t, float64_t, 16u, 16u, 4u, GfxTargetId>;
+
+            ROCWMMA_DEVICE static inline auto
+                exec(ARegsT const& regsA, BRegsT const& regsB, CRegsT const& regsC) -> DRegsT
+            {
+                return PaddedFwd::exec(concat(regsA, ARegsT{0}), concat(regsB, BRegsT{0}), regsC);
+            }
+        };
+
+        template <uint32_t GfxTargetId>
+        struct amdgcn_wmma<float64_t,
+                           float64_t,
+                           float64_t,
+                           16u,
+                           16u,
+                           4u,
+                           GfxTargetId,
+                           enable_target_id_t<GfxTargetId,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
+        {
+            constexpr static WmmaInputModifiers InputAMod = WmmaInputModifiers::NONE;
+            constexpr static WmmaInputModifiers InputBMod = WmmaInputModifiers::NONE;
+            constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
+            constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
+            constexpr static WmmaCtrlFlags ReuseB = WmmaCtrlFlags::NO_REUSE;
+
+            // Packed register types
+            using ARegsT = VRegF64x2;
+            using BRegsT = VRegF64x2;
+            using CRegsT = AccRegF64x8;
+            using DRegsT = AccRegF64x8;
+
+#if __has_builtin(__builtin_amdgcn_wmma_f64_16x16x4_f64)
+            ROCWMMA_DEVICE static inline auto
+                exec(ARegsT const& regsA, BRegsT const& regsB, CRegsT const& regsC) -> DRegsT
+            {
+                DRegsT result;
+                to_native_vector(result)
+                    = {__builtin_amdgcn_wmma_f64_16x16x4_f64((bool)InputAMod,
+                                                             to_native_vector(regsA),
+                                                             (bool)InputBMod,
+                                                             to_native_vector(regsB),
+                                                             (int16_t)InputCMod,
+                                                             to_native_vector(regsC),
+                                                             (bool)ReuseA,
+                                                             (bool)ReuseB)};
+                return result;
+            }
+#else
+            // Keep register traits visible during host compilation, where this
+            // device builtin is unavailable even with a supporting compiler.
+            static_assert(!ROCWMMA_ARCH_GFX1251
+                              || GfxTargetId != Constants::AMDGCN_ARCH_ID_GFX1251,
+                          "gfx1251 FP64 WMMA requires compiler support for "
+                          "__builtin_amdgcn_wmma_f64_16x16x4_f64");
+            ROCWMMA_DEVICE static inline auto
+                exec(ARegsT const& regsA, BRegsT const& regsB, CRegsT const& regsC) -> DRegsT;
+#endif
         };
 
         // int8
@@ -1550,7 +1641,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1580,7 +1672,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1610,7 +1703,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -1726,7 +1820,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::UNSIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1756,7 +1851,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::UNSIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1786,7 +1882,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::UNSIGNED;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -1906,7 +2003,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1937,7 +2035,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -1968,7 +2067,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2012,7 +2112,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2056,7 +2157,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2087,7 +2189,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2118,7 +2221,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2170,7 +2274,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2296,7 +2401,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2327,7 +2433,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2358,7 +2465,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2402,7 +2510,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2446,7 +2555,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2477,7 +2587,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2508,7 +2619,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2560,7 +2672,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2657,7 +2770,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2688,7 +2802,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2719,7 +2834,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2763,7 +2879,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2807,7 +2924,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2838,7 +2956,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -2869,7 +2988,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -2921,7 +3041,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -3017,7 +3138,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -3048,7 +3170,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -3079,7 +3202,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -3123,7 +3247,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -3167,7 +3292,8 @@ namespace rocwmma
                            16u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -3198,7 +3324,8 @@ namespace rocwmma
                            32u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaCtrlFlags InputSign = WmmaCtrlFlags::SIGNED;
             constexpr static WmmaCtrlFlags AccumBits = WmmaCtrlFlags::LOW;
@@ -3229,7 +3356,8 @@ namespace rocwmma
                            64u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
@@ -3281,7 +3409,8 @@ namespace rocwmma
                            128u,
                            GfxTargetId,
                            enable_target_id_t<GfxTargetId,
-                                              Constants::AMDGCN_ARCH_ID_GFX1250>>
+                                              Constants::AMDGCN_ARCH_ID_GFX1250,
+                                              Constants::AMDGCN_ARCH_ID_GFX1251>>
         {
             constexpr static WmmaInputModifiers InputCMod = WmmaInputModifiers::NONE;
             constexpr static WmmaCtrlFlags ReuseA = WmmaCtrlFlags::NO_REUSE;
