@@ -1294,8 +1294,8 @@ def _fwd_wide_default(
     arch: str,
 ) -> bool:
     """Whether a forward kernel is a plain-loop TF32 256 x 256 default-epilogue
-    kernel that gets the filter pre-split twins (with and without the
-    register-prefetch loop).
+    kernel that gets the filter pre-split twins (plain, register-prefetch
+    loop, and that loop with the uniform reduction decode).
 
     The 256 x 256 tiles have no cshuffle form (its C tile does not fit the
     LDS), so :func:`_fwd_store_variants` built no twins for them; on the
@@ -1333,12 +1333,17 @@ def _fwd_store_variants(
     of the wide 32-deep tiles (``_fwd_pgr_unroll``): the overlapped loop that
     splits the next tile under the current tile's MFMAs. The TF32 256 x 256
     default-epilogue kernels get only the filter pre-split twins of the plain
-    and the register-prefetch loop (:func:`_fwd_wide_default`).
+    and the register-prefetch loop, with and without the uniform reduction
+    decode (:func:`_fwd_wide_default`).
     """
     if async_dma:
         return []
     if _fwd_wide_default(mma_family, dtype_a, epilogue, vec_ab, unroll_k, tile, arch):
-        return _fwd_gps_twins([{}, dict(prefetch_global_regs=True)])
+        pgr = [
+            dict(prefetch_global_regs=True),
+            dict(prefetch_global_regs=True, uniform_k_decode=True),
+        ]
+        return _fwd_gps_twins([{}] + pgr)
     if not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
         return []
     out = []

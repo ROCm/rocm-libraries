@@ -603,13 +603,19 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
             and j.identity.vector_size_a == 4
         ]
         self.assertTrue(plain)
-        want = {replace(i, tf32_global_presplit_b=True) for i in plain} | {
-            replace(i, tf32_global_presplit_b=True, prefetch_global_regs=True)
+        want = {
+            replace(i, tf32_global_presplit_b=True, **extra)
             for i in plain
+            for extra in (
+                {},
+                {"prefetch_global_regs": True},
+                {"prefetch_global_regs": True, "uniform_k_decode": True},
+            )
         }
         # The 256 x 256 tiles have no cshuffle form: the default-epilogue
-        # plain-loop kernels get the filter pre-split twins of the plain and
-        # the register-prefetch loop, and no other variant.
+        # plain-loop kernels get the filter pre-split twins of the plain loop
+        # and of the register-prefetch loop (with and without the uniform
+        # reduction decode), and no other variant.
         twins = {j.identity for j in jobs if j.identity not in set(plain)}
         twins -= {
             j.identity
