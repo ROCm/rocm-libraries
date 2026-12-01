@@ -541,23 +541,36 @@ void checkLayout(const char* operation,
 }
 
 // Backward data and backward weights share every rule; they differ only in the roles of the three
-// tensors, which `operation` and the tensor names carry into the reasons.
+// tensors, which `operation` and the tensor names carry into the reasons. `grouped` is whether the
+// input and weight channel counts differ.
 void checkBackwardTensors(const char* operation,
                           const TensorInfo& a,
                           const TensorInfo& b,
-                          const TensorInfo& c)
+                          const TensorInfo& c,
+                          bool grouped)
 {
     checkDataType(operation, a, b, c);
     checkLayout(operation, a, b, c);
 
-    // Packing. For channels-last tensors with padded (non-packed) strides MIOpen returns wrong
-    // output (values up to 1e38, infinities, NaN). Channels-first non-packed tensors are computed
-    // correctly, so unlike forward this declines only a tensor that is both non-packed and
-    // channels-last. A non-packed tensor is classified by stride order and so carries at most one
-    // layout bit; a packed tensor never triggers this rule. Workaround tracked by ALMIOPEN-3301;
-    // remove it when the MIOpen defect ALMIOPEN-3300 is fixed.
+    // Packing. In a grouped convolution MIOpen's naive solvers (ConvDirectNaiveConvBwd and
+    // ConvDirectNaiveConvWrw) take the group stride as the batch stride over the group count. A
+    // non-packed tensor then gets wrong values in every group but the first, and a non-packed dx
+    // is written outside its logical extent.
+    //
+    // For channels-last tensors with padded (non-packed) strides MIOpen returns wrong
+    // output (values up to 1e38, infinities, NaN). Channels-first non-packed tensors of an
+    // ungrouped convolution are computed correctly, so otherwise this declines only a tensor that
+    // is both non-packed and channels-last. A non-packed tensor is classified by stride order and
+    // so carries at most one layout bit; a packed tensor never triggers this rule. Workaround
+    // tracked by ALMIOPEN-3301; remove it when the MIOpen defect ALMIOPEN-3300 is fixed.
     for(const TensorInfo* tensor : {&a, &b, &c})
     {
+        if(!tensor->packed && grouped)
+        {
+            decline(std::string(operation) + ": tensor " + tensor->name
+                    + " is not packed; a grouped convolution needs " + tensorNames(a, b, c)
+                    + " packed");
+        }
         if(!tensor->packed && (tensor->layoutMask & LAYOUT_CHANNELS_LAST) != 0U)
         {
             decline(std::string(operation) + ": tensor " + tensor->name
@@ -789,7 +802,8 @@ void validateConvBwdDataIoTensors(const TensorAttributes& dy,
     const TensorInfo wInfo = readTensor(BWD_DATA_OPERATION, "w", w);
     const TensorInfo dxInfo = readTensor(BWD_DATA_OPERATION, "dx", dx);
 
-    checkBackwardTensors(BWD_DATA_OPERATION, dyInfo, wInfo, dxInfo);
+    checkBackwardTensors(
+        BWD_DATA_OPERATION, dyInfo, wInfo, dxInfo, dxInfo.dims[1] != wInfo.dims[1]);
 }
 
 void validateConvWrwIoTensors(const TensorAttributes& x,
@@ -800,7 +814,7 @@ void validateConvWrwIoTensors(const TensorAttributes& x,
     const TensorInfo dyInfo = readTensor(WRW_OPERATION, "dy", dy);
     const TensorInfo dwInfo = readTensor(WRW_OPERATION, "dw", dw);
 
-    checkBackwardTensors(WRW_OPERATION, xInfo, dyInfo, dwInfo);
+    checkBackwardTensors(WRW_OPERATION, xInfo, dyInfo, dwInfo, xInfo.dims[1] != dwInfo.dims[1]);
 }
 
 void validateConvBwdDataSize(const TensorAttributes& dy, const TensorAttributes& dx)
