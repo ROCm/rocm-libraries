@@ -5019,6 +5019,13 @@ class KernelWriterAssembly(KernelWriter):
       module.add(DSInit(tmp, kernel["NumThreads"], kernel["LdsNumBytes"], self.consts.initLdsValue))
       self.vgprPool.checkIn(tmp.idx)
 
+    # [A] prologue logical-IR flip (P3-18): the kernarg s_load (SMemLoadInstruction)
+    # is built in C++ by the ArgumentLoader, so it does not pass through the ir facade
+    # _MIGRATED dispatch that this region's SALU use; flip it on the built tree here.
+    # No-op off gfx1250+trial and on subtile (maybe_logical_leaf self-gates; this method
+    # is subtile-guarded by its @_logical_region_method decorator, which skips the region).
+    self._flipKernArgLoadsToLeaves(module)
+
     return module
 
   def extractPackedCoord1ToRowStart(self, kernel, packedC1, packedCoordVgpr, storeChar):
@@ -25254,6 +25261,28 @@ class KernelWriterAssembly(KernelWriter):
       elif isinstance(item, BranchInstruction) or (skipExtra and isinstance(item, skipExtra)):
         continue
       elif isinstance(item, _LogicalFlipInstruction):
+        module.setItem(idx, maybe_logical_leaf(item))
+
+  def _flipKernArgLoadsToLeaves(self, module):
+    """[A] prologue logical-IR flip (P3-18): convert kernarg s_load
+    (SMemLoadInstruction) to LogicalLeaf by walking the built prologue tree.
+
+    Unlike this region's SALU (which flip through the ir facade _MIGRATED dispatch at
+    construction time), the kernarg loads are built in C++ by ArgumentLoader
+    (loadKernArg / loadAllKernArg -> make_shared<SLoadB{32,64,128,256,512}>), so they
+    reach Python already constructed and must be flipped here on the tree. Only
+    SMemLoadInstruction is touched: the SALU are already leaves (dispatched), and
+    branches / labels / s_setreg / s_waitcnt / s_nop stay rocisa. s_load carries no
+    post-construction state (its smem offset is set at construction; the lgkmcnt wait
+    is a separate SWaitCnt), so eager flip is byte-identical to the lazy converter.
+    maybe_logical_leaf self-gates (gfx1250 + active region + trial, subtile disabled),
+    so this is a no-op off the migration path. The 0x100 preload padding counter reads
+    each item via sched_rocisa_view (P3-17), so it still counts a flipped s_load as 2
+    dwords -- code size stays exact."""
+    for idx, item in enumerate(module.items()):
+      if isinstance(item, Module):
+        self._flipKernArgLoadsToLeaves(item)
+      elif isinstance(item, SMemLoadInstruction):
         module.setItem(idx, maybe_logical_leaf(item))
 
   def _activationAssignGpr(self, activation, actModule, tmpVgpr, tmpSgpr):
