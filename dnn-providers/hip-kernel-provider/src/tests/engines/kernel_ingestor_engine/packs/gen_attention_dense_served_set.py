@@ -10,7 +10,8 @@ exclusion both arches share, then ``candidateReadsStrides``, one function per ar
 decides from the full spec (``kernels.<arch>.attention_dense.body_serves_strides``). This
 script asks rocKE, for the engine's census to compare.
 
-    gfx950=PATH gfx942=PATH      each PATH the arch's shipped ``*_attention_dense.kdp.json``
+    gfx950=PATH gfx942=PATH      each PATH a shipped ``*_attention_dense.kdp.json`` of the arch (one
+                                 argument per pack: the home catalog and its ALiBi satellite)
 
 Rows, one per line, ``{arch, kernel, variant, {overrides}, served}``:
 
@@ -38,7 +39,7 @@ provider root:
 
     cd rocke/library && PYTHONPATH=.:../platform/python ROCKE_BACKEND=python python3 \
         ../../src/tests/engines/kernel_ingestor_engine/packs/gen_attention_dense_served_set.py \
-        gfx950=<gfx950 kdp> gfx942=<gfx942 kdp>
+        gfx950=<gfx950 kdp> gfx950=<gfx950 ALiBi kdp> gfx942=<gfx942 kdp> gfx942=<gfx942 ALiBi kdp>
 """
 
 import importlib
