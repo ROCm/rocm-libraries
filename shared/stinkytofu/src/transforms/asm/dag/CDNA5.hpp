@@ -689,10 +689,10 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // VALU remained to fill the gap.
     int pendingFillerVNops_ = 0;
 
-    // VGPR-MSB bank currently in effect (mirrors InsertVgprMsbPass); updated on
-    // issue, reset per region. pickFreeBest prefers a free candidate matching it.
-    // -1 = unknown.
-    int currentMsb_ = -1;
+    // VGPR-MSB bank word in effect, on the tracker InsertVgprMsbPass emits by;
+    // stepped on issue, reset per region. pickFreeBest prefers a free candidate
+    // that needs no new setter.
+    VgprMsbTracker msbTracker_;
 
     // Region ds_read totals: the relief paces against cumulative progress, so it needs the
     // region's totals as well as what has issued so far.
@@ -748,6 +748,31 @@ class CDNA5ReadyQueue : public ReadyQueue {
     // before stages; it can keep the last ds_load's issue floor, but cannot also
     // promise this barrier's drain.
     std::unordered_set<const StinkyInstruction*> barrierDrainDropped_;
+    // Before barriers of a resolved exclusive overlap (gap or proportional) whose after group
+    // gates a tensor_load, each mapped to what the resolver orders in front of it: the after
+    // barriers and their tensor_loads (barrierAfter -> tensor_load -> barrierBefore).
+    // See waitDrainsWmmaQueue().
+    std::unordered_map<const StinkyInstruction*, std::vector<const StinkyInstruction*>>
+        beforeOverlapPrereqs_;
+    // Barriers and tensor_loads scheduled so far in this region. The resolver's order is only a
+    // request (a cycle-forming hard constraint is dropped), so a prerequisite above counts once it
+    // is here.
+    std::unordered_set<const StinkyInstruction*> issuedBarriersAndTensorLoads_;
+    // Whether issuing this barrier wait takes the WMMA queue as empty. The stall in front of a
+    // wait (s_wait_dscnt / s_wait_tensorcnt, inserted after scheduling, not simulated) is assumed
+    // to let the queued WMMAs finish. The exception is a policy, not a hardware claim: an
+    // exclusive overlap means the region is short of WMMAs, so after the before wait the stage's
+    // ds loads are spread first (priority chain, L5 over L4) and the queue is kept so no refill
+    // goes ahead of them. It applies only when the planned layout happened: the after barriers and
+    // their tensor_loads issued in front of the wait. Every other wait drains the queue.
+    bool waitDrainsWmmaQueue(const StinkyInstruction& wait) const {
+        const auto it = beforeOverlapPrereqs_.find(&wait);
+        if (it == beforeOverlapPrereqs_.end()) return true;
+        return !std::all_of(it->second.begin(), it->second.end(),
+                            [&](const StinkyInstruction* prereq) {
+                                return issuedBarriersAndTensorLoads_.count(prereq) != 0;
+                            });
+    }
     // The drain the pacer keeps in front of `barrier`: its planned B, or the ds credit lifetime in
     // WMMA windows for a barrier with no after threshold.
     int barrierDrain(const StinkyInstruction& barrier) const {
@@ -1140,6 +1165,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
                           << " queuedCover=" << queuedCoverCycles() << "\n";
         });
         if (waitAlu_) waitAlu_->commit(inst);
+        if (isBarrier(inst) || isTensorLoad(inst)) issuedBarriersAndTensorLoads_.insert(&inst);
         const auto nodeIt = regionNodeId_.find(&inst);
         if (nodeIt != regionNodeId_.end()) {
             const unsigned id = nodeIt->second;
@@ -1342,8 +1368,8 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     touchOperands(*node->inst);
     modelInstIssue(*node->inst);
     stampDataReady(*node->inst);
-    // Advance the tracked MSB bank; ops with no opinion (-1) leave it unchanged.
-    if (node->requiredMsb != -1) currentMsb_ = node->requiredMsb;
+    // Advance the tracked MSB word; ops with no opinion leave it unchanged.
+    msbTracker_.step(node->msbRequirement);
     if (deferHeadBalanceThisRegion_) deferFirstHeadWmmaActive_ = false;
     return node;
 }
@@ -1564,10 +1590,11 @@ DAGNode* CDNA5ReadyQueue::pickFreeBest(const ReadySetByDAGid& queue, int* outWai
         if (wait > 0 && (!allowHiddenStall || !(hiddenInWindow || hiddenBeforeFirstWmma))) continue;
         const int elapse = nodeElapseKey(n);
         // MSB bank affinity: a tiebreak BELOW the free/hazard tier and ABOVE elapse
-        // — prefer a same-bank candidate to avoid an s_set_vgpr_msb switch. Inert
-        // when currentMsb_ == -1 (nothing matches), so unchanged behavior until a
-        // real tie.
-        const int aff = (n->requiredMsb != -1 && n->requiredMsb == currentMsb_) ? 1 : 0;
+        // — prefer a candidate that needs no new s_set_vgpr_msb: the word in force
+        // serves it, or the last setter can take its banks. Inert while no word is
+        // known (nothing is served), so unchanged behavior until a real tie.
+        const int aff =
+            (n->msbRequirement.needed() && !msbTracker_.needsSetter(n->msbRequirement)) ? 1 : 0;
         // Producer first: the earlier its need-by window, the sooner it goes.
         const int needBy = n->id < needByWindow_.size() ? needByWindow_[n->id] : INT_MAX;
         // A filler whose s_wait_alu a later slot would drop ranks last (fillerYieldsSlot); then
@@ -1656,7 +1683,7 @@ DAGNode* CDNA5ReadyQueue::pickOneFromWMMA(DAGNode* pick) {
     // Dest data-ready was stamped by modelMatrixIssue. Record the timeline touch
     // for all operands.
     touchOperands(*node->inst);
-    if (node->requiredMsb != -1) currentMsb_ = node->requiredMsb;
+    msbTracker_.step(node->msbRequirement);
     stampPipeOpGates(*node->inst);
     return node;
 }
@@ -2925,9 +2952,8 @@ DAGNode* CDNA5ReadyQueue::pickOne() {
         }
         if (barrier) {
             modelInstIssue(*barrier->inst);
-            const bool queueReset = isBarrierWait(*barrier->inst);
-            // The stall in front of a barrier wait (s_wait_dscnt / s_wait_tensorcnt, not simulated)
-            // lets the queued WMMAs finish: take the WMMA queue as empty.
+            const bool queueReset =
+                isBarrierWait(*barrier->inst) && waitDrainsWmmaQueue(*barrier->inst);
             if (queueReset) resetActiveWindow();
             // This barrier may be opening a ds stage whose batches were counted from its planned
             // window. It can issue later than that (a predecessor was held, an SCC chain, an open
@@ -3196,8 +3222,11 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     // WMMA region still needs them, and a WMMA-free region defers a gated ds_load to its end.
     clock_ = 0;
     // Per-region: MSB state is not carried across a region boundary (side-effect
-    // cut).
-    currentMsb_ = -1;
+    // cut), under the pass's policy. Within a region a candidate is preferred
+    // when InsertVgprMsbPass would emit nothing before it. The pass keeps its
+    // word across a wait, store or barrier, so the first VGPR pick after such a
+    // cut is not steered; carrying the word here too would change schedules.
+    msbTracker_ = VgprMsbTracker(vgprMsbPolicyOf(getPassContext().getAsmCapsConfig()));
     // Clear per-region node ptr; it dangles into the previous region's freed
     // DAGNodeList.
     resetActiveWindow();
@@ -3304,7 +3333,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         bool afterWait = false;
         if (regionStart != blockBegin) {
             auto* prev = dyn_cast<StinkyInstruction>(std::prev(regionStart).getNodePtr());
-            afterWait = prev != nullptr && isBarrierWait(*prev);
+            afterWait = prev != nullptr && isBarrierWait(*prev) && waitDrainsWmmaQueue(*prev);
         }
         if (headerStart) headerFillPending_ = false;
         queueResetAtStart = headerStart || afterWait;
@@ -3324,6 +3353,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     barrierDsLoadCounts_.clear();
     barrierDrainWmmas_.clear();
     barrierDrainDropped_.clear();
+    beforeOverlapPrereqs_.clear();
+    issuedBarriersAndTensorLoads_.clear();
     if (hasWMMAInRegion_) {
         // Layer 1/3 (base merge):
         // Build one threshold map from two independent estimators:
@@ -3702,6 +3733,16 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                             requireOverlapOrdering(tensorLoad, dsLoad);
                     }
                     layer2BarrierOverlapCandidates_.push_back(std::move(overlapCandidate));
+
+                    if (!afterGroup.descendantLoads.empty()) {
+                        for (StinkyInstruction* barrierBefore : beforeGroup.barriers) {
+                            auto& prereqs = beforeOverlapPrereqs_[barrierBefore];
+                            prereqs.insert(prereqs.end(), afterGroup.barriers.begin(),
+                                           afterGroup.barriers.end());
+                            prereqs.insert(prereqs.end(), afterGroup.descendantLoads.begin(),
+                                           afterGroup.descendantLoads.end());
+                        }
+                    }
 
                     const bool demandFits =
                         totalNeeded + separationSlack < totalWmma &&
