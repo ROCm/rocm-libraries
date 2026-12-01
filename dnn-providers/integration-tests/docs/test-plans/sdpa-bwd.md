@@ -5,7 +5,7 @@
 > It links the RFC's sections directly; the [test-plans index](README.md) lists the plans. The generator
 > is the source of truth for counts and budgets: `generate_sdpa_bwd_bundles.py --bundle-dir
 > dnn-providers/integration-tests/integration-test-bundles --dry-run --report`
-> declares 5,081 cases, 4,964 written (quick 57, PR 1,204, nightly 945, full 2,758; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
+> declares 5,085 cases, 4,968 written (quick 57, PR 1,205, nightly 945, full 2,761; 4,456 of them from the Hugging Face census, §3.6) and 117 gated. The engine defects DEF-01 to DEF-08
 > (§4.2) are tracked under ALMIOPEN-3035: DEF-01 is ALMIOPEN-3036, DEF-02 ALMIOPEN-3037,
 > DEF-03 ALMIOPEN-3046, DEF-04 ALMIOPEN-3039, DEF-05 and DEF-08 ALMIOPEN-3038, DEF-06
 > ALMIOPEN-3043 and DEF-07 ALMIOPEN-3044.
@@ -747,17 +747,20 @@ probe) and PRB-G01 (Sq = Skv = 1). A third, PRB-R01 (p = 0), also
 runs at quick: both references model p = 0 as no dropout (SEM-015), so an accepting engine is
 checked against them.
 
+The attention-sink probes SK01 to SK04 (T25, T26) sit at PR, with the golden sink bundles of
+`standard/SdpaBackward/Golden/Sink`: each is a graph or golden-data case, and quick is paid for in every run of every tier.
+
 Cases generated (own level / cumulative):
 
 | Level | `Default` | Other topologies | Own | Cumulative | Claim | Probe | Regression | Distinct geometries |
 |---|---|---|---|---|---|---|---|---|
 | quick | 54 | 3 | **57** | 57 | 38 | 3 | 16 | 21 |
-| PR | 1,182 | 22 | **1,204** | 1,261 | 162 | 1,039 | 3 | 839 |
-| nightly | 898 | 47 | **945** | 2,206 | 161 | 784 | 0 | 479 |
-| full | 2,681 | 77 | **2,758** | 4,964 | 247 | 2,511 | 0 | 1,396 |
+| PR | 1,179 | 26 | **1,205** | 1,262 | 162 | 1,040 | 3 | 839 |
+| nightly | 898 | 47 | **945** | 2,207 | 161 | 784 | 0 | 479 |
+| full | 2,684 | 77 | **2,761** | 4,968 | 247 | 2,514 | 0 | 1,396 |
 
-Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 38, M 1,054,
-H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,693, H 4, X 7 (M includes the HF cases).
+Probes include the rejection probes (1, 16, 3, 1). By size class: quick S 31, H 26; PR S 42, M 1,051,
+H 112; nightly S 125, L 36, M 751, H 33; full S 54, M 2,696, H 4, X 7 (M includes the HF cases).
 2,476 distinct geometries in all.
 `--report` prints these counts; the measured run (§4.5) fixes them.
 
