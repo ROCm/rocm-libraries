@@ -195,6 +195,11 @@ void finalizeModel(Model& model)
             }
         }
     }
+    for(const int v : model.shapeTiers)
+    {
+        model.dead[static_cast<std::size_t>(model.sizeClassAxis)][static_cast<std::size_t>(v)]
+            = true;
+    }
 
     model.settingOfAxis.assign(n, -1);
     model.settingAxes.clear();

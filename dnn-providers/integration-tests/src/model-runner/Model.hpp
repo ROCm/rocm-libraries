@@ -128,6 +128,9 @@ struct Model
     std::vector<AxisGroup> groups;
     // The axis that the size classes form; -1 when the model has no size classes.
     int sizeClassAxis = -1;
+    // Size class axis values of the shape tiers S, H, M and L, in that order. Only G-POC puts a
+    // shape tier in a case. Empty when the model has no shape tiers.
+    std::vector<int> shapeTiers;
     std::vector<Variable> variables;
     std::vector<TensorDef> tensors;
     std::vector<Binding> bindings;
@@ -143,7 +146,8 @@ struct Model
     std::vector<int> topoOrder;
     std::vector<std::vector<int>> children;
     std::vector<std::vector<int>> rulesOfAxis;
-    // A dead value is forbidden by a one-term rule; no valid case holds it.
+    // The builder and the sampler never pick a dead value. A value is dead when a one-term rule
+    // forbids it, or when it is a shape tier.
     std::vector<std::vector<bool>> dead;
     std::vector<int> settingOfAxis;
     std::vector<std::vector<int>> settingAxes;

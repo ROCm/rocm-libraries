@@ -306,6 +306,14 @@ size_classes:
     - {id: medium, usage: rare, values: {B_many: "3", H_many: "16", S_many: "257", S_short: "129"}}
     - {id: large, usage: fringe, values: {B_many: "4", H_many: "32", S_many: "1024", S_short: "384"}}
 
+# Shape tiers. Only G-POC uses them: its rows hold the base size class, and each case takes one
+# shape tier. S is small, H puts odd sizes at tile edges, M has Llama 3 8B heads, L is longer.
+shape_tiers:
+  - {id: S, values: {B_many: "2", H_many: "8", S_many: "64", S_short: "32"}}
+  - {id: H, values: {B_many: "3", H_many: "8", S_many: "127", S_short: "65"}}
+  - {id: M, values: {B_many: "2", H_many: "32", S_many: "256", S_short: "128"}}
+  - {id: L, values: {B_many: "4", H_many: "8", S_many: "512", S_short: "256"}}
+
 # The Q and O data types form one setting.
 groups:
   - {id: dtype_combination, axes: [dtype_q, dtype_o]}
@@ -553,11 +561,11 @@ schema_exclusions:
   - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
 
 tiers:
-  quick: 300
-  standard: 1500
-  comprehensive: 5000
+  quick: 944
+  standard: 5598
+  comprehensive: 7636
   full: 12000
 
 generation:
   seed: 0
-  generator_version: 2
+  generator_version: 3

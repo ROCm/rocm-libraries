@@ -5,11 +5,15 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iostream>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -38,7 +42,8 @@ const char* const GENERATORS[] = {"plan", "poc", "random"};
 
 // Rules, a child axis, a group, size classes, a named base, variables, tensors and bindings.
 std::string modelText(const std::string& tiers
-                      = "{quick: 10, standard: 20, comprehensive: 30, full: 40}")
+                      = "{quick: 10, standard: 20, comprehensive: 30, full: 40}",
+                      const std::string& afterSizeClasses = "")
 {
     return std::string(R"MODEL(
 operation: Unit
@@ -67,6 +72,8 @@ size_classes:
   classes:
     - {id: small, usage: common, values: {S_many: "8"}}
     - {id: large, usage: fringe, values: {S_many: "64"}}
+)MODEL") + afterSizeClasses
+           + R"MODEL(
 groups:
   - {id: dtypes, axes: [dtype, dtype_out]}
 bases:
@@ -90,9 +97,9 @@ tensors:
 bindings:
   causal: {by: mask_kind, values: {causal: "true"}, default: "false"}
   rows: "S * H"
-tiers: )MODEL")
+tiers: )MODEL"
            + tiers + R"MODEL(
-generation: {seed: 7, generator_version: 2}
+generation: {seed: 7, generator_version: 3}
 )MODEL";
 }
 
@@ -396,6 +403,312 @@ TEST(TestModelRunnerGenerators, NamedBaseChangesTheListBase)
         mr::Case c;
         ASSERT_TRUE(masked->next(c));
         EXPECT_LE(mr::settingChanges(model, c, model.baseCase("masked")), 3u);
+    }
+}
+
+namespace
+{
+
+const char* const UNIT_TIERS = "{quick: 10, standard: 20, comprehensive: 30, full: 40}";
+
+const char* const SHAPE_TIERS = R"MODEL(shape_tiers:
+  - {id: S, values: {S_many: "8"}}
+  - {id: H, values: {S_many: "9"}}
+  - {id: M, values: {S_many: "16"}}
+  - {id: L, values: {S_many: "32"}}
+)MODEL";
+
+struct PocItem
+{
+    std::uint64_t key;
+    std::string phase;
+    mr::Case values;
+};
+
+std::vector<PocItem> pocStream(const mr::Model& model, int maxChanges)
+{
+    auto generator = mr::makePocGenerator(model, model.baseCase(), maxChanges);
+    std::vector<PocItem> out;
+    mr::Case c;
+    while(generator->next(c))
+    {
+        out.push_back({mr::caseKeyOf(model, c), generator->phase(), c});
+    }
+    EXPECT_FALSE(generator->next(c));
+    return out;
+}
+
+// The tier of a phase name, or the tier count for the list after the full tier.
+std::size_t tierOfPhase(const std::string& phase)
+{
+    for(std::size_t t = 0; t < mr::TIER_NAMES.size(); ++t)
+    {
+        if(phase.rfind(std::string(mr::TIER_NAMES[t]) + ".", 0) == 0)
+        {
+            return t;
+        }
+    }
+    EXPECT_EQ(phase, "listing");
+    return mr::TIER_NAMES.size();
+}
+
+std::size_t shapeOf(const mr::Model& model, const mr::Case& c)
+{
+    const int v = c[static_cast<std::size_t>(model.sizeClassAxis)];
+    const auto it = std::find(model.shapeTiers.begin(), model.shapeTiers.end(), v);
+    EXPECT_NE(it, model.shapeTiers.end());
+    return static_cast<std::size_t>(it - model.shapeTiers.begin());
+}
+
+// Every combination of axis values; a child axis may also be INACTIVE.
+void allCombinations(const mr::Model& model,
+                     std::size_t axis,
+                     mr::Case& c,
+                     const std::function<void(const mr::Case&)>& visit)
+{
+    if(axis == model.axes.size())
+    {
+        visit(c);
+        return;
+    }
+    if(model.axes[axis].parent >= 0)
+    {
+        c[axis] = mr::INACTIVE;
+        allCombinations(model, axis + 1, c, visit);
+    }
+    for(std::size_t v = 0; v < model.axes[axis].values.size(); ++v)
+    {
+        c[axis] = static_cast<int>(v);
+        allCombinations(model, axis + 1, c, visit);
+    }
+}
+
+} // namespace
+
+TEST(TestModelRunnerPoc, TiersArePrefixesThatHoldEveryStepOfTheirTier)
+{
+    for(const std::string& shapes : {std::string(), std::string(SHAPE_TIERS)})
+    {
+        SCOPED_TRACE(shapes.empty() ? "no shape tiers" : "shape tiers");
+        const mr::Model model = mr::parseModel(modelText(UNIT_TIERS, shapes), "unit");
+        const std::vector<PocItem> items = pocStream(model, 3);
+        std::array<std::uint64_t, 4> ends{};
+        std::size_t last = 0;
+        for(const PocItem& item : items)
+        {
+            const std::size_t tier = tierOfPhase(item.phase);
+            ASSERT_GE(tier, last) << item.phase;
+            last = tier;
+            for(std::size_t t = tier; t < ends.size(); ++t)
+            {
+                ++ends[t];
+            }
+        }
+        ASSERT_GT(ends[0], 0u);
+        EXPECT_EQ(items[0].phase, "quick.low_change");
+        EXPECT_EQ(items.back().phase, "listing");
+        const mr::Model counted = mr::parseModel(
+            modelText("{quick: " + std::to_string(ends[0]) + ", standard: "
+                          + std::to_string(ends[1]) + ", comprehensive: " + std::to_string(ends[2])
+                          + ", full: " + std::to_string(ends[3]) + "}",
+                      shapes),
+            "unit");
+        const mr::Selection all;
+        for(std::size_t t = 0; t < ends.size(); ++t)
+        {
+            const mr::RunSequence sequence(counted, {}, mr::TIER_NAMES[t], false, all);
+            ASSERT_EQ(sequence.generated().end, ends[t]);
+            for(std::uint64_t p = 0; p < items.size(); ++p)
+            {
+                EXPECT_EQ(tierOfPhase(items[static_cast<std::size_t>(p)].phase) <= t, p < ends[t]);
+            }
+        }
+    }
+}
+
+TEST(TestModelRunnerPoc, ShapeTiersComeSmallFirstInsideEachTierIncrement)
+{
+    const mr::Model model = mr::parseModel(modelText(UNIT_TIERS, SHAPE_TIERS), "unit");
+    const std::vector<PocItem> items = pocStream(model, 3);
+    const std::array<std::size_t, 4> tierShapes = {1, 3, 4, 4};
+    std::size_t tier = 0;
+    std::size_t shape = 0;
+    std::size_t listed = 0;
+    for(const PocItem& item : items)
+    {
+        const std::size_t t = tierOfPhase(item.phase);
+        const std::size_t s = shapeOf(model, item.values);
+        if(t == mr::TIER_NAMES.size())
+        {
+            ASSERT_EQ(s, listed % 4);
+            ++listed;
+            continue;
+        }
+        if(t != tier)
+        {
+            tier = t;
+            shape = 0;
+        }
+        ASSERT_GE(s, shape) << item.phase;
+        ASSERT_LT(s, tierShapes[t]) << item.phase;
+        shape = s;
+        EXPECT_EQ(model.axes[static_cast<std::size_t>(model.sizeClassAxis)]
+                      .values[static_cast<std::size_t>(
+                          item.values[static_cast<std::size_t>(model.sizeClassAxis)])]
+                      .id,
+                  std::string(1, "SHML"[s]));
+    }
+    EXPECT_GT(listed, 0u);
+    EXPECT_EQ(listed % 4, 0u);
+}
+
+TEST(TestModelRunnerPoc, NoCaseRepeats)
+{
+    for(const std::string& shapes : {std::string(), std::string(SHAPE_TIERS)})
+    {
+        const mr::Model model = mr::parseModel(modelText(UNIT_TIERS, shapes), "unit");
+        for(const int maxChanges : {3, 4})
+        {
+            SCOPED_TRACE(std::to_string(maxChanges) + (shapes.empty() ? "" : " shape tiers"));
+            std::set<std::uint64_t> keys;
+            for(const PocItem& item : pocStream(model, maxChanges))
+            {
+                ASSERT_TRUE(keys.insert(item.key).second) << item.phase;
+                ASSERT_LT(mr::firstViolatedRule(model, item.values), 0);
+            }
+        }
+    }
+}
+
+TEST(TestModelRunnerPoc, ListingEndsAfterEveryRowOfOneToMaxChanges)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const mr::Case base = model.baseCase();
+    for(const std::size_t maxChanges : {std::size_t{3}, std::size_t{4}})
+    {
+        SCOPED_TRACE(maxChanges);
+        std::set<std::uint64_t> systematic;
+        std::uint64_t listed = 0;
+        for(const PocItem& item : pocStream(model, static_cast<int>(maxChanges)))
+        {
+            if(item.phase != "listing")
+            {
+                systematic.insert(item.key);
+                continue;
+            }
+            const std::size_t changes = mr::settingChanges(model, item.values, base);
+            EXPECT_GE(changes, 1u);
+            EXPECT_LE(changes, maxChanges);
+            ++listed;
+        }
+        // A listed row is valid, changes 1 to maxChanges settings, and holds the base value on
+        // every axis that the base does not hold. The earlier steps did not make it.
+        std::uint64_t expected = 0;
+        mr::Case c(model.axes.size(), mr::INACTIVE);
+        allCombinations(model, 0, c, [&](const mr::Case& candidate) {
+            for(std::size_t a = 0; a < model.axes.size(); ++a)
+            {
+                const mr::Axis& axis = model.axes[a];
+                const bool held
+                    = axis.parent < 0
+                      || (candidate[static_cast<std::size_t>(axis.parent)] != mr::INACTIVE
+                          && axis.activatingParentValues[static_cast<std::size_t>(
+                              candidate[static_cast<std::size_t>(axis.parent)])]);
+                if(held != (candidate[a] != mr::INACTIVE)
+                   || (base[a] == mr::INACTIVE && held && candidate[a] != axis.baseValue))
+                {
+                    return;
+                }
+            }
+            const std::size_t changes = mr::settingChanges(model, candidate, base);
+            if(mr::firstViolatedRule(model, candidate) < 0 && changes >= 1 && changes <= maxChanges
+               && systematic.count(mr::caseKeyOf(model, candidate)) == 0)
+            {
+                ++expected;
+            }
+        });
+        EXPECT_GT(listed, 0u);
+        EXPECT_EQ(listed, expected);
+    }
+}
+
+TEST(TestModelRunnerPoc, MaxThreeIsAPrefixOfMaxFourAndGenerationRepeats)
+{
+    for(const std::string& shapes : {std::string(), std::string(SHAPE_TIERS)})
+    {
+        SCOPED_TRACE(shapes.empty() ? "no shape tiers" : "shape tiers");
+        const mr::Model model = mr::parseModel(modelText(UNIT_TIERS, shapes), "unit");
+        const std::vector<PocItem> three = pocStream(model, 3);
+        const std::vector<PocItem> four = pocStream(model, 4);
+        const std::vector<PocItem> again = pocStream(model, 4);
+        ASSERT_LT(three.size(), four.size());
+        for(std::size_t p = 0; p < three.size(); ++p)
+        {
+            ASSERT_EQ(three[p].key, four[p].key) << p;
+        }
+        ASSERT_EQ(four.size(), again.size());
+        for(std::size_t p = 0; p < four.size(); ++p)
+        {
+            ASSERT_EQ(four[p].key, again[p].key) << p;
+            ASSERT_EQ(four[p].phase, again[p].phase) << p;
+        }
+    }
+}
+
+TEST(TestModelRunnerPoc, FirstRowStartsFromTheValueWithTheMostOpenPairs)
+{
+    // At the quick usage limit, mask_kind and size_class have one common value each. Each of
+    // those values pairs with all 11 common values of the other settings, more than any other
+    // value. mask_kind comes first in setting order.
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    auto generator = mr::makePocGenerator(model, model.baseCase(), 3);
+    mr::Case c;
+    ASSERT_TRUE(generator->next(c));
+    const int maskKind = model.axisIndex("mask_kind");
+    ASSERT_GE(maskKind, 0);
+    EXPECT_EQ(c[static_cast<std::size_t>(maskKind)], 0) << mr::caseValues(model, c);
+}
+
+TEST(TestModelRunnerInstalledModels, PocNaturalTierSizesFitTheTierCounts)
+{
+    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})
+    {
+        SCOPED_TRACE(op);
+        const mr::Model model = mr::loadModel(mr::modelDirectory(op));
+        std::vector<std::string> bases = {""};
+        for(const mr::NamedBase& named : model.namedBases)
+        {
+            bases.push_back(named.id);
+        }
+        for(const std::string& base : bases)
+        {
+            auto generator = mr::makePocGenerator(model, model.baseCase(base), 3);
+            std::array<std::uint64_t, 4> ends{};
+            mr::Case c;
+            while(generator->next(c))
+            {
+                const std::size_t tier = tierOfPhase(generator->phase());
+                if(tier == mr::TIER_NAMES.size())
+                {
+                    break;
+                }
+                for(std::size_t t = tier; t < ends.size(); ++t)
+                {
+                    ++ends[t];
+                }
+            }
+            std::cout << "POC-NATURAL op=" << op << " base=" << (base.empty() ? "plain" : base);
+            for(std::size_t t = 0; t < ends.size(); ++t)
+            {
+                std::cout << " " << mr::TIER_NAMES[t] << "=" << ends[t] << "/"
+                          << model.tierCounts[t];
+            }
+            std::cout << "\n";
+            for(std::size_t t = 0; t < ends.size(); ++t)
+            {
+                EXPECT_LE(ends[t], model.tierCounts[t]) << base << " " << mr::TIER_NAMES[t];
+            }
+        }
     }
 }
 

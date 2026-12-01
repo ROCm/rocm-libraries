@@ -36,17 +36,27 @@ public:
 std::unique_ptr<CaseGenerator>
     makePlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs);
 
-// Every case changes at most 3 settings from `base` (an axis group counts as one setting); the
-// limit rises only for a pair that needs more. Pairwise over settings with common values, then
-// common and rare, then all; then one change at a time from the base; then a usage-weighted
-// random fill of cases that change 1 to 3 settings.
-std::unique_ptr<CaseGenerator> makePocGenerator(const Model& model, const Case& base);
+// Follows the PoC generator through the tiers quick, standard, comprehensive and full. Each
+// tier covers the setting-value pairs of its usage limit with low-change rows. A row starts from
+// the value with the most open pairs and changes at most 3 settings from `base`. The limit rises
+// only for a pair that needs more. A row of any size then covers each pair that is still open.
+// Comprehensive and full then add one-change rows. With shape tiers, every row holds the base
+// size class. Each new row comes out at shape tier S. After the new rows of a tier, every row so
+// far gets the shape tiers H, M and L of the tier that it lacks, all H cases first. After the
+// full tier, a list follows of the rows that change 1 to `maxChanges` settings. Rows with fewer
+// changes come first, in a fixed scrambled order. Each listed row comes out at every shape tier.
+// The list skips the rows of the earlier steps.
+std::unique_ptr<CaseGenerator>
+    makePocGenerator(const Model& model, const Case& base, int maxChanges = 3);
 
 // Random sampling with rule rejection. Case i depends only on (seed, i).
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed);
 
-// The generator named plan, poc or random. Throws std::invalid_argument for another name.
-std::unique_ptr<CaseGenerator>
-    makeGenerator(const std::string& name, const Model& model, const Case& base);
+// The generator named plan, poc or random. `maxChanges` applies to poc only. Throws
+// std::invalid_argument for another name.
+std::unique_ptr<CaseGenerator> makeGenerator(const std::string& name,
+                                             const Model& model,
+                                             const Case& base,
+                                             int maxChanges = 3);
 
 } // namespace hipdnn_integration_tests::model_runner

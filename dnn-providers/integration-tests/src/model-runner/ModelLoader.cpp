@@ -3,6 +3,7 @@
 
 #include "model-runner/ModelLoader.hpp"
 
+#include <iterator>
 #include <stdexcept>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
@@ -248,6 +249,48 @@ void readSizeClasses(Model& model, const YamlNode& node, const std::string& wher
     {
         v.axis = model.sizeClassAxis;
         model.variables.push_back(std::move(v));
+    }
+}
+
+void readShapeTiers(Model& model, const YamlNode& node, const std::string& where)
+{
+    if(model.sizeClassAxis < 0)
+    {
+        throw std::runtime_error(where + ": shape tiers need size_classes");
+    }
+    static const char* const SHAPE_TIER_IDS[] = {"S", "H", "M", "L"};
+    if(!node.isSeq() || node.seq.size() != std::size(SHAPE_TIER_IDS))
+    {
+        throw std::runtime_error(where + ": give the shape tiers S, H, M and L in that order");
+    }
+    Axis& axis = model.axes[static_cast<std::size_t>(model.sizeClassAxis)];
+    for(std::size_t t = 0; t < node.seq.size(); ++t)
+    {
+        const YamlNode& entry = node.seq[t];
+        const std::string id = entry.at("id", where).asScalar(where + ".id");
+        const std::string tierWhere = where + " (" + id + ")";
+        if(id != SHAPE_TIER_IDS[t] || valueIndex(axis, id) >= 0)
+        {
+            throw std::runtime_error(tierWhere
+                                     + ": give the shape tiers S, H, M and L in that order");
+        }
+        const YamlNode& values = entry.at("values", tierWhere);
+        std::size_t named = 0;
+        for(Variable& v : model.variables)
+        {
+            if(v.axis != model.sizeClassAxis)
+            {
+                continue;
+            }
+            v.byValue.push_back(readExpr(values.at(v.id, tierWhere), tierWhere + "." + v.id));
+            ++named;
+        }
+        if(values.map.size() != named)
+        {
+            throw std::runtime_error(tierWhere + ": a shape tier must name the size class values");
+        }
+        model.shapeTiers.push_back(static_cast<int>(axis.values.size()));
+        axis.values.push_back({id, Usage::Common});
     }
 }
 
@@ -652,6 +695,10 @@ Model parseModel(const std::string& text, const std::string& where)
     if(const YamlNode* sizes = root.find("size_classes"); sizes != nullptr)
     {
         readSizeClasses(model, *sizes, where + ": size_classes");
+    }
+    if(const YamlNode* shapes = root.find("shape_tiers"); shapes != nullptr)
+    {
+        readShapeTiers(model, *shapes, where + ": shape_tiers");
     }
 
     if(const YamlNode* groups = root.find("groups"); groups != nullptr)

@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -16,6 +18,7 @@
 #include "model-runner/SplitMix64.hpp"
 #include "model-runner/detail/CaseBuilder.hpp"
 #include "model-runner/detail/CoverageSpace.hpp"
+#include "model-runner/detail/PocListing.hpp"
 #include "model-runner/detail/Sampler.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -394,86 +397,157 @@ struct SettingValue
     Usage usage = Usage::Common;
 };
 
+// A setting row and its shape tiers, as bits in S, H, M, L order.
+struct PocRow
+{
+    Case values;
+    std::uint8_t shapes = 0;
+    std::uint8_t emitted = 0;
+};
+
+// Per tier: the largest value usage, the shape tiers, and whether one-at-a-time rows are made.
+constexpr std::array<Usage, TIER_NAMES.size()> TIER_USAGE
+    = {Usage::Common, Usage::Rare, Usage::Rare, Usage::Fringe};
+constexpr std::array<std::uint8_t, TIER_NAMES.size()> TIER_SHAPES = {0x1, 0x7, 0xf, 0xf};
+constexpr std::array<bool, TIER_NAMES.size()> TIER_ONE_AT_A_TIME = {false, false, true, true};
+constexpr std::uint8_t ALL_SHAPES = 0xf;
+constexpr std::uint8_t ONE_AT_A_TIME_SHAPES = 0x9;
+
 class PocGenerator final : public CaseGenerator
 {
 public:
-    PocGenerator(const Model& model, const Case& base)
+    PocGenerator(const Model& model, const Case& base, int maxChanges)
         : _m(model)
         , _base(base)
         , _builder(model, _base)
-        , _rng(splitMix64(model.seed ^ 0x504f43ULL))
+        , _noLocks(model.axes.size(), false)
     {
+        if(maxChanges < 1)
+        {
+            throw std::invalid_argument("G-POC needs at least 1 change");
+        }
+        if(!_m.shapeTiers.empty())
+        {
+            _pinned = _m.settingOfAxis[sz(_m.sizeClassAxis)];
+            _pin.emplace_back(_m.sizeClassAxis, _base[sz(_m.sizeClassAxis)]);
+            _shapeCount = _m.shapeTiers.size();
+        }
         buildSettingValues();
         std::vector<std::size_t> counts;
         for(const auto& values : _values)
         {
+            _featureOffset.push_back(_featureCount);
+            _featureCount += values.size();
             counts.push_back(values.size());
         }
         _space = std::make_unique<detail::PairSpace>(counts);
         _covered.assign(_space->size(), 0);
         _failed.assign(_space->size(), 0);
+        _round.assign(_space->size(), 0);
+        _needed.assign(_space->size(), 0);
+        _partners.assign(_featureCount, 0);
         for(std::size_t s = 0; s < _values.size(); ++s)
         {
             _baseValue.push_back(settingValueOf(_base, s));
         }
+        for(const std::string_view tier : TIER_NAMES)
+        {
+            for(const char* part :
+                {"low_change", "packed", "one_at_a_time", "shape_H", "shape_M", "shape_L"})
+            {
+                _phaseNames.push_back(std::string(tier) + "." + part);
+            }
+        }
+        _phaseNames.emplace_back("listing");
+        _phaseNames.emplace_back("done");
+        _listShape = _shapeCount;
+        setUpListing(static_cast<std::size_t>(maxChanges));
+        startTier(0);
     }
 
     bool next(Case& out) override
     {
-        while(_phase != Phase::Done)
+        for(;;)
         {
-            bool got = false;
-            switch(_phase)
+            Case row;
+            switch(_step)
             {
-            case Phase::PairsCommon:
-                got = nextPairCase(Usage::Common, out);
+            case Step::LowChange:
+                if(nextLowChangeRow(row))
+                {
+                    emitNewRow(std::move(row), ALL_SHAPES, out);
+                    return true;
+                }
+                startPacked();
                 break;
-            case Phase::PairsRare:
-                got = nextPairCase(Usage::Rare, out);
+            case Step::Packed:
+                if(nextPackedRow(row))
+                {
+                    emitNewRow(std::move(row), ALL_SHAPES, out);
+                    return true;
+                }
+                _step = Step::OneAtATime;
+                _block = 0;
+                _local = 0;
                 break;
-            case Phase::PairsAll:
-                got = nextPairCase(Usage::Fringe, out);
+            case Step::OneAtATime:
+                if(TIER_ONE_AT_A_TIME[_tier] && nextOneAtATimeRow(row))
+                {
+                    emitNewRow(std::move(row), ONE_AT_A_TIME_SHAPES, out);
+                    return true;
+                }
+                _step = Step::Shapes;
+                _block = 1;
+                _local = 0;
                 break;
-            case Phase::OneAtATime:
-                got = nextOneAtATimeCase(out);
+            case Step::Shapes:
+                if(nextShapeCase(out))
+                {
+                    return true;
+                }
+                if(_tier + 1 < TIER_NAMES.size())
+                {
+                    startTier(_tier + 1);
+                }
+                else
+                {
+                    _step = Step::Listing;
+                }
                 break;
-            case Phase::Fill:
-                got = nextFillCase(out);
+            case Step::Listing:
+                if(nextListingCase(out))
+                {
+                    _phase = _phaseNames.size() - 2;
+                    return true;
+                }
+                _step = Step::Done;
+                _phase = _phaseNames.size() - 1;
                 break;
             default:
-                break;
+                return false;
             }
-            if(got)
-            {
-                record(out);
-                return true;
-            }
-            _phase = static_cast<Phase>(static_cast<int>(_phase) + 1);
-            _block = 0;
-            _local = 0;
         }
-        return false;
     }
 
     const char* phase() const override
     {
-        static constexpr const char* NAMES[]
-            = {"pairs_common", "pairs_rare", "pairs_all", "one_at_a_time", "fill", "done"};
-        return NAMES[static_cast<int>(_phase)];
+        return _phaseNames[_phase].c_str();
     }
 
 private:
-    enum class Phase
+    enum class Step
     {
-        PairsCommon,
-        PairsRare,
-        PairsAll,
+        LowChange,
+        Packed,
         OneAtATime,
-        Fill,
+        Shapes,
+        Listing,
         Done
     };
 
-    static constexpr int CHANGE_LIMIT = 3;
+    static constexpr std::uint8_t START_CAP = 3;
+    static constexpr std::uint8_t PACKED = 255;
+    static constexpr std::size_t PARTS = 6;
 
     void enumerateGroup(std::size_t s,
                         std::size_t member,
@@ -531,12 +605,12 @@ private:
                 _axisValueIndex[a].assign(_m.axes[a].values.size(), -1);
                 for(std::size_t v = 0; v < _m.axes[a].values.size(); ++v)
                 {
-                    if(!_m.dead[a][v])
+                    if(_m.dead[a][v] || (toInt(s) == _pinned && toInt(v) != _base[a]))
                     {
-                        _axisValueIndex[a][v] = toInt(_values[s].size());
-                        _values[s].push_back(
-                            {{{members[0], toInt(v)}}, _m.axes[a].values[v].usage});
+                        continue;
                     }
+                    _axisValueIndex[a][v] = toInt(_values[s].size());
+                    _values[s].push_back({{{members[0], toInt(v)}}, _m.axes[a].values[v].usage});
                 }
                 continue;
             }
@@ -572,16 +646,78 @@ private:
         return _space->index({s, t}, {sz(u), sz(w)});
     }
 
-    bool target(std::size_t s, int u, std::size_t t, int w, Usage limit) const
+    std::size_t feature(std::size_t s, std::size_t u) const
     {
-        const std::uint64_t i = pairIndex(s, u, t, w);
-        return _covered[i] == 0 && _failed[i] < level(limit)
-               && maxUsage(_values[s][sz(u)].usage, _values[t][sz(w)].usage) <= limit;
+        return _featureOffset[s] + u;
     }
 
-    bool isNew(const Case& c) const
+    // True for a pair that the current low-change round or the packed step must cover.
+    bool target(std::size_t s, int u, std::size_t t, int w) const
     {
-        return _seen.count(caseKeyOf(_m, c)) == 0;
+        return _round[pairIndex(s, u, t, w)] == _cap;
+    }
+
+    // Takes pair i out of the current round and gives it round `round` (0 for none).
+    void movePair(std::uint64_t i,
+                  std::size_t s,
+                  std::size_t u,
+                  std::size_t t,
+                  std::size_t w,
+                  std::uint8_t round)
+    {
+        if(_round[i] == _cap && _cap != PACKED)
+        {
+            --_partners[feature(s, u)];
+            --_partners[feature(t, w)];
+        }
+        _round[i] = round;
+    }
+
+    void startTier(std::size_t tier)
+    {
+        _tier = tier;
+        _step = Step::LowChange;
+        _cap = START_CAP;
+        _nextRoundPairs = 0;
+        const Usage limit = TIER_USAGE[tier];
+        for(const auto& block : _space->blocks())
+        {
+            const bool pinned = toInt(block.dims[0]) == _pinned || toInt(block.dims[1]) == _pinned;
+            for(std::uint64_t local = 0; local < block.size; ++local)
+            {
+                const std::uint64_t i = block.offset + local;
+                const auto v = _space->decode(block, local);
+                const bool open = !pinned && _covered[i] == 0 && _failed[i] < level(limit)
+                                  && maxUsage(_values[block.dims[0]][v[0]].usage,
+                                              _values[block.dims[1]][v[1]].usage)
+                                         <= limit;
+                _round[i] = static_cast<std::uint8_t>(open ? START_CAP : 0);
+                _needed[i] = 0;
+            }
+        }
+        countPartners();
+    }
+
+    void countPartners()
+    {
+        std::fill(_partners.begin(), _partners.end(), 0);
+        for(const auto& block : _space->blocks())
+        {
+            for(std::uint64_t local = 0; local < block.size; ++local)
+            {
+                if(_round[block.offset + local] == _cap)
+                {
+                    const auto v = _space->decode(block, local);
+                    ++_partners[feature(block.dims[0], v[0])];
+                    ++_partners[feature(block.dims[1], v[1])];
+                }
+            }
+        }
+    }
+
+    bool isNewRow(const Case& row) const
+    {
+        return _seen.count(caseKeyOf(_m, row)) == 0;
     }
 
     bool lockedSetting(const std::vector<bool>& locked, std::size_t s) const
@@ -658,8 +794,8 @@ private:
                     {
                         continue;
                     }
-                    g += target(s, toInt(u), t, current[t], limit) ? 1 : 0;
-                    g -= target(s, current[s], t, current[t], limit) ? 1 : 0;
+                    g += target(s, toInt(u), t, current[t]) ? 1 : 0;
+                    g -= target(s, current[s], t, current[t]) ? 1 : 0;
                 }
                 if(g > bestGain)
                 {
@@ -676,76 +812,13 @@ private:
         }
     }
 
-    bool nextPairCase(Usage limit, Case& out)
+    bool firstOpenPartner(std::size_t s, std::size_t u, std::size_t& t, std::size_t& w) const
     {
-        const auto& blocks = _space->blocks();
-        for(; _block < blocks.size(); ++_block, _local = 0)
+        for(t = 0; t < _values.size(); ++t)
         {
-            const auto& block = blocks[_block];
-            for(; _local < block.size; ++_local)
+            for(w = 0; t != s && w < _values[t].size(); ++w)
             {
-                const std::uint64_t i = block.offset + _local;
-                if(_covered[i] != 0 || _failed[i] >= level(limit))
-                {
-                    continue;
-                }
-                const auto v = _space->decode(block, _local);
-                const SettingValue& first = _values[block.dims[0]][v[0]];
-                const SettingValue& second = _values[block.dims[1]][v[1]];
-                if(maxUsage(first.usage, second.usage) > limit)
-                {
-                    continue;
-                }
-                std::vector<Assignment> fixed = first.assigns;
-                fixed.insert(fixed.end(), second.assigns.begin(), second.assigns.end());
-                int cap = CHANGE_LIMIT;
-                bool built
-                    = _builder.buildWithRetries(fixed, BuildLimits{limit, CHANGE_LIMIT}, 2, out);
-                if(!built)
-                {
-                    Case unlimited;
-                    if(_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, unlimited))
-                    {
-                        const int needed = toInt(settingChanges(_m, unlimited, _base));
-                        for(cap = CHANGE_LIMIT + 1; cap < needed && !built; ++cap)
-                        {
-                            built
-                                = _builder.buildWithRetries(fixed, BuildLimits{limit, cap}, 2, out);
-                        }
-                        if(built)
-                        {
-                            --cap;
-                        }
-                        else
-                        {
-                            out = std::move(unlimited);
-                            cap = needed;
-                            built = true;
-                        }
-                    }
-                }
-                if(built)
-                {
-                    extend(out, lockedAxes(_m, fixed), limit, cap);
-                    if(isNew(out))
-                    {
-                        return true;
-                    }
-                }
-                _failed[i] = level(limit);
-            }
-        }
-        return false;
-    }
-
-    bool nextOneAtATimeCase(Case& out)
-    {
-        for(; _block < _values.size(); ++_block, _local = 0)
-        {
-            while(_local < _values[_block].size())
-            {
-                const SettingValue& value = _values[_block][static_cast<std::size_t>(_local++)];
-                if(_builder.buildWithRetries(value.assigns, BuildLimits{}, 4, out) && isNew(out))
+                if(target(s, toInt(u), t, toInt(w)))
                 {
                     return true;
                 }
@@ -754,58 +827,256 @@ private:
         return false;
     }
 
-    bool nextFillCase(Case& out)
+    std::vector<Assignment> pairAssignments(const SettingValue& a, const SettingValue& b) const
     {
-        constexpr int MAX_TRIES = 200000;
-        const std::size_t settings = _values.size();
-        for(int tries = 0; tries < MAX_TRIES; ++tries)
+        std::vector<Assignment> fixed = a.assigns;
+        fixed.insert(fixed.end(), b.assigns.begin(), b.assigns.end());
+        fixed.insert(fixed.end(), _pin.begin(), _pin.end());
+        return fixed;
+    }
+
+    // Seeds each row with the setting value that has the most open partners, then its first open
+    // partner, then extends the row while it stays within the change cap. A pair that needs more
+    // changes waits for a later round with a higher cap.
+    bool nextLowChangeRow(Case& row)
+    {
+        const Usage limit = TIER_USAGE[_tier];
+        for(;;)
         {
-            const std::size_t k = 1 + static_cast<std::size_t>(_rng.below(CHANGE_LIMIT));
-            std::vector<std::size_t> chosen;
-            while(chosen.size() < k)
+            std::size_t s = 0;
+            std::size_t u = 0;
+            std::uint32_t most = 0;
+            for(std::size_t a = 0; a < _values.size(); ++a)
             {
-                const auto s = static_cast<std::size_t>(_rng.below(settings));
-                if(std::find(chosen.begin(), chosen.end(), s) == chosen.end())
+                for(std::size_t b = 0; b < _values[a].size(); ++b)
                 {
-                    chosen.push_back(s);
-                }
-            }
-            std::vector<Assignment> fixed;
-            for(const std::size_t s : chosen)
-            {
-                std::uint64_t total = 0;
-                for(std::size_t u = 0; u < _values[s].size(); ++u)
-                {
-                    if(toInt(u) != _baseValue[s])
+                    if(_partners[feature(a, b)] > most)
                     {
-                        total += USAGE_WEIGHTS[static_cast<std::size_t>(_values[s][u].usage)];
+                        most = _partners[feature(a, b)];
+                        s = a;
+                        u = b;
                     }
                 }
-                if(total == 0)
+            }
+            if(most == 0)
+            {
+                if(_nextRoundPairs == 0)
+                {
+                    return false;
+                }
+                ++_cap;
+                _nextRoundPairs = 0;
+                countPartners();
+                continue;
+            }
+            std::size_t t = 0;
+            std::size_t w = 0;
+            if(!firstOpenPartner(s, u, t, w))
+            {
+                _partners[feature(s, u)] = 0;
+                continue;
+            }
+            const std::uint64_t i = pairIndex(s, toInt(u), t, toInt(w));
+            const std::vector<Assignment> fixed = pairAssignments(_values[s][u], _values[t][w]);
+            if(_builder.buildWithRetries(fixed, BuildLimits{limit, _cap}, 2, row))
+            {
+                extend(row, lockedAxes(_m, fixed), limit, _cap);
+                if(isNewRow(row))
+                {
+                    return true;
+                }
+                _failed[i] = level(limit);
+                movePair(i, s, u, t, w, 0);
+                continue;
+            }
+            if(_needed[i] == 0)
+            {
+                Case unlimited;
+                if(!_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, unlimited))
+                {
+                    _failed[i] = level(limit);
+                    movePair(i, s, u, t, w, 0);
+                    continue;
+                }
+                _needed[i] = static_cast<std::uint8_t>(std::min(
+                    settingChanges(_m, unlimited, _base), static_cast<std::size_t>(PACKED - 1)));
+            }
+            if(_cap < _needed[i])
+            {
+                movePair(i, s, u, t, w, static_cast<std::uint8_t>(_cap + 1));
+                ++_nextRoundPairs;
+            }
+            else
+            {
+                movePair(i, s, u, t, w, PACKED);
+            }
+        }
+    }
+
+    void startPacked()
+    {
+        _step = Step::Packed;
+        _cap = PACKED;
+        _block = 0;
+        _local = 0;
+    }
+
+    // Covers each pair that no low-change round covered with a row of any number of changes.
+    bool nextPackedRow(Case& row)
+    {
+        const Usage limit = TIER_USAGE[_tier];
+        const auto& blocks = _space->blocks();
+        for(; _block < blocks.size(); ++_block, _local = 0)
+        {
+            const auto& block = blocks[_block];
+            for(; _local < block.size; ++_local)
+            {
+                const std::uint64_t i = block.offset + _local;
+                if(_round[i] != PACKED)
                 {
                     continue;
                 }
-                std::uint64_t r = _rng.below(total);
-                for(std::size_t u = 0; u < _values[s].size(); ++u)
+                const auto v = _space->decode(block, _local);
+                const std::vector<Assignment> fixed
+                    = pairAssignments(_values[block.dims[0]][v[0]], _values[block.dims[1]][v[1]]);
+                if(_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, row))
                 {
-                    if(toInt(u) == _baseValue[s])
+                    extend(
+                        row, lockedAxes(_m, fixed), limit, toInt(settingChanges(_m, row, _base)));
+                    if(isNewRow(row))
                     {
-                        continue;
+                        return true;
                     }
-                    const std::uint64_t w
-                        = USAGE_WEIGHTS[static_cast<std::size_t>(_values[s][u].usage)];
-                    if(r < w)
-                    {
-                        fixed.insert(fixed.end(),
-                                     _values[s][u].assigns.begin(),
-                                     _values[s][u].assigns.end());
-                        break;
-                    }
-                    r -= w;
+                }
+                _failed[i] = level(limit);
+                _round[i] = 0;
+            }
+        }
+        return false;
+    }
+
+    bool nextOneAtATimeRow(Case& row)
+    {
+        const Usage limit = TIER_USAGE[_tier];
+        for(; _block < _values.size(); ++_block, _local = 0)
+        {
+            while(_local < _values[_block].size())
+            {
+                const std::size_t u = static_cast<std::size_t>(_local++);
+                const SettingValue& value = _values[_block][u];
+                if(toInt(u) == _baseValue[_block] || value.usage > limit)
+                {
+                    continue;
+                }
+                std::vector<Assignment> fixed = value.assigns;
+                fixed.insert(fixed.end(), _pin.begin(), _pin.end());
+                if(_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, row)
+                   && isNewRow(row))
+                {
+                    return true;
                 }
             }
-            if(_builder.build(fixed, BuildLimits{Usage::Fringe, CHANGE_LIMIT}, 0, out)
-               && isNew(out))
+        }
+        return false;
+    }
+
+    Case caseAt(const Case& row, std::size_t shape) const
+    {
+        Case c = row;
+        if(_shapeCount > 1)
+        {
+            c[sz(_m.sizeClassAxis)] = _m.shapeTiers[shape];
+        }
+        return c;
+    }
+
+    void emitNewRow(Case row, std::uint8_t shapes, Case& out)
+    {
+        record(row);
+        _phase = _tier * PARTS + static_cast<std::size_t>(_step);
+        out = caseAt(row, 0);
+        _rows.push_back({std::move(row), shapes, 1});
+    }
+
+    // Gives every row so far its missing shape tiers of the tier: all H cases, then M, then L.
+    bool nextShapeCase(Case& out)
+    {
+        const unsigned tierShapes = TIER_SHAPES[_tier] & ((1U << _shapeCount) - 1U);
+        for(; _block < _shapeCount; ++_block, _local = 0)
+        {
+            const auto bit = static_cast<std::uint8_t>(1U << _block);
+            if((tierShapes & bit) == 0)
+            {
+                continue;
+            }
+            for(; _local < _rows.size(); ++_local)
+            {
+                PocRow& r = _rows[static_cast<std::size_t>(_local)];
+                if((r.shapes & bit) != 0 && (r.emitted & bit) == 0)
+                {
+                    r.emitted = static_cast<std::uint8_t>(r.emitted | bit);
+                    out = caseAt(r.values, _block);
+                    _phase = _tier * PARTS + 2 + _block;
+                    ++_local;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void setUpListing(std::size_t maxChanges)
+    {
+        std::vector<std::size_t> counts;
+        for(std::size_t s = 0; s < _values.size(); ++s)
+        {
+            if(toInt(s) != _pinned && _baseValue[s] >= 0 && _values[s].size() > 1)
+            {
+                _listed.push_back(s);
+                counts.push_back(_values[s].size() - 1);
+            }
+        }
+        _layers = std::make_unique<detail::ChangeLayers>(counts, maxChanges);
+        _listSeed = splitMix64(_m.seed ^ 0x504f434cULL);
+        _scramble = std::make_unique<detail::Scramble>(_layers->layerSize(1), _listSeed + 1);
+    }
+
+    // The cases that change 1 to maxChanges listed settings, fewest changes first, each row at
+    // every shape tier in turn. A row that the earlier steps made is skipped.
+    bool nextListingCase(Case& out)
+    {
+        for(;;)
+        {
+            if(_listShape < _shapeCount)
+            {
+                out = caseAt(_listRow, _listShape++);
+                return true;
+            }
+            if(!nextListedRow())
+            {
+                return false;
+            }
+            _listShape = 0;
+        }
+    }
+
+    bool nextListedRow()
+    {
+        while(_layer <= _layers->maxChanges())
+        {
+            if(_rank >= _layers->layerSize(_layer))
+            {
+                ++_layer;
+                _rank = 0;
+                if(_layer <= _layers->maxChanges())
+                {
+                    _scramble = std::make_unique<detail::Scramble>(_layers->layerSize(_layer),
+                                                                   _listSeed + _layer);
+                }
+                continue;
+            }
+            _layers->unrank(_layer, (*_scramble)(_rank++), _changes);
+            if(listedRow(_listRow))
             {
                 return true;
             }
@@ -813,14 +1084,46 @@ private:
         return false;
     }
 
-    void record(const Case& c)
+    // Writes the candidate in _changes into `row` from the base. Returns false when the case is
+    // not valid, does not change exactly the chosen settings to the chosen values, or is a row of
+    // the earlier steps.
+    bool listedRow(Case& row) const
     {
-        _seen.insert(caseKeyOf(_m, c));
+        row = _base;
+        for(const auto& [j, q] : _changes)
+        {
+            const std::size_t s = _listed[j];
+            const std::size_t u = toInt(q) < _baseValue[s] ? q : q + 1;
+            for(const auto& [axis, v] : _values[s][u].assigns)
+            {
+                row[sz(axis)] = v;
+            }
+        }
+        if(!_builder.normalize(row, _noLocks, Usage::Common) || firstViolatedRule(_m, row) >= 0
+           || settingChanges(_m, row, _base) != _changes.size())
+        {
+            return false;
+        }
+        for(const auto& [j, q] : _changes)
+        {
+            const std::size_t s = _listed[j];
+            const std::size_t u = toInt(q) < _baseValue[s] ? q : q + 1;
+            if(settingValueOf(row, s) != toInt(u))
+            {
+                return false;
+            }
+        }
+        return isNewRow(row);
+    }
+
+    void record(const Case& row)
+    {
+        _seen.insert(caseKeyOf(_m, row));
         const std::size_t settings = _values.size();
         std::vector<int> current(settings);
         for(std::size_t t = 0; t < settings; ++t)
         {
-            current[t] = settingValueOf(c, t);
+            current[t] = settingValueOf(row, t);
         }
         for(std::size_t s = 0; s < settings; ++s)
         {
@@ -830,9 +1133,15 @@ private:
             }
             for(std::size_t t = s + 1; t < settings; ++t)
             {
-                if(current[t] >= 0)
+                if(current[t] < 0)
                 {
-                    _covered[pairIndex(s, current[s], t, current[t])] = 1;
+                    continue;
+                }
+                const std::uint64_t i = pairIndex(s, current[s], t, current[t]);
+                if(_covered[i] == 0)
+                {
+                    _covered[i] = 1;
+                    movePair(i, s, sz(current[s]), t, sz(current[t]), 0);
                 }
             }
         }
@@ -841,18 +1150,46 @@ private:
     const Model& _m;
     Case _base;
     detail::CaseBuilder _builder;
-    SplitMix64 _rng;
+    std::vector<bool> _noLocks;
+    // The size class setting when the model has shape tiers; its rows hold the base size class.
+    int _pinned = -1;
+    std::vector<Assignment> _pin;
+    std::size_t _shapeCount = 1;
     std::vector<std::vector<SettingValue>> _values;
     std::vector<std::map<std::vector<int>, int>> _groupIndex;
     std::vector<std::vector<int>> _axisValueIndex;
     std::vector<int> _baseValue;
+    std::vector<std::size_t> _featureOffset;
+    std::size_t _featureCount = 0;
     std::unique_ptr<detail::PairSpace> _space;
     std::vector<std::uint8_t> _covered;
     std::vector<std::uint8_t> _failed;
+    // The low-change round (change cap) of each open pair, PACKED, or 0 for none.
+    std::vector<std::uint8_t> _round;
+    // Changes of a case that holds the pair with no change cap; 0 when not yet built.
+    std::vector<std::uint8_t> _needed;
+    // Open pairs of the current round per setting value.
+    std::vector<std::uint32_t> _partners;
+    std::uint8_t _cap = START_CAP;
+    std::uint64_t _nextRoundPairs = 0;
+    // Row keys of the rows so far. A row holds the base size class, so no case has a row key.
     std::unordered_set<std::uint64_t> _seen;
-    Phase _phase = Phase::PairsCommon;
+    std::vector<PocRow> _rows;
+    std::size_t _tier = 0;
+    Step _step = Step::LowChange;
     std::size_t _block = 0;
     std::uint64_t _local = 0;
+    std::vector<std::string> _phaseNames;
+    std::size_t _phase = 0;
+    std::vector<std::size_t> _listed;
+    std::unique_ptr<detail::ChangeLayers> _layers;
+    std::unique_ptr<detail::Scramble> _scramble;
+    std::uint64_t _listSeed = 0;
+    std::size_t _layer = 1;
+    std::uint64_t _rank = 0;
+    std::vector<detail::SettingChange> _changes;
+    Case _listRow;
+    std::size_t _listShape = 0;
 };
 
 class RandomGenerator final : public CaseGenerator
@@ -884,9 +1221,10 @@ std::unique_ptr<CaseGenerator>
     return std::make_unique<PlanGenerator>(model, base, pairs);
 }
 
-std::unique_ptr<CaseGenerator> makePocGenerator(const Model& model, const Case& base)
+std::unique_ptr<CaseGenerator>
+    makePocGenerator(const Model& model, const Case& base, int maxChanges)
 {
-    return std::make_unique<PocGenerator>(model, base);
+    return std::make_unique<PocGenerator>(model, base, maxChanges);
 }
 
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed)
@@ -895,7 +1233,7 @@ std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint
 }
 
 std::unique_ptr<CaseGenerator>
-    makeGenerator(const std::string& name, const Model& model, const Case& base)
+    makeGenerator(const std::string& name, const Model& model, const Case& base, int maxChanges)
 {
     if(name == "plan")
     {
@@ -904,7 +1242,7 @@ std::unique_ptr<CaseGenerator>
     }
     if(name == "poc")
     {
-        return makePocGenerator(model, base);
+        return makePocGenerator(model, base, maxChanges);
     }
     if(name == "random")
     {

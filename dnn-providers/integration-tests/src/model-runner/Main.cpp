@@ -62,6 +62,8 @@ struct Options
     std::string listFile;
     mr::Selection selection;
     std::string generator;
+    // Largest number of changes in the G-POC list.
+    int maxChanges = 3;
     std::set<std::uint64_t> checkpoints;
     mr::ExecutorOptions executor;
     std::string reportDir;
@@ -124,6 +126,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
         .help("case generator: plan, poc or random; without --tier it runs the benchmark");
+    parser.add_argument("--max-changes")
+        .scan<'i', int>()
+        .help("with --generator poc: most changes in a listed case, 3 or 4 (default 3)");
     parser.add_argument("--checkpoints")
         .help("comma-separated case counts at which the benchmark prints an MRBENCH line");
     parser.add_argument("--engine").help("engine under test, or GPU_REF for the GPU reference");
@@ -239,6 +244,15 @@ std::optional<Options> parseOptions(int argc, char** argv)
     {
         std::cerr << "--generator must be plan, poc or random\n";
         return std::nullopt;
+    }
+    if(parser.is_used("--max-changes"))
+    {
+        options.maxChanges = parser.get<int>("--max-changes");
+        if(options.generator != "poc" || (options.maxChanges != 3 && options.maxChanges != 4))
+        {
+            std::cerr << "--max-changes needs --generator poc and must be 3 or 4\n";
+            return std::nullopt;
+        }
     }
     options.fuzz = parser.get<bool>("--fuzz");
     options.resume = parser.get<bool>("--resume");
@@ -374,7 +388,7 @@ int runBenchmark(const Options& options)
     }
     else if(options.generator == "poc")
     {
-        generator = mr::makePocGenerator(model, base);
+        generator = mr::makePocGenerator(model, base, options.maxChanges);
     }
     else
     {
@@ -492,7 +506,7 @@ bool forEachSelected(
     if(selection.start < generatedCount)
     {
         const std::unique_ptr<mr::CaseGenerator> generator
-            = mr::makeGenerator(options.generator, model, base);
+            = mr::makeGenerator(options.generator, model, base, options.maxChanges);
         mr::Case c;
         for(std::uint64_t p = 0; p < generated.end; ++p)
         {
@@ -657,7 +671,8 @@ private:
     const mr::Model& _model;
     const mr::EngineConfig& _config;
     std::ofstream& _records;
-    // False for fuzz: the delta grows with each new key, and a fuzz run can have no end.
+    // False for fuzz and probe runs. In a fuzz run the delta grows with each new key, and the run
+    // can have no end.
     bool _trackLedgerDelta;
     mr::CaseExecutor _executor;
     std::string _platform;

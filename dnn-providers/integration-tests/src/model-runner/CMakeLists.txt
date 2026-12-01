@@ -25,6 +25,7 @@ add_library(hipdnn_model_runner_core STATIC
     bench/PeakMemory.cpp
     detail/CaseBuilder.cpp
     detail/NonFinite.cpp
+    detail/PocListing.cpp
     detail/Sampler.cpp
     detail/Yaml.cpp
     ops/sdpa/Hooks.cpp

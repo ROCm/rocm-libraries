@@ -153,6 +153,7 @@ if(TARGET hipdnn_model_runner_core)
         TestModelRunnerGraph.cpp
         TestModelRunnerLedger.cpp
         TestModelRunnerModel.cpp
+        TestModelRunnerPocListing.cpp
         TestModelRunnerPositions.cpp
         TestModelRunnerVerdict.cpp
     )

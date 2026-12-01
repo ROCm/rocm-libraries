@@ -17,7 +17,7 @@ namespace hipdnn_integration_tests::model_runner
 {
 
 // Bump this value whenever generator output for an unchanged model changes.
-inline constexpr std::uint64_t GENERATOR_VERSION = 2;
+inline constexpr std::uint64_t GENERATOR_VERSION = 3;
 
 // A hand-written case that a tier and every higher tier run.
 struct Pin
