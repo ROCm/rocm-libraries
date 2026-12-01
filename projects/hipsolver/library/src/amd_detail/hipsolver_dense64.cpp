@@ -1671,31 +1671,6 @@ catch(...)
     return hipsolver::exception2hip_status();
 }
 
-// rocSOLVER's 64-bit eigensolvers report convergence status through an int64_t* info,
-// but the cuSOLVER-compatible public API exposes it as int*. Copy the low word of each
-// int64_t back into the caller's int array (little-endian two's-complement truncation).
-static hipsolverStatus_t narrow_info64_to_int(hipsolverDnHandle_t handle,
-                                              const int64_t*      info64,
-                                              int*                info,
-                                              int64_t             count)
-{
-    if(count <= 0 || !info || !info64)
-        return HIPSOLVER_STATUS_SUCCESS;
-
-    hipStream_t stream;
-    CHECK_ROCBLAS_ERROR(rocblas_get_stream((rocblas_handle)handle, &stream));
-    CHECK_HIP_ERROR(hipMemcpy2DAsync(info,
-                                     sizeof(int),
-                                     info64,
-                                     sizeof(int64_t),
-                                     sizeof(int),
-                                     count,
-                                     hipMemcpyDeviceToDevice,
-                                     stream));
-    CHECK_HIP_ERROR(hipStreamSynchronize(stream));
-    return HIPSOLVER_STATUS_SUCCESS;
-}
-
 /******************** SYEVD ********************/
 hipsolverStatus_t hipsolverDnXsyevd_bufferSize(hipsolverDnHandle_t handle,
                                                hipsolverDnParams_t params,
@@ -1956,7 +1931,7 @@ try
     }
 
     if(status == HIPSOLVER_STATUS_SUCCESS)
-        status = narrow_info64_to_int(handle, info64, devInfo, 1);
+        status = hipsolverNarrowInfo64(handle, info64, devInfo, 1);
     CHECK_HIP_ERROR(hipFree(info64));
     return status;
 }
@@ -2278,7 +2253,7 @@ try
     }
 
     if(status == HIPSOLVER_STATUS_SUCCESS)
-        status = narrow_info64_to_int(handle, info64, devInfo, batchSize);
+        status = hipsolverNarrowInfo64(handle, info64, devInfo, batchSize);
     if(info64)
         CHECK_HIP_ERROR(hipFree(info64));
     return status;
