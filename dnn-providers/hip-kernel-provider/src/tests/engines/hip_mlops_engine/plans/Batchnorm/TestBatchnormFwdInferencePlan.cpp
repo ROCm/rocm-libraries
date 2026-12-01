@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include <cstdio>
+#include <limits>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -532,6 +533,78 @@ TEST(TestBatchnormFwdInferencePlan, CompileWithUnsupportedDimensionThrows)
     auto deviceProps = createTestDeviceProps();
 
     EXPECT_THROW(plan.compile(mockCompiler, deviceProps), hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+TEST(TestBatchnormFwdInferencePlan, SameShapePlansLaunchWithTheirOwnLowerClips)
+{
+    const auto makePlan = [](float lowerClip) {
+        auto original = hipdnn_test_sdk::utilities::createValidBatchnormFwdInferActGraph();
+        auto nativeGraph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(original.GetBufferPointer());
+        auto* activation = nativeGraph->nodes[1]->attributes.AsPointwiseAttributes();
+        activation->relu_lower_clip = lowerClip;
+        activation->relu_upper_clip = flatbuffers::nullopt;
+        activation->relu_lower_clip_slope = flatbuffers::nullopt;
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(
+            hipdnn_flatbuffers_sdk::data_objects::CreateGraph(builder, nativeGraph.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        BatchnormFwdInferenceParams params(
+            *graph.getNode(0).attributes_as_BatchnormInferenceAttributes(),
+            *graph.getNode(1).attributes_as_PointwiseAttributes(),
+            graph.getTensorMap());
+        return std::make_pair(std::move(builder), BatchnormFwdInferencePlan(std::move(params)));
+    };
+
+    auto [firstBuffer, firstPlan] = makePlan(-0.5f);
+    auto [secondBuffer, secondPlan] = makePlan(1.5f);
+    const MockKernelCompiler compiler;
+    std::vector<std::vector<std::string>> compileOptions;
+    std::vector<float> launchedClips;
+    EXPECT_CALL(compiler, compile(::testing::_, ::testing::_))
+        .Times(2)
+        .WillRepeatedly([&](const std::string&, const std::vector<std::string>& options) {
+            compileOptions.push_back(options);
+            auto kernel = std::make_unique<MockRunnableKernel>();
+            EXPECT_CALL(*kernel, setBlockSize(::testing::_, ::testing::_, ::testing::_));
+            EXPECT_CALL(*kernel, setGridSize(::testing::_, ::testing::_, ::testing::_));
+            EXPECT_CALL(*kernel, launchImpl(::testing::_, ::testing::_))
+                .Times(::testing::AtLeast(1))
+                .WillRepeatedly([&](hipStream_t, void** args) {
+                    launchedClips.push_back(*static_cast<const float*>(args[9]));
+                    EXPECT_FLOAT_EQ(*static_cast<const float*>(args[10]),
+                                    std::numeric_limits<float>::max());
+                });
+            auto program = std::make_unique<MockCompiledProgram>();
+            EXPECT_CALL(*program, getKernel("BatchNormFwdInferSpatialEstInvVar"))
+                .WillOnce(::testing::Return(::testing::ByMove(std::move(kernel))));
+            return program;
+        });
+
+    const auto deviceProps = createTestDeviceProps();
+    firstPlan.compile(compiler, deviceProps);
+    secondPlan.compile(compiler, deviceProps);
+    ASSERT_EQ(compileOptions.size(), 2u);
+    EXPECT_EQ(compileOptions[0], compileOptions[1]);
+
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        firstBuffer.GetBufferPointer(), firstBuffer.GetSize());
+    float storage = 0.0f;
+    std::vector<hipdnnPluginDeviceBuffer_t> buffers;
+    for(const auto& [uid, tensor] : graph.getTensorMap())
+    {
+        if(!tensor->virtual_())
+        {
+            buffers.push_back({uid, &storage});
+        }
+    }
+    const Handle handle;
+    const auto bufferCount = static_cast<uint32_t>(buffers.size());
+    firstPlan.execute(handle, buffers.data(), bufferCount);
+    secondPlan.execute(handle, buffers.data(), bufferCount);
+    firstPlan.execute(handle, buffers.data(), bufferCount);
+    EXPECT_EQ(launchedClips, (std::vector<float>{-0.5f, 1.5f, -0.5f}));
 }
 
 } // namespace hip_kernel_provider::batchnorm::test

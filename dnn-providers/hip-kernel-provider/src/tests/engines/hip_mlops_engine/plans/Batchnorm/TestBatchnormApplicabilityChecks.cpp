@@ -123,6 +123,7 @@ struct ActivationCase
     flatbuffers::Optional<float> slope;
     bool forwardSupported;
     bool backwardSupported;
+    flatbuffers::Optional<float> lowerClip = flatbuffers::nullopt;
 };
 
 class TestBatchnormActivationValidator : public ::testing::TestWithParam<ActivationCase>
@@ -130,7 +131,7 @@ class TestBatchnormActivationValidator : public ::testing::TestWithParam<Activat
 };
 } // namespace
 
-TEST_P(TestBatchnormActivationValidator, DirectionIdentityAndLeakyRelu)
+TEST_P(TestBatchnormActivationValidator, SupportedReluParametersAndDirection)
 {
     const auto& testCase = GetParam();
     for(const auto variant : {0, 1, 2, 3})
@@ -155,6 +156,7 @@ TEST_P(TestBatchnormActivationValidator, DirectionIdentityAndLeakyRelu)
         auto* activation = nativeGraph->nodes[1]->attributes.AsPointwiseAttributes();
         activation->operation = testCase.mode;
         activation->relu_lower_clip_slope = testCase.slope;
+        activation->relu_lower_clip = testCase.lowerClip;
         flatbuffers::FlatBufferBuilder builder;
         builder.Finish(
             hipdnn_flatbuffers_sdk::data_objects::CreateGraph(builder, nativeGraph.get()));
@@ -200,13 +202,20 @@ TEST_P(TestBatchnormActivationValidator, DirectionIdentityAndLeakyRelu)
 INSTANTIATE_TEST_SUITE_P(
     ActivationContracts,
     TestBatchnormActivationValidator,
-    ::testing::Values(ActivationCase{PointwiseMode::IDENTITY, flatbuffers::nullopt, true, true},
-                      ActivationCase{PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, false},
-                      ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true},
-                      ActivationCase{PointwiseMode::RELU_FWD, 0.1f, false, false},
-                      ActivationCase{PointwiseMode::RELU_BWD, 0.1f, false, false},
-                      ActivationCase{PointwiseMode::RELU_FWD, 0.0f, false, false},
-                      ActivationCase{PointwiseMode::RELU_BWD, 0.0f, false, false}));
+    ::testing::Values(
+        ActivationCase{PointwiseMode::IDENTITY, flatbuffers::nullopt, true, true},
+        ActivationCase{PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, false},
+        ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true},
+        ActivationCase{PointwiseMode::RELU_FWD, 0.1f, false, false},
+        ActivationCase{PointwiseMode::RELU_BWD, 0.1f, false, false},
+        ActivationCase{PointwiseMode::RELU_FWD, 0.0f, false, false},
+        ActivationCase{PointwiseMode::RELU_BWD, 0.0f, false, false},
+        ActivationCase{PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, false, 0.5f},
+        ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true, 0.5f},
+        ActivationCase{PointwiseMode::RELU_FWD, flatbuffers::nullopt, true, false, -0.5f},
+        ActivationCase{PointwiseMode::RELU_BWD, flatbuffers::nullopt, false, true, -0.5f},
+        ActivationCase{PointwiseMode::RELU_FWD, 0.0f, false, false, 0.5f},
+        ActivationCase{PointwiseMode::RELU_BWD, 0.1f, false, false, 0.5f}));
 
 TEST(TestBatchnormValidator, MismatchShapes)
 {

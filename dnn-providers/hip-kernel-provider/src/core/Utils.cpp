@@ -5,6 +5,7 @@
 #include "Handle.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -49,9 +50,10 @@ ActivationParams
         }
         if(attrs.relu_lower_clip().has_value() && attrs.relu_lower_clip().value() != 0.f)
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "Standard relu with a non-zero lower_clip is not supported");
+            return ActivationParams{ActivationMode::CLAMP,
+                                    static_cast<double>(*attrs.relu_lower_clip()),
+                                    static_cast<double>(std::numeric_limits<float>::max()),
+                                    0.0};
         }
         return ActivationParams{ActivationMode::RELU, 0.0, 0.0, 0.0};
     }
