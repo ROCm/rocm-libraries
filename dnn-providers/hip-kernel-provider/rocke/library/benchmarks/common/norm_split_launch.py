@@ -458,6 +458,7 @@ def bwd_recompute_run(
     dtype,
     arch="gfx950",
     eps=1e-5,
+    out_dtype="",
 ):
     """Backward of ``cand`` WITHOUT saved statistics: the statistics pass of
     ``rplan`` (:func:`rocke.dispatch.families.batchnorm.bwd_recompute_plan`), then
@@ -469,7 +470,9 @@ def bwd_recompute_run(
     multi-channel-per-wave kernels); ``bufs`` are the backward buffers without
     ``mean`` / ``invstd``; ``ws`` is an f32 workspace of at least
     ``rplan.workspace_floats`` elements (device ``data_ptr()`` / ``numel()``).
-    Read-once kinds allocate their own zeroed barrier buffers."""
+    Read-once kinds allocate their own zeroed barrier buffers. ``out_dtype`` is the
+    ``dY`` dtype of a mixed backward (the statistics pass reads no ``dY`` and always
+    runs the same-dtype training kernel)."""
     from rocke.dispatch.families import batchnorm as dsp
 
     bwd_bufs, st_bufs, scratch = recompute_views(bufs, ws, c, rplan)
@@ -520,7 +523,14 @@ def bwd_recompute_run(
         bwd = RoRun(cand, plan, arts[0], **dims, bufs=bwd_bufs, sync=sync_b, err=err_b)
     else:  # single-launch one-block dynamic
         probe = dsp.BatchNormRequest(
-            n=n, c=c, h=h, w=w, arch=arch, dtype=dtype, backward=True
+            n=n,
+            c=c,
+            h=h,
+            w=w,
+            arch=arch,
+            dtype=dtype,
+            backward=True,
+            out_dtype=out_dtype,
         )
         stats = DynTrainRun(
             stats_arts[0],

@@ -359,8 +359,8 @@ class TestRequestFields(unittest.TestCase):
         for cand in dsp.dynamic_batchnorm_split_candidates():
             self.assertEqual(cand.plans(req), ())
 
-    def test_abi_version_is_v3(self):
-        self.assertEqual(dsp.BATCHNORM_ABI_VERSION, "hipkg-batchnorm2d/v3")
+    def test_abi_version_is_v4(self):
+        self.assertEqual(dsp.BATCHNORM_ABI_VERSION, "hipkg-batchnorm2d/v4")
         for cand in dsp.batchnorm_candidates():
             self.assertEqual(cand.abi_version, dsp.BATCHNORM_ABI_VERSION)
             break
@@ -1317,3 +1317,324 @@ class TestBackwardReference(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMixedOutDtype(unittest.TestCase):
+    """f16 / bf16 ``x`` with an f32 ``Y`` (forward) or ``dY`` (backward) stream:
+    request validation, naming, dispatch, IR pointer types and the numpy reference."""
+
+    SHAPE = (4, 32, 14, 14)
+
+    @staticmethod
+    def _ptr_dtypes(kernel):
+        return {
+            p.name: p.type.pointee.name
+            for p in kernel.params
+            if hasattr(p.type, "pointee")
+        }
+
+    def _kinds(self, dtype, out):
+        """``(kind, [kernel, ...], out_stream_param, kernels_without_it)`` for every
+        spec kind with the given ``out_dtype`` ("" = same as ``dtype``)."""
+        kw = dict(dtype=dtype, out_dtype=out)
+        nhwc = lambda mode: bn.BatchNorm2DNhwcSpec(mode=mode, **kw)  # noqa: E731
+        mcw = lambda mode: bn.BatchNorm2DMcwSpec(mode=mode, vec=2, npw=8, **kw)  # noqa: E731
+        yield "dyn_train", [
+            bn.build_batchnorm2d(
+                bn.BatchNorm2DSpec(n=1, c=1, h=1, w=1, dynamic=True, **kw)
+            )
+        ], "Y"
+        yield "dyn_infer", [
+            bn.build_batchnorm2d(
+                bn.BatchNorm2DSpec(
+                    n=1, c=1, h=1, w=1, dynamic=True, training=False, **kw
+                )
+            )
+        ], "Y"
+        yield "static", [
+            bn.build_batchnorm2d(bn.BatchNorm2DSpec(n=2, c=4, h=8, w=8, vec=4, **kw))
+        ], "Y"
+        yield "flat", [
+            bn.build_batchnorm2d_flat_infer(bn.BatchNorm2DFlatInferSpec(**kw))
+        ], "Y"
+        yield "splitdyn_apply", [
+            bn.build_batchnorm2d_split_dyn_apply(bn.BatchNorm2DSplitDynSpec(**kw))
+        ], "Y"
+        yield "bwd", [
+            bn.build_batchnorm2d_bwd_dynamic(bn.BatchNorm2DBwdSpec(**kw))
+        ], "dY"
+        yield "bwd_split", [
+            bn.build_batchnorm2d_bwd_split_reduce(bn.BatchNorm2DBwdSplitSpec(**kw)),
+            bn.build_batchnorm2d_bwd_split_apply(bn.BatchNorm2DBwdSplitSpec(**kw)),
+        ], "dY"
+        yield "nhwc_infer", [bn.build_batchnorm2d_nhwc(nhwc("infer"), "infer")], "Y"
+        yield "nhwc_train", [
+            bn.build_batchnorm2d_nhwc(nhwc("train"), "fused"),
+            bn.build_batchnorm2d_nhwc(nhwc("train"), "apply"),
+        ], "Y"
+        yield "nhwc_bwd", [
+            bn.build_batchnorm2d_nhwc(nhwc("bwd"), "fused"),
+            bn.build_batchnorm2d_nhwc(nhwc("bwd"), "apply"),
+        ], "dY"
+        yield "mcw_train", [bn.build_batchnorm2d_mcw(mcw("train"))], "Y"
+        yield "mcw_bwd", [bn.build_batchnorm2d_mcw(mcw("bwd"))], "dY"
+        yield "ro_train", [
+            ro.build_batchnorm2d_ro_train(ro.BatchNorm2DRoSpec(**kw))
+        ], "Y"
+        yield "ro_bwd", [ro.build_batchnorm2d_ro_bwd(ro.BatchNorm2DRoSpec(**kw))], "dY"
+
+    def test_request_validation(self):
+        ok = lambda dt, out: dsp._request_errors(  # noqa: E731
+            _req(2, 4, 4, 4, dtype=dt, out_dtype=out)
+        )
+        for dt in ("fp16", "bf16"):
+            self.assertEqual(ok(dt, "fp32"), [])
+            self.assertEqual(ok(dt, "f32"), [])
+            self.assertEqual(ok(dt, dt), [])
+            self.assertEqual(ok(dt, ""), [])
+        # f32 x with a narrower stream, f16 <-> bf16 and unknown names are refused
+        for dt, out in (
+            ("fp32", "fp16"),
+            ("fp32", "bf16"),
+            ("fp16", "bf16"),
+            ("bf16", "fp16"),
+            ("fp16", "f64"),
+        ):
+            self.assertTrue(ok(dt, out), (dt, out))
+        self.assertEqual(ok("fp32", "fp32"), [])
+
+    def test_same_dtype_requests_keep_their_cache_keys(self):
+        base = _req(2, 4, 4, 4, dtype="fp16").normalized()
+        self.assertNotIn("out_dtype", base)
+        self.assertEqual(
+            _req(2, 4, 4, 4, dtype="fp16", out_dtype="fp16").normalized(), base
+        )
+        self.assertEqual(
+            _req(2, 4, 4, 4, dtype="fp16", out_dtype="f16").normalized(), base
+        )
+        mixed = _req(2, 4, 4, 4, dtype="fp16", out_dtype="fp32").normalized()
+        self.assertEqual(mixed["out_dtype"], "f32")
+        self.assertNotEqual(mixed, base)
+
+    def test_f32_x_with_narrow_stream_is_refused_by_every_spec(self):
+        for dt in ("f16", "bf16"):
+            kw = dict(dtype="f32", out_dtype=dt)
+            self.assertFalse(
+                bn.is_valid_spec(bn.BatchNorm2DSpec(1, 1, 1, 1, vec=4, **kw))[0]
+            )
+            self.assertFalse(
+                bn.is_valid_flat_infer_spec(bn.BatchNorm2DFlatInferSpec(**kw))[0]
+            )
+            self.assertFalse(
+                bn.is_valid_split_dyn_spec(bn.BatchNorm2DSplitDynSpec(vec=4, **kw))[0]
+            )
+            self.assertFalse(
+                bn.is_valid_split_dyn_spec(bn.BatchNorm2DBwdSplitSpec(vec=4, **kw))[0]
+            )
+            self.assertFalse(
+                bn.is_valid_bwd_spec(bn.BatchNorm2DBwdSpec(vec=4, **kw))[0]
+            )
+            self.assertFalse(bn.is_valid_nhwc_spec(bn.BatchNorm2DNhwcSpec(**kw))[0])
+            self.assertFalse(
+                bn.is_valid_mcw_spec(bn.BatchNorm2DMcwSpec(vec=4, **kw))[0]
+            )
+            self.assertFalse(ro.is_valid_ro_spec(ro.BatchNorm2DRoSpec(vec=4, **kw))[0])
+        # f16 with bf16 either way
+        self.assertFalse(
+            bn.is_valid_bwd_spec(bn.BatchNorm2DBwdSpec(dtype="f16", out_dtype="bf16"))[
+                0
+            ]
+        )
+        # the supported mixed form is valid for every kind
+        for dt in ("f16", "bf16"):
+            kw = dict(dtype=dt, out_dtype="f32")
+            self.assertTrue(bn.is_valid_bwd_spec(bn.BatchNorm2DBwdSpec(**kw))[0])
+            self.assertTrue(
+                bn.is_valid_flat_infer_spec(bn.BatchNorm2DFlatInferSpec(**kw))[0]
+            )
+            self.assertTrue(ro.is_valid_ro_spec(ro.BatchNorm2DRoSpec(**kw))[0])
+
+    def test_kernel_name_flag_only_for_the_mixed_form(self):
+        same = bn.BatchNorm2DBwdSpec(dtype="f16")
+        for out in ("", "f16"):
+            spec = bn.BatchNorm2DBwdSpec(dtype="f16", out_dtype=out)
+            self.assertEqual(spec.kernel_name(), same.kernel_name())
+            self.assertNotIn("_of32", spec.kernel_name())
+        mixed = bn.BatchNorm2DBwdSpec(dtype="f16", out_dtype="f32")
+        self.assertEqual(mixed.kernel_name(), same.kernel_name() + "_of32")
+        # a forward statistics-reduce kernel reads no Y: it keeps the same-dtype name
+        fr = bn.BatchNorm2DSplitDynSpec(dtype="bf16", out_dtype="f32")
+        self.assertEqual(
+            fr.kernel_name("reduce"),
+            bn.BatchNorm2DSplitDynSpec(dtype="bf16").kernel_name("reduce"),
+        )
+        self.assertTrue(fr.kernel_name("apply").endswith("_of32"))
+        # the backward reduce kernel reads dY: it is flagged
+        br = bn.BatchNorm2DBwdSplitSpec(dtype="bf16", out_dtype="f32")
+        self.assertTrue(br.kernel_name("reduce").endswith("_of32"))
+        nh = bn.BatchNorm2DNhwcSpec(mode="train", dtype="f16", out_dtype="f32")
+        self.assertNotIn("_of32", nh.kernel_name("reduce"))
+        self.assertIn("_of32", nh.kernel_name("apply"))
+
+    def test_every_kind_builds_with_wide_stream_and_narrow_x(self):
+        for dtype in ("f16", "bf16"):
+            for kind, kernels, stream in self._kinds(dtype, "f32"):
+                for k in kernels:
+                    verify_or_raise(k)
+                    t = self._ptr_dtypes(k)
+                    if stream in t:
+                        self.assertEqual(t[stream], "f32", (kind, k.name))
+                    self.assertEqual(t["X"], dtype, (kind, k.name))
+                    if "dX" in t:
+                        self.assertEqual(t["dX"], dtype, (kind, k.name))
+                self.assertTrue(
+                    any(stream in self._ptr_dtypes(k) for k in kernels), kind
+                )
+
+    def test_same_dtype_kernels_are_unchanged_by_an_explicit_same_out_dtype(self):
+        for dtype in ("f16", "bf16"):
+            base = {
+                (kind, k.name): self._ptr_dtypes(k)
+                for kind, ks, _ in self._kinds(dtype, "")
+                for k in ks
+            }
+            same = {
+                (kind, k.name): self._ptr_dtypes(k)
+                for kind, ks, _ in self._kinds(dtype, dtype)
+                for k in ks
+            }
+            self.assertEqual(base, same)
+            for (_kind, name), types in base.items():
+                self.assertNotIn("_of32", name)
+                self.assertEqual(
+                    {t for n, t in types.items() if n in ("X", "Y", "dY", "dX")},
+                    {dtype},
+                )
+
+    def test_mixed_kernel_names_never_collide(self):
+        seen = {}
+        for dtype in ("f16", "bf16"):
+            for out in ("", "f32"):
+                for kind, kernels, _ in self._kinds(dtype, out):
+                    for k in kernels:
+                        sig = tuple(self._ptr_dtypes(k).items())
+                        prev = seen.setdefault(k.name, (sig, dtype, out))
+                        # the same name may be reached only by an identical signature
+                        self.assertEqual(prev[0], sig, k.name)
+
+    def test_dispatch_candidate_sets_are_the_same_for_mixed_requests(self):
+        n, c, h, w = self.SHAPE
+        for dtype in ("fp16", "bf16"):
+            for training in (True, False):
+                a = dsp.dispatch_batchnorm_all(
+                    _req(n, c, h, w, dtype=dtype, training=training)
+                )
+                b = dsp.dispatch_batchnorm_all(
+                    _req(n, c, h, w, dtype=dtype, training=training, out_dtype="fp32")
+                )
+                self.assertTrue(a)
+                self.assertEqual(
+                    [r.candidate.name for r in a], [r.candidate.name for r in b]
+                )
+                self.assertTrue(all(r.spec.out_dtype == "f32" for r in b))
+                self.assertTrue(all(r.spec.out_dtype == "" for r in a))
+            for kw in ({"backward": True},):
+                req = lambda **o: _req(n, c, h, w, dtype=dtype, **kw, **o)  # noqa: E731
+                for group in (
+                    dsp.dynamic_batchnorm_bwd_candidates(),
+                    dsp.dynamic_batchnorm_bwd_split_candidates(),
+                ):
+                    for cand in group:
+                        if isinstance(cand, dsp.BatchNormSplitCandidate):
+                            self.assertEqual(
+                                cand.plans(req()), cand.plans(req(out_dtype="fp32"))
+                            )
+                        else:
+                            self.assertEqual(
+                                cand.admits(req())[0],
+                                cand.admits(req(out_dtype="fp32"))[0],
+                                cand.name,
+                            )
+        # the narrow-x / wide-stream refusal reaches the candidates too
+        bad = _req(n, c, h, w, dtype="fp32", out_dtype="fp16")
+        self.assertEqual(dsp.dispatch_batchnorm_all(bad), ())
+
+    def test_nhwc_mcw_ro_plans_follow_the_request(self):
+        n, c, h, w = 32, 64, 16, 16
+        for mode in ("infer", "train", "bwd"):
+            for cand in dsp.dynamic_batchnorm_nhwc_candidates(mode):
+                self.assertEqual(
+                    cand.plans(n, c, h, w, "f16", ARCH),
+                    cand.plans(n, c, h, w, "f16", ARCH, out_dtype="f32"),
+                )
+                self.assertEqual(
+                    cand.plans(n, c, h, w, "f32", ARCH, out_dtype="f16"), ()
+                )
+        for mode in ("train", "bwd"):
+            for cand in dsp.shipped_batchnorm_mcw_candidates(mode, "fp16"):
+                self.assertEqual(
+                    cand.admits(8, 8, 1, 64, "fp16", ARCH),
+                    cand.admits(8, 8, 1, 64, "fp16", ARCH, "f32"),
+                )
+        for bwd in (False, True):
+            for cand in dsp.dynamic_batchnorm_ro_candidates(bwd, "f16"):
+                p = cand.plans("f16", 64, 128, 28, 28, 1024)
+                q = cand.plans("f16", 64, 128, 28, 28, 1024, out_dtype="f32")
+                self.assertEqual(p, q)
+                self.assertEqual(
+                    cand.plans("f32", 64, 128, 28, 28, 1024, out_dtype="f16"), []
+                )
+
+    def test_statistics_twin_is_the_same_dtype_kernel(self):
+        cand = next(
+            c
+            for c in dsp.dynamic_batchnorm_bwd_candidates()
+            if c.admits(
+                _req(8, 8, 4, 4, dtype="fp16", backward=True, out_dtype="fp32")
+            )[0]
+        )
+        plan = dsp.bwd_recompute_plan(cand, 8, dtype="fp16", out_dtype="fp32")
+        self.assertIsNotNone(plan)
+        twin_spec = plan.stats_candidate.select_spec(_req(8, 8, 4, 4, dtype="fp16"))
+        self.assertEqual(twin_spec.out_dtype, "")
+        self.assertIsNone(
+            dsp.bwd_recompute_plan(cand, 8, dtype="fp32", out_dtype="fp16")
+        )
+
+    def test_numpy_reference_rounds_the_output_streams(self):
+        import numpy as np
+
+        from rocke.numeric.batchnorm_reference import (
+            batchnorm_backward_reference,
+            batchnorm_forward_reference,
+            round_to_dtype,
+        )
+
+        rng = np.random.default_rng(3)
+        x = round_to_dtype(rng.uniform(-1, 1, (4, 3, 5, 5)), "f16")
+        g = round_to_dtype(rng.uniform(0.5, 1.5, 3), "f32")
+        b = round_to_dtype(rng.uniform(-0.5, 0.5, 3), "f32")
+        z = np.zeros(3)
+        exact = batchnorm_forward_reference(x, g, b, z, z + 1, training=True)["y"]
+        wide = batchnorm_forward_reference(
+            x, g, b, z, z + 1, training=True, out_dtype="f32"
+        )["y"]
+        narrow = batchnorm_forward_reference(
+            x, g, b, z, z + 1, training=True, out_dtype="f16"
+        )["y"]
+        np.testing.assert_array_equal(wide, exact.astype(np.float32).astype(np.float64))
+        self.assertLessEqual(float(np.abs(wide - exact).max()), 1e-6)
+        np.testing.assert_array_equal(
+            narrow, exact.astype(np.float16).astype(np.float64)
+        )
+        self.assertGreater(float(np.abs(narrow - exact).max()), 1e-5)
+        # backward: dy is stored as f32 (not rounded to f16), dx as the x dtype
+        dy = rng.uniform(-1, 1, x.shape)
+        ref = batchnorm_backward_reference(x, dy, g, dy_dtype="f32", dx_dtype="f16")
+        ref32 = batchnorm_backward_reference(
+            x, dy.astype(np.float32).astype(np.float64), g
+        )
+        self.assertLessEqual(float(np.abs(ref["dx"] - ref32["dx"]).max()), 1e-3)
+        np.testing.assert_array_equal(
+            ref["dx"], ref["dx"].astype(np.float16).astype(np.float64)
+        )

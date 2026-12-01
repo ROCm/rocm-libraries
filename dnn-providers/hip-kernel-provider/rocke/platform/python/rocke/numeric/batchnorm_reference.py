@@ -75,9 +75,12 @@ def batchnorm_forward_reference(
     momentum=0.1,
     channel_axis=1,
     stat_form="var_eps",
+    out_dtype=None,
 ):
     """Forward batch norm.  Returns a dict with ``y``, ``mean``, ``invstd``,
-    ``running_mean`` and ``running_var`` (all fp64).  ``mean`` / ``invstd`` are
+    ``running_mean`` and ``running_var`` (all fp64).  ``out_dtype`` (``"f16"``,
+    ``"bf16"``, ``"f32"``) rounds ``y`` to the stored dtype of the ``Y`` stream (a
+    mixed form stores f32 ``Y`` for an f16 / bf16 ``x``); ``None`` leaves it exact.  ``mean`` / ``invstd`` are
     the batch statistics in training and the supplied statistics in inference
     (``running_var`` is the inverse standard deviation when
     ``stat_form="inv_var"``; training always uses ``"var_eps"``)."""
@@ -107,6 +110,8 @@ def batchnorm_forward_reference(
     y = (x - mean.reshape(shape)) * (invstd * gamma).reshape(shape) + beta.reshape(
         shape
     )
+    if out_dtype is not None:
+        y = round_to_dtype(y, out_dtype)
     return {
         "y": y,
         "mean": mean,
@@ -131,18 +136,33 @@ def batchnorm_batch_statistics(x, *, eps=1e-5, channel_axis=1):
 
 
 def batchnorm_backward_reference(
-    x, dy, scale, mean=None, invstd=None, *, eps=1e-5, channel_axis=1
+    x,
+    dy,
+    scale,
+    mean=None,
+    invstd=None,
+    *,
+    eps=1e-5,
+    channel_axis=1,
+    dy_dtype=None,
+    dx_dtype=None,
 ):
     """Backward batch norm.  Returns ``dx``, ``dscale``, ``dbias`` plus the
     ``mean`` / ``invstd`` used (fp64).
 
     The saved statistics are used only when BOTH ``mean`` and ``invstd`` are
     given; if either is ``None`` both are recomputed from ``x`` with ``eps``
-    (:func:`batchnorm_batch_statistics`)."""
+    (:func:`batchnorm_batch_statistics`).  ``dy_dtype`` / ``dx_dtype`` name the
+    stored dtypes of the ``dY`` input and ``dX`` output streams (a mixed backward
+    loads f32 ``dY`` for an f16 / bf16 ``x``; ``dX`` keeps the ``x`` dtype): ``dy`` is
+    rounded to ``dy_dtype`` on entry and ``dx`` to ``dx_dtype`` on exit, ``None``
+    leaves them exact."""
     import numpy as np
 
     x = np.asarray(x, dtype=np.float64)
     dy = np.asarray(dy, dtype=np.float64)
+    if dy_dtype is not None:
+        dy = round_to_dtype(dy, dy_dtype)
     scale = np.asarray(scale, dtype=np.float64)
     if mean is None or invstd is None:
         mean, invstd = batchnorm_batch_statistics(x, eps=eps, channel_axis=channel_axis)
@@ -157,6 +177,8 @@ def batchnorm_backward_reference(
     dx = (scale * invstd / m).reshape(shape) * (
         m * dy - dbias.reshape(shape) - xhat * dscale.reshape(shape)
     )
+    if dx_dtype is not None:
+        dx = round_to_dtype(dx, dx_dtype)
     return {
         "dx": dx,
         "dscale": dscale,

@@ -147,6 +147,14 @@ no ``eps`` argument."""
 # skipped, so a launch with null ``Y``, null running statistics and non-null
 # ``SavedMean`` / ``SavedInvStd`` is a statistics-only pass (``Gamma`` / ``Beta``
 # are still loaded and must point at valid memory).
+#
+# ``out_dtype`` (spec field, empty = the ``X`` dtype) widens the activation-sized
+# output stream: ``Y`` of the forward kinds and the ``dY`` the backward kinds
+# read are ``f32`` for an ``f16`` / ``bf16`` ``X``; ``dX`` keeps the ``X`` dtype.
+# Threads handle the same number of elements of both streams (``vec`` counts
+# elements), the ``f32`` stream just moves twice the bytes per access. A mixed
+# kernel carries ``_of32`` in its name; a kernel that touches neither ``Y`` nor
+# ``dY`` (the forward statistics-reduce kinds) keeps the same-dtype name.
 
 
 @dataclass(frozen=True)
@@ -265,6 +273,49 @@ def bn_stat_form_error(training: bool, stat_form: str) -> str:
     return ""
 
 
+OUT_DTYPES = ("f16", "bf16", "f32")
+
+
+def bn_out_dtype(spec) -> str:
+    """Dtype of the activation-sized output stream: ``Y`` of a forward kind,
+    ``dY`` (the loaded gradient) of a backward kind. ``dX`` stays the ``X``
+    dtype. An empty ``out_dtype`` means "same as ``dtype``"."""
+    return spec.out_dtype or spec.dtype
+
+
+def bn_out_is_mixed(spec) -> bool:
+    """True when the ``Y`` / ``dY`` stream dtype differs from the ``X`` dtype."""
+    return bn_out_dtype(spec) != spec.dtype
+
+
+def bn_out_dtype_error(dtype: str, out_dtype: str) -> str:
+    """Refusal text for an unusable ``out_dtype``, else ``""``.
+
+    Supported: ``out_dtype`` equal to ``dtype`` (or empty), and the upcast
+    ``f16`` / ``bf16`` with ``f32``. ``f32`` x with a narrower stream, and
+    ``f16`` with ``bf16`` (either way), are refused.
+    """
+    if not out_dtype or out_dtype == dtype:
+        return ""
+    if out_dtype not in OUT_DTYPES:
+        return f"out_dtype {out_dtype!r} must be one of {OUT_DTYPES}"
+    if dtype in ("f16", "bf16") and out_dtype == "f32":
+        return ""
+    return (
+        f"out_dtype {out_dtype!r} with dtype {dtype!r} is not supported: only the "
+        "f32 upcast of an f16 / bf16 tensor is"
+    )
+
+
+def bn_out_name_flag(spec, used: bool = True) -> dict:
+    """``flags`` entry of ``kernel_name_join`` that names a mixed output dtype
+    (``_of32``), absent for the default so existing names stay unchanged and
+    absent for a kernel that touches no ``Y`` / ``dY`` (``used=False``: the
+    forward statistics-reduce kinds), which then share one compiled binary with
+    the same-dtype spec."""
+    return {f"o{bn_out_dtype(spec)}": True} if used and bn_out_is_mixed(spec) else {}
+
+
 def bn_inv_std(b, spec, var_or_inv, eps):
     """Inverse standard deviation of a one-block / flat kernel.
 
@@ -287,6 +338,8 @@ class BatchNorm2DSpec:
     block_size: int = 256
     vec: int = 4
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     training: bool = True
     stat_form: StatForm = "var_eps"
     """Inference only (``training=False``): see :data:`STAT_FORMS`."""
@@ -380,6 +433,7 @@ class BatchNorm2DSpec:
                 "ivar": self.stat_form == "inv_var",
                 "fr": self.fast_reduce,
                 "dyn": self.dynamic,
+                **bn_out_name_flag(self),
             },
         )
 
@@ -431,6 +485,9 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
         return False, "n, c, h, w must all be positive"
 
     why = bn_stat_form_error(spec.training, spec.stat_form)
+    if why:
+        return False, why
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
     if why:
         return False, why
 
@@ -574,6 +631,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
         return _build_batchnorm2d_dynamic(spec)
 
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC = spec.block_size, spec.vec
     N, C, HW = spec.n, spec.c, spec.hw
     two_pass = row_norm_needs_two_pass(spec.elems_per_thread)
@@ -601,7 +660,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
 
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     if spec.training:
         stat = bn_stat_ptr_params(b)
     else:
@@ -621,7 +680,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
     # row-per-(n,c) layout is what lets one CTA per channel use the ordinary
     # row-sweep helpers instead of a gather.
     x_view = make_naive_tensor_view_packed(X, shape=(N * C, HW), dtype=io_ty)
-    y_view = make_naive_tensor_view_packed(Y, shape=(N * C, HW), dtype=io_ty)
+    y_view = make_naive_tensor_view_packed(Y, shape=(N * C, HW), dtype=out_ty)
 
     # LDS scratch for the Welford block merge (training only -- see
     # is_valid_spec's LDS-budget note). Allocated once; every channel this
@@ -851,7 +910,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_col)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                         y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                        store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                        store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
         else:
             # --- n_groups > 1: N and H*W split across the CTA's threads
             # simultaneously (mirrors MIOpen's spatial batchnorm thread
@@ -1072,7 +1131,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                             flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_col)
                             x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                             y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                            store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                            store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
             else:
                 # Inference: is_valid_spec guarantees training=False here,
                 # so there is no Welford/LDS state to thread across the
@@ -1138,7 +1197,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                             flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_col)
                             x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                             y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                            store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                            store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
 
     return b.kernel
 
@@ -1184,6 +1243,8 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     scalars, same as the static path).
     """
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC, CPB, NG = spec.block_size, spec.vec, spec.channels_per_block, spec.n_groups
     cap = spec.n * spec.c  # capacity placeholder; not used for addressing
 
@@ -1192,7 +1253,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
 
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     if spec.training:
         stat = bn_stat_ptr_params(b)
     else:
@@ -1215,7 +1276,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     # TensorDescriptor already accepts an SSA Value stride (see
     # helpers/tensor_view.py), so a runtime row length just works.
     x_view = make_global_view(X, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
-    y_view = make_global_view(Y, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
+    y_view = make_global_view(Y, shape=(cap, cap), dtype=out_ty, strides=(HW, 1))
 
     lds_mean = lds_m2 = lds_count = None
     if spec.training:
@@ -1395,7 +1456,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         flat = b.add(b.mul(row_n, HW), idx_col)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                         y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                        store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                        store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
         else:
             # --- n_groups > 1: N and H*W split across the CTA's threads
             # simultaneously, runtime-generic counterpart of
@@ -1587,7 +1648,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         flat = b.add(b.mul(row_n, HW), idx_col)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                         y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                        store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                        store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
 
     return b.kernel
 
@@ -1608,7 +1669,7 @@ def batchnorm2d_signature(spec: BatchNorm2DSpec):
         .ptr("X", spec.dtype)
         .ptr("Gamma", "f32")
         .ptr("Beta", "f32")
-        .ptr("Y", spec.dtype)
+        .ptr("Y", bn_out_dtype(spec))
     )
     if spec.training:
         for nm in (
@@ -1688,6 +1749,8 @@ class BatchNorm2DSplitSpec:
     block_size: int = 256
     vec: int = 4
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     channels_per_block: int = 1
     fast_reduce: bool = False
     wave_size: int = 64
@@ -1719,7 +1782,10 @@ class BatchNorm2DSplitSpec:
             f"split{self.split_hw}",
             f"cpb{self.channels_per_block}" if self.channels_per_block != 1 else "",
             suffix,
-            flags={"fr": self.fast_reduce},
+            flags={
+                "fr": self.fast_reduce,
+                **bn_out_name_flag(self, suffix != "reduce"),
+            },
         )
 
 
@@ -1745,6 +1811,9 @@ def is_valid_split_spec(
     """
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     from ...core.arch import ArchTarget
 
     try:
@@ -1990,6 +2059,8 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
         raise ValueError(f"invalid batchnorm2d split spec: {why}")
 
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC = spec.block_size, spec.vec
     N, C, HW = spec.n, spec.c, spec.hw
     CPB = spec.channels_per_block
@@ -2010,7 +2081,7 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
         "Workspace", PtrType(F32, "global"), noalias=True, readonly=True
     )
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     stat = bn_stat_ptr_params(b)
     _ = b.param("N", I32)  # noqa: F841 - ABI symmetry; baked as spec.n
     _ = b.param("C", I32)  # noqa: F841 - ABI symmetry; baked as spec.c
@@ -2023,7 +2094,7 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
     base_channel = b.block_id_x()
 
     x_view = make_naive_tensor_view_packed(X, shape=(N * C, HW), dtype=io_ty)
-    y_view = make_naive_tensor_view_packed(Y, shape=(N * C, HW), dtype=io_ty)
+    y_view = make_naive_tensor_view_packed(Y, shape=(N * C, HW), dtype=out_ty)
 
     lds_mean = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_mean").base
     lds_m2 = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_m2").base
@@ -2119,7 +2190,7 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
                     flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_col)
                     x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                     y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                    store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                    store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
 
     return b.kernel
 
@@ -2138,7 +2209,7 @@ def batchnorm2d_split_signature(spec: BatchNorm2DSplitSpec, *, kind: str):
             .ptr("Workspace", "f32")
             .ptr("Gamma", "f32")
             .ptr("Beta", "f32")
-            .ptr("Y", spec.dtype)
+            .ptr("Y", bn_out_dtype(spec))
             .ptr("RunningMeanIn", "f32")
             .ptr("RunningVarIn", "f32")
             .ptr("RunningMeanOut", "f32")
@@ -2194,6 +2265,8 @@ class BatchNorm2DFlatInferSpec:
     unroll: int = 1
     aligned: bool = True
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     wave_size: int = 64
     name: str = "rocke_batchnorm2d_flat_infer"
     # Interface parity with BatchNorm2DSpec for the shared launch/cache code.
@@ -2219,6 +2292,7 @@ class BatchNorm2DFlatInferSpec:
                 "al": self.aligned,
                 "ivar": self.stat_form == "inv_var",
                 "dyn": True,
+                **bn_out_name_flag(self),
             },
         )
 
@@ -2228,6 +2302,9 @@ def is_valid_flat_infer_spec(
 ) -> Tuple[bool, str]:
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     why = bn_stat_form_error(False, spec.stat_form)
     if why:
         return False, why
@@ -2277,6 +2354,8 @@ def build_batchnorm2d_flat_infer(spec: BatchNorm2DFlatInferSpec) -> KernelDef:
     if not ok:
         raise ValueError(why)
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC, U = spec.block_size, spec.vec, spec.unroll
 
     b = IRBuilder(spec.kernel_name())
@@ -2284,7 +2363,7 @@ def build_batchnorm2d_flat_infer(spec: BatchNorm2DFlatInferSpec) -> KernelDef:
 
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     MeanIn, VarIn = bn_infer_stat_params(b, spec.stat_form)
     p_n = b.param("N", I32)
     p_c = b.param("C", I32)
@@ -2350,9 +2429,9 @@ def build_batchnorm2d_flat_infer(spec: BatchNorm2DFlatInferSpec) -> KernelDef:
             ys.append(b.fma(xs[i], sc, sh))
         with b.scf_if(valid):
             if VEC == 1:
-                store_scalar_from_f32(b, Y, es, ys[0], dtype=spec.dtype)
+                store_scalar_from_f32(b, Y, es, ys[0], dtype=out_dt)
             else:
-                store_vec(b, Y, es, pack_f32_to(b, ys, dtype=spec.dtype), n=VEC)
+                store_vec(b, Y, es, pack_f32_to(b, ys, dtype=out_dt), n=VEC)
     return b.kernel
 
 
@@ -2390,10 +2469,14 @@ class BatchNorm2DSplitDynSpec:
     block_size: int = 256
     vec: int = 8
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     fast_reduce: bool = False
     wave_size: int = 64
     dynamic: bool = True
     name: str = "rocke_batchnorm2d_splitdyn"
+    reduce_uses_out = False
+    """Class constant: the reduce kind reads no ``Y`` / ``dY`` (forward)."""
 
     def kernel_name(self, kind: str = "reduce") -> str:
         return kernel_name_join(
@@ -2403,7 +2486,10 @@ class BatchNorm2DSplitDynSpec:
             f"v{self.vec}",
             kind,
             "dyn",
-            flags={"fr": self.fast_reduce},
+            flags={
+                "fr": self.fast_reduce,
+                **bn_out_name_flag(self, kind != "reduce" or self.reduce_uses_out),
+            },
         )
 
 
@@ -2472,6 +2558,9 @@ def is_valid_split_dyn_spec(
 ) -> Tuple[bool, str]:
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     from ...core.arch import ArchTarget
 
     try:
@@ -2665,6 +2754,8 @@ def build_batchnorm2d_split_dyn_apply(spec: BatchNorm2DSplitDynSpec) -> KernelDe
         raise ValueError(f"invalid batchnorm2d dynamic split spec: {why}")
 
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC = spec.block_size, spec.vec
     cap = 1
 
@@ -2676,7 +2767,7 @@ def build_batchnorm2d_split_dyn_apply(spec: BatchNorm2DSplitDynSpec) -> KernelDe
         "Workspace", PtrType(F32, "global"), noalias=True, readonly=True
     )
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     stat = bn_stat_ptr_params(b)
     p_n = b.param("N", I32)
     p_c = b.param("C", I32)
@@ -2696,7 +2787,7 @@ def build_batchnorm2d_split_dyn_apply(spec: BatchNorm2DSplitDynSpec) -> KernelDe
         b, p_n, p_nch, p_hwch, HW
     )
     x_view = make_global_view(X, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
-    y_view = make_global_view(Y, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
+    y_view = make_global_view(Y, shape=(cap, cap), dtype=out_ty, strides=(HW, 1))
     lds = tuple(
         make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
         for nm in ("lds_mean", "lds_m2", "lds_count")
@@ -2762,7 +2853,7 @@ def build_batchnorm2d_split_dyn_apply(spec: BatchNorm2DSplitDynSpec) -> KernelDe
                 flat = b.add(b.add(b.mul(row_n, HW), hw_lo), idx_col)
                 x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
                 y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
-                store_scalar_from_f32(b, Y, flat, y_val, dtype=spec.dtype)
+                store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
     return b.kernel
 
 
@@ -2802,6 +2893,8 @@ class BatchNorm2DBwdSpec:
     block_size: int = 256
     vec: int = 4
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     channels_per_block: int = 1
     n_groups: int = 1
     fast_reduce: bool = False
@@ -2817,7 +2910,11 @@ class BatchNorm2DBwdSpec:
             f"v{self.vec}",
             f"cpb{self.channels_per_block}" if self.channels_per_block != 1 else "",
             f"ng{self.n_groups}" if self.n_groups != 1 else "",
-            flags={"fr": self.fast_reduce, "dyn": self.dynamic},
+            flags={
+                "fr": self.fast_reduce,
+                "dyn": self.dynamic,
+                **bn_out_name_flag(self),
+            },
         )
 
 
@@ -2826,6 +2923,9 @@ def is_valid_bwd_spec(
 ) -> Tuple[bool, str]:
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     from ...core.arch import ArchTarget
 
     try:
@@ -2902,12 +3002,14 @@ def _bwd_params(b, spec):
     backward kinds; each kind adds its own Scale / Workspace / outputs and the
     saved stats (:func:`bwd_saved_stats_params`)."""
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     P = {}
     P["X"] = b.param(
         "X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
     )
     P["dY"] = b.param(
-        "dY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
+        "dY", PtrType(out_ty, "global"), noalias=True, readonly=True, align=16
     )
     return P
 
@@ -2973,7 +3075,7 @@ def _bwd_accumulate(
             idx_safe = b.smin(idx_col, seg_last)
             flat = b.add(b.add(b.mul(row_n, HW), hw_lo), idx_safe)
             x_raw = load_scalar_as_f32(b, X, flat, dtype=dtype)
-            dy_raw = load_scalar_as_f32(b, dY, flat, dtype=dtype)
+            dy_raw = load_scalar_as_f32(b, dY, flat, dtype=bn_out_dtype(spec))
             dy_m = b.select(valid, dy_raw, b.const_f32(0.0))
             s1 = b.fadd(s1, dy_m)
             s2 = b.fadd(s2, b.fmul(dy_m, b.fmul(b.fsub(x_raw, mean_c), invstd_c)))
@@ -3059,7 +3161,7 @@ def _bwd_apply_rows(
             with b.scf_if(b.cmp_lt(idx_col, length)):
                 flat = b.add(b.add(b.mul(row_n, HW), hw_lo), idx_col)
                 x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                dy_raw = load_scalar_as_f32(b, dY, flat, dtype=spec.dtype)
+                dy_raw = load_scalar_as_f32(b, dY, flat, dtype=bn_out_dtype(spec))
                 store_scalar_from_f32(
                     b, dX, flat, dx_of(x_raw, dy_raw), dtype=spec.dtype
                 )
@@ -3072,6 +3174,8 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     if not ok:
         raise ValueError(f"invalid batchnorm2d backward spec: {why}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, CPB, NG = spec.block_size, spec.channels_per_block, spec.n_groups
 
     b = IRBuilder(spec.kernel_name())
@@ -3093,7 +3197,7 @@ def build_batchnorm2d_bwd_dynamic(spec: BatchNorm2DBwdSpec) -> KernelDef:
     base_channel = b.block_id_x()
     cap = 1
     x_view = make_global_view(X, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
-    dy_view = make_global_view(dY, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
+    dy_view = make_global_view(dY, shape=(cap, cap), dtype=out_ty, strides=(HW, 1))
     dx_view = make_global_view(dX, shape=(cap, cap), dtype=io_ty, strides=(HW, 1))
     lds = tuple(
         make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
@@ -3180,6 +3284,7 @@ class BatchNorm2DBwdSplitSpec(BatchNorm2DSplitDynSpec):
     forward split; only the kernel name differs)."""
 
     name: str = "rocke_batchnorm2d_bwd_splitdyn"
+    reduce_uses_out = True  # the backward reduce kind reads ``dY``
 
 
 def batchnorm2d_bwd_split_workspace_floats(c: int, plan: BatchNorm2DSplitPlan) -> int:
@@ -3203,6 +3308,8 @@ def build_batchnorm2d_bwd_split_reduce(spec: BatchNorm2DBwdSplitSpec) -> KernelD
     if not ok:
         raise ValueError(f"invalid batchnorm2d backward split spec: {why}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS = spec.block_size
 
     b = IRBuilder(spec.kernel_name("reduce"))
@@ -3227,7 +3334,7 @@ def build_batchnorm2d_bwd_split_reduce(spec: BatchNorm2DBwdSplitSpec) -> KernelD
         b, p_n, p_nch, p_hwch, HW
     )
     x_view = make_global_view(X, shape=(1, 1), dtype=io_ty, strides=(HW, 1))
-    dy_view = make_global_view(dY, shape=(1, 1), dtype=io_ty, strides=(HW, 1))
+    dy_view = make_global_view(dY, shape=(1, 1), dtype=out_ty, strides=(HW, 1))
     lds = tuple(
         make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
         for nm in ("lds_s1", "lds_s2")
@@ -3266,10 +3373,10 @@ def build_batchnorm2d_bwd_split_reduce(spec: BatchNorm2DBwdSplitSpec) -> KernelD
 
 
 class _VecShim:
-    """Spec view exposing ``vec`` / ``dtype`` to the shared sweep helpers."""
+    """Spec view exposing ``vec`` / ``dtype`` / ``out_dtype`` to the shared sweep helpers."""
 
     def __init__(self, s):
-        self.vec, self.dtype = s.vec, s.dtype
+        self.vec, self.dtype, self.out_dtype = s.vec, s.dtype, s.out_dtype
 
 
 def build_batchnorm2d_bwd_split_apply(spec: BatchNorm2DBwdSplitSpec) -> KernelDef:
@@ -3279,6 +3386,8 @@ def build_batchnorm2d_bwd_split_apply(spec: BatchNorm2DBwdSplitSpec) -> KernelDe
     if not ok:
         raise ValueError(f"invalid batchnorm2d backward split spec: {why}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS = spec.block_size
 
     b = IRBuilder(spec.kernel_name("apply"))
@@ -3309,7 +3418,7 @@ def build_batchnorm2d_bwd_split_apply(spec: BatchNorm2DBwdSplitSpec) -> KernelDe
         b, p_n, p_nch, p_hwch, HW
     )
     x_view = make_global_view(X, shape=(1, 1), dtype=io_ty, strides=(HW, 1))
-    dy_view = make_global_view(dY, shape=(1, 1), dtype=io_ty, strides=(HW, 1))
+    dy_view = make_global_view(dY, shape=(1, 1), dtype=out_ty, strides=(HW, 1))
     dx_view = make_global_view(dX, shape=(1, 1), dtype=io_ty, strides=(HW, 1))
     lds = tuple(
         make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
@@ -3402,6 +3511,8 @@ class BatchNorm2DNhwcSpec:
     vec: int = 8
     unroll: int = 4
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     wave_size: int = 64
     dynamic: bool = True
     name: str = "rocke_batchnorm2d_nhwc"
@@ -3426,7 +3537,12 @@ class BatchNorm2DNhwcSpec:
             f"tx{self.tx}",
             f"v{self.vec}",
             f"u{self.unroll}",
-            flags={"ivar": self.stat_form == "inv_var"},
+            flags={
+                "ivar": self.stat_form == "inv_var",
+                **bn_out_name_flag(
+                    self, not (self.mode == "train" and kind == "reduce")
+                ),
+            },
         )
 
 
@@ -3435,6 +3551,9 @@ def is_valid_nhwc_spec(
 ) -> Tuple[bool, str]:
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     from ...core.arch import ArchTarget
 
     try:
@@ -3742,7 +3861,7 @@ def _nhwc_stream_y(b, spec, Y, sc, sh):
     VEC = spec.vec
     compute = lambda xs: [b.fma(xs[v], sc[v], sh[v]) for v in range(VEC)]  # noqa: E731
     store = lambda idx, ys: store_vec(
-        b, Y, idx, pack_f32_to(b, ys, dtype=spec.dtype), n=VEC
+        b, Y, idx, pack_f32_to(b, ys, dtype=bn_out_dtype(spec)), n=VEC
     )  # noqa: E731
     return compute, store
 
@@ -3752,11 +3871,13 @@ def build_batchnorm2d_nhwc_infer(spec: BatchNorm2DNhwcSpec) -> KernelDef:
     if not ok or spec.mode != "infer":
         raise ValueError(f"invalid NHWC infer spec: {why or spec.mode}")
     io_ty, VEC = io_ir_type(spec.dtype), spec.vec
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     b = IRBuilder(spec.kernel_name("infer"))
     b.kernel.attrs["max_workgroup_size"] = spec.block_size
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     MeanIn, VarIn = bn_infer_stat_params(b, spec.stat_form)
     p_n, p_c = b.param("N", I32), b.param("C", I32)
     p_h, p_w = b.param("H", I32), b.param("W", I32)
@@ -3831,6 +3952,8 @@ def _nhwc_train_epilogue(b, spec, ctx, mean, var, inv, m_f, stat, momentum):
 
 def _nhwc_train_params(b, spec, kind):
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     P = {}
     P["X"] = b.param(
         "X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
@@ -3844,7 +3967,7 @@ def _nhwc_train_params(b, spec, kind):
             )
         P["Gamma"], P["Beta"] = bn_gamma_beta_params(b)
         P["Y"] = b.param(
-            "Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16
+            "Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16
         )
         P["stat"] = bn_stat_ptr_params(b)
     for nm in ("N", "C", "H", "W"):
@@ -3921,12 +4044,14 @@ def build_batchnorm2d_nhwc_train(spec: BatchNorm2DNhwcSpec, kind: str) -> Kernel
 
 def _nhwc_bwd_params(b, spec, kind):
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     P = {}
     P["X"] = b.param(
         "X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
     )
     P["dY"] = b.param(
-        "dY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
+        "dY", PtrType(out_ty, "global"), noalias=True, readonly=True, align=16
     )
     if kind != "reduce":
         P["Scale"] = b.param(
@@ -3965,6 +4090,7 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
         raise ValueError(f"invalid NHWC backward spec: {why or (spec.mode, kind)}")
     VEC = spec.vec
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
     b = IRBuilder(spec.kernel_name(kind))
     b.kernel.attrs["max_workgroup_size"] = spec.block_size
     P = _nhwc_bwd_params(b, spec, kind)
@@ -3999,7 +4125,7 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
         def load_rows(idx):
             return (
                 load_vec_as_f32(b, X, idx, dtype=spec.dtype, n=VEC),
-                load_vec_as_f32(b, dY, idx, dtype=spec.dtype, n=VEC),
+                load_vec_as_f32(b, dY, idx, dtype=out_dt, n=VEC),
             )
 
         def accumulate(acc, loaded, valid):
@@ -4038,7 +4164,7 @@ def build_batchnorm2d_nhwc_bwd(spec: BatchNorm2DNhwcSpec, kind: str) -> KernelDe
     def load_rows2(idx):
         return (
             load_vec_as_f32(b, X, idx, dtype=spec.dtype, n=VEC),
-            load_vec_as_f32(b, dY, idx, dtype=spec.dtype, n=VEC),
+            load_vec_as_f32(b, dY, idx, dtype=out_dt, n=VEC),
         )
 
     def compute(loaded):
@@ -4096,6 +4222,8 @@ class BatchNorm2DMcwSpec:
     slots: int = 1
     vec: int = 1
     dtype: DType = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     wave_size: int = 64
     dynamic: bool = True
     name: str = "rocke_batchnorm2d_mcw"
@@ -4122,6 +4250,7 @@ class BatchNorm2DMcwSpec:
             f"n{self.npw}",
             f"s{self.slots}",
             f"v{self.vec}" if self.vec != 1 else "",
+            flags=bn_out_name_flag(self),
         )
 
 
@@ -4130,6 +4259,9 @@ def is_valid_mcw_spec(
 ) -> Tuple[bool, str]:
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     from ...core.arch import ArchTarget
 
     try:
@@ -4241,18 +4373,21 @@ class _McwCtx:
         return out
 
 
-def _mcw_load(b, spec, ptr, idx):
-    """The ``vec`` consecutive elements at ``idx`` as f32 scalars."""
+def _mcw_load(b, spec, ptr, idx, dtype=None):
+    """The ``vec`` consecutive elements at ``idx`` as f32 scalars (``dtype``
+    defaults to the ``X`` dtype; ``dY`` passes the output-stream dtype)."""
+    dtype = dtype or spec.dtype
     if spec.vec == 1:
-        return [load_scalar_as_f32(b, ptr, idx, dtype=spec.dtype)]
-    return list(load_vec_as_f32(b, ptr, idx, dtype=spec.dtype, n=spec.vec))
+        return [load_scalar_as_f32(b, ptr, idx, dtype=dtype)]
+    return list(load_vec_as_f32(b, ptr, idx, dtype=dtype, n=spec.vec))
 
 
-def _mcw_store(b, spec, ptr, idx, vals):
+def _mcw_store(b, spec, ptr, idx, vals, dtype=None):
+    dtype = dtype or spec.dtype
     if spec.vec == 1:
-        store_scalar_from_f32(b, ptr, idx, vals[0], dtype=spec.dtype)
+        store_scalar_from_f32(b, ptr, idx, vals[0], dtype=dtype)
     else:
-        store_vec(b, ptr, idx, pack_f32_to(b, vals, dtype=spec.dtype), n=spec.vec)
+        store_vec(b, ptr, idx, pack_f32_to(b, vals, dtype=dtype), n=spec.vec)
 
 
 def _mcw_group_sums(b, spec, ctx, vals, lds):
@@ -4289,11 +4424,13 @@ def build_batchnorm2d_mcw_train(spec: BatchNorm2DMcwSpec) -> KernelDef:
     if not ok or spec.mode != "train":
         raise ValueError(f"invalid mcw training spec: {why or spec.mode}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = spec.block_size
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     stat = bn_stat_ptr_params(b)
     p_n, p_c = b.param("N", I32), b.param("C", I32)
     p_h, p_w = b.param("H", I32), b.param("W", I32)
@@ -4335,7 +4472,7 @@ def build_batchnorm2d_mcw_train(spec: BatchNorm2DMcwSpec) -> KernelDef:
     y_nn = bn_ptr_nonnull(b, Y)  # a null ``Y`` (statistics-only launch) stores nothing
     for xv, (idx, ok_) in zip(xs, elems):
         with b.scf_if(b.land(ok_, y_nn)):
-            _mcw_store(b, spec, Y, idx, [b.fma(x, sc, sh) for x in xv])
+            _mcw_store(b, spec, Y, idx, [b.fma(x, sc, sh) for x in xv], out_dt)
     return b.kernel
 
 
@@ -4344,10 +4481,12 @@ def build_batchnorm2d_mcw_bwd(spec: BatchNorm2DMcwSpec) -> KernelDef:
     if not ok or spec.mode != "bwd":
         raise ValueError(f"invalid mcw backward spec: {why or spec.mode}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = spec.block_size
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
-    dY = b.param("dY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
+    dY = b.param("dY", PtrType(out_ty, "global"), noalias=True, readonly=True, align=16)
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
     Mean, InvStd = bwd_saved_stats_params(b, spec)
     dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
@@ -4362,7 +4501,7 @@ def build_batchnorm2d_mcw_bwd(spec: BatchNorm2DMcwSpec) -> KernelDef:
     scale = b.global_load_f32(Scale, ctx.channel)
     elems = ctx.elems()
     xs = [_mcw_load(b, spec, X, idx) for idx, _ in elems]
-    dys = [_mcw_load(b, spec, dY, idx) for idx, _ in elems]
+    dys = [_mcw_load(b, spec, dY, idx, out_dt) for idx, _ in elems]
     zero = b.const_f32(0.0)
     dym = [b.select(ok_, dy, zero) for dyv, (_, ok_) in zip(dys, elems) for dy in dyv]
     prods = [

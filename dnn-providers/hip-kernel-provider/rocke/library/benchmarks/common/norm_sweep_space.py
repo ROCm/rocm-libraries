@@ -57,6 +57,7 @@ def batchnorm_combos(
     arch: str,
     training: bool,
     stat_form: str = "var_eps",
+    out_dtype: str = "",
 ) -> Sequence[Combo]:
     """Every ``(candidate, spec)`` pair the batchnorm2d family admits for this shape."""
     req = BatchNormRequest(
@@ -68,6 +69,7 @@ def batchnorm_combos(
         training=training,
         dtype=dtype,
         stat_form=stat_form,
+        out_dtype=out_dtype,
     )
     return registered_batchnorm_combos(req)
 
@@ -102,6 +104,7 @@ def batchnorm_dynamic_combos(
     arch: str,
     training: bool,
     stat_form: str = "var_eps",
+    out_dtype: str = "",
 ) -> Sequence[Combo]:
     """Every dynamic (AOT-generic) ``(candidate, spec)`` pair admitting this
     shape -- the counterpart of :func:`batchnorm_combos` for the shape-free
@@ -119,6 +122,7 @@ def batchnorm_dynamic_combos(
         training=training,
         dtype=dtype,
         stat_form=stat_form,
+        out_dtype=out_dtype,
     )
     out = []
     for candidate in dynamic_batchnorm_candidates():
@@ -129,11 +133,13 @@ def batchnorm_dynamic_combos(
 
 
 def batchnorm_split_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
 ) -> Sequence[Tuple[object, object]]:
     """Every ``(split candidate, split plan)`` pair admitting this training
     shape (dynamic cross-CTA split reduction; two launches per pair)."""
-    req = BatchNormRequest(n=n, c=c, h=h, w=w, arch=arch, training=True, dtype=dtype)
+    req = BatchNormRequest(
+        n=n, c=c, h=h, w=w, arch=arch, training=True, dtype=dtype, out_dtype=out_dtype
+    )
     out = []
     for candidate in dynamic_batchnorm_split_candidates():
         for plan in candidate.plans(req):
@@ -142,10 +148,19 @@ def batchnorm_split_combos(
 
 
 def batchnorm_bwd_dynamic_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
 ) -> Sequence[Combo]:
     """Every single-launch dynamic backward ``(candidate, spec)`` pair admitting this shape."""
-    req = BatchNormRequest(n=n, c=c, h=h, w=w, arch=arch, dtype=dtype, backward=True)
+    req = BatchNormRequest(
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        dtype=dtype,
+        backward=True,
+        out_dtype=out_dtype,
+    )
     out = []
     for candidate in dynamic_batchnorm_bwd_candidates():
         ok, _why = candidate.admits(req)
@@ -155,10 +170,19 @@ def batchnorm_bwd_dynamic_combos(
 
 
 def batchnorm_bwd_split_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str
+    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, out_dtype: str = ""
 ) -> Sequence[Tuple[object, object]]:
     """Every ``(split backward candidate, split plan)`` pair admitting this shape."""
-    req = BatchNormRequest(n=n, c=c, h=h, w=w, arch=arch, dtype=dtype, backward=True)
+    req = BatchNormRequest(
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        dtype=dtype,
+        backward=True,
+        out_dtype=out_dtype,
+    )
     out = []
     for candidate in dynamic_batchnorm_bwd_split_candidates():
         for plan in candidate.plans(req):
@@ -167,7 +191,15 @@ def batchnorm_bwd_split_combos(
 
 
 def batchnorm_nhwc_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, mode: str
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    mode: str,
+    out_dtype: str = "",
 ) -> Sequence[Tuple[object, object]]:
     """Every NHWC ``(candidate, launch plan)`` pair admitting this shape.
 
@@ -177,7 +209,7 @@ def batchnorm_nhwc_combos(
 
     out = []
     for candidate in dynamic_batchnorm_nhwc_candidates(mode):
-        for plan in candidate.plans(n, c, h, w, dtype, arch):
+        for plan in candidate.plans(n, c, h, w, dtype, arch, out_dtype=out_dtype):
             out.append((candidate, plan))
     return out
 
@@ -192,6 +224,7 @@ def batchnorm_mcw_combos(
     arch: str,
     mode: str,
     full: bool = False,
+    out_dtype: str = "",
 ) -> Sequence[object]:
     """Multi-channel-per-wave candidates of ``mode`` ("train" / "bwd") admitting this shape.
 
@@ -201,5 +234,6 @@ def batchnorm_mcw_combos(
     return [
         cand
         for cand in dynamic_batchnorm_mcw_candidates(mode)
-        if (full or cand.shipped(dtype)) and cand.admits(n, c, h, w, dtype, arch)
+        if (full or cand.shipped(dtype))
+        and cand.admits(n, c, h, w, dtype, arch, out_dtype)
     ]

@@ -44,6 +44,15 @@ _STAT_TOL = (3e-4, 3e-4)
 
 _ARTIFACTS = {}
 
+# ``Y`` / ``dY`` stream dtype of a case: ``None`` = same as ``x``, ``"f32"`` = the mixed
+# (upcast) form that only an f16 / bf16 ``x`` has.
+OUTS = pytest.mark.parametrize("out", (None, "f32"), ids=("same", "of32"))
+
+
+def _skip_unmixable(dtype, out):
+    if out and dtype == "f32":
+        pytest.skip("only an f16 / bf16 x has a wider output stream")
+
 
 @pytest.fixture(scope="module")
 def arch():
@@ -91,10 +100,11 @@ class _Fwd:
 
     def __init__(
         self, shape, dtype, training, layout="NCHW", seed=0xBA7C,
-        stat_form="var_eps", running=True, saved=True, alias=True,
+        stat_form="var_eps", running=True, saved=True, alias=True, out=None,
     ):  # fmt: skip
         rng = np.random.default_rng(seed)
         self.dtype, self.training = dtype, training
+        self.out = out or dtype
         self.layout, self.stat_form = layout, stat_form
         self.running, self.saved, self.alias = running, saved, alias
         self.axis = 1 if layout == "NCHW" else -1
@@ -127,7 +137,7 @@ class _Fwd:
             "x": d(self.x, dtype),
             "gamma": d(self.gamma, "f32"),
             "beta": d(self.beta, "f32"),
-            "y": NormBuffer(mem, dtype),
+            "y": NormBuffer(mem, self.out),
             "rm": d(self.rm, "f32"),
             "rv": d(self.rv, "f32"),
         }
@@ -168,7 +178,7 @@ class _Fwd:
         return v
 
     def check(self, saved=True):
-        rtol, atol = _Y_TOL[self.dtype]
+        rtol, atol = _Y_TOL[self.out]
         ref = self.ref
         _close(self.bufs["y"].read(), ref["y"], rtol, atol, "y")
         if not self.training:
@@ -194,15 +204,16 @@ class _Fwd:
 
 
 class _Bwd:
-    def __init__(self, shape, dtype, layout="NCHW", seed=0xBA7D):
+    def __init__(self, shape, dtype, layout="NCHW", seed=0xBA7D, out=None):
         rng = np.random.default_rng(seed)
         self.dtype, self.layout = dtype, layout
+        self.out = out or dtype
         axis = 1 if layout == "NCHW" else -1
         n, c, h, w = shape
         mem = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
         self.n, self.c, self.h, self.w = n, c, h, w
         self.x = round_to_dtype(rng.uniform(-1, 1, mem), dtype)
-        self.dy = round_to_dtype(rng.uniform(-1, 1, mem), dtype)
+        self.dy = round_to_dtype(rng.uniform(-1, 1, mem), self.out)
         f32 = (
             lambda lo, hi: rng.uniform(lo, hi, (c,))
             .astype(np.float32)
@@ -218,7 +229,7 @@ class _Bwd:
         d = NormBuffer.from_host
         self.bufs = {
             "x": d(self.x, dtype),
-            "dy": d(self.dy, dtype),
+            "dy": d(self.dy, self.out),
             "scale": d(self.scale, "f32"),
             "mean": d(self.mean, "f32"),
             "invstd": d(self.invstd, "f32"),
@@ -284,18 +295,20 @@ _STAT_COMBOS = (
     ),
     ids=lambda m: "_".join(m),
 )
+@OUTS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "variant", _DYN_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
 )
-def test_dynamic_forward(arch, dtype, mode, variant):
+def test_dynamic_forward(arch, dtype, mode, variant, out):
+    _skip_unmixable(dtype, out)
     training, stat_form = mode[0] == "train", mode[1]
     bs, vec, cpb, ng, fr = variant
     if fr and not training:
         pytest.skip("fast_reduce is training-only")
     spec = bn.BatchNorm2DSpec(
         n=ng, c=cpb, h=1, w=1, block_size=bs, vec=vec, dtype=dtype, training=training,
-        stat_form=stat_form, channels_per_block=cpb, n_groups=ng,
+        out_dtype=out or "", stat_form=stat_form, channels_per_block=cpb, n_groups=ng,
         fast_reduce=fr, wave_size=_wave(arch), dynamic=True,
     )  # fmt: skip
     ok, why = bn.is_valid_spec(spec, arch)
@@ -307,7 +320,7 @@ def test_dynamic_forward(arch, dtype, mode, variant):
         for running, saved, alias in combos:
             case = _Fwd(
                 shape, dtype, training, stat_form=stat_form,
-                running=running, saved=saved, alias=alias,
+                running=running, saved=saved, alias=alias, out=out,
             )  # fmt: skip
             _launch(launcher, case.values(), bn.batchnorm2d_grid(case.c, spec), bs)
             case.check()
@@ -326,18 +339,19 @@ def test_dynamic_forward(arch, dtype, mode, variant):
     ids=lambda g: "b%d_v%d_u%d_al%d" % g,
 )
 @pytest.mark.parametrize("stat_form", ("var_eps", "inv_var"))
-def test_flat_inference(arch, dtype, geom, stat_form):
+@OUTS
+def test_flat_inference(arch, dtype, geom, stat_form, out):
     bs, vec, unroll, aligned = geom
     spec = bn.BatchNorm2DFlatInferSpec(
         block_size=bs, vec=vec, unroll=unroll, aligned=aligned, dtype=dtype,
-        wave_size=_wave(arch), stat_form=stat_form,
+        wave_size=_wave(arch), stat_form=stat_form, out_dtype=out or "",
     )  # fmt: skip
     assert bn.is_valid_flat_infer_spec(spec, arch)[0]
     shape = (3, 8, 8, 8) if aligned else (3, 8, 3, 5)
     ok, why = bn.flat_infer_admits(spec, *shape)
     if not ok:
         pytest.skip(why)
-    case = _Fwd(shape, dtype, training=False, stat_form=stat_form)
+    case = _Fwd(shape, dtype, training=False, stat_form=stat_form, out=out)
     launcher = _launcher(bn.build_batchnorm2d_flat_infer(spec), arch)
     grid = bn.batchnorm2d_flat_infer_grid(case.n, case.c, case.h, case.w, spec)
     _launch(launcher, case.values(), grid, bs)
@@ -376,18 +390,22 @@ def _geom(plan, case):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("fast_reduce", (False, True), ids=("flat", "fr"))
-def test_split_forward(arch, dtype, fast_reduce):
+@OUTS
+def test_split_forward(arch, dtype, fast_reduce, out):
+    _skip_unmixable(dtype, out)
     vec = 4
     spec = bn.BatchNorm2DSplitDynSpec(
         block_size=128, vec=vec, dtype=dtype, fast_reduce=fast_reduce,
-        wave_size=_wave(arch),
+        wave_size=_wave(arch), out_dtype=out or "",
     )  # fmt: skip
     ok, why = bn.is_valid_split_dyn_spec(spec, arch)
     if not ok:
         pytest.skip(why)
     red = _launcher(bn.build_batchnorm2d_split_dyn_reduce(spec), arch)
     app = _launcher(bn.build_batchnorm2d_split_dyn_apply(spec), arch)
-    for case, plan in _split_cases(spec, lambda sh: _Fwd(sh, dtype, training=True)):
+    for case, plan in _split_cases(
+        spec, lambda sh: _Fwd(sh, dtype, training=True, out=out)
+    ):
         ws = NormBuffer(
             (bn.batchnorm2d_split_dyn_workspace_floats(case.c, plan),), "f32"
         )
@@ -410,17 +428,19 @@ def test_split_forward(arch, dtype, fast_reduce):
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("fast_reduce", (False, True), ids=("flat", "fr"))
-def test_split_backward(arch, dtype, fast_reduce):
+@OUTS
+def test_split_backward(arch, dtype, fast_reduce, out):
+    _skip_unmixable(dtype, out)
     spec = bn.BatchNorm2DBwdSplitSpec(
         block_size=128, vec=4, dtype=dtype, fast_reduce=fast_reduce,
-        wave_size=_wave(arch),
+        wave_size=_wave(arch), out_dtype=out or "",
     )  # fmt: skip
     ok, why = bn.is_valid_split_dyn_spec(spec, arch)
     if not ok:
         pytest.skip(why)
     red = _launcher(bn.build_batchnorm2d_bwd_split_reduce(spec), arch)
     app = _launcher(bn.build_batchnorm2d_bwd_split_apply(spec), arch)
-    for case, plan in _split_cases(spec, lambda sh: _Bwd(sh, dtype)):
+    for case, plan in _split_cases(spec, lambda sh: _Bwd(sh, dtype, out=out)):
         ws = NormBuffer(
             (bn.batchnorm2d_bwd_split_workspace_floats(case.c, plan),), "f32"
         )
@@ -448,22 +468,24 @@ _BWD_VARIANTS = (
 )
 
 
+@OUTS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "variant", _BWD_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
 )
-def test_backward_single_launch(arch, dtype, variant):
+def test_backward_single_launch(arch, dtype, variant, out):
+    _skip_unmixable(dtype, out)
     bs, vec, cpb, ng, fr = variant
     spec = bn.BatchNorm2DBwdSpec(
         block_size=bs, vec=vec, dtype=dtype, channels_per_block=cpb, n_groups=ng,
-        fast_reduce=fr, wave_size=_wave(arch),
+        fast_reduce=fr, wave_size=_wave(arch), out_dtype=out or "",
     )  # fmt: skip
     ok, why = bn.is_valid_bwd_spec(spec, arch)
     if not ok:
         pytest.skip(why)
     launcher = _launcher(bn.build_batchnorm2d_bwd_dynamic(spec), arch)
     for shape in ((4, 8, 3, 5), (4, 8, 8, 8)):
-        case = _Bwd(shape, dtype)
+        case = _Bwd(shape, dtype, out=out)
         _launch(launcher, case.values(), bn.batchnorm2d_bwd_grid(case.c, spec), bs)
         case.check()
 
@@ -482,17 +504,20 @@ def _recompute_reference(case, eps):
 
 
 @pytest.mark.parametrize("eps", (1e-5, 0.1))
+@OUTS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "variant", _BWD_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
 )
-def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps):
+def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps, out):
+    _skip_unmixable(dtype, out)
     bs, vec, cpb, ng, fr = variant
     kw = dict(
         block_size=bs, vec=vec, dtype=dtype, channels_per_block=cpb, n_groups=ng,
         fast_reduce=fr, wave_size=_wave(arch),
     )  # fmt: skip
-    bwd_spec = bn.BatchNorm2DBwdSpec(**kw)
+    # The statistics twin stores no Y and reads no dY: it is the same-dtype kernel.
+    bwd_spec = bn.BatchNorm2DBwdSpec(**kw, out_dtype=out or "")
     ok, why = bn.is_valid_bwd_spec(bwd_spec, arch)
     if not ok:
         pytest.skip(why)
@@ -504,7 +529,7 @@ def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps):
     stats = _launcher(bn.build_batchnorm2d(twin), arch)
     bwd = _launcher(bn.build_batchnorm2d_bwd_dynamic(bwd_spec), arch)
     for shape in ((4, 8, 3, 5), (4, 8, 8, 8)):
-        case = _Bwd(shape, dtype)
+        case = _Bwd(shape, dtype, out=out)
         _recompute_reference(case, eps)
         n, c, h, w = shape
         ws = NormBuffer((2 * c,), "f32")
@@ -527,12 +552,14 @@ def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps):
 
 
 @pytest.mark.parametrize("eps", (1e-5, 0.1))
+@OUTS
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_split_backward_without_saved_stats(arch, dtype, eps):
+def test_split_backward_without_saved_stats(arch, dtype, eps, out):
+    _skip_unmixable(dtype, out)
     kw = dict(
         block_size=128, vec=4, dtype=dtype, fast_reduce=False, wave_size=_wave(arch)
     )
-    bwd_spec = bn.BatchNorm2DBwdSplitSpec(**kw)
+    bwd_spec = bn.BatchNorm2DBwdSplitSpec(**kw, out_dtype=out or "")
     twin = bn.BatchNorm2DSplitDynSpec(**kw)
     ok, why = bn.is_valid_split_dyn_spec(bwd_spec, arch)
     if not ok:
@@ -542,7 +569,7 @@ def test_split_backward_without_saved_stats(arch, dtype, eps):
     t_app = _launcher(bn.build_batchnorm2d_split_dyn_apply(twin), arch)
     red = _launcher(bn.build_batchnorm2d_bwd_split_reduce(bwd_spec), arch)
     app = _launcher(bn.build_batchnorm2d_bwd_split_apply(bwd_spec), arch)
-    for case, plan in _split_cases(bwd_spec, lambda sh: _Bwd(sh, dtype)):
+    for case, plan in _split_cases(bwd_spec, lambda sh: _Bwd(sh, dtype, out=out)):
         _recompute_reference(case, eps)
         c = case.c
         scratch = max(
@@ -590,13 +617,13 @@ def test_split_backward_without_saved_stats(arch, dtype, eps):
 _NHWC_SHAPE = (32, 64, 16, 16)  # N, C, H, W (memory order N, H, W, C)
 
 
-def _nhwc_runs(arch, mode, dtype, stat_form="var_eps"):
+def _nhwc_runs(arch, mode, dtype, stat_form="var_eps", out=None):
     """Yield ``(candidate, plan, spec)`` of the first shipped geometries admitting the shape."""
     n, c, h, w = _NHWC_SHAPE
     got = 0
     for cand in dispatch_bn.dynamic_batchnorm_nhwc_candidates(mode):
-        spec = cand.spec(dtype, arch, stat_form)
-        for plan in cand.plans(n, c, h, w, dtype, arch, stat_form)[:2]:
+        spec = cand.spec(dtype, arch, stat_form, out or "")
+        for plan in cand.plans(n, c, h, w, dtype, arch, stat_form, out or "")[:2]:
             yield cand, plan, spec
             got += 1
         if got >= 6:
@@ -613,8 +640,9 @@ def _nhwc_runs(arch, mode, dtype, stat_form="var_eps"):
     ),
 )
 @pytest.mark.parametrize("dtype", ("f16", "bf16"))  # no f32 NHWC kernels
-def test_nhwc(arch, mode, stat_form, dtype):
-    runs = list(_nhwc_runs(arch, mode, dtype, stat_form))
+@OUTS
+def test_nhwc(arch, mode, stat_form, dtype, out):
+    runs = list(_nhwc_runs(arch, mode, dtype, stat_form, out))
     if not runs:
         pytest.skip("no shipped NHWC geometry admits the shape")
     for cand, plan, spec in runs:
@@ -628,7 +656,7 @@ def test_nhwc(arch, mode, stat_form, dtype):
         wsp = {"Workspace": ws.data_ptr()} if ws is not None else {}
         geom = {"RowsPerCta": plan.rows_per_cta}
         if mode == "bwd":
-            case = _Bwd(_NHWC_SHAPE, dtype, layout="NHWC")
+            case = _Bwd(_NHWC_SHAPE, dtype, layout="NHWC", out=out)
             full = case.values()
             if cand.variant == "split":
                 red = {
@@ -644,7 +672,7 @@ def test_nhwc(arch, mode, stat_form, dtype):
         else:
             case = _Fwd(
                 _NHWC_SHAPE, dtype, training=(mode == "train"), layout="NHWC",
-                stat_form=stat_form,
+                stat_form=stat_form, out=out,
             )  # fmt: skip
             full = case.values()
             if mode == "infer":
@@ -684,16 +712,22 @@ def _mcw_shapes(cand, spec, arch):
 
 @pytest.mark.parametrize("mode", ("train", "bwd"))
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_mcw_shipped(arch, mode, dtype):
+@OUTS
+def test_mcw_shipped(arch, mode, dtype, out):
+    _skip_unmixable(dtype, out)
     d = {"f16": "fp16", "f32": "fp32"}.get(dtype, dtype)
     cands = dispatch_bn.shipped_batchnorm_mcw_candidates(mode, d)
     assert cands, "empty shipped multi-channel-per-wave set"
     ran = 0
     for cand in cands:
-        spec = cand.spec(dtype, arch)
+        spec = cand.spec(dtype, arch, out or "")
         launcher = _launcher(bn.build_batchnorm2d_mcw(spec), arch)
         for shape in _mcw_shapes(cand, spec, arch):
-            case = _Bwd(shape, dtype) if mode == "bwd" else _Fwd(shape, dtype, True)
+            case = (
+                _Bwd(shape, dtype, out=out)
+                if mode == "bwd"
+                else _Fwd(shape, dtype, True, out=out)
+            )
             _launch(
                 launcher,
                 case.values(),
@@ -737,12 +771,19 @@ _RO_SHAPE = (4, 8, 8, 8)
 @pytest.mark.parametrize("backward", (False, True), ids=("train", "bwd"))
 @pytest.mark.parametrize("dtype", ("f16", "bf16", "f32"))
 @pytest.mark.parametrize("geom", _RO_GEOMS, ids=lambda g: "b%d_v%d_r%d" % g)
-def test_read_once(arch, dtype, backward, geom):
+@OUTS
+def test_read_once(arch, dtype, backward, geom, out):
+    _skip_unmixable(dtype, out)
     bs, vec, regs = geom
     if dtype == "f32":
         vec //= 2
     spec = ro.BatchNorm2DRoSpec(
-        block_size=bs, vec=vec, regs=regs, dtype=dtype, wave_size=_wave(arch)
+        block_size=bs,
+        vec=vec,
+        regs=regs,
+        dtype=dtype,
+        wave_size=_wave(arch),
+        out_dtype=out or "",
     )
     ok, why = ro.is_valid_ro_spec(spec, arch)
     if not ok:
@@ -764,7 +805,11 @@ def test_read_once(arch, dtype, backward, geom):
         pytest.skip("no read-once plan admits the shape")
     for plan in plans:
         assert plan.grid <= cap  # co-residency: the barrier would deadlock otherwise
-        case = _Bwd(_RO_SHAPE, dtype) if backward else _Fwd(_RO_SHAPE, dtype, True)
+        case = (
+            _Bwd(_RO_SHAPE, dtype, out=out)
+            if backward
+            else _Fwd(_RO_SHAPE, dtype, True, out=out)
+        )
         sync = NormBuffer((ro.batchnorm2d_ro_sync_ints(c) + 64,), "i32")
         err = NormBuffer((1,), "i32")
         vals = {

@@ -53,7 +53,12 @@ _FAMILY = "batchnorm2d"
 # without saved statistics (one-block dynamic, dynamic split apply, NHWC,
 # multi-channel per wave, read-once) accept a null ``Y`` at run time and then
 # skip the write pass; the backward kernels are unchanged.
-BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v3"
+# v4: the activation-sized output stream may be wider than ``X``: ``Y`` (forward
+# kinds) / ``dY`` (backward kinds) is f32 for an f16 / bf16 ``X`` (the hipDNN
+# upcast contract); ``dX`` keeps the ``X`` dtype. The pointer element type is the
+# only change, a mixed kernel carries ``_of32`` in its name, and the existing
+# same-dtype kernels are unchanged.
+BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v4"
 _LAYOUTS = ("nchw", "nhwc")
 
 # ``channels_per_block`` candidate axis: 1 (default, byte-identical to the
@@ -129,6 +134,16 @@ class BatchNormRequest(OperatorRequest):
     running: bool = True
     saved: bool = True
     eps: float = 1e-5
+    out_dtype: str = ""
+    """Dtype of the ``Y`` stream (forward) or the ``dY`` stream (backward); empty
+    = same as ``dtype``. ``"f32"`` with an ``f16`` / ``bf16`` ``dtype`` is the
+    supported mixed (upcast) form; ``dX`` always has the ``dtype`` of ``X``. An
+    f32 ``dtype`` with a narrower ``out_dtype`` is refused."""
+
+    @property
+    def out_dtype_name(self) -> str:
+        """The canonical ``Y`` / ``dY`` dtype: ``""`` when it equals ``dtype``."""
+        return _bn_out(self.dtype, self.out_dtype)
 
     @property
     def recompute_stats(self) -> bool:
@@ -138,6 +153,11 @@ class BatchNormRequest(OperatorRequest):
     def normalized(self) -> dict:
         d = asdict(self)
         d["dtype"] = _bn_dtype(self.dtype)
+        # Same-dtype requests keep their pre-v4 cache keys.
+        if self.out_dtype_name:
+            d["out_dtype"] = self.out_dtype_name
+        else:
+            d.pop("out_dtype")
         if not self.backward:
             d.pop("backward")
         if not self.recompute_stats:
@@ -171,6 +191,12 @@ def _bn_dtype(dtype: str) -> str:
     return d
 
 
+def _bn_out(dtype: str, out_dtype: str) -> str:
+    """Canonical ``out_dtype``: ``""`` for "same as ``dtype``"."""
+    out = _bn_dtype(out_dtype) if out_dtype else ""
+    return "" if out == _bn_dtype(dtype) else out
+
+
 def _request_errors(req: OperatorRequest) -> list[str]:
     if not isinstance(req, BatchNormRequest):
         return [f"expected BatchNormRequest, got {type(req).__name__}"]
@@ -200,6 +226,10 @@ def _request_errors(req: OperatorRequest) -> list[str]:
         errors.append("n*c*h*w must be below 2**31 (flat i32 element indexes)")
     if _bn_dtype(req.dtype) not in ("f16", "bf16", "f32"):
         errors.append(f"unsupported dtype {req.dtype!r}; f16/bf16/f32 only")
+    elif req.out_dtype:
+        why = _bn.bn_out_dtype_error(_bn_dtype(req.dtype), _bn_dtype(req.out_dtype))
+        if why:
+            errors.append(why)
     try:
         ArchTarget.from_gfx(req.arch)
     except KeyError as e:
@@ -232,6 +262,7 @@ def _make_spec(
         block_size=block_size,
         vec=vec,
         dtype=dtype,
+        out_dtype=req.out_dtype_name,
         training=req.training,
         stat_form=req.stat_form,
         channels_per_block=channels_per_block,
@@ -510,6 +541,7 @@ def _make_dynamic_candidate(
             block_size=block_size,
             vec=vec,
             dtype=dtype,
+            out_dtype=req.out_dtype_name,
             training=bool(req.training),
             stat_form=req.stat_form,
             channels_per_block=channels_per_block,
@@ -644,6 +676,7 @@ def _make_flat_infer_candidate(
             aligned=aligned,
             stat_form=req.stat_form,
             dtype=_bn_dtype(req.dtype),
+            out_dtype=req.out_dtype_name,
             wave_size=ArchTarget.from_gfx(req.arch).wave_size,
         )
 
@@ -795,7 +828,9 @@ class BatchNormSplitCandidate:
     def name(self) -> str:
         return f"batchnorm2d_{self.spec_id}"
 
-    def spec(self, dtype: str, arch: str) -> _bn.BatchNorm2DSplitDynSpec:
+    def spec(
+        self, dtype: str, arch: str, out_dtype: str = ""
+    ) -> _bn.BatchNorm2DSplitDynSpec:
         cls = (
             _bn.BatchNorm2DBwdSplitSpec
             if self.backward
@@ -805,6 +840,7 @@ class BatchNormSplitCandidate:
             block_size=self.block_size,
             vec=self.vec,
             dtype=_bn_dtype(dtype),
+            out_dtype=_bn_out(dtype, out_dtype),
             fast_reduce=self.fast_reduce,
             wave_size=ArchTarget.from_gfx(arch).wave_size,
         )
@@ -832,7 +868,7 @@ class BatchNormSplitCandidate:
             return ()
         if not self.backward and not req.training:
             return ()
-        spec = self.spec(req.dtype, req.arch)
+        spec = self.spec(req.dtype, req.arch, req.out_dtype)
         if not _bn.is_valid_split_dyn_spec(spec, req.arch)[0]:
             return ()
         out = []
@@ -925,6 +961,7 @@ def _make_bwd_candidate(
             block_size=block_size,
             vec=vec,
             dtype=_bn_dtype(req.dtype),
+            out_dtype=req.out_dtype_name,
             channels_per_block=channels_per_block,
             n_groups=n_groups,
             fast_reduce=fast_reduce,
@@ -1099,7 +1136,11 @@ class BatchNormNhwcCandidate:
         return _NHWC_KINDS[self.variant]
 
     def spec(
-        self, dtype: str, arch: str, stat_form: str = "var_eps"
+        self,
+        dtype: str,
+        arch: str,
+        stat_form: str = "var_eps",
+        out_dtype: str = "",
     ) -> _bn.BatchNorm2DNhwcSpec:
         return _bn.BatchNorm2DNhwcSpec(
             stat_form=stat_form,
@@ -1109,6 +1150,7 @@ class BatchNormNhwcCandidate:
             vec=self.vec,
             unroll=self.unroll,
             dtype=_bn_dtype(dtype),
+            out_dtype=_bn_out(dtype, out_dtype),
             wave_size=ArchTarget.from_gfx(arch).wave_size,
         )
 
@@ -1131,8 +1173,9 @@ class BatchNormNhwcCandidate:
         dtype: str,
         arch: str,
         stat_form: str = "var_eps",
+        out_dtype: str = "",
     ) -> Tuple[_bn.BatchNorm2DNhwcPlan, ...]:
-        spec = self.spec(dtype, arch, stat_form)
+        spec = self.spec(dtype, arch, stat_form, out_dtype)
         if not _bn.is_valid_nhwc_spec(spec, arch)[0]:
             return ()
         return _bn.batchnorm2d_nhwc_plans(spec, self.variant, n, c, h, w)
@@ -1187,12 +1230,15 @@ class BatchNormRoCandidate:
         kind = "bwd" if self.backward else "train"
         return f"batchnorm2d_ro_{kind}_b{self.block_size}_v{self.vec}_r{self.regs}{fr}"
 
-    def spec(self, dtype: str, arch: str = "gfx950") -> _ro.BatchNorm2DRoSpec:
+    def spec(
+        self, dtype: str, arch: str = "gfx950", out_dtype: str = ""
+    ) -> _ro.BatchNorm2DRoSpec:
         return _ro.BatchNorm2DRoSpec(
             block_size=self.block_size,
             vec=self.vec,
             regs=self.regs,
             dtype={"fp16": "f16", "fp32": "f32"}.get(dtype, dtype),
+            out_dtype=_bn_out(dtype, out_dtype),
             fast_reduce=self.fast_reduce,
         )
 
@@ -1212,13 +1258,14 @@ class BatchNormRoCandidate:
         w: int,
         max_resident: int,
         rule: bool = True,
+        out_dtype: str = "",
     ):
         if rule and (
             dtype not in _RO_DTYPES
             or n * c * h * w * element_bytes(dtype) < RO_MIN_BYTES
         ):
             return []
-        spec = self.spec(dtype)
+        spec = self.spec(dtype, out_dtype=out_dtype)
         if not _ro.is_valid_ro_spec(spec)[0]:
             return []
         out = []
@@ -1373,7 +1420,9 @@ class BatchNormMcwCandidate:
     def block_size(self) -> int:
         return self.waves * 64
 
-    def spec(self, dtype: str, arch: str) -> _bn.BatchNorm2DMcwSpec:
+    def spec(
+        self, dtype: str, arch: str, out_dtype: str = ""
+    ) -> _bn.BatchNorm2DMcwSpec:
         return _bn.BatchNorm2DMcwSpec(
             mode=self.mode,
             waves=self.waves,
@@ -1382,14 +1431,24 @@ class BatchNormMcwCandidate:
             slots=self.slots,
             vec=self.vec,
             dtype=_bn_dtype(dtype),
+            out_dtype=_bn_out(dtype, out_dtype),
             wave_size=ArchTarget.from_gfx(arch).wave_size,
         )
 
     def build(self, kind: str, spec=None, arch: str = "gfx950"):
         return _bn.build_batchnorm2d_mcw(spec or self.spec("fp16", arch))
 
-    def admits(self, n: int, c: int, h: int, w: int, dtype: str, arch: str) -> bool:
-        spec = self.spec(dtype, arch)
+    def admits(
+        self,
+        n: int,
+        c: int,
+        h: int,
+        w: int,
+        dtype: str,
+        arch: str,
+        out_dtype: str = "",
+    ) -> bool:
+        spec = self.spec(dtype, arch, out_dtype)
         return (
             _bn.is_valid_mcw_spec(spec, arch)[0] and _bn.mcw_admits(spec, n, c, h, w)[0]
         )
@@ -1487,7 +1546,13 @@ def _single_bwd_stats_candidate(cand: KernelCandidate) -> "KernelCandidate | Non
 
 
 def bwd_recompute_plan(
-    cand, c: int, plan=None, *, dtype: str = "fp16", arch: str = "gfx950"
+    cand,
+    c: int,
+    plan=None,
+    *,
+    dtype: str = "fp16",
+    arch: str = "gfx950",
+    out_dtype: str = "",
 ) -> "BwdRecomputePlan | None":
     """Statistics-pass plan of the backward candidate ``cand`` for ``c`` channels.
 
@@ -1497,7 +1562,12 @@ def bwd_recompute_plan(
     :class:`BatchNormRoCandidate` (``backward=True``); ``plan`` is the launch plan
     it runs with (none for single-launch / multi-channel-per-wave). Returns
     ``None`` when the training twin is not a valid kernel for ``dtype`` / ``arch``.
+    ``out_dtype`` (the ``dY`` dtype) is accepted for symmetry with the request: the
+    twin stores no ``Y`` and reads no ``dY``, so it is always the same-dtype
+    training kernel (no extra compiled binary for a mixed backward).
     """
+    if _bn.bn_out_dtype_error(_bn_dtype(dtype), _bn_out(dtype, out_dtype)):
+        return None
     c = int(c)
     sf = bwd_stats_floats(c)
     if isinstance(cand, KernelCandidate):

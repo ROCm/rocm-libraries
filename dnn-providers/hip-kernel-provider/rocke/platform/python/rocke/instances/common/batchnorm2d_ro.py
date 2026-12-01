@@ -34,6 +34,9 @@ from .batchnorm2d import (
     _wave_size_error,
     bn_emit_stat_outputs,
     bn_gamma_beta_params,
+    bn_out_dtype,
+    bn_out_dtype_error,
+    bn_out_name_flag,
     bn_ptr_nonnull,
     bn_stat_ptr_params,
     bwd_load_saved_stats,
@@ -80,6 +83,8 @@ class BatchNorm2DRoSpec:
     vec: int = 8
     regs: int = 16  # vectors held per thread
     dtype: str = "f16"
+    out_dtype: str = ""
+    """Dtype of the activation-sized output stream (``Y`` forward, ``dY`` backward); empty = same as ``dtype``. Only ``f32`` with an ``f16`` / ``bf16`` ``dtype`` is a mixed spec."""
     fast_reduce: bool = False
     wave_size: int = 64
     name: str = "rocke_batchnorm2d_ro"
@@ -96,7 +101,7 @@ class BatchNorm2DRoSpec:
             f"b{self.block_size}",
             f"v{self.vec}",
             f"r{self.regs}",
-            flags={"fr": self.fast_reduce},
+            flags={"fr": self.fast_reduce, **bn_out_name_flag(self)},
         )
 
 
@@ -121,6 +126,9 @@ def is_valid_ro_spec(spec: BatchNorm2DRoSpec, arch: str = "gfx950") -> Tuple[boo
         return False, f"vec {spec.vec} not in {vecs}"
     if _wave_size_error(spec):
         return False, _wave_size_error(spec)
+    why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
+    if why:
+        return False, why
     if (
         spec.block_size % spec.wave_size
         or spec.block_size > 1024
@@ -286,13 +294,15 @@ def build_batchnorm2d_ro_train(spec: BatchNorm2DRoSpec) -> KernelDef:
     if not ok:
         raise ValueError(f"invalid read-once batchnorm spec: {why}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC, R = spec.block_size, spec.vec, spec.regs
 
     b = IRBuilder(spec.kernel_name("train"))
     b.kernel.attrs["max_workgroup_size"] = BS
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
     Gamma, Beta = bn_gamma_beta_params(b)
-    Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
     stat = bn_stat_ptr_params(b)
     SyncI = b.param("SyncI", PtrType(I32, "global"))
     SyncF = b.param("SyncF", PtrType(F32, "global"))
@@ -379,7 +389,7 @@ def build_batchnorm2d_ro_train(spec: BatchNorm2DRoSpec) -> KernelDef:
                     ys = [b.fadd(b.fmul(b.fsub(x, mean), scale), beta_v) for x in xs]
                     with b.scf_if(b.land(oks[j][0], y_nn)):
                         store_vec(
-                            b, Y, oks[j][1], pack_f32_to(b, ys, dtype=spec.dtype), n=VEC
+                            b, Y, oks[j][1], pack_f32_to(b, ys, dtype=out_dt), n=VEC
                         )
                 b.sync()
             with else_ctx:
@@ -396,12 +406,14 @@ def build_batchnorm2d_ro_bwd(spec: BatchNorm2DRoSpec) -> KernelDef:
     if not ok:
         raise ValueError(f"invalid read-once batchnorm spec: {why}")
     io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
     BS, VEC, R = spec.block_size, spec.vec, spec.regs
 
     b = IRBuilder(spec.kernel_name("bwd"))
     b.kernel.attrs["max_workgroup_size"] = BS
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
-    dY = b.param("dY", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
+    dY = b.param("dY", PtrType(out_ty, "global"), noalias=True, readonly=True, align=16)
     Scale = b.param("Scale", PtrType(F32, "global"), noalias=True, readonly=True)
     Mean, InvStd = bwd_saved_stats_params(b, spec)
     dX = b.param("dX", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
@@ -445,7 +457,7 @@ def build_batchnorm2d_ro_bwd(spec: BatchNorm2DRoSpec) -> KernelDef:
                         b, spec, tid, j, p_c, HW, ch, hw_lo, hw_len, n_lo, total
                     )
                     xr.append(b.global_load_vN(X, flat, io_ty, VEC))
-                    dr.append(b.global_load_vN(dY, flat, io_ty, VEC))
+                    dr.append(b.global_load_vN(dY, flat, out_ty, VEC))
                     oks.append((ok_j, flat))
                 s1 = b.const_f32(0.0)
                 s2 = b.const_f32(0.0)

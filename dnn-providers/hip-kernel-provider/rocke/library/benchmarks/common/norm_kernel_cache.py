@@ -211,14 +211,20 @@ def compile_candidate_cached(
 
 
 def compile_split_cached(
-    cand: Any, kind: str, *, dtype: str, arch: str, cache_dir: str
+    cand: Any,
+    kind: str,
+    *,
+    dtype: str,
+    arch: str,
+    cache_dir: str,
+    out_dtype: str = "",
 ):
     """Load / build one kernel (``kind`` = ``"reduce"`` or ``"apply"``) of a
     dynamic split candidate. The key is the kernel name alone (shape- and
     split-plan-free): the split geometry is a runtime kernarg."""
     from rocke.helpers.compile import compile_kernel
 
-    spec = cand.spec(dtype, arch)
+    spec = cand.spec(dtype, arch, out_dtype)
     kname = spec.kernel_name(kind)
     raw = f"batchnorm2d_split|dynamic|{dtype}|{arch}|{cand.name}|{kname}"
 
@@ -243,13 +249,14 @@ def compile_nhwc_cached(
     arch: str,
     cache_dir: str,
     stat_form: str = "var_eps",
+    out_dtype: str = "",
 ):
     """Load / build one kernel of an NHWC candidate. The key is the candidate and
     kernel name alone (the name carries ``stat_form`` for inference): shape and
     launch plan are runtime kernel arguments."""
     from rocke.helpers.compile import compile_kernel
 
-    spec = cand.spec(dtype, arch, stat_form)
+    spec = cand.spec(dtype, arch, stat_form, out_dtype)
     kname = spec.kernel_name(kind)
     raw = f"batchnorm2d_nhwc|dynamic|{dtype}|{arch}|{cand.name}|{kname}"
     return _load_or_compile(
@@ -259,12 +266,14 @@ def compile_nhwc_cached(
     )
 
 
-def compile_mcw_cached(cand: Any, *, dtype: str, arch: str, cache_dir: str):
+def compile_mcw_cached(
+    cand: Any, *, dtype: str, arch: str, cache_dir: str, out_dtype: str = ""
+):
     """Load / build the kernel of a multi-channel-per-wave candidate. The key is the
     candidate and kernel name alone: the shape is a runtime kernel argument."""
     from rocke.helpers.compile import compile_kernel
 
-    spec = cand.spec(dtype, arch)
+    spec = cand.spec(dtype, arch, out_dtype)
     kname = spec.kernel_name()
     raw = f"batchnorm2d_mcw|dynamic|{dtype}|{arch}|{cand.name}|{kname}"
     return _load_or_compile(
@@ -274,12 +283,14 @@ def compile_mcw_cached(cand: Any, *, dtype: str, arch: str, cache_dir: str):
     )
 
 
-def compile_ro_cached(cand: Any, *, dtype: str, arch: str, cache_dir: str):
+def compile_ro_cached(
+    cand: Any, *, dtype: str, arch: str, cache_dir: str, out_dtype: str = ""
+):
     """Load / build the kernel of a read-once candidate. The key is the candidate
     and kernel name alone: shape and launch plan are runtime kernel arguments."""
     from rocke.helpers.compile import compile_kernel
 
-    spec = cand.spec(dtype, arch)
+    spec = cand.spec(dtype, arch, out_dtype)
     kname = spec.kernel_name("bwd" if cand.backward else "train")
     raw = f"batchnorm2d_ro|dynamic|{dtype}|{arch}|{cand.name}|{kname}"
     return _load_or_compile(

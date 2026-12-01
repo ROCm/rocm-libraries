@@ -61,14 +61,19 @@ def _uniform(shape, dtype, lo, hi):
     return NormBuffer.uniform(shape, dtype, lo, hi, _RNG)
 
 
-def _fwd_bufs(n, c, h, w, dtype, *, layout="NCHW", saved=True):
+def _odt(args):
+    """The ``Y`` / ``dY`` dtype of ``--out-dtype`` (``""`` = same as ``--dtype``)."""
+    return "" if args.out_dtype == "same" else args.out_dtype
+
+
+def _fwd_bufs(n, c, h, w, dtype, *, layout="NCHW", saved=True, out_dtype=""):
     """Device buffers of one forward case (``x y`` in the IO dtype; ``gamma beta rm rv``
     and the saved ``mean invstd`` are f32, as in the MIOpen / hipDNN contract)."""
     shape = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
     x = _uniform(shape, dtype, -1.0, 1.0)
     bufs = {
         "x": x,
-        "y": NormBuffer(shape, dtype),
+        "y": NormBuffer(shape, out_dtype or dtype),
         "gamma": _uniform((c,), "f32", 0.5, 1.5),
         "beta": _uniform((c,), "f32", -0.5, 0.5),
         "rm": NormBuffer((c,), "f32"),
@@ -93,6 +98,13 @@ def _parse_args(argv):
         help="input depth (NCDHW): folded into the height, the memory layout is identical",
     )
     p.add_argument("--dtype", choices=("fp16", "bf16", "fp32"), default="fp16")
+    p.add_argument(
+        "--out-dtype",
+        choices=("same", "fp32"),
+        default="same",
+        help="dtype of the Y stream (forward) / dY stream (backward); fp32 with an "
+        "fp16 / bf16 --dtype is the mixed (upcast) form, dX keeps the --dtype",
+    )
     p.add_argument(
         "--layout",
         choices=("NCHW", "NHWC"),
@@ -442,7 +454,13 @@ def _main_split(args) -> int:
         print("--split needs --cache-dir (AOT cache)", file=sys.stderr)
         return 1
     combos = batchnorm_split_combos(
-        n=args.n, c=args.c, h=args.h, w=args.w, dtype=args.dtype, arch=args.arch
+        n=args.n,
+        c=args.c,
+        h=args.h,
+        w=args.w,
+        dtype=args.dtype,
+        arch=args.arch,
+        out_dtype=_odt(args),
     )
     if args.name_filter:
         combos = [
@@ -458,7 +476,7 @@ def _main_split(args) -> int:
     writer = JsonlResultsWriter(args.results)
     print(f"batchnorm2d split sweep: {key}, {len(combos)} candidate(s)")
 
-    bufs = _fwd_bufs(args.n, args.c, args.h, args.w, args.dtype)
+    bufs = _fwd_bufs(args.n, args.c, args.h, args.w, args.dtype, out_dtype=_odt(args))
     ws = None
     arts = {}
     order = []
@@ -475,6 +493,7 @@ def _main_split(args) -> int:
                     dtype=args.dtype,
                     arch=args.arch,
                     cache_dir=args.cache_dir,
+                    out_dtype=_odt(args),
                 )
         run = SplitRun(
             cand,
@@ -537,16 +556,16 @@ def _bwd_bufs(args, layout="NCHW"):
     dtype = args.dtype
     n, c, h, w = args.n, args.c, args.h, args.w
     shape = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
-    bufs = _bwd_bufs_saved(dtype, n, c, shape)
+    bufs = _bwd_bufs_saved(dtype, n, c, shape, _odt(args))
     if args.no_saved:
         del bufs["mean"], bufs["invstd"]
     return bufs
 
 
-def _bwd_bufs_saved(dtype, n, c, shape):
+def _bwd_bufs_saved(dtype, n, c, shape, out_dtype=""):
     return {
         "x": _uniform(shape, dtype, -1.0, 1.0),
-        "dy": _uniform(shape, dtype, -1.0, 1.0),
+        "dy": _uniform(shape, out_dtype or dtype, -1.0, 1.0),
         "dx": NormBuffer(shape, dtype),
         "scale": _uniform((c,), "f32", 0.5, 1.5),
         "mean": _uniform((c,), "f32", -0.1, 0.1),
@@ -613,7 +632,7 @@ def _main_bwd(args) -> int:
             print("--split needs --cache-dir (AOT cache)", file=sys.stderr)
             return 1
         combos = batchnorm_bwd_split_combos(
-            n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch
+            n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch, out_dtype=_odt(args)
         )
         if args.name_filter:
             combos = [
@@ -631,7 +650,12 @@ def _main_bwd(args) -> int:
             rplan = None
             if args.no_saved:
                 rplan = bwd_recompute_plan(
-                    cand, c, plan, dtype=args.dtype, arch=args.arch
+                    cand,
+                    c,
+                    plan,
+                    dtype=args.dtype,
+                    arch=args.arch,
+                    out_dtype=_odt(args),
                 )
                 if rplan is None:
                     continue
@@ -646,6 +670,7 @@ def _main_bwd(args) -> int:
                         dtype=args.dtype,
                         arch=args.arch,
                         cache_dir=args.cache_dir,
+                        out_dtype=_odt(args),
                     )
             if rplan:
                 run = bwd_recompute_run(
@@ -668,6 +693,7 @@ def _main_bwd(args) -> int:
                     dtype=args.dtype,
                     arch=args.arch,
                     eps=args.eps,
+                    out_dtype=_odt(args),
                 )
             else:
                 run = SplitBwdRun(
@@ -696,7 +722,7 @@ def _main_bwd(args) -> int:
                 best_run = run
     else:
         combos = batchnorm_bwd_dynamic_combos(
-            n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch
+            n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch, out_dtype=_odt(args)
         )
         if args.name_filter:
             combos = [cs for cs in combos if _name_ok(args.name_filter, cs[0].name)]
@@ -715,7 +741,7 @@ def _main_bwd(args) -> int:
             )
             if args.no_saved:
                 rplan = bwd_recompute_plan(
-                    candidate, c, dtype=args.dtype, arch=args.arch
+                    candidate, c, dtype=args.dtype, arch=args.arch, out_dtype=_odt(args)
                 )
                 if rplan is None:
                     continue
@@ -741,6 +767,7 @@ def _main_bwd(args) -> int:
                     dtype=args.dtype,
                     arch=args.arch,
                     eps=args.eps,
+                    out_dtype=_odt(args),
                 )
                 ms = statistics.median(
                     time_launches_staged(run, warmup=args.warmup, iters=args.iters)
@@ -808,6 +835,7 @@ def _nhwc_bufs(args, mode):
         args.dtype,
         layout="NHWC",
         saved=(mode == "train"),
+        out_dtype=_odt(args),
     )
 
 
@@ -837,7 +865,14 @@ def _main_nhwc(args) -> int:
     n, c, h, w = args.n, args.c, args.h, args.w
     dims = {"n": n, "c": c, "h": h, "w": w}
     combos = batchnorm_nhwc_combos(
-        n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch, mode=mode
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        dtype=args.dtype,
+        arch=args.arch,
+        mode=mode,
+        out_dtype=_odt(args),
     )
     if args.name_filter:
         combos = [
@@ -859,7 +894,9 @@ def _main_nhwc(args) -> int:
     for cand, plan in combos:
         rplan = None
         if no_saved:
-            rplan = bwd_recompute_plan(cand, c, plan, dtype=args.dtype, arch=args.arch)
+            rplan = bwd_recompute_plan(
+                cand, c, plan, dtype=args.dtype, arch=args.arch, out_dtype=_odt(args)
+            )
             if rplan is None:
                 continue
         need = rplan.workspace_floats if rplan else cand.workspace_floats(c, plan)
@@ -873,6 +910,7 @@ def _main_nhwc(args) -> int:
                     dtype=args.dtype,
                     arch=args.arch,
                     cache_dir=args.cache_dir,
+                    out_dtype=_odt(args),
                 )
         if rplan:
             run = bwd_recompute_run(
@@ -892,6 +930,7 @@ def _main_nhwc(args) -> int:
                 dtype=args.dtype,
                 arch=args.arch,
                 eps=args.eps,
+                out_dtype=_odt(args),
             )
         else:
             run = NhwcRun(
@@ -968,7 +1007,14 @@ def _main_mcw(args) -> int:
     n, c, h, w = args.n, args.c, args.h, args.w
     dims = {"n": n, "c": c, "h": h, "w": w}
     combos = batchnorm_mcw_combos(
-        n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch, mode=mode
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        dtype=args.dtype,
+        arch=args.arch,
+        mode=mode,
+        out_dtype=_odt(args),
     )
     if args.name_filter:
         combos = [cd for cd in combos if _name_ok(args.name_filter, cd.name)]
@@ -990,14 +1036,20 @@ def _main_mcw(args) -> int:
     if mode == "bwd":
         bufs = _bwd_bufs(args)
     else:
-        bufs = _fwd_bufs(n, c, h, w, args.dtype)
+        bufs = _fwd_bufs(n, c, h, w, args.dtype, out_dtype=_odt(args))
     order, best, best_run = [], None, None
     for cand in combos:
         art = compile_mcw_cached(
-            cand, dtype=args.dtype, arch=args.arch, cache_dir=args.cache_dir
+            cand,
+            dtype=args.dtype,
+            arch=args.arch,
+            cache_dir=args.cache_dir,
+            out_dtype=_odt(args),
         )
         if no_saved:
-            rplan = bwd_recompute_plan(cand, c, dtype=args.dtype, arch=args.arch)
+            rplan = bwd_recompute_plan(
+                cand, c, dtype=args.dtype, arch=args.arch, out_dtype=_odt(args)
+            )
             if rplan is None:
                 continue
             ws = NormBuffer((rplan.workspace_floats,), "f32")
@@ -1018,6 +1070,7 @@ def _main_mcw(args) -> int:
                 dtype=args.dtype,
                 arch=args.arch,
                 eps=args.eps,
+                out_dtype=_odt(args),
             )
         else:
             run = McwRun(cand, art, n=n, c=c, h=h, w=w, bufs=bufs)
@@ -1081,6 +1134,7 @@ def main(argv=None) -> int:
         dtype=args.dtype,
         arch=args.arch,
         training=args.training,
+        out_dtype=_odt(args),
     )
     if args.name_filter:
         combos = [cs for cs in combos if _name_ok(args.name_filter, cs[0].name)]
@@ -1109,7 +1163,15 @@ def main(argv=None) -> int:
 
     best = None
     if args.fast_rank:
-        fb = _fwd_bufs(args.n, args.c, args.h, args.w, args.dtype, saved=False)
+        fb = _fwd_bufs(
+            args.n,
+            args.c,
+            args.h,
+            args.w,
+            args.dtype,
+            saved=False,
+            out_dtype=_odt(args),
+        )
         x, y, gamma, beta = fb["x"], fb["y"], fb["gamma"], fb["beta"]
         running_mean, running_var = fb["rm"], fb["rv"]
         values, _saved = _fwd_values(fb, training=args.training)
@@ -1166,7 +1228,15 @@ def main(argv=None) -> int:
             label = candidate.name
             artifact = _compile(spec, candidate, args=args, dims=dims)
 
-            fb = _fwd_bufs(args.n, args.c, args.h, args.w, args.dtype, saved=False)
+            fb = _fwd_bufs(
+                args.n,
+                args.c,
+                args.h,
+                args.w,
+                args.dtype,
+                saved=False,
+                out_dtype=_odt(args),
+            )
             x, y, gamma, beta = fb["x"], fb["y"], fb["gamma"], fb["beta"]
             running_mean, running_var = fb["rm"], fb["rv"]
 

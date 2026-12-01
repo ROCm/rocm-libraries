@@ -27,11 +27,19 @@ def ro_label(cand, plan) -> str:
 
 
 def compile_ro_cached(
-    cand: BatchNormRoCandidate, *, dtype: str, arch: str, cache_dir: str
+    cand: BatchNormRoCandidate,
+    *,
+    dtype: str,
+    arch: str,
+    cache_dir: str,
+    out_dtype: str = "",
 ):
     """Load / build the kernel of a read-once candidate (shape- and plan-free key)."""
     dtype = {"fp16": "f16", "fp32": "f32"}.get(dtype, dtype)
-    return _compile_ro_cached(cand, dtype=dtype, arch=arch, cache_dir=cache_dir)
+    out_dtype = {"fp16": "f16", "fp32": "f32"}.get(out_dtype, out_dtype)
+    return _compile_ro_cached(
+        cand, dtype=dtype, arch=arch, cache_dir=cache_dir, out_dtype=out_dtype
+    )
 
 
 _occ_cache: dict = {}
