@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-# One GEMM split along N over two gfx950 GPUs (SplitDevices: 2). D is shared: it is the first
+# One GEMM split along N over two gfx950 HIP devices (SplitDevices: 2). D is shared: it is the first
 # device's, and the second device writes its slice into it over peer access. Batch 1 and 3, and
 # an odd N that 2 devices do not divide.
 # Kernel parameters are those of a2a_gemm_loop.yaml without FusedA2A.

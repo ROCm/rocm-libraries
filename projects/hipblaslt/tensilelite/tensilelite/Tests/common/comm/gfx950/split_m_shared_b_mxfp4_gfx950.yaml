@@ -1,10 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-# MXFP4 GEMM split along M over two gfx950 GPUs (SplitDevices: 2), with B and its MX scales shared:
-# both devices read the last device's B and scales, and the other device validates against that
-# device's data. With MXScaleFormat 1 every device lays its scales out again for the first solution
-# of each problem (the layout depends on the solution's MFMA K), after the reference inputs were
-# redirected; both solutions must validate on both devices. The subtile kernels that read this
+# MXFP4 GEMM split along M over two gfx950 HIP devices (SplitDevices: 2), with B and its MX scales
+# shared: both devices read the last device's B and scales, and the other device validates against
+# that device's data. With MXScaleFormat 1 every device lays its scales out again for the first
+# solution of each problem (the layout depends on the solution's MFMA K), after the reference inputs
+# were redirected; both solutions must validate on both devices. The subtile kernels that read this
 # layout support only the 16x16x128 MFMA, so the two solutions differ in their macro tile.
 # MXDataGenerator False: the generator gives every device the same B and scales, so the other
 # device would pass against its own copy; the random init gives each device its own.

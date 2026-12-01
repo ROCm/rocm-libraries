@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-# split_m_shared_d_gfx950.yaml with SplitFreeRun: the two gfx950 GPUs run their launches back to
+# split_m_shared_d_gfx950.yaml with SplitFreeRun: the two gfx950 devices run their launches back to
 # back without a join, and the second device writes its slice into the first device's D. D is
 # validated after the warmup and after the timed launches. If the client did not finish clearing
 # that D before the second device's first launch, the second slice could read as zeros; this config
