@@ -4,45 +4,55 @@
 #include "model-runner/detail/Yaml.hpp"
 
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
-#include <ryml.hpp>
-#include <ryml_std.hpp>
+#include <yaml-cpp/yaml.h>
 
 namespace hipdnn_integration_tests::model_runner::detail
 {
 namespace
 {
 
-std::string toString(ryml::csubstr s)
+std::string lineOf(const YAML::Node& node)
 {
-    return {s.str, s.len};
+    return "line " + std::to_string(node.Mark().line + 1);
 }
 
-YamlNode convert(ryml::ConstNodeRef node)
+YamlNode convert(const YAML::Node& node)
 {
     YamlNode out;
-    if(node.is_map())
+    if(node.IsMap())
     {
         out.kind = YamlNode::Kind::Map;
-        for(ryml::ConstNodeRef child : node.children())
+        std::set<std::string> seen;
+        for(const auto& entry : node)
         {
-            out.map.emplace_back(toString(child.key()), convert(child));
+            if(!entry.first.IsScalar())
+            {
+                throw std::runtime_error(lineOf(entry.first) + ": a map key must be a scalar");
+            }
+            const std::string& key = entry.first.Scalar();
+            if(!seen.insert(key).second)
+            {
+                throw std::runtime_error(lineOf(entry.first) + ": duplicate key '" + key + "'");
+            }
+            out.map.emplace_back(key, convert(entry.second));
         }
     }
-    else if(node.is_seq())
+    else if(node.IsSequence())
     {
         out.kind = YamlNode::Kind::Seq;
-        for(ryml::ConstNodeRef child : node.children())
+        for(const auto& child : node)
         {
             out.seq.push_back(convert(child));
         }
     }
-    else if(node.has_val() && !node.val_is_null())
+    else if(node.IsScalar())
     {
         out.kind = YamlNode::Kind::Scalar;
-        out.scalar = toString(node.val());
+        out.scalar = node.Scalar();
     }
     return out;
 }
@@ -88,10 +98,7 @@ YamlNode parseYaml(std::string_view text, const std::string& sourceName)
 {
     try
     {
-        ryml::Tree tree = ryml::parse_in_arena(ryml::csubstr(sourceName.data(), sourceName.size()),
-                                               ryml::csubstr(text.data(), text.size()));
-        tree.resolve();
-        return convert(tree.crootref());
+        return convert(YAML::Load(std::string(text)));
     }
     catch(const std::exception& e)
     {

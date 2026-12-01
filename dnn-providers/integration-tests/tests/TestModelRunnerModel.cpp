@@ -1,11 +1,14 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -24,6 +27,9 @@
 #include "model-runner/Tiers.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
+
+using ::testing::AllOf;
+using ::testing::HasSubstr;
 
 namespace
 {
@@ -107,6 +113,31 @@ std::vector<std::uint64_t> generate(const mr::Model& model, const std::string& n
     return keys(model, *generator, n);
 }
 
+template <typename Load>
+std::string errorOf(Load load)
+{
+    try
+    {
+        load();
+    }
+    catch(const std::runtime_error& e)
+    {
+        return e.what();
+    }
+    return "no error";
+}
+
+std::string errorOf(const std::string& text)
+{
+    return errorOf([&] { mr::parseModel(text, "unit"); });
+}
+
+std::string readBytes(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
 } // namespace
 
 TEST(TestModelRunnerShapeExpr, EvaluatesPrecedenceAndFunctions)
@@ -183,6 +214,47 @@ TEST(TestModelRunnerModel, RejectsUnknownNamesAndBadBases)
     std::string badBase = text;
     badBase.replace(badBase.find("masked: {mask: present}"), 23, "masked: {mask_kind: band}");
     EXPECT_THROW(mr::parseModel(badBase, "unit"), std::runtime_error);
+}
+
+TEST(TestModelRunnerModel, RejectsDuplicateKeysWithTheKeyAndLineNamed)
+{
+    const std::string text = modelText();
+    const std::string topLevel = text + "operation: Again\n";
+    const std::string topLine
+        = "line " + std::to_string(std::count(topLevel.begin(), topLevel.end(), '\n'));
+    EXPECT_THAT(errorOf(topLevel),
+                AllOf(HasSubstr("duplicate key 'operation'"), HasSubstr(topLine)));
+
+    std::string nestedBlock = text;
+    const std::string bases = "bases:\n  masked: {mask: present}\n";
+    nestedBlock.replace(
+        nestedBlock.find(bases), bases.size(), bases + "  masked: {mask: absent}\n");
+    EXPECT_THAT(errorOf(nestedBlock), HasSubstr("duplicate key 'masked'"));
+
+    std::string nestedFlow = text;
+    nestedFlow.replace(nestedFlow.find("{seed: 7,"), 9, "{seed: 7, seed: 8,");
+    EXPECT_THAT(errorOf(nestedFlow), HasSubstr("duplicate key 'seed'"));
+}
+
+TEST(TestModelRunnerModel, ParseErrorNamesTheSourceAndLine)
+{
+    EXPECT_THAT(errorOf(modelText() + "\nextra: [\n"),
+                AllOf(HasSubstr("unit: YAML error:"), HasSubstr("line ")));
+}
+
+TEST(TestModelRunnerModel, SelftestModelWithDuplicateKeyIsRefused)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_duplicate_key");
+    const std::filesystem::path dir = scratch.path();
+    std::string text = readBytes(mr::modelDirectory("_selftest") / "model.yaml");
+    EXPECT_NO_THROW(mr::parseModel(text, "_selftest"));
+    text += "operation: SelfTest\n";
+    {
+        std::ofstream out(dir / "model.yaml", std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    EXPECT_THAT(errorOf([&] { mr::loadModel(dir); }), HasSubstr("duplicate key 'operation'"));
 }
 
 TEST(TestModelRunnerModel, DimsByAxisValueAndFills)
