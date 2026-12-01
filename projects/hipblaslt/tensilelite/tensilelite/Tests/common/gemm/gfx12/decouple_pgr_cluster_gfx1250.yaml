@@ -177,7 +177,7 @@ BenchmarkProblems:
         - TDMFuse: [2]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]

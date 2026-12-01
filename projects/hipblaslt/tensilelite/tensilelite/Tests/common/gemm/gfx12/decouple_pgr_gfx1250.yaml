@@ -65,7 +65,7 @@ BenchmarkProblems:
         - TDMFuse: [1, 2, 3]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -121,7 +121,7 @@ BenchmarkProblems:
         - TDMFuse: [1, 2, 3]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -455,7 +455,7 @@ BenchmarkProblems:
         - TDMFuse: [1, 3]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -621,7 +621,7 @@ BenchmarkProblems:
         - TDMFuse: [2]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -756,7 +756,7 @@ BenchmarkProblems:
         - TDMFuse: [1]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -836,7 +836,7 @@ BenchmarkProblems:
         - TDMFuse: [1]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -910,7 +910,7 @@ BenchmarkProblems:
         - TDMFuse: [1]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -947,6 +947,7 @@ BenchmarkProblems:
           - Exact: [512, 4096, 1, 1152]
           - Exact: [512, 4096, 1, 1024]
           - Exact: [192, 1536, 1, 256]
+          - Exact: [512, 4096, 1, 288]
         - ActivationArgs:
           - [Enum: none]
 
@@ -966,7 +967,7 @@ BenchmarkProblems:
         - TDMFuse: [1]
         - HalfPLR: [0]
         - ScheduleIterAlg: [4]
-        - StaggerU: [0]
+        - StaggerU: [32]  # the K tail is rebased by the stagger removal
         - InitCIterWmma: [1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -1003,5 +1004,6 @@ BenchmarkProblems:
           - Exact: [4096, 512, 1, 1152]
           - Exact: [4096, 512, 1, 1024]
           - Exact: [1536, 192, 1, 256]
+          - Exact: [4096, 512, 1, 288]
         - ActivationArgs:
           - [Enum: none]

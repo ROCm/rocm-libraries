@@ -618,6 +618,7 @@ class Stub:
                      "tdmDescriptorSetOwner", "tdmLastIterDisableSgprs", "defineTdmSgprs",
                      "graPrefetchSilenceMask", "graSilenceLastPrefetch",
                      "_dcpTokenSide", "_dcpCurrentToken", "_dcpTdmIssueTokens",
+                     "_dcpDivergent", "_dcpThickFillIncs", "_dcpThickZeroesOwnIncs",
                      "tdmPairOnEveryWave", "removeStaggerCopies", "tdmHalfPlrReenableSgprs",
                      "removeStaggerIncs", "graIncrementMask", "graIncrementMaskSilenced",
                      "graPrefetchSilenceIsLive", "rapTdmPrefetchIsDead",
