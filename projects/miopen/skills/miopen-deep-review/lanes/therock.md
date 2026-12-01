@@ -81,8 +81,12 @@ python3 "$T/test_tools/determine_rocm_test_dependencies.py" --changed-projects "
 - `miopen-dbsync` has `test_types` without `quick` and an `include_family` list: a find-db change for another architecture, or one
   tested only at `quick`, gets no DBSync run in CI. Read both at the pin.
 - Read each job's `exclude_family` at the pin: a family excluded from `miopen` runs no MIOpen test whatever the PR changes.
-- When labels narrow the jobs, record the default candidates and the actual jobs selected by the run's configure logs;
-  for example, `test:miopen` requests only the `miopen` component, not `miopen-dbsync` or `miopenprovider`.
+- When labels narrow the jobs, compare eligible jobs with and without only the job-narrowing labels. Hold the
+  platform, GPU family, effective test tier, trigger, and all other inputs fixed. Use the pinned configuration for
+  eligibility and the run's configure logs for actual selection. A resolver candidate absent in both cases is not
+  a label exclusion: for example, `miopen-dbsync` is ineligible at `quick` even without `test:miopen`, while
+  `miopenprovider` is removed by that label where it would otherwise run. If either side cannot be established,
+  mark the reason for the omission `UNVERIFIED`.
 - For each job removed by labels, trace whether it exercises a changed path, including behavior changes behind unchanged
   APIs. Record why the job is out of scope, point to equivalent executed coverage, or file a coverage finding and name
   the job to restore. Hand unresolved gaps to `ORCH` and `AUTH`; a passing native suite does not establish provider coverage.
