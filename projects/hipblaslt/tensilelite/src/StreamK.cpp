@@ -390,7 +390,7 @@ namespace TensileLite
         if(!in.allowSplit || in.totalTiles == 0 || in.staticGrid <= in.totalTiles
            || in.staticGrid % in.totalTiles != 0)
             return allWhole;
-        const KernelArguments d = splitAsStatic(in.staticGrid);
+        const KernelArguments d = splitTiles(in.totalTiles, in.staticGrid / in.totalTiles);
         return (d.split >= 2 && partialsFit(d)) ? d : allWhole;
     }
 
