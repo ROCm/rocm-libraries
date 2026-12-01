@@ -142,9 +142,11 @@ def test_streamk_launches_enable_the_summaries_in_the_client(config_runner, monk
 _SUMMARIES = (
     "TensileLite::StreamK LAUNCH SUMMARY  kernel='a'\n"
     "  tiles:\n    tiles      = 256\n    skTiles    = 100\n    skSplit    = 16\n"
+    "  mode:\n    reduction = parallel(DP)\n"
     "noise from the client\n"
     "TensileLite::StreamK LAUNCH SUMMARY  kernel='b'\n"
     "  tiles:\n    tiles      = 12\n    skTiles    = 12\n    skSplit    = 16\n"
+    "  mode:\n    reduction = tree\n"
 )
 
 
@@ -156,14 +158,18 @@ def _client_log(text):
 
 def test_streamk_launches_accept_matching_summaries(config_runner):
     config_runner._require_streamk_launches(_client_log(_SUMMARIES), [
-        {"tiles": 256, "skTiles": 100, "skSplit": 16},
-        {"tiles": 12, "skTiles": 12, "skSplit": ">1"},
+        {"tiles": 256, "skTiles": 100, "skSplit": 16, "reduction": "parallel(DP)"},
+        {"tiles": 12, "skTiles": 12, "skSplit": ">1", "reduction": "tree"},
     ])
 
 
 @pytest.mark.parametrize("expectation,message", [
     ({"tiles": 256, "skTiles": 0}, "a: 256 tiles launched with skTiles = 100, expected 0"),
     ({"tiles": 12, "skSplit": ">16"}, "b: 12 tiles launched with skSplit = 16, expected >16"),
+    ({"tiles": 256, "reduction": "tree"},
+     "a: 256 tiles launched with reduction = parallel(DP), expected tree"),
+    ({"tiles": 12, "reduction": "parallel(DP)"},
+     "b: 12 tiles launched with reduction = tree, expected parallel(DP)"),
     ({"tiles": 12, "parallelSplits": 2}, "parallelSplits = None"),
     ({"tiles": 64, "skTiles": 0}, "No StreamK launch of 64 tiles"),
 ])
