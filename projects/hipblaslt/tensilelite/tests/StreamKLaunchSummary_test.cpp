@@ -2380,7 +2380,7 @@ TEST(StreamKDynamicSplitTest, ResidentGridFollowsTheOccupancy)
 
 // Whole tiles use no flags, so only a launch that splits tiles keeps its grid
 // within the flag slots; debug overrides that split some tiles included.
-TEST(StreamKDynamicSplitTest, OnlyWholeTilesUseTheWholeTileGrid)
+TEST(StreamKDynamicSplitTest, OnlySplitTilesAreFlagBounded)
 {
     // gfx950 at occupancy 16: 4096 resident slots, 1792 flag slots.
     auto whole         = dynamicSplitInputs(4225, 128);
@@ -3082,8 +3082,9 @@ TEST_F(StreamKDynamicSplitSolveTest, WorkspaceQueriesAgree)
     EXPECT_GT(staticGrid->requiredWorkspaceSize(problem, device), 0u);
 }
 
-// Whole tiles launch up to the kernel's occupancy per CU. Splits follow the
-// static grid, so occupancy leaves them alone.
+// Whole tiles launch up to the kernel's occupancy per CU, past the 1792 flag
+// slots at occupancy 8. Splits follow the static grid, so occupancy leaves them
+// alone.
 TEST_F(StreamKDynamicSplitSolveTest, GridFollowsTheOccupancy)
 {
     auto         problem = dynamicSplitGemm({6400, 6400, 1024, 1});
@@ -3106,35 +3107,19 @@ TEST_F(StreamKDynamicSplitSolveTest, GridFollowsTheOccupancy)
                   expected);
         EXPECT_EQ(solution->computeStreamKDecisions(problem, device).grid(), expected);
         EXPECT_EQ(solution->requiredWorkspaceSize(problem, device), 0u);
+        if(occupancy == 8)
+        {
+            ASSERT_NE(tiles % d.grid, 0u) << "the flag-region clamp would apply to a split launch";
+            const auto decisions = solution->computeStreamKDecisions(problem, device);
+            EXPECT_EQ(decisions.selectedGrid, expected);
+            EXPECT_EQ(decisions.skTiles(), 0u);
+            EXPECT_EQ(decisions.totalItems(), tiles);
+            ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
+        }
 
         expectSameSplit(solution->streamKDynamicDecomposition(split, device, splitTiles),
                         splitAtOne);
     }
-}
-
-// Whole tiles use no flags, so the grid fills every resident slot past the
-// 1792 flag slots, and the grid, the decisions and the launch agree on it.
-TEST_F(StreamKDynamicSplitSolveTest, WholeTileGridFillsEveryResidentSlot)
-{
-    auto         problem = dynamicSplitGemm({8320, 8320, 1024, 1});
-    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
-    ASSERT_EQ(tiles, 4225u);
-    solution->sizeMapping.CUOccupancy = 16;
-
-    const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
-    EXPECT_EQ(d.tiles, 0u);
-    EXPECT_EQ(d.grid, 4096u) << "256 CUs x occupancy 16";
-    ASSERT_NE(tiles % d.grid, 0u) << "the flag-region clamp would apply to a split launch";
-    EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), 4096u);
-
-    const auto decisions = solution->computeStreamKDecisions(problem, device);
-    EXPECT_EQ(decisions.selectedGrid, 4096u);
-    EXPECT_EQ(decisions.grid(), 4096u);
-    EXPECT_EQ(decisions.skTiles(), 0u);
-    EXPECT_EQ(decisions.totalItems(), 4225u);
-    EXPECT_EQ(decisions.requiredWorkspaceBytes, 0u);
-
-    ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
 }
 
 // A debug override that splits only some tiles still uses the flags, so its
