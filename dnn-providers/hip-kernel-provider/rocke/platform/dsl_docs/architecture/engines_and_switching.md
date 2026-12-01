@@ -123,8 +123,8 @@ universal-GEMM / attention emission is byte-identical. The C++ engine mirrors
 `spec._prologue` (`rocke_gemm_universal_spec_t._prologue`,
 `cpp/instances/common/gemm_prologue.cpp`; the `gemm_cf32` and `gemm_prologue_unary`
 parity families) except its `stage="vgpr"` and `epi`, which the converters refuse, and
-the `spec._gett` hook interface (`rocke_gemm_gett_hooks`, `rocke/gemm_gett_hooks.h`; the
-Python builder calls the same methods on whatever object is attached). It has no
+the `spec._gett` hook interface (`rocke_gemm_gett_hooks`, `rocke/instance_gemm_gett_hooks.h`;
+the Python builder calls the same methods on whatever object is attached). It has no
 mirror for the others, so the C++ builder and the C-JIT
 mode cannot build those kernels; their IR lowers through either engine like any other (see
 above).
