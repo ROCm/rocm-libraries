@@ -40,6 +40,8 @@ the one-element pointwise packaging fixtures.
   cannot exceed the upper clip. Defaults follow the CPU reference.
   Parameters supplied to modes that do not read them decline, even when the
   supplied value equals the default.
+- Swish backward returns the saturated sigmoid gradient without evaluating its
+  zero correction, avoiding NaNs when finite `swish_beta * input` overflows.
 - `GEN_INDEX` interprets `axis_tensor_uid` as an axis number, not a tensor UID,
   requires `0 <= axis < output rank`, and bounds the axis extent to INT32 range.
 - Other modes and dtype/compute signatures decline. This contract
@@ -70,7 +72,8 @@ across save/restore without changing the saved format.
 
 ## Testing
 
-Native applicability, formula and plan-contract tests:
+Native applicability, formula and plan-contract tests include swish-backward
+cases with finite inputs and parameters whose product overflows FLOAT:
 
 ```sh
 build/bin/hip_kernel_provider_tests \
@@ -81,7 +84,7 @@ The device persistence/runtime-refresh case is in the standard tier:
 
 ```sh
 build/bin/hip_kernel_provider_tests \
-  --gtest_filter='StandardStandalonePointwiseV2Plan.*'
+  --gtest_filter='TestGpuStandalonePointwiseV2Plan.*'
 ```
 
 Graph correctness uses 74 cases under `quick/StandalonePointwise` (27 retained

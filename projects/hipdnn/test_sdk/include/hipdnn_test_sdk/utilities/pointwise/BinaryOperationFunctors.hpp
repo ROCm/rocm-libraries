@@ -363,6 +363,11 @@ struct SwishBackward
         // d/dx [x * sigmoid(beta * x)] = s + beta * x * s * (1 - s), with s = sigmoid(beta * x)
         ComputeType sigmoidVal
             = static_cast<ComputeType>(1) / (static_cast<ComputeType>(1) + exp(-beta * xCompute));
+        if(sigmoidVal == static_cast<ComputeType>(0)
+           || sigmoidVal == static_cast<ComputeType>(1))
+        {
+            return static_cast<OutputType>(dyCompute * sigmoidVal);
+        }
         auto localGradient
             = sigmoidVal
               + beta * xCompute * sigmoidVal * (static_cast<ComputeType>(1) - sigmoidVal);

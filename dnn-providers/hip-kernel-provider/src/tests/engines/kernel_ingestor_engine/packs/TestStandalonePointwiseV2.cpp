@@ -164,6 +164,8 @@ TEST(TestStandalonePointwiseV2, DeclinesMalformedUnsupportedAndOverlappingOperan
         }};
     for(size_t index = 0; index < mutations.size(); ++index)
     {
+        // Mutated through a function pointer, which this check does not track.
+        // NOLINTNEXTLINE(misc-const-correctness)
         auto input = graph();
         mutations[index](input);
         EXPECT_FALSE(matches(input)) << index;
@@ -426,6 +428,26 @@ TEST(TestStandalonePointwiseV2, SoftplusRetainsFiniteResultsAtFloatRangeBoundari
     }
 }
 
+TEST(TestStandalonePointwiseV2, SwishBackwardRemainsFiniteWhenScaledInputOverflows)
+{
+    contract::Metadata meta;
+    meta.operation = static_cast<int32_t>(data::PointwiseMode::SWISH_BWD);
+    for(const float beta : {-3e38f, -2.0f, 2.0f, 3e38f})
+    {
+        meta.beta = beta;
+        for(const float input : {-3e38f, -2.0f, 2.0f, 3e38f})
+        {
+            for(const float gradient : {-2.0f, 2.0f})
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << "beta=" << beta << " input=" << input << " dy=" << gradient);
+                const auto expected = reference::SwishBackward<double>{beta}(gradient, input);
+                EXPECT_NEAR(contract::evaluate(meta, gradient, input, false), expected, 2e-6);
+            }
+        }
+    }
+}
+
 TEST(TestStandalonePointwiseV2, ReferenceBoundaryAndNaNSelectionSemantics)
 {
     contract::Metadata meta;
@@ -563,7 +585,7 @@ TEST(TestStandalonePointwiseV2, IrrelevantParametersDeclineEvenAtTheirDefaultVal
     }
 }
 
-TEST(StandardStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreReadOnEachLaunch)
+TEST(TestGpuStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreReadOnEachLaunch)
 {
     SKIP_IF_NO_DEVICES();
     namespace provider = hip_kernel_provider::kernel_ingestor_engine;

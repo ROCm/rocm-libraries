@@ -141,6 +141,11 @@ HKP_POINTWISE_DEVICE inline float evaluate(const Metadata& meta, float a, float 
     case 43:
     {
         const auto sigmoid = 1.0f / (1.0f + expf(-meta.beta * b));
+        if(sigmoid == 0.0f || sigmoid == 1.0f)
+        {
+            // The correction is zero at saturation, even if beta * b overflowed.
+            return a * sigmoid;
+        }
         return a * (sigmoid + meta.beta * b * sigmoid * (1.0f - sigmoid));
     }
     case 46:
