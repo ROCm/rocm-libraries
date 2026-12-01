@@ -7,7 +7,9 @@ Every ``cases.py`` case the binding admits on the live arch, all tiers, is
 bound with ``sdpa_unified_bind``, launched twice (the second launch
 reuses the bound buffers, as graph replay does) and compared with
 ``sdpa_reference`` on the valid rows, fully masked rows included (O = 0,
-LSE = -inf). The arrays are rocKE ``DeviceArray`` s, so no torch is needed.
+LSE = -inf). The arrays are rocKE ``DeviceArray`` s, so no torch is needed; a
+few cases also run with torch tensors, the production callers' kind, where
+torch is installed.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import numpy as np
 import pytest
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.gpu import probe_device_arch
-from rocke.tests.lanes import arch_skip_reason
+from rocke.tests.lanes import TICKET, arch_skip_reason, import_or_skip_until
 
 from dispatch.sdpa.bind_unified import (
     _LaunchPlan,
@@ -26,7 +28,11 @@ from dispatch.sdpa.bind_unified import (
     sdpa_unified_bind,
 )
 from tests.sdpa import cases as C
-from tests.sdpa.binding_harness import bind_and_check, bind_and_check_request
+from tests.sdpa.binding_harness import (
+    bind_and_check,
+    bind_and_check_request,
+    torch_caller_cases,
+)
 from tests.sdpa.request_bridge import request_from_case
 from tests.sdpa.request_cases import (
     MASK_BH_FORMS,
@@ -143,6 +149,18 @@ def test_dropout_mask_without_causal_matches_the_request_reference():
     req = _dropout_request("dense", dropout, causal=False)
     assert sdpa_unified_admits(req) == (True, "ok")
     bind_and_check_request(sdpa_unified_bind, req, seed=7)
+
+
+_TORCH_CASES = torch_caller_cases(_CASES)
+
+
+@pytest.mark.parametrize("case", _TORCH_CASES, ids=[c.id for c in _TORCH_CASES])
+def test_torch_callers_match_sdpa_reference(case):
+    """The production callers pass torch tensors: a few cases with them,
+    against the same numpy oracle."""
+    import_or_skip_until("torch", TICKET)
+    req = request_from_case(case, ARCH)
+    assert bind_and_check(sdpa_unified_bind, case, req, torch_tensors=True) == []
 
 
 def _dense_device(req, name):

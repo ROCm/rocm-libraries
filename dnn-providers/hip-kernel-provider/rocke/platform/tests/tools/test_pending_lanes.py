@@ -27,7 +27,7 @@ otherwise it is reported as a warning. The registry's measured budgets are held
 to the same rules: each names a present test file, is listed once, and is
 reported or failed when expired the same way. A quarantined test names a test
 that exists, is listed once, is reported or failed when expired the same way,
-and the registry holds at most ``QUARANTINE_CAP`` entries.
+and the registry holds out at most ``QUARANTINE_CAP`` tests.
 
 The check configures the platform (nothing is built) and reads the provider
 categories, so it runs in a source checkout of the monorepo only.
@@ -47,13 +47,13 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from rocke.assets import platform_root
 from rocke.tests import in_tree_suites, pending_lanes
-from rocke.tests.comgr import CompilerBuild
+from rocke.tests.comgr import CompilerBuild, loaded_compiler_build
 from rocke.tests.ctest_listing import (
     PROVIDER_CTEST_SUBDIR,
     list_ctest_entries,
@@ -73,6 +73,7 @@ from rocke.tests.entry_selection import (
     arguments_after_interpreter as _arguments_after_interpreter,
 )
 from rocke.tests.entry_selection import normalized_path as _normalized
+from rocke.tests.gpu import probe_device_arch
 from rocke.tests.lane_mentions import LaneMention, LaneMentionKind, lane_mentions
 from rocke.tests.lanes import (
     BUILD_VARIANT,
@@ -98,6 +99,7 @@ from rocke.tests.pending_lanes import (
     MeasuredBudget,
     PendingTest,
     QuarantinedTest,
+    held_out_test_count,
     measured_budget_kernels,
     measured_scratch_allowance,
     quarantined_test,
@@ -415,15 +417,61 @@ def test_the_registry_accounts_for_a_case_by_its_lane_quarantine_or_runner():
     assert waiting_entry(path, "test_any", declared) is file_entry
     assert waiting_entry(path, "test_any", "needs a gfx950 GPU") is None
     assert waiting_entry(path, "test_any", None) is None
-    everywhere = next(entry for entry in QUARANTINED if not entry.arches)
-    assert waiting_entry(everywhere.path, everywhere.test_nodes[0], "any") is everywhere
-    on_gfx950 = next(entry for entry in QUARANTINED if entry.arches)
+    # A quarantine that holds its test out everywhere records its cases
+    # whatever their reason; one that names arches only those skipped as
+    # quarantined; a quarantined test that runs another file in a child
+    # process records that file's cases too.
+    everywhere = _quarantined("library/tests/test_x.py::test_y")
+    on_gfx950 = _quarantined("library/tests/test_x.py::test_z", arches=("gfx950",))
+    runner = _quarantined(
+        "library/tests/test_w.py::test_runs_a_child",
+        runs_files=("library/tests/test_child.py",),
+    )
+    registry = (everywhere, on_gfx950, runner)
+    assert (
+        waiting_entry(everywhere.path, "test_y", "any", quarantined=registry)
+        is everywhere
+    )
     reason = f"quarantined: {on_gfx950.issue} on gfx950"
-    assert waiting_entry(on_gfx950.path, on_gfx950.test_nodes[0], reason) is on_gfx950
-    assert waiting_entry(on_gfx950.path, on_gfx950.test_nodes[0], "why") is None
-    runner = next(entry for entry in QUARANTINED if entry.runs_files)
-    child = runner.runs_files[0]
-    assert waiting_entry(child, "TestAny::test_any", None) is runner
+    assert (
+        waiting_entry(on_gfx950.path, "test_z", reason, quarantined=registry)
+        is on_gfx950
+    )
+    assert waiting_entry(on_gfx950.path, "test_z", "why", quarantined=registry) is None
+    assert (
+        waiting_entry(
+            "library/tests/test_child.py",
+            "TestAny::test_any",
+            None,
+            quarantined=registry,
+        )
+        is runner
+    )
+    # The registered quarantines are found the same way, by the reason their
+    # skip gives where they hold their test out.
+    for entry in QUARANTINED:
+        node = entry.test_nodes[0]
+        if entry.params:
+            node += "[" + "-".join(entry.params) + "]"
+        build = (
+            CompilerBuild(
+                entry.compilers.llvm_major,
+                (
+                    entry.compilers.llvm_commits[0]
+                    if entry.compilers.llvm_commits
+                    else None
+                ),
+            )
+            if entry.compilers
+            else CompilerBuild(None, None)
+        )
+        reason = quarantine_skip_reason(
+            entry,
+            device_arch=_probe(entry.arches[0] if entry.arches else None),
+            compiler_build=_probe(build),
+            today=utc_today(),
+        )
+        assert waiting_entry(entry.path, node, reason) is entry
 
 
 def test_the_record_of_a_test_comes_before_its_files():
@@ -1301,9 +1349,51 @@ def test_every_quarantine_tree_configures_itself_as_a_pytest_root():
     )
 
 
+@dataclass
+class _CollectedItem:
+    """What skip_quarantined_items reads of a collected pytest item: its file,
+    its node id and the markers added to it."""
+
+    path: Path
+    nodeid: str
+    markers: list = field(default_factory=list)
+
+    def add_marker(self, marker) -> None:
+        self.markers.append(marker)
+
+
+def test_a_root_skips_a_quarantined_item_with_its_issue_on_any_host(monkeypatch):
+    """skip_quarantined_items marks an item a quarantine without arches or
+    compilers covers to be skipped with ``quarantined: <issue>``, and leaves
+    the file's other items alone, on any host."""
+    tree = ROCKE / "platform/tests"
+    entry = _quarantined("platform/tests/tools/test_x.py::test_y")
+    held_out = _CollectedItem(tree / "tools/test_x.py", "tools/test_x.py::test_y")
+    kept = _CollectedItem(tree / "tools/test_x.py", "tools/test_x.py::test_z")
+    monkeypatch.delenv("ROCKE_QUARANTINE", raising=False)
+    skip_quarantined_items(
+        [held_out, kept], tree, "platform/tests", quarantined=[entry]
+    )
+    (marker,) = held_out.markers
+    assert marker.name == "skip"
+    assert marker.kwargs["reason"] == f"quarantined: {entry.issue}"
+    assert kept.markers == []
+
+
 @pytest.mark.skipif(not QUARANTINED, reason="no test is quarantined")
-def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
+def test_a_quarantined_test_is_skipped_with_its_issue_where_it_is_held_out(tmp_path):
+    """A registered quarantine, through pytest from the rocke directory: where
+    it holds its test out on this host (its arch and compiler, probed as the
+    quarantine probes them), the test is skipped with its issue; elsewhere it
+    is not skipped as quarantined. ``--setup-only`` applies skip marks without
+    running a test body, so a test that is not held out here costs nothing."""
     entry = QUARANTINED[0]
+    held_out = quarantine_skip_reason(
+        entry,
+        device_arch=lambda: probe_device_arch()[0],
+        compiler_build=loaded_compiler_build,
+        today=utc_today(),
+    )
     environment = {k: v for k, v in os.environ.items() if k != "ROCKE_QUARANTINE"}
     result = subprocess.run(
         [
@@ -1313,8 +1403,9 @@ def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
             "-p",
             "no:cacheprovider",
             f"--basetemp={tmp_path}",
+            "--setup-only",
             "-rs",
-            entry.test_id,
+            entry.path + "::" + entry.test_nodes[0],
         ],
         cwd=ROCKE,
         env=environment,
@@ -1324,8 +1415,11 @@ def test_a_quarantined_test_is_skipped_with_its_issue(tmp_path):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-    assert f"quarantined: {entry.issue}" in result.stdout, result.stdout[-4000:]
-    assert " passed" not in result.stdout and " failed" not in result.stdout
+    if held_out is not None:
+        assert f"quarantined: {entry.issue}" in result.stdout, result.stdout[-4000:]
+        assert " passed" not in result.stdout and " failed" not in result.stdout
+    else:
+        assert "quarantined:" not in result.stdout, result.stdout[-4000:]
 
 
 def _never_probed() -> None:
@@ -1625,7 +1719,8 @@ def test_a_named_test_needs_its_class_and_function_in_the_file(tmp_path):
 
 def quarantine_breaches(entries: Iterable[QuarantinedTest]) -> list[str]:
     """What fails the quarantine record, whatever the change: two entries
-    that may hold out the same item, or more entries than ``QUARANTINE_CAP``. An
+    that may hold out the same item, or more held-out tests than
+    ``QUARANTINE_CAP`` (:func:`held_out_test_count`). An
     expired entry fails as any expired record does
     (:func:`fail_or_report_expired`)."""
     entries = list(entries)
@@ -1635,9 +1730,10 @@ def quarantine_breaches(entries: Iterable[QuarantinedTest]) -> list[str]:
         for first, second in itertools.combinations(entries, 2)
         if first.overlaps(second)
     ]
-    if len(entries) > QUARANTINE_CAP:
+    held_out = held_out_test_count(entries)
+    if held_out > QUARANTINE_CAP:
         breaches.append(
-            f"{len(entries)} quarantine entries, over the cap of {QUARANTINE_CAP}; "
+            f"{held_out} quarantined tests, over the cap of {QUARANTINE_CAP}; "
             "fix one before quarantining another"
         )
     return breaches
@@ -1697,22 +1793,35 @@ def test_a_quarantine_fails_when_listed_twice_or_over_the_cap():
         )
         == []
     )
-    # The cap is 10 entries (TESTING.md); an entry that names several tests of
-    # a class counts once.
+    # The cap is 10 held-out tests (TESTING.md); an entry that names several
+    # tests of a class counts each of them.
     assert QUARANTINE_CAP == 10
     at_the_cap = [
         _quarantined(f"library/tests/test_x.py::test_{index}")
-        for index in range(QUARANTINE_CAP - 1)
+        for index in range(QUARANTINE_CAP - 2)
     ] + [_quarantined("library/tests/test_y.py::TestY", tests=("test_a", "test_b"))]
+    assert held_out_test_count(at_the_cap) == QUARANTINE_CAP
     assert quarantine_breaches(at_the_cap) == []
-    over_the_cap = [
-        _quarantined(f"library/tests/test_x.py::test_{index}")
-        for index in range(QUARANTINE_CAP + 1)
+    one_record_over = at_the_cap[:-1] + [
+        _quarantined(
+            "library/tests/test_y.py::TestY", tests=("test_a", "test_b", "test_c")
+        )
     ]
-    assert quarantine_breaches(over_the_cap) == [
+    assert quarantine_breaches(one_record_over) == [
         (
-            f"{QUARANTINE_CAP + 1} quarantine entries, over the cap of "
+            f"{QUARANTINE_CAP + 1} quarantined tests, over the cap of "
             f"{QUARANTINE_CAP}; fix one before quarantining another"
+        )
+    ]
+    # One record alone over the cap.
+    forty = _quarantined(
+        "library/tests/test_y.py::TestY",
+        tests=tuple(f"test_{index}" for index in range(40)),
+    )
+    assert quarantine_breaches([forty]) == [
+        (
+            f"40 quarantined tests, over the cap of {QUARANTINE_CAP}; fix one "
+            "before quarantining another"
         )
     ]
 

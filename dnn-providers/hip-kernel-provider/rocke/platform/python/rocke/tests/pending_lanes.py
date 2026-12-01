@@ -94,8 +94,8 @@ compiler is one of them. The pytest roots of ``QUARANTINE_TREES`` skip it with
 the reason ``quarantined: <issue>`` (``rocke.tests.quarantine``), so it stays
 visible in every report; ``ROCKE_QUARANTINE=ignore`` runs it anyway. Rules
 stricter than a pending entry's hold it: its expiry is at most
-``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` entries may be
-quarantined at once.
+``QUARANTINE_MAX_DAYS`` away, and the registry may hold out at most
+``QUARANTINE_CAP`` tests at once (:func:`held_out_test_count`).
 
     QuarantinedTest(
         test_id="platform/tests/test_example.py::test_case[gfx942]",
@@ -115,6 +115,7 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,9 +150,11 @@ __all__ = [
     "MeasuredBudget",
     "PendingTest",
     "QuarantinedTest",
+    "held_out_test_count",
     "measured_budget_kernels",
     "measured_scratch_allowance",
     "python_files_under_test_roots",
+    "quarantine_entries",
     "quarantined_test",
     "tree_test_files",
     "utc_today",
@@ -528,9 +531,10 @@ QUARANTINE_TREES: tuple[str, ...] = (
     "library/tests",
     "platform/python/rocke/tests/helpers/tiling",
 )
-# At most this many entries are quarantined at once, so quarantine cannot
-# become the backlog: at the cap, a new entry needs one cleared first. An entry
-# that names several tests or cases of one defect counts once.
+# At most this many tests are held out by quarantine at once
+# (held_out_test_count), so quarantine cannot become the backlog: at the cap, a
+# new quarantine needs a held-out test cleared first. An entry that names
+# several tests of a class counts each of them.
 QUARANTINE_CAP = 10
 # A quarantined test's skip reason: this, then its issue.
 QUARANTINE_SKIP_PREFIX = "quarantined: "
@@ -546,7 +550,7 @@ class QuarantinedTest:
     pytest node name of a test function: ``...::test_x[gfx942]`` names one
     parameter of ``test_x``, ``...::test_x`` (or ``...::TestX::test_x``) all of
     them. A class alone is refused: one entry would hold out every test in it,
-    and ``QUARANTINE_CAP`` counts entries. ``tests`` names test functions of a
+    which ``QUARANTINE_CAP`` could not count. ``tests`` names test functions of a
     class ``test_id`` names: ``("test_a", "test_b")`` on ``...::TestX`` holds
     out ``TestX::test_a`` and ``TestX::test_b``, one record for one defect
     across several tests of one class. One entry holds out each test (see
@@ -604,8 +608,8 @@ class QuarantinedTest:
             raise ValueError(
                 f"QuarantinedTest failed - test_id={self.test_id!r}, expected a "
                 "test function or one of its cases, or a class with the tests it "
-                "holds out; a class alone would hold out every test in it as one "
-                "entry of QUARANTINE_CAP"
+                "holds out; a class alone would hold out every test in it, which "
+                "QUARANTINE_CAP cannot count"
             )
         if len(set(self.tests)) != len(self.tests):
             raise ValueError(
@@ -730,12 +734,41 @@ def _names_case(test: str, node_name: str) -> bool:
     )
 
 
-def quarantined_test(path: str, node_name: str) -> QuarantinedTest | None:
-    """The ``QUARANTINED`` entry for the pytest item ``node_name`` of the test
-    file ``path`` (relative to the rocke directory), or None. No two entries
-    overlap (:meth:`QuarantinedTest.overlaps`; the registry check refuses
-    them), so at most one covers the item."""
-    return next((entry for entry in QUARANTINED if entry.covers(path, node_name)), None)
+def quarantined_test(
+    path: str,
+    node_name: str,
+    *,
+    quarantined: Sequence[QuarantinedTest] | None = None,
+) -> QuarantinedTest | None:
+    """The entry of ``quarantined`` (None: ``QUARANTINED``) for the pytest
+    item ``node_name`` of the test file ``path`` (relative to the rocke
+    directory), or None. No two entries overlap
+    (:meth:`QuarantinedTest.overlaps`; the registry check refuses them), so at
+    most one covers the item."""
+    return next(
+        (
+            entry
+            for entry in quarantine_entries(quarantined)
+            if entry.covers(path, node_name)
+        ),
+        None,
+    )
+
+
+def quarantine_entries(
+    quarantined: Sequence[QuarantinedTest] | None = None,
+) -> Sequence[QuarantinedTest]:
+    """``quarantined``, or the registry's ``QUARANTINED`` when it is None: the
+    entries a quarantine lookup searches."""
+    return QUARANTINED if quarantined is None else quarantined
+
+
+def held_out_test_count(entries: Iterable[QuarantinedTest]) -> int:
+    """How many tests ``entries`` hold out, the number ``QUARANTINE_CAP``
+    limits: each test function or case an entry names
+    (:attr:`QuarantinedTest.test_nodes`), so an entry that names several
+    tests of a class counts each of them."""
+    return sum(len(entry.test_nodes) for entry in entries)
 
 
 def _waiting(
@@ -768,6 +801,8 @@ _PINNED_RESOURCE_GATE = LaneTicket("AICK-3320", TICKET, "2027-02-15")
 # The cases that take torch tensors or capture a graph, until they run without
 # torch.
 _TORCH_CASES = LaneTicket("AICK-3408", TICKET, "2027-01-08")
+# The runtime's torch interop cases.
+_RUNTIME_TORCH_INTEROP = LaneTicket("AICK-3409", TICKET, "2027-01-08")
 # The device cases that need a gfx950 GPU.
 _GFX950_RUNNERS = LaneTicket("AICK-3411", RUNNER_HARDWARE, "2027-02-09")
 # The device cases that need another GPU no pull-request runner has: gfx1250,
@@ -786,6 +821,7 @@ LANE_TICKETS: tuple[LaneTicket, ...] = (
     _ATTENTION_BWD_ENTRIES,
     _PINNED_RESOURCE_GATE,
     _TORCH_CASES,
+    _RUNTIME_TORCH_INTEROP,
     _GFX950_RUNNERS,
     _OTHER_RUNNERS,
     _BUILD_VARIANT_TOOLS,
@@ -967,9 +1003,31 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _TORCH_CASES,
+        "its torch-caller cases bind torch GPU tensors, as the production callers do, "
+        "and skip without torch (the DeviceArray cases run)",
+        _LIBRARY,
+        "library/tests/sdpa/test_dense_sdpa_numeric.py",
+        "library/tests/sdpa/test_unified_sdpa_numeric.py",
+    ),
+    *_waiting(
+        _TORCH_CASES,
         "its graph-replay case captures through torch and skips without it",
         _LIBRARY,
         "library/tests/test_attention_unified_lse_numeric.py",
+    ),
+    *_waiting(
+        _TORCH_CASES,
+        "its torch-caller cases (graph replay, the concurrent workspace on torch "
+        "streams and in graphs, the prepared decode lifecycle under graph capture) "
+        "take torch tensors and skip without torch; their device-array ports run",
+        _LIBRARY,
+        "library/tests/test_strided_kv_decode_numeric.py",
+    ),
+    _TORCH_CASES.waiting(
+        "library/tests/test_strided_kv_decode.py",
+        "its torch-caller case binds torch tensors, as the production callers do, "
+        "and skips without torch (the DeviceArray case runs)",
+        _LIBRARY,
     ),
     _TORCH_CASES.waiting(
         "library/tests/test_attention_builds.py",
@@ -1072,6 +1130,12 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         node="TestNumericVerification::test_moe_e2e_forward",
     ),
+    *_waiting(
+        _RUNTIME_TORCH_INTEROP,
+        "its torch cases exercise the runtime's torch interop and skip without torch",
+        _PLATFORM,
+        "platform/tests/runtime/test_device_array.py",
+    ),
     _SOURCE_CHECKOUT.waiting(
         "library/tests/test_attention_bwd_hsaco_cache.py",
         _BACKWARD_SOURCE_LAYOUT,
@@ -1130,6 +1194,13 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/tools/test_make_pyenv.py",
     ),
+    _SOURCE_CHECKOUT.waiting(
+        "platform/tests/portable_ir/test_portable_ir.py",
+        "it carries the integration marker, which the installed entries deselect "
+        "with -m 'not integration'; run_all.py runs it",
+        _PLATFORM,
+        node="test_parity_matrix",
+    ),
     *_waiting(
         _SOURCE_CHECKOUT,
         "every test carries the integration marker (pytestmark), which the installed "
@@ -1146,6 +1217,7 @@ PENDING: tuple[PendingTest, ...] = (
         "runs them",
         _PLATFORM,
         "platform/python/rocke/portable_ir/tests/test_freshness.py",
+        "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_dtypes.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_issuable_pairs.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_issue.py",
@@ -1833,40 +1905,6 @@ def measured_scratch_allowance(
     )
 
 
-def _quarantined(
-    issue: str,
-    reason: str,
-    team: str,
-    expires: str,
-    *test_ids: str,
-    arches: tuple[str, ...] = (),
-    compilers: Compilers | None = None,
-) -> tuple[QuarantinedTest, ...]:
-    """One entry per test id, all quarantined for the same issue and reason (on
-    ``arches`` and with ``compilers`` only, when given)."""
-    return tuple(
-        QuarantinedTest(
-            test_id,
-            issue,
-            reason,
-            team,
-            expires,
-            arches=arches,
-            compilers=compilers,
-        )
-        for test_id in test_ids
-    )
-
-
-_RECORDER_REFUSES_IF_ELSE = (
-    "the portable-IR recorder refuses scf.if_else with results, which the "
-    "three conv_direct_*_mfma kernels use, so recording and replaying every "
-    "production kernel fails"
-)
-# The recorder gap's records expire together, QUARANTINE_MAX_DAYS after they
-# were last decided.
-_RECORDER_REFUSES_IF_ELSE_EXPIRES = "2026-12-30"
-
 _DGRAD_CORRECTNESS = (
     "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness"
 )
@@ -1892,46 +1930,37 @@ _SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
 
 
 QUARANTINED: tuple[QuarantinedTest, ...] = (
-    QuarantinedTest(
-        "platform/tests/portable_ir/test_portable_ir.py::test_unit[test_recording_builder]",
-        "AICK-2863",
-        _RECORDER_REFUSES_IF_ELSE,
-        _PLATFORM,
-        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
-        runs_files=(
-            "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
-        ),
-    ),
-    *_quarantined(
-        "AICK-2863",
-        _RECORDER_REFUSES_IF_ELSE,
-        _PLATFORM,
-        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
-        "platform/tests/portable_ir/test_portable_ir.py::test_record_coverage",
-        "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
-    ),
     # Keyed by LLVM major, not commit: CI's compiler moves with each TheRock
-    # update, and each of its builds measured here miscompiles one kernel.
+    # update, and each of its builds measured here miscompiles this kernel.
     QuarantinedTest(
-        f"{_DGRAD_CORRECTNESS}FullSample",
+        f"{_DGRAD_CORRECTNESS}FullSample::test_fp16_depthwise_stride2",
         _SGPR_SPLIT_SPILL_ISSUE,
-        "the full sample builds every candidate of the dgrad sweep sample, and "
-        "LLVM 24 builds miscompile some of them on gfx950. With the build a ROCm "
-        f"install ships (llvm-project {_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd "
-        "kernels return NaN in the stride-1 tests and test_fp16_resnet_shape "
-        "(tile 256x128x64, warp tile 32x32x16, compv3) and the stride-2 tests "
-        "(tile 256x16x64, warp tile 16x16x32, compv4), and ukd kernels at tiles "
-        "128x16x64 and 256x16x32, warp tile 16x16x32, compv4 miscompare in the "
-        "depthwise large-filter test "
-        f"(rel_err 1.33). With CI's builds ({_LLVM_24_CI_COMMIT} and "
-        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}), the kernel at tile 256x64x32, warp "
-        "tile 32x32x16, compv4 miscompares in the depthwise stride-2 test "
-        "(rel_err 0.89). One record holds the seven out with every LLVM 24 "
-        f"build: {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        "the full sample builds every candidate of the dgrad sweep sample; with "
+        f"CI's LLVM 24 builds ({_LLVM_24_CI_COMMIT} and "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}) the kernel at tile 256x64x32, warp "
+        "tile 32x32x16, compv4 miscompares on gfx950 in this test (rel_err "
+        f"0.89): {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
         _LIBRARY,
         _SGPR_SPLIT_SPILL_EXPIRES,
         arches=("gfx950",),
         compilers=_LLVM_24,
+    ),
+    QuarantinedTest(
+        f"{_DGRAD_CORRECTNESS}FullSample",
+        _SGPR_SPLIT_SPILL_ISSUE,
+        "the full sample builds every candidate of the dgrad sweep sample; with "
+        "the LLVM 24 build a ROCm install ships (llvm-project "
+        f"{_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd kernels return NaN on gfx950 "
+        "in the stride-1 tests and test_fp16_resnet_shape (tile 256x128x64, warp "
+        "tile 32x32x16, compv3) and the stride-2 tests (tile 256x16x64, warp tile "
+        "16x16x32, compv4), and ukd kernels at tiles 128x16x64 and 256x16x32, "
+        "warp tile 16x16x32, compv4 miscompare in the depthwise large-filter test "
+        "(rel_err 1.33). CI's LLVM 24 builds build all six correctly: "
+        f"{_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        _LIBRARY,
+        _SGPR_SPLIT_SPILL_EXPIRES,
+        arches=("gfx950",),
+        compilers=Compilers(llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
         tests=(
             "test_bf16_depthwise_large_filter",
             "test_bf16_stride1",
@@ -1939,7 +1968,6 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
             "test_fp16_resnet_shape",
             "test_fp16_stride1",
             "test_fp16_stride2",
-            "test_fp16_depthwise_stride2",
         ),
     ),
     QuarantinedTest(
@@ -1961,20 +1989,27 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
 
 
 def waiting_entry(
-    path: str, node_name: str, reason: str | None, *, deselected: bool = False
+    path: str,
+    node_name: str,
+    reason: str | None,
+    *,
+    deselected: bool = False,
+    quarantined: Sequence[QuarantinedTest] | None = None,
 ) -> PendingTest | QuarantinedTest | None:
     """The record of why no CI lane ran the case ``node_name`` of the test file
     ``path`` (relative to the rocke directory), or None when nothing records it.
 
     ``reason`` is why a CI lane that collected the case did not run it: its
     skip or deselection reason (``deselected`` says which), or None when no CI
-    lane collected it. The case is recorded by its quarantine, or that of the
-    test that runs its file (one that names arches or compilers, only where it
-    was skipped as quarantined), or by an entry that covers it
-    (:meth:`PendingTest.covers`), the one that names its test first.
+    lane collected it. The case is recorded by its quarantine (an entry of
+    ``quarantined``; None: ``QUARANTINED``), or that of the test that runs its
+    file (one that names arches or compilers, only where it was skipped as
+    quarantined), or by an entry that covers it (:meth:`PendingTest.covers`),
+    the one that names its test first.
     """
-    quarantine = quarantined_test(path, node_name) or next(
-        (entry for entry in QUARANTINED if path in entry.runs_files), None
+    entries = quarantine_entries(quarantined)
+    quarantine = quarantined_test(path, node_name, quarantined=entries) or next(
+        (entry for entry in entries if path in entry.runs_files), None
     )
     if quarantine is not None and (
         not (quarantine.arches or quarantine.compilers)

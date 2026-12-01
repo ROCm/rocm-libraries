@@ -5,7 +5,9 @@
 
 Shared by the data-movement tests (a stand-in kernel) and the numeric tests
 (the real kernels). The arrays are rocKE
-:class:`~rocke.runtime.device_array.DeviceArray` s on the current GPU.
+:class:`~rocke.runtime.device_array.DeviceArray` s on the current GPU, and torch
+GPU tensors for a few numeric cases, the kind the production torch callers
+pass (those cases declare torch; it is imported lazily).
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from rocke.runtime.device_array import (
     host_values,
 )
 from rocke.runtime.hip_module import Runtime
+from rocke.tests.lanes import TICKET, skip_until
 
 from tests.sdpa import helpers as H
 from tests.sdpa.request_cases import make_tensors
@@ -36,6 +39,7 @@ __all__ = [
     "host_float64",
     "outputs",
     "strided_array",
+    "torch_caller_cases",
     "write_values",
 ]
 
@@ -121,16 +125,41 @@ def outputs(case, tensors, req):
     return o, np.concatenate([stats[b, :, :n].T for b, n in enumerate(q_lens)])
 
 
-def bind_and_check(bind, case, req) -> list:
-    """Bind ``case``'s arrays as rocKE ``DeviceArray`` s with ``bind``, launch
-    twice (the second launch reuses the bound buffers, as graph replay does)
-    and return ``helpers.compare``'s mismatches with the oracle."""
+def torch_caller_cases(cases):
+    """The cases the GPU numeric tests also run with torch callers: the first
+    of each length mode, and the first that emits LSE."""
+    picked = {}
+    for case in cases:
+        picked.setdefault(case.length_mode, case)
+        if case.emit_lse:
+            picked.setdefault("lse", case)
+    return sorted(
+        {case.id: case for case in picked.values()}.values(), key=lambda c: c.id
+    )
+
+
+def bind_and_check(bind, case, req, *, torch_tensors: bool = False) -> list:
+    """Bind ``case``'s arrays with ``bind`` as rocKE ``DeviceArray`` s, or, with
+    ``torch_tensors``, as torch GPU tensors (the caller has declared torch),
+    launch twice (the second launch reuses the bound buffers, as graph replay
+    does) and return ``helpers.compare``'s mismatches with the numpy oracle."""
     inputs = H.materialize(case)
-    tensors = bind_tensors(case, H.to_device_arrays(inputs), req)
+    if torch_tensors:
+        import torch
+
+        if not torch.cuda.is_available():
+            skip_until(TICKET, reason="the installed torch has no GPU")
+        arrays = H.to_torch(inputs, device="cuda")
+    else:
+        arrays = H.to_device_arrays(inputs)
+    tensors = bind_tensors(case, arrays, req)
     binding = bind(req, tensors)
     binding.launch()
     binding.launch()
-    Runtime().sync()
+    if torch_tensors:
+        torch.cuda.synchronize()
+    else:
+        Runtime().sync()
     o, lse = outputs(case, tensors, req)
     return H.compare(case, o, lse, H.evaluate(inputs))
 
