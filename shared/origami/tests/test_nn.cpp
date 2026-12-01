@@ -19,6 +19,9 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include "common.hpp"
 #include "origami/origami.hpp"
 
@@ -35,9 +38,24 @@ namespace {
 #define ORIGAMI_TEST_TW_WEIGHTS_DIR ""
 #endif
 
-#ifndef ORIGAMI_TEST_TW_FIXTURE_DIR
-#define ORIGAMI_TEST_TW_FIXTURE_DIR ""
+// The fixture sits next to the test executable, in origami-test-data/tilewright: the build copies
+// it there and the tests package installs it there, so an installed origami-tests finds it too.
+std::filesystem::path executable_dir() {
+#if defined(_WIN32)
+  wchar_t buffer[32768];
+  const DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+  return n == 0 ? std::filesystem::path(".") : std::filesystem::path(buffer).parent_path();
+#else
+  std::error_code ec;
+  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  return ec ? std::filesystem::path(".") : exe.parent_path();
 #endif
+}
+
+const std::string& fixture_dir() {
+  static const std::string dir = (executable_dir() / "origami-test-data" / "tilewright").string();
+  return dir;
+}
 
 // The checked-in tiny model in tests/fixtures/tilewright, written by fixtures/gen_tiny_twrec.py.
 // Its score has a closed form, see expected_score() and the generator's header.
@@ -63,7 +81,7 @@ double expected_score(int cell, const origami::config_t& c) {
 class FixtureModel {
  public:
   FixtureModel()
-      : handle_(origami::nn::load_models_for_logic(kFixtureStem, ORIGAMI_TEST_TW_FIXTURE_DIR)
+      : handle_(origami::nn::load_models_for_logic(kFixtureStem, fixture_dir())
                     .tilewright) {}
   ~FixtureModel() { origami::nn::unload_model(handle_); }
   FixtureModel(const FixtureModel&)            = delete;
@@ -96,14 +114,14 @@ class ScratchManifest {
   explicit ScratchManifest(const std::string& new_hash) {
     namespace fs = std::filesystem;
     const std::string stem = kFixtureName;
-    const fs::path src     = fs::path(ORIGAMI_TEST_TW_FIXTURE_DIR);
+    const fs::path src     = fs::path(fixture_dir());
     dir_                   = fs::temp_directory_path() /
              ("origami_nn_hash_" + std::to_string(std::chrono::steady_clock::now()
                                                       .time_since_epoch()
                                                       .count()));
     fs::create_directories(dir_);
-    fs::create_symlink(fs::absolute(src / (stem + ".tilewright.wts.yaml")),
-                       dir_ / (stem + ".tilewright.wts.yaml"));
+    // A copy, not a symlink: creating a symlink needs extra privileges on Windows.
+    fs::copy_file(src / (stem + ".tilewright.wts.yaml"), dir_ / (stem + ".tilewright.wts.yaml"));
 
     std::ifstream in(src / (stem + ".tilewright.yaml"));
     std::ostringstream buf;
@@ -432,7 +450,7 @@ TEST_CASE("NN: load_models_for_logic loads gfx950 tilewright weights", "[nn][til
 
 TEST_CASE("NN: load_models_for_logic falls back to ORIGAMI_NN_WEIGHTS_DIR when hint_dir empty",
           "[nn][tilewright]") {
-  ScopedEnvVar weights_dir_env("ORIGAMI_NN_WEIGHTS_DIR", ORIGAMI_TEST_TW_FIXTURE_DIR);
+  ScopedEnvVar weights_dir_env("ORIGAMI_NN_WEIGHTS_DIR", fixture_dir().c_str());
   const auto models = origami::nn::load_models_for_logic(kFixtureStem, "");
   REQUIRE(models.tilewright >= 0);
   origami::nn::unload_model(models.tilewright);
@@ -656,7 +674,7 @@ TEST_CASE("NN: is_kernel_feasible cache-hint gate", "[nn]") {
 
 TEST_CASE("NN: model_info is a copy that outlives unload_model", "[nn][tilewright]") {
   const origami::nn::model_handle_t handle =
-      origami::nn::load_models_for_logic(kFixtureStem, ORIGAMI_TEST_TW_FIXTURE_DIR).tilewright;
+      origami::nn::load_models_for_logic(kFixtureStem, fixture_dir()).tilewright;
   REQUIRE(handle >= 0);
 
   const std::optional<origami::nn::model_info_t> info = origami::nn::model_info(handle);
@@ -671,7 +689,7 @@ TEST_CASE("NN: model_info is a copy that outlives unload_model", "[nn][tilewrigh
 
 TEST_CASE("NN: unload_model releases model info and payload", "[nn][tilewright]") {
   const origami::nn::model_handle_t handle =
-      origami::nn::load_models_for_logic(kFixtureStem, ORIGAMI_TEST_TW_FIXTURE_DIR).tilewright;
+      origami::nn::load_models_for_logic(kFixtureStem, fixture_dir()).tilewright;
   REQUIRE(handle >= 0);
   REQUIRE(origami::nn::model_info(handle).has_value());
 
@@ -691,7 +709,7 @@ TEST_CASE("NN: unload_model releases model info and payload", "[nn][tilewright]"
 
 TEST_CASE("NN: unload_model while ranking is in flight", "[nn][tilewright]") {
   const origami::nn::model_handle_t handle =
-      origami::nn::load_models_for_logic(kFixtureStem, ORIGAMI_TEST_TW_FIXTURE_DIR).tilewright;
+      origami::nn::load_models_for_logic(kFixtureStem, fixture_dir()).tilewright;
   REQUIRE(handle >= 0);
 
   const auto hardware                    = make_hardware(950);
