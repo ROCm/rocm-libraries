@@ -10,7 +10,8 @@ import config_harness
 
 pytestmark = pytest.mark.unit
 _DIR = Path(__file__).resolve().parents[1] / "common/gemm/gfx12"
-_GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml")
+_GROUPS = [(config, index) for config in ("tdm_store_gfx1250.yaml", "tdm_store_beta_gfx1250.yaml",
+                                          "tdm_store_b_rotate_gfx1250.yaml", "tdm_store_b_rotate_beta_gfx1250.yaml")
            for index, _ in config_harness.benchmark_problem_fingerprints(_DIR / config)]
 # The groups that list one MatrixInstruction per vector width: bf16 D and int8 D.
 _WIDTH_GROUPS = {("tdm_store_gfx1250.yaml", 0), ("tdm_store_gfx1250.yaml", 2), ("tdm_store_beta_gfx1250.yaml", 0),
