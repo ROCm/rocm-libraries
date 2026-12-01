@@ -211,7 +211,10 @@ What changes when a call is forwarded
   * max pooling with an index in mask mode (the default for 2D pooling); call
     ``miopenSetPoolingWorkSpaceIndexMode`` with ``miopenPoolingWorkspaceIndexImage``
   * max pooling with an index on NHWC or NDHWC tensors
-  * an index type other than ``miopenIndexUint8`` or ``miopenIndexUint32``
+  * an index type other than ``miopenIndexUint32``: ``miopenIndexUint8`` (the default) is declined
+    because no installed hipDNN engine takes an INT8 index, and ``miopenIndexUint16`` and
+    ``miopenIndexUint64`` have no hipDNN index type; call ``miopenSetPoolingIndexType`` with
+    ``miopenIndexUint32``
   * tensors that are not packed NCHW, NHWC, NCDHW or NDHWC, or ``y`` of another shape than the one
     ``miopenGetPoolingNdForwardOutputDim`` returns
   * a window larger than the padded input, and max pooling with a pad of the window or more
