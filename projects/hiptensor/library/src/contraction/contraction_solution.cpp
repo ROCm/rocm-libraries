@@ -376,4 +376,33 @@ namespace hiptensor
         return needsMoreWorkspace ? HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE
                                   : HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
+
+    std::optional<std::size_t>
+        candidatesWorkspaceSize(std::vector<ContractionSolution*> const& candidates,
+                                std::vector<ContractionProblem> const&   problems,
+                                bool                                     least)
+    {
+        std::optional<std::size_t> result;
+        for(auto const* solution : candidates)
+        {
+            std::optional<std::size_t> needed = 0u;
+            for(auto const& problem : problems)
+            {
+                auto workspaceSize = runnableWorkspaceSize(*solution, problem);
+                if(!workspaceSize)
+                {
+                    needed.reset();
+                    break;
+                }
+                needed = std::max(*needed, *workspaceSize);
+            }
+            if(needed)
+            {
+                result = !result ? *needed
+                         : least ? std::min(*result, *needed)
+                                 : std::max(*result, *needed);
+            }
+        }
+        return result;
+    }
 } // namespace hiptensor

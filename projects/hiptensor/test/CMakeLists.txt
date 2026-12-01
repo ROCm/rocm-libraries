@@ -510,6 +510,7 @@ set(_HIPTENSOR_HOST_TESTS
   compute_descriptor_test
   concurrency_test
   contraction_runnable_selection_test
+  contraction_workspace_estimate_test
   contraction_mode_test
   elementwise_cpu_test
   elementwise_instance_selection_test
