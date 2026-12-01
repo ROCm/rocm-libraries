@@ -173,6 +173,26 @@ std::unordered_set<const StinkyInstruction*> execMaskedInstructions(const BasicB
     return covered;
 }
 
+std::unordered_set<const StinkyInstruction*> issuedUnderNarrowExec(const BasicBlock& bb,
+                                                                   uint32_t wavefrontSize) {
+    const StinkyRegister execReg = StinkyRegister::getEXECRegister(wavefrontSize);
+    std::unordered_set<const StinkyInstruction*> narrow;
+    // The nesting rule execMaskedInstructions uses, asked before each
+    // instruction changes the mask rather than after.
+    int depth = 0;
+    for (const IRBase& ir : bb) {
+        const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+        if (inst == nullptr) continue;
+        if (depth > 0) narrow.insert(inst);
+        if (isFullMaskReset(*inst, execReg)) {
+            if (depth > 0) --depth;
+        } else if (isExecNarrowWrite(*inst, execReg)) {
+            ++depth;
+        }
+    }
+    return narrow;
+}
+
 void expandExecMaskedGroups(BasicBlock& bb) {
     for (auto it = bb.begin(); it != bb.end();) {
         auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
