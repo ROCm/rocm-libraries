@@ -620,7 +620,14 @@ class KernelWriterAssembly(KernelWriter):
       kdim, kt = sgpr(t.idx), sgpr(t.idx + 1)
       module.add(SLShiftRightB64(dst=sgpr(t.idx, 2), shiftHex=hex(16), src=pair,
                                  comment="TailFolding: scale K dim (32-bit field at bit 16)"))
-      if kTiles is None or isinstance(kTiles, tuple):
+      incShift = self.tailFoldScaleStepFromInc(kernel) if (kTiles is None and gateDataTc is None) else None
+      if incShift is not None:
+        # this wave's data step is (GSUC ? 1 : GSU) * DU * bpe bytes (tdmABIncs): the scale step without the GSU decode
+        module.add(SLShiftRightB32(dst=kt, shiftHex=hex(incShift), src=sgpr("tdmABIncs"),
+                                   comment="TailFolding: scale step = data increment / (MatrixInstK * bpe)"))
+        src = kt
+        groups = 1
+      elif kTiles is None or isinstance(kTiles, tuple):
         module.add(SAndB32(dst=kt, src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="TailFolding: GSU"))
         module.add(SBitcmp1B32(src0=sgpr("GSU"), src1=15, comment="TailFolding: GSUC?"))
         module.add(SCSelectB32(dst=kt, src0=1, src1=kt, comment="TailFolding: k-tiles per step = GSUC ? 1 : GSU"))
@@ -666,6 +673,23 @@ class KernelWriterAssembly(KernelWriter):
                          comment="TailFolding: clear scale K dim (high half)"))
       module.add(SOrB64(dst=pair, src0=pair, src1=sgpr(t.idx, 2), comment="TailFolding: scale K dim = %s result" % what))
     return module
+
+  def tailFoldScaleStepFromInc(self, kernel):
+    """Right shift that turns the wave's data increment tdmABIncs into the scale K dim step, or None.
+
+    On TDMFuse=0 a scale rides the waves of its data tensor (MXSA with A, MXSB with B) or every wave (a lone
+    scale); with one power-of-2 bpe for A and B the data step (GSUC ? 1 : GSU) * DU * bpe bytes over
+    MatrixInstK * bpe is the scale step (GSUC ? 1 : GSU) * DU/MatrixInstK groups -- one SALU and no SCC, instead
+    of decoding sgprGSU at every step (F6 and mixed A/B sizes keep the decode)."""
+    if "tdmABIncs" not in self.sgprs or tdmSharedScaleSetActive(kernel) or self.tdmFusePaired(kernel):
+      return None
+    bpes = {kernel["ProblemType"]["DataType%s" % tc].numBytes() for tc in ("A", "B")}
+    if len(bpes) != 1:
+      return None
+    unit = kernel["MatrixInstK"] * next(iter(bpes))
+    if unit != int(unit) or not isPow2(int(unit)):
+      return None
+    return int(log2(int(unit)))
 
   def tailFoldDataKDim(self, kernel, group1, dataTc, incOperand=None, incSel=None, gate=False, what="step") -> Module:
     """TailFolding: a data tensor's byte K dim (<= 1-byte types) -= its address increment (incOperand, 32-bit)

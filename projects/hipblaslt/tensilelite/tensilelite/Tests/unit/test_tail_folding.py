@@ -941,3 +941,17 @@ def test_fold_subbyte_no_mx(tmp_path, dtype):
     unit = r"0x17 +// TailFolding: split start = start k-tile \* 128" if dtype == "F4" else r"192 +// TailFolding: start k-tile \* 192"
     assert len(re.findall(unit, asm)) == 2
     _check_borrow_pairs(asm)
+
+
+@pytest.mark.parametrize("dtype,lite", [("F4", True), ("F6", False)])
+def test_fold_mx_scale_step_from_data_increment(tmp_path, dtype, lite):
+    # TDMFuse=0 with one power-of-2 bpe: a scale step is the wave's data increment >> log2(MatrixInstK * bpe)
+    # (F4: 128 * 0.5 = 64 -> >> 6), one SALU without the per-step GSU decode; F6 (bpe 0.75) keeps the decode.
+    asm = _emit_one(tmp_path, _mx_config(dtype, "AB"), "tf_mx_lite_%s.yaml" % dtype)
+    lites = re.findall(r"^s_lshr_b32 s\d+, s\[sgprtdmABIncs\], (0x\w+) +// TailFolding: scale step = data increment", asm, re.M)
+    steps = re.findall(r"// TailFolding: scale K dim = step result", asm)
+    if lite:
+        assert lites and set(lites) == {"0x6"} and len(lites) == len(steps)
+        assert "TailFolding: k-tiles per step = GSUC ? 1 : GSU" not in asm.split("label_LoopBeginL:")[1]
+    else:
+        assert not lites and "TailFolding: k-tiles per step = GSUC ? 1 : GSU" in asm
