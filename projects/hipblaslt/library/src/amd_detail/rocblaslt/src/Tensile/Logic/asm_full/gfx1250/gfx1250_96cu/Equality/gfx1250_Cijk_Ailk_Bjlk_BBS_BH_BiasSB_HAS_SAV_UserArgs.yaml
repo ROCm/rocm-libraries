@@ -284,6 +284,7 @@ Solutions:
   AdaptiveGemm: 1
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 64
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -572,6 +573,7 @@ Solutions:
   WaveTileContiguousA: false
 - ActivationFuncCall: false
   AdaptiveGemm: 1
+  CompactLoopStore: true
   DepthU: 64
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -859,6 +861,7 @@ Solutions:
   WaveTileContiguousA: false
 - ActivationFuncCall: false
   AdaptiveGemm: 1
+  CompactLoopStore: true
   DepthU: 64
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -1149,6 +1152,7 @@ Solutions:
 - ActivationFuncCall: false
   AdaptiveGemm: 1
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 128
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -1437,6 +1441,7 @@ Solutions:
   A2ASubRounds: 1
   WaveTileContiguousA: false
 - ActivationFuncCall: false
+  CompactLoopStore: true
   DepthU: 128
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -1724,6 +1729,7 @@ Solutions:
 - ActivationFuncCall: false
   AdaptiveGemm: 1
   ClusterDim: [4, 1]
+  CompactLoopStore: true
   DepthU: 256
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -2011,6 +2017,7 @@ Solutions:
   WaveTileContiguousA: false
 - ActivationFuncCall: false
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 128
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0

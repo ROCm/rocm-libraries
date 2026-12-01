@@ -281,6 +281,7 @@ Solutions:
   AssertSummationElementMultiple: 32
   ClusterDim: [4, 4]
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 512
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -599,6 +600,7 @@ Solutions:
   AssertSummationElementMultiple: 32
   ClusterDim: [1, 2]
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 512
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0

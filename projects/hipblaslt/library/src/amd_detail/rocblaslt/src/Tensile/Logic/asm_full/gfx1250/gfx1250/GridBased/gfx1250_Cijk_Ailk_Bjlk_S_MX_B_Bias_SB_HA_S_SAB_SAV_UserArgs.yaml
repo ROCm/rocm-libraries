@@ -107,6 +107,7 @@
     CUOccupancy: -1
     ClusterLocalRead: 0
     CodeObjectVersion: '4'
+    CompactLoopStore: true
     ConvertAfterDS: false
     CustomKernelName: ''
     DebugStreamK: 0

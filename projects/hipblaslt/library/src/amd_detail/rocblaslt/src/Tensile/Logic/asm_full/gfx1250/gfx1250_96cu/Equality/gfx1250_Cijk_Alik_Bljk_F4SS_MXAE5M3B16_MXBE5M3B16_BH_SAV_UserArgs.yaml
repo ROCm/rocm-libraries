@@ -114,6 +114,7 @@
     ClusterBarrier: false
     ClusterLocalRead: 0
     CodeObjectVersion: '4'
+    CompactLoopStore: true
     CustomKernel:
       args:
       - {type: uint32, semantic: GemmInfo}
@@ -443,7 +444,7 @@
     ClusterDim: [1, 1]
     ClusterLocalRead: 0
     CodeObjectVersion: '4'
-    CompactLoopStore: false
+    CompactLoopStore: true
     ConvertAfterDS: false
     CustomKernel:
       args:

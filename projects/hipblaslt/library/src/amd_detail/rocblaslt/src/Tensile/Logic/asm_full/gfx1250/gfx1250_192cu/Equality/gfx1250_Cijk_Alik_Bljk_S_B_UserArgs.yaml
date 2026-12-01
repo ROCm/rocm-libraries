@@ -268,6 +268,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - ActivationFuncCall: false
+  CompactLoopStore: true
   DepthU: 32
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0

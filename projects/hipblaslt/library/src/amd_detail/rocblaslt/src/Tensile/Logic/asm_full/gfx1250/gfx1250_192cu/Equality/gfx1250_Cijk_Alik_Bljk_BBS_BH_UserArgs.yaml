@@ -270,6 +270,7 @@ Solutions:
 - ActivationFuncCall: false
   AssertFree0ElementMultiple: 8
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 128
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0
@@ -534,6 +535,7 @@ Solutions:
 - ActivationFuncCall: false
   ClusterDim: [1, 4]
   ClusterLocalRead: 0
+  CompactLoopStore: true
   DepthU: 256
   DirectToLdsMetadata: 0
   DtlPlusLdsBuf: 0

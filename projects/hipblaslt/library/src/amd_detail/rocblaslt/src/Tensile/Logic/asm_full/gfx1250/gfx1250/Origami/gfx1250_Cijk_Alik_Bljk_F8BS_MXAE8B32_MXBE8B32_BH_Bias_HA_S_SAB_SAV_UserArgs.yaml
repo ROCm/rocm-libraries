@@ -298,6 +298,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -638,6 +639,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -979,6 +981,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -1321,6 +1324,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -1661,6 +1665,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -2001,6 +2006,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -2341,6 +2347,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -2681,6 +2688,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -3025,6 +3033,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -3372,6 +3381,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -3718,6 +3728,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -4063,6 +4074,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -4404,6 +4416,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -4744,6 +4757,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -5085,6 +5099,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -5424,6 +5439,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -5763,6 +5779,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -6106,6 +6123,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -6451,6 +6469,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -6794,6 +6813,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -7135,6 +7155,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -7474,6 +7495,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -7815,6 +7837,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -8154,6 +8177,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -8495,6 +8519,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -8838,6 +8863,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -9179,6 +9205,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -9521,6 +9548,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -9860,6 +9888,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -10201,6 +10230,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -10542,6 +10572,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -10884,6 +10915,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -11224,6 +11256,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -11562,6 +11595,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -11902,6 +11936,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -12244,6 +12279,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -12585,6 +12621,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -12925,6 +12962,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -13267,6 +13305,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -13606,6 +13645,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -13948,6 +13988,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -14293,6 +14334,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -14638,6 +14680,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -14978,6 +15021,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -15320,6 +15364,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -15660,6 +15705,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -16005,6 +16051,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -16347,6 +16394,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -16685,6 +16733,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -17025,6 +17074,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -17365,6 +17415,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -17706,6 +17757,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -18046,6 +18098,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -18383,6 +18436,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -18722,6 +18776,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -19065,6 +19120,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -19405,6 +19461,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -19747,6 +19804,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -20088,6 +20146,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -20428,6 +20487,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -20770,6 +20830,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -21109,6 +21170,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -21453,6 +21515,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -21795,6 +21858,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -22133,6 +22197,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -22477,6 +22542,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -22815,6 +22881,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -23153,6 +23220,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -23493,6 +23561,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -23833,6 +23902,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -24172,6 +24242,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -24510,6 +24581,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -24848,6 +24920,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -25189,6 +25262,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -25530,6 +25604,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -25870,6 +25945,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -26210,6 +26286,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -26552,6 +26629,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -26892,6 +26970,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -27229,6 +27308,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -27569,6 +27649,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -27909,6 +27990,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -28248,6 +28330,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -28590,6 +28673,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -28932,6 +29016,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -29274,6 +29359,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -29616,6 +29702,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -29957,6 +30044,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -30297,6 +30385,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -30638,6 +30727,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -30980,6 +31070,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -31322,6 +31413,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -31663,6 +31755,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -32004,6 +32097,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -32348,6 +32442,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -32688,6 +32783,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -33030,6 +33126,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -33369,6 +33466,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -33711,6 +33809,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -34052,6 +34151,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -34395,6 +34495,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -34741,6 +34842,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -35084,6 +35186,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -35425,6 +35528,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -35766,6 +35870,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -36106,6 +36211,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -36446,6 +36552,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -36786,6 +36893,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -37125,6 +37233,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -37466,6 +37575,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -37808,6 +37918,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -38150,6 +38261,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -38492,6 +38604,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -38833,6 +38946,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -39175,6 +39289,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -39517,6 +39632,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -39859,6 +39975,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -40198,6 +40315,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -40536,6 +40654,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -40875,6 +40994,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -41215,6 +41335,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -41554,6 +41675,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -41893,6 +42015,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -42232,6 +42355,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -42572,6 +42696,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -42910,6 +43035,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -43248,6 +43374,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -43586,6 +43713,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -43924,6 +44052,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -44262,6 +44391,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -44599,6 +44729,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -44939,6 +45070,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -45279,6 +45411,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -45617,6 +45750,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -45955,6 +46089,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -46293,6 +46428,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -46632,6 +46768,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -46971,6 +47108,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -47309,6 +47447,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -47646,6 +47785,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -47987,6 +48127,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -48322,6 +48463,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -48662,6 +48804,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -49001,6 +49144,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -49341,6 +49485,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -49679,6 +49824,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -50018,6 +50164,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -50358,6 +50505,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -50696,6 +50844,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -51034,6 +51183,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -51373,6 +51523,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -51710,6 +51861,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -52049,6 +52201,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -52389,6 +52542,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -52728,6 +52882,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -53067,6 +53222,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -53406,6 +53562,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -53746,6 +53903,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -54088,6 +54246,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -54427,6 +54586,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -54768,6 +54928,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -55110,6 +55271,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -55450,6 +55612,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -55795,6 +55958,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -56137,6 +56301,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -56479,6 +56644,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -56818,6 +56984,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -57156,6 +57323,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -57493,6 +57661,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -57830,6 +57999,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -58169,6 +58339,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -58510,6 +58681,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -58849,6 +59021,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -59190,6 +59363,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -59529,6 +59703,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -59871,6 +60046,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -60210,6 +60386,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -60551,6 +60728,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -60893,6 +61071,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -61235,6 +61414,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -61577,6 +61757,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -61917,6 +62098,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -62258,6 +62440,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -62601,6 +62784,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -62942,6 +63126,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -63282,6 +63467,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -63623,6 +63809,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -63964,6 +64151,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -64304,6 +64492,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -64646,6 +64835,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -64986,6 +65176,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -65325,6 +65516,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -65662,6 +65854,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -66002,6 +66195,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -66344,6 +66538,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -66684,6 +66879,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -67027,6 +67223,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -67369,6 +67566,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -67709,6 +67907,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -68051,6 +68250,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -68391,6 +68591,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -68729,6 +68930,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -69070,6 +69272,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -69413,6 +69616,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -69752,6 +69956,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -70092,6 +70297,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -70432,6 +70638,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -70772,6 +70979,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -71114,6 +71322,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -71453,6 +71662,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -71794,6 +72004,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -72140,6 +72351,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -72481,6 +72693,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -72823,6 +73036,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -73166,6 +73380,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -73510,6 +73725,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -73853,6 +74069,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -74192,6 +74409,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -74535,6 +74753,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -74873,6 +75092,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -75213,6 +75433,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -75554,6 +75775,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -75895,6 +76117,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -76236,6 +76459,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -76576,6 +76800,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -76918,6 +77143,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -77258,6 +77484,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [4, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -77599,6 +77826,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -77942,6 +78170,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -78284,6 +78513,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -78625,6 +78855,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -78965,6 +79196,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -79309,6 +79541,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -79651,6 +79884,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -79992,6 +80226,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -80337,6 +80572,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -80683,6 +80919,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -81031,6 +81268,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -81375,6 +81613,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -81721,6 +81960,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -82062,6 +82302,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -82401,6 +82642,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -82743,6 +82985,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -83083,6 +83326,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -83426,6 +83670,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -83769,6 +84014,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -84108,6 +84354,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -84449,6 +84696,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -84790,6 +85038,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -85130,6 +85379,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -85470,6 +85720,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -85810,6 +86061,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -86151,6 +86403,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -86490,6 +86743,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -86829,6 +87083,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -87170,6 +87425,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -87510,6 +87766,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -87851,6 +88108,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -88192,6 +88450,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -88531,6 +88790,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -88874,6 +89134,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -89214,6 +89475,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -89556,6 +89818,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -89898,6 +90161,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -90238,6 +90502,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -90577,6 +90842,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -90916,6 +91182,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -91254,6 +91521,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -91593,6 +91861,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -91933,6 +92202,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -92269,6 +92539,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -92606,6 +92877,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -92943,6 +93215,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -93282,6 +93555,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -93621,6 +93895,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -93961,6 +94236,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -94303,6 +94579,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -94642,6 +94919,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -94980,6 +95258,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -95322,6 +95601,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -95662,6 +95942,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -96003,6 +96284,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -96342,6 +96624,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -96681,6 +96964,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -97020,6 +97304,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [8, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -97360,6 +97645,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -97696,6 +97982,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -98034,6 +98321,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -98374,6 +98662,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -98715,6 +99004,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -99055,6 +99345,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -99394,6 +99685,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -99732,6 +100024,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -100073,6 +100366,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -100414,6 +100708,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -100754,6 +101049,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -101093,6 +101389,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -101434,6 +101731,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -101774,6 +102072,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -102113,6 +102412,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -102454,6 +102754,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -102794,6 +103095,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -103134,6 +103436,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -103474,6 +103777,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -103816,6 +104120,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -104156,6 +104461,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -104492,6 +104798,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -104831,6 +105138,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -105172,6 +105480,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -105511,6 +105820,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -105851,6 +106161,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -106190,6 +106501,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -106529,6 +106841,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -106866,6 +107179,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -107205,6 +107519,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -107543,6 +107858,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -107880,6 +108196,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -108218,6 +108535,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -108558,6 +108876,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -108898,6 +109217,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -109237,6 +109557,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -109578,6 +109899,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -109917,6 +110239,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -110257,6 +110580,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -110596,6 +110920,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -110936,6 +111261,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -111275,6 +111601,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -111615,6 +111942,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -111956,6 +112284,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -112296,6 +112625,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -112636,6 +112966,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -112975,6 +113306,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -113313,6 +113645,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -113656,6 +113989,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -113999,6 +114333,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -114341,6 +114676,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -114683,6 +115019,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -115025,6 +115362,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -115369,6 +115707,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -115708,6 +116047,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -116048,6 +116388,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -116386,6 +116727,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -116724,6 +117066,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -117065,6 +117408,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -117404,6 +117748,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -117743,6 +118088,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -118085,6 +118431,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -118428,6 +118775,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -118766,6 +119114,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -119107,6 +119456,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -119449,6 +119799,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -119789,6 +120140,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -120130,6 +120482,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -120471,6 +120824,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -120815,6 +121169,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -121157,6 +121512,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -121498,6 +121854,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -121837,6 +122194,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -122179,6 +122537,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -122522,6 +122881,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -122862,6 +123222,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -123203,6 +123564,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -123544,6 +123906,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -123884,6 +124247,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -124226,6 +124590,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -124565,6 +124930,7 @@ Solutions:
   CUOccupancy: -1
   ClusterBarrier: false
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -124905,6 +125271,7 @@ Solutions:
   ClusterBarrier: true
   ClusterDim: [2, 1]
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -125245,6 +125612,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -125587,6 +125955,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -125927,6 +126296,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -126268,6 +126638,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -126606,6 +126977,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -126946,6 +127318,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -127285,6 +127658,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -127624,6 +127998,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -127962,6 +128337,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -128302,6 +128678,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -128645,6 +129022,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -128988,6 +129366,7 @@ Solutions:
   ClusterDim: [8, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -129326,6 +129705,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -129665,6 +130045,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -130006,6 +130387,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -130347,6 +130729,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -130689,6 +131072,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -131030,6 +131414,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -131370,6 +131755,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -131709,6 +132095,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -132047,6 +132434,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -132388,6 +132776,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -132727,6 +133116,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -133064,6 +133454,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -133403,6 +133794,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -133743,6 +134135,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -134082,6 +134475,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -134421,6 +134815,7 @@ Solutions:
   ClusterDim: [4, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -134759,6 +135154,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -135099,6 +135495,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
@@ -135440,6 +135837,7 @@ Solutions:
   ClusterDim: [2, 1]
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}

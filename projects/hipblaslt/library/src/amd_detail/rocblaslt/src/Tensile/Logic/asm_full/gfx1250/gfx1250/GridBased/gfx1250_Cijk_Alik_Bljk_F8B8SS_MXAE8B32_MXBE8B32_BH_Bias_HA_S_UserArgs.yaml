@@ -287,6 +287,7 @@ Solutions:
   ClusterBarrier: false
   ClusterLocalRead: 0
   CodeObjectVersion: '4'
+  CompactLoopStore: true
   CustomKernel:
     args:
     - {type: uint32, semantic: GemmInfo}
