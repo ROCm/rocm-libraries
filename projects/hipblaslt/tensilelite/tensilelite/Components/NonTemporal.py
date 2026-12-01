@@ -71,8 +71,7 @@ def ntBitIgnored(asm_caps):
     """True when TemporalHint replaces the NonTemporal nt bit (0x4): wherever th: modifiers exist.
 
     decodeNonTemporal then clears nt, and neither a tensor_load_to_lds nor a tensor_store_from_lds
-    has an nt field, so NonTemporal 4-7 emit what NonTemporal & 3 emits, whether or not the
-    assembler also takes an nt modifier.
+    has an nt field, so NonTemporal 4-7 emit what NonTemporal & 3 emits.
     """
     return _has_temporal_hint(asm_caps)
 
@@ -132,7 +131,7 @@ def _tdmHintKeyValues(mods):
 def tdmIgnoredHints(state, asm_caps):
     """The TDM cache-hint keys no tensor_load_to_lds carries as given: ``[(key, value, emitted)]``.
 
-    In a set of tdmHintSets one instruction moves every member, so on an ISA with th:
+    In a set of tdmHintSets one instruction moves every member, so where the assembler has th:
     modifiers it carries one NonTemporal scope, TemporalHint and NonVolatile for all of them:
     the fields tdmCacheModifiers emits for the set. A stashed member (tdmStashedMembers) issues
     its own load with those same fields. A key is listed when its value differs from that
@@ -153,7 +152,7 @@ def tdmIgnoredHints(state, asm_caps):
     return ignored
 
 
-# The tensors an unsuffixed key is copied to (Solution.assignDerivedParameters).
+# The tensors of tdmAbsentHints an unsuffixed key is copied to (Solution.assignDerivedParameters).
 _UNSUFFIXED_COPIES = {"NonTemporal": ("Metadata",), "TemporalHint": ("MXSA", "MXSB", "Metadata"),
                       "NonVolatile": ("MXSA", "MXSB", "Metadata")}
 

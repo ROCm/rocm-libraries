@@ -2997,7 +2997,7 @@ def test_scale_keys_must_match_the_data_tensor_they_ride(fuse, owners):
     (_kernel(0), {"HasTHModifier": False}),
 ], ids=["one-wave", "tdm-on-a-only", "subtile", "no-th-modifier"])
 def test_nothing_is_ignored_without_a_shared_instruction(kernel, caps):
-    """One wave, TDM on one tensor, the subtile path and an ISA without th: carry every hint."""
+    """One wave, TDM on one tensor, the subtile path and an assembler without th: modifiers carry every hint."""
     kernel = dict(kernel, TemporalHintA=1, TemporalHintB=0, TemporalHintMXSA=5, NonVolatileMXSB=1)
     assert tdmIgnoredHints(kernel, caps) == []
 

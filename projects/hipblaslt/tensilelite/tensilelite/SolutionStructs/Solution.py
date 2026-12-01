@@ -3276,7 +3276,7 @@ class Solution(collections.abc.Mapping):
     # expanded over every tensor.)
     # Under TDMFuse=1/2/3 a data tensor (A or B) and its scale tensor(s) share one tensor_load_to_lds
     # whose th/scope/nv bits are instruction-wide. The data tensor decides: its TemporalHint,
-    # NonTemporal and NonVolatile are emitted and the scale tensors' are ignored for that
+    # NonTemporal and NonVolatile are emitted for that
     # instruction (see tdmHintDeciders), so the generated asm follows A/B. Under TDMFuse=0 a field
     # is emitted only when the members of each set ({A,B}, {MXSA,MXSB}) agree.
     if state["NonTemporal"] != -1:
@@ -4145,9 +4145,9 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
              "TDM cache hints that no tensor_load_to_lds carries (%s): wave-separated TDM loads a "
              "descriptor set with one instruction, which keeps only the hints its data tensors "
-             "agree on, and a scale riding a data tensor's instruction takes that tensor's hints "
-             "(TDMFuse=%d). Use TDMFuse=1 for per-tensor A/B hints, with each scale's hints equal "
-             "to those of the data tensor it rides"
+             "(or, without one, both scales) agree on, and a scale riding a data tensor's "
+             "instruction takes that tensor's hints (TDMFuse=%d). Use TDMFuse=1 for per-tensor A/B "
+             "hints, with each scale's hints equal to those of the data tensor it rides"
              % (", ".join("%s=%d emits %d" % hint for hint in ignoredHints), tdmFuse))
       return
 

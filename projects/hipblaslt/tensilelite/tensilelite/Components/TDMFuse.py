@@ -217,7 +217,7 @@ def tdmHintSets(ks):
 
     These are the sets tdmLoadModifiers merges: wave-separated TDM off the subtile path, where
     one instruction moves every live member of a set and its th/scope/nv bits follow
-    tdmHintDeciders. A one-member set and every other load carry their own tensor's hints.
+    tdmHintDeciders. A one-member set carries its own tensor's hints.
     """
     if not tdmWaveSeparated(ks) or ks.get("UseSubtileImpl"):
         return ()
