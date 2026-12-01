@@ -52,6 +52,9 @@ OUT_DTYPES = ("fp8e4m3", "fp16", "bf16")
 LDS_BUFFERS = (2, 3)
 #: The GL2 prefetch's granule (the policy's kGl2LineBytes).
 GL2_LINE_BYTES = 256
+#: The largest FP6 wave repeat along M or N with prefetch_lds_read (the policy's
+#: kFp6ReadAheadRepeatMax).
+FP6_READ_AHEAD_REPEAT_MAX = 8
 
 #: The tuning knobs and their defaults: the cluster and the policy's template parameters
 #: (Gl2PrefetchDistance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
@@ -103,6 +106,7 @@ REASONS = (
     "k_long",
     "split_b_read",
     "grouped_reads",
+    "fp6_read_ahead_repeat",
     "gl2_distance",
     "lds_buffers",
     "lds_buffers_row",
@@ -652,6 +656,8 @@ class MxTdmScheduledSpec:
             not self.prefetch_lds_read or self.split_b_lds_read or self.atom_m != 16
         ):
             return "grouped_reads"
+        if fp6 and self.prefetch_lds_read and max(rm, rn) > FP6_READ_AHEAD_REPEAT_MAX:
+            return "fp6_read_ahead_repeat"
         if self.gl2_prefetch_distance != 0 and not 2 <= self.gl2_prefetch_distance <= 8:
             return "gl2_distance"
         if self.lds_buffers not in LDS_BUFFERS:

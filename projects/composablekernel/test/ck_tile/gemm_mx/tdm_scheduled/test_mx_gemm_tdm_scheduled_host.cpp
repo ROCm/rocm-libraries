@@ -249,13 +249,14 @@ TEST(MxGemmTdmScheduledHost, LaneChunksTileTheKStep)
 // FP6 A pads, the table of test_fp6_bank_spread in dispatcher/tests/test_mx_gemm_tdm_scheduled.py:
 // 16 B after lcm(lane step, 256 B), where a lane's first bank comes round again, a lane step being
 // tile_m / 16 rows (A's wave repeat with a 1x4 wave group) of 3 tile_k / 4 bytes. Each block is
-// whole rows, loaded in iterate mode, block + 16 B apart.
+// whole rows, loaded in iterate mode, block + 16 B apart. Direct reads, which take the wave repeat
+// of 16 (tile_m 256) that FP6 read-ahead does not; the pads do not depend on the read mode.
 template <index_t TileM, index_t TileK>
 void check_fp6_bank_spread(index_t block)
 {
     SCOPED_TRACE("fp6 " + std::to_string(TileM) + "x64x" + std::to_string(TileK));
     using P      = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, TileM, 64, TileK, 1, 4, 16>;
-    using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, false>;
+    using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, false, false>;
     EXPECT_EQ(Policy::template Validate<P>(), nullptr);
     constexpr auto a = Policy::template GetLdsOperand<P, true>();
     EXPECT_EQ(a.iterate_rows, block / (TileK / 4 * 3));
@@ -367,11 +368,13 @@ TEST(MxGemmTdmScheduledHost, PolicyDerivesTheScheduleFromProblemAndParameters)
 
     // 256x256x128 on 4x1 waves (4 x 16 repeats): 1 + 4 scale reads and 3 (FP6) or 4 (FP8) reads
     // for each of 4 A and 16 B fragments: 65 and 85, clamped to the s_wait_dscnt immediate, 63.
+    // FP6 with direct reads: FP6 read-ahead takes wave repeats of at most 8.
     using Fp6Clamped = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 256, 256, 128, 4, 1, 16>;
     using Fp8Clamped = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 256, 128, 4, 1, 16>;
-    EXPECT_EQ(Default::Validate<Fp6Clamped>(), nullptr);
+    using Direct     = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, false, false>;
+    EXPECT_EQ(Direct::Validate<Fp6Clamped>(), nullptr);
     EXPECT_EQ(Default::Validate<Fp8Clamped>(), nullptr);
-    EXPECT_EQ(Default::GetReadsPerStep<Fp6Clamped>(), 63);
+    EXPECT_EQ(Direct::GetReadsPerStep<Fp6Clamped>(), 63);
     EXPECT_EQ(Default::GetReadsPerStep<Fp8Clamped>(), 63);
 }
 
@@ -420,8 +423,9 @@ void check_read_groups(index_t rm,
 // GroupLdsReads at the FP6 SM tile (2 x 4 repeats; chunks of 2 WMMAs; groups of 2 scale reads plus
 // A0 and B0, A1 and B1, B2, B3), FP6 128x64x128 (4 x 2: groups 2 and 3 read A alone), the FP6 MED
 // tile (4 x 4), FP8 256x16x256 4x1 (4 x 1, FP8's 4 reads per fragment), two groups (2 x 2, both
-// after chunk 0), one group (1 x 1) and 16 groups (FP6 256x256x128 4x1, 4 x 16: 65 reads, above
-// the clamp); and the L order of the SM and 128x64 tiles and of the MED tile's last part.
+// after chunk 0), one group (1 x 1) and 16 groups (FP8 256x256x128 4x1 with 2 LDS buffers, 4 x 16:
+// 85 reads, above the clamp; FP6 read-ahead takes repeats of at most 8); and the L order of the SM
+// and 128x64 tiles and of the MED tile's last part.
 TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
 {
     using Rg = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>;
@@ -431,17 +435,19 @@ TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
     using Fp8Tall = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 16, 256, 4, 1, 16, 1, 1>;
     using Fp6Pair = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 64, 512, 2, 2, 16, 1, 1>;
     using Fp6Small = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 32, 32, 512, 2, 2, 16, 1, 1>;
-    using Fp6Wide = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 256, 256, 128, 4, 1, 16, 1, 1>;
+    using Fp8Wide  = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 256, 128, 4, 1, 16, 1, 1>;
+    // 128 B FP8 rows divide a GL2 line, so 2 LDS buffers.
+    using Rg2 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 2, true>;
     check_read_groups<Fp6Sm, Rg>(2, 4, {0, 1, 2, 2}, {8, 6, 3, 3});
     check_read_groups<Fp6Tall, Rg>(4, 2, {0, 1, 2, 2}, {8, 6, 3, 3});
     check_read_groups<Fp6Med, Rg>(4, 4, {0, 1, 2, 2}, {8, 6, 6, 6});
     check_read_groups<Fp8Tall, Rg>(4, 1, {0, 1, 2, 2}, {10, 4, 4, 4});
     check_read_groups<Fp6Pair, Rg>(2, 2, {0, 0}, {8, 6});
     check_read_groups<Fp6Small, Rg>(1, 1, {0}, {8});
-    check_read_groups<Fp6Wide, Rg>(4,
-                                   16,
-                                   {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14},
-                                   {11, 6, 6, 6, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3});
+    check_read_groups<Fp8Wide, Rg2>(4,
+                                    16,
+                                    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14},
+                                    {13, 8, 8, 8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4});
     // Part 2 of the SM tile is B2 with A rows 0 and 1; of 128x64, A row 2 with B0 and B1.
     const index_t want_sm[8][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}};
     const index_t want_tall[8][2] = {

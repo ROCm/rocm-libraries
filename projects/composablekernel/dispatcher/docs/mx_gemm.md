@@ -200,7 +200,7 @@ build; `mx_gemm/mx_tdm_scheduled.py` holds them):
 | warp tile | 16 x 16 x 128 | |
 | `cluster_dim` | x, y >= 1, x * y <= 16 | the problem's tile grid divides by it |
 | `gl2_prefetch_distance` | 0, 2 to 8 | |
-| `prefetch_lds_read` | `true`, `false` | |
+| `prefetch_lds_read` | `true`, `false` | `true` needs wave repeats (the WMMA atoms a wave holds along M and along N) of at most 8: at 16 the read-ahead fragments spill inside the K loop |
 | `split_b_lds_read` | `true`, `false` | needs `prefetch_lds_read` and an even N repeat |
 | `interleave_lds_regions` | `true`, `false` | LDS capacity |
 | `lds_buffers` | 2, 3 | LDS capacity (at `tile_k` 512 about half the tiles take 3) |
