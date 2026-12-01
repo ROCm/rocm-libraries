@@ -619,6 +619,19 @@ work per fragment and the fp32 M-outer store is bank-conflicted.
   split op shared by both engines.
 - Give the M-outer fp32 tile its own pad policy.
 
+### In-kernel dW clear (`zero_flag`)
+
+The atomic split-K kernel can clear dW itself instead of relying on a memset
+before the launch: K slice 0 of each output tile stores zeros over the tile,
+releases them and writes the launch token into the tile's two ready words
+(`zf_flags`); the other slices poll both words with relaxed loads before
+their atomics. Three kernargs follow `ks_count`: `zf_flags` (one i32 pair
+per tile, `wgrad_zero_flag_workspace_nbytes`, never cleared) and the token
+`zf_tok_lo` / `zf_tok_hi`, which must differ from the previous launch's on the
+same buffer (`zero_flag_tokens`). fp32 dW, gfx950 wave64 MFMA; not with
+two-stage, stream-K, group merging or the tile remaps. See
+`builders/gfx950/conv_wgrad/wgrad_zero_flag_case_study.md`.
+
 ## Next steps
 
 ### K0-M-K1 LDS layout
