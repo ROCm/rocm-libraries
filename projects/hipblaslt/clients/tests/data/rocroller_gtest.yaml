@@ -44,9 +44,10 @@ Tests:
   gpu_arch: '950'
 
 # rocRoller-off build only. A rocRoller-routed GEMM runs rocRoller's own pick,
-# taken from the checked-in kernels, or nothing. rocRoller picks a 256x128x128
-# tile for this problem and no such kernel is checked in, so neither API may
-# offer another kernel instead.
+# taken from the checked-in kernels, or nothing. On gfx950 the host-unit test
+# smoke_RoutedProblemRanks128x128x128 pins that first tile. No such kernel is
+# checked in, so neither API may offer another kernel instead. A kernel for
+# that tile makes this count stop being 0.
 - name: rocroller_pick_without_kernel_no_solution
   category: pre_checkin
   function:

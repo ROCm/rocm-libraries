@@ -3864,11 +3864,10 @@ struct TensileDataGemm
 
     RocblasltContractionProblem selectionProblem() const
     {
-        RocblasltContractionProblem p = rocProblem->get();
         // applyUniformSummationOrder writes the request onto this problem
         // after create. The copy kept at create still has the earlier value.
-        p.uniform_summation_order = problem.getParams().uniformSummationOrder() ? 1 : 0;
-        return p;
+        return selectionProblemWithUniformSummation(
+            *rocProblem, problem.getParams().uniformSummationOrder());
     }
 #endif
 };

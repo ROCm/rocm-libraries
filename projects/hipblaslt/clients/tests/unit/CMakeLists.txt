@@ -65,4 +65,11 @@ target_link_libraries(hipblaslt-test-hostunit
 )
 target_include_directories(hipblaslt-test-hostunit PRIVATE "${HIPBLASLT_ROCBLASLT_INCLUDE_DIR}")
 
+# rankRocRollerSelectedTiles is not exported from libhipblaslt. The host-unit
+# tile test calls it, so both test binaries link the static ranker.
+if(NOT WIN32)
+    target_link_libraries(hipblaslt-test PRIVATE hipblaslt-rocroller-selection roc::origami)
+    target_link_libraries(hipblaslt-test-hostunit PRIVATE hipblaslt-rocroller-selection roc::origami)
+endif()
+
 target_compile_definitions(hipblaslt-test-hostunit PRIVATE GOOGLE_TEST)

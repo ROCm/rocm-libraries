@@ -17,9 +17,11 @@
 #include <Tensile/RocRollerStreamKKernargs.hpp>
 
 #include <gtest/gtest.h>
+#include <hip/hip_runtime.h>
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace
@@ -555,3 +557,65 @@ TEST(HostUnitRocRollerKernelSelect, smoke_StoredProblemKeepsAScalarItCannotOwn)
     EXPECT_FALSE(narrow.betaOwned);
     EXPECT_EQ(narrow.get().beta, nullptr);
 }
+
+// selectionProblem() overlays the tensile problem's uniform-summation request
+// onto the stored problem. A request written after create has to win.
+TEST(HostUnitRocRollerKernelSelect, smoke_SelectionProblemAppliesUniformSummationRequest)
+{
+    RocblasltContractionProblem prob{};
+    prob.uniform_summation_order = 0;
+    const RocRollerSelectionProblem stored = selectionProblemKeptFor(prob, sizeof(float));
+
+    EXPECT_EQ(selectionProblemWithUniformSummation(stored, false).uniform_summation_order, 0);
+    EXPECT_EQ(selectionProblemWithUniformSummation(stored, true).uniform_summation_order, 1);
+    EXPECT_EQ(stored.get().uniform_summation_order, 0);
+}
+
+#ifndef _WIN32
+// rocroller_pick_without_kernel_no_solution. The ranker reads device 0, the
+// same call the heuristic makes. 1024x4096x512 TN bf6 x bf8, block-scaled,
+// is the yaml problem. On gfx950 its first tile is 128x128x128. With no
+// kernel for that tile the walk stops there.
+TEST(HostUnitRocRollerKernelSelect, smoke_RoutedProblemRanks128x128x128)
+{
+    int device = 0;
+    if(hipGetDevice(&device) != hipSuccess)
+        GTEST_SKIP() << "the ranker reads a HIP device";
+    hipDeviceProp_t props{};
+    ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+    if(std::string(props.gcnArchName).find("gfx950") == std::string::npos)
+        GTEST_SKIP() << "the yaml problem's tile is the gfx950 rank";
+
+    RocblasltContractionProblem prob{};
+    prob.trans_a      = HIPBLAS_OP_T;
+    prob.trans_b      = HIPBLAS_OP_N;
+    prob.m            = 1024;
+    prob.n            = 4096;
+    prob.k            = 512;
+    prob.batch_count  = 1;
+    prob.a_type       = static_cast<hipDataType>(HIP_R_6F_E3M2);
+    prob.b_type       = HIP_R_8F_E5M2;
+    prob.c_type       = HIP_R_16F;
+    prob.d_type       = HIP_R_16F;
+    prob.compute_type = rocblaslt_compute_f32;
+    prob.scaleAType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+    prob.scaleBType   = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0;
+
+    std::vector<RocRollerSelectedTile> tiles;
+    ASSERT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_success);
+    ASSERT_FALSE(tiles.empty());
+    EXPECT_EQ(tiles.front().m, 128);
+    EXPECT_EQ(tiles.front().n, 128);
+    EXPECT_EQ(tiles.front().k, 128);
+
+    const auto walked = walkRocRollerTiles(
+        tiles, prob.m, prob.n, prob.k, {}, -1, always, never);
+    EXPECT_TRUE(walked.picks.empty());
+    EXPECT_EQ(walked.stop, RocRollerWalkStop::NoKernel);
+    EXPECT_EQ(walked.stopTile, 0u);
+
+    int bias = 1;
+    prob.bias = &bias;
+    EXPECT_EQ(rankRocRollerSelectedTiles(prob, tiles), rocblaslt_status_invalid_value);
+}
+#endif
