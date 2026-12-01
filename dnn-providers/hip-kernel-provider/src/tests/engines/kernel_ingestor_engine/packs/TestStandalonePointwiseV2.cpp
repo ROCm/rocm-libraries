@@ -441,7 +441,8 @@ TEST(TestStandalonePointwiseV2, SwishBackwardRemainsFiniteWhenScaledInputOverflo
             {
                 SCOPED_TRACE(::testing::Message()
                              << "beta=" << beta << " input=" << input << " dy=" << gradient);
-                const auto expected = reference::SwishBackward<double>{beta}(gradient, input);
+                const auto expected
+                    = reference::SwishBackward<double>{static_cast<double>(beta)}(gradient, input);
                 EXPECT_NEAR(contract::evaluate(meta, gradient, input, false), expected, 2e-6);
             }
         }

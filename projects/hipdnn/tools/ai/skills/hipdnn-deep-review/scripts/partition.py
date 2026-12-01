@@ -89,6 +89,32 @@ TIER_NAME = re.compile(
     r"|(?:Test|Integration)[A-Z0-9][^/]*\.(?:cpp|cc|cxx|hpp|h))"
 )
 
+# Changes under these trigger the EXEC lane (lanes/execution-contract.md): provider and core
+# runtime code. A path under one is in scope unless it is documentation, sits under a
+# component of EXEC_EXCLUDED_DIRS (tests, fixtures, samples) or is a test file (`test_stem`).
+# Production `.ued.json` descriptors and `flydsl/gen_descriptors.py` are in scope. The two
+# contract documents are in scope by exact path.
+EXEC_PREFIXES = (
+    "dnn-providers/",
+    "projects/hipdnn/backend/",
+    "projects/hipdnn/frontend/",
+    "projects/hipdnn/plugin_sdk/",
+    "projects/hipdnn/data_sdk/",
+)
+EXEC_EXCLUDED_DIRS = {
+    "test",
+    "tests",
+    "integration_tests",
+    "integration-tests",
+    "test_descriptors",
+    "fixtures",
+    "examples",
+}
+EXEC_DOCS = (
+    "projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst",
+    "projects/hipdnn/docs/PluginDevelopment.md",
+)
+
 PROJECT_ROOTS = ("projects", "dnn-providers", "shared")
 LICENSE_STEMS = {"LICENSE", "CONTRIBUTING", "SECURITY", "README"}
 CONCERN_LANES = {
@@ -108,6 +134,7 @@ CONCERN_LANES = {
     "DRIFT",
     "IMPACT",
     "APPL",
+    "EXEC",
 }
 # Prefixes of every agent that writes a report. PROVISIONAL_ID matches `<prefix><k>-p<n>`
 # and the invalid follow-up form `<prefix><k>-f<j>-p<n>`.
@@ -398,6 +425,18 @@ def concern_scope(lane: str, rows):
                 or TIER_NAME.fullmatch(name(r[0]))
             )
         ]
+    if lane == "EXEC":
+        return [
+            r
+            for r in rows
+            if r[0] in EXEC_DOCS
+            or (
+                r[0].startswith(EXEC_PREFIXES)
+                and not is_docs(r[0])
+                and EXEC_EXCLUDED_DIRS.isdisjoint(r[0].split("/")[:-1])
+                and test_stem(r[0]) is None
+            )
+        ]
     if lane == "DESIGN":
         return [r for r in rows if not is_docs(r[0])]
     return rows
@@ -478,7 +517,7 @@ def write_packet(rd: Path, lane: str, kind: str, rows, areas, sampled, parent) -
 def cmd_packets(args) -> None:
     """Write packets/<LANE>.md for each lane of owners.tsv (files with numstat rows, areas,
     Orient paths, `Sampled:`) and each concern lane named by --lanes (changed files in
-    scope). BUILD, DEPS, IMPACT, APPL and TIER scope to their trigger files, DESIGN to the
+    scope). BUILD, DEPS, IMPACT, APPL, TIER and EXEC scope to their trigger files, DESIGN to the
     non-documentation files, other concern lanes take every changed file; DRIFT also lists
     drift.txt and is N/A when its Trigger is `no`. The diff is not read."""
     rd = Path(args.round_dir)
@@ -555,8 +594,12 @@ CITED_PATH = re.compile(r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)(?::[0-9]+)?`")
 def cmd_orient_gate(args) -> None:
     """Orient Gate: every repository path CONTEXT.md and orient/*.md cite in backticks
     (`dir/file` or `dir/file:<line>`) exists at PIN.md's BASE, or is a files.txt path absent
-    at BASE (a file the change adds). Prints `not at base: <path>` for any other; exit 0
-    only when it prints nothing."""
+    at BASE (a file the change adds). A citation starting `orient/` that names a file under
+    this round's own orient/ directory is this round's self-reference, which can appear
+    anywhere in CONTEXT.md or orient/*.md, not a repository path, and is checked there
+    instead. Prints `not at base: <path> (cited at <file>:<line>, <file>:<line>, ...)`
+    listing every citation site in discovery order (CONTEXT.md, then orient/*.md sorted)
+    for any other citation; exit 0 only when it prints nothing."""
     rd = Path(args.round_dir)
     if not (rd / "PIN.md").is_file():
         fail(f"PIN.md not found: {rd / 'PIN.md'}")
@@ -566,13 +609,16 @@ def cmd_orient_gate(args) -> None:
     if not (rd / "CONTEXT.md").is_file():
         fail(f"CONTEXT.md not found: {rd / 'CONTEXT.md'}")
     docs = [rd / "CONTEXT.md", *sorted((rd / "orient").glob("*.md"))]
-    cited = sorted(
-        {
-            m.group(1).removeprefix("./")
-            for d in docs
-            for m in CITED_PATH.finditer(d.read_text("utf-8"))
-        }
-    )
+    sites: dict[str, list[str]] = {}
+    for d in docs:
+        text = d.read_text("utf-8")
+        rel = d.relative_to(rd)
+        for m in CITED_PATH.finditer(text):
+            path = m.group(1).removeprefix("./")
+            line = text.count("\n", 0, m.start()) + 1
+            sites.setdefault(path, []).append(f"{rel}:{line}")
+    cited = sorted(sites)
+    orient_self = {p for p in cited if p.startswith("orient/") and (rd / p).is_file()}
     # The tree listing needs no blobs, so a blobless clone fetches nothing.
     code, out, err = rl.git(clone, "ls-tree", "-r", "--name-only", "--full-tree", base)
     if code:
@@ -586,9 +632,12 @@ def cmd_orient_gate(args) -> None:
                 break
             at_base.add(path)
     added = set(read_lines(rd / "files.txt", "files.txt"))
-    missing = [p for p in cited if p not in at_base and p not in added]
+    missing = [
+        p for p in cited if p not in at_base and p not in added and p not in orient_self
+    ]
     for path in missing:
-        print(f"not at base: {path}")
+        where = sites[path]
+        print(f"not at base: {path} (cited at {', '.join(where)})")
     if missing:
         sys.exit(1)
 
