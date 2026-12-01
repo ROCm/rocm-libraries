@@ -154,8 +154,41 @@ if int(check(hip.hipGetDeviceCount())) > 0:
         props = hip.hipDeviceProp_t()
         check(hip.hipGetDeviceProperties(props, 0))
     name = props.gcnArchName
-    print(name.decode() if isinstance(name, bytes) else name)
+    print("GPU_ARCH=" + (name.decode() if isinstance(name, bytes) else name))
 """
+
+# The probe's answer line. Anything else the child prints (a sitecustomize banner, an
+# exit-time sanitizer report) is ignored, and the value must look like an arch.
+_PROBE_LINE = re.compile(r"^GPU_ARCH=(gfx[0-9a-z]+(?:-[a-z]+)?)(?::\S*)?$")
+
+
+def pinned_gpu(worker_id):
+    """The device token ``assign_gpu_to_worker`` (Tests/conftest.py) sets as this pytest-xdist
+    worker's ``HIP_VISIBLE_DEVICES``, or None outside a worker and under the FFM emulator.
+
+    Modulo over the devices already allowed: ``HIP_VISIBLE_DEVICES`` ids are kept as ids,
+    ``ROCR_VISIBLE_DEVICES`` survivors are re-indexed from 0 by HIP, and with neither set
+    every GPU amd-smi lists is used (amd-smi ignores both variables).
+    """
+    if not worker_id or worker_id == "master" or os.environ.get("HSA_MODEL_MEMFILE"):
+        return None
+    match = re.search(r"\d+", worker_id)
+    if not match:
+        return None
+    worker = int(match.group())
+
+    def listed(var):
+        return [d.strip() for d in os.environ.get(var, "").split(",") if d.strip()]
+
+    hip_devices = listed("HIP_VISIBLE_DEVICES")
+    if hip_devices:
+        return hip_devices[worker % len(hip_devices)]
+    rocr_devices = listed("ROCR_VISIBLE_DEVICES")
+    if rocr_devices:
+        return str(worker % len(rocr_devices))
+    from tensilelite.ParallelExecution import detectAvailableGpus
+
+    return str(worker % detectAvailableGpus())
 
 
 @functools.cache
@@ -174,18 +207,30 @@ def detect_gpu_target() -> str | None:
         return override
     if _hip() is None:
         return None
+    # Collection runs before assign_gpu_to_worker pins this worker, so give the probe the pin
+    # it will get: on a node with mixed GPUs the gate must see the worker's GPU, not GPU 0.
+    env = dict(os.environ)
+    pin = pinned_gpu(os.environ.get("PYTEST_XDIST_WORKER"))
+    if pin is not None:
+        env["HIP_VISIBLE_DEVICES"] = pin
     # The probe takes under a second on a multi-GPU gfx942 node; the timeout only stops a hung
     # driver from stalling collection.
     try:
         probe = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, text=True,
-                               timeout=120, check=False)
+                               timeout=120, check=False, env=env)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"GPU probe ({sys.executable}) did not finish in 120 s") from None
+    answers = [m.group(1) for m in map(_PROBE_LINE.match, probe.stdout.splitlines()) if m]
+    if answers:
+        # A non-zero exit after a valid answer (e.g. a sanitizer's exit report) is not a HIP
+        # error. gcnArchName's target features (gfx942:sramecc+:xnack-) are dropped.
+        return answers[-1]
     if probe.returncode != 0:
         raise RuntimeError(
             f"GPU probe ({sys.executable}) exited with {probe.returncode}: {probe.stderr.strip()[-500:]}")
-    # gcnArchName carries target features (gfx942:sramecc+:xnack-).
-    return probe.stdout.strip().split(":")[0] or None
+    if any(line.startswith("GPU_ARCH=") for line in probe.stdout.splitlines()):
+        raise RuntimeError(f"GPU probe printed an arch that is not gfxNNN: {probe.stdout.strip()[-200:]}")
+    return None  # no device
 
 
 def arch_matches(found: str, wanted: str) -> bool:
