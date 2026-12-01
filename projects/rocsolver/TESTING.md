@@ -58,14 +58,16 @@ tests exercise are under [Building the clients](#building-the-clients).
 | A whole tier, as CI runs it | `ctest -L '^standard$'` from the build root | Yes |
 | `rocsolver-bench` options or output | `ctest -R '^test-rocsolver-bench'` | Yes |
 | Public headers | `test-header`, `test-rocsolver-dlopen` | No / Yes |
-| Formatting only | `clang-format -i -style=file <files>` or `scripts/reformat-files` | No |
+| Formatting only | `scripts/reformat-files <files>` | No |
 
 **3. Add the right validation** -- see [Adding tests](#adding-tests) and
 [Choosing the Right Test Type](#choosing-the-right-test-type).
 
 **4. Open a PR** targeting `develop`, following [CONTRIBUTING.md](CONTRIBUTING.md).
-Format with `clang-format` before pushing; the repository's `pre-commit` hooks
-do not cover rocSOLVER paths.
+Format first with `scripts/reformat-files <files>`, or install the git hooks
+once with `scripts/install-hooks --get-clang-format` and let them format each
+commit; both use the clang-format version that CI checks against. The
+monorepo's `pre-commit` configuration excludes `projects/rocsolver/`.
 
 **5. Watch CI** -- see [Pre-submit / CI Gates](#pre-submit--ci-gates).
 
@@ -442,10 +444,15 @@ Name the fixture `checkin_misc_<Name>` so a tier selects it, and check
 `test_categories.yaml` if it must also appear in a hand-curated tier such as
 `quick`.
 
-**Formatting.** The repository's `pre-commit` hooks do not cover rocSOLVER
-paths, so run `clang-format -i -style=file <files>` or `scripts/reformat-files`,
-or install the git hooks once with `scripts/install-hooks --get-clang-format`
-(`scripts/uninstall-hooks` removes them).
+**Formatting.** The format check in Math CI uses clang-format 13; a newer
+system version formats some constructs differently and the check rejects the
+result. `scripts/install-hooks --get-clang-format` downloads that version into
+the git hooks directory and installs a post-commit hook that reformats each
+commit (`scripts/uninstall-hooks` removes it). `scripts/reformat-files <files>`
+runs the same steps on demand, preferring the downloaded binary: clang-format on
+C/C++ sources, plus trailing-whitespace, final-newline, copyright-year and
+non-ASCII fixes on all text files. Avoid a bare `clang-format` from `PATH`.
+The monorepo's `pre-commit` configuration excludes `projects/rocsolver/`.
 
 ## Testing Strategy and Layers
 
@@ -726,7 +733,7 @@ in either CI system or in the build.
 
 | Tool | Status |
 | --- | --- |
-| `clang-format` | Configured (`.clang-format`). Enforced by the Jenkins `static` and `staticanalysis` jobs (`formatCheck = true`), and by the optional local git hooks. **Not** enforced by GitHub CI. |
+| `clang-format` | Configured (`.clang-format`). Enforced by the Math CI `static` and `staticanalysis` jobs (`formatCheck = true`), which use clang-format 13; `scripts/get-clang-format` fetches the same version for local use. **Not** enforced by GitHub CI. |
 | Jenkins static analysis | Weekly (`staticanalysis.groovy`, Sundays 01:00). The analyzer itself lives in the external rocJenkins shared library. |
 | `pre-commit` | The GitHub `pre-commit` check runs on every pull request, but rocSOLVER paths are listed in the top-level `exclude:` block of the super-repo `.pre-commit-config.yaml`. No hook -- including `clang-format` -- inspects rocSOLVER files, and the check reports success. The opt-in procedure is in the super-repo `CONTRIBUTING.md`. |
 | `clang-tidy` | No `.clang-tidy` in this project, and rocSOLVER is not in the opted-in library list of `.github/workflows/clang-tidy.yml`. |
