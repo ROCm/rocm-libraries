@@ -107,6 +107,65 @@ TEST(TestKernelIngestorStateManager, KernelLevelMatcherPrunesTheCatalog)
     }
 }
 
+namespace prepare_test
+{
+int callCount = 0;
+
+std::shared_ptr<const void> countingPrepare(const KernelDefinition& /*kernel*/)
+{
+    ++callCount;
+    return std::make_shared<const int>(callCount);
+}
+} // namespace prepare_test
+
+/// RAII: registers a KernelPrepareFn under a kernel-scoped matcher's own symbol, the way
+/// hipkernel:Gfx950ConvFwdAot registers its AOT_KERNEL_MATCHER's preparer -- this
+/// mechanism had zero coverage in the SDK's own tests before this.
+class ScopedKernelPrepare
+{
+public:
+    ScopedKernelPrepare(std::string symbol, KernelPrepareFn prepare)
+        : _symbol(std::move(symbol))
+    {
+        KernelPrepareRegistry::registerSymbol(_symbol, prepare);
+    }
+
+    ~ScopedKernelPrepare()
+    {
+        KernelPrepareRegistry::unregisterSymbol(_symbol);
+    }
+
+    ScopedKernelPrepare(const ScopedKernelPrepare&) = delete;
+    ScopedKernelPrepare& operator=(const ScopedKernelPrepare&) = delete;
+
+private:
+    std::string _symbol;
+};
+
+TEST(TestKernelIngestorStateManager, PrepareDefinitionsRunsTheKernelScopedPreparerOnEveryDefinition)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    prepare_test::callCount = 0;
+    const ScopedKernelPrepare prepare("test.kernel", &prepare_test::countingPrepare);
+
+    const auto manager = makeStateManager();
+    const TestGraph graph(makeGraphId(1));
+    const auto properties = testDeviceProperties();
+    const MatchContext context{graph, 0, properties};
+
+    const auto definitions = manager->unsortedDefinitions(context);
+
+    // Preparation runs once per pack definition at indexing time, over every kernel of
+    // the pack -- not only the ones that go on to serve this particular graph.
+    ASSERT_EQ(definitions.size(), 2U);
+    EXPECT_GE(prepare_test::callCount, static_cast<int>(definitions.size()));
+    for(const KernelDefinition* definition : definitions)
+    {
+        ASSERT_NE(definition->prepared, nullptr);
+        EXPECT_EQ(definition->preparedBy, &prepare_test::countingPrepare);
+    }
+}
+
 TEST(TestKernelIngestorStateManager, GraphLevelMatcherFailurePrunesTheWholePack)
 {
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -197,7 +256,7 @@ TEST(TestKernelIngestorStateManager, ASharedGraphMatcherFailurePrunesEveryPackLi
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
     const auto criterion = scopedGraphMatcher("test.graph_criterion", &rejectCriterion);
 
-    auto first = makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID});
+    const auto first = makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID});
     auto second = makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID});
     second.id = testId(0x82);
     second.kernels = {makeKernel(testId(0x83), "second_pack_kernel", 512, "FLOAT")};
@@ -619,7 +678,7 @@ TEST(TestKernelIngestorStateManager, EveryPackOfOneEngineSharesWhatTheGraphMatch
     // land in a catalog carrying its tokens.
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
 
-    auto first = makePack({});
+    const auto first = makePack({});
     KernelDescriptorPack second = makePack({});
     second.id = testId(0xB4);
     second.kernels = {makeKernel(testId(0xB5), "second_pack_kernel", 512, "FLOAT")};
@@ -640,6 +699,142 @@ TEST(TestKernelIngestorStateManager, EveryPackOfOneEngineSharesWhatTheGraphMatch
     EXPECT_EQ(counters().graphMatchCalls, 1);
     EXPECT_EQ(catalog.entries.size(), 4U);
     EXPECT_EQ(tryGetBoundInt(catalog.bound, "test.bound_token"), BOUND_TOKEN_VALUE);
+}
+
+/// What the last candidate filter call saw: each kernel's block size, in order, and the
+/// bound token.
+struct CandidateFilterCalls
+{
+    int calls = 0;
+    std::vector<int64_t> seen;
+    std::optional<int64_t> boundToken;
+};
+
+inline CandidateFilterCalls& candidateFilterCalls()
+{
+    static CandidateFilterCalls s_calls;
+    return s_calls;
+}
+
+/// Keeps only the kernels of the largest block size it is shown: a rule about the set,
+/// which no per-kernel matcher can state.
+std::vector<bool> keepLargestBlocks(const MatchContext& /*context*/,
+                                    const BoundTokens& bound,
+                                    const std::vector<const KernelDefinition*>& candidates)
+{
+    auto& calls = candidateFilterCalls();
+    ++calls.calls;
+    calls.seen.clear();
+    calls.boundToken = tryGetBoundInt(bound, "test.bound_token");
+    calls.seen.reserve(candidates.size());
+    int64_t largest = 0;
+    for(const auto* kernel : candidates)
+    {
+        calls.seen.push_back(kernel->getIntMetadata(BLOCK_SIZE));
+        largest = std::max(largest, calls.seen.back());
+    }
+    std::vector<bool> keep;
+    keep.reserve(calls.seen.size());
+    for(const auto blockSize : calls.seen)
+    {
+        keep.push_back(blockSize == largest);
+    }
+    return keep;
+}
+
+std::vector<bool> answerWithNoFlags(const MatchContext& /*context*/,
+                                    const BoundTokens& /*bound*/,
+                                    const std::vector<const KernelDefinition*>& /*candidates*/)
+{
+    return {};
+}
+
+/// RAII: registers @p filter under @p symbol, the symbol of a kernel-scoped matcher.
+hipdnn_data_sdk::utilities::ScopedResource<const char*>
+    scopedCandidateFilter(const char* symbol, CandidateFilterFn filter)
+{
+    candidateFilterCalls() = {};
+    CandidateFilterRegistry::registerSymbol(symbol, filter);
+    return {symbol,
+            [](const char* registered) { CandidateFilterRegistry::unregisterSymbol(registered); }};
+}
+
+TEST(TestKernelIngestorStateManager, ACandidateFilterNarrowsWhatItsKernelMatcherAdmitted)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const auto filter = scopedCandidateFilter("test.kernel", &keepLargestBlocks);
+    const auto manager = makeStateManager();
+    const TestGraph graph(makeGraphId(0xC1));
+    const auto properties = testDeviceProperties();
+
+    const auto catalog = manager->unsortedCatalog(MatchContext{graph, 0, properties});
+
+    // The matcher admitted the two FLOAT kernels; the filter saw exactly those, in
+    // catalog order, with the graph match's tokens, and kept the larger.
+    EXPECT_EQ(counters().kernelCalls, 3);
+    EXPECT_EQ(candidateFilterCalls().calls, 1);
+    EXPECT_EQ(candidateFilterCalls().seen, (std::vector<int64_t>{64, 256}));
+    EXPECT_EQ(candidateFilterCalls().boundToken, BOUND_TOKEN_VALUE);
+    ASSERT_EQ(catalog.entries.size(), 1U);
+    EXPECT_EQ(catalog.entries.front()->getIntMetadata(BLOCK_SIZE), 256);
+
+    // The narrowed catalog is what is cached and ranked.
+    EXPECT_EQ(manager->sortedDefinitions(MatchContext{graph, 0, properties}).size(), 1U);
+    EXPECT_EQ(candidateFilterCalls().calls, 1);
+}
+
+TEST(TestKernelIngestorStateManager, ACandidateFilterSeesEveryPackListingItsMatcherAtOnce)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const auto filter = scopedCandidateFilter("test.kernel", &keepLargestBlocks);
+
+    const auto first = makePack({KERNEL_MATCHER_ID});
+    KernelDescriptorPack second = makePack({KERNEL_MATCHER_ID});
+    second.id = testId(0xC2);
+    second.kernels = {makeKernel(testId(0xC3), "second_pack_kernel", 512, "FLOAT")};
+    const StateManager manager(
+        makeSchema(),
+        std::vector<MatchDescriptor>{
+            {KERNEL_MATCHER_ID, "kernel scoped", MatchScope::KERNEL, "test.kernel"}},
+        makeTestDispatches(),
+        {first, second},
+        std::make_shared<NativeKernelHeuristic>(SCORE_SYMBOL),
+        "test.graph");
+
+    const TestGraph graph(makeGraphId(0xC4));
+    const auto properties = testDeviceProperties();
+    const auto catalog = manager.unsortedCatalog(MatchContext{graph, 0, properties});
+
+    // One call over both shards, so the widest kernel of the whole set wins.
+    EXPECT_EQ(candidateFilterCalls().calls, 1);
+    EXPECT_EQ(candidateFilterCalls().seen, (std::vector<int64_t>{64, 256, 512}));
+    ASSERT_EQ(catalog.entries.size(), 1U);
+    EXPECT_EQ(catalog.entries.front()->packId, second.id);
+}
+
+TEST(TestKernelIngestorStateManager, AKernelMatcherWithoutACandidateFilterKeepsWhatItAdmitted)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    // Registered under another symbol, so no matcher of this engine names it.
+    const auto filter = scopedCandidateFilter("test.other_kernel", &keepLargestBlocks);
+    const auto manager = makeStateManager();
+    const TestGraph graph(makeGraphId(0xC5));
+    const auto properties = testDeviceProperties();
+
+    EXPECT_EQ(manager->unsortedDefinitions(MatchContext{graph, 0, properties}).size(), 2U);
+    EXPECT_EQ(candidateFilterCalls().calls, 0);
+}
+
+TEST(TestKernelIngestorStateManager, ACandidateFilterMustAnswerForEveryKernel)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const auto filter = scopedCandidateFilter("test.kernel", &answerWithNoFlags);
+    const auto manager = makeStateManager();
+    const TestGraph graph(makeGraphId(0xC6));
+    const auto properties = testDeviceProperties();
+
+    EXPECT_THROW(manager->unsortedDefinitions(MatchContext{graph, 0, properties}),
+                 std::runtime_error);
 }
 
 TEST(TestKernelIngestorStateManager, AGraphTheMatchDeclinesEmptiesTheCatalogWithoutCriteria)
@@ -1203,7 +1398,7 @@ constexpr const char* ENGINE_NAME = "test.decline.engine";
 // ahead of it, arch and graph-scoped, both say plainly that the pack is out.
 TEST(TestKernelIngestorStateManager, APackAdmittingNoKernelSaysSoRatherThanReportingZero)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", rejectEveryKernel);
@@ -1230,7 +1425,7 @@ TEST(TestKernelIngestorStateManager, APackAdmittingNoKernelSaysSoRatherThanRepor
 // must name the engine itself for a reader attributing the decline.
 TEST(TestKernelIngestorStateManager, ReusingACachedDeclineNamesTheEngine)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", rejectEveryKernel);
@@ -1253,7 +1448,7 @@ TEST(TestKernelIngestorStateManager, ReusingACachedDeclineNamesTheEngine)
 
 TEST(TestKernelIngestorStateManager, APackAdmittingSomeKernelsStillReportsTheCount)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1273,7 +1468,7 @@ TEST(TestKernelIngestorStateManager, APackAdmittingSomeKernelsStillReportsTheCou
 // Several engines share one process log, so every applicability decline names its engine.
 TEST(TestKernelIngestorStateManager, AGraphMatchDeclineNamesTheEngine)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const ScopedSymbols symbols("test.graph", rejectGraph, "test.kernel", countingFloatKernels);
@@ -1291,7 +1486,7 @@ TEST(TestKernelIngestorStateManager, AGraphMatchDeclineNamesTheEngine)
 
 TEST(TestKernelIngestorStateManager, AKernelForAnotherArchIsDeclinedUnderTheEngineName)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1439,7 +1634,7 @@ TEST(TestKernelIngestorStateManager, IndexesAKpackKernel)
 /// naming each.
 TEST(TestKernelIngestorStateManager, RejectsAnUnadaptedSourceKind)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1478,7 +1673,7 @@ TEST(TestKernelIngestorStateManager, RejectsAnUnadaptedSourceKind)
 /// must not cost the siblings it ships beside.
 TEST(TestKernelIngestorStateManager, DropsOnlyTheUnadaptedKernelAndKeepsItsPack)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1598,10 +1793,10 @@ TEST(TestKernelIngestorStateManager, KeepsAKernelWhoseTwoLaunchesNameOneKernel)
 /// sibling still serves) even though the other launch is adaptable.
 TEST(TestKernelIngestorStateManager, AMultiLaunchKernelIsAdaptableOnlyIfEveryLaunchIs)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
-    auto allAdaptable
+    const auto allAdaptable
         = withLaunches(makeKernel(testId(0x8D), "all_adaptable", 64, "FLOAT"), {"decode", "merge"});
     auto oneNot
         = withLaunches(makeKernel(testId(0x8E), "one_not", 128, "FLOAT"), {"decode", "merge"});
@@ -1619,7 +1814,7 @@ TEST(TestKernelIngestorStateManager, AMultiLaunchKernelIsAdaptableOnlyIfEveryLau
 /// would reach prepare() with no `source` to read. Dropped alone -- its sibling still serves.
 TEST(TestKernelIngestorStateManager, DropsAMultiLaunchKernelUnderASingleLaunchHandler)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const auto definitions = definitionsUnderHandler(
@@ -1638,7 +1833,7 @@ TEST(TestKernelIngestorStateManager, DropsAMultiLaunchKernelUnderASingleLaunchHa
 /// The reverse: a handler that launches two stages cannot launch a kernel that has one.
 TEST(TestKernelIngestorStateManager, DropsASingleLaunchKernelUnderAMultiLaunchHandler)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const auto definitions = definitionsUnderHandler(
@@ -2032,7 +2227,7 @@ TEST(TestKernelIngestorStateManager, ACandidateFilterNarrowsASetSharedAcrossPack
     const auto criterion = scopedGraphMatcher("test.graph_criterion", &acceptCriterion);
     const ScopedCandidateFilter filter("test.kernel", &keepBlockSizeAtLeast256);
 
-    auto first = makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID});
+    const auto first = makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID});
     auto second = makePack({GRAPH_MATCHER_ID, KERNEL_MATCHER_ID});
     second.id = testId(0x86);
     second.kernels = {makeKernel(testId(0x87), "second_pack_small", 32, "FLOAT"),
@@ -2164,7 +2359,7 @@ TEST(TestKernelIngestorStateManager, ACatalogOutlivesTheManagerThatProducedItsSh
 {
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
     auto manager = makeStateManager();
-    auto state = manager->sharedState();
+    const auto state = manager->sharedState();
     const TestGraph graph(makeGraphId(0x91));
     const auto properties = testDeviceProperties();
     const auto catalog = manager->unsortedCatalog(MatchContext{graph, 0, properties});

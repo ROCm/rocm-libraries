@@ -6,6 +6,7 @@ configs, the five pre-mint loader-mirroring checks, deprecated- and duplicate-ke
 rejection, and the kernel_source_kind rejections."""
 
 import copy
+import re
 import sys
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from tests.helpers import (
     make_kmd_field,
     make_minimal_config,
     make_pack,
+    shipped_bundles,
 )
 
 
@@ -55,9 +57,11 @@ class TestEngineNameCheck:
         _check_engine_name_scoped(config)  # does not raise
 
     @pytest.mark.parametrize(
-        "borrowed", ["Unscoped", "hipkernel:Test", 3], ids=["unscoped", "self", "int"]
+        "borrowed",
+        ["Undotted", "hipkernel:Other", "hipkernel.test", 3, 0, False],
+        ids=["undotted", "engine-name", "self", "int", "zero", "false"],
     )
-    def test_native_symbols_from_must_name_another_scoped_engine(self, borrowed):
+    def test_native_symbols_from_must_state_another_engines_namespace(self, borrowed):
         from codegen.config_loader import _check_engine_name_scoped
 
         config = make_minimal_config(
@@ -71,7 +75,7 @@ class TestEngineNameCheck:
 
         config = make_minimal_config(
             engine=make_engine(
-                name="hipkernel:TestSeed", native_symbols_from="hipkernel:Test"
+                name="hipkernel:TestSeed", native_symbols_from="hipkernel.test"
             )
         )
         _check_engine_name_scoped(config)  # does not raise
@@ -1506,6 +1510,101 @@ class TestBehaviorNotesVocabulary:
         config = load_config(path)
         assert config.engine.behavior_notes == ["runtime_compilation"]
 
+    def test_supports_graph_capture_accepted(self, tmp_path):
+        raw = TestDeprecatedKeys()._base_raw()
+        raw["engine"]["behavior_notes"] = ["supports_graph_capture"]
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        config = load_config(path)
+        assert config.engine.behavior_notes == ["supports_graph_capture"]
+
+
+class TestNumericalNotesVocabulary:
+    """``engine.numerical_notes`` is optional and tri-state: an absent key stays
+    ``None`` (no claim), ``[]`` is the claim "no note applies", and a list names
+    notes of DescriptorLoader.hpp's closed ten-name lowercase vocabulary."""
+
+    _SLOTTED = Path(__file__).parent / "fixtures" / "slotted_three_slot.yaml"
+
+    @staticmethod
+    def _unslotted(tmp_path, value):
+        raw = TestDeprecatedKeys()._base_raw()
+        raw["engine"]["numerical_notes"] = value
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        return path
+
+    def _slotted(self, tmp_path, value):
+        raw = yaml.safe_load(self._SLOTTED.read_text())
+        raw["engine"]["numerical_notes"] = value
+        path = tmp_path / self._SLOTTED.name
+        path.write_text(yaml.safe_dump(raw, sort_keys=False))
+        return path
+
+    @pytest.fixture(params=["unslotted", "slotted"])
+    def author(self, request, tmp_path):
+        """Writes a config whose engine carries the given ``numerical_notes``."""
+        write = self._unslotted if request.param == "unslotted" else self._slotted
+        return lambda value: write(tmp_path, value)
+
+    def test_an_absent_key_stays_none(self, tmp_path):
+        raw = TestDeprecatedKeys()._base_raw()
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml.dump(raw))
+        assert load_config(path).engine.numerical_notes is None
+
+    def test_an_absent_key_stays_none_on_a_slotted_config(self):
+        assert load_config(self._SLOTTED).engine.numerical_notes is None
+
+    def test_an_empty_list_is_kept_apart_from_an_absent_key(self, author):
+        assert load_config(author([])).engine.numerical_notes == []
+
+    def test_a_listed_note_round_trips(self, author):
+        config = load_config(author(["nondeterministic"]))
+        assert config.engine.numerical_notes == ["nondeterministic"]
+
+    def test_every_vocabulary_name_is_accepted(self, author):
+        from codegen.models import NUMERICAL_NOTES
+
+        config = load_config(author(list(NUMERICAL_NOTES)))
+        assert config.engine.numerical_notes == list(NUMERICAL_NOTES)
+
+    @pytest.mark.parametrize(
+        "value, message",
+        [
+            pytest.param(["not_a_real_note"], "closed vocabulary", id="unknown-name"),
+            pytest.param(
+                ["NONDETERMINISTIC"], "closed vocabulary", id="upper-case-name"
+            ),
+            pytest.param(
+                ["Nondeterministic"], "closed vocabulary", id="mixed-case-name"
+            ),
+            pytest.param(
+                ["nondeterministic", "fft", "nondeterministic"],
+                r"engine\.numerical_notes lists \['nondeterministic'\] more than once",
+                id="repeated-name",
+            ),
+            pytest.param(
+                "nondeterministic",
+                r"engine\.numerical_notes must be a list of numerical note names; got str",
+                id="bare-string",
+            ),
+            pytest.param(
+                5,
+                r"engine\.numerical_notes must be a list of numerical note names; got int \(5\)",
+                id="scalar",
+            ),
+            pytest.param(
+                None,
+                r"engine\.numerical_notes must be a list of numerical note names; got NoneType \(None\)",
+                id="explicit-null",
+            ),
+        ],
+    )
+    def test_a_bad_value_is_a_config_error(self, author, value, message):
+        with pytest.raises(ConfigError, match=message):
+            load_config(author(value))
+
 
 class TestDirectLoadAuthoredSubpath:
     """Each set under ``test_descriptors/`` is its own pack target, walked by directory
@@ -2079,6 +2178,65 @@ class TestExpansionCarriesEveryAuthoredKind:
             self._load(tmp_path, raw)
 
 
+_IG_ROOT = Path(__file__).resolve().parents[1]
+_PACKS_DIR = (
+    Path(__file__).resolve().parents[5]
+    / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs"
+)
+
+
+class TestBorrowingASlugOverriddenEngine:
+    """A borrower of an engine whose ``slug`` override departs from the naive
+    snake_case of its local name (``Unified2D`` -> ``unified2_d``) names the namespace
+    that engine registers, from ``native_symbols_from`` alone."""
+
+    @staticmethod
+    def _registered_namespace(local_name):
+        """The namespace the engine's hand-maintained native code registers its
+        dispatch handler under (``DISPATCH_SYMBOL`` minus ``.dispatch``)."""
+        source = (_PACKS_DIR / f"{local_name}Native.cpp").read_text()
+        match = re.search(
+            r'DISPATCH_SYMBOL\s*=\s*"([^"]+)\.dispatch"', source, re.MULTILINE
+        )
+        assert match, f"{local_name}Native.cpp declares no DISPATCH_SYMBOL"
+        return match.group(1)
+
+    @pytest.mark.parametrize(
+        "local_name, config_stem",
+        [
+            ("Gfx950AttentionUnified2D", "gfx950_attention_unified_2d"),
+            ("Gfx950AttentionUnified3D", "gfx950_attention_unified_3d"),
+        ],
+    )
+    def test_the_borrower_names_the_namespace_its_target_registers(
+        self, tmp_path, local_name, config_stem
+    ):
+        registered = self._registered_namespace(local_name)
+        raw = yaml.safe_load((_IG_ROOT / f"configs/{config_stem}.yaml").read_text())
+        target_path = tmp_path / "target.yaml"
+        target_path.write_text(yaml.dump(raw))
+        target = load_config(target_path)
+        assert target.engine.slug_override is not None
+        assert target.native_symbol_namespace == registered
+        # The naive derivation this replaces would name nothing registered.
+        naive = re.sub(r"(?<!^)(?=[A-Z])", "_", local_name).lower()
+        assert f"hipkernel.{naive}" != registered
+
+        borrower_raw = copy.deepcopy(raw)
+        borrower_raw["engine"]["name"] = f"hipkernel:{local_name}Seed"
+        borrower_raw["engine"].pop("slug")
+        borrower_raw["engine"].pop("census_name_symbol", None)
+        borrower_raw["engine"]["native_symbols_from"] = registered
+        borrower_path = tmp_path / "borrower.yaml"
+        borrower_path.write_text(yaml.dump(borrower_raw))
+        borrower = load_config(borrower_path)
+        assert borrower.native_symbol_namespace == registered
+        assert borrower.dispatch_symbol == f"{registered}.dispatch"
+        assert borrower.graph_match_symbol == target.graph_match_symbol
+        # Everything else stays the borrower's own.
+        assert borrower.engine.slug != target.engine.slug
+
+
 class TestUnknownKeysAreRefused:
     """A silently dropped key means exit 0, a success banner and a bundle missing what
     the author configured -- `engine.knobbs` for `engine.knobs` emits a UED with no
@@ -2144,6 +2302,16 @@ class TestUnknownKeysAreRefused:
         raw = self._valid()
         raw["engine"]["knobbs"] = []
         with pytest.raises(ConfigError, match="Known keys"):
+            self._load(tmp_path, raw)
+
+    def test_the_retired_native_symbols_from_slug_is_refused(self, tmp_path):
+        """``native_symbols_from`` states the borrowed namespace whole; there is no
+        second key carrying the borrowed engine's slug."""
+        raw = self._valid()
+        raw["engine"]["name"] = "hipkernel:TestSeed"
+        raw["engine"]["native_symbols_from"] = "hipkernel.test"
+        raw["engine"]["native_symbols_from_slug"] = "test"
+        with pytest.raises(ConfigError, match="native_symbols_from_slug"):
             self._load(tmp_path, raw)
 
 
@@ -2424,7 +2592,7 @@ class TestSpecializationDeclaration:
             "binary_ops.yaml",
             "axes_example.yaml",
             "variants_example.yaml",
-            "gfx950_attention_dense.yaml",
+            *(f"{bundle}.yaml" for bundle in shipped_bundles()),
         ):
             config = load_test_config(name)
             declared = {f.name for f in config.kmd_fields}
@@ -2546,6 +2714,61 @@ class TestRuntimeContractRejections:
                 lambda r: r["engine"].__setitem__("sdk_version", ""),
                 r"engine\.sdk_version '' is not a version the loader can parse",
                 id="sdk-version-empty",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "-1.0.0"),
+                r"engine\.sdk_version '-1\.0\.0' is not a version the loader can parse",
+                id="sdk-version-negative-major",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "+1.0.0"),
+                r"engine\.sdk_version '\+1\.0\.0' is not a version the loader can parse",
+                id="sdk-version-plus-sign",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1. 0 .0"),
+                r"engine\.sdk_version '1\. 0 \.0' is not a version the loader can parse",
+                id="sdk-version-inner-whitespace",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0junk"),
+                r"engine\.sdk_version '1\.0\.0junk' is not a version the loader can parse",
+                id="sdk-version-trailing-text",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0-rc1"),
+                r"engine\.sdk_version '1\.0\.0-rc1' is not a version the loader can parse",
+                id="sdk-version-prerelease-suffix",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.2147483648"),
+                r"engine\.sdk_version '1\.0\.2147483648' is not a version the loader can parse",
+                id="sdk-version-over-int",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0."),
+                r"engine\.sdk_version '1\.0\.0\.' is not a version the loader can parse",
+                id="sdk-version-empty-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0.a.b"),
+                r"engine\.sdk_version '1\.0\.0\.a\.b' is not a version the loader can parse",
+                id="sdk-version-dotted-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.-2.3"),
+                r"engine\.sdk_version '1\.-2\.3' is not a version the loader can parse",
+                id="sdk-version-signed-minor",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.2.-3"),
+                r"engine\.sdk_version '1\.2\.-3' is not a version the loader can parse",
+                id="sdk-version-signed-patch",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0." + "9" * 5000),
+                r"engine\.sdk_version '1\.0\.9+' is not a version the loader can parse",
+                id="sdk-version-past-4300-digits",
             ),
             # T1(d) -- is_number_integer + requireInt64, DescriptorLoader.hpp:977-984.
             pytest.param(
@@ -2769,6 +2992,24 @@ class TestRuntimeContractRejections:
             pytest.param(
                 lambda r: r["engine"].__setitem__("sdk_version", "10.20.30"),
                 id="sdk-version-multi-digit-components",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0.9"),
+                id="sdk-version-with-ignored-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.0.abc1234"),
+                id="sdk-version-with-git-hash-tweak",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__("sdk_version", "1.0.2147483647"),
+                id="sdk-version-int-max-component",
+            ),
+            pytest.param(
+                lambda r: r["engine"].__setitem__(
+                    "sdk_version", "1.0." + "0" * 5000 + "3"
+                ),
+                id="sdk-version-zero-padded-past-4300-digits",
             ),
             pytest.param(
                 lambda r: r["packs"][0]["kernels"][0].__setitem__("priority", 0),
@@ -3189,12 +3430,27 @@ class TestEngineHeuristics:
             ),
             ({"predict_engine": {}}, r"heuristics\.predict_engine is empty"),
             ({"predict_engine": [MODEL]}, "predict_engine"),
+            (
+                {"predict_applicable_kernels": {"gfx942": MODEL}},
+                r"predict_applicable_kernels\.gfx942",
+            ),
             ([MODEL], "engine.heuristics"),
         ],
     )
     def test_refusals_name_the_key(self, tmp_path, configs_dir, heuristics, match):
         with pytest.raises(ConfigError, match=match):
             self._load(tmp_path, configs_dir, heuristics)
+
+    def test_predict_applicable_kernels_binds_a_list(self, tmp_path, configs_dir):
+        # The candidate generators, for future JIT spaces: a list like every role.
+        config = self._load(
+            tmp_path,
+            configs_dir,
+            {"predict_applicable_kernels": {"gfx942": [self.MODEL, self.OTHER]}},
+        )
+        assert config.engine.heuristics == {
+            "predict_applicable_kernels": {"gfx942": [self.MODEL, self.OTHER]}
+        }
 
     def test_arch_entries_need_the_native_default(self, tmp_path, configs_dir):
         with pytest.raises(ConfigError, match="engine.heuristic is 'none'"):
