@@ -353,12 +353,15 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             std::vector<int64_t> sorted = leafUids;
             std::sort(sorted.begin(), sorted.end());
             SplitMix64 rng(splitMix64(key ^ splitMix64(s.options.dataSeed ^ 0x4e414e494e46ULL)));
+            SplitMix64 oneElementRng(
+                splitMix64(key ^ splitMix64(s.options.dataSeed ^ 0x4f4e45454c454dULL)));
+            SplitMix64* oneElement = s.options.nanInfOneElement ? &oneElementRng : nullptr;
             for(const int64_t uid : sorted)
             {
                 const auto type = tensors.at(uid)->data_type();
                 if(detail::holdsNonFinite(type))
                 {
-                    detail::injectNonFinite(*inputs.at(uid), type, rng);
+                    detail::injectNonFinite(*inputs.at(uid), type, rng, oneElement);
                 }
             }
         }

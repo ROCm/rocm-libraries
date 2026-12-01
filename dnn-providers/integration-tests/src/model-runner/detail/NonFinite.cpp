@@ -198,8 +198,10 @@ bool holdsNonFinite(DataType type)
            || type == DataType::BFLOAT16;
 }
 
-std::size_t
-    injectNonFinite(hipdnn_data_sdk::utilities::ITensor& tensor, DataType type, SplitMix64& rng)
+std::size_t injectNonFinite(hipdnn_data_sdk::utilities::ITensor& tensor,
+                            DataType type,
+                            SplitMix64& rng,
+                            SplitMix64* oneElementRng)
 {
     const std::size_t bytes = elementBytes(type);
     const std::vector<int64_t>& dims = tensor.dims();
@@ -212,6 +214,13 @@ std::size_t
             return 0;
         }
         elements *= d;
+    }
+    if(elements == 1 && oneElementRng != nullptr)
+    {
+        const auto kind = static_cast<Kind>(1 + oneElementRng->below(3));
+        writeAt(static_cast<unsigned char*>(tensor.rawHostData()), type, kind);
+        tensor.markHostModified();
+        return 1;
     }
     if(elements < 2)
     {

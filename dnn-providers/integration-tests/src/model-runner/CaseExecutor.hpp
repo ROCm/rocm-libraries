@@ -38,6 +38,8 @@ struct ExecutorOptions
     std::uint64_t dataSeed = 0;
     // With NanInf, matching non-finite output elements count as equal.
     DataMode dataMode = DataMode::Normal;
+    // With NanInf, each one-element floating-point input also gets one non-finite value.
+    bool nanInfOneElement = false;
     bool validate = true;
 };
 

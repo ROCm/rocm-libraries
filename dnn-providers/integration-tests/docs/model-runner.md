@@ -60,14 +60,18 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
   the same case. The runner computes case i directly, so `--start` costs nothing.
 - `--start S --count N` runs N positions from position S. Without `--count` the run does not
   end; stop it when you want.
-- To reproduce a case, run its seed with `--start i --count 1`. Give the same data mode, data
-  seed, oracle, engine and engine TOML. The `MR` line gives i. The `MR-FUZZ` line gives the op,
-  seed, model fingerprint, data mode, data seed and oracle.
+- To reproduce a case, run its seed with `--start i --count 1`. Give the same data mode,
+  `--nan-inf-one-element` setting, data seed, oracle, engine and engine TOML. The `MR` line
+  gives i. The `MR-FUZZ` line gives the op, seed, model fingerprint, data mode, data seed and
+  oracle.
 - `--data-mode nan-inf` writes NaN, +infinity or -infinity to 1 to 3 elements of each
-  floating-point input that has 2 or more elements. One-element inputs, for example a scale
-  tensor, keep their normal values. An output element where the engine and the oracle hold the
-  same non-finite value counts as equal. The comparison grades all other elements as usual. A
-  mismatch detail starts with the number of output elements whose non-finite values differ.
+  floating-point input that has 2 or more elements. Without `--nan-inf-one-element`,
+  one-element inputs, for example a scale tensor, keep their normal values. With it, each
+  one-element floating-point input gets one NaN, +infinity or -infinity, and the other inputs
+  get the same values as without it. An output element where the engine and the oracle hold
+  the same non-finite value counts as equal. The comparison grades all other elements as
+  usual. A mismatch detail starts with the number of output elements whose non-finite values
+  differ.
 - In nan-inf mode, each floating-point output starts as a quiet NaN with a fixed payload. An
   element that keeps this marker was not written. The marker matches only the marker, so an
   element that one side does not write and the other side writes as NaN is a disagreement.

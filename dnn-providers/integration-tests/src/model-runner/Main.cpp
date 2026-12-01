@@ -101,6 +101,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--data-mode")
         .default_value(std::string("normal"))
         .help("fuzz input data: normal or nan-inf");
+    parser.add_argument("--nan-inf-one-element")
+        .flag()
+        .help("with --data-mode nan-inf, also write one NaN or infinity to each one-element input");
     parser.add_argument("--state").help(
         "fuzz progress file (default mr-fuzz-<op>-s<seed>-<k>of<n>.state in the current "
         "directory)");
@@ -224,13 +227,15 @@ std::optional<Options> parseOptions(int argc, char** argv)
     options.fuzz = parser.get<bool>("--fuzz");
     options.resume = parser.get<bool>("--resume");
     const bool fuzzOnlyUsed = parser.is_used("--seed") || parser.is_used("--data-mode")
+                              || parser.is_used("--nan-inf-one-element")
                               || parser.is_used("--state") || options.resume
                               || parser.is_used("--split");
     if(!options.fuzz)
     {
         if(fuzzOnlyUsed)
         {
-            std::cerr << "--seed, --data-mode, --state, --resume and --split need --fuzz\n";
+            std::cerr << "--seed, --data-mode, --nan-inf-one-element, --state, --resume and "
+                         "--split need --fuzz\n";
             return std::nullopt;
         }
     }
@@ -255,6 +260,12 @@ std::optional<Options> parseOptions(int argc, char** argv)
             return std::nullopt;
         }
         options.executor.dataMode = *mode;
+        options.executor.nanInfOneElement = parser.get<bool>("--nan-inf-one-element");
+        if(options.executor.nanInfOneElement && *mode != mr::DataMode::NanInf)
+        {
+            std::cerr << "--nan-inf-one-element needs --data-mode nan-inf\n";
+            return std::nullopt;
+        }
         if(parser.is_used("--split"))
         {
             try

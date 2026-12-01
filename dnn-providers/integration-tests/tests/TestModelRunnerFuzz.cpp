@@ -281,6 +281,56 @@ TEST(TestModelRunnerFuzz, InjectWritesOneToThreeNonFiniteValuesDeterministically
     EXPECT_EQ(*static_cast<const float*>(scalar.rawHostData()), 0.5f);
 }
 
+TEST(TestModelRunnerFuzz, OneElementSwitchWritesOneNonFiniteValue)
+{
+    for(std::uint64_t seed = 0; seed < 20; ++seed)
+    {
+        Tensor<float> scalar({1, 1, 1});
+        scalar.fillTensorWithValue(0.5f);
+        mr::SplitMix64 rng(seed);
+        mr::SplitMix64 oneElementRng(seed + 100);
+        EXPECT_EQ(mr::detail::injectNonFinite(scalar, DataType::FLOAT, rng, &oneElementRng), 1U);
+        EXPECT_FALSE(std::isfinite(*static_cast<const float*>(scalar.rawHostData())));
+        EXPECT_EQ(rng.next(), mr::SplitMix64(seed).next());
+
+        Tensor<bfloat16> scale({1});
+        scale.fillTensorWithValue(0.5f);
+        EXPECT_EQ(mr::detail::injectNonFinite(scale, DataType::BFLOAT16, rng, &oneElementRng), 1U);
+        std::uint16_t bits = 0;
+        std::memcpy(&bits, scale.rawHostData(), sizeof(bits));
+        EXPECT_EQ(bits & 0x7f80U, 0x7f80U);
+
+        Tensor<float> untouched({1});
+        untouched.fillTensorWithValue(0.5f);
+        EXPECT_EQ(mr::detail::injectNonFinite(untouched, DataType::FLOAT, rng, nullptr), 0U);
+        EXPECT_EQ(*static_cast<const float*>(untouched.rawHostData()), 0.5f);
+    }
+}
+
+TEST(TestModelRunnerFuzz, OneElementSwitchLeavesLargerTensorsUnchanged)
+{
+    for(std::uint64_t seed = 0; seed < 20; ++seed)
+    {
+        Tensor<float> without({2, 3, 4});
+        Tensor<float> with({2, 3, 4});
+        without.fillTensorWithValue(0.5f);
+        with.fillTensorWithValue(0.5f);
+        mr::SplitMix64 rngWithout(seed);
+        mr::SplitMix64 rngWith(seed);
+        mr::SplitMix64 oneElementRng(seed + 100);
+        const std::size_t writesWithout
+            = mr::detail::injectNonFinite(without, DataType::FLOAT, rngWithout);
+        const std::size_t writesWith
+            = mr::detail::injectNonFinite(with, DataType::FLOAT, rngWith, &oneElementRng);
+        EXPECT_EQ(writesWith, writesWithout);
+        EXPECT_EQ(std::memcmp(without.rawHostData(),
+                              with.rawHostData(),
+                              without.elementSpace() * sizeof(float)),
+                  0);
+        EXPECT_EQ(oneElementRng.next(), mr::SplitMix64(seed + 100).next());
+    }
+}
+
 TEST(TestModelRunnerFuzz, UnwrittenMarkerMatchesOnlyItself)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();

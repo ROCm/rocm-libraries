@@ -18,11 +18,14 @@ namespace hipdnn_integration_tests::model_runner::detail
 bool holdsNonFinite(hipdnn_flatbuffers_sdk::data_objects::DataType type);
 
 // Writes NaN, +infinity or -infinity to 1 to 3 random elements of the tensor on the host.
-// Returns the number of writes. A tensor with fewer than 2 elements gets no write.
+// Returns the number of writes. A tensor with fewer than 2 elements gets no write from rng.
+// When oneElementRng is not null, a one-element tensor gets one write.
+// That write takes its value from oneElementRng.
 // Throws std::invalid_argument for a type that holds no NaN.
 std::size_t injectNonFinite(hipdnn_data_sdk::utilities::ITensor& tensor,
                             hipdnn_flatbuffers_sdk::data_objects::DataType type,
-                            SplitMix64& rng);
+                            SplitMix64& rng,
+                            SplitMix64* oneElementRng = nullptr);
 
 // Writes the unwritten marker to every storage element on the host. The marker is a quiet NaN
 // with a fixed payload. An element that keeps it was not written by the executor.
