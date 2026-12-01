@@ -11,8 +11,10 @@ A conv + bias forward computes, for every output element,
 with one rounding: the bias is added to the fp32 accumulator, the sum clamped
 to ``[Act_lo, Act_hi]`` (``min(max(x, Act_lo), Act_hi)``), both before any
 scalar accumulator epilogue and before the conversion to the output dtype.
-``(-inf, +inf)`` is no activation, ``(0, +inf)`` ReLU, ``(0, 6)`` ReLU6; the
-clamp is ``maxnum`` / ``minnum``, so a NaN sum becomes ``Act_lo``.
+``(-inf, +inf)`` is no activation, ``(0, +inf)`` ReLU, ``(0, 6)`` ReLU6. A
+NaN sum stays NaN under every range, as in the hipDNN reference pointwise
+RELU_FWD and torch (the clamp is ``maxnum`` / ``minnum`` plus a select on
+``s != s``).
 
 The bias vector has K (= groups * kpg) entries in the output dtype. A kernel
 built with a bias takes the trailing ``Bias`` / ``Bias_bytes`` / ``Act_lo`` /
@@ -101,16 +103,26 @@ def conv_bias_signature(sig, dtype: str):
     )
 
 
+def _conv_bias_act_f32(b: IRBuilder, s: Value, lo: Value, hi: Value) -> Value:
+    """``min(max(s, lo), hi)`` of an fp32 scalar, NaN kept (``maxnum`` alone
+    would turn a NaN ``s`` into ``lo``)."""
+    return b.select(b.fcmp("uno", s, s), s, b.clamp_f32(s, lo, hi))
+
+
 def conv_bias_act(b: IRBuilder, v: Value) -> Value:
     """``min(max(v, Act_lo), Act_hi)`` for an fp32 scalar or each slot of an
-    fp32 vector; the bounds are the kernel's ``Act_lo`` / ``Act_hi``."""
+    fp32 vector, a NaN slot left NaN; the bounds are the kernel's ``Act_lo`` /
+    ``Act_hi``."""
     lo, hi = b.get_param("Act_lo"), b.get_param("Act_hi")
     if isinstance(v.type, VectorType):
         return b.vec_pack(
-            [b.clamp_f32(b.vec_extract(v, i), lo, hi) for i in range(v.type.count)],
+            [
+                _conv_bias_act_f32(b, b.vec_extract(v, i), lo, hi)
+                for i in range(v.type.count)
+            ],
             F32,
         )
-    return b.clamp_f32(v, lo, hi)
+    return _conv_bias_act_f32(b, v, lo, hi)
 
 
 def add_conv_bias(b: IRBuilder, acc: Value, bias: Value) -> Value:

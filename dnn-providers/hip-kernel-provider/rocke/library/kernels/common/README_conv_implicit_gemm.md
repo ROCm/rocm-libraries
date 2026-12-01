@@ -278,7 +278,7 @@ wrote out-of-bounds when `K % vec_c == 0` but `kpg % vec_c != 0`.
 
 `ImplicitGemmConvSpec.bias` (name and label tag `cbias`, `KernelIdentity.bias`) builds the conv + bias
 forward: `y[..., g*kpg + k] = round(clamp(acc_fp32 + float(Bias[g*kpg + k]), Act_lo, Act_hi))`, one
-rounding, the bias added to the fp32 accumulator fragments and the sum clamped (`maxnum` / `minnum`) before the
+rounding, the bias added to the fp32 accumulator fragments and the sum clamped (`maxnum` / `minnum`, a NaN sum kept NaN) before the
 `acc_epilogue` and the store. `Bias` is a vector of K (= groups * kpg) values in the output dtype, passed with
 the trailing `Bias` / `Bias_bytes` / `Act_lo` / `Act_hi` (f32) kernargs after every other one
 (`conv_abi.conv_bias_arg_names`); the kernel reads it through a buffer resource of `Bias_bytes`, so a channel

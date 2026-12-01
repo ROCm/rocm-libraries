@@ -35,19 +35,30 @@ void rocke_conv_bias_declare_params(rocke_ir_builder_t* b,
     rocke_b_param(b, "Act_hi", rocke_f32(), NULL);
 }
 
+/* min(max(s, lo), hi) of an f32 scalar, NaN kept (maxnum alone would turn a
+ * NaN s into lo). */
+static rocke_value_t*
+    conv_bias_act_f32(rocke_ir_builder_t* b, rocke_value_t* s, rocke_value_t* lo, rocke_value_t* hi)
+{
+    /* Emitted in conv_bias.py's order: the compare, then the clamp. */
+    rocke_value_t* nan = rocke_b_fcmp(b, "uno", s, s);
+    rocke_value_t* clamped = rocke_b_clamp_f32(b, s, lo, hi);
+    return rocke_b_select(b, nan, s, clamped);
+}
+
 rocke_value_t* rocke_conv_bias_act(rocke_ir_builder_t* b, rocke_value_t* v)
 {
     rocke_value_t* lo = rocke_b_get_param(b, "Act_lo");
     rocke_value_t* hi = rocke_b_get_param(b, "Act_hi");
     if(v == NULL || v->type->kind != ROCKE_TYPE_VECTOR)
-        return rocke_b_clamp_f32(b, v, lo, hi);
+        return conv_bias_act_f32(b, v, lo, hi);
     const int count = v->type->count;
     if(count > ROCKE_CONV_BIAS_MAX_SLOTS)
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "conv_bias_act: a vector of %d slots", count);
     rocke_value_t* comps[ROCKE_CONV_BIAS_MAX_SLOTS];
     for(int i = 0; i < count; ++i)
-        comps[i] = rocke_b_clamp_f32(b, rocke_b_vec_extract(b, v, i), lo, hi);
+        comps[i] = conv_bias_act_f32(b, rocke_b_vec_extract(b, v, i), lo, hi);
     return rocke_b_vec_pack(b, comps, count, rocke_f32());
 }
 

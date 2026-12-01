@@ -8,7 +8,8 @@
  *                                            Act_lo, Act_hi))
  *
  * One rounding: the bias is added to the fp32 accumulators and the sum clamped
- * to [Act_lo, Act_hi] (maxnum / minnum) before any scalar accumulator epilogue
+ * to [Act_lo, Act_hi] (maxnum / minnum, a NaN sum kept NaN by a select on
+ * s != s) before any scalar accumulator epilogue
  * and before the conversion to the output dtype. The bias vector has K entries
  * in the output dtype and arrives with the trailing Bias / Bias_bytes / Act_lo
  * / Act_hi kernargs (conv_abi), read through a buffer resource sized by
@@ -50,7 +51,7 @@ void rocke_conv_bias_declare_params(rocke_ir_builder_t* b,
                                     rocke_value_t** bias_bytes);
 
 /* min(max(v, Act_lo), Act_hi) for an f32 scalar or each slot of an f32
- * vector (extract, clamp, repack). */
+ * vector (extract, clamp, repack), a NaN slot left NaN. */
 rocke_value_t* rocke_conv_bias_act(rocke_ir_builder_t* b, rocke_value_t* v);
 
 /* acc + bias (f32 scalars or vectors of one type), then rocke_conv_bias_act:
