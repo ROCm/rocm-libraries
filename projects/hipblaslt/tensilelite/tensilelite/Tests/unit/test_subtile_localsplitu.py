@@ -677,3 +677,455 @@ def test_store_slices_only_a_tile_that_divides(groups, miwt1, expected):
     # The displacement is a whole number of N wave tiles, which is the step
     # AsmStoreState gives an element per wave tile (wtStep1).
     assert lsuStoreSliceCols(kernel) == (0 if expected == 1 else (miwt1 // expected) * 16)
+
+
+# ---------------------------------------------------------------------------
+# The displacements, one helper at a time.
+#
+# The reduction tests above cover the epilogue.  These cover the other half of
+# the feature: the three displacements that move a group off group 0's data in
+# the first place -- one in the global address, one in the LDS write base, one
+# in the LDS read base -- plus the maskers that keep the group index from
+# reaching a wave partition that must not see it.
+#
+# They matter more than their size suggests.  A displacement that is wrong by a
+# group is not a crash: the kernel builds and runs and returns a number summed
+# over the wrong K.  The device tests that would catch it need a gfx950, so
+# these assert straight off the emitted module instead, with a stub writer.
+# ---------------------------------------------------------------------------
+def _lsu_kernel(lsu, miwg=(1, 1), **kw):
+    kernel = {"LocalSplitU": lsu, "MIWaveGroup": list(miwg),
+              "WavefrontSize": _WAVE_SIZE}
+    kernel.update(kw)
+    return kernel
+
+
+def _emitted(fn, writer, kernel, *rest):
+    """Run a (writer, kernel, module, ...) emitter, return its result and text."""
+    from rocisa.code import Module
+
+    module = Module("test")
+    return fn(writer, kernel, module, *rest), str(module)
+
+
+@pytest.mark.parametrize("lsu,miwg,shift", [
+    (2, (1, 1), 6),    # 64 threads a group: Serial >> 6
+    (4, (1, 1), 6),
+    (2, (2, 2), 8),    # 4 waves a group, so the group starts 256 threads up
+    (2, (1, 2), 7),
+])
+def test_group_id_is_the_wave_id_above_the_wave_grid(
+        _gp_gfx950, _rocisa_gfx950, lsu, miwg, shift):
+    """The group index is Serial / (WavefrontSize * waves per group).
+
+    Shifting by the wavefront alone would make every wave of a multi-wave group
+    its own group, and the reduction would then pair partial sums that cover
+    the same K slice while nothing summed the others.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuGroupId
+
+    emitted, asm = _emitted(emitLsuGroupId, _StubWriter(_NUM_ACC),
+                            _lsu_kernel(lsu, miwg), 5)
+    assert emitted is True
+    assert asm.count("v_lshrrev_b32") == 1
+    assert int(asm.split("v_lshrrev_b32")[1].split(",")[1].strip(), 16) == shift
+
+
+def test_group_id_emits_nothing_without_a_split(_gp_gfx950, _rocisa_gfx950):
+    """LocalSplitU=1 has to stay byte-identical to a kernel without the feature."""
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuGroupId
+
+    emitted, asm = _emitted(emitLsuGroupId, _StubWriter(_NUM_ACC), _lsu_kernel(1), 5)
+    assert emitted is False
+    assert "v_lshrrev_b32" not in asm
+
+
+@pytest.mark.parametrize("miwg,per_group", [((1, 1), 1), ((2, 2), 4), ((2, 4), 8)])
+def test_wave_id_is_trimmed_to_its_group(_gp_gfx950, _rocisa_gfx950, miwg, per_group):
+    """Everything that splits a tile between waves wants the group-local id.
+
+    The groups are not extra waves over one tile; each covers the whole tile
+    over its own K slice, so each repeats group 0's wave partitioning.  Letting
+    the whole wave id through would land a late group on another group's rows,
+    on top of the displacement it already took.
+    """
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.SubtileLsu import waveIdInLsuGroup
+
+    module = Module("test")
+    writer = _StubWriter(_NUM_ACC)
+    with waveIdInLsuGroup(writer, _lsu_kernel(2, miwg), module, 7, "test") as local:
+        assert local != 7, "the group-local id needs its own register"
+    asm = str(module)
+    assert asm.count("v_and_b32") == 1
+    assert int(asm.split("v_and_b32")[1].split(",")[1].strip(), 16) == per_group - 1
+
+
+def test_wave_id_is_left_alone_without_a_split(_gp_gfx950, _rocisa_gfx950):
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.SubtileLsu import waveIdInLsuGroup
+
+    module = Module("test")
+    with waveIdInLsuGroup(_StubWriter(_NUM_ACC), _lsu_kernel(1, (2, 2)),
+                          module, 7, "test") as local:
+        assert local == 7
+    assert "v_and_b32" not in str(module)
+
+
+def test_sgpr_displacement_is_the_group_id_times_the_stride(
+        _gp_gfx950, _rocisa_gfx950):
+    """A wave-uniform base (an SRD, an LDS write base) carries a per-group value.
+
+    The group id is wave-uniform, which is what lets it survive readfirstlane
+    into an SGPR at all.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import emitAddLsuSgprOffset
+
+    emitted, asm = _emitted(emitAddLsuSgprOffset, _StubWriter(_NUM_ACC),
+                            _lsu_kernel(2), 3, 512, "A LDS write base")
+    assert emitted is True
+    assert "v_readfirstlane_b32" in asm
+    assert "s_mul_i32" in asm and "512" in asm
+    assert "s_add_u32" in asm
+
+
+@pytest.mark.parametrize("lsu,stride", [(1, 512), (2, 0)])
+def test_sgpr_displacement_is_skipped_when_there_is_nothing_to_move(
+        _gp_gfx950, _rocisa_gfx950, lsu, stride):
+    from tensilelite.Components.Subtile.SubtileLsu import emitAddLsuSgprOffset
+
+    emitted, asm = _emitted(emitAddLsuSgprOffset, _StubWriter(_NUM_ACC),
+                            _lsu_kernel(lsu), 3, stride, "A LDS write base")
+    assert emitted is False
+    assert "s_add_u32" not in asm
+
+
+def test_vgpr_displacement_reaches_every_offset_register(
+        _gp_gfx950, _rocisa_gfx950):
+    """The LDS read offsets live in VGPRs and there is one per shared read.
+
+    Displacing only the first would leave the rest of a wave's reads pointed at
+    group 0's slab.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import emitAddLsuVgprOffset
+
+    emitted, asm = _emitted(emitAddLsuVgprOffset, _StubWriter(_NUM_ACC),
+                            _lsu_kernel(2), [11, 12, 13], 256, "A LDS read base")
+    assert emitted is True
+    assert "v_mul_lo_u32" in asm
+    assert asm.count("v_add_u32") == 3
+
+
+@pytest.mark.parametrize("lsu,dsts,stride", [(1, [11], 256), (2, [], 256), (2, [11], 0)])
+def test_vgpr_displacement_is_skipped_when_there_is_nothing_to_move(
+        _gp_gfx950, _rocisa_gfx950, lsu, dsts, stride):
+    from tensilelite.Components.Subtile.SubtileLsu import emitAddLsuVgprOffset
+
+    emitted, asm = _emitted(emitAddLsuVgprOffset, _StubWriter(_NUM_ACC),
+                            _lsu_kernel(lsu), dsts, stride, "A LDS read base")
+    assert emitted is False
+    assert "v_add_u32" not in asm
+
+
+def test_global_offset_moves_the_srd_but_not_the_end_of_its_window(
+        _gp_gfx950, _rocisa_gfx950):
+    """Moving an SRD base drags its window's end along, which has to be undone.
+
+    Srd+2 counts bytes from the base, so a displaced group would be allowed to
+    read exactly as far past where group 0 had to stop.  Giving those bytes back
+    keeps every group's window ending on the same address, and out-of-range
+    lanes then clamp to zero rather than returning live memory -- which matters
+    because one FP8 NaN encoding survives any scale.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuGlobalKOffset
+
+    asm = str(emitLsuGlobalKOffset(_StubWriter(_NUM_ACC), _lsu_kernel(2),
+                                   None, "A", 4096))
+    assert "s_add_u32" in asm and "s_addc_u32" in asm      # base, with carry
+    assert "s_sub_u32" in asm                              # end held fixed
+    assert "s_cselect_b32" in asm                          # and clamped at 0
+    assert asm.count("s_mul_i32") == 1                     # no stride to apply
+
+
+def test_global_offset_scales_by_the_k_stride_when_k_is_strided(
+        _gp_gfx950, _rocisa_gfx950):
+    """A K-strided tensor counts its displacement in rows, not bytes.
+
+    Same treatment the per-iteration advance gives the same quantity; dropping
+    it would move a strided operand by a fraction of one K step.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuGlobalKOffset
+
+    asm = str(emitLsuGlobalKOffset(_StubWriter(_NUM_ACC), _lsu_kernel(2),
+                                   None, "B", 4096, strideK="StrideB1"))
+    assert asm.count("s_mul_i32") == 2
+
+
+@pytest.mark.parametrize("lsu,per_group", [(1, 4096), (2, 0)])
+def test_global_offset_is_skipped_when_there_is_nothing_to_move(
+        _gp_gfx950, _rocisa_gfx950, lsu, per_group):
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuGlobalKOffset
+
+    asm = str(emitLsuGlobalKOffset(_StubWriter(_NUM_ACC), _lsu_kernel(lsu),
+                                   None, "A", per_group))
+    assert "s_add_u32" not in asm
+
+
+def test_tail_clamp_shuts_every_operand_of_a_spent_group(
+        _gp_gfx950, _rocisa_gfx950):
+    """A group with no tail K left must read zeros, not whatever its SRD spans.
+
+    Every group runs the tail loop -- it carries barriers, so they cannot take
+    different trip counts -- and the limit arithmetic rounds up for the MX
+    scales, so a spent group can still be holding a live scale window.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuTailSrdClamp
+
+    asm = str(emitLsuTailSrdClamp(_StubWriter(_NUM_ACC), _lsu_kernel(2),
+                                  ("A", "B", "MXSA", "MXSB")))
+    assert "s_cmp_le_i32" in asm
+    assert asm.count("s_cselect_b32") == 4
+
+
+def test_tail_clamp_emits_nothing_without_a_split(_gp_gfx950, _rocisa_gfx950):
+    from tensilelite.Components.Subtile.SubtileLsu import emitLsuTailSrdClamp
+
+    asm = str(emitLsuTailSrdClamp(_StubWriter(_NUM_ACC), _lsu_kernel(1), ("A", "B")))
+    assert "s_cselect_b32" not in asm
+
+
+def test_reduction_keeps_the_whole_tile_when_a_slice_is_not_addressable(
+        _gp_gfx950, _rocisa_gfx950):
+    """A slice has to land on a chunk boundary, or it cannot be addressed.
+
+    MIWaveTile[1] dividing by the group count is necessary but not sufficient:
+    the accumulators are reduced in chunks, and a slice finer than a chunk would
+    re-pair accumulators with the wrong addresses.  Those kernels fall back to
+    the whole-tile reduction rather than store garbage.
+    """
+    asm = _reduction_asm(4, (1, 1), num_acc=8, miwt=_SLICED_MIWT)
+    assert "add the other groups' partial tiles" in asm
+    assert "add up this group's slice of the tile" not in asm
+
+
+def test_wide_tile_rereads_the_accumulators_instead_of_staging_them(
+        _gp_gfx950, _rocisa_gfx950):
+    """Past the register budget the stage is a double buffer, not the whole tile.
+
+    Staging a whole wide tile would cost more registers than re-reading the
+    accumulators saves, and the epilogue only has the registers the main loop
+    has already given back.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import MAX_LSU_REDUCE_INFLIGHT_VGPRS
+
+    wide = 2 * MAX_LSU_REDUCE_INFLIGHT_VGPRS
+    asm = _reduction_asm(2, (1, 1), num_acc=wide, miwt=_WHOLE_MIWT)
+    assert "this group's acc[" in asm, "the add should re-read the accumulators"
+    narrow = _reduction_asm(2, (1, 1), num_acc=_NUM_ACC, miwt=_WHOLE_MIWT)
+    assert "this group's acc[" not in narrow, "a tile within budget stays staged"
+
+
+@pytest.mark.parametrize("lsu,mt0,mt1,max_lds,expected", [
+    (1, 128, 128, 163840, 0),             # no split, no exchange
+    (2, 64, 64, 163840, 2 * 64 * 64 * 4),
+    (4, 256, 256, 163840, 163840),        # the full set does not fit, so capped
+])
+def test_reduction_lds_is_every_groups_tile_capped_by_the_device(
+        lsu, mt0, mt1, max_lds, expected):
+    """Mirrors the ldsNumBytesReduction Solution.py folds in for the non-subtile
+    path, cap included: past the cap LocalSplitUReuseLDS says how many passes
+    the reduction takes and the region is the whole device allowance."""
+    from tensilelite.Components.Subtile.SubtileLdsLayout import lsuReductionBytes
+
+    kernel = {"LocalSplitU": lsu, "MacroTile0": mt0, "MacroTile1": mt1,
+              "MaxLDS": max_lds,
+              "ProblemType": {"ComputeDataType": type("T", (), {"numBytes": lambda s: 4})()}}
+    assert lsuReductionBytes(kernel) == expected
+
+
+@pytest.mark.parametrize("n_waves,mask", [(4, 3), (2, 1)])
+def test_n_wave_id_drops_the_group_bits_above_it(
+        _gp_gfx950, _rocisa_gfx950, n_waves, mask):
+    """waveId / MIWaveGroup[0] is an N index only with nothing above the grid.
+
+    LocalSplitU puts the group index exactly there, so without the mask the N
+    term reads waveIdN + nWaves*lsuId and B's waves address past their strips.
+    """
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.SubtileLREmit import _maskOffLsuBits
+
+    module = Module("test")
+    _maskOffLsuBits(module, _StubWriter(_NUM_ACC), _lsu_kernel(2, (1, n_waves)), 7, "B")
+    asm = str(module)
+    assert int(asm.split("v_and_b32")[1].split(",")[1].strip(), 16) == mask
+
+
+def test_a_single_n_wave_leaves_no_n_index_at_all(_gp_gfx950, _rocisa_gfx950):
+    """With one N wave the surviving high bits are the group index, not an index.
+
+    Masking would be a no-op and would leave the group index in place, so the
+    term is zeroed outright.
+    """
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.SubtileLREmit import _maskOffLsuBits
+
+    module = Module("test")
+    _maskOffLsuBits(module, _StubWriter(_NUM_ACC), _lsu_kernel(2, (2, 1)), 7, "B")
+    assert "v_mov_b32" in str(module)
+
+
+@pytest.mark.parametrize("miwg,mask", [((2, 2), 3), ((1, 2), 1)])
+def test_wave_partition_sees_only_the_waves_sharing_a_tile(
+        _gp_gfx950, _rocisa_gfx950, miwg, mask):
+    """A partition that indexes waves whole is counting waves that share a tile.
+
+    The groups do not share one, so a group index reaching the partition would
+    put a late group a partition stride past the slice it already displaced
+    itself onto.
+    """
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.SubtileLREmit import _maskOffLsuGroupBits
+
+    module = Module("test")
+    _maskOffLsuGroupBits(module, _StubWriter(_NUM_ACC), _lsu_kernel(2, miwg), 7, "A")
+    asm = str(module)
+    assert int(asm.split("v_and_b32")[1].split(",")[1].strip(), 16) == mask
+
+
+def test_one_wave_per_group_has_no_partition(_gp_gfx950, _rocisa_gfx950):
+    from rocisa.code import Module
+    from tensilelite.Components.Subtile.SubtileLREmit import _maskOffLsuGroupBits
+
+    module = Module("test")
+    _maskOffLsuGroupBits(module, _StubWriter(_NUM_ACC), _lsu_kernel(2, (1, 1)), 7, "A")
+    assert "v_mov_b32" in str(module)
+
+
+@pytest.mark.parametrize("fn", ["_maskOffLsuBits", "_maskOffLsuGroupBits"])
+def test_the_maskers_emit_nothing_without_a_split(_gp_gfx950, _rocisa_gfx950, fn):
+    import rocisa.code
+    from tensilelite.Components.Subtile import SubtileLREmit
+
+    module = rocisa.code.Module("test")
+    getattr(SubtileLREmit, fn)(module, _StubWriter(_NUM_ACC),
+                               _lsu_kernel(1, (2, 2)), 7, "A")
+    assert str(module).count("v_") == 0
+
+
+def test_a_narrow_chunk_spells_out_the_accvgpr_wait_states(
+        _gp_gfx950, _rocisa_gfx950):
+    """accvgpr_read needs two wait states before its register is readable.
+
+    A chunk three registers wide or more already covers them with its own
+    reads; a narrower one does not, and the add would then consume a register
+    the read has not landed in yet.
+    """
+    from tensilelite.Components.Subtile.SubtileLsu import MAX_LSU_REDUCE_INFLIGHT_VGPRS
+
+    # Not a multiple of 4, so chunks are 2 registers wide, and over the budget
+    # so the add re-reads rather than taking a staged copy.
+    asm = _reduction_asm(2, (1, 1), num_acc=MAX_LSU_REDUCE_INFLIGHT_VGPRS + 2,
+                         miwt=_WHOLE_MIWT)
+    assert "2 wait states before reading the vgpr" in asm
+
+
+class _StubTileInfo:
+    def __init__(self, depth_u_bytes, pre_shuffled=False, mma_tile_shape=(1, 1)):
+        self.depthUBytes = depth_u_bytes
+        self.isPreShuffled = pre_shuffled
+        self.mmaTileShape = list(mma_tile_shape)
+        self.lrSubtileSize = 32
+        self.lrGlobalSubtileGrid = (1, 4)
+
+
+class _StubGRWriter(_StubWriter):
+    """_StubWriter plus the tile infos and stride queries emitLsuGroupKOffset reads."""
+
+    def __init__(self, const_stride=True, pre_shuffled=False):
+        super().__init__(_NUM_ACC)
+        self._constStride = const_stride
+        ti = _StubTileInfo(1024, pre_shuffled, (2, 1))
+        for name in ("a", "b", "mxsa", "mxsb"):
+            setattr(self.states, name, type("S", (), {"tileInfo": ti})())
+
+    def strideRef(self, tc, dim):
+        return "Stride%s%d" % (tc, dim)
+
+    def isConstUnitStride(self, stride):
+        return self._constStride
+
+
+def _gr_kernel(lsu, mx=False):
+    return _lsu_kernel(lsu, ProblemType={"IndexUnroll": 1,
+                                         "MXBlockA": 32 if mx else 0,
+                                         "MXBlockB": 32 if mx else 0})
+
+
+def test_group_k_offset_displaces_both_data_operands(_gp_gfx950, _rocisa_gfx950):
+    """One group's K extent is the per-iteration advance divided by the split.
+
+    The advance steps over every group's slice at once and a group owns one of
+    them.  A disagreement between the two is not a crash but a group MACing a K
+    range it never read.
+    """
+    from tensilelite.Components.Subtile.SubtileGREmit import emitLsuGroupKOffset
+
+    asm = str(emitLsuGroupKOffset(_StubGRWriter(), _gr_kernel(2)))
+    assert asm.count("v_readfirstlane_b32") == 2        # A and B, no scales
+    assert "SrdA" in asm and "SrdB" in asm
+    assert asm.count("s_mul_i32") == 2                  # unit stride, so no scaling
+
+
+def test_group_k_offset_follows_a_pre_shuffled_row(_gp_gfx950, _rocisa_gfx950):
+    """Pre-shuffled data packs mmaTileShape[0] rows into a row of bytes.
+
+    Taking the unshuffled extent would move the group by a fraction of a row.
+    """
+    from tensilelite.Components.Subtile.SubtileGREmit import emitLsuGroupKOffset
+
+    plain = str(emitLsuGroupKOffset(_StubGRWriter(), _gr_kernel(2)))
+    shuffled = str(emitLsuGroupKOffset(_StubGRWriter(pre_shuffled=True), _gr_kernel(2)))
+    assert "1024 bytes" in plain and "2048 bytes" in shuffled
+
+
+def test_group_k_offset_scales_a_strided_operand(_gp_gfx950, _rocisa_gfx950):
+    from tensilelite.Components.Subtile.SubtileGREmit import emitLsuGroupKOffset
+
+    asm = str(emitLsuGroupKOffset(_StubGRWriter(const_stride=False), _gr_kernel(2)))
+    assert asm.count("s_mul_i32") == 4                  # extent, then stride, twice
+
+
+def test_group_k_offset_moves_the_scales_with_the_data_they_scale(
+        _gp_gfx950, _rocisa_gfx950):
+    """The scale displacement lands on the SRD and nowhere else.
+
+    The scale fetch is a DTL load whose vaddr is simultaneously its LDS write
+    offset, so a K origin put there would also push the writes off the group's
+    LDS block.  The SRD moves only the fetch.
+    """
+    from tensilelite.Components.Subtile.SubtileGREmit import emitLsuGroupKOffset
+
+    asm = str(emitLsuGroupKOffset(_StubGRWriter(), _gr_kernel(2, mx=True)))
+    assert "SrdMXSA" in asm and "SrdMXSB" in asm
+    assert asm.count("v_readfirstlane_b32") == 4        # A, B and both scales
+
+
+def test_group_k_offset_emits_nothing_without_a_split(_gp_gfx950, _rocisa_gfx950):
+    from tensilelite.Components.Subtile.SubtileGREmit import emitLsuGroupKOffset
+
+    assert "SrdA" not in str(emitLsuGroupKOffset(_StubGRWriter(), _gr_kernel(1)))
+
+
+def test_group_k_offset_refuses_tdm(_gp_gfx950, _rocisa_gfx950):
+    """TDM carries its own copy of the global address, which this does not move.
+
+    Solution.py rejects the combination; the assert is the backstop for a kernel
+    that reaches here anyway, since the failure mode is silently reading group
+    0's K.
+    """
+    from tensilelite.Components.Subtile.SubtileGREmit import emitLsuGroupKOffset
+
+    kernel = _gr_kernel(2)
+    kernel["enableTDMA"] = True
+    with pytest.raises(AssertionError, match="TDM"):
+        emitLsuGroupKOffset(_StubGRWriter(), kernel)
