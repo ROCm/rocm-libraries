@@ -39,6 +39,11 @@
  *       build one target-neutral MMA of op_id on i32 zero operands; print its
  *       result type, or "error: <message>" when the builder refuses the call
  *       (tests/core/test_mma_frag_tables.py runs it for every op_id).
+ *
+ *   --py-str-repr
+ *       for each stdin line of hex-encoded UTF-8 text, print the hex of
+ *       rocke_py_str_repr's text (tests/core/test_py_str_repr.py compares it
+ *       with Python's repr() for every code point U+0001..U+02FF).
  */
 #include "rocke/ir.h"
 
@@ -147,6 +152,8 @@ static const packed_only_builder k_packed_only_builders[] = {
     {"vec_bitcast", "vector.bitcast"},
     {"global_load", "memref.global_load_typed"},
     {"smem_alloc", "tile.smem_alloc"},
+    {"if_else", "scf.if_else"},
+    {"if_else_lds", "scf.if_else"},
 };
 
 /* Build the operands, then make one `elem_name` value or LDS tile with
@@ -174,8 +181,10 @@ static build_outcome
         rocke_value_t* zero = rocke_b_const_i32(&b, 0);
         rocke_value_t* word = rocke_b_zero_vec(&b, rocke_i32(), 1);
         rocke_value_t* ptr = rocke_b_param(&b, "P", rocke_ptr_type(&b, elem, "global"), NULL);
+        rocke_value_t* cond = rocke_b_cmp_lt(&b, zero, zero);
         const rocke_type_t* vector = rocke_vector_type(&b, elem, 8);
         const int shape[] = {64};
+        const rocke_type_t* tile = rocke_smem_type(&b, elem, shape, 1, 0);
         ops_before = b.kernel->body->num_ops;
         if(strcmp(builder, "param") == 0)
             rocke_b_param(&b, "X", elem, NULL);
@@ -193,6 +202,11 @@ static build_outcome
             rocke_b_global_load(&b, ptr, zero, elem, 1);
         else if(strcmp(builder, "smem_alloc") == 0)
             rocke_b_smem_alloc(&b, elem, shape, 1, "tile");
+        else if(strcmp(builder, "if_else") == 0)
+            rocke_b_scf_if_else_results(&b, cond, &elem, 1);
+        else if(strcmp(builder, "if_else_lds") == 0)
+            /* The packed-only rule comes before the LDS rule. */
+            rocke_b_scf_if_else_results(&b, cond, &tile, 1);
         else
             throw ckc::ValueError(std::string("no packed-only builder named '") + builder + "'");
         outcome.accepted = true;
@@ -618,6 +632,156 @@ static int test_scalar_widths()
     return 0;
 }
 
+/* A whole-byte width is its bit width over eight; a sub-byte format has no
+ * byte width and is refused with core/ir.py::type_bytes's text. */
+static int test_type_bytes()
+{
+    CHECK(rocke_i_type_bytes(rocke_f64()) == 8);
+    CHECK(rocke_i_type_bytes(rocke_fp8e4m3()) == 1);
+    try
+    {
+        rocke_i_type_bytes(rocke_fp6e2m3());
+        CHECK(false);
+    }
+    catch(const ckc::ValueError& error)
+    {
+        CHECK(strcmp(error.what(),
+                     "type_bytes failed - type=fp6e2m3 (6 bits), expected a whole number of bytes")
+              == 0);
+    }
+    return 0;
+}
+
+/* A vector is made of its element type and lanes; a scalar is its own element
+ * and one lane (core/ir.py::element_type and lane_count). */
+static int test_element_type_and_lane_count()
+{
+    rocke_ir_builder_t b;
+    CHECK(rocke_ir_builder_init(&b, "element_and_lanes") == ROCKE_OK);
+    const rocke_type_t* vector = rocke_vector_type(&b, rocke_f16(), 8);
+    CHECK(rocke_i_elem_of(vector) == rocke_f16());
+    CHECK(rocke_i_count_of(vector) == 8);
+    CHECK(rocke_i_elem_of(rocke_f32()) == rocke_f32());
+    CHECK(rocke_i_count_of(rocke_f32()) == 1);
+    rocke_ir_builder_free(&b);
+    return 0;
+}
+
+/* The natural alignment of a vector access: its byte width when that is a
+ * power of two, else the element width (core/ir.py::vector_access_align). */
+static int test_vector_access_align()
+{
+    CHECK(rocke_i_vector_access_align(4, rocke_f32()) == 16);
+    CHECK(rocke_i_vector_access_align(3, rocke_f32()) == 4);
+    CHECK(rocke_i_vector_access_align(6, rocke_f16()) == 2);
+    CHECK(rocke_i_vector_access_align(16, rocke_fp8e4m3()) == 16);
+    CHECK(rocke_i_vector_access_align(1, rocke_f64()) == 8);
+    return 0;
+}
+
+/* An LDS vector access claims its natural alignment, bounded by what every row
+ * start of the tile guarantees (core/ir.py::smem_vector_access_align). */
+static int test_smem_vector_access_align()
+{
+    rocke_ir_builder_t b;
+    CHECK(rocke_ir_builder_init(&b, "smem_vector_access_align") == ROCKE_OK);
+    const int f32_rows[] = {4, 8};
+    const int f16_rows[] = {2, 12};
+    const int fp8_rows[] = {2, 24};
+    const int f16_odd_rows[] = {2, 9};
+    /* Rows a multiple of the width: the natural alignment. */
+    CHECK(rocke_i_smem_vector_access_align(
+              rocke_smem_type(&b, rocke_f32(), f32_rows, 2, 0), 4, rocke_f32())
+          == 16);
+    /* 12-element f16 rows: row 1 starts 24 bytes in, gcd(8, 12) = 4 lanes. */
+    CHECK(rocke_i_smem_vector_access_align(
+              rocke_smem_type(&b, rocke_f16(), f16_rows, 2, 0), 8, rocke_f16())
+          == 8);
+    /* 24-byte fp8 rows: gcd(16, 24) = 8 one-byte lanes. */
+    CHECK(rocke_i_smem_vector_access_align(
+              rocke_smem_type(&b, rocke_fp8e4m3(), fp8_rows, 2, 0), 16, rocke_fp8e4m3())
+          == 8);
+    /* A 12-byte access already claims only its element, whatever the rows. */
+    CHECK(rocke_i_smem_vector_access_align(
+              rocke_smem_type(&b, rocke_f16(), f16_odd_rows, 2, 0), 6, rocke_f16())
+          == 2);
+    /* A type with no shape gives no row bound. */
+    CHECK(rocke_i_smem_vector_access_align(rocke_f32(), 4, rocke_f32()) == 16);
+    rocke_ir_builder_free(&b);
+    return 0;
+}
+
+/* rocke_i_align_attr of `store` as text, or the refusal (prefixed with its
+ * exception class) when it refuses. */
+static std::string align_attr_outcome(const rocke_op_t* store)
+{
+    try
+    {
+        return std::to_string(rocke_i_align_attr(store));
+    }
+    catch(const ckc::TypeError& error)
+    {
+        return std::string("TypeError: ") + error.what();
+    }
+    catch(const ckc::ValueError& error)
+    {
+        return std::string("ValueError: ") + error.what();
+    }
+}
+
+/* The align attribute a memory op carries, with core/ir.py::align_attr's
+ * answers and refusal texts: an integer power of two as given, 0 (Python's
+ * None) when absent, anything else refused rather than converted or capped.
+ * rocke_i_claimed_align falls back to the natural vector alignment only when
+ * the attribute is absent. */
+static int test_align_attr()
+{
+    rocke_ir_builder_t b;
+    CHECK(rocke_ir_builder_init(&b, "align_attr_probe") == ROCKE_OK);
+    rocke_value_t* out = rocke_b_param(&b, "out", rocke_ptr_type(&b, rocke_f32(), "global"), NULL);
+    rocke_value_t* zero = rocke_b_const_i32(&b, 0);
+    rocke_value_t* values = rocke_b_global_load_vN(&b, out, zero, rocke_f32(), 4, 16);
+    rocke_b_global_store_vN(&b, out, zero, values, 4, 8);
+    CHECK(rocke_ir_builder_ok(&b));
+    rocke_op_t* store = NULL;
+    for(int i = 0; i < b.kernel->body->num_ops; i++)
+    {
+        if(b.kernel->body->ops[i]->opcode == ROCKE_OP_MEMREF_GLOBAL_STORE_VN)
+            store = b.kernel->body->ops[i];
+    }
+    CHECK(store != NULL);
+
+    CHECK(align_attr_outcome(store) == "8");
+    CHECK(rocke_i_claimed_align(store, 4, rocke_f32()) == 8);
+    rocke_attr_set_int(&b, &store->attrs, "align", int64_t(1) << 40);
+    CHECK(align_attr_outcome(store) == "1099511627776");
+    rocke_op_t without_align = *store;
+    without_align.attrs = rocke_attr_map_t{NULL, 0, 0};
+    CHECK(align_attr_outcome(&without_align) == "0");
+    CHECK(rocke_i_claimed_align(&without_align, 4, rocke_f32()) == 16);
+    CHECK(rocke_i_claimed_align(&without_align, 3, rocke_f32()) == 4);
+
+    const char* const power_of_two = ", expected a positive power of two";
+    for(const int64_t align : {int64_t(24), int64_t(12), int64_t(0), int64_t(-16)})
+    {
+        rocke_attr_set_int(&b, &store->attrs, "align", align);
+        CHECK(align_attr_outcome(store)
+              == "ValueError: memref.global_store_vN failed - align=" + std::to_string(align)
+                     + power_of_two);
+    }
+    rocke_attr_set_bool(&b, &store->attrs, "align", true);
+    CHECK(align_attr_outcome(store)
+          == "TypeError: memref.global_store_vN failed - align=bool, expected an integer");
+    rocke_attr_set_float(&b, &store->attrs, "align", 8.0);
+    CHECK(align_attr_outcome(store)
+          == "TypeError: memref.global_store_vN failed - align=float, expected an integer");
+    rocke_attr_set_str(&b, &store->attrs, "align", "16");
+    CHECK(align_attr_outcome(store)
+          == "TypeError: memref.global_store_vN failed - align=str, expected an integer");
+    rocke_ir_builder_free(&b);
+    return 0;
+}
+
 /* A dtype's logical IR type, as core/ir.py::dtype_to_ir_type gives it: any
  * accepted spelling resolves, and an unknown name is refused with
  * core/dtypes.py's text. */
@@ -726,6 +890,60 @@ static int print_scalar_bits()
     return 0;
 }
 
+/* --py-str-repr: hex UTF-8 in, hex repr out, one line each. */
+static int print_py_str_reprs()
+{
+    char line[4096];
+    while(fgets(line, sizeof(line), stdin) != NULL)
+    {
+        std::string text;
+        for(size_t i = 0; line[i] != '\0' && line[i] != '\n' && line[i + 1] != '\0'; i += 2)
+        {
+            char byte[3] = {line[i], line[i + 1], '\0'};
+            text += (char)strtol(byte, NULL, 16);
+        }
+        std::string out(rocke_py_str_repr(text.c_str(), NULL, 0), '\0');
+        rocke_py_str_repr(text.c_str(), &out[0], out.size() + 1);
+        for(unsigned char c : out)
+            printf("%02x", c);
+        printf("\n");
+    }
+    return 0;
+}
+
+/* rocke_py_str_repr against literals CPython's repr() prints (the full
+ * U+0001..U+02FF sweep is tests/core/test_py_str_repr.py). */
+static int test_py_str_repr()
+{
+    const char* cases[][2] = {
+        {"abc", "'abc'"},
+        {"it's", "\"it's\""},
+        {"'\"", "'\\'\"'"},
+        {"a\\b", "'a\\\\b'"},
+        {"\t\n\r\x1f\x7f", "'\\t\\n\\r\\x1f\\x7f'"},
+        {"\xc2\x80", "'\\x80'"}, /* U+0080 */
+        {"\xc2\x85", "'\\x85'"}, /* U+0085 NEL */
+        {"\xc2\xa0", "'\\xa0'"}, /* U+00A0 NBSP */
+        {"\xc2\xa1", "'\xc2\xa1'"}, /* U+00A1 printable */
+        {"\xc2\xad", "'\\xad'"}, /* U+00AD soft hyphen */
+        {"\xc3\xbf", "'\xc3\xbf'"}, /* U+00FF printable */
+        {"\xc4\x80", "'\xc4\x80'"}, /* U+0100 printable */
+        {"x\xc2\x9fy'", "\"x\\x9fy'\""}, /* U+009F, with a quote */
+    };
+    for(const auto& c : cases)
+    {
+        char buf[64];
+        size_t n = rocke_py_str_repr(c[0], buf, sizeof(buf));
+        CHECK(n == strlen(c[1]));
+        CHECK(strcmp(buf, c[1]) == 0);
+    }
+    char small[4];
+    CHECK(rocke_py_str_repr("\xc2\xa0", small, sizeof(small)) == 6); /* '\xa0' */
+    CHECK(strcmp(small, "'\\x") == 0);
+    CHECK(rocke_py_str_repr(NULL, NULL, 0) == 4);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if(argc == 3 && strcmp(argv[1], "--unsigned") == 0)
@@ -740,15 +958,23 @@ int main(int argc, char** argv)
         return print_bitcast(argv[2]);
     if(argc == 3 && strcmp(argv[1], "--mma") == 0)
         return print_mma(argv[2]);
+    if(argc == 2 && strcmp(argv[1], "--py-str-repr") == 0)
+        return print_py_str_reprs();
     CHECK(argc == 1);
     CHECK(test_unsigned_ops() == 0);
     CHECK(test_packed_only_values() == 0);
     CHECK(test_smem_vector_elements() == 0);
     CHECK(test_bitcast_width() == 0);
     CHECK(test_scalar_widths() == 0);
+    CHECK(test_type_bytes() == 0);
+    CHECK(test_element_type_and_lane_count() == 0);
+    CHECK(test_vector_access_align() == 0);
+    CHECK(test_smem_vector_access_align() == 0);
+    CHECK(test_align_attr() == 0);
     CHECK(test_ir_type_of_dtype() == 0);
     CHECK(test_mma_refusals() == 0);
     CHECK(test_scalar_kinds_are_covered() == 0);
+    CHECK(test_py_str_repr() == 0);
     printf("rocke_ir_types: ok\n");
     return 0;
 }

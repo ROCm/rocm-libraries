@@ -23,11 +23,14 @@ All tests are pure codegen (no GPU, no subprocess).
 
 from __future__ import annotations
 
+import importlib
 import unittest
 
 import pytest
 
 from rocke import lower_kernel_to_llvm
+
+from ._dense_paged_stand_ins import dense_arch_spec_class
 
 from kernels import (
     UnifiedAttentionProblem,
@@ -122,8 +125,8 @@ def _compile_or_skip(kernel, *, arch: str):
 #     spilling is exactly the mechanism that holds occupancy constant -- so it is a
 #     distinct signal. Occupancy is the static multi-limiter estimate
 #     (``benchmark.perf.occupancy.estimate_occupancy_detail``: min over VGPR / AGPR
-#     / LDS / workgroup / wave cap, no GPU). Its per-arch caps are still PROVISIONAL
-#     (gfx942 in particular models a conservative 8 waves/SIMD) pending rocprofv3
+#     / LDS / workgroup / wave cap, no GPU). Its VGPR file matches the compiler;
+#     its AGPR, LDS and workgroup limiters are still PROVISIONAL pending rocprofv3
 #     calibration on real hardware, so treat it as a floor, not an exact oracle.
 _KERNEL_RESOURCE_BUDGETS = {
     # gfx950 dense persistent prefill (runtime shape, so no hq/kv/sq/sk tokens): the
@@ -143,8 +146,15 @@ _KERNEL_RESOURCE_BUDGETS = {
     },
     # gfx942 fp16 D128 tiled-2d (shipped default geometry): 2 waves/EU caps VGPR at
     # 256; the kernel wants 354, so it spills ~40 B to hold 2-wave occupancy.
-    "rocke_uattn2d_tiled_d128_b64_h32kv8_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2": {
+    "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2": {
         "max_scratch_bytes": 64,
+        "min_waves_per_simd": 2,
+    },
+    # gfx942 fp16 D128 paged prefill: paged V always takes the DMA path (no cfvst),
+    # where the ROCm 7.1 comgr caps VGPR at 256 and spills 28 B; contiguous with
+    # use_cfvst=False spills the same there. ROCm 7.2 and later fit with no scratch.
+    "rocke_attention_dense_d128_hq32_kv8_bn64_fp16_sq8192_sk8192_causal_swa4096_pgd16_nb512_lazyrs_gfx942_b1_wpe2": {
+        "max_scratch_bytes": 32,
         "min_waves_per_simd": 2,
     },
 }
@@ -1167,7 +1177,10 @@ class TestAttentionHelpers(unittest.TestCase):
             build_unified_attention_2d_tiled,
             build_unified_attention_3d_tiled,
         )
-        from kernels.common.attention_unified import _3d_signature, _attn_signature
+        from kernels.common.attention_unified import (
+            _tiled_2d_signature,
+            _tiled_3d_signatures,
+        )
 
         common = dict(
             head_size=64,
@@ -1184,11 +1197,8 @@ class TestAttentionHelpers(unittest.TestCase):
                 k = build_unified_attention_2d_tiled(
                     UnifiedAttention2DTiledSpec(**common, use_additive_bias=use_ab)
                 )
-                sig = _attn_signature(
-                    "bf16",
-                    include_bt_stride=True,
-                    include_qq_bias_stride=True,
-                    include_additive_bias=use_ab,
+                sig = _tiled_2d_signature(
+                    "gfx950", "bf16", include_additive_bias=use_ab
                 )
                 self.assertEqual([p.name for p in k.params], [a["name"] for a in sig])
                 self.assertEqual(
@@ -1200,7 +1210,9 @@ class TestAttentionHelpers(unittest.TestCase):
                         **common, num_segments=4, use_additive_bias=use_ab
                     )
                 )
-                sig = _3d_signature("bf16", include_additive_bias=use_ab)
+                sig, _ = _tiled_3d_signatures(
+                    "gfx950", "bf16", include_additive_bias=use_ab
+                )
                 self.assertEqual([p.name for p in seg.params], [a["name"] for a in sig])
 
     def test_unified_attention_additive_bias_must_be_bool(self):
@@ -1464,8 +1476,9 @@ class TestAttentionHelpers(unittest.TestCase):
                 _assert_resources_fit(art, arch="gfx950", kernel_name=k.name)
 
     def test_gfx950_dense_paged_spec_admission(self):
-        """Paged spec fields + validation: accept the fp16/bf16 D128 SW single-seq
-        cohort, reject illegal / not-yet-validated combos. Pure-Python (no GPU)."""
+        """Paged spec fields + validation: accept the fp16/bf16 D64/D128 causal
+        single-seq cohort, reject illegal / not-yet-validated combos. Pure-Python
+        (no GPU)."""
         from kernels.gfx950.attention_dense import (
             AttentionDenseSpec,
             supports_attention_dense,
@@ -1531,44 +1544,27 @@ class TestAttentionHelpers(unittest.TestCase):
             dict(block_size=16, num_kv_blocks=512, varlen=True),
             dict(block_size=16, num_kv_blocks=512, persistent=True),
             dict(
-                block_size=16, num_kv_blocks=512, sliding_window=0
-            ),  # not validated yet
+                block_size=16, num_kv_blocks=512, causal=False, sliding_window=0
+            ),  # causal-only
+            dict(
+                block_size=16, num_kv_blocks=512, seqlen_q=8100, seqlen_kv=8100
+            ),  # partial last KV tile
         ):
             with self.subTest(kw=kw), self.assertRaises(ValueError):
                 AttentionDenseSpec(paged=True, **{**base, **kw})
+        # Accept: plain causal (no window) and D64.
+        for kw in (dict(sliding_window=0), dict(head_size=64)):
+            with self.subTest(kw=kw):
+                ok, why = supports_attention_dense(
+                    AttentionDenseSpec(
+                        paged=True, block_size=16, num_kv_blocks=512, **{**base, **kw}
+                    )
+                )
+                self.assertTrue(ok, why)
         # 0-cost when off: a non-paged spec is unaffected.
         s = AttentionDenseSpec(**base)
         self.assertFalse(s.paged)
         self.assertNotIn("pgd", s.kernel_name())
-
-    def test_gfx950_dense_paged_builds_and_signature(self):
-        """Paged ABI: the signature carries block_tables/kv_lens/block_table_stride,
-        and the paged spec builds on host (load path still contiguous at this stage)."""
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            attention_dense_signature,
-            build_attention_dense,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=8192,
-            seqlen_kv=8192,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype="fp16",
-            sliding_window=4096,
-            block_n=64,
-            paged=True,
-            block_size=16,
-            num_kv_blocks=512,
-        )
-        names = [p["name"] for p in attention_dense_signature(spec)]
-        for req in ("block_tables", "kv_lens", "block_table_stride"):
-            self.assertIn(req, names)
-        self.assertIsNotNone(build_attention_dense(spec, arch="gfx950"))
 
     def test_gfx950_signature_matches_the_built_kernels_params(self):
         """gfx950 ``attention_dense_signature`` matches the built kernel's params.
@@ -1579,6 +1575,7 @@ class TestAttentionHelpers(unittest.TestCase):
         """
         from rocke.core.ir import PtrType
         from rocke.helpers.spec import ptr_type_str
+        from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
         from kernels.gfx950.attention_dense import (
             AttentionDenseSpec,
             _has_shape_params,
@@ -1587,8 +1584,9 @@ class TestAttentionHelpers(unittest.TestCase):
             build_attention_dense,
         )
 
-        # The i32 shape/head scalars; every other kernarg is a pointer, scale, or
-        # the paged block-table stride, none of which the launcher reads off the spec.
+        # The i32 shape/head scalars; every other kernarg is a pointer, scale, the
+        # paged block-table stride, or one of the 12 trailing Q/K/V/O strides: the
+        # launcher reads the shape scalars and the strides off the spec, not the rest.
         shape_scalars = (
             "batch",
             "seqlen_q",
@@ -1640,6 +1638,7 @@ class TestAttentionHelpers(unittest.TestCase):
                 block_size=16,
                 num_kv_blocks=128,
             ),
+            "fp8-kv": AttentionDenseSpec(**base, kv_storage_dtype="fp8e4m3"),
         }
         for arm, spec in arms.items():
             with self.subTest(arm=arm):
@@ -1652,9 +1651,9 @@ class TestAttentionHelpers(unittest.TestCase):
                 self.assertEqual(
                     _has_shape_params(spec), "batch" in [p.name for p in params]
                 )
-                # The launchers bind exactly the signature's shape/head scalars and
-                # (persistent) fast-division pairs, in order, from
-                # attention_dense_runtime_args.
+                # The launchers bind exactly the signature's shape/head scalars,
+                # (persistent) fast-division pairs and the 12 trailing strides, in
+                # order, from attention_dense_runtime_args.
                 self.assertEqual(
                     list(attention_dense_runtime_args(spec)),
                     [
@@ -1662,7 +1661,13 @@ class TestAttentionHelpers(unittest.TestCase):
                         for a in sig
                         if a["name"] in shape_scalars
                         or a["name"].endswith(("_magic", "_shift"))
+                        or a["name"] in DENSE_STRIDE_NAMES
                     ],
+                )
+                # Every dense body ends with the 12 strides, after every other param.
+                self.assertEqual(
+                    [a["name"] for a in sig][-len(DENSE_STRIDE_NAMES) :],
+                    list(DENSE_STRIDE_NAMES),
                 )
                 self.assertEqual(
                     bool(spec.fastdiv_divisors),
@@ -1683,6 +1688,27 @@ class TestAttentionHelpers(unittest.TestCase):
             [True, True, False],
         )
         self.assertTrue(_has_shape_params(arms["bottom-right"]))
+        # The mirror above only catches signature/params DISAGREEING, so dropping
+        # the fp8 scales from both sides would still pass it. Pin that the fp8 arm
+        # carries them as f32 and that a non-fp8 arm does not.
+        fp8_sig = attention_dense_signature(arms["fp8-kv"])
+        self.assertEqual(
+            [a["type"] for a in fp8_sig if a["name"] in ("k_scale", "v_scale")],
+            ["f32", "f32"],
+        )
+        # The scales sit right after ``scale`` and the 12 strides stay the tail: the
+        # fp8 K/V body takes the same ABI as every dense body and ignores the strides.
+        self.assertEqual(
+            [a["name"] for a in fp8_sig][4:7], ["scale", "k_scale", "v_scale"]
+        )
+        self.assertEqual(
+            [a["name"] for a in fp8_sig][-len(DENSE_STRIDE_NAMES) :],
+            list(DENSE_STRIDE_NAMES),
+        )
+        self.assertNotIn(
+            "k_scale",
+            [a["name"] for a in attention_dense_signature(arms["runtime-shape"])],
+        )
 
     def test_gfx950_launcher_rejects_tensors_whose_heads_disagree_with_the_spec(self):
         """The spec's head counts set the kernel's strides, GQA divide and K/V
@@ -1886,325 +1912,100 @@ class TestAttentionHelpers(unittest.TestCase):
                     Spec(**persistent).kernel_name(),
                 )
 
-    def test_gfx950_dense_paged_prefill_compiles_and_fits_budget(self):
-        """comgr build + resource-budget net for the PAGED gfx950 dense prefill
+    def test_dense_paged_prefill_compiles_and_fits_budget(self):
+        """comgr build + resource-budget net for the PAGED dense prefill
         (fp16/bf16 D128 sliding-window, single-seq). Mirrors the non-paged dense
         budget test; the block_tables indirection adds a load but must still fit."""
-        from kernels import AttentionDenseSpec, build_attention_dense
+        for arch in ("gfx942", "gfx950"):
+            ad = importlib.import_module(f"kernels.{arch}.attention_dense")
+            AttentionDenseSpec = dense_arch_spec_class(ad)
+            build_attention_dense = ad.build_attention_dense
+            with self.subTest(arch=arch):
+                for dt in ("fp16", "bf16"):
+                    spec = AttentionDenseSpec(
+                        batch=1,
+                        seqlen_q=8192,
+                        seqlen_kv=8192,
+                        num_query_heads=32,
+                        num_kv_heads=8,
+                        head_size=128,
+                        causal=True,
+                        dtype=dt,
+                        sliding_window=4096,
+                        block_n=64,
+                        paged=True,
+                        block_size=16,
+                        num_kv_blocks=512,
+                    )
+                    with self.subTest(dtype=dt):
+                        self.assertIn("pgd16", spec.kernel_name())
+                        k = build_attention_dense(spec, arch=arch)
+                        art = _compile_or_skip(k, arch=arch)
+                        self.assertGreater(art.hsaco_bytes, 0)
+                        _assert_resources_fit(art, arch=arch, kernel_name=k.name)
 
-        for dt in ("fp16", "bf16"):
-            spec = AttentionDenseSpec(
-                batch=1,
-                seqlen_q=8192,
-                seqlen_kv=8192,
-                num_query_heads=32,
-                num_kv_heads=8,
-                head_size=128,
-                causal=True,
-                dtype=dt,
-                sliding_window=4096,
-                block_n=64,
-                paged=True,
-                block_size=16,
-                num_kv_blocks=512,
-            )
-            with self.subTest(dtype=dt):
-                self.assertIn("pgd16", spec.kernel_name())
-                k = build_attention_dense(spec, arch="gfx950")
-                art = _compile_or_skip(k, arch="gfx950")
-                self.assertGreater(art.hsaco_bytes, 0)
-                _assert_resources_fit(art, arch="gfx950", kernel_name=k.name)
-
-    def test_gfx950_dense_paged_launcher_rejects_kv_cache_shape_mismatch(self):
-        """The launcher must reject a paged K/V cache whose shape disagrees with
-        the spec that sizes the buffer-resource bound
-        (num_kv_blocks*block_size*num_kv_heads*head_size). A too-small cache
-        under a too-large ``num_kv_blocks`` sets an oversized hardware bound and lets
-        a block-table entry drive an OOB read. Host-only: the shape check raises
-        before any comgr compile / GPU launch, so no torch or GPU is required (only
-        ``.shape`` is read pre-launch, so lightweight stand-ins suffice)."""
-        from types import SimpleNamespace
-        from unittest import mock
-
-        import kernels.gfx950.attention_dense as ad
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
+    def test_dense_paged_smaller_tiles_compile_and_fit_budget(self):
+        """comgr build + resource-budget net for paged K/V on the smaller dense
+        tiles, at each tile's page limit."""
+        shape = dict(
             batch=1,
-            seqlen_q=8192,
-            seqlen_kv=8192,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
+            seqlen_q=1024,
+            seqlen_kv=1024,
+            num_query_heads=16,
+            num_kv_heads=4,
             causal=True,
-            dtype="fp16",
-            sliding_window=4096,
-            block_n=64,
             paged=True,
-            block_size=16,
-            num_kv_blocks=512,
+            num_kv_blocks=128,
         )
-        want = (spec.num_kv_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
-        wrong = (256, spec.block_size, spec.num_kv_heads, spec.head_size)  # 256 != 512
-        qshape = (1, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape)
-        out = SimpleNamespace(shape=qshape)
-        block_tables = SimpleNamespace(shape=(1, 512))
-        kv_lens = SimpleNamespace(shape=(1,))
-
-        # Negative (K): fewer physical blocks than the spec claims -> reject.
-        with self.assertRaises(ValueError) as ctx:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=SimpleNamespace(shape=wrong),
-                v=SimpleNamespace(shape=want),
-                out=out,
-                scale=1.0,
-                block_tables=block_tables,
-                kv_lens=kv_lens,
-            )
-        msg = str(ctx.exception)
-        self.assertIn("paged k cache shape", msg)
-        self.assertIn("(256,", msg)  # the offending shape is reported
-        self.assertIn("OOB", msg)
-
-        # Negative (V): the same defect on the value cache is also caught.
-        with self.assertRaises(ValueError):
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=SimpleNamespace(shape=want),
-                v=SimpleNamespace(shape=wrong),
-                out=out,
-                scale=1.0,
-                block_tables=block_tables,
-                kv_lens=kv_lens,
-            )
-
-        # Positive control: MATCHING shapes pass the shape gate and reach compile.
-        # Patch compile_kernel to a sentinel so the launcher stays host-only (no
-        # comgr, no GPU) yet proves it did NOT raise our shape ValueError. Clear the
-        # launcher cache so a prior test cannot let us skip compile. validate_paged
-        # is off here to isolate the SHAPE gate (block-table CONTENTS validation is
-        # covered by test_..._validates_block_table_bounds).
-        ad._DENSE_LAUNCHER_CACHE.clear()
-        sentinel = RuntimeError("reached-compile")
-        with mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
-            with self.assertRaises(RuntimeError) as ok_ctx:
-                run_attention_dense_torch(
-                    spec=spec,
-                    q=q,
-                    k=SimpleNamespace(shape=want),
-                    v=SimpleNamespace(shape=want),
-                    out=out,
-                    scale=1.0,
-                    block_tables=block_tables,
-                    kv_lens=kv_lens,
-                    validate_paged=False,
-                )
-            self.assertIs(ok_ctx.exception, sentinel)
-
-    def test_gfx950_dense_paged_launcher_validates_block_table_bounds(self):
-        """Gated CONTENTS check on paged block tables: an entry outside
-        [0, num_kv_blocks) reads 0 via the bounds-checked cache SRD (silent wrong
-        output), so validate_paged=True rejects it loudly, validate_paged=False
-        skips it (sync-free hot path), and only DEREFERENCED pages are checked.
-        Host-only: block_tables/kv_lens are plain Python lists (only ints + slicing
-        are read), so no torch / GPU."""
-        from types import SimpleNamespace
-        from unittest import mock
-
-        import kernels.gfx950.attention_dense as ad
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=256,
-            seqlen_kv=256,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype="fp16",
-            sliding_window=4096,
-            block_n=64,
-            paged=True,
-            block_size=64,
-            num_kv_blocks=512,
-        )
-        want = (spec.num_kv_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
-        qshape = (1, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape)
-        out = SimpleNamespace(shape=qshape)
-        k = SimpleNamespace(shape=want)
-        v = SimpleNamespace(shape=want)
-        kv_lens = [256]  # == seqlen_kv (enforced) -> ceil(256/64)=4 pages deref
-        good_bt = [[0, 1, 2, 3]]  # all in [0, 512)
-        bad_bt = [[0, 1, 600, 3]]  # 600 >= num_kv_blocks at a USED page
-        sentinel = RuntimeError("reached-compile")
-
-        # Negative (validate on, default): a used entry >= num_kv_blocks -> reject
-        # loudly, before any compile / launch.
-        with self.assertRaises(ValueError) as ctx:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=1.0,
-                block_tables=bad_bt,
-                kv_lens=kv_lens,
-            )
-        msg = str(ctx.exception)
-        self.assertIn("600", msg)
-        self.assertIn("num_kv_blocks=512", msg)
-
-        # Only DEREFERENCED pages are checked: a bad id in a column BEYOND n_pages
-        # (index >= ceil(256/64)=4) is never read, so it is ignored.
-        ad._DENSE_LAUNCHER_CACHE.clear()
-        with mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
-            with self.assertRaises(RuntimeError) as beyond:
-                run_attention_dense_torch(
-                    spec=spec,
-                    q=q,
-                    k=k,
-                    v=v,
-                    out=out,
-                    scale=1.0,
-                    block_tables=[[0, 1, 2, 3, 600]],
-                    kv_lens=kv_lens,
-                )
-            self.assertIs(beyond.exception, sentinel)
-
-        # Gate off: the bad table is skipped entirely -> reaches compile.
-        ad._DENSE_LAUNCHER_CACHE.clear()
-        with mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
-            with self.assertRaises(RuntimeError) as gated:
-                run_attention_dense_torch(
-                    spec=spec,
-                    q=q,
-                    k=k,
-                    v=v,
-                    out=out,
-                    scale=1.0,
-                    block_tables=bad_bt,
-                    kv_lens=kv_lens,
-                    validate_paged=False,
-                )
-            self.assertIs(gated.exception, sentinel)
-
-        # Positive (validate on, valid table): passes the gate -> reaches compile.
-        ad._DENSE_LAUNCHER_CACHE.clear()
-        with mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
-            with self.assertRaises(RuntimeError) as ok:
-                run_attention_dense_torch(
-                    spec=spec,
-                    q=q,
-                    k=k,
-                    v=v,
-                    out=out,
-                    scale=1.0,
-                    block_tables=good_bt,
-                    kv_lens=kv_lens,
-                )
-            self.assertIs(ok.exception, sentinel)
-
-    def test_gfx950_dense_paged_launcher_validates_kv_len_contract(self):
-        """Gated CONTENTS check: the kernel visits ALL compile-time seqlen_kv
-        tiles but the page-bounds mask uses the runtime kv_len, so a kv_len
-        shorter than seqlen_kv leaves uncovered tiles reading page 0 (the masked
-        block-table default) -> silently wrong output. validate_paged=True
-        enforces kv_lens[i] == seqlen_kv; validate_paged=False skips it (hot
-        path). Host-only (plain lists), no torch / GPU."""
-        from types import SimpleNamespace
-        from unittest import mock
-
-        import kernels.gfx950.attention_dense as ad
-        from kernels.gfx950.attention_dense import (
-            AttentionDenseSpec,
-            run_attention_dense_torch,
-        )
-
-        spec = AttentionDenseSpec(
-            batch=1,
-            seqlen_q=256,
-            seqlen_kv=256,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype="fp16",
-            sliding_window=4096,
-            block_n=64,
-            paged=True,
-            block_size=64,
-            num_kv_blocks=512,
-        )
-        want = (spec.num_kv_blocks, spec.block_size, spec.num_kv_heads, spec.head_size)
-        qshape = (1, spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        q = SimpleNamespace(shape=qshape)
-        out = SimpleNamespace(shape=qshape)
-        k = SimpleNamespace(shape=want)
-        v = SimpleNamespace(shape=want)
-        good_bt = [[0, 1, 2, 3]]
-        sentinel = RuntimeError("reached-compile")
-
-        # Negative (validate on, default): kv_len < seqlen_kv -> reject loudly.
-        with self.assertRaises(ValueError) as ctx:
-            run_attention_dense_torch(
-                spec=spec,
-                q=q,
-                k=k,
-                v=v,
-                out=out,
-                scale=1.0,
-                block_tables=good_bt,
-                kv_lens=[128],
-            )
-        msg = str(ctx.exception)
-        self.assertIn("kv_lens[0]=128", msg)
-        self.assertIn("seqlen_kv=256", msg)
-
-        # Gate off: the contract is not checked -> reaches compile.
-        ad._DENSE_LAUNCHER_CACHE.clear()
-        with mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
-            with self.assertRaises(RuntimeError) as gated:
-                run_attention_dense_torch(
-                    spec=spec,
-                    q=q,
-                    k=k,
-                    v=v,
-                    out=out,
-                    scale=1.0,
-                    block_tables=good_bt,
-                    kv_lens=[128],
-                    validate_paged=False,
-                )
-            self.assertIs(gated.exception, sentinel)
-
-        # Positive (kv_len == seqlen_kv): passes the gate -> reaches compile.
-        ad._DENSE_LAUNCHER_CACHE.clear()
-        with mock.patch("rocke.helpers.compile.compile_kernel", side_effect=sentinel):
-            with self.assertRaises(RuntimeError) as ok:
-                run_attention_dense_torch(
-                    spec=spec,
-                    q=q,
-                    k=k,
-                    v=v,
-                    out=out,
-                    scale=1.0,
-                    block_tables=good_bt,
-                    kv_lens=[256],
-                )
-            self.assertIs(ok.exception, sentinel)
+        g942 = importlib.import_module("kernels.gfx942.attention_dense")
+        cases = [
+            (
+                "gfx942",
+                dict(head_size=128, block_m=128, block_size=16),
+                ("fp16", "bf16"),
+            ),
+            (
+                "gfx942",
+                dict(
+                    head_size=128,
+                    block_m=128,
+                    block_n=32,
+                    sliding_window=256,
+                    window_wave_skip=True,
+                    block_size=16,
+                ),
+                ("fp16", "bf16"),
+            ),
+            (
+                "gfx942",
+                dict(head_size=64, block_m=64, sliding_window=256, block_size=32),
+                ("bf16",),
+            ),
+            (
+                "gfx950",
+                dict(head_size=128, block_m=128, sliding_window=256, block_size=16),
+                ("fp16", "bf16"),
+            ),
+            (
+                "gfx950",
+                dict(head_size=64, block_m=128, sliding_window=256, block_size=16),
+                ("fp16",),
+            ),
+        ]
+        for arch, tile, dtypes in cases:
+            ad = importlib.import_module(f"kernels.{arch}.attention_dense")
+            Spec = dense_arch_spec_class(ad)
+            for dt in dtypes:
+                kw = dict(shape, dtype=dt, **tile)
+                if arch == "gfx942":
+                    kw["waves_per_eu"] = g942._tuned_waves_per_eu(kw["head_size"], dt)
+                spec = Spec(**kw)
+                with self.subTest(arch=arch, dtype=dt, name=spec.kernel_name()):
+                    ok, why = ad.supports_attention_dense(spec, arch=arch)
+                    self.assertTrue(ok, why)
+                    k = ad.build_attention_dense(spec, arch=arch)
+                    art = _compile_or_skip(k, arch=arch)
+                    _assert_resources_fit(art, arch=arch, kernel_name=k.name)
 
     def test_gfx950_dense_sinks_required_when_enabled(self):
         """spec.use_sinks=True requires sinks parameter (not None)."""
@@ -3978,7 +3779,10 @@ class TestAttentionDenseRuntimeShapeCollision(unittest.TestCase):
         from kernels.common.attention_dense_spec import attention_dense_cache_key
         from kernels.gfx950.attention_dense import AttentionDenseSpec
 
-        shapes = ((1, 512, 512), (8, 2048, 2048), (64, 4096, 4096))
+        # The cohort only needs three DISTINCT shapes; the sizes are incidental.
+        # Batch is capped at 32 because a ragged Q is bounded in bytes, and
+        # (64, 4096, 4096) at Hq=32 D=128 lands on exactly 2**31 B.
+        shapes = ((1, 512, 512), (8, 2048, 2048), (32, 4096, 4096))
         base = AttentionDenseSpec(
             **self._BASE_KWARGS,
             persistent=True,
@@ -4291,9 +4095,14 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
 
     def test_kernargs_append_the_decode_order_fastdiv_pairs(self):
         """ABI == ptrs + scale, the five shape i32s, then a magic/shift pair per
-        divisor of the resolved order, in the built kernel's param order; the
-        values are ``calculate_magic_numbers`` of the divisors and divide every
-        work-item index exactly."""
+        divisor of the resolved order, then the 12 stride i32s, in the built
+        kernel's param order; the values are ``calculate_magic_numbers`` of the
+        divisors (and divide every work-item index exactly) and the packed
+        ``[B, S, H, D]`` strides."""
+        from kernels.common._attention_dense_strides import (
+            DENSE_STRIDE_NAMES,
+            packed_launch_strides,
+        )
         from kernels.common.attention_dense_decode import PERSIST_DECODES
         from rocke.helpers.magic_division import calculate_magic_numbers
         from kernels.gfx950.attention_dense import (
@@ -4312,17 +4121,21 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 pairs = [f"{d}_{p}" for d in divisors for p in ("magic", "shift")]
                 fields = list(self._RUNTIME_FIELDS) + pairs
                 self.assertEqual(list(spec.runtime_kernarg_fields), fields)
+                # The strides are not shape kernargs of the spec: they follow them.
+                abi = fields + list(DENSE_STRIDE_NAMES)
                 head = len(self._ABI_HEAD)
                 sig = attention_dense_signature(spec)
-                self.assertEqual(
-                    [a["name"] for a in sig], list(self._ABI_HEAD) + fields
-                )
+                self.assertEqual([a["name"] for a in sig], list(self._ABI_HEAD) + abi)
                 params = build_attention_dense(spec, arch="gfx950").params[head:]
-                self.assertEqual([p.name for p in params], fields)
-                self.assertEqual([p.type.name for p in params], ["i32"] * len(fields))
+                self.assertEqual([p.name for p in params], abi)
+                self.assertEqual([p.type.name for p in params], ["i32"] * len(abi))
 
                 args = attention_dense_runtime_args(spec)
-                self.assertEqual(list(args), fields)
+                self.assertEqual(list(args), abi)
+                self.assertEqual(
+                    {n: args[n] for n in DENSE_STRIDE_NAMES},
+                    packed_launch_strides(spec),
+                )
                 nqb = spec.seqlen_q // spec.block_m
                 value = {
                     "batch": spec.batch,
@@ -4377,6 +4190,10 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
         import hashlib
         from dataclasses import replace
 
+        from kernels.common._attention_dense_strides import (
+            DENSE_STRIDE_NAMES,
+            packed_launch_strides,
+        )
         from kernels.common.attention_dense_spec import attention_dense_cache_key
         from kernels.gfx950.attention_dense import (
             attention_dense_runtime_args,
@@ -4402,10 +4219,13 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 self.assertFalse(spec.runtime_shape)
                 self.assertEqual(spec.runtime_param_fields, ())
                 self.assertEqual(spec.fastdiv_divisors, ())
-                self.assertEqual(attention_dense_runtime_args(spec), {})
+                # No shape kernargs: the only runtime args are the 12 packed strides.
+                self.assertEqual(
+                    attention_dense_runtime_args(spec), packed_launch_strides(spec)
+                )
                 self.assertEqual(
                     [a["name"] for a in attention_dense_signature(spec)],
-                    list(self._ABI_HEAD),
+                    list(self._ABI_HEAD) + list(DENSE_STRIDE_NAMES),
                 )
                 self.assertRegex(spec.kernel_name(), r"_hq\d+_kv\d+_.*sq\d+_sk\d+")
                 if other is not None:
@@ -4756,16 +4576,33 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         IR that did not split per shape; with no baked gfx942 body left, the check
         is that each declared ``runtime_kernarg_fields`` param is actually used.
         The define-line match proves the probe can see the param names at all.
+
+        The exceptions are per arm, and an exempt param must stay unread, so a body
+        that starts reading one forces this map to follow. The one-item grid takes
+        its batch index from the workgroup id and reads every tensor through its own
+        (batch, head) slab (the stride parameters), so it never reads ``batch``. It
+        reads ``seqlen_q`` only where something is sized by it: the query-block
+        count of the ``bt_hkv_minor`` block order (``auto`` picks it for the causal
+        default), the bottom-right diagonal offset, the LSE row index and the
+        KV-segment store. The ``qb_minor`` arms pin the order that reads no
+        query-block count, so the feature is the only reader there. The persistent
+        grid reads both for its work count.
         """
         from rocke.core.lower_llvm import lower_kernel_to_llvm
         from kernels.gfx942.attention_dense import build_attention_dense
 
+        qb_minor = dict(nonpersist_decode="qb_minor")
+        # arm -> (spec fields, the runtime kernargs its body does not read)
         arms = {
-            "default": {},
-            "sliding_window": dict(sliding_window=128),
-            **{v: kw for v, (kw, _) in self._PERSIST_VARIANTS.items()},
+            "default": ({}, ("batch",)),
+            "qb_minor": (qb_minor, ("batch", "seqlen_q")),
+            "sliding_window": (dict(sliding_window=128), ("batch", "seqlen_q")),
+            "bottom_right": (dict(qb_minor, causal_bottom_right=True), ("batch",)),
+            "lse": (dict(qb_minor, emit_lse=True), ("batch",)),
+            "kv_segments": (dict(qb_minor, kv_segments=2), ("batch",)),
+            **{v: (kw, ()) for v, (kw, _) in self._PERSIST_VARIANTS.items()},
         }
-        for arm, kw in arms.items():
+        for arm, (kw, unread) in arms.items():
             with self.subTest(arm=arm):
                 spec = self._spec(**self._BASE_KWARGS, **kw)
                 self.assertTrue(spec.runtime_shape)
@@ -4775,6 +4612,7 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                 lines = ir.splitlines()
                 (define,) = [ln for ln in lines if ln.startswith("define ")]
                 body = "\n".join(ln for ln in lines if not ln.startswith("define "))
+                self.assertLessEqual(set(unread), set(spec.runtime_kernarg_fields))
                 for field in spec.runtime_kernarg_fields:
                     self.assertRegex(
                         define,
@@ -4782,6 +4620,14 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                         f"{arm}: kernarg {field!r} is not declared under its name; "
                         "the use probe below cannot see it",
                     )
+                    if field in unread:
+                        self.assertNotRegex(
+                            body,
+                            rf"%{field}\b",
+                            f"{arm}: kernarg {field!r} is now read; take it out of "
+                            "this arm's exemptions",
+                        )
+                        continue
                     self.assertRegex(
                         body,
                         rf"%{field}\b",
@@ -4983,8 +4829,8 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         The policy now reads compile-time config only, so the exclusion is gone.
         Asserted in the strong direction, byte-level: the same body must lower for
         shapes on either side of the retired 4096 boundary. If someone reintroduces
-        a shape term in :func:`_use_exp2_fast`, the sha comparison fails here rather
-        than silently reopening the collision.
+        a shape term in :func:`default_use_exp2_fast`, the sha comparison fails here
+        rather than silently reopening the collision.
         """
         from dataclasses import replace
 
@@ -5001,7 +4847,7 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         self.assertEqual(
             lo.resolved_use_exp2_fast(),
             hi.resolved_use_exp2_fast(),
-            "_use_exp2_fast reads the problem shape again; a shape-dependent "
+            "default_use_exp2_fast reads the problem shape again; a shape-dependent "
             "policy collides two bodies in one cache slot under a single name",
         )
         self.assertEqual(self._ir_sha(lo), self._ir_sha(hi))
@@ -5081,10 +4927,12 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         decode order, which appends that order's fast-division magic/shift pairs --
         a different tail per order, so a launcher packing one order's pairs for the
         other would feed the decode the wrong divisors. Each arm is also checked
-        with ``use_sinks``, which appends ``sink_ptr`` after all of those.
+        with ``use_sinks``, which appends ``sink_ptr`` after all of those; the 12
+        stride i32s close every arm.
         """
         from rocke.core.ir import PtrType
         from rocke.helpers.spec import ptr_type_str
+        from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
         from kernels.gfx942.attention_dense import (
             attention_dense_signature,
             build_attention_dense,
@@ -5140,12 +4988,24 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
 
         # The runtime path's whole point: exactly five extra i32 shape kernargs,
         # after scale; the persistent grid appends its decode's magic/shift pairs.
+        # The 12 stride i32s are the constant tail of every arm, after all of those.
+        strides = list(DENSE_STRIDE_NAMES)
         rt_names = [a["name"] for a in attention_dense_signature(rt)]
         self.assertEqual(
             rt_names,
-            ["q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale", *self._RUNTIME_FIELDS],
-            "runtime-shape gfx942 ABI is not q/k/v/o + scale plus the five shape args",
+            [
+                "q_ptr",
+                "k_ptr",
+                "v_ptr",
+                "o_ptr",
+                "scale",
+                *self._RUNTIME_FIELDS,
+                *strides,
+            ],
+            "runtime-shape gfx942 ABI is not q/k/v/o + scale plus the five shape "
+            "args and the 12 strides",
         )
+        rt_head = rt_names[: -len(strides)]
         for variant, spec in persist.items():
             with self.subTest(arm=variant, tail="fastdiv"):
                 pairs = [
@@ -5156,19 +5016,21 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                 self.assertTrue(pairs, f"{variant}: no fast-division kernargs")
                 self.assertEqual(
                     [a["name"] for a in attention_dense_signature(spec)],
-                    rt_names + pairs,
+                    rt_head + pairs + strides,
                     f"{variant}: persistent ABI is not the default ABI plus its "
-                    "decode's magic/shift pairs",
+                    "decode's magic/shift pairs before the strides",
                 )
 
-        # Sinks append exactly one kernarg, last, after any fast-division pairs.
+        # Sinks append exactly one kernarg, after any fast-division pairs and before
+        # the 12 strides, which stay last.
         for plain, with_sinks in (
             (rt, rt_sinks),
             *((persist[v], s) for v, s in persist_sinks.items()),
         ):
+            plain_names = [a["name"] for a in attention_dense_signature(plain)]
             self.assertEqual(
                 [a["name"] for a in attention_dense_signature(with_sinks)],
-                [a["name"] for a in attention_dense_signature(plain)] + ["sink_ptr"],
+                plain_names[: -len(strides)] + ["sink_ptr"] + strides,
             )
 
 
@@ -5302,8 +5164,13 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
     _ABI_HEAD = ("q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale")
 
     def test_signature_appends_the_five_runtime_params(self):
-        """Runtime ABI == q/k/v/o + scale + five trailing i32s, matching the built
-        kernel's params and the launcher's runtime-args dict, in one order."""
+        """Runtime ABI == q/k/v/o + scale + five trailing i32s + the 12 stride i32s,
+        matching the built kernel's params and the launcher's runtime-args dict, in
+        one order; the stride values are the packed ``[B, S, H, D]`` ones."""
+        from kernels.common._attention_dense_strides import (
+            DENSE_STRIDE_NAMES,
+            packed_launch_strides,
+        )
         from kernels.gfx942.attention_dense import (
             attention_dense_runtime_args,
             attention_dense_signature,
@@ -5316,23 +5183,25 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
         self.assertEqual(rt.fastdiv_divisors, ())
         self.assertEqual(rt.runtime_kernarg_fields, self._RUNTIME_FIELDS)
 
+        # The strides are not shape kernargs of the spec: they follow them.
+        abi = list(self._RUNTIME_FIELDS) + list(DENSE_STRIDE_NAMES)
         rt_sig = attention_dense_signature(rt)
         head = len(self._ABI_HEAD)
-        self.assertEqual(
-            [a["name"] for a in rt_sig],
-            list(self._ABI_HEAD) + list(self._RUNTIME_FIELDS),
-        )
-        self.assertEqual(
-            [a["type"] for a in rt_sig[head:]],
-            ["i32"] * len(self._RUNTIME_FIELDS),
-        )
+        self.assertEqual([a["name"] for a in rt_sig], list(self._ABI_HEAD) + abi)
+        self.assertEqual([a["type"] for a in rt_sig[head:]], ["i32"] * len(abi))
         trailing = build_attention_dense(rt, arch="gfx942").params[head:]
-        self.assertEqual([p.name for p in trailing], list(self._RUNTIME_FIELDS))
+        self.assertEqual([p.name for p in trailing], abi)
         self.assertEqual([p.type.name for p in trailing], ["i32"] * len(trailing))
 
         args = attention_dense_runtime_args(rt)
-        self.assertEqual(list(args), list(self._RUNTIME_FIELDS))
-        self.assertEqual(args, {f: getattr(rt, f) for f in self._RUNTIME_FIELDS})
+        self.assertEqual(list(args), abi)
+        self.assertEqual(
+            {f: args[f] for f in self._RUNTIME_FIELDS},
+            {f: getattr(rt, f) for f in self._RUNTIME_FIELDS},
+        )
+        self.assertEqual(
+            {f: args[f] for f in DENSE_STRIDE_NAMES}, packed_launch_strides(rt)
+        )
 
     # Non-pow2 everywhere: B=3, gqa=40/8=5, nqb=1280/256=5 (block_m 256 at D128),
     # so every divisor needs a real magic, and 5 / 40 give a magic >= 2**31 --
@@ -5345,9 +5214,11 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
 
     def test_persistent_kernargs_append_fastdiv_pairs_per_decode(self):
         """Persistent ABI == the five shape i32s + a magic/shift i32 pair per
-        divisor of the resolved decode, in the built kernel's param order; the
-        launcher's values are ``calculate_magic_numbers`` of the divisors, packed
-        as two's-complement i32, and divide every work-item index exactly."""
+        divisor of the resolved decode + the 12 stride i32s, in the built kernel's
+        param order; the launcher's values are ``calculate_magic_numbers`` of the
+        divisors, packed as two's-complement i32, and divide every work-item index
+        exactly."""
+        from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
         from rocke.helpers.magic_division import calculate_magic_numbers
         from kernels.gfx942.attention_dense import (
             attention_dense_runtime_args,
@@ -5368,19 +5239,19 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
                 pairs = [f"{d}_{p}" for d in divisors for p in ("magic", "shift")]
                 fields = list(self._RUNTIME_FIELDS) + pairs
                 self.assertEqual(list(spec.runtime_kernarg_fields), fields)
+                # The strides are not shape kernargs of the spec: they follow them.
+                abi = fields + list(DENSE_STRIDE_NAMES)
 
                 head = len(self._ABI_HEAD)
                 sig = attention_dense_signature(spec)
-                self.assertEqual(
-                    [a["name"] for a in sig], list(self._ABI_HEAD) + fields
-                )
-                self.assertEqual([a["type"] for a in sig[head:]], ["i32"] * len(fields))
+                self.assertEqual([a["name"] for a in sig], list(self._ABI_HEAD) + abi)
+                self.assertEqual([a["type"] for a in sig[head:]], ["i32"] * len(abi))
                 params = build_attention_dense(spec, arch="gfx942").params[head:]
-                self.assertEqual([p.name for p in params], fields)
-                self.assertEqual([p.type.name for p in params], ["i32"] * len(fields))
+                self.assertEqual([p.name for p in params], abi)
+                self.assertEqual([p.type.name for p in params], ["i32"] * len(abi))
 
                 args = attention_dense_runtime_args(spec)
-                self.assertEqual(list(args), fields)
+                self.assertEqual(list(args), abi)
                 self.assertEqual(
                     {f: args[f] for f in self._RUNTIME_FIELDS},
                     {f: getattr(spec, f) for f in self._RUNTIME_FIELDS},
@@ -5883,6 +5754,65 @@ class TestDenseSpecPreflight(unittest.TestCase):
 
         ok, why = supports_attention_dense(
             self._spec(
+                batch=64,
+                seqlen_q=16128,
+                seqlen_kv=16128,
+                num_query_heads=8,
+                num_kv_heads=8,
+            ),
+            arch="gfx950",
+        )
+        self.assertTrue(ok, why)
+
+    def test_ragged_bounds_qo_in_bytes_not_elements(self):
+        """A ragged Q is read through a buffer resource whose num_records AND
+        voffset are i32 BYTES (``buffer_rsrc(q, B*Sq*Hq*D*2)`` fed by
+        ``buffer_load_vN(q_rsrc, mul(addr, 2))``), so its ceiling is half the
+        element count the ``global_load_vN`` paths get.
+
+        The two cases differ ONLY in ``ragged``, which is the point: an element
+        bound would accept both, and a bound that fired on every spec would
+        reject both. 2**30 <= qo_elems < 2**31 is exactly the window where the
+        unit matters, and K/V is held an order of magnitude under so the Q/O
+        marker proves which check fired.
+        """
+        from kernels.common.attention_dense_spec import INT32_LIMIT
+        from kernels.gfx950.attention_dense import supports_attention_dense
+
+        # 40192 = 157*256 keeps the non-ragged tile multiple legal, so the same
+        # dims are constructible both ways.
+        dims = dict(
+            batch=8,
+            seqlen_q=40192,
+            seqlen_kv=40192,
+            num_query_heads=32,
+            num_kv_heads=8,
+        )
+        qo_elems = 8 * 40192 * 32 * 128
+        self.assertLess(qo_elems, INT32_LIMIT, "test setup error: element bound fires")
+        self.assertGreaterEqual(qo_elems * 2, INT32_LIMIT, "test setup error")
+        kv_bytes = 8 * 40192 * 8 * 128 * 2
+        self.assertLess(kv_bytes, INT32_LIMIT, "test setup error: K/V bound fires")
+
+        ok, why = supports_attention_dense(
+            self._spec(ragged=True, **dims), arch="gfx950"
+        )
+        self.assertFalse(ok, "ragged Q past the 32-bit BYTE limit must be rejected")
+        self.assertIn("Q/O", why, why)
+        self.assertIn("B,", why, f"the ragged refusal must name bytes: {why}")
+
+        ok, why = supports_attention_dense(self._spec(**dims), arch="gfx950")
+        self.assertTrue(ok, f"the same dims are in range when element-addressed: {why}")
+
+    def test_ragged_qo_extent_just_under_the_byte_limit_is_accepted(self):
+        """Paired with the rejection above, so tightening the ragged bound any
+        further would be caught. qo = 2113929216 B and kv = 2113929216 B are both
+        just under 2**31."""
+        from kernels.gfx950.attention_dense import supports_attention_dense
+
+        ok, why = supports_attention_dense(
+            self._spec(
+                ragged=True,
                 batch=64,
                 seqlen_q=16128,
                 seqlen_kv=16128,

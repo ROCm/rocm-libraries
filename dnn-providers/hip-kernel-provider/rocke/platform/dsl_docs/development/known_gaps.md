@@ -12,15 +12,18 @@ versus the Python engine across every kernel family (see
 `tools/check_byte_identity.py`). As of the latest authoritative verification:
 
 - Full fresh `-Werror` build of `librocke_core.a`: **passes**.
-- Byte-identity gate at both LLVM flavors (`llvm20`, `llvm22`): **GREEN for all
-  65 families**, `bad=0`, `canon=0`.
+- Byte-identity gate: the compiler lanes are the flavors of `LLVM_FLAVORS`
+  (`llvm20`, `llvm22`, `llvm23`, `llvm24`). The last recorded result, at `llvm20`
+  and `llvm22`: **GREEN for all 65 families**, `bad=0`, `canon=0`; not re-run at
+  `llvm23` / `llvm24` for this note.
 - Random-spec differential fuzz (gemm / elementwise / reduce): **all IDENTICAL,
   0 mismatch**.
 
 None of the gaps below are on the *valid-config emission path*, which is why the
-gate is fully green, with two exceptions: §5 (additive bias) and §9 (attention
-band) cover Python-engine-only features that *are* reachable from a valid
-config — see those sections for why the gate stays green anyway. They fall into three kinds:
+gate is fully green, with three exceptions: §5 (additive bias on the dense kernels),
+§5b (gfx942 K from HBM) and §9 (gfx942 attention band) cover Python-engine-only features
+that *are* reachable from a valid config — see those sections for why the gate stays green
+anyway. They fall into three kinds:
 
 1. **Faithful rejection mirrors** — a `ROCKE_ERR_NOTIMPL` (or a reject-message)
    that translates a Python `raise NotImplementedError` / `ValueError` /
@@ -147,18 +150,22 @@ gfx1250 instance uses multicast yet. The ops check the mask type but not that
 it is wave-uniform or that it selects only workgroups inside the launched
 cluster; both are left to the caller.
 
-**TDM has a descriptor builder but no production user.**
+**TDM covers rank 2 only.**
 `IRBuilder.tdm_descriptor_2d` (C: `rocke_b_tdm_descriptor_2d`) packs rank-2
-D# groups, and `isa_features/tdm_verify.py` runs a real global -> LDS -> global
-round trip with a padded row pitch. That round trip passes on a gfx1250 device,
-so `has_tdm` is set for gfx1250, but no gfx1250 instance uses TDM yet. Other
-limits:
+D# groups from a global pointer or an i64 global address (`global_addr_of`),
+and `isa_features/tdm_verify.py` runs a real global -> LDS -> global round trip
+with a padded row pitch, so `has_tdm` is set for gfx1250. The universal GEMM
+loads A and B through it on gfx1250 (`TraitSpec.tdm`). `encode_tdm_padding`
+(C: `rocke_encode_tdm_padding`) turns a row pad in bytes into the descriptor's
+pad fields; the GEMM's `lds_k_pad` and the winograd GEMM's row skew both go
+through it. Limits:
 
 - Only rank 2 is covered. D# groups 2 to 4 are zero, so there is no higher
   rank, gather, or iteration.
 - The multicast `workgroup_mask` is packed but never launched.
-- LDS padding is exposed only through the raw `pad_interval` and
-  `pad_amount` fields.
+- LDS padding is one gap of up to 512 bytes after every power-of-two
+  interval of 8 to 1024 bytes: the 3-bit `pad_interval` and 7-bit
+  `pad_amount` fields cannot express other pads.
 
 **The block-scaled GEMM prefetch flag is correctness-verified only.**
 `BlockScaledGemmSpec(prefetch=True)` is the named user of the data-prefetch
@@ -197,29 +204,65 @@ or are link-resolved-but-forward-declared; the byte-identity path is unaffected.
 |---|---|---|
 | `gemm_universal.cpp` | `all_dispatcher_configs()` host-side enumerator. | A streaming generator does not translate to a single C call; needs a callback-walker entry point added to the **public header `rocke/instance_gemm_universal.h`** (out of body-chunk edit scope). Emits no IR. |
 | `gemm_epilogue.cpp` | Heterogeneous-dtype `_storage_dtype` `ValueError` text. | No public `_storage_dtype` validator exists in a shared header. Emit-path call sites only need the resolved IR type (dtypes already validated upstream by `ck_gemm_storage_dtype` in `gemm_spec.cpp`), so IR is byte-identical; only the heterogeneous-reject *message* is deferred until a shared validator lands. |
-| `deep_fused_conv_pool_value_types_and_spec.cpp` | Leading underlying-conv gate (`conv_spec=spec.conv_spec()`; `is_valid_conv_spec`) in `is_valid_spec`. | The per-family gate `rocke_implicit_gemm_conv_is_valid_spec` is public, but `spec.conv_spec()`'s only C port requires an `ir_builder_t*` for `kernel_name_join`; this validator is pure-compute with no builder. Needs a builder-free `conv_spec()` / validate path. |
-| `deep_fused_conv_pool_conv1_gemm_and_lds_staging.cpp` | `rocke_conv_apply_accumulator_epilogue` peer (called via a local extern-C forward decl). | The peer's `ConvAccumulatorEpilogue` struct in its private header collides with this TU's struct of the same name; needs the peer epilogue type exposed through a non-conflicting shared header. Currently **link-resolved (correct at runtime)**; forward-decl retained. |
+| `library/cpp/instances/common/deep_fused_conv_pool_value_types_and_spec.cpp` | Leading underlying-conv gate (`conv_spec=spec.conv_spec()`; `is_valid_conv_spec`) in `is_valid_spec`. | The per-family gate `rocke_implicit_gemm_conv_is_valid_spec` is public, but `spec.conv_spec()`'s only C port requires an `ir_builder_t*` for `kernel_name_join`; this validator is pure-compute with no builder. Needs a builder-free `conv_spec()` / validate path. |
+| `library/cpp/instances/common/deep_fused_conv_pool_conv1_gemm_and_lds_staging.cpp` | `rocke_conv_apply_accumulator_epilogue` peer (called via a local extern-C forward decl). | The peer's `ConvAccumulatorEpilogue` struct in its private header collides with this TU's struct of the same name; needs the peer epilogue type exposed through a non-conflicting shared header. Currently **link-resolved (correct at runtime)**; forward-decl retained. |
 
 ---
 
-## 5. Library attention — additive bias (Python engine only)
+## 5. Library attention — additive bias on the dense kernels (Python engine only)
 
-**Subsystem:** `instances/common/attention_unified_selectors.cpp`, gfx950 tiled 2D / 3D split-KV instances
+**Subsystem:** `library/kernels/common/_attention_additive_bias.py`, the `attention_dense` family
 
-The gfx950 unified tiled 2D and 3D split-KV kernels accept `use_additive_bias`
-in the Python engine only (`library/kernels/common/_attention_additive_bias.py`).
-With the flag off (the default) nothing is emitted, so every bias-off kernel is
-byte-identical and the gate is unaffected. With it on, the C++ engine has no
-equivalent and `rocke_ir_parity_harness.py` has no bias-on case. The C++ provider
-cannot request bias either, so Python and C++ selection agree on every problem
-the provider can express.
+The gfx950 unified tiled 2D and 3D split-KV kernels build additive bias in both
+engines (`instance_attention_additive_bias_internal.h` mirrors
+`_attention_additive_bias.py`), pinned by bias-on cases in
+`rocke_ir_parity_harness.py` and the representative-IR goldens.
 
-| Area | What's missing | Why blocked / what unblocks it |
-|---|---|---|
-| Problem and spec structs | `use_additive_bias` on the unified problem and the gfx950 tiled 2D / 3D spec structs, with the spec validator's rejections (mask-limit, invariant hoist, mask-once, non-transposed 32x32, grouped-kv2, register-PV, strided KV). | Scoped out of the Python feature change. Unblocked by adding the field to the public instance headers and mirroring the validators. |
-| Selectors / spec builder | The score-bias exclusion (`_has_score_bias`) in the fast-path gates, and the gfx950-only spec-builder threading of the flag. | Same; needs the struct field first. |
-| Kernel emission | The four trailing params (`additive_bias_ptr`, `additive_bias_batch_stride`, `additive_bias_head_stride`, `additive_bias_sq_stride`), the masked load and add on the 2D 16x16, 2D transposed 32x32 and 3D score paths, and the `addb` name token. | A port of `_attention_additive_bias.py` and its three call sites. |
-| Parity coverage | Bias-on cases in `rocke_ir_parity_harness.py` `cases()` and representative-IR goldens. | Needs the emission port above. |
+The gfx950 `attention_dense` grid body also takes `use_additive_bias` through
+the same helper. It is not a new gap: the dense family has no C++ builder mirror
+by design. Its five bias-on harness cases (`bias_sq512`,
+`bias_catalog_tile_sq512`, `bias_ragged_bottom_right_sq500`,
+`bias_lse_window_past_keys_sq512`, `bias_varlen_window_sq512`) are pinned in
+the representative-IR golden; `bias_catalog_tile_sq512` is the tile and block
+order the hipDNN catalog ships.
+`library/tests/test_attention_ir_cpp_parity.py` lowers the same cases through the
+C++ engine for byte-identity; it needs the `rocke_engine` binding, which the CI
+lanes do not build, so run it locally with `ROCKE_CPP_STRICT=1`.
+
+The gfx942 `attention_dense` kernel (default and persistent grids) takes
+`use_additive_bias` through the same helper, and is likewise not a gap: no C++
+builder mirror by design. Its bias-on harness cases are pinned in the same golden
+(`attention_dense/gfx942/bias_*`) and lowered through the C++ engine by the same
+parity test.
+
+Bias validation is not shared everywhere yet. The host checks of a bias launch
+(`check_additive_bias_tensor`, `check_additive_bias_reach`) serve the unified
+and dense runners, but the gfx1151 dispatch binding (`dispatch/attention/bindings.py`)
+and the two hipDNN code paths that accept `attn_mask` (the shared dense matcher
+`AttentionDenseNative.cpp`, which only the gfx950 dense pack enables, and
+`Gfx1151WmmaAttentionNative.cpp`) keep their own copies of the layout rules, and
+the two C++ copies already differ on a broadcast axis's stride and on bounding
+bytes versus element indices. Merging them is a follow-up. A gfx942 dense pack
+needs no third copy: it turns the bias feature on in its arch descriptor.
+
+---
+
+## 5b. gfx942 tiled 2D — K read straight from HBM (Python engine only)
+
+**Subsystem:** `instances/gfx942/attention_tiled_2d.cpp` (`rocke_attention_tiled_2d_spec_validate`)
+
+Python's gfx942 tiled-2D spec accepts `use_k_hbm_direct`; the C++ validator
+refuses it with `ROCKE_ERR_NOTIMPL` ("use_k_hbm_direct is not ported to the C++
+engine yet"), and the C++ engine has no K-from-HBM loader. Python's version stages
+Q through the one-element K LDS stub it allocates for this mode, so porting it
+as-is would copy that bug. No selector sets the flag; only the tuning sweep or a
+hand-built spec reaches it, and no parity config uses it. Unblocked by a port that
+stages Q correctly in both engines (the Q-staging fix plus the C++ K-from-HBM
+loader), which then removes this refusal.
+
+Related: the C++ validator also refuses `use_fast_paged_kv_desc` together with
+`use_k_hbm_direct` or `use_v_hbm_direct`, with the text Python's validator gains
+in the same fix; until then Python fails later, while building the kernel.
 
 ---
 
@@ -230,7 +273,7 @@ the provider can express.
 The gfx942 bf16 MLA prefill family has **no C++ twin** of its kernel builder,
 spec, or dispatch selector; it is built and selected in Python only. This
 follows the gfx942/gfx950 `attention_dense` family, which also ships without a
-C++ builder mirror (§8).
+C++ builder mirror (§7).
 
 **What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
 against the Python lowerer is checked on every MLA golden case at every
@@ -244,46 +287,7 @@ mirrors; until then, keep emission changes gated by the two tests above.
 
 ---
 
-## 7. Unified attention LSE output (`emit_lse`) — not requestable from C
-
-**Subsystem:** `instances/common/attention_unified_selectors.cpp` (and its
-header), `rocke_unified_attn_problem_t`
-
-The C engine builds every LSE-on unified attention kernel byte-identically to
-Python: the split-KV reduce (gfx942, gfx950) and the default tiled 2D builders
-(gfx942, gfx950, including the gfx950 `fastkv_regp` wrapper). They share
-`include/rocke/instance_lse_store_internal.h`, the C twin of
-`kernels/common/_lse_store.py`. The parity emitters build LSE-on configs for
-each store site (`gfx9{42,50}_attention_tiled_2d_emit`, the gfx950
-`_fastkv_regp_emit`, `gfx9{42,50}_attention_tiled_3d_emit`), so
-`check_byte_identity` gates them.
-
-What is still Python-only is *asking* for LSE: the request side.
-
-| What's missing | Where |
-|---|---|
-| `emit_lse` on the unified problem, the `_reject_lse` support gate, and the gfx942 4-warp cohort exclusion (`library/kernels/common/attention_unified.py`: `_gfx942_4warp_eligible` is false under LSE, so the D256 bf16 and D128 sliding-window cohorts take the default 2D builder) | `rocke_unified_attn_problem_t`; the C selectors have no support gates yet, and `d256_gfx942_fast` (`attention_unified_selectors.cpp`) has no LSE clause. No C selector sets `emit_lse`, so a C-selected spec is always LSE-off and C output is unaffected |
-
-Out of scope here: the gfx950 tiled 2D C twin has no additive-bias params at
-all (the Python builder's `use_additive_bias` has no field on the C spec), so
-additive bias + LSE is built by Python only. That belongs to the additive-bias
-gap (5).
-
-**Why deferred:** the C entry points take selector output, and no C caller
-requests LSE today; the Python host and dispatcher are the only request path.
-
-**What closes it:** an `emit_lse` field on `rocke_unified_attn_problem_t`, the
-support-gate refusals mirrored into the C selectors, `!emit_lse` mirrored into
-`d256_gfx942_fast` (without it the C selector would keep the 4-warp cohort's
-tile size for an LSE request while Python picks the default builder's spec),
-and selector parity cases with LSE on.
-
-**Sign-off:** avirgoel (owner), 2026-10-20 (reduce, Python-only); 2026-10-28
-(reduce and tiled 2D kernels mirrored in C; request side remains).
-
----
-
-## 8. Dense attention prefill (`attention_dense`) — Python-only kernel builder
+## 7. Dense attention prefill (`attention_dense`) — Python-only kernel builder
 
 **Subsystem:** `library/kernels/common/attention_dense_spec.py`,
 `library/kernels/common/attention_dense_decode.py`,
@@ -291,23 +295,27 @@ and selector parity cases with LSE on.
 `library/dispatch/attention/`
 
 The gfx942 / gfx950 dense prefill family has **no C++ twin** of its kernel
-builder, spec, or dispatch selector; it is built and selected in Python only.
-`grep -r attention_dense platform/cpp/` returns nothing. §6 already mentions
-this family in passing as precedent for the MLA prefill gap; this entry records
-it in its own right so the family is named debt rather than a subordinate clause.
+builder or dispatch selector; it is built and selected in Python only, and only
+the architecture-neutral base spec has a C twin (`rocke_attention_dense_spec_t`,
+`platform/cpp/include/rocke/instance_attention_dense_spec.h`).
+`grep -r build_attention_dense platform/cpp/ library/cpp/` returns nothing. §6
+already mentions this family in passing as precedent for the MLA prefill gap;
+this entry records it in its own right so the family is named debt rather than a
+subordinate clause.
 
 | What's missing | Where |
 |---|---|
 | A C builder for `build_attention_dense` | `cpp/instances/gfx9{42,50}/`; only `attention_tiled_2d` and `attention_tiled_3d` are ported |
-| A C twin of `AttentionDenseSpec` / `Gfx9{42,50}AttentionDenseSpec`, including the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | no `rocke_attention_dense_spec_t` exists |
+| A C twin of `Gfx9{42,50}AttentionDenseSpec`, including the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | `rocke_attention_dense_spec_t` mirrors only the shared base `AttentionDenseSpec` (validation, decodes, kernel name, preflight); the arch subclasses and these three properties have no C twin |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
-| The runtime-shape kernarg ABI (`attention_dense_signature`, `attention_dense_runtime_args`) | Python only; the hipDNN provider packs these kernargs from its own C++ pack, not from a rocke C++ spec |
+| The kernarg ABI (`attention_dense_signature`, `attention_dense_runtime_args`): the runtime-shape arguments and the twelve trailing `stride_{q,k,v,o}_{batch,head,token}` arguments | Python only; the hipDNN provider packs these kernargs from its own C++ pack, not from a rocke C++ spec. That pack restates the stride names and the host stride predicate (`AttentionDenseStrides.hpp`), and both are pinned to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`). A C builder must emit the same twelve trailing arguments |
 
 **What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
-against the Python lowerer is checked on every dense case at every
-`GOLDEN_FLAVORS` flavor with `ROCKE_CPP_STRICT=1` —  `attention_dense` is a
-member of `_FAMILIES` in
-`library/tests/test_attention_ir_cpp_parity.py::test_attention_ir_cpp_python_byte_identity`.
+against the Python lowerer is checked on every dense case with
+`ROCKE_CPP_STRICT=1`, at the LLVM flavor the process selects (`ROCKE_LLVM_FLAVOR`;
+run it once per flavor) — `attention_dense` is a member of `_FAMILIES` in
+`library/tests/test_attention_ir_cpp_parity.py::test_attention_ir_cpp_python_byte_identity`,
+which needs a built `rocke_engine` and skips without one.
 The Python IR itself is pinned by
 `platform/tests/golden/rocke_representative_ir_sha256/attention_dense.json`. So a change to the
 dense kernel body cannot silently diverge the two engines even without a builder
@@ -323,48 +331,57 @@ cross-engine parity test and the representative golden above.
 
 **Sign-off:** rocKE attention maintainer, 2026-10-30.
 
+## 8. Tiling primitives — Python-only authoring layer
+
+**Subsystem:** `python/rocke/helpers/tiling/` (the fragment verbs, `TileMma`, the MMA catalog
+`traits/data/mma_traits.json` and the backend coverage record `traits/data/backend_coverage.json`)
+
+The tiling package builds kernels in Python only: it has no C++ twin of its verbs, its MMA plan or
+driver, and the C++ engine never reads the catalog or the coverage record.
+
+**What is gated:** the kernels it builds are lowered by both engines. Its MMA and fragment tests
+parametrize over `rocke.tests.engines.ENGINES` and lower each form the package emits with
+`lower_with_engine`: the Python case runs in every lane, and the C++ case, which skips only where the
+`rocke_engine` binding is not built, requires the same IR as the Python engine. They cover 8-bit
+vector loads and LDS accesses, packed sub-byte words, tf32 held as i32, and one single-instruction
+tile for every dense instruction the coverage record classes `issuable`, the family `TileMma`
+drives (`tests/helpers/tiling/mma/test_mma_issuable_pairs.py`). The tensor_transforms tests lower
+with `lower_with_both_engines`, which skips the whole case without the binding. The coverage record
+itself is measured with the Python lowerer at one LLVM flavor.
+
+**What unblocks a C++ twin:** a decision to port the authoring layer; until then, a new form the
+package emits gets a lowering test parametrized over `ENGINES`.
+
 ---
 
-## 9. Unified attention band (`right_bound`, non-causal windows) — Python engine only
+## 9. gfx942 attention band (`right_bound`) — Python engine only
 
-**Subsystem:** `instances/gfx942/attention_tiled_{2d,3d}*`,
-`instances/gfx950/attention_tiled_{2d,3d}*`, `cpp/bindings/rocke_engine_attention.cpp`
+**Subsystem:** `instances/gfx942/attention_tiled_{2d,3d}*`, `cpp/bindings/rocke_engine_attention.cpp`
 
-The attention band generalizes the causal mask to a `[left, right]` diagonal
-window: `causal_top_left` moves the diagonal, `right_bound` sets its right edge
-(`-1` unbounded, `> 0` lookahead), and `sliding_window` with either gives the
-non-causal windows. Only part of it has a C++ twin.
+The attention band generalizes the causal mask to a `[left, right]` diagonal window:
+`causal_top_left` moves the diagonal, `right_bound` sets its right edge (`-1` unbounded, `> 0`
+lookahead), and `sliding_window` with either gives the non-causal windows. The gfx950 C++ twins
+implement the whole band. On gfx942 only part of it has a C++ twin:
 
 | Body | C++ twin | Python only |
 |---|---|---|
 | gfx942 tiled 2D / 3D | `causal_top_left` (with and without `sliding_window`) | `right_bound != 0` and every window it enables |
-| gfx950 tiled 2D / 3D, scalar 2D | — | the whole band, including `causal_top_left` |
 
-The C++ specs carry no `right_bound`, so a C-built kernel is always the
-`right_bound == 0` body. Nothing builds a wrong kernel silently:
+The C spec structs carry `right_bound`, and the gfx942 C builders refuse a non-zero one
+(`gfx942 tiled attention does not implement <band> masks`) rather than build the causal kernel.
+The C++ unified-attention selector forwards the problem's band, so a gfx942 problem with
+`right_bound != 0` is refused by the C engine where the Python engine builds it. The provider
+engines on gfx942 request no band (they serve bottom-right causal only), so Python and C++
+selection agree on every problem the provider can express, and the gate stays green.
 
-- the pybind dict readers `t2d_build`, `t3d_build` and `fkv_build` raise on any
-  `right_bound != 0`;
-- the gfx950 C++ tiled 2D / 3D entry points (and the fastKV register-P wrapper)
-  reject `causal_top_left`.
+**What is gated:** the Python IR of each gfx942 band variant is pinned by representative golden
+cases in [`rocke_ir_parity_harness.py`](../../tests/instances/rocke_ir_parity_harness.py)
+(`attention/gfx942/{2d,3d}_*_{top_left,rb16,rbu,left_only_sw64,two_sided_sw64_rb16}` and the gfx942
+4-warp GQA `*_top_left` cases), and each case asserts the kernel-name tag of the body it pins. The
+`causal_top_left` C++ twin is gated by the `gfx942_attention_tiled_{2d,3d}_emit` parity configs.
 
-[`test_attention_tiled_binding_band_rejects.py`](../../tests/instances/test_attention_tiled_binding_band_rejects.py) pins both
-rejections. The C++ provider cannot request either field, so Python and C++
-selection agree on every problem the provider can express, and the gate stays
-green.
-
-**What is gated:** the Python IR of each band variant is pinned by representative
-golden cases in [`rocke_ir_parity_harness.py`](../../tests/instances/rocke_ir_parity_harness.py) (`attention/gfx942/{2d,3d}_*_{top_left,rb16,rbu,left_only_sw64,two_sided_sw64_rb16}`,
-the gfx950 `2d_*`, `3d_*` and `scalar2d_*` band cases, and the gfx942 4-warp GQA
-`*_top_left` cases), and each case asserts the kernel-name tag of the body it
-pins.
-
-**What closes it:** a `right_bound` field on the C tiled 2D / 3D spec structs and
-the band body (row band, K-tile range, empty-row handling) ported into the gfx942
-and gfx950 C++ twins, the gfx950 `causal_top_left` twin, the binding readers
-switched from rejecting to forwarding the field, and band configs added to the
-`gfx9{42,50}_attention_tiled_{2d,3d}_emit` parity emitters so
-`check_byte_identity` gates them. This is a tracked follow-up.
+**What closes it:** the band body (row band, K-tile range, empty-row handling) ported into the gfx942
+C++ twins and the C validators switched from refusing to building `right_bound`.
 
 ---
 

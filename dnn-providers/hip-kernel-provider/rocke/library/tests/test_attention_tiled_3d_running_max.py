@@ -29,10 +29,10 @@ as the Python ones for these specs.
 
 from __future__ import annotations
 
+import importlib
 import math
 import os
-from dataclasses import asdict
-from importlib import import_module
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -43,12 +43,14 @@ from dispatch.attention.tuning_specs import (
     make_explicit_attention_3d_specs,
 )
 from kernels.common import attention_unified as au
-from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from kernels.common.attention_split_kv_reduce import reduce_max_segments
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.sdpa_reference import sdpa_reference
 from rocke.runtime.hip_module import Runtime, get_device_arch, get_device_num_cus
 from rocke.runtime.host_buffers import as_u8_buffer
 from rocke.runtime.launcher import DeviceMem
+
+from ._tiled_3d_binding_ir import lower_like_tiled_3d_binding
 
 HEAD_SIZE = 128
 NUM_QUERY_HEADS = 16
@@ -129,6 +131,30 @@ def _decode_inputs(kv_len, hot, hot_token=0):
     return q, _bf16(k), _bf16(v)
 
 
+def _uniform_ramp_inputs(kv_len):
+    """Decode inputs with every key's logit alike (K all zero: each of ``kv_len``
+    keys gets the same 1/kv_len softmax weight) and V a ramp from -4 to 4 across
+    the token axis, so the correct output is the ramp's mean, 0. A reduce that
+    drops, zeroes or mis-weights any one segment's partial sum then averages a
+    different sub-range of a monotonic signal, which is detectably not 0 (every
+    one-of-{2,4,8}-segments drop or zero-out case clears this test's tolerance
+    several times over). A single dominant key, as ``_decode_inputs``'s ``hot``
+    is, leaves most segments carrying negligible weight, so dropping one of
+    them would barely move the output and this check would not catch it.
+
+    Channel 0 of V is the constant 1 instead, so its correct output is 1. A
+    zero-mean ramp alone cannot tell a correct reduce from one that writes
+    zeros or skips the final 1/sum normalization (equal weights on a zero-mean
+    signal sum to 0 either way); the constant channel can. The other channels
+    keep the ramp and its expected 0, where ``ATOL`` alone bounds the error."""
+    q = np.ones((1, NUM_QUERY_HEADS, HEAD_SIZE), np.float32)
+    k = np.zeros((NUM_KV_HEADS, kv_len, HEAD_SIZE), np.float32)
+    ramp = np.linspace(-4.0, 4.0, kv_len, dtype=np.float32)
+    v = np.broadcast_to(ramp[None, :, None], (NUM_KV_HEADS, kv_len, HEAD_SIZE)).copy()
+    v[..., 0] = 1.0
+    return q, _bf16(k), _bf16(v)
+
+
 def _device(array):
     """A device copy of ``array``."""
     array = np.ascontiguousarray(array)
@@ -206,6 +232,7 @@ def _attention(problem, arch, q, k, v, *, tuning_spec=None, sinks=None):
         "num_seqs": 1,
         "block_table_stride": blocks,
         "qq_bias_stride_0": 0,
+        **au._runtime_kernarg_values(problem),
     }
     reduce_values = {
         "output_ptr": out,
@@ -213,6 +240,7 @@ def _attention(problem, arch, q, k, v, *, tuning_spec=None, sinks=None):
         "segm_max_ptr": segm_max,
         "segm_expsum_ptr": segm_expsum,
         "seq_lens_ptr": seq_lens,
+        **au._runtime_kernarg_values(problem),
     }
     # The launch fences the stream, so ``out`` is complete when it returns.
     au._launch_3d_pipeline(
@@ -334,6 +362,38 @@ def test_decode_sink(gpu):
     _assert_close(out, _reference(q, k, v, sinks))
 
 
+# The (segment, reduce) pair hkp_pack ships: the module predicate gates it, and
+# its reduce half is the shared split-KV reduce predicate
+# (``supports_split_kv_reduce``, via the arch's ``supports_tiled_reduce_spec``).
+# The launch runs exactly that pair, so the numeric check covers what the
+# predicate admits; the same reduce one segment past the arch's LDS cap, or
+# with heads that do not group evenly, is refused.
+@pytest.mark.gpu
+@pytest.mark.parametrize("num_segments", [2, 4, 8], ids=["seg2", "seg4", "seg8"])
+def test_shipped_module_pair_numeric(gpu, num_segments):
+    arch, num_cus = gpu
+    module = importlib.import_module(f"kernels.{arch}.attention_tiled_3d")
+    kv_len = 4096
+    problem = _problem(num_cus, q_len=1, kv_len=kv_len)
+    spec = _explicit_spec(problem, arch, num_segments)
+    segment, reduce = spec.kernel_spec, spec.reduce_spec
+    assert reduce == module.reduce_spec_for(segment)
+    assert module.supports_tiled_reduce_spec(reduce, arch=arch) == (True, "supported")
+    ok, why = module.supports_unified_attention_3d_tiled_module(segment, arch=arch)
+    assert ok, why
+
+    over_cap = replace(reduce, num_segments=reduce_max_segments(arch) + 1)
+    ok, why = module.supports_tiled_reduce_spec(over_cap, arch=arch)
+    assert not ok and "LDS" in why, why
+    ungrouped = replace(reduce, num_query_heads=12, num_kv_heads=8)
+    ok, why = module.supports_tiled_reduce_spec(ungrouped, arch=arch)
+    assert not ok and "divisible" in why, why
+
+    q, k, v = _uniform_ramp_inputs(kv_len)
+    out = _attention(problem, arch, q, k, v, tuning_spec=spec)
+    _assert_close(out, _reference(q, k, v))
+
+
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 @pytest.mark.parametrize(
     "q_len, kv_len, num_segments, use_sinks",
@@ -346,15 +406,6 @@ def test_native_builder_matches_python(arch, q_len, kv_len, num_segments, use_si
     # The explicit specs do not depend on the CU count.
     problem = _problem(1, q_len=q_len, kv_len=kv_len, use_sinks=use_sinks)
     spec = _explicit_spec(problem, arch, num_segments)
-    module = import_module(f"kernels.{arch}.attention_tiled_3d")
-    expected = _lower_kernel_to_llvm_python(
-        module.build_unified_attention_3d_tiled(spec.kernel_spec, arch=arch), arch=arch
-    )
-    if arch == "gfx950":
-        # The gfx950 binding lowers the reduce kernel after the segment kernel.
-        expected += _lower_kernel_to_llvm_python(
-            module.build_unified_attention_reduce_tiled(spec.reduce_spec, arch=arch),
-            arch=arch,
-        )
+    expected = lower_like_tiled_3d_binding(spec.kernel_spec, arch)
     lower = getattr(engine, f"{arch}_attention_tiled_3d_lower_llvm")
     assert lower(asdict(spec.kernel_spec), arch) == expected

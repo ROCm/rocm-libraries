@@ -101,7 +101,7 @@ void rocke_gfx942_attention_tiled_3d_emit_loop_init(
         rocke_value_t* qh_mul = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, cfg->NQK));
         rocke_value_t* qh_mod = rocke_b_mod(b, ctx->lane_col, rocke_b_const_i32(b, cfg->NQK));
         rocke_value_t* qh = rocke_b_add(b, qh_mul, qh_mod);
-        rocke_value_t* qh_in = rocke_b_cmp_lt(b, qh, rocke_b_const_i32(b, cfg->NUM_QH));
+        rocke_value_t* qh_in = rocke_b_cmp_lt(b, qh, ctx->num_qh_p);
         rocke_value_t* sink_h = rocke_b_global_load(b, ctx->sinks, qh, dtype, 2);
         rocke_value_t* sink_f = rocke_b_fmul(b, rocke_b_cast_to_f32(b, sink_h), ctx->rcp_ln2);
         rocke_value_t* sink_with_mask = rocke_b_select(b, qh_in, sink_f, ctx->neg_inf);
@@ -223,7 +223,7 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
         qh_mod = rocke_b_mod(b, ctx->lane_col, rocke_b_const_i32(b, cfg->NQK));
         ctx->row_qh = rocke_b_add(b, qh_mul, qh_mod);
         ok_a = rocke_b_cmp_lt(b, ctx->row_qp, ctx->cur_batch_q_len);
-        ok_b = rocke_b_cmp_lt(b, ctx->row_qh, rocke_b_const_i32(b, cfg->NUM_QH));
+        ok_b = rocke_b_cmp_lt(b, ctx->row_qh, ctx->num_qh_p);
         ctx->row_ok = rocke_b_land(b, ok_a, ok_b);
         /* Padding rows past BLOCK_Q*NQK alias the next q-block: no store. */
         if(cfg->BLOCK_Q * cfg->NQK < cfg->BLOCK_M)
@@ -236,8 +236,7 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
         ctx->row_alibi = NULL;
         if(cfg->USE_ALIBI)
         {
-            rocke_value_t* qh_ok
-                = rocke_b_cmp_lt(b, ctx->row_qh, rocke_b_const_i32(b, cfg->NUM_QH));
+            rocke_value_t* qh_ok = rocke_b_cmp_lt(b, ctx->row_qh, ctx->num_qh_p);
             ctx->row_alibi = rocke_b_masked_global_load(
                 b, ctx->alibi_slopes_ptr, ctx->row_qh, qh_ok, rocke_b_const_f32(b, 0.0), f32, 4);
         }
@@ -303,6 +302,15 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
         rocke_value_t* nxt_page_id = NULL;
         rocke_value_t* nxt_page_id_window = NULL;
         rocke_value_t** S_n;
+        /* fp8 K/V: this tile's V and the next tile's K chunks. */
+        rocke_value_t* v_fp8_voff[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* v_fp8_row[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* v_fp8_col[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* v_fp8_loaded[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* k_fp8_voff[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* k_fp8_row[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* k_fp8_col[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
+        rocke_value_t* k_fp8_loaded[ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS];
         rocke_value_t* m_new;
         rocke_value_t* m_safe;
         rocke_value_t* l_local;
@@ -360,6 +368,15 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
                 ctx, page_id_window, safe_next_tile);
         }
 
+        if(cfg->KV_FP8)
+        {
+            /* The offsets, and so the page lookups, ahead of QK: they overlap it. */
+            rocke_gfx942_attention_tiled_3d_fp8_chunk_offsets(
+                ctx, kv_tile_iv, v_fp8_voff, v_fp8_row, v_fp8_col);
+            rocke_gfx942_attention_tiled_3d_fp8_chunk_offsets(
+                ctx, safe_next_tile, k_fp8_voff, k_fp8_row, k_fp8_col);
+        }
+
         /* ---------------- QK: S^T = K Q^T (16x16x16, K-step 16) ---------------- */
         for(n = 0; n < cfg->QK_N_TILES; n++)
         {
@@ -381,8 +398,23 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
             S_n[n] = acc_v;
         }
 
-        rocke_gfx942_attention_tiled_3d_issue_v(ctx, kv_tile_iv, v_buf, cur_page_id);
-        rocke_gfx942_attention_tiled_3d_issue_k(ctx, safe_next_tile, nxt_buf, nxt_page_id);
+        if(cfg->KV_FP8)
+        {
+            /* This tile's V and the next tile's K loads all in flight before any dequant. */
+            rocke_gfx942_attention_tiled_3d_issue_fp8_loads(ctx, true, v_fp8_voff, v_fp8_loaded);
+            rocke_gfx942_attention_tiled_3d_issue_fp8_loads(ctx, false, k_fp8_voff, k_fp8_loaded);
+            rocke_gfx942_attention_tiled_3d_store_fp8_dequant(
+                ctx, true, v_fp8_loaded, v_fp8_row, v_fp8_col, v_buf);
+            rocke_gfx942_attention_tiled_3d_store_fp8_dequant(
+                ctx, false, k_fp8_loaded, k_fp8_row, k_fp8_col, nxt_buf);
+            rocke_gfx942_attention_tiled_3d_zero_fp8_v_rows_past_sequence(
+                ctx, v_fp8_row, v_fp8_col, v_buf, kv_tile_iv);
+        }
+        else
+        {
+            rocke_gfx942_attention_tiled_3d_issue_v(ctx, kv_tile_iv, v_buf, cur_page_id);
+            rocke_gfx942_attention_tiled_3d_issue_k(ctx, safe_next_tile, nxt_buf, nxt_page_id);
+        }
         if(cfg->WAVE_PAGE_ID_LOAD)
         {
             nxt_page_id_window = rocke_gfx942_attention_tiled_3d_refill_page_id_window(
@@ -430,9 +462,8 @@ void rocke_gfx942_attention_tiled_3d_emit_softmax_loop(
                 if(cfg->USE_QQ_BIAS)
                 {
                     rocke_value_t* krp = rocke_b_sub(b, col_abs, ctx->context_len);
-                    /* Sequence the two compares explicitly: C++ leaves function
-                     * argument evaluation order unspecified, and the Python
-                     * twin emits cmp_ge before cmp_lt. */
+                    /* Python emits cmp_ge before cmp_lt; bind in order so C's
+                     * argument evaluation order cannot swap the two. */
                     rocke_value_t* krp_ge = rocke_b_cmp_ge(b, krp, rocke_b_const_i32(b, 0));
                     rocke_value_t* krp_lt = rocke_b_cmp_lt(b, krp, ctx->qq_bias_stride0_p);
                     rocke_value_t* krp_ok = rocke_b_land(b, krp_ge, krp_lt);

@@ -3,7 +3,7 @@
  *
  * rocke/instance_gfx942_attention_tiled_3d_internal.h -- PRIVATE shared state +
  * phase-function contract for the C99 port of the gfx942 narrow-atom tiled
- * split-KV 3D attention kernels (rocke/instances/gfx942/attention_tiled_3d.py):
+ * split-KV 3D attention kernels (library/kernels/gfx942/attention_tiled_3d.py):
  *
  *   build_unified_attention_3d_tiled       lines 234-969  (segment kernel)
  *   build_unified_attention_reduce_tiled   lines 1002-1133 (reduce kernel)
@@ -12,7 +12,7 @@
  *   plus the closured load issuers threaded inside the body:
  *     _issue_k_load / _issue_v_load        lines 604-632   (1-DWORD async DMA)
  *     _issue_wide_load                     lines 645-658   (opt b128 sync feed)
- *     _issue_fp8_dequant_loads             lines 669-701   (fp8 -> dtype -> LDS)
+ *     _fp8_chunk_offsets .. _zero_fp8_v_rows_past_sequence   (fp8 -> dtype -> LDS)
  *     _issue_k / _issue_v                  lines 705-719   (dispatch by KV mode)
  *
  * WHY THIS HEADER EXISTS.
@@ -22,7 +22,7 @@
  *   constants / LDS allocs / paged-KV descriptor, (c) closes over a pile of
  *   geometry + the K/V LDS bases + the paged-KV descriptor inside FOUR nested
  *   load-issuer closures (_issue_k_load / _issue_wide_load /
- *   _issue_fp8_dequant_loads + the _issue_k/_issue_v dispatchers) and the
+ *   the fp8 K/V helpers + the _issue_k/_issue_v dispatchers) and the
  *   per-N _strided_v_b_operand closure, (d) runs the online-softmax scf.for over
  *   [tile_start, tile_end) threading those closures, and (e) emits the early-out
  *   zero-fill block + the guarded segment-workspace epilogue.
@@ -57,6 +57,9 @@
  */
 #ifndef ROCKE_INSTANCE_GFX942_ATTENTION_TILED_3D_INTERNAL_H
 #define ROCKE_INSTANCE_GFX942_ATTENTION_TILED_3D_INTERNAL_H
+
+/* Bound of fp8_chunks_per_thread: the fp8 loader keeps a tile's loads in arrays of this size. */
+#define ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS 64
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -122,7 +125,6 @@ typedef struct rocke_gfx942_attn_tiled_3d_config
     bool Q_IN_V_SLOT; /* HD == 192 && T >= BLOCK_M: stage Q through V_lds */
 
     int THREADS; /* 64 */
-    int binary_search_iters; /* spec.binary_search_iters */
 
     /* ---- async / wide / fp8 KV feed geometry (lines 549-667) ---- */
     int ASYNC_LDS_DWORDS; /* 1 */
@@ -226,6 +228,10 @@ typedef struct rocke_gfx942_attention_tiled_3d_build_ctx
     rocke_value_t* num_seqs_p; /* I32 num_seqs                                */
     rocke_value_t* bt_stride_p; /* I32 block_table_stride                      */
     rocke_value_t* qq_bias_stride0_p; /* I32 qq_bias_stride_0                        */
+    /* RUNTIME_KERNARG_FIELDS params, in declaration order. */
+    rocke_value_t* num_qh_p; /* I32 num_query_heads                         */
+    rocke_value_t* num_kv_p; /* I32 num_kv_heads                            */
+    rocke_value_t* sliding_window_p; /* I32 sliding_window                    */
 
     /* ---------- grid ids + thread (lines 331-334) ---------- */
     rocke_value_t* q_block_global_idx; /* block_id_x()                              */
@@ -258,7 +264,7 @@ typedef struct rocke_gfx942_attention_tiled_3d_build_ctx
     rocke_value_t* one_f; /* const_f32(1.0)                            */
     rocke_value_t* rcp_ln2; /* const_f32(1.4426950408889634)             */
     rocke_value_t* qk_scale; /* scale_p * rcp_ln2                         */
-    rocke_value_t* sw_const; /* const_i32(SLIDING_WINDOW)                 */
+    rocke_value_t* sw_const; /* sliding_window_p                          */
     rocke_value_t* z8; /* zero_vec(dtype, 8)                        */
 
     /* ---------- lane decode (lines 482-483) ---------- */
@@ -281,6 +287,8 @@ typedef struct rocke_gfx942_attention_tiled_3d_build_ctx
     rocke_value_t* big_bytes; /* const_i32(0x7FFF0000)                     */
     rocke_value_t* key_rsrc; /* buffer_rsrc(key, big_bytes)               */
     rocke_value_t* value_rsrc; /* buffer_rsrc(value, big_bytes)             */
+    rocke_value_t* kv_stride_tok_b; /* num_kv_p * HD * KV_BYTES                */
+    rocke_value_t* kv_stride_blk_b; /* kv_stride_tok_b * BS                    */
     rocke_value_t* lane_half_base; /* tid * HALVES_PER_LANE                     */
     rocke_value_t* K_lds_addr; /* smem_addr_of(K_lds)                       */
     rocke_value_t* V_lds_addr; /* smem_addr_of(V_lds)                       */
@@ -321,6 +329,7 @@ typedef struct rocke_gfx942_attention_tiled_3d_build_ctx
     rocke_value_t* seg_max; /* F32* readonly                             */
     rocke_value_t* seg_l; /* F32* readonly (segm_expsum)               */
     rocke_value_t* red_seq_lens; /* I32* readonly (_seq_lens, unused body)    */
+    rocke_value_t* red_num_qh_p; /* I32 num_query_heads (RUNTIME_KERNARG_FIELDS) */
     rocke_value_t* red_lse; /* F32* noalias writeonly (lse_ptr); NULL unless emit_lse */
 
     /* ---------- grid ids (lines 1032-1034) ---------- */
@@ -403,8 +412,8 @@ rocke_value_t*
     rocke_gfx942_attention_tiled_3d_tile_base(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
                                               rocke_value_t* page_id,
                                               rocke_value_t* kv_tile_idx,
-                                              int page_stride,
-                                              int token_stride);
+                                              rocke_value_t* page_stride,
+                                              rocke_value_t* token_stride);
 
 /* _load_page_id_window(rel_page): lane l loads the id of the segment's page
  * rel_page + l (0 past the sequence's last page). */
@@ -445,12 +454,34 @@ void rocke_gfx942_attention_tiled_3d_issue_wide_load(
     rocke_value_t* kv_tile_idx,
     rocke_value_t* buf_idx,
     rocke_value_t* page_id); /* 645-658 */
-/* _issue_fp8_dequant_loads(..., lds_token): is_value selects K/V + scale.      */
-void rocke_gfx942_attention_tiled_3d_issue_fp8_dequant_loads(
+/* fp8 K/V, split so the KV loop can place each part: _fp8_chunk_offsets (incl.
+ * the page lookup), _issue_fp8_loads, _store_fp8_dequant (is_value selects
+ * K/V + scale), _zero_fp8_v_rows_past_sequence. Arrays hold
+ * fp8_chunks_per_thread (<= ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS) entries.      */
+void rocke_gfx942_attention_tiled_3d_fp8_chunk_offsets(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    rocke_value_t* kv_tile_idx,
+    rocke_value_t** voff,
+    rocke_value_t** row,
+    rocke_value_t** col);
+void rocke_gfx942_attention_tiled_3d_issue_fp8_loads(
     rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
     bool is_value,
-    rocke_value_t* kv_tile_idx,
-    rocke_value_t* buf_idx); /* 669-701 */
+    rocke_value_t* const* voff,
+    rocke_value_t** loaded);
+void rocke_gfx942_attention_tiled_3d_store_fp8_dequant(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    bool is_value,
+    rocke_value_t* const* loaded,
+    rocke_value_t* const* loaded_row,
+    rocke_value_t* const* loaded_col,
+    rocke_value_t* buf_idx);
+void rocke_gfx942_attention_tiled_3d_zero_fp8_v_rows_past_sequence(
+    rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
+    rocke_value_t* const* row,
+    rocke_value_t* const* col,
+    rocke_value_t* buf_idx,
+    rocke_value_t* kv_tile_idx);
 void rocke_gfx942_attention_tiled_3d_issue_k(rocke_gfx942_attention_tiled_3d_build_ctx_t* ctx,
                                              rocke_value_t* tile_idx,
                                              rocke_value_t* buf_idx,

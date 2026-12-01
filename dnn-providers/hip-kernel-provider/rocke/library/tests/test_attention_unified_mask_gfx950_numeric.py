@@ -23,18 +23,12 @@ import dataclasses
 
 import pytest
 
+from _gpu_gate import requires_gpu
+
 torch = pytest.importorskip("torch", reason="ROCm torch required")
 
 
-def _gpu_ready() -> bool:
-    if not torch.cuda.is_available():
-        return False
-    return "gfx950" in torch.cuda.get_device_properties(0).gcnArchName.lower()
-
-
-requires_gfx950_gpu = pytest.mark.skipif(
-    not _gpu_ready(), reason="needs a gfx950 GPU with ROCm torch"
-)
+requires_gfx950_gpu = requires_gpu("gfx950")
 
 requires_any_gpu = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="needs a GPU with ROCm torch"
@@ -155,7 +149,11 @@ class TestDispatchedMixedCohort:
     ):
         import dataclasses
 
-        from dispatch.attention import AttentionRequest, _problem, dispatch_attention
+        from dispatch.attention import (
+            AttentionRequest,
+            attention_problem,
+            dispatch_attention,
+        )
         from kernels import run_unified_attention_torch
 
         P = _harness()
@@ -186,7 +184,7 @@ class TestDispatchedMixedCohort:
             **request_kw,
         )
         assert req.seqlen_q == req.seqlen_k == 700, "the maxima must be equal"
-        problem = _problem(req)
+        problem = attention_problem(req)
         assert dispatch_attention(req).spec.causal_top_left
         assert problem.causal_top_left == band["causal_top_left"]
         assert problem.right_bound == band["right_bound"]

@@ -35,6 +35,11 @@ from dispatch.attention import (
     iter_registered_attention_combos,
     tuning_spec_with_knobs,
 )
+from dispatch.attention.gfx942_dense import tuned_base_spec
+from kernels.common._attention_dense_strides import (
+    DENSE_STRIDE_NAMES,
+    packed_launch_strides,
+)
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec,
     attention_dense_cache_key,
@@ -50,6 +55,14 @@ from rocke.helpers.magic_division import calculate_magic_numbers
 
 _NAME = "attention_gfx942_dense"
 _SPEC_ID = "gfx942_dense"
+# Every gfx942 dense candidate, (name, spec_id): all opt-in, all priority 3.
+_VARIANTS = (
+    (_NAME, _SPEC_ID),
+    ("attention_gfx942_dense_qbminor", "gfx942_dense_qbminor"),
+    ("attention_gfx942_dense_persist_aot", "gfx942_dense_persist_aot"),
+    ("attention_gfx942_dense_btminor_aot", "gfx942_dense_btminor_aot"),
+    ("attention_gfx942_dense_hqswz_aot", "gfx942_dense_hqswz_aot"),
+)
 
 
 def _req(**kw) -> AttentionRequest:
@@ -89,8 +102,8 @@ def _spec(req: AttentionRequest, **knobs) -> Gfx942AttentionDenseSpec:
     return attention_tuning_spec(req, _SPEC_ID).kernel_spec
 
 
-def _candidate():
-    return next(c for c in attention_candidates() if c.name == _NAME)
+def _candidate(name: str = _NAME):
+    return next(c for c in attention_candidates() if c.name == name)
 
 
 class _Gfx942Arch:
@@ -107,68 +120,92 @@ class _Gfx942Arch:
 
 class TestGfx942DenseRegistration(unittest.TestCase):
     def test_candidate_is_registered(self):
-        self.assertIn(_NAME, [c.name for c in attention_candidates()])
+        """A new gfx942 dense candidate must join _VARIANTS, or the opt-in tests
+        below never see it."""
+        registered = {
+            c.name
+            for c in attention_candidates()
+            if c.algorithm == "attention_dense" and c.name.startswith(_NAME)
+        }
+        self.assertEqual(registered, {name for name, _ in _VARIANTS})
 
     def test_spec_id_and_algorithm(self):
-        c = _candidate()
-        self.assertEqual(c.spec_id, _SPEC_ID)
-        self.assertEqual(c.algorithm, "attention_dense")
-        self.assertTrue(c.opt_in)
+        for name, spec_id in _VARIANTS:
+            with self.subTest(spec_id=spec_id):
+                c = _candidate(name)
+                self.assertEqual(c.spec_id, spec_id)
+                self.assertEqual(c.algorithm, "attention_dense")
+                self.assertTrue(c.opt_in)
 
     def test_priority_outranks_every_other_candidate(self):
-        """Documents WHY the opt-in gate matters: nothing else holds this arm back."""
-        c = _candidate()
-        others = [o for o in attention_candidates() if o.name != _NAME]
-        self.assertTrue(all(c.priority <= o.priority for o in others))
+        """Documents WHY the opt-in gate matters: nothing else holds these arms back."""
+        for name, spec_id in _VARIANTS:
+            with self.subTest(spec_id=spec_id):
+                c = _candidate(name)
+                others = [o for o in attention_candidates() if o.name != name]
+                self.assertTrue(all(c.priority <= o.priority for o in others))
 
 
 class TestGfx942DenseOptIn(unittest.TestCase):
     def test_unpinned_requests_never_select_it(self):
         with _Gfx942Arch():
-            for kw in (
-                dict(algorithm="auto", spec_id="auto"),
-                dict(algorithm="auto", spec_id=_SPEC_ID),
-                dict(algorithm="attention_dense", spec_id="auto"),
-            ):
-                with self.subTest(**kw):
-                    ok, why = _candidate().admits(_req(**kw))
-                    self.assertFalse(ok)
-                    self.assertIn("opt-in", why)
+            for name, spec_id in _VARIANTS:
+                for kw in (
+                    dict(algorithm="auto", spec_id="auto"),
+                    dict(algorithm="auto", spec_id=spec_id),
+                    dict(algorithm="attention_dense", spec_id="auto"),
+                ):
+                    with self.subTest(candidate=name, **kw):
+                        ok, why = _candidate(name).admits(_req(**kw))
+                        self.assertFalse(ok)
+                        self.assertIn("opt-in", why)
             routed = dispatch_attention(_req(algorithm="auto", spec_id="auto"))
-            self.assertNotEqual(routed.candidate.name, _NAME)
+            self.assertNotIn(routed.candidate.name, {name for name, _ in _VARIANTS})
 
     def test_routes_on_explicit_pin(self):
         with _Gfx942Arch():
-            r = dispatch_attention(_req())
-            self.assertEqual(r.candidate.name, _NAME)
-            self.assertIsInstance(r.spec, AttentionTuningSpec)
-            self.assertEqual(r.spec.path, "dense")
-            self.assertIsInstance(r.spec.kernel_spec, Gfx942AttentionDenseSpec)
-            self.assertIn("gfx942", r.spec.kernel_name())
-            self.assertNotEqual(r.grid, (0, 0, 0))
+            for name, spec_id in _VARIANTS:
+                with self.subTest(spec_id=spec_id):
+                    r = dispatch_attention(_req(spec_id=spec_id))
+                    self.assertEqual(r.candidate.name, name)
+                    self.assertIsInstance(r.spec, AttentionTuningSpec)
+                    self.assertEqual(r.spec.path, "dense")
+                    self.assertIsInstance(r.spec.kernel_spec, Gfx942AttentionDenseSpec)
+                    self.assertIn("gfx942", r.spec.kernel_name())
+                    self.assertNotEqual(r.grid, (0, 0, 0))
 
     def test_tuning_id_replays_and_unknown_ids_are_refused(self):
         with _Gfx942Arch():
-            req = _req(seqlen_q=8192, seqlen_k=8192)
-            specs = [
-                s
-                for _c, s in islice(
-                    iter_registered_attention_combos(req, candidate_prefix=_NAME), 12
-                )
-            ]
-            for spec in specs:
-                with self.subTest(tuning_id=spec.tuning_id):
-                    got = dispatch_attention(
-                        _req(
-                            seqlen_q=8192,
-                            seqlen_k=8192,
-                            tuning_id=spec.tuning_id,
-                        )
+            for name, spec_id in _VARIANTS:
+                req = _req(spec_id=spec_id, seqlen_q=8192, seqlen_k=8192)
+                # The prefix also matches the longer candidate names; keep this one's.
+                specs = [
+                    s
+                    for _c, s in islice(
+                        (
+                            combo
+                            for combo in iter_registered_attention_combos(
+                                req, candidate_prefix=name
+                            )
+                            if combo[0].name == name
+                        ),
+                        12,
                     )
-                    self.assertEqual(got.spec, spec)
-            ok, why = _candidate().admits(_req(tuning_id="other_wpe2@00"))
-            self.assertFalse(ok)
-            self.assertIn("tuning_id", why)
+                ]
+                with self.subTest(spec_id=spec_id):
+                    self.assertTrue(specs)
+                for spec in specs:
+                    with self.subTest(spec_id=spec_id, tuning_id=spec.tuning_id):
+                        got = dispatch_attention(
+                            dataclasses.replace(req, tuning_id=spec.tuning_id)
+                        )
+                        self.assertEqual(got.spec, spec)
+                with self.subTest(spec_id=spec_id, tuning_id="other_wpe2@00"):
+                    ok, why = _candidate(name).admits(
+                        _req(spec_id=spec_id, tuning_id="other_wpe2@00")
+                    )
+                    self.assertFalse(ok)
+                    self.assertIn("tuning_id", why)
 
 
 class TestGfx942DenseSupportGates(unittest.TestCase):
@@ -362,6 +399,246 @@ class TestGfx942DensePersistent(unittest.TestCase):
             self.assertEqual(persistent.kernel_spec.nonpersist_decode, "auto")
 
 
+class TestGfx942DenseQbMinor(unittest.TestCase):
+    """``gfx942_dense_qbminor`` fixes the grid the hipDNN kernel ingestor launches:
+    one CTA per (query block, query head, batch) at the qb_minor order, unsplit."""
+
+    def test_default_spec_is_the_unsplit_qb_minor_grid(self):
+        with _Gfx942Arch():
+            # Causal MHA at D128 is where the tuned default goes persistent and
+            # auto resolves another block order.
+            for kw in (
+                dict(nhead_q=8, nhead_k=8, seqlen_q=512, seqlen_k=512),
+                dict(hdim_q=64, hdim_v=64),
+                dict(mask_type=0),
+                dict(sliding_window=128),
+            ):
+                with self.subTest(**kw):
+                    req = _req(spec_id="gfx942_dense_qbminor", **kw)
+                    spec = attention_tuning_spec(
+                        req, "gfx942_dense_qbminor"
+                    ).kernel_spec
+                    self.assertFalse(spec.persistent)
+                    self.assertEqual(spec.nonpersist_decode, "qb_minor")
+                    self.assertEqual(spec.kv_segments, 1)
+                    self.assertFalse(spec.window_wave_skip)
+                    self.assertEqual(spec.block_m, 256)
+
+    def test_knob_space_never_leaves_the_grid(self):
+        """Every spec the variant offers launches its default's kind of grid:
+        persistence, the block order and the KV split are scoped out, not merely
+        ignored downstream (block_m stays a knob and sizes the grid)."""
+        with _Gfx942Arch():
+            for kw in (
+                dict(nhead_q=8, nhead_k=8, seqlen_q=512, seqlen_k=512),
+                dict(hdim_q=64, hdim_v=64),
+                dict(sliding_window=512),
+            ):
+                req = _req(spec_id="gfx942_dense_qbminor", **kw)
+                for level in ("production", "full"):
+                    with self.subTest(level=level, **kw):
+                        specs = [
+                            spec.kernel_spec
+                            for candidate, spec in islice(
+                                iter_registered_attention_combos(
+                                    req,
+                                    candidate_prefix="attention_gfx942_dense_qbminor",
+                                    sweep_level=level,
+                                ),
+                                400,
+                            )
+                        ]
+                        self.assertTrue(specs)
+                        self.assertEqual(
+                            {
+                                (s.persistent, s.nonpersist_decode, s.kv_segments)
+                                for s in specs
+                            },
+                            {(False, "qb_minor", 1)},
+                        )
+
+
+class TestGfx942DenseIngestorGrids(unittest.TestCase):
+    """The ``*_aot`` candidates: the other grids the hipDNN kernel ingestor launches,
+    each fixed by its default spec, so its native dispatch can read the grid, decode
+    and CTA count from the descriptor of every spec they offer."""
+
+    _PERSIST = "gfx942_dense_persist_aot"
+    _ORDERS = {
+        "gfx942_dense_btminor_aot": "bt_hkv_minor",
+        "gfx942_dense_hqswz_aot": "hq_minor_swz",
+    }
+    _RUNTIME_DECODES = {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"}
+
+    def _specs(self, spec_id, level, **kw):
+        req = _req(
+            spec_id=spec_id, nhead_q=8, nhead_k=8, seqlen_q=512, seqlen_k=512, **kw
+        )
+        name = next(c.name for c in attention_candidates() if c.spec_id == spec_id)
+        return [
+            spec.kernel_spec
+            for candidate, spec in islice(
+                iter_registered_attention_combos(
+                    req, candidate_prefix=name, sweep_level=level
+                ),
+                400,
+            )
+        ]
+
+    def test_persistent_space_holds_explicit_decodes_at_304_ctas(self):
+        """Every spec is on the persistent grid at NP 304 with a decode the native
+        dispatch can pass fast-division kernargs for: never ``auto`` (it resolves
+        from the build shape) and never the shape-derived ``work`` CTA count."""
+        with _Gfx942Arch():
+            for kw in (
+                dict(),
+                dict(mask_type=0),
+                dict(sliding_window=128),
+                dict(sliding_window=1024),
+                dict(dtype="fp16"),
+                dict(emit_lse=True),
+            ):
+                for level in ("production", "full"):
+                    with self.subTest(level=level, **kw):
+                        specs = self._specs(self._PERSIST, level, **kw)
+                        self.assertTrue(specs)
+                        self.assertEqual(
+                            {
+                                (s.persistent, s.num_persistent, s.nonpersist_decode)
+                                for s in specs
+                            },
+                            {(True, 304, "qb_minor")},
+                        )
+                        self.assertLessEqual(
+                            {s.persist_decode for s in specs}, self._RUNTIME_DECODES
+                        )
+                        self.assertEqual({s.kv_segments for s in specs}, {1})
+
+    def test_persistent_default_pins_what_auto_resolves_to(self):
+        """Pinning names the same binary and symbol as ``auto`` at the build shape."""
+        with _Gfx942Arch():
+            for kw, decode in (
+                (dict(), "bt_hkv_minor"),
+                (dict(mask_type=0), "qb_major"),
+                (dict(sliding_window=128), "qb_major"),
+                (dict(sliding_window=512), "bt_hkv_minor"),
+            ):
+                with self.subTest(**kw):
+                    req = _req(
+                        spec_id=self._PERSIST,
+                        nhead_q=8,
+                        nhead_k=8,
+                        seqlen_q=512,
+                        seqlen_k=512,
+                        **kw,
+                    )
+                    spec = attention_tuning_spec(req, self._PERSIST).kernel_spec
+                    self.assertEqual(spec.persist_decode, decode)
+                    auto = dataclasses.replace(spec, persist_decode="auto")
+                    self.assertEqual(auto.resolved_persist_decode, decode)
+                    self.assertEqual(auto.kernel_name(), spec.kernel_name())
+                    self.assertEqual(
+                        attention_dense_cache_key(auto, arch="gfx942"),
+                        attention_dense_cache_key(spec, arch="gfx942"),
+                    )
+
+    def test_chunked_bottom_right_keeps_every_grid(self):
+        """A short bottom-right chunk is where the tuned default splits KV, which
+        turns its grid non-persistent; no ingestor grid may follow it."""
+        chunk = {
+            "nhead_q": 8,
+            "nhead_k": 8,
+            "seqlen_q": 512,
+            "seqlen_k": 2048,
+            "mask_type": AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        }
+        with _Gfx942Arch():
+            # The default spec itself too: the tuned config re-picks the grid.
+            for tuned in (tuned_base_spec(_req(**chunk)), _spec(_req(**chunk))):
+                self.assertGreater(tuned.kv_segments, 1)
+                self.assertFalse(tuned.persistent)
+            grids = {
+                self._PERSIST: (True, "qb_minor"),
+                "gfx942_dense_qbminor": (False, "qb_minor"),
+                **{spec_id: (False, order) for spec_id, order in self._ORDERS.items()},
+            }
+            for spec_id, (persistent, order) in grids.items():
+                with self.subTest(spec_id=spec_id):
+                    spec = attention_tuning_spec(
+                        _req(spec_id=spec_id, **chunk), spec_id
+                    ).kernel_spec
+                    self.assertTrue(spec.causal_bottom_right)
+                    self.assertEqual(
+                        (spec.persistent, spec.nonpersist_decode, spec.kv_segments),
+                        (persistent, order, 1),
+                    )
+                    if persistent:
+                        self.assertEqual(spec.num_persistent, 304)
+                        self.assertIn(spec.persist_decode, self._RUNTIME_DECODES)
+
+    def test_persistent_grid_is_d128_only(self):
+        """At D64 the grid measured ahead, so the candidate admits no D64 request."""
+        candidate = next(
+            c for c in attention_candidates() if c.spec_id == self._PERSIST
+        )
+        with _Gfx942Arch():
+            ok, why = candidate.admits(
+                _req(spec_id=self._PERSIST, hdim_q=64, hdim_v=64)
+            )
+        self.assertFalse(ok)
+        self.assertIn("D128 only", why)
+
+    def test_block_order_candidates_offer_their_default_only(self):
+        with _Gfx942Arch():
+            for spec_id, order in self._ORDERS.items():
+                for kw in (dict(), dict(hdim_q=64, hdim_v=64), dict(mask_type=0)):
+                    for level in ("production", "full"):
+                        with self.subTest(spec_id=spec_id, level=level, **kw):
+                            specs = self._specs(spec_id, level, **kw)
+                            self.assertTrue(specs)
+                            self.assertEqual(
+                                {
+                                    (
+                                        s.persistent,
+                                        s.nonpersist_decode,
+                                        s.kv_segments,
+                                        s.block_m,
+                                        s.block_n,
+                                        s.lds_row_pad,
+                                        s.pv_priority,
+                                    )
+                                    for s in specs
+                                },
+                                {(False, order, 1, 256, 64, 8, 0)},
+                            )
+
+    def test_no_ingestor_grid_shares_the_qbminor_prefix(self):
+        """test_knob_space_never_leaves_the_grid selects qbminor by name prefix."""
+        names = [
+            c.name
+            for c in attention_candidates()
+            if c.spec_id in {self._PERSIST, *self._ORDERS}
+        ]
+        self.assertEqual(len(names), 3)
+        for name in names:
+            self.assertFalse(name.startswith("attention_gfx942_dense_qbminor"), name)
+
+    def test_tuned_candidate_still_sweeps_the_cta_count(self):
+        """Only a base that pins its decode scopes num_persistent out."""
+        with _Gfx942Arch():
+            specs = [
+                spec.kernel_spec
+                for candidate, spec in islice(
+                    iter_registered_attention_combos(
+                        _req(), candidate_prefix=_NAME, sweep_level="production"
+                    ),
+                    2000,
+                )
+                if candidate.name == _NAME
+            ]
+        self.assertGreater(len({s.num_persistent for s in specs if s.persistent}), 1)
+
+
 class TestGfx942DenseWavesPerEu(unittest.TestCase):
     def test_shipped_policy_and_knob_override(self):
         self.assertEqual(_spec(_req()).waves_per_eu, 2)
@@ -412,6 +689,7 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
             "num_kv_heads",
         ]
         ptrs_and_scale = ["q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale"]
+        strides = list(DENSE_STRIDE_NAMES)
         shapes = [
             {"batch": b, "nhead_q": hq, "nhead_k": hk}
             for b in (1, 2, 4)
@@ -457,9 +735,13 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
                         )
                         self.assertIn("persist304", name)
                     names = [p["name"] for p in attention_dense_signature(specs[0])]
-                    self.assertEqual(names, ptrs_and_scale + shape_args + tail)
                     self.assertEqual(
-                        names[len(ptrs_and_scale) :],
+                        names, ptrs_and_scale + shape_args + tail + strides
+                    )
+                    # The shape kernargs, then the 12 strides, which are not shape
+                    # kernargs of the spec.
+                    self.assertEqual(
+                        names[len(ptrs_and_scale) : -len(strides)],
                         list(specs[0].runtime_kernarg_fields),
                     )
 
@@ -509,8 +791,9 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
         for i, a in enumerate(name_sets):
             for other in name_sets[i + 1 :]:
                 self.assertFalse(a & other)
+        # No shape params, but every dense body ends with the 12 strides.
         self.assertEqual(
-            [p["name"] for p in gfx950_signature(baked[0])], ptrs_and_scale
+            [p["name"] for p in gfx950_signature(baked[0])], ptrs_and_scale + strides
         )
 
     def test_support_implies_the_dispatched_spec_builds(self):
@@ -572,13 +855,22 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
                         list(spec.runtime_param_fields) + fastdiv_fields,
                     )
 
+                    # The 12 strides close the ABI; they are not shape kernargs.
+                    strides = list(DENSE_STRIDE_NAMES)
                     sig = [p["name"] for p in attention_dense_signature(spec)]
-                    self.assertEqual(sig[5:], list(spec.runtime_kernarg_fields))
+                    self.assertEqual(
+                        sig[5:], list(spec.runtime_kernarg_fields) + strides
+                    )
                     kd = build_attention_dense(spec, arch="gfx942")
                     self.assertEqual([p.name for p in kd.params], sig)
 
                     args = attention_dense_runtime_args(spec)
-                    self.assertEqual(list(args), list(spec.runtime_kernarg_fields))
+                    self.assertEqual(
+                        list(args), list(spec.runtime_kernarg_fields) + strides
+                    )
+                    self.assertEqual(
+                        {f: args[f] for f in strides}, packed_launch_strides(spec)
+                    )
                     for f in spec.runtime_param_fields:
                         self.assertEqual(args[f], getattr(spec, f))
                     nqb = spec.seqlen_q // spec.block_m
@@ -612,7 +904,7 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
             self.assertEqual(spec.runtime_kernarg_fields, spec.runtime_param_fields)
             self.assertEqual(
                 list(attention_dense_runtime_args(spec)),
-                list(spec.runtime_param_fields),
+                list(spec.runtime_param_fields) + list(DENSE_STRIDE_NAMES),
             )
 
     def test_auto_decode_is_keyed_by_its_resolved_order(self):
@@ -762,7 +1054,50 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
 
 
 class TestGfx942SlidingWindow(unittest.TestCase):
-    """Sliding-window pass-through and capability tests, mirroring gfx950's suite."""
+    """Sliding-window pass-through and capability tests, mirroring gfx950's suite.
+    Rows with no key are zeroed by the kernel on gfx942 as on gfx950."""
+
+    @staticmethod
+    def _windowed_spec(seqlen_kv, **kw) -> Gfx942AttentionDenseSpec:
+        """512 query rows at 256/64 tiles under a causal 128-key window."""
+        return Gfx942AttentionDenseSpec(
+            batch=1,
+            seqlen_q=512,
+            seqlen_kv=seqlen_kv,
+            num_query_heads=128,
+            num_kv_heads=8,
+            head_size=128,
+            causal=True,
+            dtype="bf16",
+            sliding_window=128,
+            block_m=256,
+            block_n=64,
+            **kw,
+        )
+
+    def test_supports_accepts_a_window_that_leaves_rows_no_key(self):
+        """Row q keeps keys (q - W, q]; once seqlen_q - seqlen_kv >= W the last rows keep
+        none. The kernel writes 0 for them, so the window is admitted at every
+        seqlen_kv, with or without sinks or the LSE path. 512/256 at 256/64 has its
+        last block start at tile 2 of 4, yet rows from 383 see no key."""
+        for seqlen_kv in (256, 384, 448, 512):
+            for extra in ({}, {"use_sinks": True}, {"emit_lse": True}):
+                with self.subTest(seqlen_kv=seqlen_kv, **extra):
+                    spec = self._windowed_spec(seqlen_kv, **extra)
+                    ok, why = supports_attention_dense(spec, arch="gfx942")
+                    self.assertTrue(ok, why)
+
+    def test_emit_lse_does_not_change_the_tile_of_a_keyless_window(self):
+        """512 rows over 256 keys under a 128-key window leaves rows 383.. keyless. With
+        LSE on or off dispatch must pick the same tile: the narrow-window tile is chosen
+        by what the kernel supports, and keyless rows no longer depend on LSE."""
+        shape = dict(seqlen_q=512, seqlen_k=256, sliding_window=128)
+        with _Gfx942Arch():
+            plain = _spec(_req(**shape))
+            with_lse = _spec(_req(**shape, emit_lse=True))
+        self.assertEqual(
+            (plain.block_m, plain.block_n), (with_lse.block_m, with_lse.block_n)
+        )
 
     def test_sliding_window_zero_by_default(self):
         with _Gfx942Arch():
@@ -889,20 +1224,40 @@ class TestGfx942Sinks(unittest.TestCase):
                         ).name,
                     )
 
-    def test_empty_last_window_admitted_with_and_without_sinks(self):
+    def test_empty_last_window_admitted_and_dispatched(self):
         """Sq > Skv puts the last query block's window past seqlen_kv, a zero-trip
-        KV loop. The band body writes such keyless rows as exact zeros (as on
-        gfx950), so this arm claims it with or without sinks, on both grids."""
+        KV loop on the default grid. The kernel writes 0 for those rows, so this arm
+        claims the shape on both grids, with or without sinks."""
         shape = dict(seqlen_q=1024, seqlen_k=256, sliding_window=128)
         with _Gfx942Arch():
             for persistent in (False, True):
                 knobs = (("persistent", persistent),)
-                for use_sinks in (False, True):
-                    with self.subTest(persistent=persistent, use_sinks=use_sinks):
-                        req = _req(**shape, use_sinks=use_sinks, tuning_knobs=knobs)
+                for sinks in ({}, {"use_sinks": True}):
+                    with self.subTest(persistent=persistent, **sinks):
+                        req = _req(**shape, **sinks, tuning_knobs=knobs)
                         ok, why = _candidate().admits(req)
                         self.assertTrue(ok, why)
                         self.assertEqual(dispatch_attention(req).candidate.name, _NAME)
+
+    def test_window_leaving_rows_keyless_is_admitted(self):
+        """512/256 at 256/64 with a 128-key window: the last block's window starts at
+        key tile 2 of 4, yet rows from 383 see no key. Both dense candidates admit it
+        with or without sinks or the LSE path, because the kernel zeroes those rows."""
+        shape = dict(seqlen_q=512, seqlen_k=256, sliding_window=128)
+        knobs = (("block_m", 256),)
+        by_name = {c.name: c for c in attention_candidates()}
+        with _Gfx942Arch():
+            for name, spec_id in (
+                (_NAME, _SPEC_ID),
+                ("attention_gfx942_dense_qbminor", "gfx942_dense_qbminor"),
+            ):
+                candidate = by_name[name]
+                for extra in ({}, dict(use_sinks=True), dict(emit_lse=True)):
+                    with self.subTest(candidate=name, **extra):
+                        ok, why = candidate.admits(
+                            _req(**shape, spec_id=spec_id, tuning_knobs=knobs, **extra)
+                        )
+                        self.assertTrue(ok, why)
 
     def test_auto_sinks_request_does_not_select_dense(self):
         """Opt-in still holds for sink requests."""

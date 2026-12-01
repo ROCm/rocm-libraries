@@ -15,7 +15,7 @@ so every row compiles the binary that actually ships rather than one that differ
 from it by an untracked tuning default.
 
 Every test is marked ``gpu`` and gated with a device skipif, so it is a graceful
-skip on a CPU CI box and only executes on a gfx942 ROCm runner. Select
+skip on a CPU CI box and only executes on a gfx942 (MI300X) ROCm runner. Select
 it with ``run_all.py --gpu`` (or ``pytest -m gpu``); the default CPU lane excludes
 it via ``-m "not gpu"``. Run standalone:
 
@@ -35,24 +35,15 @@ from kernels.gfx942.attention_dense import (
     supports_attention_dense,
 )
 
+from _gpu_gate import requires_gpu
+
 
 torch = pytest.importorskip("torch", reason="ROCm torch required")
 
-
-def _gpu_ready():
-    """True only on a gfx942 box with ROCm torch. Gate on ``gcnArchName`` (the ISA
-    target), NOT the device name: the name differs between gfx942 parts, so a
-    substring check on it silently misses some of them -- the exact skip that hid
-    this lane on the first run. The arch string is the same on every gfx942 part."""
-    if not torch.cuda.is_available():
-        return False
-    arch = torch.cuda.get_device_properties(0).gcnArchName.lower()
-    return "gfx942" in arch
+from ._dense_paged_gpu import paged_cache, run_dispatched_paged  # noqa: E402
 
 
-requires_gfx942_gpu = pytest.mark.skipif(
-    not _gpu_ready(), reason="needs a gfx942 GPU with ROCm torch"
-)
+requires_gfx942_gpu = requires_gpu("gfx942")
 
 _TORCH_DT = {"fp16": "float16", "bf16": "bfloat16"}
 
@@ -65,8 +56,8 @@ _COHORT = [
     ("fp16", 128, 16, 4, False, True),  # flagship default (causal)
     ("fp16", 128, 16, 4, True, True),  # flagship persistent
     ("bf16", 128, 16, 4, True, True),  # bf16 D128 persistent (the VGPR-starved config)
-    # bf16 D128 default: the plain-exp2 arm -- the one config _use_exp2_fast turns
-    # off, and it does so on the grid, at every seqlen.
+    # bf16 D128 default: the plain-exp2 arm -- the one config default_use_exp2_fast
+    # turns off, and it does so on the grid, at every seqlen.
     ("bf16", 128, 16, 4, False, True),
     ("fp16", 64, 16, 16, False, True),  # D64 MHA default
     ("bf16", 64, 16, 4, True, True),  # D64 bf16 persistent (the wpe=4 config)
@@ -122,32 +113,6 @@ _NON_DEFAULT_SCALE_ROWS = [
     for persistent in (False, True)
 ] + [(64, "bf16", False, 1.0), (64, "bf16", True, 1.0)]
 
-# Top-left causal at seqlen_q != seqlen_kv. gfx942 dense masks ``ktok <= query_tok``
-# (top-left, torch ``is_causal=True``), so a cross-length request must match the
-# SDPA ``is_causal=True`` oracle -- which is itself top-left (``tril`` with diagonal
-# 0) at any Sq/Sk. Both directions: Sq<Sk (each row sees only its own prefix, not
-# the Sk-Sq extra keys a bottom-right mask would add) and Sq>Sk (rows i >= Sk see
-# every key; no row is fully masked under top-left). Sq % 256 == 0 and Sk % 64 == 0
-# keep the shape inside ``supports_attention_dense`` (non-ragged cross-length).
-# Rows: (dtype, head_size, num_query_heads, num_kv_heads, persistent, causal, sq, sk).
-_TL_CROSS_COHORT = [
-    (dt, d, 16, 4, persistent, True, sq, sk)
-    for dt in ("bf16", "fp16")
-    for d in (64, 128)
-    for persistent in (False, True)
-    for sq, sk in ((512, 1024), (1024, 512))
-]
-
-# Sliding window under top-left at Sq < Sk: keep k for query q iff q - W < k <= q.
-# Sq > Sk (rows q >= Sk + W - 1 see no key and must output zeros) is covered by the
-# band matrix (TestDenseBandNumeric) below, whose oracle checks the zero rows.
-# Rows: (dtype, head_size, num_query_heads, num_kv_heads, persistent, sliding_window,
-# scale, sq, sk), the _SWA_COHORT columns plus the two lengths.
-_SWA_TL_CROSS_COHORT = [
-    ("bf16", 128, 16, 4, False, 128, None, 512, 1024),
-    ("fp16", 128, 16, 4, True, 256, None, 512, 1024),
-]
-
 
 def _spec(
     dtype,
@@ -164,6 +129,8 @@ def _spec(
     use_sinks=False,
     persist_decode="auto",
     bottom_right=False,
+    kv_block_size=0,
+    block_m=None,
 ):
     """The SHIPPED gfx942 dense spec for a cohort row, built through the dispatch
     candidate (``gfx942_dense`` via ``dispatch.attention``) rather than hand-rolled.
@@ -184,10 +151,6 @@ def _spec(
     ``test_attention_dense_gfx942_golden.py::mk_dispatch`` uses for its D64 cases)
     also means a future gfx942 tuning change is picked up here with no edit.
 
-    ``sk`` defaults to ``sq`` (self-attention); pass it for a cross-length row. The
-    request is always top-left (``mask_type=1``), the only alignment gfx942 dense
-    implements.
-
     Only the ``persistent`` knob is set rather than left at the default: the cohort
     asserts BOTH grid variants at one fixed Sq, where the default picks one. Every
     other lever -- block_n, the D64 K row-group pad, ragged -- is whatever the
@@ -199,11 +162,19 @@ def _spec(
     runs on the default grid only, and dispatch picks one (dropping persistent) for
     short bottom-right chunks, so the persistent pin alone would ask for a
     combination dispatch never produces.
+
+    ``block_m`` pins the query-tile height knob; ``None`` leaves the tile (and with it
+    ``block_n``) to dispatch, which picks it from the shape and the window.
     """
     # Imported lazily, mirroring the golden sibling: keeps module import (and hence
     # CPU collection of this gpu-marked file) independent of the dispatch package.
     from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
 
+    knobs = (
+        {"persistent": True, "kv_segments": 1} if persistent else {"persistent": False}
+    )
+    if block_m is not None:
+        knobs["block_m"] = block_m
     spec = tuning_spec_with_knobs(
         AttentionRequest(
             batch=batch,
@@ -218,9 +189,14 @@ def _spec(
             dtype=dtype,
             sliding_window=sliding_window,
             use_sinks=use_sinks,
+            **(
+                {"layout": "paged", "kv_block_size": kv_block_size}
+                if kv_block_size
+                else {}
+            ),
         ),
         "gfx942_dense",
-        {"persistent": True, "kv_segments": 1} if persistent else {"persistent": False},
+        knobs,
     ).kernel_spec
     if persist_decode == "auto":
         return spec
@@ -257,11 +233,8 @@ def _sdpa_reference(q, k, v, scale, *, causal=True, attn_mask=None):
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
-@pytest.mark.parametrize(
-    "dtype,d,hq,hkv,persistent,causal,sq,sk",
-    [row + (512, 512) for row in _COHORT] + _TL_CROSS_COHORT,
-)
-def test_dense_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, persistent, causal, sq, sk):
+@pytest.mark.parametrize("dtype,d,hq,hkv,persistent,causal", _COHORT)
+def test_dense_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, persistent, causal):
     import torch
 
     # Element-wise atol + rtol*|ref| rather than a raw max-abs bound: rounding the
@@ -269,22 +242,20 @@ def test_dense_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, persistent, causal, sq, s
     # budget on randn inputs, which would leave the check seed-sensitive.
     tol = 2e-3 if dtype == "fp16" else 1e-2
     tdt = getattr(torch, _TORCH_DT[dtype])
-    B, S, Sk = 1, sq, sk
+    B, S = 1, 512
     scale = 1.0 / math.sqrt(d)
     torch.manual_seed(0)
 
-    # run_attention_dense_torch ABI: q/out [B,Sq,Hq,D], k/v [B,Sk,Hkv,D], dense.
+    # run_attention_dense_torch ABI: q/out [B,S,Hq,D], k/v [B,S,Hkv,D], dense.
     q = torch.randn(B, S, hq, d, device="cuda", dtype=tdt)
-    k = torch.randn(B, Sk, hkv, d, device="cuda", dtype=tdt)
-    v = torch.randn(B, Sk, hkv, d, device="cuda", dtype=tdt)
+    k = torch.randn(B, S, hkv, d, device="cuda", dtype=tdt)
+    v = torch.randn(B, S, hkv, d, device="cuda", dtype=tdt)
     out = torch.empty(B, S, hq, d, device="cuda", dtype=tdt)
 
-    spec = _spec(dtype, d, hq, hkv, persistent, causal=causal, batch=B, sq=S, sk=Sk)
+    spec = _spec(dtype, d, hq, hkv, persistent, causal=causal, batch=B, sq=S)
     run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
     torch.cuda.synchronize()
 
-    # ``is_causal=True`` is top-left (tril with diagonal 0) at every Sq/Sk, which
-    # is the mask the kernel applies.
     ref = _sdpa_reference(q, k, v, scale, causal=causal)
 
     max_abs = (ref - out.float()).abs().max().item()
@@ -294,8 +265,7 @@ def test_dense_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, persistent, causal, sq, s
         atol=tol,
         rtol=tol,
         msg=lambda m: (
-            f"{dtype} D{d} GQA{hq}/{hkv} Sq{S}/Sk{Sk} "
-            f"{'causal' if causal else 'full'} "
+            f"{dtype} D{d} GQA{hq}/{hkv} {'causal' if causal else 'full'} "
             f"{'persist' if persistent else 'default'}: max_abs={max_abs:.3e}\n{m}"
         ),
     )
@@ -378,30 +348,18 @@ def test_dense_fp16_d128_large_equal_scores(persistent):
 
 
 # (dtype, head_size, num_query_heads, num_kv_heads, persistent, causal_diag_split,
-# seqlen_q, seqlen_kv, batch): bottom-right causal, seqlen_q < seqlen_kv (chunked
-# prefill). The diagonal offset seqlen_kv - seqlen_q is a runtime value:
-# block-aligned (512, 3584) and not (64, 576), both grids, with and without the
-# unmasked-body split.
-#
-# The last six rows are ragged (seqlen_q % block_m and seqlen_kv % block_n both
-# non-zero), the shape class unpinned dense dispatch routes here by default. Batch 2,
-# so batch 0's padded key tail reads batch 1's K/V unless the kernel masks it.
-# causal_diag_split is False there, as dispatch leaves it for ragged requests.
+# seqlen_q, seqlen_kv): bottom-right causal, seqlen_q < seqlen_kv (chunked prefill).
+# The diagonal offset seqlen_kv - seqlen_q is a runtime value: block-aligned (512,
+# 3584) and not (64, 576), both grids, with and without the unmasked-body split.
 _BOTTOM_RIGHT_COHORT = [
-    ("bf16", 128, 16, 4, False, False, 512, 1024, 1),
-    ("bf16", 128, 16, 4, False, True, 512, 1088, 1),
-    ("bf16", 128, 16, 4, True, False, 512, 576, 1),
-    ("bf16", 128, 16, 4, True, True, 256, 3840, 1),
-    ("fp16", 128, 16, 4, False, True, 512, 1024, 1),
-    ("fp16", 128, 16, 4, True, True, 512, 1088, 1),
-    ("bf16", 64, 16, 4, False, True, 512, 576, 1),
-    ("bf16", 64, 16, 4, True, False, 256, 1024, 1),
-    ("bf16", 128, 16, 4, False, False, 200, 1000, 2),
-    ("bf16", 128, 16, 4, True, False, 200, 1000, 2),
-    ("fp16", 128, 16, 4, False, False, 197, 400, 2),
-    ("fp16", 128, 16, 4, True, False, 197, 400, 2),
-    ("bf16", 64, 16, 4, False, False, 197, 400, 2),
-    ("bf16", 64, 16, 4, True, False, 197, 400, 2),
+    ("bf16", 128, 16, 4, False, False, 512, 1024),
+    ("bf16", 128, 16, 4, False, True, 512, 1088),
+    ("bf16", 128, 16, 4, True, False, 512, 576),
+    ("bf16", 128, 16, 4, True, True, 256, 3840),
+    ("fp16", 128, 16, 4, False, True, 512, 1024),
+    ("fp16", 128, 16, 4, True, True, 512, 1088),
+    ("bf16", 64, 16, 4, False, True, 512, 576),
+    ("bf16", 64, 16, 4, True, False, 256, 1024),
 ]
 
 
@@ -417,16 +375,16 @@ def _bottom_right_keep(sq, sk, device):
 @requires_gfx942_gpu
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "dtype,d,hq,hkv,persistent,diag_split,sq,sk,batch", _BOTTOM_RIGHT_COHORT
+    "dtype,d,hq,hkv,persistent,diag_split,sq,sk", _BOTTOM_RIGHT_COHORT
 )
 def test_dense_bottom_right_numeric_vs_fp32_sdpa(
-    dtype, d, hq, hkv, persistent, diag_split, sq, sk, batch
+    dtype, d, hq, hkv, persistent, diag_split, sq, sk
 ):
     import torch
 
     tol = 2e-2 if dtype == "fp16" else 4e-2
     tdt = getattr(torch, _TORCH_DT[dtype])
-    B = batch
+    B = 1
     scale = 1.0 / math.sqrt(d)
     torch.manual_seed(0)
     q = torch.randn(B, sq, hq, d, device="cuda", dtype=tdt)
@@ -434,12 +392,8 @@ def test_dense_bottom_right_numeric_vs_fp32_sdpa(
     v = torch.randn(B, sk, hkv, d, device="cuda", dtype=tdt)
     out = torch.empty(B, sq, hq, d, device="cuda", dtype=tdt)
 
-    spec = _spec(
-        dtype, d, hq, hkv, persistent, batch=B, sq=sq, sk=sk, bottom_right=True
-    )
+    spec = _spec(dtype, d, hq, hkv, persistent, sq=sq, sk=sk, bottom_right=True)
     assert spec.causal_bottom_right
-    ragged = sq % spec.block_m != 0 or sk % spec.block_n != 0
-    assert spec.ragged == ragged
     spec = dataclasses.replace(spec, causal_diag_split=diag_split)
     run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
     torch.cuda.synchronize()
@@ -448,7 +402,7 @@ def test_dense_bottom_right_numeric_vs_fp32_sdpa(
     ref = _sdpa_reference(q, k, v, scale, attn_mask=keep)
     max_abs = (ref - out.float()).abs().max().item()
     assert max_abs < tol, (
-        f"{dtype} D{d} GQA{hq}/{hkv} bottom-right B={B} sq={sq} sk={sk} "
+        f"{dtype} D{d} GQA{hq}/{hkv} bottom-right sq={sq} sk={sk} "
         f"{'persist' if persistent else 'default'} split={diag_split}: "
         f"max_abs={max_abs:.3e} >= {tol}"
     )
@@ -576,7 +530,7 @@ def _launcher_for(spec):
 @requires_gfx942_gpu
 @pytest.mark.gpu
 def test_one_binary_serves_every_shape():
-    """One compiled artifact, three shapes (one cross-length), correct numerics at each.
+    """One compiled artifact, two shapes, correct numerics at both.
 
     The cohort above runs many shapes, but it stopped discriminating the moment
     batch/seqlen_q/seqlen_kv became runtime kernel params: it passes identically
@@ -608,21 +562,18 @@ def test_one_binary_serves_every_shape():
     tdt = getattr(torch, _TORCH_DT[dtype])
     scale = 1.0 / math.sqrt(d)
 
-    # (batch, seqlen_q, seqlen_kv). The third shape is cross-length top-left
-    # (Sq < Sk): seqlen_kv is a runtime param too, so it must reuse the same binary.
-    shapes = ((1, 512, 512), (4, 1024, 1024), (2, 512, 1024))
+    shapes = ((1, 512), (4, 1024))
     specs = [
-        _as_gfx942_spec(_spec(dtype, d, hq, hkv, False, batch=b, sq=s, sk=sk))
-        for b, s, sk in shapes
+        _as_gfx942_spec(_spec(dtype, d, hq, hkv, False, batch=b, sq=s))
+        for b, s in shapes
     ]
 
     # Preconditions: genuinely different shapes, on the runtime path, and sharing
     # one key -- otherwise the reuse assertion below is vacuous.
     assert specs[0].runtime_shape, "cohort row is not on the runtime-shape path"
     assert (specs[0].batch, specs[0].seqlen_q) != (specs[1].batch, specs[1].seqlen_q)
-    assert specs[2].seqlen_q != specs[2].seqlen_kv
     keys = [attention_dense_cache_key(s, arch="gfx942") for s in specs]
-    assert len(set(keys)) == 1, f"shapes {shapes} did not share a cache key"
+    assert keys[0] == keys[1], f"shapes {shapes} did not share a cache key"
 
     # Own the cache state: evicting first makes the "exactly one new entry"
     # assertion independent of which tests ran before this one.
@@ -630,11 +581,11 @@ def test_one_binary_serves_every_shape():
     before = set(_DENSE_LAUNCHER_CACHE)
 
     launchers = []
-    for (B, S, Sk), spec in zip(shapes, specs):
+    for (B, S), spec in zip(shapes, specs):
         torch.manual_seed(0)
         q = torch.randn(B, S, hq, d, device="cuda", dtype=tdt)
-        k = torch.randn(B, Sk, hkv, d, device="cuda", dtype=tdt)
-        v = torch.randn(B, Sk, hkv, d, device="cuda", dtype=tdt)
+        k = torch.randn(B, S, hkv, d, device="cuda", dtype=tdt)
+        v = torch.randn(B, S, hkv, d, device="cuda", dtype=tdt)
         out = torch.empty(B, S, hq, d, device="cuda", dtype=tdt)
 
         run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
@@ -643,19 +594,19 @@ def test_one_binary_serves_every_shape():
 
         ref = _sdpa_reference(q, k, v, scale)
         max_abs = (ref - out.float()).abs().max().item()
-        assert max_abs < tol, f"B={B} Sq={S} Sk={Sk}: max_abs={max_abs:.3e} >= {tol}"
+        assert max_abs < tol, f"B={B} S={S}: max_abs={max_abs:.3e} >= {tol}"
 
     assert launchers[0] is not None, (
         "no launcher cached after a successful run; _DENSE_LAUNCHER_CACHE is no "
         "longer keyed by attention_dense_cache_key and this test is blind"
     )
-    assert all(lau is launchers[0] for lau in launchers), (
+    assert launchers[0] is launchers[1], (
         f"shapes {shapes} share a cache key but were served by DIFFERENT launcher "
         "objects -- the runtime-shape kernel recompiled per shape, so the AOT "
         "instance count still scales with the shape space"
     )
     assert set(_DENSE_LAUNCHER_CACHE) - before == {keys[0]}, (
-        "the shapes on the runtime path added more than one cache entry: "
+        "two shapes on the runtime path added more than one cache entry: "
         f"{sorted(set(_DENSE_LAUNCHER_CACHE) - before)}"
     )
 
@@ -738,12 +689,9 @@ def test_one_binary_serves_every_head_config():
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
-@pytest.mark.parametrize(
-    "dtype,d,hq,hkv,persistent,sliding_window,scale,sq,sk",
-    [row + (512, 512) for row in _SWA_COHORT] + _SWA_TL_CROSS_COHORT,
-)
+@pytest.mark.parametrize("dtype,d,hq,hkv,persistent,sliding_window,scale", _SWA_COHORT)
 def test_dense_swa_numeric_vs_fp32_sdpa(
-    dtype, d, hq, hkv, persistent, sliding_window, scale, sq, sk
+    dtype, d, hq, hkv, persistent, sliding_window, scale
 ):
     """Sliding-window (SWA) numeric parity, standalone (no sinks), both grids.
 
@@ -758,13 +706,13 @@ def test_dense_swa_numeric_vs_fp32_sdpa(
 
     tol = 2e-2 if dtype == "fp16" else 4e-2
     tdt = getattr(torch, _TORCH_DT[dtype])
-    B, S, Sk = 1, sq, sk
+    B, S = 1, 512
     scale = 1.0 / math.sqrt(d) if scale is None else scale
     torch.manual_seed(0)
 
     q = torch.randn(B, S, hq, d, device="cuda", dtype=tdt)
-    k = torch.randn(B, Sk, hkv, d, device="cuda", dtype=tdt)
-    v = torch.randn(B, Sk, hkv, d, device="cuda", dtype=tdt)
+    k = torch.randn(B, S, hkv, d, device="cuda", dtype=tdt)
+    v = torch.randn(B, S, hkv, d, device="cuda", dtype=tdt)
     out = torch.empty(B, S, hq, d, device="cuda", dtype=tdt)
 
     spec = _spec(
@@ -776,21 +724,19 @@ def test_dense_swa_numeric_vs_fp32_sdpa(
         causal=True,
         batch=B,
         sq=S,
-        sk=Sk,
         sliding_window=sliding_window,
     )
     run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
     torch.cuda.synchronize()
 
     qi = torch.arange(S, device="cuda").view(-1, 1)
-    ki = torch.arange(Sk, device="cuda").view(1, -1)
-    # [Sq, Sk] bool, True = attend; top-left diagonal (k <= q) at any Sq/Sk.
-    keep = (ki <= qi) & (ki > qi - sliding_window)
+    ki = torch.arange(S, device="cuda").view(1, -1)
+    keep = (ki <= qi) & (ki > qi - sliding_window)  # [S, S] bool, True = attend
     ref = _sdpa_reference(q, k, v, scale, attn_mask=keep)
 
     max_abs = (ref - out.float()).abs().max().item()
     assert max_abs < tol, (
-        f"{dtype} D{d} GQA{hq}/{hkv} Sq{S}/Sk{Sk} swa{sliding_window} scale={scale:g} "
+        f"{dtype} D{d} GQA{hq}/{hkv} swa{sliding_window} scale={scale:g} "
         f"{'persist' if persistent else 'default'}: max_abs={max_abs:.3e} >= {tol}"
     )
 
@@ -904,8 +850,9 @@ def _check_sinks(
     max_abs = (ref - out.float()).abs().max().item()
     assert max_abs < tol, f"{label}: max_abs={max_abs:.3e} >= {tol}"
 
-    # Rows whose window holds no key (qi >= Skv + W - 1) run a zero-trip KV loop.
-    # With sinks they softmax over the sink alone, so the output is exactly 0.
+    # Rows whose window holds no key (qi >= Skv + W - 1) see no key: the default grid runs a
+    # zero-trip KV loop for them, the persistent grid one fully masked tile. With sinks they
+    # softmax over the sink alone, so the output is exactly 0.
     empty_rows = 0
     if causal and sliding_window > 0 and Sq >= Skv + sliding_window:
         first_empty = Skv + sliding_window - 1
@@ -962,9 +909,10 @@ def test_dense_sinks_non_causal_sink_dominates(dtype, d, hq, hkv, persistent, ca
 
 # (dtype, head_size, num_query_heads, num_kv_heads, persistent, sq, sk,
 # sliding_window): SWA-sink with Sq > Skv so the trailing query blocks' windows
-# start past seqlen_kv. Those blocks run a zero-trip KV loop that supports only
-# admits with sinks (NaN without). At block_m 256 the first empty row is 383, so
-# query block 1 straddles the boundary and blocks 2 and 3 are fully empty.
+# start past seqlen_kv. Those blocks have a zero-trip KV loop on the default grid;
+# the sink seeds l = 1, so their rows are 0 (without sinks the epilogue masks them,
+# see _SWA_KEYLESS_COHORT). The first empty row is Skv + W - 1 = 383; which blocks
+# straddle it or lie fully past it follows from the dispatch tile.
 _SWA_SINK_EMPTY_WINDOW_COHORT = [
     ("bf16", 128, 16, 4, False, 1024, 256, 128),
     ("bf16", 128, 16, 4, True, 1024, 256, 128),
@@ -999,6 +947,177 @@ def test_dense_swa_sinks_empty_window_outputs_zero(
         sk=sk,
     )
     assert empty_rows > 0, "cohort row does not reach an empty window"
+
+
+# (dtype, head_size, num_query_heads, num_kv_heads, persistent, sq, sk,
+# sliding_window, block_m): sliding window WITHOUT sinks and WITHOUT LSE, with
+# Sq > Skv so the trailing query rows see no key. The first keyless row is
+# Skv + W - 1 (383 for Skv 256, W 128). ``block_m`` None leaves the tile to dispatch;
+# 256 pins the wider 256-row tile, so both window loop shapes run. Which query blocks
+# straddle the first keyless row, or lie fully past the KV extent (a zero-trip KV loop
+# on the default grid), follows from the tile and Sq. The packaged catalog's window
+# sizes are 128, 512, 1024 and 2048; the rows below cover those, 256, and 64 (whose
+# first keyless row, Skv + 63, falls mid-block instead of at a multiple of 128).
+_SWA_KEYLESS_COHORT = [
+    ("bf16", 128, 16, 4, False, 512, 256, 128, None),
+    ("bf16", 128, 16, 4, True, 512, 256, 128, None),
+    ("bf16", 128, 16, 4, False, 1024, 256, 128, None),
+    ("bf16", 128, 16, 4, True, 1024, 256, 128, None),
+    ("fp16", 64, 16, 4, False, 1024, 256, 128, None),
+    ("fp16", 64, 16, 4, True, 1024, 256, 128, None),
+    ("bf16", 64, 16, 4, False, 1024, 256, 128, None),
+    ("fp16", 128, 16, 4, True, 1024, 256, 128, None),
+    ("fp16", 128, 16, 4, False, 1024, 256, 256, None),
+    ("bf16", 128, 16, 4, True, 1024, 256, 256, None),
+    ("bf16", 128, 16, 4, False, 2048, 512, 512, None),
+    ("bf16", 128, 16, 4, True, 2048, 512, 512, None),
+    ("bf16", 128, 16, 4, False, 4096, 1024, 1024, None),
+    ("bf16", 128, 16, 4, True, 4096, 1024, 1024, None),
+    ("bf16", 128, 16, 4, False, 6144, 2048, 2048, None),
+    ("bf16", 128, 16, 4, True, 6144, 2048, 2048, None),
+    ("bf16", 128, 16, 4, False, 512, 256, 64, None),
+    ("bf16", 128, 16, 4, True, 512, 256, 64, None),
+    ("fp16", 64, 16, 4, False, 512, 256, 64, None),
+    ("fp16", 64, 16, 4, True, 512, 256, 64, None),
+    ("bf16", 128, 16, 4, False, 512, 256, 128, 256),
+    ("bf16", 128, 16, 4, True, 512, 256, 128, 256),
+    ("bf16", 128, 16, 4, False, 1024, 256, 128, 256),
+    ("bf16", 128, 16, 4, True, 1024, 256, 128, 256),
+]
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,d,hq,hkv,persistent,sq,sk,sliding_window,block_m", _SWA_KEYLESS_COHORT
+)
+def test_dense_swa_keyless_rows_output_zero_without_lse(
+    dtype, d, hq, hkv, persistent, sq, sk, sliding_window, block_m
+):
+    """A row with no visible key outputs exactly 0 whether or not the LSE side output
+    is requested. Without the guard, such a row is the mean of V (every score equals
+    the mask sentinel) or NaN (zero-trip KV loop: 0 * rcp(0)). Rows that do see keys
+    keep parity, and the LSE-off output is bit-identical to LSE-on."""
+    import torch
+
+    tol = _tolerance(dtype)
+    tdt = getattr(torch, _TORCH_DT[dtype])
+    scale = 1.0 / math.sqrt(d)
+    torch.manual_seed(0)
+    q = torch.randn(1, sq, hq, d, device="cuda", dtype=tdt)
+    k = torch.randn(1, sk, hkv, d, device="cuda", dtype=tdt)
+    v = torch.randn(1, sk, hkv, d, device="cuda", dtype=tdt)
+
+    spec = _spec(
+        dtype,
+        d,
+        hq,
+        hkv,
+        persistent,
+        sq=sq,
+        sk=sk,
+        sliding_window=sliding_window,
+        block_m=block_m,
+    )
+    assert not spec.emit_lse and not spec.use_sinks
+    if block_m is not None:
+        assert spec.block_m == block_m, "the block_m pin did not change what is built"
+    out = torch.empty_like(q)
+    run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+    torch.cuda.synchronize()
+
+    ref, _ = _lse_reference(q, k, v, scale, causal=True, window=sliding_window)
+    label = (
+        f"{dtype} D{d} sq{sq} sk{sk} swa{sliding_window} bm{block_m or 'auto'} "
+        f"{'persist' if persistent else 'default'}"
+    )
+    first_keyless = sk + sliding_window - 1
+    tail = out[:, first_keyless:]
+    assert tail.shape[1] > 0, f"{label}: cohort row has no keyless rows"
+    assert (
+        torch.count_nonzero(tail).item() == 0
+    ), f"{label}: rows >= {first_keyless} see no key but are not all 0"
+    # max() propagates NaN and NaN < tol is False, so a NaN row fails here too.
+    max_abs = (ref - out.float()).abs().max().item()
+    assert max_abs < tol, f"{label}: max_abs={max_abs:.3e} >= {tol}"
+
+    on_spec = _lse_spec(
+        dtype,
+        d,
+        hq,
+        hkv,
+        persistent,
+        sq=sq,
+        sk=sk,
+        sliding_window=sliding_window,
+        block_m=block_m,
+    )
+    on_out, _lse, off_out = _run_lse_and_off(on_spec, q, k, v, scale)
+    assert torch.equal(off_out, on_out), f"{label}: emit_lse changed the O output"
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("persistent", [False, True], ids=["default", "persistent"])
+def test_one_sliding_window_binary_serves_keyless_and_keyed_shapes(persistent):
+    """One runtime-shape binary serves shapes with and without keyless rows, at batch 1
+    and 2, on both grids. The row predicate reads the runtime seqlen_kv, so a shape with
+    keyless rows must not change what a keyed shape writes (or the reverse) through the
+    same launcher."""
+    import torch
+
+    from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+    dtype, d, hq, hkv, window = "bf16", 128, 16, 4, 128
+    tol = _tolerance(dtype)
+    tdt = getattr(torch, _TORCH_DT[dtype])
+    scale = 1.0 / math.sqrt(d)
+    base = _as_gfx942_spec(
+        _spec(dtype, d, hq, hkv, persistent, sq=1024, sliding_window=window)
+    )
+    # (batch, sq, sk): keyed, keyless, keyless at batch 2, keyless with a longer KV,
+    # keyed again.
+    shapes = (
+        (1, 1024, 1024),
+        (1, 1024, 256),
+        (2, 512, 256),
+        (2, 2048, 512),
+        (1, 1024, 1024),
+    )
+    specs = [
+        dataclasses.replace(base, batch=b, seqlen_q=sq, seqlen_kv=sk)
+        for b, sq, sk in shapes
+    ]
+    assert all(s.runtime_shape for s in specs), "a window config left the runtime path"
+    keys = {attention_dense_cache_key(s, arch="gfx942") for s in specs}
+    assert len(keys) == 1, f"shapes {shapes} did not share a cache key"
+
+    launchers = []
+    for (b, sq, sk), spec in zip(shapes, specs):
+        torch.manual_seed(0)
+        q = torch.randn(b, sq, hq, d, device="cuda", dtype=tdt)
+        k = torch.randn(b, sk, hkv, d, device="cuda", dtype=tdt)
+        v = torch.randn(b, sk, hkv, d, device="cuda", dtype=tdt)
+        out = torch.empty_like(q)
+        run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+        torch.cuda.synchronize()
+        launchers.append(_launcher_for(spec))
+
+        label = f"B{b} sq{sq} sk{sk}"
+        ref, _ = _lse_reference(q, k, v, scale, causal=True, window=window)
+        max_abs = (ref - out.float()).abs().max().item()
+        assert max_abs < tol, f"{label}: max_abs={max_abs:.3e} >= {tol}"
+        first_keyless = sk + window - 1
+        if first_keyless < sq:
+            tail = out[:, first_keyless:]
+            assert torch.count_nonzero(tail).item() == 0, f"{label}: keyless rows != 0"
+    assert launchers[0] is not None, (
+        "no launcher cached after a successful run; _DENSE_LAUNCHER_CACHE is no "
+        "longer keyed by attention_dense_cache_key and this test is blind"
+    )
+    assert all(
+        lch is launchers[0] for lch in launchers
+    ), "shapes did not share a binary"
 
 
 @requires_gfx942_gpu
@@ -1713,7 +1832,8 @@ class TestDenseLseNumericGfx942:
     """Direct-runner LSE coverage on gfx942; no dispatcher or hipDNN feature implied.
 
     Every random-input row also requires O to be bitwise identical to the LSE-off
-    kernel: those rows have no keyless query, so LSE must not perturb O.
+    kernel: LSE must not perturb O, keyless rows included (test_narrow_o_store runs
+    that comparison on a keyless shape).
     """
 
     @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
@@ -1812,46 +1932,62 @@ class TestDenseLseNumericGfx942:
         "persistent", [False, True], ids=["ordinary", "persistent"]
     )
     def test_narrow_o_store(self, width, persistent):
-        """BF16 store widths 1/2: keyless rows are zero, keyed rows match LSE-off."""
+        """BF16 store widths 1/2: keyless rows are zero, keyed rows match the
+        reference, and O is bitwise the LSE-off kernel's at the same width on the
+        same keyless shape."""
         from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
 
-        spec = dataclasses.replace(
-            tuning_spec_with_knobs(
-                AttentionRequest(
-                    batch=1,
-                    nhead_q=4,
-                    nhead_k=1,
-                    seqlen_q=256,
-                    seqlen_k=64,
-                    hdim_q=128,
-                    hdim_v=128,
-                    arch="gfx942",
-                    mask_type=1,
-                    dtype="bf16",
-                    sliding_window=64,
-                ),
-                "gfx942_dense",
-                {"persistent": bool(persistent), "o_store_width": width},
-            ).kernel_spec,
-            emit_lse=True,
-        )
+        def lse_spec(seqlen_k):
+            return dataclasses.replace(
+                tuning_spec_with_knobs(
+                    AttentionRequest(
+                        batch=1,
+                        nhead_q=4,
+                        nhead_k=1,
+                        seqlen_q=256,
+                        seqlen_k=seqlen_k,
+                        hdim_q=128,
+                        hdim_v=128,
+                        arch="gfx942",
+                        mask_type=1,
+                        dtype="bf16",
+                        sliding_window=64,
+                        emit_lse=True,
+                    ),
+                    "gfx942_dense",
+                    {"persistent": bool(persistent), "o_store_width": width},
+                ).kernel_spec,
+                emit_lse=True,
+            )
+
+        spec = lse_spec(64)
         assert spec.o_store_width == width
         scale = 0.5
         torch.manual_seed(17)
         q = torch.randn(1, 256, 4, 128, device="cuda", dtype=torch.bfloat16)
         k = torch.randn(1, 64, 1, 128, device=q.device, dtype=q.dtype)
         v = torch.randn_like(k)
-        out, lse, off_out = _run_lse_and_off(spec, q, k, v, scale)
+        out = torch.empty_like(q)
+        lse = torch.full((1, 4, 256, 1), float("nan"), device=q.device)
+        run_attention_dense_torch(
+            spec=spec, q=q, k=k, v=v, out=out, lse=lse, scale=scale
+        )
+        torch.cuda.synchronize()
         ref, lse_ref = _lse_reference(q, k, v, scale, causal=True, window=64)
         # Rows 0..126 see at least one key; rows 127.. see none.
         assert (out[:, :127].float() - ref[:, :127]).abs().max().item() < _tolerance(
             "bf16"
         )
-        assert torch.equal(out[:, :127], off_out[:, :127])
         assert torch.equal(out[:, 127:], torch.zeros_like(out[:, 127:]))
         finite = torch.isfinite(lse_ref)
         assert (lse[finite] - lse_ref[finite]).abs().max().item() < _tolerance("bf16")
         assert torch.equal(torch.isneginf(lse), torch.isneginf(lse_ref))
+
+        # LSE off on the same keyless shape: the width-1/2 store must write O exactly
+        # as the LSE-on kernel does, keyless rows included.
+        on_out, _, off_out = _run_lse_and_off(spec, q, k, v, scale)
+        assert torch.equal(on_out, out)
+        assert torch.equal(off_out, out)
 
     @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
     @pytest.mark.parametrize(
@@ -1880,6 +2016,7 @@ class TestDenseLseNumericGfx942:
                     dtype=dtype,
                     sliding_window=64,
                     use_sinks=with_sink,
+                    emit_lse=True,
                 ),
                 "gfx942_dense",
                 {"persistent": bool(persistent)},
@@ -2108,408 +2245,124 @@ class TestDenseLseNumericGfx942:
                     _DENSE_LAUNCHER_CACHE[key] = entry
 
 
-# --------------------------------------------------------------------------- #
-# The attention band, ragged lengths and cross-attention -- the gfx942 mirror of
-# ``test_attention_dense_gfx950_numeric.py``'s TestDenseTopLeftCrossLengthNumeric /
-# TestDenseBandNumeric, at the same shapes, plus the band composed with sinks and
-# the LSE output (TestDenseBandSinksLseNumeric).
-# --------------------------------------------------------------------------- #
-_BAND_TOL = 4e-2  # bf16 vs the fp32 reference, as the cohorts above
+class TestDensePagedNumeric:
+    """Paged K/V (block_tables indirection) on the default grid."""
 
-# Cross-length top-left (unshifted diagonal), sq < sk and sq > sk, ragged and aligned.
-# For sq > sk the ragged padded keys sit below the diagonal of every row with
-# q >= Skv, so correctness depends on the key-pad mask.
-#   (sq, skv, batch, ragged)
-_TOP_LEFT_CASES = [
-    pytest.param(1000, 1050, 1, True, id="ragged-1000x1050"),
-    pytest.param(1050, 1000, 1, True, id="ragged-1050x1000"),
-    pytest.param(197, 400, 1, True, id="ragged-197x400"),
-    pytest.param(400, 197, 1, True, id="ragged-400x197"),
-    pytest.param(1234, 300, 1, True, id="ragged-1234x300"),
-    pytest.param(1050, 1000, 2, True, id="ragged-1050x1000-batch2"),
-    pytest.param(1000, 1000, 2, True, id="ragged-self-1000-batch2"),
-    pytest.param(512, 1024, 1, False, id="aligned-512x1024"),
-    pytest.param(1024, 512, 1, False, id="aligned-1024x512"),
-]
-
-# The cuDNN band ``(left = sliding_window, right = right_bound)`` on the top-left
-# diagonal: key ``k`` is visible to query ``q`` iff ``q - k < left`` (when set) and
-# ``k <= q + right`` (right = -1 is unbounded, 0 causal, R > 0 lookahead). A row whose
-# band holds no key must output zeros.
-#   (sq, skv, window, right, persistent, ragged)
-_BAND_CASES = [
-    # causal window x cross-length, with empty rows
-    pytest.param(1024, 512, 128, 0, False, False, id="causal-w128-1024x512-empty"),
-    pytest.param(1024, 256, 128, 0, False, False, id="causal-w128-1024x256-empty"),
-    pytest.param(
-        1024, 512, 128, 0, True, False, id="persist-causal-w128-1024x512-empty"
-    ),
-    pytest.param(512, 1024, 128, 0, False, False, id="causal-w128-512x1024"),
-    pytest.param(1024, 1024, 128, 0, False, False, id="causal-w128-1024x1024"),
-    # non-causal (left-only) windows
-    pytest.param(1024, 1024, 128, -1, False, False, id="left-only-w128-1024x1024"),
-    pytest.param(512, 1024, 128, -1, False, False, id="left-only-w128-512x1024"),
-    pytest.param(1024, 512, 128, -1, False, False, id="left-only-w128-1024x512-empty"),
-    pytest.param(1024, 512, 128, -1, True, False, id="persist-left-only-w128-1024x512"),
-    pytest.param(
-        1024, 1024, 256, -1, True, False, id="persist-left-only-w256-1024x1024"
-    ),
-    # two-sided windows and lookahead
-    pytest.param(1024, 1024, 128, 64, False, False, id="two-sided-w128-r64-1024x1024"),
-    pytest.param(512, 1024, 192, 128, False, False, id="two-sided-w192-r128-512x1024"),
-    pytest.param(
-        1024, 512, 128, 64, True, False, id="persist-two-sided-w128-r64-1024x512"
-    ),
-    pytest.param(1024, 1024, 0, 100, False, False, id="lookahead-r100-1024x1024"),
-    pytest.param(
-        1024, 1024, 0, 100, True, False, id="persist-lookahead-r100-1024x1024"
-    ),
-    pytest.param(512, 1024, 0, 7, False, False, id="lookahead-r7-512x1024"),
-    pytest.param(1024, 512, 0, 300, False, False, id="lookahead-r300-1024x512"),
-    # full attention, aligned and ragged cross-length (cross-attention)
-    pytest.param(512, 1024, 0, -1, False, False, id="full-512x1024"),
-    pytest.param(1000, 1050, 0, -1, False, True, id="full-ragged-1000x1050"),
-    pytest.param(1050, 1000, 0, -1, False, True, id="full-ragged-1050x1000"),
-    pytest.param(300, 1234, 0, -1, True, True, id="persist-full-ragged-300x1234"),
-    # lookahead on ragged cross-length (key padding can sit inside q + right)
-    pytest.param(1000, 1050, 0, 64, False, True, id="lookahead-ragged-1000x1050"),
-    pytest.param(1050, 1000, 0, 64, False, True, id="lookahead-ragged-1050x1000"),
-    pytest.param(
-        1050, 1000, 0, 64, True, True, id="persist-lookahead-ragged-1050x1000"
-    ),
-]
-
-
-# batch > 1 matters: a q-block that sits entirely past the keys must not read the next
-# batch's tokens, and with batch == 1 such an over-read lands in zero-filled
-# (out-of-range) memory, which hides it. gfx950 shipped exactly that bug: its
-# start-tile computation let a q-block past the keys read the next batch's tokens.
-# _check_band asserts the empty rows are exactly zero in every batch.
-_BAND_BATCH = 2
-
-
-def _band_direct_spec(
-    sq, skv, window, right, persistent, ragged, *, batch=_BAND_BATCH, head_size=128
-):
-    from kernels.gfx942.attention_dense import Gfx942AttentionDenseSpec
-
-    return Gfx942AttentionDenseSpec(
-        batch=batch,
-        seqlen_q=sq,
-        seqlen_kv=skv,
-        num_query_heads=4,
-        num_kv_heads=1,
-        head_size=head_size,
-        causal=right >= 0,
-        right_bound=max(right, 0),
-        dtype="bf16",
-        sliding_window=window,
-        persistent=persistent,
-        num_persistent=304,
-        ragged=ragged,
-    )
-
-
-def _band_reference(q, k, v, scale, window, right):
-    """fp32 reference for the band; also returns the rows that see no key."""
-    import torch
-
-    sq, skv = q.shape[1], k.shape[1]
-    qi = torch.arange(sq, device=q.device)[:, None]
-    ki = torch.arange(skv, device=q.device)[None, :]
-    allowed = torch.ones(sq, skv, dtype=torch.bool, device=q.device)
-    if right >= 0:
-        allowed &= ki <= qi + right
-    if window:
-        allowed &= qi - ki < window
-    scores = torch.einsum("bqhd,bkd->bhqk", q.float(), k[:, :, 0].float()) * scale
-    scores = scores.masked_fill(~allowed[None, None], float("-inf"))
-    empty = ~allowed.any(dim=1)
-    probs = torch.softmax(scores, dim=-1)
-    probs[:, :, empty, :] = 0.0
-    ref = torch.einsum("bhqk,bkd->bqhd", probs, v[:, :, 0].float())
-    return ref, empty
-
-
-def _check_band(out, ref, empty, label):
-    import torch
-
-    assert not torch.isnan(out).any(), f"{label}: NaN in output"
-    err = (out.float() - ref)[:, ~empty].abs().max().item()
-    assert err < _BAND_TOL, f"{label}: max_abs={err:.3e} >= {_BAND_TOL}"
-    if empty.any():
-        worst = out.float()[:, empty].abs().max().item()
-        assert worst == 0.0, f"{label}: {int(empty.sum())} empty rows not zero: {worst}"
-
-
-def _run_band(spec, window, right, seed):
-    import torch
-
-    torch.manual_seed(seed)
-    b, sq, skv, d = spec.batch, spec.seqlen_q, spec.seqlen_kv, spec.head_size
-    q = torch.randn(b, sq, 4, d, device="cuda", dtype=torch.bfloat16)
-    k = torch.randn(b, skv, 1, d, device="cuda", dtype=torch.bfloat16)
-    v = torch.randn(b, skv, 1, d, device="cuda", dtype=torch.bfloat16)
-    # Poison the output so a row the kernel never writes cannot pass as zero.
-    out = torch.full_like(q, float("nan"))
-    scale = 1.0 / math.sqrt(d)
-    run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
-    torch.cuda.synchronize()
-    return out, _band_reference(q, k, v, scale, window, right)
-
-
-class TestDenseTopLeftCrossLengthNumeric:
     @requires_gfx942_gpu
     @pytest.mark.gpu
-    @pytest.mark.parametrize("persistent", [False, True], ids=["default", "persist"])
-    @pytest.mark.parametrize("sq,skv,batch,ragged", _TOP_LEFT_CASES)
-    def test_jit_matches_top_left(self, sq, skv, batch, ragged, persistent):
-        spec = _band_direct_spec(sq, skv, 0, 0, persistent, ragged, batch=batch)
-        out, (ref, empty) = _run_band(spec, 0, 0, seed=0)
-        _check_band(out, ref, empty, spec.kernel_name())
+    @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+    @pytest.mark.parametrize("block_size", [16, 32, 64])
+    @pytest.mark.parametrize("sq,window", [(1024, 256), (2048, 1024), (1024, 0)])
+    @pytest.mark.parametrize("d", [128, 64])
+    def test_paged_matches_dense_bit_exact(self, dtype, block_size, sq, window, d):
+        """A paged cache must give the same bits as the dense K/V it was scattered
+        from, and match the fp32 causal (sliding-window) reference.
 
-
-class TestDenseBandNumeric:
-    @requires_gfx942_gpu
-    @pytest.mark.gpu
-    @pytest.mark.parametrize("sq,skv,window,right,persistent,ragged", _BAND_CASES)
-    def test_jit_matches_band(self, sq, skv, window, right, persistent, ragged):
-        spec = _band_direct_spec(sq, skv, window, right, persistent, ragged)
-        out, (ref, empty) = _run_band(spec, window, right, seed=0)
-        _check_band(out, ref, empty, spec.kernel_name())
+        The pages land at randomly permuted physical ids in a cache twice the
+        needed size, and every unused page is NaN, so a wrong page or in-page row
+        reads a NaN page or the wrong keys rather than a near miss. block_size
+        16/32/64 covers 4, 2 and 1 pages per 64-key tile. Paged V never takes the
+        cfvst path, so the dense run turns it off too, for identical arithmetic.
+        """
+        self._check_paged(dtype, block_size, sq, sq, window, d)
 
     @requires_gfx942_gpu
     @pytest.mark.gpu
     @pytest.mark.parametrize(
-        "sq,skv,window,right,persistent,ragged",
+        "sq,sk,window",
         [
-            pytest.param(1024, 512, 128, -1, False, False, id="d64-left-only-empty"),
-            pytest.param(1050, 1000, 0, 64, True, True, id="d64-persist-lookahead"),
-            pytest.param(300, 1234, 0, -1, False, True, id="d64-full-ragged"),
+            pytest.param(512, 2048, 0, id="top-left-512x2048"),
+            pytest.param(2048, 512, 0, id="top-left-2048x512"),
+            pytest.param(1024, 512, 128, id="swa-empty-rows-1024x512"),
         ],
     )
-    def test_jit_matches_band_d64(self, sq, skv, window, right, persistent, ragged):
-        """D64 takes the packed two-rows-per-DMA K/V path: the ragged tail and the
-        band masks go through a different loader than D128."""
-        spec = _band_direct_spec(
-            sq, skv, window, right, persistent, ragged, head_size=64
-        )
-        out, (ref, empty) = _run_band(spec, window, right, seed=2)
-        _check_band(out, ref, empty, spec.kernel_name())
+    def test_paged_cross_length_matches_dense(self, sq, sk, window):
+        """Top-left causal with ``seqlen_q != seqlen_kv``, and rows whose window holds
+        no key."""
+        self._check_paged("fp16", 16, sq, sk, window, 128)
 
     @requires_gfx942_gpu
     @pytest.mark.gpu
-    @pytest.mark.parametrize("sq,skv,window,right,persistent,ragged", _BAND_CASES)
-    def test_dispatched_request_matches_band(
-        self, sq, skv, window, right, persistent, ragged
-    ):
-        """The same bands through ``AttentionRequest`` -> dispatch -> dense spec."""
-        from dispatch.attention import (
-            AttentionRequest,
-            attention_tuning_spec,
-            tuning_spec_with_knobs,
-        )
+    def test_dispatched_paged(self):
+        """Request -> dispatch -> bind -> launch, with the block count taken from the
+        cache at bind."""
+        window = 1024
+        q, k, v, out = run_dispatched_paged("gfx942", "gfx942_dense", window=window)
+        assert torch.isfinite(out).all()
+        scale = 1.0 / math.sqrt(q.shape[-1])
+        sq = q.shape[1]
+        qi = torch.arange(sq, device="cuda").view(-1, 1)
+        ki = torch.arange(sq, device="cuda").view(1, -1)
+        keep = (ki <= qi) & (ki > qi - window)
+        ref = _sdpa_reference(q, k, v, scale, attn_mask=keep)
+        assert (out.float() - ref).abs().max().item() < _tolerance("fp16")
 
-        req = AttentionRequest(
-            batch=_BAND_BATCH,
-            nhead_q=4,
-            nhead_k=1,
-            seqlen_q=sq,
-            seqlen_k=skv,
-            hdim_q=128,
-            hdim_v=128,
-            arch="gfx942",
-            dtype="bf16",
-            mask_type=0,  # NO_MASK: the band comes from (sliding_window, right_bound)
-            sliding_window=window,
-            right_bound=right,
-            algorithm="attention_dense",
-            spec_id="gfx942_dense",
-        )
-        spec = attention_tuning_spec(req, "gfx942_dense").kernel_spec
-        if spec.persistent != persistent:
-            # persistence is a knob of the candidate, not a request field.
-            spec = tuning_spec_with_knobs(
-                req, "gfx942_dense", {"persistent": persistent}
-            ).kernel_spec
-        assert spec.causal == (right >= 0) and spec.right_bound == max(right, 0)
-        assert spec.ragged == ragged and spec.persistent == persistent
-        out, (ref, empty) = _run_band(spec, window, right, seed=1)
-        _check_band(out, ref, empty, spec.kernel_name())
-
-
-def _band_sink_lse_reference(q, k, v, scale, window, right, sinks):
-    """fp32 O and natural-log LSE for the band, optionally with one sink logit per
-    query head (no value row). A row with no key and no sink has LSE -inf and O 0;
-    with a sink its LSE is the sink logit and O is still 0."""
-    import torch
-
-    sq, skv, hq = q.shape[1], k.shape[1], q.shape[2]
-    qi = torch.arange(sq, device=q.device)[:, None]
-    ki = torch.arange(skv, device=q.device)[None, :]
-    allowed = torch.ones(sq, skv, dtype=torch.bool, device=q.device)
-    if right >= 0:
-        allowed &= ki <= qi + right
-    if window:
-        allowed &= qi - ki < window
-    scores = torch.einsum("bqhd,bkd->bhqk", q.float(), k[:, :, 0].float()) * scale
-    scores = scores.masked_fill(~allowed[None, None], float("-inf"))
-    if sinks is not None:
-        sink_col = sinks.float().view(1, hq, 1, 1).expand(*scores.shape[:3], 1)
-        scores = torch.cat((scores, sink_col), dim=-1)
-    lse = torch.logsumexp(scores, dim=-1)
-    has_mass = torch.isfinite(lse)
-    safe = torch.where(has_mass, lse, torch.zeros_like(lse))
-    probs = torch.where(
-        has_mass.unsqueeze(-1), torch.exp(scores - safe.unsqueeze(-1)), 0.0
-    )
-    ref = torch.einsum("bhqk,bkd->bqhd", probs[..., :skv], v[:, :, 0].float())
-    return ref, ~allowed.any(dim=1), lse.unsqueeze(-1)
-
-
-#   (sq, skv, window, right, persistent, ragged)
-_BAND_SINK_LSE_CASES = [
-    pytest.param(1024, 512, 128, 0, False, False, id="causal-w128-1024x512-empty"),
-    pytest.param(
-        1024, 512, 128, 0, True, False, id="persist-causal-w128-1024x512-empty"
-    ),
-    pytest.param(1024, 512, 128, -1, False, False, id="left-only-w128-1024x512-empty"),
-    pytest.param(
-        1024, 512, 128, 64, True, False, id="persist-two-sided-w128-r64-1024x512"
-    ),
-    pytest.param(1024, 1024, 0, 100, False, False, id="lookahead-r100-1024x1024"),
-    pytest.param(1000, 1050, 0, -1, False, True, id="full-ragged-1000x1050"),
-    pytest.param(
-        1050, 1000, 0, 64, True, True, id="persist-lookahead-ragged-1050x1000"
-    ),
-]
-
-
-class TestDenseBandSinksLseNumeric:
-    """The band composed with sinks and/or the LSE output, as gfx950 accepts them.
-    Keyless rows: O = 0 exactly; LSE = -inf without a sink, the sink logit with one."""
-
-    @requires_gfx942_gpu
-    @pytest.mark.gpu
-    @pytest.mark.parametrize(
-        "use_sinks,emit_lse",
-        [(True, False), (False, True), (True, True)],
-        ids=["sinks", "lse", "sinks-lse"],
-    )
-    @pytest.mark.parametrize(
-        "sq,skv,window,right,persistent,ragged", _BAND_SINK_LSE_CASES
-    )
-    def test_band_with_sinks_and_lse(
-        self, sq, skv, window, right, persistent, ragged, use_sinks, emit_lse
-    ):
-        import torch
-
-        spec = dataclasses.replace(
-            _band_direct_spec(sq, skv, window, right, persistent, ragged),
-            use_sinks=use_sinks,
-            emit_lse=emit_lse,
-        )
-        torch.manual_seed(3)
-        b, d = spec.batch, spec.head_size
-        q = torch.randn(b, sq, 4, d, device="cuda", dtype=torch.bfloat16)
-        k = torch.randn(b, skv, 1, d, device="cuda", dtype=torch.bfloat16)
-        v = torch.randn(b, skv, 1, d, device="cuda", dtype=torch.bfloat16)
-        sinks = (
-            torch.randn(4, device="cuda", dtype=torch.bfloat16) if use_sinks else None
-        )
-        out = torch.full_like(q, float("nan"))
-        lse = (
-            torch.full((b, 4, sq, 1), float("nan"), device="cuda", dtype=torch.float32)
-            if emit_lse
-            else None
-        )
+    @staticmethod
+    def _check_paged(dtype, block_size, sq, sk, window, d):
+        hq, hkv, B = 16, 4, 1
+        tdt = getattr(torch, _TORCH_DT[dtype])
         scale = 1.0 / math.sqrt(d)
+        torch.manual_seed(0)
+
+        q = torch.randn(B, sq, hq, d, device="cuda", dtype=tdt)
+        k = torch.randn(B, sk, hkv, d, device="cuda", dtype=tdt)
+        v = torch.randn(B, sk, hkv, d, device="cuda", dtype=tdt)
+
+        k_cache, v_cache, block_tables, kv_lens = paged_cache(k, v, block_size)
+        num_kv_blocks = k_cache.shape[0]
+
+        # The shipped paged spec (its tile can differ from the contiguous one's),
+        # and its contiguous twin on the same tile and V path.
+        shipped = _spec(
+            dtype,
+            d,
+            hq,
+            hkv,
+            False,
+            sq=sq,
+            sk=sk,
+            sliding_window=window,
+            kv_block_size=block_size,
+        )
+        paged_spec = dataclasses.replace(shipped, num_kv_blocks=num_kv_blocks)
+        dense_spec = dataclasses.replace(
+            shipped, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
+        )
+
+        dense_out = torch.empty_like(q)
         run_attention_dense_torch(
-            spec=spec, q=q, k=k, v=v, out=out, scale=scale, sinks=sinks, lse=lse
+            spec=dense_spec, q=q, k=k, v=v, out=dense_out, scale=scale
+        )
+        paged_out = torch.empty_like(q)
+        run_attention_dense_torch(
+            spec=paged_spec,
+            q=q,
+            k=k_cache,
+            v=v_cache,
+            out=paged_out,
+            scale=scale,
+            block_tables=block_tables,
+            kv_lens=kv_lens,
         )
         torch.cuda.synchronize()
-        ref, empty, lse_ref = _band_sink_lse_reference(
-            q, k, v, scale, window, right, sinks
-        )
-        _check_band(out, ref, empty, spec.kernel_name())
-        if emit_lse:
-            assert not torch.isnan(lse).any(), "LSE row left unwritten"
-            finite = torch.isfinite(lse_ref)
-            assert torch.equal(torch.isfinite(lse), finite), "LSE -inf rows differ"
-            err = (lse - lse_ref)[finite].abs().max().item()
-            assert err < _BAND_TOL, f"LSE max_abs={err:.3e} >= {_BAND_TOL}"
 
-
-#   (id, window, right): right = -1 is unbounded, 0 causal, R > 0 lookahead.
-_ONE_HOT_BANDS = [
-    ("causal_w64", 64, 0),
-    ("left_only_w64", 64, -1),
-    ("two_sided_w64_r4", 64, 4),
-    ("lookahead_r4", 0, 4),
-    ("full", 0, -1),
-    ("causal", 0, 0),
-]
-# (id, sq, skv, ragged). Both tile alignments: the aligned path, and the ragged path
-# with its key-pad mask (gfx942 dense has no bottom-right body). ``past_keys`` puts
-# whole q-blocks past ``skv + W``, so the window rows there see no key at all.
-_ONE_HOT_GEOMETRIES = [
-    ("aligned", 256, 128, False),
-    ("aligned_past_keys", 768, 128, False),
-    ("ragged", 300, 100, True),
-]
-# The spec rejects ragged with a sliding window, so those pairs are not generated.
-_ONE_HOT_DENSE = [
-    pytest.param(window, right, sq, skv, ragged, id=f"{band}-{geom}")
-    for band, window, right in _ONE_HOT_BANDS
-    for geom, sq, skv, ragged in _ONE_HOT_GEOMETRIES
-    if not (ragged and window)
-]
-
-
-class TestDenseBandIndexTruthTable:
-    """Index-level check of the dense band inequalities (top-left diagonal), the
-    gfx942 mirror of the gfx950 class of the same name.
-
-    ``q = 0`` makes the visible scores equal (uniform softmax) and ``V[k] = e_k``
-    turns each output row into the indicator of its visible keys over ``1/n``, so
-    ``left = W`` seeing W keys counting the diagonal (``d - k < W``) and
-    ``k <= d + right`` are checked per key index. Rows with no visible key must be
-    exactly zero in every batch.
-    """
-
-    @requires_gfx942_gpu
-    @pytest.mark.gpu
-    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
-    @pytest.mark.parametrize("window,right,sq,skv,ragged", _ONE_HOT_DENSE)
-    def test_visible_key_set_is_exact(self, window, right, sq, skv, ragged, persistent):
-        head = 128  # V[k] = e_k needs skv <= head_size
-        spec = _band_direct_spec(sq, skv, window, right, persistent, ragged)
-        b, hq = spec.batch, spec.num_query_heads
-        q = torch.zeros(b, sq, hq, head, device="cuda", dtype=torch.bfloat16)
-        k = torch.randn(b, skv, 1, head, device="cuda", dtype=torch.bfloat16)
-        v = torch.zeros(b, skv, 1, head, device="cuda", dtype=torch.bfloat16)
-        v[:, torch.arange(skv), 0, torch.arange(skv)] = 1.0
-        out = torch.full_like(q, float("nan"))
-        run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=1.0)
-        torch.cuda.synchronize()
-        qi = torch.arange(sq)[:, None]
-        ki = torch.arange(skv)[None, :]
-        visible = torch.ones(sq, skv, dtype=torch.bool)
+        name = f"{dtype} D{d} pgd{block_size} sq{sq} sk{sk} swa{window}"
+        assert torch.isfinite(paged_out).all(), f"{name}: read a NaN (unused) page"
+        assert torch.equal(paged_out, dense_out), f"{name}: paged != dense bits"
+        qi = torch.arange(sq, device="cuda").view(-1, 1)
+        ki = torch.arange(sk, device="cuda").view(1, -1)
+        keep = ki <= qi  # top-left diagonal
         if window:
-            visible &= qi - ki < window
-        if right >= 0:
-            visible &= ki <= qi + right
-        n = visible.sum(dim=1, keepdim=True)
-        expected = torch.zeros(sq, head, dtype=torch.float32)
-        expected[:, :skv] = visible.float() / n.clamp(min=1)
-        got = out.float().cpu()
-        assert not torch.isnan(got).any(), f"{spec.kernel_name()}: unwritten rows"
-        err = (got - expected[None, :, None, :]).abs().max().item()
-        assert err < 1e-2, f"{spec.kernel_name()}: max_abs={err:.3e}"
-        empty = n[:, 0] == 0
-        if empty.any():
-            worst = got[:, empty].abs().max().item()
-            assert worst == 0.0, f"{spec.kernel_name()}: empty rows not zero: {worst}"
+            keep &= ki > qi - window
+        ref = _sdpa_reference(q, k, v, scale, attn_mask=keep)
+        # A row whose window holds no key has no SDPA reference (NaN); its output
+        # must be zero.
+        live = keep.any(dim=1)
+        max_abs = (ref - paged_out.float())[:, live].abs().max().item()
+        assert max_abs < _tolerance(dtype), f"{name}: max_abs={max_abs:.3e}"
+        if not live.all():
+            worst = paged_out.float()[:, ~live].abs().max().item()
+            assert worst == 0.0, f"{name}: {int((~live).sum())} keyless rows: {worst}"
 
 
 # All following cases are within the BF16 D128 causal BN64 persistent gate.

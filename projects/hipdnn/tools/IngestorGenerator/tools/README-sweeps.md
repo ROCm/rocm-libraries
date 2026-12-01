@@ -56,7 +56,7 @@ is also each child's cwd.
 | `engine_ued_name` | Required exact installed UED engine name |
 | `engine_name` | Required exact label of the `engine_ued_name` engine, never a prefix or regex: the UED name, or `engine_<hex ID>` with the ID unsigned or signed (see below); installed baseline discovery must connect it to `engine_ued_name` |
 | `corpora` | Nonempty ordered list of `{name, path, expected_graphs}`; explicit directory path and positive count covering every staged graph |
-| `arms` | Nonempty ordered list of `{name, install_tree, expected_descriptors}`; descriptor count is the positive total of all KDP `kernelDescriptors` entries in the installed tree |
+| `arms` | Nonempty ordered list of `{name, install_tree, expected_descriptors}` plus an optional `benchmarking` boolean (default true; false sets `HIPDNN_FORCE_BENCHMARKING=0` so the engine serves its ranker's top-ranked candidate, see `tools/ranker_check.py`); descriptor count is the positive total of all KDP `kernelDescriptors` entries in the installed tree |
 | `warmup_arm` | Required arm name or explicit `null`; comparative runs use the first/baseline arm |
 | `rounds` | Positive integer; drift-reporting comparisons require at least three |
 | `min_served` | Positive integer no greater than any corpus count, set near the approved served population, not a success-by-one-row default |
@@ -138,7 +138,7 @@ once per ordered corpus/arm after the timed grid, with
 Construct each child's environment afresh from the caller environment, setting the current
 arm's `ROCM_PATH` and `LD_LIBRARY_PATH` prefix without accumulating prior arms. Every
 phase attempt, correctness included, gets its own `HIPDNN_CACHE_DIR` and
-`HIPDNN_LOG_FILE`, `HIPDNN_FORCE_BENCHMARKING=1` and `HIPDNN_LOG_LEVEL=info`; another
+`HIPDNN_LOG_FILE`, `HIPDNN_FORCE_BENCHMARKING=1` (0 for an arm with `benchmarking: false`) and `HIPDNN_LOG_LEVEL=info`; another
 sweep's paths are not shared state. A `benchmark.argv` passing a phase option above,
 `--backend`, `--autotune` or `--hipdnn-cache-dir` (the driver owns the rankings' cache) is
 invalid configuration.
@@ -171,6 +171,21 @@ resolved, it names the arm's `lib/hipdnn_plugins/engines`
 directory itself or a plugin directly inside it; a sibling tree or a deeper descendant
 makes that graph ambiguous. Failures stay in the outcome ledger.
 
+The driver reads dnn-benchmark result schema 1 (no `schema_version`; top-level
+`metadata`) and schemas 2 and 3 (see dnn-benchmarking `docs/results-schema.md`).
+It rejects any other version. Schemas 2 and 3 use the same fields for these checks:
+`runtime` is `provider`. `engine.name` and `engine.id` are `engine_name` and `engine_id`;
+`engine.id` is the unsigned ID in hex,
+and a row labelled with that hex ID because the bindings cannot name the engine reads as
+`engine_0x<hex>`. A hipDNN row's `plugin_path` is the one entry of
+`run.config.plugin_paths` when the run has exactly one. The timing is
+`ootb.kernel.median_ms` (the ledger's `mean_ms`; neither schema stores a mean).
+The comparison is `ootb.correctness` with `match` as `tolerance_match`.
+`verdict == "passed"` is `passed`, and `message` is `skip_reason` or `error_message`.
+The gates judge the default plan only, not `oracle`. The metadata gate takes
+`environment.gpu_arch` and its counts from `summary`: `failed`, and `errors` plus
+`graph_errors` plus `no_engine_graphs`, all three of which schema 1 wrote as error rows.
+
 Each graph's identity (`graph_name` in the ledger, and the `name` the driver writes into
 its staged copy, which the benchmark reports back) is the graph JSON `name`, or the file
 stem when there is none. When several files in one corpus share that name, for example
@@ -178,6 +193,7 @@ two sources shipping the same shape, each of them is keyed by its corpus-relativ
 (`hipkittens/a.json`) instead; `source_name` keeps the original name. A corpus where a
 graph name equals another graph's relative path cannot be told apart and is refused as
 invalid configuration.
+The driver does not use `graph_id`, which is a geometry hash in schema 3.
 
 With correctness enabled, every claimed served graph needs a real comparison against the
 declared independent reference with `passed: true`, `execution_success: true` and

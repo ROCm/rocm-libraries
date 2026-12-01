@@ -3,7 +3,7 @@
 
 """Offline tests for the shared attention band helpers (no GPU needed).
 
-``kernels/common/_attention_band.py`` names the band in kernel names, validates
+``kernels/common/attention_mask_type.py`` names the band in kernel names, validates
 ``right_bound`` for the tiled and dense specs, and emits the right-bound compares
 of the bodies. Its contract: the causal band (``right_bound == 0``) emits nothing
 beyond the causal IR, so a default spec builds the IR it built before the band.
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kernels.common import _attention_band as band
+from kernels.common import attention_mask_type as band
 from rocke.core.ir import I32, IRBuilder
 
 

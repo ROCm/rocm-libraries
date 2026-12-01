@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "GpuBatchnormBwdRefTestFixture.hpp"
+#include "QuickCases.hpp"
 
 using namespace hipdnn_data_sdk::types;
 using namespace hipdnn_data_sdk::utilities;
@@ -63,15 +64,20 @@ const std::vector<BatchnormTestCase> STANDARD_5D_CASES = {{{3, 2, 5, 7, 11}}};
 
 INSTANTIATE_TEST_SUITE_P(Quick,
                          TestGpuBatchnormBwdRefFp32,
+                         testing::Combine(testing::Values(TensorLayout::NCHW),
+                                          testing::ValuesIn(quickCase(QUICK_4D_CASES)),
+                                          testing::Values(false)));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuBatchnormBwdRefFp32,
                          testing::Combine(testing::Values(TensorLayout::NCHW, TensorLayout::NHWC),
                                           testing::ValuesIn(QUICK_4D_CASES),
                                           testing::Bool()));
-INSTANTIATE_TEST_SUITE_P(Quick,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuBatchnormBwdRefFp16,
                          testing::Combine(testing::Values(TensorLayout::NCHW, TensorLayout::NHWC),
                                           testing::ValuesIn(QUICK_4D_CASES),
                                           testing::Bool()));
-INSTANTIATE_TEST_SUITE_P(Quick,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuBatchnormBwdRefBfp16,
                          testing::Combine(testing::Values(TensorLayout::NCHW, TensorLayout::NHWC),
                                           testing::ValuesIn(QUICK_4D_CASES),
@@ -88,12 +94,12 @@ INSTANTIATE_TEST_SUITE_P(Standard5DGridStride,
                                           testing::ValuesIn(STANDARD_5D_CASES),
                                           testing::Bool()));
 
-INSTANTIATE_TEST_SUITE_P(MixedPrecisionUpcast,
+INSTANTIATE_TEST_SUITE_P(StandardMixedPrecisionUpcast,
                          TestGpuBatchnormBwdRefUpcast,
                          testing::Combine(testing::Values(TensorLayout::NHWC),
                                           testing::ValuesIn(QUICK_4D_CASES),
                                           testing::Bool()));
-INSTANTIATE_TEST_SUITE_P(MixedPrecisionDowncast,
+INSTANTIATE_TEST_SUITE_P(StandardMixedPrecisionDowncast,
                          TestGpuBatchnormBwdRefDowncast,
                          testing::Combine(testing::Values(TensorLayout::NCHW),
                                           testing::ValuesIn(QUICK_4D_CASES),
