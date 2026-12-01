@@ -152,6 +152,21 @@ class WorkAssignment(Component):
         self._clusterElectArriveSignal(writer, module, labelBase='PersistentMC_SkipSignal', electTag='PersistentMulticastElect')
         return module
 
+    def persistentClusterPrefetchHandoff(self, writer, kernel):
+        """Release PAP's destination bank across all multicast peers.
+
+        A local barrier cannot keep a peer's multicast load out of this
+        workgroup's LDS, so every wave drains its reads and the cluster
+        completes one arrive/wait phase before the first prefetch is issued.
+        """
+        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'cluster B-multicast requires the HasClusterBarrier asm capability'
+        module = Module('Persistent cluster PAP handoff')
+        module.add(SWaitCnt(dscnt=0, comment='PAP: finish reads of the next-tile LDS bank'))
+        module.add(SBarrier(comment='PAP: all waves release the multicast destination bank'))
+        self._clusterElectArriveSignal(writer, module, labelBase='PersistentMC_SkipPapSignal',
+                                       electTag='PersistentMulticastPapElect', wait=True)
+        return module
+
     def persistentTileHandoff(self, writer, kernel):
         """Emit both phases when the caller unconditionally re-enters."""
         always, beforeReentry = self.splitPersistentTileHandoff(writer, kernel)
@@ -206,6 +221,15 @@ class WorkAssignment(Component):
             if debug:
                 beforeReentry.add(skipArrive)
         return always, beforeReentry
+
+    def persistentPrimedEntryClusterWait(self, writer, kernel):
+        """Pair the tile-close arrive on a primed tile, whose first-load wait is skipped."""
+        module = Module('Persistent primed entry cluster wait')
+        if not (persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)):
+            return module
+        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'cluster B-multicast requires the HasClusterBarrier asm capability'
+        module.add(SBarrier(True, True, True, comment='cluster_barrier wait: peers finished the previous tile (pairs tile-close arrive)'))
+        return module
 
     def persistentMulticastZeroIterClusterWait(self, writer, kernel):
         module = Module('Persistent multicast zero-iteration cluster wait')
