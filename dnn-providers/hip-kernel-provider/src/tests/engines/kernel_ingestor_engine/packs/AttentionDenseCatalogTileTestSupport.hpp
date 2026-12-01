@@ -156,9 +156,17 @@ inline void expectEveryShippedAttentionDenseKernelTakesTheLaunchedArguments(
             }
             ASSERT_FALSE(usesAlibi && addsBias) << "adds both ALiBi and an additive bias";
 
-            const auto& contract = usesAlibi  ? arch.alibiContract
-                                   : addsBias ? arch.biasContract
-                                              : arch.currentContract;
+            const auto& contract = [&]() -> const auto& {
+                if(usesAlibi)
+                {
+                    return arch.alibiContract;
+                }
+                if(addsBias)
+                {
+                    return arch.biasContract;
+                }
+                return arch.currentContract;
+            }();
             const auto expected = attention_dense::kernelSignature(contract.abi, grid, writesLse);
             const auto& recorded = kernel.source.signature;
             const std::string both
