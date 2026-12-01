@@ -11,8 +11,10 @@
 #include <vector>
 
 #include "AllocationTestUtils.hpp"
+#include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/controlflow/Dominance.hpp"
 #include "stinkytofu/core/Function.hpp"
+#include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/StinkyRegister.hpp"
@@ -1126,6 +1128,25 @@ TEST_F(LiveRangeSplitTest, AMergeSplitColoursTheTie) {
     const std::map<std::pair<uint32_t, uint32_t>, size_t> kept = splitCopiesByPlan(*func);
     ASSERT_EQ(kept.size(), 1u);
     EXPECT_EQ(kept.begin()->second, 1u);
+}
+
+TEST_F(LiveRangeSplitTest, TheCopiesThePassKeepsAreOrdinaryMoves) {
+    // Once the pass is done, nothing marks the copy it kept as a split, so no
+    // later pass, another allocation included, takes it for one to erase.
+    ScopedArchRules rules(fileOf(2));
+    buildLoopAfterEntry();
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    PassContext passCtx;
+    AnalysisManager am;
+    registerAllAnalyses(am);
+    createRegisterAllocationPass(splitting(), std::make_unique<CompactingGreedyAllocator>())
+        ->run(*func, passCtx, am);
+
+    EXPECT_FALSE(func->hasAttachedSSA());
+    const std::string ir = physicalIR(*func);
+    EXPECT_TRUE(contains(ir, "v1 = \"st.v_mov_b32\"(v0)")) << ir;
+    EXPECT_FALSE(hasSplitCopies(*func));
 }
 
 TEST_F(LiveRangeSplitTest, GivingUpPutsTheProgramBackWithTheFirstRefusal) {
