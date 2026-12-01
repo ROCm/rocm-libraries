@@ -183,13 +183,15 @@ pack-coverage engine adds its entry there on its branch.
   engine's floors ran past 12 hours. A regime it stops is reported short, with
   `focus_queries` and `focus_query_limit_reached` in `reports.regime_quota.<operation>.<regime>`;
   a quota left short exits 3 as any other does.
-- Convolution exploration proposes filters up to 11 (11 deep), strides and dilations up to 8,
-  padding up to the dilated filter's extent less one, and a stride no longer than that extent
-  except on an axis the filter is one tap wide. Larger real layers -- RepLKNet's 31x31
-  depthwise, the 14x14 and 16x16 patch projections, DeepLab's atrous rates 12 and 18, the
-  Conformer's 31-wide convolution -- come from archetypes only. A 1-D layer (Conformer,
-  wav2vec 2.0, Whisper) is an archetype one row high. Convolution `dtype` is `fp32`, `fp16` and
-  `bf16`: no convolution engine serves fp8 or int8.
+- Convolution exploration proposes filters up to 11 (11 deep), strides up to 4, dilations up to
+  8, padding up to "same", and a stride no longer than the dilated filter's extent except on an
+  axis the filter is one tap wide. These take in the UHD pipeline's `conv-geometry` limits (v1,
+  and v2's filter cap of 32, which 11 is inside), so the declarations are their one definition.
+  Larger real layers -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections,
+  wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide
+  convolution -- come from archetypes only. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is an
+  archetype one row high. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no convolution
+  engine serves fp8 or int8.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
   `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
   then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its

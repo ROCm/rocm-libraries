@@ -389,8 +389,8 @@ constexpr std::array<ConvAxis, 3> CONV_AXES{{{"R", "stride_h", "dilation_h", "pa
                                              {"T", "stride_d", "dilation_d", "pad_d"}}};
 
 /// The first axis of @p point outside the shipped convolution bounds, or empty: a filter up to
-/// 11, stride and dilation up to 8, padding up to the dilated extent less one, and a stride up
-/// to the dilated extent unless the filter is one tap wide.
+/// 11, stride up to 4, dilation up to 8, padding up to "same" (half the dilated reach, rounded
+/// up), and a stride up to the dilated extent unless the filter is one tap wide.
 std::string outsideTheBounds(const ProblemPoint& point)
 {
     for(const auto& axis : CONV_AXES)
@@ -400,8 +400,8 @@ std::string outsideTheBounds(const ProblemPoint& point)
         const auto dilation = at(point, axis.dilation);
         const auto pad = at(point, axis.pad);
         const auto reach = dilation * (filter - 1);
-        if(filter < 1 || filter > 11 || stride < 1 || stride > 8 || dilation < 1 || dilation > 8
-           || pad < 0 || pad > reach || (filter > 1 && stride > reach + 1))
+        if(filter < 1 || filter > 11 || stride < 1 || stride > 4 || dilation < 1 || dilation > 8
+           || pad < 0 || 2 * pad > reach + 1 || (filter > 1 && stride > reach + 1))
         {
             return axis.filter;
         }
@@ -415,8 +415,9 @@ TEST(TestCorpusRealism, ExplorationStaysInsideTheConvolutionBounds)
 {
     // Unbounded, exploration drew filters a thousand wide with padding to match (4x21x1403,
     // padded 650), which implicit GEMM accepts as the catch-all engine and then runs for
-    // minutes: the pilot's "hung" kernels. Anchored draws may pass the bounds (RepLKNet's 31x31
-    // is a real layer); exploration may not.
+    // minutes: the pilot's "hung" kernels; and padding past "same" left 82% of a swept MIOpen
+    // corpus reading only padding. Anchored draws may pass the bounds (RepLKNet's 31x31 is a
+    // real layer); exploration may not.
     for(const std::string operation :
         {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
     {
