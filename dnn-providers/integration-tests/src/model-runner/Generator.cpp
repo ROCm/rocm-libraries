@@ -444,7 +444,6 @@ public:
         _covered.assign(_space->size(), 0);
         _failed.assign(_space->size(), 0);
         _round.assign(_space->size(), 0);
-        _needed.assign(_space->size(), 0);
         _partners.assign(_featureCount, 0);
         for(std::size_t s = 0; s < _values.size(); ++s)
         {
@@ -673,12 +672,13 @@ private:
         _round[i] = round;
     }
 
+    // Opens each pair of the tier that a case can hold. One build with no change cap gives the
+    // changes that the pair needs. The pair waits for the round whose cap is that number, at least 3.
     void startTier(std::size_t tier)
     {
         _tier = tier;
         _step = Step::LowChange;
         _cap = START_CAP;
-        _nextRoundPairs = 0;
         const Usage limit = TIER_USAGE[tier];
         for(const auto& block : _space->blocks())
         {
@@ -691,8 +691,25 @@ private:
                                   && maxUsage(_values[block.dims[0]][v[0]].usage,
                                               _values[block.dims[1]][v[1]].usage)
                                          <= limit;
-                _round[i] = static_cast<std::uint8_t>(open ? START_CAP : 0);
-                _needed[i] = 0;
+                _round[i] = 0;
+                if(!open)
+                {
+                    continue;
+                }
+                Case c;
+                if(!_builder.buildWithRetries(
+                       pairAssignments(_values[block.dims[0]][v[0]], _values[block.dims[1]][v[1]]),
+                       BuildLimits{limit, -1},
+                       4,
+                       c))
+                {
+                    _failed[i] = level(limit);
+                    continue;
+                }
+                const std::size_t needed = settingChanges(_m, c, _base);
+                _round[i] = static_cast<std::uint8_t>(
+                    std::min(std::max(needed, static_cast<std::size_t>(START_CAP)),
+                             static_cast<std::size_t>(PACKED - 1)));
             }
         }
         countPartners();
@@ -835,9 +852,8 @@ private:
         return fixed;
     }
 
-    // Seeds each row with the setting value that has the most open partners, then its first open
-    // partner, then extends the row while it stays within the change cap. A pair that needs more
-    // changes waits for a later round with a higher cap.
+    // Seeds each row with the setting value that has the most open partners in the round, then its
+    // first open partner. Then it extends the row while the row stays within the change cap.
     bool nextLowChangeRow(Case& row)
     {
         const Usage limit = TIER_USAGE[_tier];
@@ -860,13 +876,10 @@ private:
             }
             if(most == 0)
             {
-                if(_nextRoundPairs == 0)
+                if(!startNextRound())
                 {
                     return false;
                 }
-                ++_cap;
-                _nextRoundPairs = 0;
-                countPartners();
                 continue;
             }
             std::size_t t = 0;
@@ -889,28 +902,28 @@ private:
                 movePair(i, s, u, t, w, 0);
                 continue;
             }
-            if(_needed[i] == 0)
+            movePair(i, s, u, t, w, PACKED);
+        }
+    }
+
+    // Moves the cap to the lowest round that still has open pairs. Returns false when none has.
+    bool startNextRound()
+    {
+        std::uint8_t next = PACKED;
+        for(const std::uint8_t round : _round)
+        {
+            if(round > _cap && round < next)
             {
-                Case unlimited;
-                if(!_builder.buildWithRetries(fixed, BuildLimits{limit, -1}, 4, unlimited))
-                {
-                    _failed[i] = level(limit);
-                    movePair(i, s, u, t, w, 0);
-                    continue;
-                }
-                _needed[i] = static_cast<std::uint8_t>(std::min(
-                    settingChanges(_m, unlimited, _base), static_cast<std::size_t>(PACKED - 1)));
-            }
-            if(_cap < _needed[i])
-            {
-                movePair(i, s, u, t, w, static_cast<std::uint8_t>(_cap + 1));
-                ++_nextRoundPairs;
-            }
-            else
-            {
-                movePair(i, s, u, t, w, PACKED);
+                next = round;
             }
         }
+        if(next == PACKED)
+        {
+            return false;
+        }
+        _cap = next;
+        countPartners();
+        return true;
     }
 
     void startPacked()
@@ -1166,12 +1179,9 @@ private:
     std::vector<std::uint8_t> _failed;
     // The low-change round (change cap) of each open pair, PACKED, or 0 for none.
     std::vector<std::uint8_t> _round;
-    // Changes of a case that holds the pair with no change cap; 0 when not yet built.
-    std::vector<std::uint8_t> _needed;
     // Open pairs of the current round per setting value.
     std::vector<std::uint32_t> _partners;
     std::uint8_t _cap = START_CAP;
-    std::uint64_t _nextRoundPairs = 0;
     // Row keys of the rows so far. A row holds the base size class, so no case has a row key.
     std::unordered_set<std::uint64_t> _seen;
     std::vector<PocRow> _rows;

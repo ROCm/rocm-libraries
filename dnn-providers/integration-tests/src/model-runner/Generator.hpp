@@ -36,16 +36,16 @@ public:
 std::unique_ptr<CaseGenerator>
     makePlanGenerator(const Model& model, const Case& base, const PairCoverage& pairs);
 
-// Follows the PoC generator through the tiers quick, standard, comprehensive and full. Each
-// tier covers the setting-value pairs of its usage limit with low-change rows. A row starts from
-// the value with the most open pairs and changes at most 3 settings from `base`. The limit rises
-// only for a pair that needs more. A row of any size then covers each pair that is still open.
-// Comprehensive and full then add one-change rows. With shape tiers, every row holds the base
-// size class. Each new row comes out at shape tier S. After the new rows of a tier, every row so
-// far gets the shape tiers H, M and L of the tier that it lacks, all H cases first. After the
-// full tier, a list follows of the rows that change 1 to `maxChanges` settings. Rows with fewer
-// changes come first, in a fixed scrambled order. Each listed row comes out at every shape tier.
-// The list skips the rows of the earlier steps.
+// Goes through the tiers quick, standard, comprehensive and full. Each tier covers the
+// setting-value pairs of its usage limit that a case can hold, with low-change rows. A row starts
+// from the value with the most open pairs and changes at most 3 settings from `base`. The limit
+// rises only for a pair that needs more. A row of any size then covers each pair that is still
+// open. Comprehensive and full then add one-change rows. With shape tiers, every row holds the
+// base size class. Each new row comes out at shape tier S. After the new rows of a tier, every
+// row so far gets the shape tiers H, M and L of the tier that it lacks, all H cases first. After
+// the full tier, a list follows of the rows that change 1 to `maxChanges` settings. Rows with
+// fewer changes come first, in a fixed scrambled order. Each listed row comes out at every shape
+// tier. The list skips the rows of the earlier steps.
 std::unique_ptr<CaseGenerator>
     makePocGenerator(const Model& model, const Case& base, int maxChanges = 3);
 

@@ -561,9 +561,9 @@ schema_exclusions:
   - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
 
 tiers:
-  quick: 944
-  standard: 5598
-  comprehensive: 7636
+  quick: 948
+  standard: 5631
+  comprehensive: 7680
   full: 12000
 
 generation:

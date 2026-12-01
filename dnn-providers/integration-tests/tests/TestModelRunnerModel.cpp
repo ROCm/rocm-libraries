@@ -657,16 +657,21 @@ TEST(TestModelRunnerPoc, MaxThreeIsAPrefixOfMaxFourAndGenerationRepeats)
 
 TEST(TestModelRunnerPoc, FirstRowStartsFromTheValueWithTheMostOpenPairs)
 {
-    // At the quick usage limit, mask_kind and size_class have one common value each. Each of
-    // those values pairs with all 11 common values of the other settings, more than any other
-    // value. mask_kind comes first in setting order.
+    // At the quick usage limit, size_class=small pairs with all 11 common values of the other
+    // settings. mask_kind=causal has 10 partners: no case holds it with mask=absent. So the first
+    // row starts from size_class=small and its first partner, the base data types. The row keeps
+    // mask=absent, because a change of mask would change which axes are held.
     const mr::Model model = mr::parseModel(modelText(), "unit");
     auto generator = mr::makePocGenerator(model, model.baseCase(), 3);
     mr::Case c;
     ASSERT_TRUE(generator->next(c));
+    const int mask = model.axisIndex("mask");
     const int maskKind = model.axisIndex("mask_kind");
+    ASSERT_GE(mask, 0);
     ASSERT_GE(maskKind, 0);
-    EXPECT_EQ(c[static_cast<std::size_t>(maskKind)], 0) << mr::caseValues(model, c);
+    EXPECT_EQ(c[static_cast<std::size_t>(mask)], 0) << mr::caseValues(model, c);
+    EXPECT_EQ(c[static_cast<std::size_t>(maskKind)], mr::INACTIVE) << mr::caseValues(model, c);
+    EXPECT_EQ(c[static_cast<std::size_t>(model.sizeClassAxis)], 0) << mr::caseValues(model, c);
 }
 
 TEST(TestModelRunnerInstalledModels, PocNaturalTierSizesFitTheTierCounts)

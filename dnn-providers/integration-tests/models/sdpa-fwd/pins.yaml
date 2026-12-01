@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 #
-# Hand-written cases that a tier always runs. They are the targeted, real-world and seed
+# Cases that a tier always runs. A script generated them from the targeted, real-world and seed
 # rows of the PoC test plan that need no exact sizes. Each pin names its changes from the plain
 # base and the values that the rules force.
 pins:
