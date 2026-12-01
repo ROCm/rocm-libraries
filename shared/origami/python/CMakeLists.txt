@@ -25,7 +25,7 @@ elseif(ORIGAMI_BUILD_FROM_SOURCE)
     add_subdirectory("${PROJECT_SOURCE_DIR}/.." origami_build EXCLUDE_FROM_ALL)
     set(ORIGAMI_TARGET roc::origami)
 else()
-    find_package(origami REQUIRED)
+    find_package(origami 2.0 REQUIRED)
     set(ORIGAMI_TARGET roc::origami)
 endif()
 
