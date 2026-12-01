@@ -277,6 +277,10 @@ class KernelWriterAssembly(KernelWriter):
     ):
     super(KernelWriterAssembly, self).__init__(assembler, debugConfig)
     self.globalread_gpr_record = GlobalReadGprRecord()
+    # TailFolding: GSU split starts of paired-parity TDM sets applied once after the pair (see
+    # initTDMDescriptorWaveSeparated); reset per kernel in getSourceFileString
+    self._tfSplitDefer = None
+    self._tfSplitPending = []
 
   def _getCustomKernelSource(self, kernel, customKernelDirectory=None):
     kernelName = getKernelFileBase(self.debugConfig.splitGSU, kernel)
@@ -293,6 +297,8 @@ class KernelWriterAssembly(KernelWriter):
 
   def getSourceFileString(self, kernel) -> Tuple[int, str]:
     assert kernel["KernelLanguage"] == "Assembly"
+    self._tfSplitDefer = None
+    self._tfSplitPending = []
 
     isCustom = isCustomKernelConfig(kernel)
     try:
@@ -26297,31 +26303,72 @@ class KernelWriterAssembly(KernelWriter):
       field = tdmKDimField(kernel, tc, allowIterate=True)
       if field is None:
         raise RuntimeError("tail folding: %s keeps K in no single descriptor field" % tc)
-      lo, hi = sgpr("%s+%u" % (descSgprName(1), field[0])), sgpr("%s+%u" % (descSgprName(1), field[0] + 1))
+      if self._tfSplitDefer is not None:
+        # paired parity init: both tensors of the pair hold the same SGPRs and K field, so the split start is
+        # applied once after the pair (initTDMDescriptorWaveSeparated), sharing one GSU offset with the scales
+        self._tfSplitDefer.append((descSgprName(1), field, tc))
+        return mod
       splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
-      with self.allocTmpSgpr(2, 2, tag="tailFoldSplitKDim") as t:
+      with self.allocTmpSgpr(1, tag="tailFoldSplitKDim") as t:
         mod.add(SAndB32(dst=sgpr(t.idx), src0=sgpr("SizesSum+%u" % self.states.unrollIdx), src1=kernel["DepthU"] - 1, comment="TailFolding: r = K & (DU-1)"))
         mod.add(SCBranchSCC0(labelName=splitDone.getLabelName(), comment="TailFolding: r == 0, K dim unchanged"))
         mod.add(comp.gsuIterOffset(self, kernel, tc, t.idx))
-        if tc in TDM_SCALE_TENSORS:
-          # the scale K dim is clamped at zero (a K-split wave can start past K, see tailFoldScaleKDim)
-          mod.add(self.tailFoldScaleKDim(kernel, descSgprName(1), field, sgpr(t.idx), "split start"))
-        else:
-          # K dim units per k-tile: DU elements, DU/2 bytes (F4) or DU*3/4 bytes (F6, not a power of 2)
-          unitShift = 0
-          if not isPow2(field[1]):
-            mod.add(SMulI32(dst=sgpr(t.idx), src0=sgpr(t.idx), src1=field[1],
-                            comment="TailFolding: start k-tile * %u, the K dim units per k-tile" % field[1]))
-          else:
-            unitShift = int(log2(field[1]))
-          what = "DU" if field[1] == du else str(field[1])
-          mod.add(SMovB32(dst=sgpr(t.idx + 1), src=0, comment="TailFolding: (high)"))
-          mod.add(SLShiftLeftB64(dst=sgpr(t.idx, 2), shiftHex=hex(16 + unitShift), src=sgpr(t.idx, 2),
-                                 comment="TailFolding: split start = start k-tile * %s, in the K dim field" % what))
-          mod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim = K - split start (low half)"))
-          mod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim = K - split start (high half)"))
+        mod.add(self._tailFoldApplySplitStart(kernel, descSgprName(1), field, tc, t.idx))
       mod.add(splitDone)
 
+    return mod
+
+  def _tailFoldApplySplitStart(self, kernel, group1, field, tc, startIdx) -> Module:
+    """TailFolding: K dim of one descriptor set -= this GSU split's start k-tile (sgpr startIdx, left unchanged)."""
+    mod = Module("TailFolding: split start %s" % tc)
+    if tc in TDM_SCALE_TENSORS:
+      # the scale K dim is clamped at zero (a K-split wave can start past K, see tailFoldScaleKDim)
+      mod.add(self.tailFoldScaleKDim(kernel, group1, field, sgpr(startIdx), "split start"))
+      return mod
+    lo, hi = sgpr("%s+%u" % (group1, field[0])), sgpr("%s+%u" % (group1, field[0] + 1))
+    with self.allocTmpSgpr(2, 2, tag="tailFoldSplitStartData") as u:
+      # K dim units per k-tile: DU elements, DU/2 bytes (F4) or DU*3/4 bytes (F6, not a power of 2)
+      unitShift = 0
+      if not isPow2(field[1]):
+        mod.add(SMulI32(dst=sgpr(u.idx), src0=sgpr(startIdx), src1=field[1],
+                        comment="TailFolding: start k-tile * %u, the K dim units per k-tile" % field[1]))
+      else:
+        unitShift = int(log2(field[1]))
+        mod.add(SMovB32(dst=sgpr(u.idx), src=sgpr(startIdx), comment="TailFolding: start k-tile"))
+      what = "DU" if field[1] == kernel["DepthU"] else str(field[1])
+      mod.add(SMovB32(dst=sgpr(u.idx + 1), src=0, comment="TailFolding: (high)"))
+      mod.add(SLShiftLeftB64(dst=sgpr(u.idx, 2), shiftHex=hex(16 + unitShift), src=sgpr(u.idx, 2),
+                             comment="TailFolding: split start = start k-tile * %s, in the K dim field" % what))
+      mod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(u.idx), comment="TailFolding: K dim = K - split start (low half)"))
+      mod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(u.idx + 1), comment="TailFolding: K dim = K - split start (high half)"))
+    return mod
+
+  def _tailFoldSplitShareable(self, kernel, tcEven, tcOdd) -> bool:
+    """Both tensors of a paired-parity descriptor set take the GSU split start in the same K field."""
+    if not (kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldGsu(kernel)):
+      return False
+    if kernel.get("TDMFuse", 0):   # fused sets keep their per-member split starts
+      return False
+    if tcEven in tdmStashedMembers(kernel) or tcOdd in tdmStashedMembers(kernel):
+      return False
+    fe = tdmKDimField(kernel, tcEven, allowIterate=True)
+    return fe is not None and fe == tdmKDimField(kernel, tcOdd, allowIterate=True)
+
+  def _tailFoldSplitFlush(self, kernel) -> Module:
+    """TailFolding: apply the deferred GSU split starts of the paired descriptor sets with one GSU offset."""
+    mod = Module("TailFolding: shared split start")
+    pend, self._tfSplitPending = self._tfSplitPending, []
+    if not pend:
+      return mod
+    comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
+    splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
+    with self.allocTmpSgpr(1, tag="tailFoldSplitShared") as t:
+      mod.add(SAndB32(dst=sgpr(t.idx), src0=sgpr("SizesSum+%u" % self.states.unrollIdx), src1=kernel["DepthU"] - 1, comment="TailFolding: r = K & (DU-1)"))
+      mod.add(SCBranchSCC0(labelName=splitDone.getLabelName(), comment="TailFolding: r == 0, K dim unchanged"))
+      mod.add(comp.gsuIterOffset(self, kernel, "TF", t.idx))
+      for group1, field, tc in pend:
+        mod.add(self._tailFoldApplySplitStart(kernel, group1, field, tc, t.idx))
+    mod.add(splitDone)
     return mod
 
   def _tdmMulticastMask(self, kernel, tc):
@@ -26545,6 +26592,7 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(self._tdmLoneScaleSetup(kernel, tPA or tPB, waveIdxSgpr,
                                       lambda tP: self.initTDMDescriptorWaveSeparatedImpl(kernel, tP, waveIdxSgpr),
                                       "Init"))
+      mod.add(self._tailFoldSplitFlush(kernel))
       return mod
     tcA: str = tPA["tensorChar"]
     tcB: str = tPB["tensorChar"]
@@ -26553,10 +26601,12 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(self._tdmSharedScaleDispatch(kernel, tPA, tPB, waveIdxSgpr,
                                        lambda tP: self.initTDMDescriptorWaveSeparatedImpl(kernel, tP, waveIdxSgpr),
                                        "Init"))
+      mod.add(self._tailFoldSplitFlush(kernel))
       return mod
     if self.tdmPairOnEveryWave(kernel, tPA, tPB):
       mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPA, waveIdxSgpr))
       mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPB, waveIdxSgpr))
+      mod.add(self._tailFoldSplitFlush(kernel))
       return mod
 
     tPEven, tPOdd = self._tdmPairedParityOrder(kernel, tPA, tPB)
@@ -26566,6 +26616,11 @@ class KernelWriterAssembly(KernelWriter):
     tdmInitLblEnd = Label(self.labels.getNameInc(f"TDMInit{tcEven}{tcOdd}End"), "")
     mod.add(tdmInitLblA)
 
+    # TailFolding + GSU: the pair shares its descriptor SGPRs and K field, so its split start is applied once
+    # after the pair instead of in both branches, and the data and scale pairs share one GSU offset.
+    share = self._tailFoldSplitShareable(kernel, tcEven, tcOdd)
+    if share:
+      self._tfSplitDefer = []
     mod.add(SBitcmp1B32(sgpr(waveIdxSgpr), 0, "Check parity of wId"))
     mod.add(SCBranchSCC1(tdmInitLblB.getLabelName(), f"Jump to {tcOdd} if wId is odd"))
 
@@ -26574,6 +26629,15 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(tdmInitLblB)
     mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPOdd, waveIdxSgpr))
     mod.add(tdmInitLblEnd)
+    if share:
+      deferred, self._tfSplitDefer = self._tfSplitDefer, None
+      if deferred:
+        self._tfSplitPending.append(deferred[0])   # the odd tensor's entry aliases the even one
+    # the data pair waits for the scale pair only when that pair is paired-parity too
+    scalePairNext = tcEven not in TDM_SCALE_TENSORS and tPA.get("MX") is not None and tPB.get("MX") is not None \
+                    and not tdmSharedScaleSetActive(kernel) and not self.tdmPairOnEveryWave(kernel, tPA["MX"], tPB["MX"])
+    if not scalePairNext:
+      mod.add(self._tailFoldSplitFlush(kernel))
     return mod
 
   def tdmGlobalOffset(self, kernel: Mapping, tP: Mapping,

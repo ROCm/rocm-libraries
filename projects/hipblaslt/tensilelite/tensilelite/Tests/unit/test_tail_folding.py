@@ -785,12 +785,14 @@ def test_fold_mx_gsu_split_start(tmp_path, dtype, du, unit):
     extra = [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer"), ("ClusterDim", [2, 2])]
     asm = _emit_one(tmp_path, _mx_config(dtype, "AB", extra, du=du), "tf_mx_gsu_%s_%u.yaml" % (dtype, du))
     assert CEIL in asm and "label_TailLoopBeginL" not in asm and "wrapIter" not in asm
-    assert len(re.findall(unit, asm, re.M)) == 2                              # A and B
-    # every split start, the scales' included, skips on r = K & (DU-1) == 0 (not the scale's DU/MXBlock)
-    assert len(re.findall(r"^s_and_b32 s\d+, s\[sgprSizesSum\+0\], %u +// TailFolding: r = K & \(DU-1\)" % (du - 1), asm, re.M)) == 4
+    assert len(re.findall(unit, asm, re.M)) == 1                              # A and B: one paired set, one split start
+    # the data and scale split starts are applied once after the paired inits, from one GSU offset, and skip on
+    # r = K & (DU-1) == 0 (not the scale's DU/MXBlock)
+    assert len(re.findall(r"^s_and_b32 s\d+, s\[sgprSizesSum\+0\], %u +// TailFolding: r = K & \(DU-1\)" % (du - 1), asm, re.M)) == 1
+    assert len(re.findall(r"^label_TDM_GSUC_TF:", asm, re.M)) == 1
     assert "split start = start k-tile * DU, in the K dim field" not in asm   # the element step of 1+-byte types
     whats = [w for _, w in _SCALE_FIELD.findall(asm)]
-    assert whats.count("split start") == 2 and whats.count("step") == _scale_steps(asm) > 0
+    assert whats.count("split start") == 1 and whats.count("step") == _scale_steps(asm) > 0
     g = du // 128
     shift = re.findall(r"^s_lshl_b32 s\d+, s\d+, (0x\w+) +// TailFolding: \* DU/MatrixInstK\((\d+)\) scale K groups", asm, re.M)
     if g > 1:
@@ -939,7 +941,7 @@ def test_fold_subbyte_no_mx(tmp_path, dtype):
     lo = re.findall(r"^s_lshl_b32 s\d+, s\[sgprtdmABIncs\], 0x10 +// TailFolding: K dim step = address increment << 16 \(low half\)", asm, re.M)
     assert len(lo) == _steps(asm) > 0
     unit = r"0x17 +// TailFolding: split start = start k-tile \* 128" if dtype == "F4" else r"192 +// TailFolding: start k-tile \* 192"
-    assert len(re.findall(unit, asm)) == 2
+    assert len(re.findall(unit, asm)) == 1                                    # A and B share one descriptor set: one split start
     _check_borrow_pairs(asm)
 
 
