@@ -1241,7 +1241,9 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             }
             break;
         case 4:
-            if(SLOT != Slot::DQ || facts->seqLenQ != 32768 || facts->numHeads == 48
+            if(SLOT != Slot::DQ || facts->numHeads == 48
+               || !(facts->seqLenQ == 32768
+                    || (facts->seqLenQ == 32704 && facts->numHeads == 32 && facts->numKvHeads == 8))
                || !matchesLongCausalBshd(context, *facts))
             {
                 return false;

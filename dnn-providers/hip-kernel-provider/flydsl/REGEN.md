@@ -713,8 +713,9 @@ Hq=24–40 in multiples of four, and square S2048–4096, subject to the
 33 MiB total cap. Policy 3 emits the scoped unsplit fallback and dQ.
 
 Policy 4 selects the four-wave M64/N32 dQ with native K32 score contractions
-and two TDM staging slots. It serves the policy-1 contract only at S32768
-and excludes Hq=48; policy 1 remains the fallback. Masked tiles and
+and two TDM staging slots. It serves the policy-1 contract at S32768
+excluding Hq=48, and at S32704 only for Hq/Hkv=32/8. Policy 1 remains
+the fallback. Masked tiles and
 misaligned transport operands use synchronous staging. Policy 5 selects
 four-wave Q32/BK64 dK/dV with D192 Q/K and D128 V/O, native K32 score
 contractions, packed BSHD operands and FP32 Stats. The matcher limits it

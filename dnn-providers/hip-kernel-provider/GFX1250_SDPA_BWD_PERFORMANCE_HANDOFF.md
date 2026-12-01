@@ -234,6 +234,22 @@ misses matter for strict parity but have much less aggregate leverage.
   518-graph unforced run. Report strict `<1×` misses and total milliseconds
   saved separately from the 5% timing band.
 
+**Latest qualification:** `bwd-tdm-expanded-product/final-518` passed all
+518 gradient comparisons at 1.5292× geometric mean versus stock (514/518
+strict parity). The only changed selection in this corpus was padded D128
+decode; S32704/H32/KV8 was qualified separately (1.365–1.370× stock).
+The shorter, odd, and rectangular TDM probes did not clear stock parity.
+Disabling the bundled compiler's AMDGPU trackers brought mixed-width
+dK/dV within roughly 2–3% of November clang on the holdouts; retain the
+faster November payload. Removing a priority tie with the unsplit row
+made the private catalog select C4 → C3 → C2 → unsplit at the measured
+cap boundaries. Odd holdouts S2113/H28 and S2593/H36 reached 1.58× and
+1.79× stock; see `bwd-combined-split-qualification-v4`. Production
+generation and selection remain open.
+Short S16 MHA direct ownership with separate roles ran in 9.5–10.9 µs
+versus 18.1–23.4 µs installed; fusion was not a consistent additional win.
+D59 cleared parity in this sweep; D111 remained below stock at 0.9929×.
+
 ## 1. Where the gap actually is
 
 All ratios below are stock/provider; larger is better. They are geometric means of **per-graph ratios**, not ratios of aggregate times. Compare each direction to its own stock run. Retained evidence root: `R=$HOME/gpu3-cutover/gfx1250-sdpa-tuning/results`.

@@ -1034,7 +1034,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, LongCausalScheduleKeepsIncumbentAtContractBou
         const auto previousBound = matchesGraph(pack, previous.context());
         ASSERT_TRUE(previousBound.has_value());
         EXPECT_TRUE(matchesKernel(pack, previous.context(), candidate, *previousBound));
-        EXPECT_FALSE(matchesKernel(pack, previous.context(), nativeK32, *previousBound));
+        EXPECT_EQ(matchesKernel(pack, previous.context(), nativeK32, *previousBound),
+                  slot == Slot::DQ);
         const std::array<const SdpaBwdSpec*, 7> negatives{
             &rect, &odd, &batched, &otherGroup, &shorter, &otherHeads, &bhSd};
         for(const auto* rejected : negatives)
