@@ -1173,6 +1173,76 @@ TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectServesEveryRowCountItsGridHolds
     EXPECT_FALSE(matches(64, 1, 16384)) << "65536 row tiles: past the grid's second dimension";
 }
 
+TEST(TestFlydslSdpaRdnaKernelMatch, APrefillObjectDeclinesALaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences: one workgroup per batch. A 64-row tile is four row groups
+    // of one 32-lane wave, 128 threads, so x holds 2^25 - 1 workgroups before it passes 2^32
+    // work-items.
+    const auto prefill = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 64);
+    const auto batches = [](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    const auto matches = [&prefill](const SdpaGraphSpec& spec) {
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        return matchesKernel(FLYDSL_SDPA_RDNA, fixture.context(), prefill, bindingsFor(spec));
+    };
+    EXPECT_TRUE(matches(batches((int64_t{1} << 25) - 1)));
+    EXPECT_FALSE(matches(batches(int64_t{1} << 25)));
+}
+
+TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectDeclinesAMainLaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences make one split, so x is batch * dv_split workgroups of
+    // four 32-lane waves, 128 threads: with two column tiles it holds 2^25 - 2 workgroups
+    // before it passes 2^32 work-items.
+    const auto decode = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 16, 32, 2, 0, 64, 1);
+    const auto batches = [](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    const auto matches = [&decode](const SdpaGraphSpec& spec) {
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        return matchesKernel(FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decode, bindingsFor(spec));
+    };
+    EXPECT_TRUE(matches(batches((int64_t{1} << 24) - 1)));
+    EXPECT_FALSE(matches(batches(int64_t{1} << 24)));
+}
+
+TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectDeclinesAMergeLaunchPastThirtyTwoBitWorkItems)
+{
+    // 16 query heads over one KV head and one-row sequences: one split, so the main grid is
+    // the batch (128 threads, far inside 2^32 work-items) and the merge grid is batch * 16
+    // workgroups of 64 threads, which holds 2^26 - 1 before it passes 2^32 work-items: a batch
+    // of 2^22 declines and 2^22 - 1 is served.
+    const auto decode = makeFlydslSdpaRdnaKernel("bf16", 16, 0, 16, 32, 1, 0, 16, 1);
+    const auto matches = [&decode](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 16;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        spec.headDim = 16;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_RDNA_DECODE, fixture.context());
+        return bound.has_value()
+               && matchesKernel(FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decode, *bound);
+    };
+    EXPECT_TRUE(matches((int64_t{1} << 22) - 1));
+    EXPECT_FALSE(matches(int64_t{1} << 22));
+}
+
 TEST(TestFlydslSdpaRdnaKernelMatch, AWideGenericDecodeTierServesMultiplesOfEightUpTo512)
 {
     // Kernel modification 30: the generic decode tier up to 512, its columns split four
@@ -3917,9 +3987,11 @@ void expectOUnbiasedOverOneSignedValues(RdnaFamily family,
                 run(spec);
             }
             // gfx12's 16-bit dropout is aiw's alone (the prefill engine drops f32 there).
-            if((family == RdnaFamily::AIW
-                || packedArchDeviceProperties().gcnArchName.rfind("gfx12", 0) != 0)
-               && !(shapes == OneSignedShapes::AIW_REMAINDER && bf16))
+            const bool dropoutRuns
+                = family == RdnaFamily::AIW
+                  || packedArchDeviceProperties().gcnArchName.rfind("gfx12", 0) != 0;
+            const bool skippedRemainder = shapes == OneSignedShapes::AIW_REMAINDER && bf16;
+            if(dropoutRuns && !skippedRemainder)
             {
                 SCOPED_TRACE(dtype + ", dropout 0.2");
                 auto spec = base;
@@ -5630,6 +5702,24 @@ TEST(TestFlydslSdpaAiwKernelMatch, AdmitsTheObjectBuiltForTheGraphAndDeclinesOth
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 64, 0, 64, 0, 0, int64_t{64}, 1)));
 }
 
+TEST(TestFlydslSdpaAiwKernelMatch, DeclinesAMainLaunchPastThirtyTwoBitWorkItemsInX)
+{
+    // One batch, one K head and one-row sequences: x is Hq workgroups of 256 threads, and
+    // holds 2^24 - 1 of them before it passes 2^32 work-items.
+    const auto object = makeAiwKernel("bf16", 64, 0);
+    const auto heads = [](int64_t numHeads) {
+        SdpaGraphSpec spec;
+        spec.batch = 1;
+        spec.heads = numHeads;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    EXPECT_TRUE(aiwMatches(heads((int64_t{1} << 24) - 1), object));
+    EXPECT_FALSE(aiwMatches(heads(int64_t{1} << 24), object));
+}
+
 // ---------------------------------------------------------------------------
 // The softmax scale: any finite one up to 2^20 in magnitude, zero and negative included
 // (PyTorch's and AOTriton's contract). The RDNA prefill and decode objects without a bias keep
@@ -6237,7 +6327,7 @@ TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPre
     }
     // The aiw object serves either half alone (the controls).
     EXPECT_TRUE(aiwMatches(packedSpec(), makeAiwKernel("bf16", 64, 0)));
-    auto padded = paddedSpec();
+    const auto padded = paddedSpec();
     EXPECT_TRUE(aiwMatches(padded, makeAiwKernel("bf16", 64, 0)));
 }
 
@@ -6698,7 +6788,7 @@ TEST(TestFlydslSdpaDropoutKernelMatch, DropsThroughAKeyStridedMaskOnlyOnTheStrid
         auto strided = makeAiwDropoutKernel("bf16", 64, 0);
         strided.metadata[FLYDSL_SDPA_RDNA_HAS_BIAS_FIELD] = int64_t{1};
         strided.metadata[FLYDSL_SDPA_AIW_BIAS_F32_FIELD] = f32;
-        auto contiguous = strided;
+        const auto contiguous = strided;
         strided.metadata[FLYDSL_SDPA_AIW_BIAS_KSTRIDED_FIELD] = int64_t{1};
         EXPECT_TRUE(aiwMatches(spec, strided)) << "f32 " << f32;
         EXPECT_FALSE(aiwMatches(spec, contiguous)) << "f32 " << f32;
@@ -7785,7 +7875,7 @@ TEST(TestGpuFlydslSdpaAiwDispatch, AddsASinkOfMinusInfinityToRowsNoKeyReaches)
 TEST(TestGpuFlydslSdpaRdnaDispatch, AddsASinkOfMinusInfinityToRowsNoKeyReaches)
 {
     SKIP_IF_NO_DEVICES();
-    auto spec = sinkOfMinusInfinitySpec();
+    const auto spec = sinkOfMinusInfinitySpec();
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE);
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE, true);
 }
@@ -9726,7 +9816,7 @@ void expectDropsAtAGenericTierWidth(int64_t headDim)
     {
         SCOPED_TRACE("head_dim " + std::to_string(headDim)
                      + (mask == SdpaMask::NONE ? "" : ", causal"));
-        auto spec = droppingWidthSpec(headDim, mask);
+        const auto spec = droppingWidthSpec(headDim, mask);
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
         for(const auto biasType : {DataType::FLOAT, DataType::HALF})
         {
@@ -9782,7 +9872,7 @@ void expectDropsAtThePaddedTiersWidths(PaddedTierSlice slice)
             }
             SCOPED_TRACE("head_dim " + std::to_string(headDim)
                          + (mask == SdpaMask::NONE ? "" : ", causal"));
-            auto spec = droppingWidthSpec(headDim, mask);
+            const auto spec = droppingWidthSpec(headDim, mask);
             expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(
                 spec, F16_TOLERANCE, RdnaFamily::AIW);
             for(const auto biasType : {DataType::FLOAT, DataType::HALF})

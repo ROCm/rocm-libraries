@@ -59,6 +59,10 @@ public:
         HIPDNN_CHECK_ERROR(detail::validateSdpaDiagonalBand(
             attributes.left_bound, attributes.right_bound, "SdpaBwdNode"));
 
+        // The deprecated causal flags name different alignments; both set is invalid (SEM-002).
+        HIPDNN_CHECK_ERROR(detail::validateSdpaDeprecatedCausalFlags(
+            attributes.causal_mask, attributes.causal_mask_bottom_right, "SdpaBwdNode"));
+
         const auto q = attributes.get_q();
         const auto k = attributes.get_k();
         const auto v = attributes.get_v();
@@ -453,12 +457,14 @@ private:
         const auto& dims = grad->get_dim();
         if(!dims.empty())
         {
-            HIPDNN_RETURN_IF_NE(dims.size(),
-                                sourceDims.size(),
-                                ErrorCode::INVALID_VALUE,
-                                "SdpaBwdNode: " + gradName + " rank must equal " + sourceName
-                                    + " rank (" + std::to_string(sourceDims.size()) + "), got "
-                                    + std::to_string(dims.size()));
+            if(dims.size() != sourceDims.size())
+            {
+                std::string message = "SdpaBwdNode: ";
+                message.append(gradName).append(" rank must equal ").append(sourceName);
+                message.append(" rank (").append(std::to_string(sourceDims.size()));
+                message.append("), got ").append(std::to_string(dims.size()));
+                return {ErrorCode::INVALID_VALUE, message};
+            }
             for(size_t i = 0; i < dims.size(); ++i)
             {
                 if(dims[i] != sourceDims[i])

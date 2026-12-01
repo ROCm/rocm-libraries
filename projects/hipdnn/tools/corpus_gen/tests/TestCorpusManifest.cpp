@@ -303,7 +303,7 @@ INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
 TEST(TestCorpusManifest, AnOriginCarryingACommaDoesNotShiftTheRow)
 {
     // `origin` is free text, so it is the column an unquoted writer would break.
-    auto entry = sdpaEntry("a", 1, 4096, "kernel", "pack.kdp.json, 6 kernels", "decode_long");
+    const auto entry = sdpaEntry("a", 1, 4096, "kernel", "pack.kdp.json, 6 kernels", "decode_long");
     const auto rows = parseCsv(corpusManifestCsv({entry}));
 
     ASSERT_EQ(rows.size(), 2u);
@@ -383,10 +383,7 @@ struct ScratchDirectory
 std::vector<uint8_t> builtSdpaGraph(int64_t seqlenQ)
 {
     const auto metadata = test::shippedOperation("sdpa_fwd");
-    auto point = sdpaPoint(seqlenQ, 4096);
-    point["alignment"] = std::string("top_left");
-    point["generate_stats"] = false;
-    point["form"] = std::string("plain");
+    const auto point = test::withDefaultCategoricals(metadata, sdpaPoint(seqlenQ, 4096));
     const auto built = buildGraphFor(metadata, point);
     EXPECT_TRUE(built.ok()) << built.error;
     return built.bytes;
