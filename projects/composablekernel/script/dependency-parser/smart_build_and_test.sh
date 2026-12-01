@@ -40,7 +40,7 @@ WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd ${BUILD_DIR}/.. && pwd)}"
 PARALLEL="${PARALLEL:-32}"
 PROCESS_NINJA_TRACE="${PROCESS_NINJA_TRACE:-false}"
 NINJA_FTIME_TRACE="${NINJA_FTIME_TRACE:-false}"
-BASE_BRANCH="${BASE_BRANCH:-develop}"
+BASE_BRANCH="${CHANGE_TARGET:-${BASE_BRANCH:-develop}}"
 
 # Validate required parameters
 if [ -z "$NINJA_JOBS" ]; then
