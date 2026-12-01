@@ -433,7 +433,13 @@ def test_engine_toml_entries_have_known_keys():
 
     Blind spots: only section and key names are checked, not values, so a
     typo in an `archs` or `platforms` value, a wrong value type and a missing
-    key all pass. Only the files that ENGINE_TOMLS finds are checked."""
+    key all pass. Only the files that ENGINE_TOMLS finds are checked. The
+    check is a line-based reading of the headers, not the loader's rule, and
+    differs from TestSettings.hpp in two ways: it accepts two headers the
+    loader rejects, a `[[conv_..._tolerance.<type>]]` array of tables and an
+    arch table named like a coefficient (`[conv_wrw_tolerance.half.lambda]`);
+    and it rejects an arch name the loader accepts, one with a hyphen or a
+    quoted one, because its arch segment is `[A-Za-z0-9_]+`."""
     assert ENGINE_TOML in ENGINE_TOMLS
     for path in ENGINE_TOMLS:
         _check_known_keys(path)

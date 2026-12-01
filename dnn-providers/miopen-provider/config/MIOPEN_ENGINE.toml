@@ -16,14 +16,16 @@ version = 1
 summation_order = 9.0
 
 # -- Convolution dynamic tolerance: MIOpen's own allowances --
-# The test SDK's allowance (lambda, in units of eps times the root mean square of the output)
-# covers kernels that sum the K products in float and round once. Some of MIOpen's solvers do
-# not: Winograd, split-K kernels that add their partial results in the output type, and kernels
-# that round the operands below the io type. An engine value replaces the SDK's value whole and
-# is priced on the root mean square of the output, the means of the inputs included. Each value
-# below keeps a headroom of at least 1.5 on the calibration data (gfx942 and gfx90a) for the
-# solvers named with it. A table named by an arch applies to the devices whose gcnArchName
-# contains it, in place of the table of its type.
+# The test SDK's allowance (lambda, in units of eps times sigma, the output's spread for zero-mean
+# inputs) covers kernels that sum the K products in float and round once. Some of MIOpen's
+# solvers do not: Winograd, split-K kernels that add their partial results in the output type,
+# and kernels that round the operands below the io type. An engine value replaces the SDK's value
+# whole and is in units of eps times the root mean square of the output, the means of the inputs
+# included (the same as sigma for zero-mean inputs). Each value below keeps a headroom of 1.5 or
+# more on the calibration data (gfx942 and gfx90a) over the solvers named with it, except forward
+# half: its 12 is 1.48 times Winograd's 8.09. A table named by an arch applies to the devices
+# whose gcnArchName contains it (a case-sensitive substring; a misspelt name loads and never
+# matches), in place of the table of its type.
 # See dnn-providers/integration-tests/docs/tolerances.md.
 
 # Forward, half: Winograd reaches 8.09 eps sigma and the split-K asm implicit-GEMM solvers 5.21
@@ -35,7 +37,7 @@ lambda = 12.0
 [conv_dgrad_tolerance.float]
 lambda = 15.0
 
-# Backward data, float, on gfx90a.
+# Backward data, float, on gfx90a: Winograd as above (ALMIOPEN-3243).
 [conv_dgrad_tolerance.float.gfx90a]
 lambda = 18.0
 
@@ -63,13 +65,18 @@ lambda = 15.0
 lambda = 13.0
 lambda_per_quartic_root_k = 2.5
 
-# Backward weights, half, on gfx90a: split-K as above, plus the bf16 operands of the fp16
-# alternate implementation.
+# Backward weights, half, on gfx90a: split-K as above (ALMIOPEN-3380), plus the bf16 operands of
+# the fp16 alternate implementation.
 [conv_wrw_tolerance.half.gfx90a]
 lambda = 35.0
 lambda_per_quartic_root_k = 2.0
 
 # Backward weights, bfloat16: the CK grouped backward-weights split-K kernels (ALMIOPEN-3380).
+# These kernels are occasionally wrong by up to about 2 on the two 3D cases
+# 8_16_16_16_16_bfp16_ncdhw_* and _ndhwc_* of ConvolutionWrw (ROCm/rocm-libraries#8029 and #8030),
+# nondeterministically, at K = 32,768. The band of this table (atol about 13 at that K) covers it:
+# on an MI325X (gfx942) the old fixed 0.2 band failed 26 of 300 runs (largest difference 1.94);
+# 600 of 600 runs passed at this band, and 600 of 600 on gfx90a.
 [conv_wrw_tolerance.bfloat16]
 lambda = 1.0
 lambda_per_quartic_root_k = 2.0

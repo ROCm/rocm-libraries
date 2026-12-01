@@ -239,11 +239,14 @@ The tables are `[conv_fwd_tolerance.<type>]`, `[conv_dgrad_tolerance.<type>]`
 and `[conv_wrw_tolerance.<type>]`, with `<type>` one of `float`, `half` and
 `bfloat16`. A table named by an architecture under one of them
 (`[conv_wrw_tolerance.half.gfx90a]`) holds the same keys for the devices whose
-`gcnArchName` contains that name, and replaces the type table whole on them: a
+`gcnArchName` contains that name (a case-sensitive substring: `gfx90a` matches
+`gfx90a:sramecc+:xnack-`), and replaces the type table whole on them: a
 key it leaves unset is the SDK's value, not the type table's. Another type or
 key, a top-level table other than `[meta]`, `[[tolerance_overrides]]`,
 `[[validator_overrides]]`, `[[test_skips]]` and the three above, and two arch
-tables that match one device are errors (see [File Formats](file-formats.md)).
+tables that match one device are errors (see [File Formats](file-formats.md)). An arch name is
+not checked against a list: a misspelt one loads without error and never matches, so the type
+table applies; check the name against the device's `gcnArchName`.
 Only the bundle harness reads the tables. A `[[tolerance_overrides]]` entry that
 matches a test still replaces the dynamic tolerance whole.
 
@@ -271,8 +274,10 @@ covers (the two-step derivation of "Where the summation term comes from": the
 MIOpen's allowances are in
 `dnn-providers/miopen-provider/config/MIOPEN_ENGINE.toml`, each with its solver
 family and ticket (ALMIOPEN-3243 for Winograd, ALMIOPEN-3380 for the split-K
-kernels). Each keeps a headroom of at least 1.5 on the calibration data of both
-architectures; where gfx90a needs more, an arch table holds its own value.
+kernels). Each keeps a headroom of 1.5 or more over the largest need of its solver family on
+the calibration data of both architectures, except forward half: its 12 is 1.48 times
+Winograd's 8.09, and the smallest headroom measured over every output is 1.437 (see
+"Calibration"). Where gfx90a needs more, an arch table holds its own value.
 
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
@@ -551,11 +556,12 @@ activations `RELU_FWD` (plain, with an upper or a lower clip, or leaky with a
 slope of at most 1), `IDENTITY`, `SIGMOID_FWD`, `TANH_FWD`, `SOFTPLUS_FWD`,
 `ELU_FWD` (alpha at most 1), `SWISH_FWD`, `GELU_FWD` and
 `GELU_APPROX_TANH_FWD`, and behind a dgrad `RELU_BWD`, `SIGMOID_BWD` and
-`TANH_BWD` (the backward modes that have a reference, with the same limit on
+`TANH_BWD` (the backward modes the model prices, with the same limit on
 the leaky slope), which multiply the gradient by the activation's derivative at
 the forward input. Any other mode (`DIV`, `RECIPROCAL`, `SQRT`, ..., and the
 five other backward activations, `SOFTPLUS_BWD`, `ELU_BWD`, `SWISH_BWD`,
-`GELU_BWD` and `GELU_APPROX_TANH_BWD`, which no reference implements) and
+`GELU_BWD` and `GELU_APPROX_TANH_BWD`, which the GPU reference lacks and no output of
+which was calibrated) and
 a parameter that steepens an activation (a leaky slope or an elu alpha above
 1) leave the model: the graph uses the per-op default. The conv-fwd test-plan
 bundles the calibration used have `ADD` and `MUL`, and the activations above:
@@ -997,8 +1003,8 @@ kernel, the `lambda` needed at a headroom of 1:
 
 Winograd and the split-K assembly kernels are not conforming: they are MIOpen's
 allowance, 12 for half (1.48 times Winograd's 8.09). The SDK's forward half
-`lambda` is 3: 1.5 times 1.98, the largest need of a conforming solver, the
-same factor that 12 has over Winograd's need. The gfx950 AOT conv-forward
+`lambda` is 3: 1.5 times 1.98, the largest need of a conforming solver, about the factor
+that 12 has over Winograd's need (1.48). The gfx950 AOT conv-forward
 engine (`hipkernel:Gfx950ConvFwdAot`), which sets no allowance, passes the same
 346 cases at 3 as at 12 on an MI355X (gfx950), every conv-forward bundle case it
 accepts.
@@ -1115,8 +1121,8 @@ data, with the smallest band at `K` = 1,152.
 
 A backward activation fused behind a dgrad multiplies the gradient, the dgrad
 result, by the activation's derivative at the forward input: at most 1 for relu,
-sigmoid and tanh. Only `RELU_BWD`, `SIGMOID_BWD` and `TANH_BWD` are priced, the
-backward modes that have a reference. The other five (`SOFTPLUS_BWD`,
+sigmoid and tanh. Only `RELU_BWD`, `SIGMOID_BWD` and `TANH_BWD` are priced; the GPU
+reference lacks the other five and no output of them was calibrated. The other five (`SOFTPLUS_BWD`,
 `ELU_BWD`, `SWISH_BWD`, `GELU_BWD`, `GELU_APPROX_TANH_BWD`) leave the model and
 the graph uses the per-op default. A priced one is modeled with slope 1, like
 the forward activations, only when it reads the dgrad result as its gradient
@@ -1287,8 +1293,9 @@ needed (single-constant form of "Float against float64", against the
 reference) is at most 2.96 for backward data and 1.98 for backward weights,
 rising with the output's element count as the derivation says (median 0.6 to
 1.3 and 0.6 to 1.4 from 1e3 to 4e6 elements). The derivation's figure for
-two orderings of ideal float arithmetic at those counts is 1.8 to 2.9, so `c`
-= 4 is a margin over theory here too. Per solver family, against the reference
+two orderings of ideal float arithmetic at those counts is about 1.3 to 2.1 (0.41 times 3.3
+to 5.2 standard deviations); the backward-data maximum of 2.96 is above it and below `c` = 4,
+which is a margin over theory here too. Per solver family, against the reference
 and against the float64 result:
 
 | Direction | Solver family | Against the reference | Against float64 |
@@ -1316,7 +1323,11 @@ where `rms` matters. Float and backward data do not need it: without it the
 0.75 to 1.0). The backward-weights half and bfloat16 outputs do: their split-K
 error grows with the partial sums, which with a nonzero mean grow with `|ref|`,
 and without a magnitude that includes the mean they would need `lambda` of 64 or
-an `rtol` of 5 `eps`. That is why an engine's `lambda` is priced on `rms`.
+an `rtol` of 5 `eps`. That is why an engine's `lambda` is priced on `rms`. MIOpen's forward half
+`lambda` of 12 was fitted on `sigma` and is now priced on `rms` too: for zero-mean fills the
+band is the same, and for fills with a nonzero mean on both operands it is wider than before
+(2.4 to 6.8 times for uniform on `[0, 1]` at `K` = 16 to 65,536; 3.3 times for the half
+`F21large` case at `K` = 48).
 
 ### The cases the SDK bound failed, backward
 
@@ -1388,11 +1399,11 @@ both seeds: the classes `F15`, `F16plane`, `F16chan` and `F16fast` (values of
 backward-weights cases of the multipass Winograd and asm igemm solvers and
 bfloat16 backward-weights outputs of the asm igemm solver on NCHW 3x3 shapes
 that are off by 0.7 to 27 on outputs of 2 to 53 (see "Calibration: backward
-data and backward weights"). No correct output fails. The forward outputs in the
-same runs were graded as before this change: the failures there are graphs the
-engine does not execute and one 3D float case that a `[[tolerance_overrides]]`
-entry of MIOpen's file graded at the time; that entry is gone and the case now
-takes the dynamic tolerance.
+data and backward weights"). No correct output fails. The forward outputs in the same runs were
+graded with the entries MIOpen's file then held for float forward; the failures there are graphs
+the engine does not execute. Those entries are removed: at the head, without them, the MIOpen
+conv bundle tiers pass on gfx942 and gfx90a with no failure (counts in the conv-fwd test plan,
+[Measured run](test-plans/convolution-fwd.md#45-measured-run)).
 
 ### When an engine needs more
 

@@ -147,7 +147,9 @@ struct ValidatorOverride
 // the output type's table whole: a key it leaves unset is the SDK's value, not the output
 // type's. A device that no arch table matches takes the output type's table. A device that two
 // arch tables of one output type match is an error naming both, raised when the tolerance is
-// looked up, since the device is not known before. No table nests under an arch table.
+// looked up, since the device is not known before. No table nests under an arch table. The name
+// is matched as a case-sensitive substring and is not checked against any list: a misspelt one
+// loads without error and never matches, so the output type's table applies.
 // An output type other than float, half or bfloat16, a key other than these three that is not an
 // arch table, a key of the wrong type or value, 'summation_order' outside the float sub-table,
 // and 'lambda_per_quartic_root_k' without 'lambda' are load errors. A matching

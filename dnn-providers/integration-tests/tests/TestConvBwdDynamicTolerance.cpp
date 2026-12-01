@@ -300,8 +300,8 @@ void expectFixedOnBothOperandsToFallBack(Direction direction)
     EXPECT_FALSE(modeledWithRecipes(spec, fixed, fixed));
 }
 
-// The backward activations with a hipDNN reference are priced behind a dgrad; the other five have
-// none yet and no output of them was calibrated, so they keep the per-op default.
+// RELU_BWD, SIGMOID_BWD and TANH_BWD are priced behind a dgrad; no output of the other five was
+// calibrated (the GPU reference lacks them), so they keep the per-op default.
 const std::vector<PointwiseMode> PRICED_BACKWARD_ACTIVATIONS
     = {PointwiseMode::RELU_BWD, PointwiseMode::SIGMOID_BWD, PointwiseMode::TANH_BWD};
 
@@ -421,7 +421,7 @@ TEST(TestConvBwdDynamicTolerance, DgradFollowedByEachPricedBackwardActivationIsM
     }
 }
 
-// Catches a backward activation without a hipDNN reference being priced again, behind a dgrad or
+// Catches a backward activation that was never calibrated being priced again, behind a dgrad or
 // a wrw: its output keeps the per-op default.
 TEST(TestConvBwdDynamicTolerance, BackwardActivationWithoutAReferenceIsNotModeled)
 {
@@ -439,7 +439,8 @@ TEST(TestConvBwdDynamicTolerance, BackwardActivationWithoutAReferenceIsNotModele
 }
 
 // Catches a leaky relu slope above 1 being priced as a slope of 1 behind a dgrad, and an elu
-// backward being priced at any alpha: it has no reference, so its alpha never makes it modeled.
+// backward being priced at any alpha: it is not one of the three priced modes, so its alpha never
+// makes it modeled.
 TEST(TestConvBwdDynamicTolerance, BackwardActivationThatSteepensTheGradientIsNotModeled)
 {
     for(const auto& [slope, modeled] : {std::pair{0.01f, true},

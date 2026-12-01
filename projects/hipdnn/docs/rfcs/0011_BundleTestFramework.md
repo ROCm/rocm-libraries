@@ -75,7 +75,7 @@ The framework builds on infrastructure that other tests also use.
 - **Tolerance machinery.**
   - *Per-operation compile-time defaults* (atol/rtol constants per operation + datatype) in `TestTolerances.hpp`.
   - *Per-engine TOML overrides* with glob matching (`[[tolerance_overrides]]`), plus per-tensor validator selection (`[[validator_overrides]]`).
-  - *Dynamic Higham-style error bounds* -- functions exist for the major operations; the bundle harness uses one, for half, bfloat16 and float convolution-forward output.
+  - *Dynamic Higham-style error bounds* -- functions exist for the major operations; the bundle harness uses one, for half, bfloat16 and float convolution output (forward, backward data and backward weights).
 - **A Python generation framework** that writes bundles. The generators in the tree use PyTorch as the reference source.
 - **DVC**, which the repo uses for large binary assets.
 

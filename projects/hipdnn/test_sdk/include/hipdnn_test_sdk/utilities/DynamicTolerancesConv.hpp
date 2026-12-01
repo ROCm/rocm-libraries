@@ -416,9 +416,11 @@ struct ConvFpropErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16 (none for a graph whose intermediates and pointwise nodes are float).
     std::vector<RoundingPoint> roundingPoints;
-    /// Mean of x over the input tensor. Finite.
+    /// Mean of x over the input tensor. Finite. The means are read only when an engine sets
+    /// ConvToleranceCoefficients::lambda, which is priced on rms; 0, the default, prices the
+    /// output as zero-mean (rms = sigma0).
     double inputMean = 0.0;
-    /// Mean of w over the weight tensor. Finite.
+    /// Mean of w over the weight tensor. Finite. Read only with an engine lambda; see inputMean.
     double weightMean = 0.0;
 };
 
@@ -436,9 +438,11 @@ struct ConvDgradErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16.
     std::vector<RoundingPoint> roundingPoints;
-    /// Mean of dy over the output-gradient tensor. Finite.
+    /// Mean of dy over the output-gradient tensor. Finite. The means are read only when an engine
+    /// sets ConvToleranceCoefficients::lambda, which is priced on rms; 0, the default, prices the
+    /// output as zero-mean (rms = sigma0).
     double dyMean = 0.0;
-    /// Mean of w over the weight tensor. Finite.
+    /// Mean of w over the weight tensor. Finite. Read only with an engine lambda; see dyMean.
     double weightMean = 0.0;
 };
 
@@ -456,9 +460,12 @@ struct ConvWrwErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16.
     std::vector<RoundingPoint> roundingPoints;
-    /// Mean of x over the input tensor. Finite.
+    /// Mean of x over the input tensor. Finite. The means are read only when an engine sets
+    /// ConvToleranceCoefficients::lambda, which is priced on rms; 0, the default, prices the
+    /// output as zero-mean (rms = sigma0).
     double inputMean = 0.0;
-    /// Mean of dy over the output-gradient tensor. Finite.
+    /// Mean of dy over the output-gradient tensor. Finite. Read only with an engine lambda; see
+    /// inputMean.
     double dyMean = 0.0;
 };
 
@@ -730,8 +737,9 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  * @return atol and rtol for an allclose comparison.
  * @throws std::invalid_argument if scale.accumulationLength is 0, a mean square is negative or
  * not finite, a mean or outputScale is not finite, a rounding point has a negative or not finite
- * field, the summation-order coefficient is not finite and positive, a lambda coefficient is not
- * finite and not negative, or lambdaPerQuarticRootK is set without lambda.
+ * field, the summation-order coefficient is not finite or not positive, lambda or
+ * lambdaPerQuarticRootK is negative or not finite, or lambdaPerQuarticRootK is set without
+ * lambda.
  * @throws std::overflow_error if atol exceeds the largest value of OutputType, or if sigma0 (or
  * rms, with an engine lambda) is not a number (an overflowing product of the statistics against
  * a zero factor).

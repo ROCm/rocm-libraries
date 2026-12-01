@@ -245,11 +245,11 @@ inline std::array<std::optional<int64_t>, 3>
 /// ELU_FWD, SWISH_FWD, GELU_FWD, GELU_APPROX_TANH_FWD), RELU_BWD, SIGMOID_BWD and TANH_BWD behind a
 /// dgrad (which multiply the gradient by the activation's derivative at the forward input: at most
 /// 1) and MUL, whose scale the walk reads. The other backward activations (SOFTPLUS_BWD, ELU_BWD,
-/// SWISH_BWD, GELU_BWD, GELU_APPROX_TANH_BWD) are not modeled: no hipDNN reference implements them
-/// yet and no output of them was calibrated, so a graph with one keeps the per-op default,
-/// whatever the convolution's direction. Every other mode (DIV, RECIPROCAL, SQRT, ...) has no
-/// slope this model knows, and so has a parameter that steepens one of the above: a leaky relu
-/// with a slope above 1 and a forward elu with an alpha above 1.
+/// SWISH_BWD, GELU_BWD, GELU_APPROX_TANH_BWD) are not modeled: no output of them was calibrated
+/// (the GPU reference lacks them; the CPU reference has them), so a graph with one keeps the
+/// per-op default, whatever the convolution's direction. Every other mode (DIV, RECIPROCAL,
+/// SQRT, ...) has no slope this model knows, and so has a parameter that steepens one of the
+/// above: a leaky relu with a slope above 1 and a forward elu with an alpha above 1.
 inline bool
     hasModeledSlope(const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& pointwise)
 {
@@ -283,8 +283,8 @@ inline bool
 
 /// Whether the mode is the backward form of an activation the model prices: it multiplies a
 /// gradient (in_0) by the activation's derivative at the forward input (in_1). The model prices
-/// it only behind a ConvolutionBwd, whose result is that gradient. Only the modes with a hipDNN
-/// reference are priced; see hasModeledSlope().
+/// it only behind a ConvolutionBwd, whose result is that gradient. Only RELU_BWD, SIGMOID_BWD and
+/// TANH_BWD are priced; see hasModeledSlope().
 inline bool isBackwardActivation(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
     using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
