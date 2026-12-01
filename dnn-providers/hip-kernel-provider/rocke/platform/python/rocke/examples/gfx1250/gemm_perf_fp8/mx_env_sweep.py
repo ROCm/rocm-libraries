@@ -243,18 +243,76 @@ def _swz(np, x, rows, reps=8):
 class _Problem:
     """A/B/C and scale buffers for one shape; rand data and scales loaded."""
 
-    def __init__(self, rt, shape, data="rand"):
+    def __init__(self, rt, shape, data="rand", plain=False):
         import numpy as np
 
         from rocke.examples.gfx1250.gemm_perf_fp8.fp8_data import rand_operands
 
         self.np, self.rt, self.shape = np, rt, shape
+        self.plain_data = plain  # the data reading used (only maf2 differs between plain and MX)
         m, n, k = shape
         self.a = rt.alloc(m * k)
         self.b = rt.alloc(n * k)
         self.c = rt.alloc(m * n * 2)
         self.sa = rt.alloc(m * k // 32)
         self.sb = rt.alloc(n * k // 32)
+        if data in ("zero", "const_max", "uniform", "trig", "maf1", "maf2"):
+            # Timing data sets beyond rand / mxgemm (MX scales: random 2^-3..2^3, as rand):
+            #   zero       all-zero operands
+            #   const_max  every element the largest finite e4m3 code (448)
+            #   uniform    uniform over all finite e4m3 codes (NaN codes excluded)
+            #   trig       hipBLASLt trig_float: A = sin(x), B = cos(x), x = fmod(i + j * rows, 2 pi)
+            #              over the logical (column-major) index of A (M x K) and B (K x N)
+            # MAF sets, as ASSUMED readings of the MAF definitions (not confirmed with their owners):
+            #   maf1       trig data; every MX scale 0.5 (E8M0 126)
+            #   maf2       plain: N(0, 1) rounded to e4m3. MX: uniform values over [-448, 448]
+            #              rounded to e4m3; scales 2^(B - 3), B ~ Binomial(6, 0.5) (exponents
+            #              -3..3, "2n + 1" values with n = 3, peaked at 0)
+            # Plain kernels ignore the scales; maf2's data differs between plain and MX, so the
+            # plain reading is used when the kernel is plain (see args(plain)).
+            from rocke.numeric.fp8 import fp8e4m3_round
+
+            rng = np.random.default_rng(0x5EED)
+
+            def operand(rows, trig_fn, rows_logical):
+                if data == "maf2":
+                    if plain_data:
+                        x = rng.standard_normal((rows, k), dtype=np.float32)
+                    else:
+                        x = rng.uniform(-448.0, 448.0, (rows, k)).astype(np.float32)
+                    return fp8e4m3_round(x)
+                if data == "zero":
+                    return np.zeros((rows, k), dtype=np.uint8)
+                if data == "const_max":
+                    return np.full((rows, k), 0x7E, dtype=np.uint8)
+                if data == "uniform":
+                    x = rng.integers(0, 256, (rows, k), dtype=np.uint8)
+                    x[(x & 0x7F) == 0x7F] -= 1  # NaN codes -> the largest finite of that sign
+                    return x
+                out = np.empty((rows, k), dtype=np.uint8)
+                kk = np.arange(k, dtype=np.float64)
+                for r0 in range(0, rows, 256):
+                    r = np.arange(r0, min(r0 + 256, rows), dtype=np.float64)[:, None]
+                    # A[i, kk]: index i + kk * M; B[kk, j] (stored as row j): index kk + j * K
+                    idx = r + kk[None, :] * rows_logical if trig_fn is np.sin else kk[None, :] + r * k
+                    out[r0:r0 + len(r)] = fp8e4m3_round(trig_fn(np.fmod(idx, 2 * np.pi)).astype(np.float32))
+                return out
+
+            plain_data = plain
+            self._h2d(self.a, operand(m, np.sin, m))
+            self._h2d(self.b, operand(n, np.cos, k))
+            srng = np.random.default_rng(7)
+            if data == "maf1":
+                self.scales = (np.full((m, k // 32), 126, dtype=np.uint8),
+                               np.full((n, k // 32), 126, dtype=np.uint8))
+            elif data == "maf2":
+                self.scales = tuple((124 + srng.binomial(6, 0.5, size=(r, k // 32))).astype(np.uint8)
+                                    for r in (m, n))
+            else:
+                self.scales = (srng.integers(124, 131, size=(m, k // 32), dtype=np.uint8),
+                               srng.integers(124, 131, size=(n, k // 32), dtype=np.uint8))
+            self.swz = None
+            return
         if data == "mxgemm":
             # The timed inputs of the mx_gemm prototype's bench: uniform e4m3
             # codes with the exponent MSB clear (finite, |x| < 2), E8M0 scales
@@ -373,7 +431,8 @@ def main():
                     help="--gpu auto: keep checking up to this many minutes for a free pair (0: no wait)")
     ap.add_argument("--wait-interval", type=float, default=60, help="--wait-free: seconds between checks")
     ap.add_argument("--no-pair-check", action="store_true", help="do not tag busy batches")
-    ap.add_argument("--data", choices=("rand", "mxgemm"), default="rand",
+    ap.add_argument("--data", choices=("rand", "mxgemm", "zero", "const_max", "uniform", "trig", "maf1", "maf2"),
+                    default="rand",
                     help="timed inputs: rand (normal(0, 0.1) -> e4m3) or the mx_gemm bench's (uniform codes, |x| < 2)")
     o = ap.parse_args()
 
@@ -461,6 +520,9 @@ def main():
             fl = 2.0 * shape[0] * shape[1] * shape[2]
             for r in range(rounds):
                 for t in (tags if r % 2 == 0 else tags[::-1]):
+                    if o.data == "maf2" and prob.plain_data != plain_of[t]:
+                        prob.free()  # maf2: plain and MX kernels get different data
+                        prob = _Problem(rt, shape, o.data, plain_of[t])
                     if not plain_of[t] and prob.swz != swz_of[t]:
                         prob.put_scales(*prob.scales, swz_of[t])
                     rt.wait_stream(0)
