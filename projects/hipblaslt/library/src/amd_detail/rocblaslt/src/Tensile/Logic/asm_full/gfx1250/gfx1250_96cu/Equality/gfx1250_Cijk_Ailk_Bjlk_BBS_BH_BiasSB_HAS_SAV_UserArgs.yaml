@@ -1,7 +1,7 @@
 MinimumRequiredVersion: 5.0.0
 ScheduleName: gfx1250
 ArchitectureName: gfx1250
-CUCount: null
+CUCount: 96
 DeviceNames: [Device 75c7]
 ProblemType:
   Activation: true

@@ -319,7 +319,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! The resulting plan can be passed to the corresponding `hiptensor*Execute` function to perform the operation.
 //! The plan is created for the currently active HIP device.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
-//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Left unchanged when an argument is null; set to `nullptr` when plan creation fails otherwise.
+//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Written only when the call succeeds: a failed call leaves it unchanged, so a plan it held stays valid.
 //! @param[in] desc Opaque structure encoding the operation details.
 //! @param[in] pref Opaque structure limiting the applicable kernels. The plan keeps its own copy of it, so changing or destroying `pref` after this call doesn't affect the plan.
 //! @param[in] workspaceSizeLimit Maximum workspace size in bytes that the operation may use.
