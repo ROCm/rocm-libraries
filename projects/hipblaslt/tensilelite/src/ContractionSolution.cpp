@@ -4171,14 +4171,16 @@ namespace TensileLite
     }
 
     template <bool T_Debug, typename KA>
-    void ContractionSolution::outputConversionCallArgs(ContractionSolution::Problem const& problem,
-                                                       ContractionInputs const&            inputs,
-                                                       uint32_t const&        workspaceOffsetInByte,
-                                                       KA&                    args,
-                                                       PersistentLaunchSettings const& sk,
-                                                       uint32_t               autoGsuVal,
-                                                       size_t                 resolvedGlobalAccumulation,
-                                                       uint32_t               additionalPaddingPerBatchGeneralBatch) const
+    void ContractionSolution::outputConversionCallArgs(
+        ContractionSolution::Problem const& problem,
+        ContractionInputs const&            inputs,
+        uint32_t const&                     workspaceOffsetInByte,
+        KA&                                 args,
+        Hardware const&                     hardware,
+        PersistentLaunchSettings const&     sk,
+        uint32_t                            autoGsuVal,
+        size_t                              resolvedGlobalAccumulation,
+        uint32_t                            additionalPaddingPerBatchGeneralBatch) const
     {
         TensorDescriptor const& c = problem.c();
         TensorDescriptor const& d = problem.d();
@@ -4427,11 +4429,12 @@ namespace TensileLite
 
     template <bool T_Debug>
     KernelInvocation
-        ContractionSolution::generateOutputConversionCall(Problem const&           problem,
-                                                          ContractionInputs const& inputs,
-                                                          PersistentLaunchSettings const&   sk,
-                                                          uint32_t                 autoGsuVal,
-                                                          size_t resolvedGlobalAccumulation) const
+        ContractionSolution::generateOutputConversionCall(Problem const&                  problem,
+                                                          ContractionInputs const&        inputs,
+                                                          Hardware const&                 hardware,
+                                                          PersistentLaunchSettings const& sk,
+                                                          uint32_t autoGsuVal,
+                                                          size_t   resolvedGlobalAccumulation) const
     {
         KernelInvocation rv;
 
@@ -4498,7 +4501,13 @@ namespace TensileLite
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
         rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
 
-        outputConversionCallArgs<T_Debug>(problem, inputs, 0, rv.args, sk, autoGsuVal,
+        outputConversionCallArgs<T_Debug>(problem,
+                                          inputs,
+                                          0,
+                                          rv.args,
+                                          hardware,
+                                          sk,
+                                          autoGsuVal,
                                           resolvedGlobalAccumulation,
                                           additionalPaddingPerBatchGeneralBatch);
 
@@ -4665,6 +4674,7 @@ namespace TensileLite
                                               inputs.grouped[idx],
                                               workspaceOffsetInByte,
                                               h_args,
+                                              hardware,
                                               sk,
                                               autoGsuVal,
                                               sizeMapping.globalAccumulation);
@@ -5452,10 +5462,10 @@ namespace TensileLite
         {
             if(debug)
                 rv.push_back(generateOutputConversionCall<true>(
-                    problem, inputs, launch, autoGsuVal, gsuSettings.globalAccumulation));
+                    problem, inputs, hardware, launch, autoGsuVal, gsuSettings.globalAccumulation));
             else
                 rv.push_back(generateOutputConversionCall<false>(
-                    problem, inputs, launch, autoGsuVal, gsuSettings.globalAccumulation));
+                    problem, inputs, hardware, launch, autoGsuVal, gsuSettings.globalAccumulation));
         }
 
         // The reduction of A is done in ConversionKernel when GSU > 1 in MultipleBuffer mode
