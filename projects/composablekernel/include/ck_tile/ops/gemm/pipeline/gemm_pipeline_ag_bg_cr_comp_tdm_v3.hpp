@@ -123,6 +123,34 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     // reject a pipeline that sets this (UniversalGemmKernel::kIsPlainGemmOnlyPipeline).
     static constexpr bool kPlainGemmOnly = true;
 
+    // Host check for the K range each workgroup runs (all of K, or one split-K split: the kernel
+    // splits K in k_step units, the first K / k_step % k_batch splits one unit longer). The
+    // read-ahead K loop (Policy::kReadAhead) runs K tiles in pairs and traps on an odd count; in a
+    // cluster launch that leaves the other workgroups waiting at the cluster barrier, so reject
+    // such a K on the host.
+    CK_TILE_HOST static bool IsSupportedKSplit(index_t K, index_t k_batch, index_t k_step)
+    {
+        if constexpr(!Policy::kReadAhead)
+        {
+            ignore = K;
+            ignore = k_batch;
+            ignore = k_step;
+            return true;
+        }
+        else
+        {
+            constexpr index_t kKPerBlock = Problem::BlockGemmShape::kK;
+            const index_t num_all        = K / k_step;
+            const index_t num_full       = num_all % k_batch == 0 ? k_batch : num_all % k_batch;
+            const index_t full_steps     = max(integer_divide_ceil(num_all, k_batch), index_t{1});
+            auto even_tiles              = [&](index_t steps) {
+                const index_t tiles = integer_divide_ceil(steps * k_step, kKPerBlock);
+                return tiles >= 2 && tiles % 2 == 0;
+            };
+            return even_tiles(full_steps) && (num_full == k_batch || even_tiles(full_steps - 1));
+        }
+    }
+
 #if defined(__gfx125__)
     // Accumulators plus one k-atom of A and B must fit the per-wave VGPR budget (1024 / waves
     // per SIMD); a tile that does not fit would spill in the main loop. Checked in the gfx1250
