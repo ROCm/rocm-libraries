@@ -322,8 +322,8 @@ void testing_matmul_batch_offset_impl(const Arguments& arg)
             Layout(Shape{size_t(M), size_t(N)},
                    {1, ldc},
                    ptrdiff_t(batch * cPlan.allocationElements) + cPlan.logicalStart()));
-        const ScalarType computeType   = scalarType<Tc>();
-        Tensor           product       = roc::hostnumerics::matmul(a,
+        const ScalarType computeType = scalarType<Tc>();
+        Tensor           product     = roc::hostnumerics::matmul(a,
                                                    b,
                                                    computeType,
                                                    MatmulOptions(computeType),

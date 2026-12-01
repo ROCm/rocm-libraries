@@ -79,7 +79,8 @@ namespace hipblaslt::client
     hipblasLtEpilogue_t matmulEpilogue(const Arguments& arguments);
 
     MatmulSwizzleParameters matmulSwizzleParameters(hipDataType          dataType,
-                                                    hipblasComputeType_t computeType, int architecture);
+                                                    hipblasComputeType_t computeType,
+                                                    int                  architecture);
 
     // A and B accept separate physical scale layouts because their independent
     // scaling formats may select different kernel ABIs.
@@ -90,5 +91,6 @@ namespace hipblaslt::client
                               bool                                          swizzleA,
                               bool                                          swizzleB,
                               hipblaslt::hostnumerics::MxScaleStorageLayout scaleLayoutA,
-                              hipblaslt::hostnumerics::MxScaleStorageLayout scaleLayoutB, int architecture);
+                              hipblaslt::hostnumerics::MxScaleStorageLayout scaleLayoutB,
+                              int                                           architecture);
 } // namespace hipblaslt::client

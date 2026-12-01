@@ -22,8 +22,8 @@ namespace
         {
             SCOPED_TRACE(bits);
             T value;
-            value.__x         = static_cast<uint8_t>(bits);
-            const auto source = hipblaslt::hostnumerics::encodedScalar(value);
+            value.__x          = static_cast<uint8_t>(bits);
+            const auto source  = hipblaslt::hostnumerics::encodedScalar(value);
             const auto negated = roc::hostnumerics::Tensor::scalar(
                 source.type(), -source.template item<float>(truncateAndWrap), truncateAndWrap);
             T result;

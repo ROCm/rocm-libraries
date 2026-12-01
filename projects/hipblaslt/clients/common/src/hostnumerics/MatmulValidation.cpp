@@ -76,7 +76,7 @@ namespace hipblaslt::hostnumerics
                                 coordinates, hipblaslt::hostnumerics::castConversion);
                             const auto got = observed.loadAs<std::complex<double>>(
                                 coordinates, hipblaslt::hostnumerics::castConversion);
-                            reference[offset] = want.real();
+                            reference[offset]     = want.real();
                             reference[offset + 1] = want.imag();
                             result[offset]        = got.real();
                             result[offset + 1]    = got.imag();

@@ -385,7 +385,11 @@ namespace
         ContractionInputs   inputs(a.data(), b.data(), &c, &d, test.alpha, test.beta);
         if(test.scaleAlphaVec)
             inputs.scaleAlphaVec = &scaleAlpha;
-        executeReferenceGemm(problem, inputs, ReferenceElements::all(), tryFastPath ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             tryFastPath ? roc::hostnumerics::GemmBackend::Blocked
+                                         : roc::hostnumerics::GemmBackend::Automatic);
         return d;
     }
 } // namespace

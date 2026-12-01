@@ -106,11 +106,12 @@ void swizzle_tensor(T*               dst,
         throw std::runtime_error("invalid value of ld in swizzle_tensor: ld must be >= k.");
 
     // currently, if A then it means MiM = 16, if B then it means MiN = 16
-    constexpr size_t MiM_N = 16;
-    const auto parameters  = hipblaslt::client::matmulSwizzleParameters(datatype, arg.compute_type, hipblaslt_get_arch());
-    const size_t MiK       = parameters.innerBlock;
-    const size_t MiKv      = parameters.vectorWidth;
-    const size_t PackK     = parameters.packingFactor;
+    constexpr size_t MiM_N      = 16;
+    const auto       parameters = hipblaslt::client::matmulSwizzleParameters(
+        datatype, arg.compute_type, hipblaslt_get_arch());
+    const size_t MiK   = parameters.innerBlock;
+    const size_t MiKv  = parameters.vectorWidth;
+    const size_t PackK = parameters.packingFactor;
 
     // [b, M/16, 16, K/(MiK*PackK), MiK/MiKv, MiKv*PackK] permuted to
     // [b, M/16, K/(MiK*PackK), MiK/MiKv, 16, MiKv*PackK], zero padded.
@@ -291,10 +292,11 @@ hipError_t swizzle_operand_device(HipDeviceBuffer& dBuf,
     if(isFp6Datatype(datatype) || (fp4 && ld != k) || dBuf.use_HMM)
         return hipSuccess;
 
-    const auto parameters = hipblaslt::client::matmulSwizzleParameters(datatype, arg.compute_type, hipblaslt_get_arch());
-    const size_t MiK      = parameters.innerBlock;
-    const size_t MiKv     = parameters.vectorWidth;
-    const size_t PackK    = parameters.packingFactor;
+    const auto parameters = hipblaslt::client::matmulSwizzleParameters(
+        datatype, arg.compute_type, hipblaslt_get_arch());
+    const size_t MiK        = parameters.innerBlock;
+    const size_t MiKv       = parameters.vectorWidth;
+    const size_t PackK      = parameters.packingFactor;
     const size_t kElems     = fp4 ? k / 2 : k;
     const size_t elemBytes  = fp4 ? 1 : realDataTypeSize(datatype);
     const size_t KV         = MiKv * PackK;
@@ -1614,8 +1616,14 @@ void testing_matmul_with_bias(const Arguments&                                  
         }
     }
 
-    auto preparation = hipblaslt::client::prepareMatmulProblems(
-        arg, matmulProblems, dataTypes, do_swizzle_a, do_swizzle_b, mxScaleLayoutA, mxScaleLayoutB, hipblaslt_get_arch());
+    auto  preparation          = hipblaslt::client::prepareMatmulProblems(arg,
+                                                                matmulProblems,
+                                                                dataTypes,
+                                                                do_swizzle_a,
+                                                                do_swizzle_b,
+                                                                mxScaleLayoutA,
+                                                                mxScaleLayoutB,
+                                                                hipblaslt_get_arch());
     auto& preparedProblems     = preparation.problems;
     auto& firstPreparedProblem = preparedProblems.front();
     for(const auto& preparedProblem : preparedProblems)
@@ -2830,15 +2838,20 @@ void testing_matmul_with_bias(const Arguments&                                  
                  .batchIndex = separateBatchStorage && matrix.batchStride() != 0 ? batch : 0});
             using hipblaslt::hostnumerics::MatrixRole;
             const bool fillRows = (ucRows && role == MatrixRole::A && transA == HIPBLAS_OP_N)
-                               || (ucCols && role == MatrixRole::B && transB != HIPBLAS_OP_N)
-                               || (ucRows && role == MatrixRole::C);
+                                  || (ucCols && role == MatrixRole::B && transB != HIPBLAS_OP_N)
+                                  || (ucRows && role == MatrixRole::C);
             const bool fillCols = (ucRows && role == MatrixRole::A && transA != HIPBLAS_OP_N)
-                               || (ucCols && role == MatrixRole::B && transB == HIPBLAS_OP_N)
-                               || (ucCols && role == MatrixRole::C);
+                                  || (ucCols && role == MatrixRole::B && transB == HIPBLAS_OP_N)
+                                  || (ucCols && role == MatrixRole::C);
             if(fillRows || fillCols)
             {
-                const auto fill = fillRows ? uniform_check_fill_rows_host : uniform_check_fill_cols_host;
-                fill(buffer.buf(), realDataTypeSize(matrix.apiType), rows, columns, layout.stride(1),
+                const auto fill
+                    = fillRows ? uniform_check_fill_rows_host : uniform_check_fill_cols_host;
+                fill(buffer.buf(),
+                     realDataTypeSize(matrix.apiType),
+                     rows,
+                     columns,
+                     layout.stride(1),
                      separateBatchStorage ? 0 : layout.stride(2),
                      separateBatchStorage ? 1 : problem.batchCount);
             }
@@ -2886,25 +2899,35 @@ void testing_matmul_with_bias(const Arguments&                                  
                 {
                     // Each stored column is one logical row of op(A). Both its
                     // packed data and its natural-order scales must match column zero.
-                    const auto bits = roc::hostnumerics::scalarTypeInfo(generated.data.type()).storageBits;
+                    const auto bits
+                        = roc::hostnumerics::scalarTypeInfo(generated.data.type()).storageBits;
                     uniform_check_fill_cols_host(generated.data.rawEncodedBackingStorage().data(),
-                                                 1, rows * bits / 8, columns,
-                                                 leadingDimension * bits / 8, 0, 1);
+                                                 1,
+                                                 rows * bits / 8,
+                                                 columns,
+                                                 leadingDimension * bits / 8,
+                                                 0,
+                                                 1);
                     uniform_check_fill_cols_host(generated.scales.rawEncodedBackingStorage().data(),
-                                                 1, rows / blockRows, columns, rows / blockRows, 0, 1);
+                                                 1,
+                                                 rows / blockRows,
+                                                 columns,
+                                                 rows / blockRows,
+                                                 0,
+                                                 1);
                 }
                 dataOutput.copyLogicalElementsFrom(generated.data);
 
-                  const std::vector<std::byte> scaleStorage
-                      = hipblaslt::hostnumerics::mxScaleBytesForDevice(
-                          generated, blockColumns > 1 ? 1 : 0, scalePlan, scaleLayout);
-                  if(scaleOutput.size() < scaleStorage.size())
-                      throw std::invalid_argument("hipBLASLt MX scale output is too small.");
-                  if(!scaleStorage.empty())
-                      std::memcpy(scaleOutput.data(), scaleStorage.data(), scaleStorage.size());
+                const std::vector<std::byte> scaleStorage
+                    = hipblaslt::hostnumerics::mxScaleBytesForDevice(
+                        generated, blockColumns > 1 ? 1 : 0, scalePlan, scaleLayout);
+                if(scaleOutput.size() < scaleStorage.size())
+                    throw std::invalid_argument("hipBLASLt MX scale output is too small.");
+                if(!scaleStorage.empty())
+                    std::memcpy(scaleOutput.data(), scaleStorage.data(), scaleStorage.size());
 
-                  return generated;
-              };
+                return generated;
+            };
         size_t scaleA_row = ((transA == HIPBLAS_OP_T) ? blockSize(arg.scaleA) : 1);
         size_t scaleA_col = ((transA == HIPBLAS_OP_T) ? 1 : blockSize(arg.scaleA));
         if(isW4A16Scaling(arg.scaleA))
@@ -3396,8 +3419,9 @@ void testing_matmul_with_bias(const Arguments&                                  
                             Talpha,
                             hipblaslt::hostnumerics::initialization::OperandSequence::ScaleA));
                 if(ucRows)
-                    uniform_check_fill_constant_host(
-                        hScaleA[i].buf(), realDataTypeSize(Talpha), preparedProblems[i].a.scaleElements);
+                    uniform_check_fill_constant_host(hScaleA[i].buf(),
+                                                     realDataTypeSize(Talpha),
+                                                     preparedProblems[i].a.scaleElements);
             }
 
             if(arg.scaleB == hipblaslt_scaling_format::Scalar
@@ -3423,8 +3447,9 @@ void testing_matmul_with_bias(const Arguments&                                  
                             Talpha,
                             hipblaslt::hostnumerics::initialization::OperandSequence::ScaleB));
                 if(ucCols)
-                    uniform_check_fill_constant_host(
-                        hScaleB[i].buf(), realDataTypeSize(Talpha), preparedProblems[i].b.scaleElements);
+                    uniform_check_fill_constant_host(hScaleB[i].buf(),
+                                                     realDataTypeSize(Talpha),
+                                                     preparedProblems[i].b.scaleElements);
             }
 
             if(arg.scaleC)
@@ -5515,19 +5540,28 @@ void testing_matmul_with_bias(const Arguments&                                  
             const size_t elem = realDataTypeSize(To);
             if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
                 for(int b = 0; b < arg.batch_count; b++)
-                    CHECK_HIP_ERROR(uniform_check_fill_row_index_device(
-                        dOutput[b].buf(), elem, matmulProblems[0].m, matmulProblems[0].n, matmulProblems[0].d.leadingDimension(), 0, 1, stream, ucCols));
+                    CHECK_HIP_ERROR(
+                        uniform_check_fill_row_index_device(dOutput[b].buf(),
+                                                            elem,
+                                                            matmulProblems[0].m,
+                                                            matmulProblems[0].n,
+                                                            matmulProblems[0].d.leadingDimension(),
+                                                            0,
+                                                            1,
+                                                            stream,
+                                                            ucCols));
             else
                 for(int i = 0; i < problem_count; i++)
-                    CHECK_HIP_ERROR(uniform_check_fill_row_index_device(dOutput[i].buf(),
-                                                                        elem,
-                                                                        matmulProblems[i].m,
-                                                                        matmulProblems[i].n,
-                                                                        matmulProblems[i].d.leadingDimension(),
-                                                                        matmulProblems[i].d.batchStride(),
-                                                                        matmulProblems[i].batchCount,
-                                                                        stream,
-                                                                        ucCols));
+                    CHECK_HIP_ERROR(
+                        uniform_check_fill_row_index_device(dOutput[i].buf(),
+                                                            elem,
+                                                            matmulProblems[i].m,
+                                                            matmulProblems[i].n,
+                                                            matmulProblems[i].d.leadingDimension(),
+                                                            matmulProblems[i].d.batchStride(),
+                                                            matmulProblems[i].batchCount,
+                                                            stream,
+                                                            ucCols));
         }
         if(!verifiesOutputs && !arg.bounds_check && !arg.freivalds)
             return;
@@ -5585,7 +5619,8 @@ void testing_matmul_with_bias(const Arguments&                                  
         for(int i = 0; i < (pointerArray ? 1 : problem_count); i++)
             flagsBytes = std::max(
                 flagsBytes,
-                uniform_check_flags_bytes(ucCols ? matmulProblems[i].m : matmulProblems[i].n, pointerArray ? 1 : matmulProblems[i].batchCount));
+                uniform_check_flags_bytes(ucCols ? matmulProblems[i].m : matmulProblems[i].n,
+                                          pointerArray ? 1 : matmulProblems[i].batchCount));
         dUniformResult
             = std::make_unique<HipDeviceBuffer>(HIP_R_8I, sizeof(UniformCheckDeviceResult));
         dUniformFlags = std::make_unique<HipDeviceBuffer>(HIP_R_8I, flagsBytes);
@@ -5612,9 +5647,10 @@ void testing_matmul_with_bias(const Arguments&                                  
         // for the row direction, N > 1 for the column one), else the flipped element is the
         // reference.
         auto flipInjected = [&]() -> hipError_t {
-            const int64_t  row = ucCols ? 0 : matmulProblems[0].m - 1, col = ucCols ? matmulProblems[0].n - 1 : 0;
-            unsigned char* p
-                = static_cast<unsigned char*>(dOutput[0].buf()) + (col * matmulProblems[0].d.leadingDimension() + row) * elem;
+            const int64_t row = ucCols ? 0 : matmulProblems[0].m - 1,
+                          col = ucCols ? matmulProblems[0].n - 1 : 0;
+            unsigned char* p  = static_cast<unsigned char*>(dOutput[0].buf())
+                               + (col * matmulProblems[0].d.leadingDimension() + row) * elem;
             unsigned char byte = 0;
             hipError_t    err  = hipMemcpyAsync(&byte, p, 1, hipMemcpyDeviceToHost, stream);
             if(err == hipSuccess)
@@ -5727,8 +5763,8 @@ void testing_matmul_with_bias(const Arguments&                                  
         // Every selected verifier runs on each checked launch, outside benchmark timing.
         DeviceVerificationStatistics freivaldsStatistics;
         const int                    validationIterations = std::max(1, arg.validation_iters);
-        const bool                   resetOutputs
-            = arg.freivalds || arg.bounds_check || validationIterations > 1 || verifiesOutputs || ucRows || ucCols;
+        const bool resetOutputs = arg.freivalds || arg.bounds_check || validationIterations > 1
+                                  || verifiesOutputs || ucRows || ucCols;
         const bool freivaldsCheckE = arg.freivalds && arg.use_e && !arg.gradient;
         const bool checkActivation
             = arg.freivalds && arg.activation_type != hipblaslt_activation_type::none;

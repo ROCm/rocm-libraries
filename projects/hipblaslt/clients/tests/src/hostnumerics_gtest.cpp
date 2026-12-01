@@ -1841,8 +1841,8 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_values_are_exact_w
         for(bool isMatrixA : {true, false})
             for(bool transpose : {false, true})
             {
-                const bool  kMajor    = isMatrixA == transpose;
-                const auto  generated = generateMxData(type,
+                const bool kMajor    = isMatrixA == transpose;
+                const auto generated = generateMxData(type,
                                                       HIP_R_8F_UE8M0,
                                                       Shape{rows, cols},
                                                       rows,
@@ -1851,9 +1851,9 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_values_are_exact_w
                                                       hipblaslt_initialization::integer_exact,
                                                       17,
                                                       isMatrixA ? MatrixRole::A : MatrixRole::B);
-                const auto  data      = generated.data.rawEncodedBackingStorage();
-                const auto  scale     = generated.scales.rawEncodedBackingStorage();
-                const auto  ref       = generated.dequantize();
+                const auto data      = generated.data.rawEncodedBackingStorage();
+                const auto scale     = generated.scales.rawEncodedBackingStorage();
+                const auto ref       = generated.dequantize();
                 ASSERT_EQ(ref.shape().elementCount(), rows * cols);
                 bool sawLargeScale = false, sawUnitScale = false, sawNegative = false;
                 for(size_t idx = 0; idx < rows * cols; ++idx)
@@ -1960,8 +1960,8 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_swizzled_reference
                             scalesForDevice.rawEncodedBackingStorage().data(),
                             scalesForDevice.rawEncodedBackingStorage().size(),
                             plan);
-                        const auto  data = generated.data.rawEncodedBackingStorage();
-                        const auto  ref  = generated.dequantize();
+                        const auto data = generated.data.rawEncodedBackingStorage();
+                        const auto ref  = generated.dequantize();
                         ASSERT_EQ(ref.shape().elementCount(), rows * cols);
                         for(size_t idx = 0; idx < rows * cols; idx++)
                         {

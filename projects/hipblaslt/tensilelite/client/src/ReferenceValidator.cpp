@@ -339,7 +339,9 @@ namespace TensileLite
                     }
                     m_referenceInputEpoch[d] = epoch;
 
-                    ScopedTimer         timer(m_freivalds ? "freivalds_prepare_per_solution" : "cpu_reference_gemm_per_solution_inputs_changed");
+                    ScopedTimer         timer(m_freivalds
+                                          ? "freivalds_prepare_per_solution"
+                                          : "cpu_reference_gemm_per_solution_inputs_changed");
                     PerSolutionRefScope perSolutionScope(PerSolutionRefKind::InputsChanged);
                     solveReference(d);
                 }

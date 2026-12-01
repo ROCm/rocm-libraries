@@ -62,7 +62,7 @@ namespace
                        size_t                   batch = 0)
     {
         constexpr uint64_t rows = 256, cols = 64;
-        const auto         mx = client::generateMxData(dataType,
+        const auto         mx      = client::generateMxData(dataType,
                                                scaleType,
                                                hn::Shape{rows, cols},
                                                rows,

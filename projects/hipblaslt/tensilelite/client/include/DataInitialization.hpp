@@ -428,7 +428,7 @@ namespace TensileLite
 
                 hipMemcpyKind kind;
 
-                bool needSwizzle   = problem.swizzleTensorA() || problem.swizzleTensorB();
+                bool       needSwizzle      = problem.swizzleTensorA() || problem.swizzleTensorB();
                 bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
                                               && !m_problemDependentData && !needSwizzle

@@ -3,9 +3,9 @@
 
 #include <gtest/gtest.h>
 
-#include <TensileLite/Client/hostnumerics/Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 
 #include <array>
 #include <string>
@@ -94,14 +94,17 @@ namespace
             if(mode == "Vector" && !unitScales)
                 expected = halfA ? std::array<float, 4>{2.625f, 1.75f, -1.3125f, -0.875f}
                                  : std::array<float, 4>{2.625f, -1.3125f, 1.75f, -0.875f};
-
         }
 
         for(bool tryFastPath : {false, true})
         {
             SCOPED_TRACE(::testing::Message() << "tryFastPath=" << tryFastPath);
             d.fill(Output(0.0f));
-            executeReferenceGemm(problem, inputs, ReferenceElements::all(), tryFastPath ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+            executeReferenceGemm(problem,
+                                 inputs,
+                                 ReferenceElements::all(),
+                                 tryFastPath ? roc::hostnumerics::GemmBackend::Blocked
+                                             : roc::hostnumerics::GemmBackend::Automatic);
             for(size_t i = 0; i < d.size(); ++i)
                 EXPECT_EQ(float(d[i]), expected[i]) << "D[" << i << "]";
         }

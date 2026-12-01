@@ -139,10 +139,10 @@ namespace
             for(uint32_t batch : {0u, 1u, 5u})
             {
                 SCOPED_TRACE(describe(l, batch));
-                const size_t count = l.rows * l.cols;
-                const auto   mx    = generate(HIP_R_8F_E4M3, HIP_R_8F_UE8M0, l, block, batch);
+                const size_t count   = l.rows * l.cols;
+                const auto   mx      = generate(HIP_R_8F_E4M3, HIP_R_8F_UE8M0, l, block, batch);
                 const auto   decoded = mx.dequantize();
-                const auto   data  = mx.data.rawEncodedBackingStorage();
+                const auto   data    = mx.data.rawEncodedBackingStorage();
                 ASSERT_EQ(data.size(), count);
                 for(uint64_t j = 0; j < l.cols; j++)
                     for(uint64_t i = 0; i < l.rows; i++)
@@ -189,7 +189,7 @@ namespace
                     const auto   mx    = generate(
                         static_cast<hipDataType>(HIP_R_4F_E2M1), f.type, l, f.block, batch);
                     const auto decoded = mx.dequantize();
-                    const auto data = mx.data.rawEncodedBackingStorage();
+                    const auto data    = mx.data.rawEncodedBackingStorage();
                     ASSERT_EQ(data.size(), count / 2);
                     for(uint64_t j = 0; j < l.cols; j++)
                         for(uint64_t i = 0; i < l.rows; i++)

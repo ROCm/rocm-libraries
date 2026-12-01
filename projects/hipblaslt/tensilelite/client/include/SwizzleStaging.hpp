@@ -4,9 +4,9 @@
 // Host-side staging of a swizzled operand (SwizzleTensorA/B).
 #pragma once
 
-#include <roc/hostnumerics/reshape_permutation.hpp>
 #include <array>
 #include <cstddef>
+#include <roc/hostnumerics/reshape_permutation.hpp>
 #include <vector>
 
 #include <Tensile/DataTypes.hpp>
@@ -155,7 +155,7 @@ namespace TensileLite
                 size_t                        batchStride    = 0;
                 size_t                        perBatchNative = 0;
                 size_t                        totalNative    = 0; // elements of the staged buffer
-                std::array<size_t, 2> paddedShape;
+                std::array<size_t, 2>         paddedShape;
             };
 
             inline SwizzleStageGeometry swizzleStageGeometry(const TensorDescriptor& desc,
@@ -215,33 +215,37 @@ namespace TensileLite
             }
 
             // Stages `src` (the descriptor's tensor, host memory) into the swizzled layout.
-            inline std::vector<std::byte>
-                stageSwizzledTensor(const TensorDescriptor&   desc,
-                                    const void*               src,
-                                    const SwizzleStageGeometry& g)
+            inline std::vector<std::byte> stageSwizzledTensor(const TensorDescriptor&     desc,
+                                                              const void*                 src,
+                                                              const SwizzleStageGeometry& g)
             {
                 const auto bytes = static_cast<size_t>(g.effectiveElem);
                 const roc::hostnumerics::ReshapePermutation transform{
                     {g.tiledSize, g.effUnrolled, bytes},
                     {g.paddedShape[0], g.paddedShape[1], bytes},
-                    {g.paddedShape[0] / g.miM_N, g.miM_N,
+                    {g.paddedShape[0] / g.miM_N,
+                     g.miM_N,
                      g.paddedShape[1] / (g.effMiK * g.effPackK),
-                     g.effMiK / g.effMiKv, g.effMiKv * g.effPackK, bytes},
+                     g.effMiK / g.effMiKv,
+                     g.effMiKv * g.effPackK,
+                     bytes},
                     roc::hostnumerics::Permutation{0, 2, 3, 1, 4, 5}};
-                std::vector<std::byte> staged(multiplyElementSize(g.totalNative, desc.elementBytes()));
-                const size_t rowBytes = g.effUnrolled * bytes;
+                std::vector<std::byte> staged(
+                    multiplyElementSize(g.totalNative, desc.elementBytes()));
+                const size_t           rowBytes = g.effUnrolled * bytes;
                 std::vector<std::byte> compact;
                 if(g.srcLd != g.unrolledSize)
                     compact.resize(transform.naturalElementCount());
                 for(size_t b = 0; b < g.numBatch; ++b)
                 {
                     const auto offset = multiplyElementSize(b * g.batchStride, desc.elementBytes());
-                    auto* input = static_cast<const std::byte*>(src) + offset;
+                    auto*      input  = static_cast<const std::byte*>(src) + offset;
                     if(!compact.empty())
                     {
                         const auto stride = multiplyElementSize(g.srcLd, desc.elementBytes());
                         for(size_t row = 0; row < g.tiledSize; ++row)
-                            std::memcpy(compact.data() + row * rowBytes, input + row * stride, rowBytes);
+                            std::memcpy(
+                                compact.data() + row * rowBytes, input + row * stride, rowBytes);
                         input = compact.data();
                     }
                     roc::hostnumerics::copyWithReshapePermutation<std::byte>(

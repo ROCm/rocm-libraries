@@ -1345,13 +1345,34 @@ int main(int argc, char* argv[])
         "transB", po::value<bool>()->default_value(false), "Transpose B")(
         "alpha", po::value<double>()->default_value(1.0), "Alpha scalar")(
         "beta", po::value<double>()->default_value(0.0), "Beta scalar")(
-        "type", po::value<std::string>()->default_value("f32"), "Data type for A and B (f32, f64, tf32, f16, bf16, f8, bf8, f8fnuz, bf8fnuz, f4, i8, c = complex f32, z = complex f64)")(
-        "typeA", po::value<std::string>()->default_value(""), "Override A storage type (defaults to --type)")(
-        "typeB", po::value<std::string>()->default_value(""), "Override B storage type (defaults to --type)")(
-        "typeCD", po::value<std::string>()->default_value(""), "C/D (output) type: f32, f64, f16, bf16, i8, i32, f8, bf8, f8fnuz, bf8fnuz. Defaults to i32 for i8 inputs, f64 for f64 inputs, the input type for c/z inputs, else f32; i8 inputs take any of i8, i32, f16, bf16; 8-bit float inputs of one family (OCP or fnuz) take that family's f8/bf8, f8 x f16 takes f8 (f8fnuz x f16: f8fnuz); other inputs only the default")(
-        "typeAlpha", po::value<std::string>()->default_value(""), "Alpha/beta type, also the reference's epilogue type: f32, f64, i32. Defaults to i32 when --typeCD is i8 or i32, f64 for f64 inputs, the input type for c/z inputs (real --alpha/--beta), else f32; i32 needs integer --alpha/--beta")(
-        "computeInputA", po::value<std::string>()->default_value(""), "Override A compute-input type for MAC (defaults to --typeA). Set smaller than storage to mimic kernels that quantize A.")(
-        "computeInputB", po::value<std::string>()->default_value(""), "Override B compute-input type for MAC (defaults to --typeB). Set smaller than storage to mimic kernels that quantize B.")(
+        "type",
+        po::value<std::string>()->default_value("f32"),
+        "Data type for A and B (f32, f64, tf32, f16, bf16, f8, bf8, f8fnuz, bf8fnuz, f4, i8, c = "
+        "complex f32, z = complex f64)")("typeA",
+                                         po::value<std::string>()->default_value(""),
+                                         "Override A storage type (defaults to --type)")(
+        "typeB",
+        po::value<std::string>()->default_value(""),
+        "Override B storage type (defaults to --type)")(
+        "typeCD",
+        po::value<std::string>()->default_value(""),
+        "C/D (output) type: f32, f64, f16, bf16, i8, i32, f8, bf8, f8fnuz, bf8fnuz. Defaults to "
+        "i32 for i8 inputs, f64 for f64 inputs, the input type for c/z inputs, else f32; i8 inputs "
+        "take any of i8, i32, f16, bf16; 8-bit float inputs of one family (OCP or fnuz) take that "
+        "family's f8/bf8, f8 x f16 takes f8 (f8fnuz x f16: f8fnuz); other inputs only the default")(
+        "typeAlpha",
+        po::value<std::string>()->default_value(""),
+        "Alpha/beta type, also the reference's epilogue type: f32, f64, i32. Defaults to i32 when "
+        "--typeCD is i8 or i32, f64 for f64 inputs, the input type for c/z inputs (real "
+        "--alpha/--beta), else f32; i32 needs integer --alpha/--beta")(
+        "computeInputA",
+        po::value<std::string>()->default_value(""),
+        "Override A compute-input type for MAC (defaults to --typeA). Set smaller than storage to "
+        "mimic kernels that quantize A.")(
+        "computeInputB",
+        po::value<std::string>()->default_value(""),
+        "Override B compute-input type for MAC (defaults to --typeB). Set smaller than storage to "
+        "mimic kernels that quantize B.")(
         "validate", po::value<bool>()->default_value(true), "Run validation against ref")(
         "injectValidationFailure",
         po::value<bool>()->default_value(false),
@@ -1377,14 +1398,35 @@ int main(int argc, char* argv[])
         "MX block size for the B side (FP4 only, must be power of 2; both --mxBlockA and "
         "--mxBlockB must be set together)")(
         "batchCount", po::value<size_t>()->default_value(1), "Batch count (default 1)")(
-        "outputAmaxD", po::value<bool>()->default_value(false), "Also output AMAX-D (max |D|) and validate it against the golden GEMM")(
-        "int8Min", po::value<int>()->default_value(-128), "Smallest i8 A/B value (i8 inputs only; default -128)")(
-        "int8Max", po::value<int>()->default_value(127), "Largest i8 A/B value (i8 inputs only; default 127)")(
-        "conjA", po::value<bool>()->default_value(false), "Conjugate A (TensorOp::ComplexConjugate; c/z inputs only)")(
-        "conjB", po::value<bool>()->default_value(false), "Conjugate B (TensorOp::ComplexConjugate; c/z inputs only)")(
-        "useE", po::value<bool>()->default_value(false), "Also output E (the value before activation, in the C/D type) and validate it against the golden GEMM (not for c/z inputs)")(
-        "gradient", po::value<bool>()->default_value(false), "Gradient GEMM (not for c/z inputs): no bias is added; with --activation relu, D is multiplied by relu(E), E being an input with --useE (else zero); with --bias, the reference writes the bias gradient (see --biasSrc; --batchCount 1 only), validated against the golden GEMM")(
-        "biasSrc", po::value<std::string>()->default_value("d"), "Bias-gradient source with --gradient --bias: d (bias[i] = sum over N of D), a (sum over K of A, length M), b (sum over K of B, length N; a and b not for f4 inputs)");
+        "outputAmaxD",
+        po::value<bool>()->default_value(false),
+        "Also output AMAX-D (max |D|) and validate it against the golden GEMM")(
+        "int8Min",
+        po::value<int>()->default_value(-128),
+        "Smallest i8 A/B value (i8 inputs only; default -128)")(
+        "int8Max",
+        po::value<int>()->default_value(127),
+        "Largest i8 A/B value (i8 inputs only; default 127)")(
+        "conjA",
+        po::value<bool>()->default_value(false),
+        "Conjugate A (TensorOp::ComplexConjugate; c/z inputs only)")(
+        "conjB",
+        po::value<bool>()->default_value(false),
+        "Conjugate B (TensorOp::ComplexConjugate; c/z inputs only)")(
+        "useE",
+        po::value<bool>()->default_value(false),
+        "Also output E (the value before activation, in the C/D type) and validate it against the "
+        "golden GEMM (not for c/z inputs)")(
+        "gradient",
+        po::value<bool>()->default_value(false),
+        "Gradient GEMM (not for c/z inputs): no bias is added; with --activation relu, D is "
+        "multiplied by relu(E), E being an input with --useE (else zero); with --bias, the "
+        "reference writes the bias gradient (see --biasSrc; --batchCount 1 only), validated "
+        "against the golden GEMM")(
+        "biasSrc",
+        po::value<std::string>()->default_value("d"),
+        "Bias-gradient source with --gradient --bias: d (bias[i] = sum over N of D), a (sum over K "
+        "of A, length M), b (sum over K of B, length N; a and b not for f4 inputs)");
 
     po::variables_map vm;
     try
@@ -1670,9 +1712,8 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    std::cout << "Running GEMM with: M=" << m << " N=" << n << " K=" << k
-              << " TypeA=" << typeAStr << " TypeB=" << typeBStr
-              << " TypeCD=" << typeCDStr << " TypeAlpha=" << typeAlphaStr
+    std::cout << "Running GEMM with: M=" << m << " N=" << n << " K=" << k << " TypeA=" << typeAStr
+              << " TypeB=" << typeBStr << " TypeCD=" << typeCDStr << " TypeAlpha=" << typeAlphaStr
               << " ComputeInA=" << computeInputAStr << " ComputeInB=" << computeInputBStr
               << " BlockedBackend=" << tryFastPath;
     if(isTF32)

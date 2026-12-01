@@ -1802,24 +1802,24 @@ namespace TensileLite
                         "mx-data-generator=0 supports only Float8/BFloat8/Float4 MX data, got "
                         + TensileLite::ToString(dataDesc.dataType()));
 
-                  // Distinguish cached inputs, canonical host regeneration, and a GPU-only
-                  // scale swizzle rebuild. The
-                  // problem-level calls (no solution yet) are covered by cpu_data_init.
-                  struct SideOutcome
-                  {
-                      const char*             name = nullptr;
-                      TimingClock::time_point start;
-                      bool                    enabled;
-                      ~SideOutcome()
-                      {
-                          if(name && enabled)
-                              recordTimingSince(name, start);
-                      }
-                  } sideOutcome{nullptr, TimingClock::now(), m_currentSolution != nullptr};
-                  auto         rows       = dataDesc.sizes()[0];
-                  auto         cols       = dataDesc.sizes()[1];
-                  auto         stride     = dataDesc.strides()[1];
-                  size_t const batchCount = dataDesc.sizes().size() > 2 ? dataDesc.sizes()[2] : 1;
+                // Distinguish cached inputs, canonical host regeneration, and a GPU-only
+                // scale swizzle rebuild. The
+                // problem-level calls (no solution yet) are covered by cpu_data_init.
+                struct SideOutcome
+                {
+                    const char*             name = nullptr;
+                    TimingClock::time_point start;
+                    bool                    enabled;
+                    ~SideOutcome()
+                    {
+                        if(name && enabled)
+                            recordTimingSince(name, start);
+                    }
+                } sideOutcome{nullptr, TimingClock::now(), m_currentSolution != nullptr};
+                auto         rows       = dataDesc.sizes()[0];
+                auto         cols       = dataDesc.sizes()[1];
+                auto         stride     = dataDesc.strides()[1];
+                size_t const batchCount = dataDesc.sizes().size() > 2 ? dataDesc.sizes()[2] : 1;
 
                 auto& pristineData  = m_vdata[dataTensorEnum].pristine[dataDesc.dataType()];
                 auto& pristineScale = m_vdata[scaleTensorEnum].pristine[scaleEltType];
@@ -1935,18 +1935,23 @@ namespace TensileLite
                 size_t                 gpuScaleBytesPerBatch = 0;
                 for(size_t b = 0; b < batchCount; b++)
                 {
-                    auto scaleOutput = mxScaleBatchOutput(pristineScale.cpuInput.valid.get(),
+                    auto       scaleOutput = mxScaleBatchOutput(pristineScale.cpuInput.valid.get(),
                                                           scaleDesc.totalAllocatedBytes(),
                                                           b * scaleBatchStrideBytes,
                                                           scaleBatchStrideBytes);
-                    const auto canonicalScaleLayout =
-                        roc::hostnumerics::Layout::contiguousLastDimensionFastest(paddedScaleShape);
+                    const auto canonicalScaleLayout
+                        = roc::hostnumerics::Layout::contiguousLastDimensionFastest(
+                            paddedScaleShape);
                     const auto canonicalSize = paddedScaleShape.elementCount();
                     if(scaleOutput.size() < canonicalSize)
-                        throw std::invalid_argument("TensileLite canonical scale buffer is too small.");
-                    auto canonicalScales = roc::hostnumerics::Tensor::shareExternalMutableBackingStorage(
-                        toHostNumericsMxScaleType(scaleEltType), canonicalScaleLayout,
-                        pristineScale.cpuInput.valid, std::as_writable_bytes(scaleOutput.first(canonicalSize)));
+                        throw std::invalid_argument(
+                            "TensileLite canonical scale buffer is too small.");
+                    auto canonicalScales
+                        = roc::hostnumerics::Tensor::shareExternalMutableBackingStorage(
+                            toHostNumericsMxScaleType(scaleEltType),
+                            canonicalScaleLayout,
+                            pristineScale.cpuInput.valid,
+                            std::as_writable_bytes(scaleOutput.first(canonicalSize)));
                     if(!descriptorsUnchanged)
                     {
                         std::vector<size_t> batchCoordinates(completeDataLayout.shape().rank(), 0);
@@ -1968,31 +1973,32 @@ namespace TensileLite
                                 throw std::runtime_error(offset.error().message());
                             batchOffset = *offset;
                         }
-                        auto dataOutput = roc::hostnumerics::Tensor::shareExternalMutableBackingStorage(
-                            dataType,
-                            roc::hostnumerics::Layout(
-                                roc::hostnumerics::Shape{rows, cols},
-                                {completeDataLayout.stride(0), completeDataLayout.stride(1)},
-                                batchOffset),
-                            pristineData.cpuInput.valid,
-                            dataStorage);
-                        const size_t seedBatch
-                            = completeDataLayout.shape().rank() > 2 && completeDataLayout.stride(2) == 0
-                                  ? 0
-                                  : b;
-                        auto generated
-                            = hostnumerics::detail::generateMxData(dataDesc.dataType(),
-                                                                   scaleEltType,
-                                                                   roc::hostnumerics::Shape{rows, cols},
-                                                                   stride,
-                                                                   kFast ? 0 : 1,
-                                                                   mxBlock,
-                                                                   dataInitMode,
-                                                                   effectiveScaleInitMode,
-                                                                   operandSeed + seedBatch,
-                                                                   abFromInitArray,
-                                                                   isMatrixA ? 0 : 1,
-                                                                   seedBatch);
+                        auto dataOutput
+                            = roc::hostnumerics::Tensor::shareExternalMutableBackingStorage(
+                                dataType,
+                                roc::hostnumerics::Layout(
+                                    roc::hostnumerics::Shape{rows, cols},
+                                    {completeDataLayout.stride(0), completeDataLayout.stride(1)},
+                                    batchOffset),
+                                pristineData.cpuInput.valid,
+                                dataStorage);
+                        const size_t seedBatch = completeDataLayout.shape().rank() > 2
+                                                         && completeDataLayout.stride(2) == 0
+                                                     ? 0
+                                                     : b;
+                        auto         generated = hostnumerics::detail::generateMxData(
+                            dataDesc.dataType(),
+                            scaleEltType,
+                            roc::hostnumerics::Shape{rows, cols},
+                            stride,
+                            kFast ? 0 : 1,
+                            mxBlock,
+                            dataInitMode,
+                            effectiveScaleInitMode,
+                            operandSeed + seedBatch,
+                            abFromInitArray,
+                            isMatrixA ? 0 : 1,
+                            seedBatch);
                         dataOutput.copyLogicalElementsFrom(generated.data);
                         auto scales = generated.scales;
                         if(mxBlockFree > 1)
@@ -2003,7 +2009,8 @@ namespace TensileLite
                             if(varyScaleTiles)
                                 scales = hostnumerics::detail::varyMxScaleTiles(scales, freeAxis);
                         }
-                        canonicalScales.copyLogicalElementsFrom(scales.copyWithZeroPadding(paddedScaleShape));
+                        canonicalScales.copyLogicalElementsFrom(
+                            scales.copyWithZeroPadding(paddedScaleShape));
                     }
 
                     if(swizzleLayout != MxScaleStorageLayout::Natural
@@ -2018,8 +2025,8 @@ namespace TensileLite
                                   : canonicalScales;
                         if(swizzleLayout == MxScaleStorageLayout::FastDimensionTiles
                            && mxBlock != 16 && mxBlock != 32 && mxBlock != 128)
-                            throw std::runtime_error(
-                                "Fast dimension scale tiles require a block size of 16, 32 or 128.");
+                            throw std::runtime_error("Fast dimension scale tiles require a block "
+                                                     "size of 16, 32 or 128.");
                         using roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan;
                         const std::array<size_t, 2> scaleShape{scalesForDevice.shape()[0],
                                                                scalesForDevice.shape()[1]};
@@ -2075,7 +2082,6 @@ namespace TensileLite
                     pristineData.initDescriptor[0] = dataDesc;
                 if(pristineScale.initDescriptor.size() == 1)
                     pristineScale.initDescriptor[0] = scaleDesc;
-
             };
 
             // Warn when --init-mx-a/b differs from data init in a way Phase 1
@@ -2731,18 +2737,24 @@ namespace TensileLite
 
                 if(needSwizzle)
                 {
-                    const bool subtile = m_currentSolution && m_currentSolution->sizeMapping.useSubtileImpl;
-                    const bool padTo64Bytes = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtile);
+                    const bool subtile
+                        = m_currentSolution && m_currentSolution->sizeMapping.useSubtileImpl;
+                    const bool padTo64Bytes
+                        = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtile);
                     if(p.gpuValidEpoch == m_inputEpoch && p.swizzlePadsTo64Bytes == padTo64Bytes)
                         ptr = p.gpuInput.valid.get();
                     else
                     {
                         const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
-                        auto staged = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
+                        auto       staged
+                            = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
                         invalidateGPUValid(p);
-                        ptr = copyInputBuffers(desc, p.gpuInput.valid.get(), staged.data(),
-                                               geom.totalNative, hipMemcpyHostToDevice);
-                        p.gpuValidEpoch = m_inputEpoch;
+                        ptr                    = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               staged.data(),
+                                               geom.totalNative,
+                                               hipMemcpyHostToDevice);
+                        p.gpuValidEpoch        = m_inputEpoch;
                         p.swizzlePadsTo64Bytes = padTo64Bytes;
                     }
                 }

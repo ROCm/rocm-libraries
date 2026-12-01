@@ -164,11 +164,11 @@ TEST(HostUnitMXIntegerExact, smoke_Fp6ValuesAreExactWithVariedScales)
             {
                 // K runs along the stored rows when A is transposed or B is not; each run of 32
                 // along K shares a scale, which the other layouts index as (k / 32) * rows + row.
-                const bool kMajor = isMatrixA == transpose;
-                const auto mx     = generate(type, rows, cols, rows, kMajor ? 0 : 1, isMatrixA);
-                const auto decoded       = mx.dequantize();
-                const auto data   = bytesOf(mx.data.rawEncodedBackingStorage());
-                const auto scale  = bytesOf(mx.scales.rawEncodedBackingStorage());
+                const bool kMajor  = isMatrixA == transpose;
+                const auto mx      = generate(type, rows, cols, rows, kMajor ? 0 : 1, isMatrixA);
+                const auto decoded = mx.dequantize();
+                const auto data    = bytesOf(mx.data.rawEncodedBackingStorage());
+                const auto scale   = bytesOf(mx.scales.rawEncodedBackingStorage());
                 bool       sawLargeScale = false, sawUnitScale = false, sawNegative = false;
                 for(size_t idx = 0; idx < rows * cols; idx++)
                 {
@@ -201,10 +201,10 @@ TEST(HostUnitMXIntegerExact, smoke_PartialKBlockKeepsItsColumnScale)
         for(bool isMatrixA : {true, false})
         {
             // Transposed A and non-transposed B, both K-contiguous.
-            const auto mx    = generate(type, rows, cols, rows, 0, isMatrixA);
+            const auto mx      = generate(type, rows, cols, rows, 0, isMatrixA);
             const auto decoded = mx.dequantize();
-            const auto data  = bytesOf(mx.data.rawEncodedBackingStorage());
-            const auto scale = bytesOf(mx.scales.rawEncodedBackingStorage());
+            const auto data    = bytesOf(mx.data.rawEncodedBackingStorage());
+            const auto scale   = bytesOf(mx.scales.rawEncodedBackingStorage());
             ASSERT_EQ(scale.size(), cols * blocksPerCol);
             for(size_t idx = 0; idx < rows * cols; idx++)
             {
@@ -233,10 +233,10 @@ TEST(HostUnitMXIntegerExact, smoke_PaddedLeadingDimensionKeepsTheLayout)
             for(bool isMatrixA : {true, false})
             {
                 const size_t blocksPerCol = (shape.rows + 31) / 32;
-                const auto   mx    = generate(type, shape.rows, shape.cols, shape.ld, 0, isMatrixA);
+                const auto   mx = generate(type, shape.rows, shape.cols, shape.ld, 0, isMatrixA);
                 const auto   decoded = mx.dequantize();
-                const auto   data  = bytesOf(mx.data.rawEncodedBackingStorage());
-                const auto   scale = bytesOf(mx.scales.rawEncodedBackingStorage());
+                const auto   data    = bytesOf(mx.data.rawEncodedBackingStorage());
+                const auto   scale   = bytesOf(mx.scales.rawEncodedBackingStorage());
                 ASSERT_EQ(scale.size(), shape.cols * blocksPerCol);
                 for(size_t col = 0; col < shape.cols; col++)
                     for(size_t k = 0; k < shape.rows; k++)
@@ -257,7 +257,7 @@ TEST(HostUnitMXIntegerExact, smoke_ZeroRowsGenerateNothing)
     for(hipDataType type : {HIP_R_6F_E2M3, HIP_R_6F_E3M2})
         for(bool isMatrixA : {true, false})
         {
-            const auto mx = generate(type, 0, 4, 1, 0, isMatrixA);
+            const auto mx      = generate(type, 0, 4, 1, 0, isMatrixA);
             const auto decoded = mx.dequantize();
             EXPECT_EQ(mx.scales.elementCount(), 0u) << "type " << int(type);
             EXPECT_EQ(decoded.elementCount(), 0u) << "type " << int(type);
@@ -273,10 +273,10 @@ TEST(HostUnitMXIntegerExact, smoke_PartialKAlongColumnsKeepsItsRowScale)
     for(hipDataType type : {HIP_R_6F_E2M3, HIP_R_8F_E4M3})
         for(bool isMatrixA : {true, false})
         {
-            const auto mx    = generate(type, rows, cols, rows, 1, isMatrixA);
+            const auto mx      = generate(type, rows, cols, rows, 1, isMatrixA);
             const auto decoded = mx.dequantize();
-            const auto data  = bytesOf(mx.data.rawEncodedBackingStorage());
-            const auto scale = bytesOf(mx.scales.rawEncodedBackingStorage());
+            const auto data    = bytesOf(mx.data.rawEncodedBackingStorage());
+            const auto scale   = bytesOf(mx.scales.rawEncodedBackingStorage());
             ASSERT_EQ(scale.size(), kBlocks * rows);
             for(size_t k = 0; k < cols; k++)
                 for(size_t row = 0; row < rows; row++)
@@ -298,11 +298,11 @@ TEST(HostUnitMXIntegerExact, smoke_Fp6Tile128x4ReferencesMatchTheShuffledScales)
         for(bool isMatrixA : {true, false})
         {
             // Transposed A and non-transposed B, both K-contiguous.
-            const auto mx    = generate(type, K, mn, K, 0, isMatrixA);
+            const auto mx      = generate(type, K, mn, K, 0, isMatrixA);
             const auto decoded = mx.dequantize();
-            const auto data  = bytesOf(mx.data.rawEncodedBackingStorage());
-            const auto plan  = hn::amd_gpu_layout::MxScaleStoragePlan::natural({mn, kBlocks});
-            const auto scale = bytesOf(client::mxScaleBytesForDevice(
+            const auto data    = bytesOf(mx.data.rawEncodedBackingStorage());
+            const auto plan    = hn::amd_gpu_layout::MxScaleStoragePlan::natural({mn, kBlocks});
+            const auto scale   = bytesOf(client::mxScaleBytesForDevice(
                 mx, 0, plan, client::MxScaleStorageLayout::Tile128x4));
             ASSERT_EQ(scale.size(), mn * kBlocks);
             for(size_t idx = 0; idx < K * mn; idx++)
@@ -356,9 +356,9 @@ TEST(HostUnitMXIntegerExact, smoke_Fp6PartialSumsStayExactAtK131584)
     for(hipDataType type : {HIP_R_6F_E2M3, HIP_R_6F_E3M2})
     {
         // Transposed A and non-transposed B, both K-contiguous, as the kernels read them.
-        const auto mxA = generate(type, K, mn, K, 0, /*isMatrixA=*/true);
+        const auto mxA      = generate(type, K, mn, K, 0, /*isMatrixA=*/true);
         const auto decodedA = mxA.dequantize();
-        const auto mxB = generate(type, K, mn, K, 0, /*isMatrixA=*/false);
+        const auto mxB      = generate(type, K, mn, K, 0, /*isMatrixA=*/false);
         const auto decodedB = mxB.dequantize();
 
         auto    iabs      = [](int64_t v) { return v < 0 ? -v : v; };

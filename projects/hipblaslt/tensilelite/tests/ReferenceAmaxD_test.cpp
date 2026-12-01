@@ -3,9 +3,9 @@
 
 #include <gtest/gtest.h>
 
-#include <TensileLite/Client/hostnumerics/Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -79,7 +79,11 @@ namespace
                 ContractionInputs   inputs(
                     a.data(), b.data(), c.data(), d.data(), Accum(1), Accum(0));
                 inputs.amaxD = &amax;
-                executeReferenceGemm(problem, inputs, ReferenceElements::all(), fast ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+                executeReferenceGemm(problem,
+                                     inputs,
+                                     ReferenceElements::all(),
+                                     fast ? roc::hostnumerics::GemmBackend::Blocked
+                                          : roc::hostnumerics::GemmBackend::Automatic);
                 for(size_t batch = 0; batch < batches; ++batch)
                     for(size_t n = 0; n < N; ++n)
                         for(size_t m = 0; m < M; ++m)
@@ -103,7 +107,6 @@ namespace
 
         problem.setHighPrecisionAccumulate(false);
 
-
         // (1 + 2^-7)^2 = 1 + 2^-6 + 2^-14. The final term survives
         // in float but is lost in both the Half and BFloat16 epilogues.
         Input a(1.0078125f), b(1.0078125f), c(0.0f);
@@ -114,7 +117,11 @@ namespace
             float             amax = -1.0f;
             ContractionInputs inputs(&a, &b, &c, &d, Scalar(1), Scalar(0));
             inputs.amaxD = &amax;
-            executeReferenceGemm(problem, inputs, ReferenceElements::all(), fast ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+            executeReferenceGemm(problem,
+                                 inputs,
+                                 ReferenceElements::all(),
+                                 fast ? roc::hostnumerics::GemmBackend::Blocked
+                                      : roc::hostnumerics::GemmBackend::Automatic);
             EXPECT_EQ(float(d), 1.015625f);
             EXPECT_EQ(amax, 1.015625f);
         }
@@ -170,7 +177,11 @@ TEST(ReferenceAmaxD, ActivationPrecedesAmaxAndGateFollowsIt)
         ContractionInputs  inputs(a.data(), b.data(), c.data(), d.data(), 2.0f, 1.0f);
         inputs.gateResidual = gate.data();
         inputs.amaxD        = &amax;
-        executeReferenceGemm(problem, inputs, ReferenceElements::all(), fast ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             fast ? roc::hostnumerics::GemmBackend::Blocked
+                                  : roc::hostnumerics::GemmBackend::Automatic);
         EXPECT_EQ(d, (std::vector<float>{10, 70, 50}));
         EXPECT_EQ(amax, 6.0f);
     }
@@ -193,7 +204,11 @@ TEST(ReferenceAmaxD, GradientPrecedesAmax)
         ContractionInputs  inputs(a.data(), b.data(), c.data(), d.data(), 1.0f, 0.0f);
         inputs.e     = const_cast<float*>(e.data());
         inputs.amaxD = &amax;
-        executeReferenceGemm(problem, inputs, ReferenceElements::all(), fast ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             fast ? roc::hostnumerics::GemmBackend::Blocked
+                                  : roc::hostnumerics::GemmBackend::Automatic);
         EXPECT_EQ(d, (std::vector<float>{0, 6, 6}));
         EXPECT_EQ(amax, 6.0f);
     }
@@ -210,7 +225,11 @@ TEST(ReferenceAmaxD, MaximumPrecedesOutputNarrowing)
         float             amax = -1;
         ContractionInputs inputs(&a, &b, &c, &d, 1.0f, 0.0f);
         inputs.amaxD = &amax;
-        executeReferenceGemm(problem, inputs, ReferenceElements::all(), fast ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             fast ? roc::hostnumerics::GemmBackend::Blocked
+                                  : roc::hostnumerics::GemmBackend::Automatic);
         EXPECT_EQ(float(d), 1.75f);
         EXPECT_EQ(amax, 1.71875f);
     }
@@ -239,7 +258,11 @@ TEST(ReferenceAmaxD, ZeroAndNaNComparisonSemantics)
             float             d = -1, amax = -1;
             ContractionInputs inputs(&a, &b, &c, &d, alpha, 0.0f);
             inputs.amaxD = &amax;
-            executeReferenceGemm(problem, inputs, ReferenceElements::all(), fast ? roc::hostnumerics::GemmBackend::Blocked : roc::hostnumerics::GemmBackend::Automatic);
+            executeReferenceGemm(problem,
+                                 inputs,
+                                 ReferenceElements::all(),
+                                 fast ? roc::hostnumerics::GemmBackend::Blocked
+                                      : roc::hostnumerics::GemmBackend::Automatic);
             if(std::isnan(alpha))
                 EXPECT_TRUE(std::isnan(d));
             else

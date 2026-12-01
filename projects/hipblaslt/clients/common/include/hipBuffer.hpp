@@ -259,7 +259,7 @@ public:
 private:
     std::size_t                       requested;
     std::shared_ptr<PooledHostMemory> buffer;
-    bool failed;
+    bool                              failed;
 };
 
 // Describes the failed allocation of `b`, or returns an empty string when it succeeded.

@@ -226,7 +226,8 @@ namespace hipblaslt::client
     }
 
     MatmulSwizzleParameters matmulSwizzleParameters(hipDataType          dataType,
-                                                    hipblasComputeType_t computeType, int architecture)
+                                                    hipblasComputeType_t computeType,
+                                                    int                  architecture)
     {
         MatmulSwizzleParameters parameters{};
         switch(dataType)
@@ -262,8 +263,8 @@ namespace hipblaslt::client
             break;
         case HIP_R_4F_E2M1:
             parameters.kBlockMultiple = architecture == 950 ? 1 : 2;
-            parameters.innerBlock  = 16;
-            parameters.vectorWidth = 8;
+            parameters.innerBlock     = 16;
+            parameters.vectorWidth    = 8;
             break;
         case HIP_R_6F_E2M3:
         case HIP_R_6F_E3M2:
@@ -286,7 +287,8 @@ namespace hipblaslt::client
                               bool                                          swizzleA,
                               bool                                          swizzleB,
                               hipblaslt::hostnumerics::MxScaleStorageLayout scaleLayoutA,
-                              hipblaslt::hostnumerics::MxScaleStorageLayout scaleLayoutB, int architecture)
+                              hipblaslt::hostnumerics::MxScaleStorageLayout scaleLayoutB,
+                              int                                           architecture)
     {
         MatmulPreparation preparation;
         preparation.problems.resize(matmulProblems.size());
@@ -308,8 +310,8 @@ namespace hipblaslt::client
             preparedProblem.a.batchStride = problem.a.batchStride();
             if(swizzleA)
             {
-                const auto parameters
-                    = matmulSwizzleParameters(problem.a.apiType, arguments.compute_type, architecture);
+                const auto parameters = matmulSwizzleParameters(
+                    problem.a.apiType, arguments.compute_type, architecture);
                 constexpr int64_t microRows      = 16;
                 const int64_t     reductionBlock = parameters.kPaddingElements();
                 const int64_t swizzledStride = ((problem.m + microRows - 1) / microRows) * microRows
@@ -332,8 +334,8 @@ namespace hipblaslt::client
             preparedProblem.b.batchStride = problem.b.batchStride();
             if(swizzleB)
             {
-                const auto parameters
-                    = matmulSwizzleParameters(problem.b.apiType, arguments.compute_type, architecture);
+                const auto parameters = matmulSwizzleParameters(
+                    problem.b.apiType, arguments.compute_type, architecture);
                 constexpr int64_t microColumns   = 16;
                 const int64_t     reductionBlock = parameters.kPaddingElements();
                 const int64_t     swizzledStride
