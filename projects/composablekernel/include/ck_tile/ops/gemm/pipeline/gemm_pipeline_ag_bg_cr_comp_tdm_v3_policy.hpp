@@ -109,6 +109,10 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// the cluster's waves (0: off); kReadAheadGl2Scales adds its MX scale lines.
     static constexpr index_t kReadAheadGl2Dist = 0;
     static constexpr bool kReadAheadGl2Scales  = false;
+    /// kReadAhead, kReadAheadGl2Dist > 0: compute the prefetch's wave-uniform setup once before
+    /// the K loop instead of at every K tile (fewer scalar instructions per tile; its registers
+    /// stay live across the loop, which costs where registers are tight, e.g. MX).
+    static constexpr bool kReadAheadGl2Hoist = false;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.

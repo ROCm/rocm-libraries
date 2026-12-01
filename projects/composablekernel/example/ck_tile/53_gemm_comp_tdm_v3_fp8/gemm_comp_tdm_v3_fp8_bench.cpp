@@ -124,6 +124,10 @@ struct Ex53Policy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
 #if defined(CK_EX53_RA_GL2)
     [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadGl2Dist = CK_EX53_RA_GL2;
 #endif
+#if defined(CK_EX53_RA_GL2_HOIST)
+    // -DCK_EX53_RA_GL2_HOIST=1: the L2 prefetch's wave-uniform setup computed once before the loop
+    [[maybe_unused]] static constexpr bool kReadAheadGl2Hoist = CK_EX53_RA_GL2_HOIST != 0;
+#endif
 #if defined(CK_EX53_RA_LATEAT)
     [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadLateAt = CK_EX53_RA_LATEAT;
 #endif

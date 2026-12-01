@@ -1535,6 +1535,55 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // layout: per row block and K tile, kM (kN) * KPerBlock / 128 contiguous words).
                 // Rows past M or N are not clamped: M and N must be multiples of the cluster's
                 // rows.
+#if defined(__gfx125__)
+                // the prefetch's wave-uniform setup: which operand this wave covers (A for odd
+                // cluster waves, B for even), its base, first row, row stride and lane index
+                struct Gl2Setup
+                {
+                    const char* base;
+                    index_t row0, stride, li0, k0;
+                    bool is_b;
+                };
+                auto gl2_setup = [&] {
+                    Gl2Setup g{};
+                    if constexpr(Policy::kReadAheadGl2Dist > 0)
+                    {
+                        constexpr index_t kWaves = BlockSize / get_warp_size();
+                        constexpr index_t kMCl   = Problem::BlockGemmShape::kclusterM;
+                        const index_t cwx =
+                            UseClusterLaunch
+                                ? amd_wave_read_first_lane(get_cluster_workgroup_id_x())
+                                : 0;
+                        const index_t cwy =
+                            UseClusterLaunch
+                                ? amd_wave_read_first_lane(get_cluster_workgroup_id_y())
+                                : 0;
+                        const auto& a_view = a_dram_block_window_tmp[I0{}].get_bottom_tensor_view();
+                        const auto& b_view = b_dram_block_window_tmp[I0{}].get_bottom_tensor_view();
+                        const auto a_org   = a_dram_block_window_tmp[I0{}].get_window_origin();
+                        const auto b_org   = b_dram_block_window_tmp[I0{}].get_window_origin();
+                        const index_t gw =
+                            amd_wave_read_first_lane((cwx + cwy * kMCl) * kWaves + warp_id);
+                        g.is_b = gw % 2 == 0; // wave-uniform
+                        g.li0  = (gw / 2) * get_warp_size() + get_lane_id();
+                        g.k0   = a_org[I1{}];
+                        g.row0 =
+                            g.is_b ? b_org[I0{}] - cwy * NPerBlock : a_org[I0{}] - cwx * MPerBlock;
+                        g.stride = g.is_b ? b_view.get_tensor_descriptor().calculate_offset(
+                                                make_multi_index(1, 0))
+                                          : a_view.get_tensor_descriptor().calculate_offset(
+                                                make_multi_index(1, 0));
+                        g.base =
+                            g.is_b
+                                ? reinterpret_cast<const char*>(b_view.get_buffer_view().p_data_)
+                                : reinterpret_cast<const char*>(a_view.get_buffer_view().p_data_);
+                    }
+                    return g;
+                };
+                // Policy::kReadAheadGl2Hoist: computed once before the loop (fewer scalar
+                // instructions per K tile, but its registers stay live across the loop)
+                const Gl2Setup gl2_hoisted = Policy::kReadAheadGl2Hoist ? gl2_setup() : Gl2Setup{};
+#endif
                 auto gl2_prefetch = [&](index_t t) {
                     if constexpr(Policy::kReadAheadGl2Dist > 0)
                     {
@@ -1550,6 +1599,9 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         constexpr index_t kRowsB  = kNCl * NPerBlock * kLpr;
                         constexpr index_t kLanes  = kMCl * kNCl * kWaves / 2 * get_warp_size();
                         constexpr index_t kNLines = kRowsA > kRowsB ? kRowsA : kRowsB;
+                        // (kReadAheadGl2Hoist: the hoisted values; otherwise computed here, at
+                        // every K tile)
+                        constexpr bool kH = Policy::kReadAheadGl2Hoist;
                         const index_t cwx =
                             UseClusterLaunch
                                 ? amd_wave_read_first_lane(get_cluster_workgroup_id_x())
@@ -1564,20 +1616,26 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         const auto b_org   = b_dram_block_window_tmp[I0{}].get_window_origin();
                         const index_t gw =
                             amd_wave_read_first_lane((cwx + cwy * kMCl) * kWaves + warp_id);
-                        const bool is_b       = gw % 2 == 0; // wave-uniform
-                        const index_t li0     = (gw / 2) * get_warp_size() + get_lane_id();
+                        const bool is_b = kH ? gl2_hoisted.is_b : gw % 2 == 0; // uniform
+                        const index_t li0 =
+                            kH ? gl2_hoisted.li0 : (gw / 2) * get_warp_size() + get_lane_id();
                         const index_t t_ahead = min(t + Policy::kReadAheadGl2Dist, num_loop - 1);
-                        const index_t k_el    = a_org[I1{}] + t_ahead * KPerBlock;
-                        const index_t row0 =
-                            is_b ? b_org[I0{}] - cwy * NPerBlock : a_org[I0{}] - cwx * MPerBlock;
+                        const index_t k_el =
+                            (kH ? gl2_hoisted.k0 : a_org[I1{}]) + t_ahead * KPerBlock;
+                        const index_t row0 = kH     ? gl2_hoisted.row0
+                                             : is_b ? b_org[I0{}] - cwy * NPerBlock
+                                                    : a_org[I0{}] - cwx * MPerBlock;
                         const index_t stride =
-                            is_b ? b_view.get_tensor_descriptor().calculate_offset(
-                                       make_multi_index(1, 0))
-                                 : a_view.get_tensor_descriptor().calculate_offset(
-                                       make_multi_index(1, 0));
+                            kH     ? gl2_hoisted.stride
+                            : is_b ? b_view.get_tensor_descriptor().calculate_offset(
+                                         make_multi_index(1, 0))
+                                   : a_view.get_tensor_descriptor().calculate_offset(
+                                         make_multi_index(1, 0));
                         const char* base =
-                            is_b ? reinterpret_cast<const char*>(b_view.get_buffer_view().p_data_)
-                                 : reinterpret_cast<const char*>(a_view.get_buffer_view().p_data_);
+                            kH ? gl2_hoisted.base
+                            : is_b
+                                ? reinterpret_cast<const char*>(b_view.get_buffer_view().p_data_)
+                                : reinterpret_cast<const char*>(a_view.get_buffer_view().p_data_);
                         const index_t n_op = is_b ? kRowsB : kRowsA;
                         static_for<0, (kNLines + kLanes - 1) / kLanes, 1>{}([&](auto r) {
                             const index_t li       = (li0 + r.value * kLanes) % n_op;
