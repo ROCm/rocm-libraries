@@ -3385,6 +3385,11 @@ TEST(StreamKDynamicSplitTest, ParallelSplitPolicy)
             EXPECT_EQ(d.split, c.skSplit);
         EXPECT_EQ(d.totalItems, c.tiles - d.tiles + size_t{d.tiles} * d.split);
     }
+
+    // The flag slots still bound the grid.
+    auto fl = parallelSplitInputs(7, 262144, 7 * 36);
+    fewFlags(fl);
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(fl).grid, 20u);
 }
 
 // Debug overrides reduce in parallel only where the policy may: every tile
