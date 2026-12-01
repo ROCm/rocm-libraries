@@ -21,7 +21,7 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-from tensilelite import Tensile
+from tensilelite import run
 
 _CONFIG = Path(__file__).parent / "test_data" / "fp4_SourceSwap_nonsquare_gfx1250.yaml"
 
@@ -50,10 +50,11 @@ def test_fp4_ss_nonsquare_survives_validation(tensile_args, tmp_path):
     ]
 
     # Regression -> 0 valid solutions -> BenchmarkProblems.printExit -> SystemExit.
-    Tensile.Tensile(args)
+    run.main(args)
 
     # Benchmark data proves the group actually ran with surviving solutions, rather
     # than the run being vacuously skipped (e.g. an arch filter dropping the group),
-    # which would let this pass without ever reaching MI validation.
-    benchmark_data = list((output_dir / "2_BenchmarkData").glob("*.csv"))
-    assert benchmark_data, "no 2_BenchmarkData CSV; SourceSwap 32x16 never benchmarked"
+    # which would let this pass without ever reaching MI validation. Without a
+    # LibraryLogic section no results CSV is written, so check the solutions YAML.
+    benchmark_data = list((output_dir / "2_BenchmarkData").glob("*.yaml"))
+    assert benchmark_data, "no 2_BenchmarkData solutions YAML; SourceSwap 32x16 never benchmarked"
