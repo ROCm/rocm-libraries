@@ -57,8 +57,10 @@ def runner_outcome(record):
     cause = record.get("cause", "")
     if record.get("verdict") == "FAIL":
         return "failed"
-    if cause in ("accepted", "declined"):
-        return cause
+    if cause in ("accepted", "unclaimed_support"):
+        return "accepted"
+    if cause in ("declined", "late_decline"):
+        return "declined"
     return "other"
 
 

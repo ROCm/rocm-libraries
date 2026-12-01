@@ -92,6 +92,19 @@ def test_values_from_names_and_unread_settings(tmp_path):
     assert "quick_SdpaFwd_bhsd_bf16_hd128_causal_group.Case0" in text
 
 
+def test_runner_outcome_groups_envelope_causes():
+    def outcome(verdict, cause):
+        return compare_bundles.runner_outcome({"verdict": verdict, "cause": cause})
+
+    assert outcome("PASS", "accepted") == "accepted"
+    assert outcome("PASS", "unclaimed_support") == "accepted"
+    assert outcome("PASS", "declined") == "declined"
+    assert outcome("PASS", "late_decline") == "declined"
+    assert outcome("FAIL", "late_decline") == "failed"
+    assert outcome("FAIL", "unclaimed_support_mismatch") == "failed"
+    assert outcome("PASS", "defect_skip") == "other"
+
+
 def test_values_from_name_tokens():
     values = compare_bundles.values_from_name(
         "quick_SdpaFwd_bshd_fp16_hd64_nomask_batch.Case1"
