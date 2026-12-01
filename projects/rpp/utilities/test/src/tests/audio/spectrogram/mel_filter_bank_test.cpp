@@ -130,12 +130,17 @@ TEST_P(MelFilterBankTest, Correctness) {
 }
 
 // Both mel formulas, with and without normalization, over the full band and a sub-band. The
-// largest filter count leaves the lowest filters narrower than one bin.
-INSTANTIATE_TEST_SUITE_P(Audio_Spectrogram, MelFilterBankTest,
-                         ::testing::ValuesIn(audio_with_params<MelFilterBankParams>(
-                             make_audio_configs({1}),
-                             {{{0.0f, 0.0f, RpptMelScaleFormula::SLANEY, 128, 16000.0f, true}},
-                              {{0.0f, 0.0f, RpptMelScaleFormula::HTK, 40, 16000.0f, false}},
-                              {{300.0f, 6000.0f, RpptMelScaleFormula::SLANEY, 40, 16000.0f, false}},
-                              {{100.0f, 9000.0f, RpptMelScaleFormula::HTK, 64, 22050.0f, true}}})),
-                         audio_op_config_name<MelFilterBankParams>);
+// largest filter count leaves the lowest filters narrower than one bin. Then a single filter over
+// the full band, and a band a few bins wide split into more filters than it has bins, so some
+// filters hold no bin.
+INSTANTIATE_TEST_SUITE_P(
+    Audio_Spectrogram, MelFilterBankTest,
+    ::testing::ValuesIn(audio_with_params<MelFilterBankParams>(
+        make_audio_configs({1}),
+        {{{0.0f, 0.0f, RpptMelScaleFormula::SLANEY, 128, 16000.0f, true}},
+         {{0.0f, 0.0f, RpptMelScaleFormula::HTK, 40, 16000.0f, false}},
+         {{300.0f, 6000.0f, RpptMelScaleFormula::SLANEY, 40, 16000.0f, false}},
+         {{100.0f, 9000.0f, RpptMelScaleFormula::HTK, 64, 22050.0f, true}},
+         {{0.0f, 0.0f, RpptMelScaleFormula::HTK, 1, 16000.0f, true}},
+         {{1000.0f, 1100.0f, RpptMelScaleFormula::SLANEY, 6, 16000.0f, false}}})),
+    audio_op_config_name<MelFilterBankParams>);
