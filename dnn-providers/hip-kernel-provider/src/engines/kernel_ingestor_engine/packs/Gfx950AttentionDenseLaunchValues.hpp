@@ -45,21 +45,36 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V1
 inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V2
     = "hipkernel.gfx950_attention_dense.dispatch.v2";
 
-/// The values of the `hipkernel.gfx950_attention_dense.dispatch.v1` and `.v2` contracts,
-/// which share one value set (attention_dense::launchValues): the sixteen both arches save.
-hipdnn_plugin_sdk::ingestor::MetadataValues gfx950AttentionDenseLaunchValues(
-    const AttentionDenseBinding& binding, const AttentionDenseProblem& problem, int64_t blockM);
+/// The dropout contracts: v2's arguments and values, and a dropout kernel's block appended
+/// last with the `dropout.*` values of its form: drawn from a probability, seed and offset
+/// (`.dropout.v1`), or read from the graph's mask and scale (`.dropout_mask.v1`). New
+/// dropout plans are saved under them.
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1
+    = "hipkernel.gfx950_attention_dense.dispatch.dropout.v1";
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1
+    = "hipkernel.gfx950_attention_dense.dispatch.dropout_mask.v1";
+
+/// The values of the gfx950 contracts (attention_dense::launchValues): the sixteen both
+/// arches save, which v1 and v2 share, and for a binding with dropout the `dropout.*`
+/// values of its form, taken from @p dropout.
+hipdnn_plugin_sdk::ingestor::MetadataValues
+    gfx950AttentionDenseLaunchValues(const AttentionDenseBinding& binding,
+                                     const AttentionDenseProblem& problem,
+                                     int64_t blockM,
+                                     const AttentionDenseDropoutLaunch& dropout = {});
 
 /// Everything a gfx950 dense-attention launch is computed from.
 using Gfx950AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 
 /// Reads the values of the `hipkernel.gfx950_attention_dense.dispatch.v1` or `.v2`
 /// contract (one value set; the versions differ only in the kernel arguments the launch
-/// passes). `block_m` must be 128 or 256, the two gfx950 builds. For every other rule, and
-/// the one gfx950 exception to them, see attention_dense::readLaunchInputs.
+/// passes), or of a dropout contract, which adds its form's values. `block_m` must be 128
+/// or 256, the two gfx950 builds. For every other rule, and the one gfx950 exception to
+/// them, see attention_dense::readLaunchInputs.
 ///
-/// @throws HipdnnPluginException with a load refusal when the dispatch name is neither
-///         contract, or when a value is missing, extra, of another type or out of range.
+/// @throws HipdnnPluginException with a load refusal when the dispatch name is none
+///         of these contracts, or when a value is missing, extra, of another type or out of
+///         range.
 Gfx950AttentionDenseLaunchInputs readGfx950AttentionDenseLaunchInputs(
     const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs);
 

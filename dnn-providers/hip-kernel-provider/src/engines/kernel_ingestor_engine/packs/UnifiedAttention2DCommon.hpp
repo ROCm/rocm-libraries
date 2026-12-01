@@ -5,20 +5,25 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <hip/hip_runtime_api.h>
 
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -27,6 +32,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGraphMatch.hpp"
 
@@ -38,7 +44,8 @@
  *        descriptor per architecture.
  *
  * Both packs serve a dense BSHD SDPA-forward node through rocKE's tiled 2D paged-KV kernel,
- * with the same ABI, the same identity block table in the plan's workspace and the same grid
+ * with or without dropout (a kernel built with it appends its form's arguments), with the
+ * same ABI, the same identity block table in the plan's workspace and the same grid
  * formula (UnifiedAttentionGeometry.hpp), so one copy of that code serves both. What differs
  * per architecture reaches it through Unified2DGraphArch and Unified2DArch: the traits, the
  * engine and its tokens, the decode hand-off rule, which GQA ratios the catalog ships, whether
@@ -194,23 +201,29 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
         return std::nullopt;
     }
 
+    const auto matched = matchAttributes(context,
+                                         *operands->attributes,
+                                         problem,
+                                         arch.engineName,
+                                         *arch.traits,
+                                         /*servesDropout=*/true);
+    if(!matched.has_value())
+    {
+        return std::nullopt;
+    }
+
     // Decode (one query token per sequence) is the split-KV engine's wherever it can be
     // built: there the 2D kernel runs one under-filled Q block per sequence while the
     // split-KV kernel splits the keys across CTAs. No select_path crossover is replayed: the
-    // boundary is this static rule.
-    if(problem.seqLenQ == 1 && arch.decodeHandedOff(problem.numQueryHeads, problem.numKvHeads))
+    // boundary is this static rule. The split-KV kernels have no dropout, so a dropout decode
+    // stays here, as in rocKE's dispatch.
+    if(problem.seqLenQ == 1 && matched->dropout.form == attention_dropout::DropoutForm::NONE
+       && arch.decodeHandedOff(problem.numQueryHeads, problem.numKvHeads))
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{arch.engineName, "decode"})
                                << "decode (seqlen_q 1) with a GQA group of " << *ratio
                                << " is served by the split-KV " << arch.decodeEngineLabel
                                << " engine");
-        return std::nullopt;
-    }
-
-    const auto matched
-        = matchAttributes(context, *operands->attributes, problem, arch.engineName, *arch.traits);
-    if(!matched.has_value())
-    {
         return std::nullopt;
     }
 
@@ -227,8 +240,12 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
             << " kernel computes the bottom-right causal band only");
         return std::nullopt;
     }
-    return bindGraph(
-        *operands->attributes, matched->mask, matched->scale, matched->stats, arch.tokens);
+    return bindGraph(*operands->attributes,
+                     matched->mask,
+                     matched->scale,
+                     matched->stats,
+                     arch.tokens,
+                     matched->dropout);
 }
 
 /// What the kernel match and the handler ask of one architecture's engine, over its candidate
@@ -279,6 +296,7 @@ inline std::string errorPrefix(std::string_view label)
  *     the sliding window;
  *   - the stats output: a candidate that writes it (emit_lse) serves only a graph that asks
  *     for it, and every other candidate only a graph that does not;
+ *   - the dropout form, likewise: the kernels' arguments and results differ by form;
  *   - block_size, which must divide seqlen_kv (the identity cache is whole blocks).
  */
 template <typename Candidate>
@@ -346,6 +364,15 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
 
+    const auto dropoutForm
+        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.graph.tokens.dropoutForm);
+    const auto candidateForm = attention_dropout::candidateDropoutForm(kernel);
+    if(!dropoutForm.has_value() || !candidateForm.has_value()
+       || static_cast<int64_t>(*candidateForm) != *dropoutForm)
+    {
+        return false;
+    }
+
     // The identity cache must be whole blocks of THIS candidate's size, and small enough for
     // the table the kernel indexes in 32 bits.
     return unifiedAttentionWorkspaceLayout(problem.batch, problem.seqLenKv, candidate->blockSize)
@@ -369,11 +396,15 @@ bool kernelMatches(const MatchContext& context,
 ///
 /// Offsets mirror the packed kernarg layout. They are not compared; they exist so the
 /// mismatch diagnostic prints the real layout beside the recorded one. An LSE-on kernel
-/// (@p emitLse) appends lse_ptr.
-inline std::vector<KernelArgument> unified2DKernelSignature(bool emitLse = false)
+/// (@p emitLse) appends lse_ptr, and a dropout kernel then its form's block (@p dropout), in
+/// rocKE's order (`tiled_2d_signature(..., dropout=True)` / `dropout_mask=True`).
+inline std::vector<KernelArgument> unified2DKernelSignature(bool emitLse = false,
+                                                            attention_dropout::DropoutForm dropout
+                                                            = attention_dropout::DropoutForm::NONE)
 {
     constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
     constexpr auto I32 = static_cast<uint32_t>(sizeof(int32_t));
+    constexpr auto I64 = static_cast<uint32_t>(sizeof(int64_t));
     constexpr auto F32 = static_cast<uint32_t>(sizeof(float));
 
     std::vector<KernelArgument> arguments{
@@ -403,6 +434,30 @@ inline std::vector<KernelArgument> unified2DKernelSignature(bool emitLse = false
         // After the runtime kernargs, 8-byte aligned (read off the compiled LSE kernel).
         arguments.push_back(KernelArgument{"global_buffer", PTR, 128, "lse_ptr"});
     }
+    const auto append = [&arguments](const char* kind, uint32_t size, const char* name) {
+        const uint32_t end = arguments.back().offset + arguments.back().size;
+        arguments.push_back(KernelArgument{kind, size, (end + size - 1) / size * size, name});
+    };
+    if(dropout == attention_dropout::DropoutForm::PHILOX)
+    {
+        append("global_buffer", PTR, "dropout_seed_ptr");
+        append("global_buffer", PTR, "dropout_offset_ptr");
+        append("by_value", I64, "dropout_seed");
+        append("by_value", I64, "dropout_offset");
+        append("by_value", I32, "dropout_threshold");
+        append("by_value", F32, "dropout_scale");
+        append("by_value", I32, "dropout_max_seqlen_q");
+        append("by_value", I32, "dropout_max_seqlen_k");
+    }
+    else if(dropout == attention_dropout::DropoutForm::MASK)
+    {
+        append("global_buffer", PTR, "dropout_mask");
+        append("by_value", I64, "dropout_mask_stride_b");
+        append("by_value", I64, "dropout_mask_stride_h");
+        append("by_value", I64, "dropout_mask_stride_q");
+        append("global_buffer", PTR, "dropout_scale_ptr");
+        append("by_value", F32, "dropout_scale");
+    }
     return arguments;
 }
 
@@ -416,13 +471,15 @@ public:
                       SdpaShape problem,
                       UnifiedAttentionWorkspaceLayout layout,
                       std::vector<unsigned char> workspaceImage,
-                      int64_t slidingWindow)
+                      int64_t slidingWindow,
+                      attention_dropout::DropoutLaunch dropout = {})
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
         , _layout(layout)
         , _workspaceImage(std::move(workspaceImage))
         , _slidingWindow(slidingWindow)
+        , _dropout(std::move(dropout))
     {
     }
 
@@ -457,6 +514,12 @@ public:
         return _slidingWindow;
     }
 
+    /// Read only when the binding's dropout form is not NONE.
+    const attention_dropout::DropoutLaunch& dropout() const
+    {
+        return _dropout;
+    }
+
 private:
     IngestorKernelCode _code;
     UnifiedAttentionBinding _binding;
@@ -464,6 +527,7 @@ private:
     UnifiedAttentionWorkspaceLayout _layout;
     std::vector<unsigned char> _workspaceImage;
     int64_t _slidingWindow = 0;
+    attention_dropout::DropoutLaunch _dropout;
 };
 
 /// The graph's problem, read from the bound Q and K uids. A null tensor means a bound uid
@@ -556,6 +620,14 @@ public:
                        + (candidate.emitLse ? "' writes stats, but the graph asks for none"
                                             : "' writes no stats, but the graph asks for them"));
         }
+        // The same defence in depth for the dropout form, which decides the kernel arguments.
+        const auto candidateForm = attention_dropout::candidateDropoutForm(kernel);
+        if(!candidateForm.has_value() || *candidateForm != binding.dropout.form)
+        {
+            refuse(_arch.graph.label,
+                   "kernel '" + hipdnn_plugin_sdk::ingestor::toString(kernel.kernelId)
+                       + "' and the graph disagree on dropout");
+        }
         const auto problem = boundProblem(context, binding, _arch.graph.label);
         if(_arch.prepareChecks != nullptr)
         {
@@ -574,8 +646,14 @@ public:
                        + "' cannot stage paged-KV metadata for this graph");
         }
 
+        auto dropoutLaunch = attention_dropout::dropoutLaunchFor(
+            context, binding.dropout, errorPrefix(_arch.graph.label));
+
         auto code = buildIngestorKernelCode(
-            _kpackLoader, context, kernel, unified2DKernelSignature(candidate.emitLse));
+            _kpackLoader,
+            context,
+            kernel,
+            unified2DKernelSignature(candidate.emitLse, binding.dropout.form));
 
         // Grid from the SELECTED CANDIDATE'S geometry and the GRAPH PROBLEM, not from
         // descriptor shape metadata: the binary takes its shape at runtime.
@@ -592,8 +670,13 @@ public:
         code.setBlockSize(geometry.blockX, 1, 1);
         code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
 
-        return std::make_unique<PreparedUnified2D>(
-            std::move(code), binding, problem, layout, std::move(*image), candidate.slidingWindow);
+        return std::make_unique<PreparedUnified2D>(std::move(code),
+                                                   binding,
+                                                   problem,
+                                                   layout,
+                                                   std::move(*image),
+                                                   candidate.slidingWindow,
+                                                   std::move(dropoutLaunch));
     }
 
     void launch(const Handle& handle,
@@ -650,8 +733,17 @@ public:
         const int32_t noQqBiasStride = 0;
 
         const auto& p = preparedUnified.problem();
-        // The kernarg list, which an LSE-on kernel ends with the stats output.
-        const auto launchWith = [&](auto... statsArgument) {
+        auto dropout = attention_dropout::resolveDropoutArguments(binding.dropout,
+                                                                  preparedUnified.dropout(),
+                                                                  deviceBuffers,
+                                                                  numDeviceBuffers,
+                                                                  errorPrefix(_arch.graph.label));
+        // The Philox counters take the graph's declared extents.
+        const auto maxSeqLenQ = static_cast<int32_t>(p.seqLenQ);
+        const auto maxSeqLenKv = static_cast<int32_t>(p.seqLenKv);
+        // The kernarg list, which an LSE-on kernel continues with the stats output and a
+        // dropout kernel then ends with its form's block.
+        const auto launchWith = [&](auto... tailArguments) {
             preparedUnified.kernelForStream(stream).launch(
                 stream,
                 o.ptr,
@@ -675,16 +767,44 @@ public:
                 static_cast<int32_t>(p.numQueryHeads),
                 static_cast<int32_t>(p.numKvHeads),
                 static_cast<int32_t>(preparedUnified.slidingWindow()),
-                statsArgument...);
+                tailArguments...);
+        };
+        const auto launchWithDropout = [&](auto... statsArgument) {
+            if(binding.dropout.form == attention_dropout::DropoutForm::PHILOX)
+            {
+                launchWith(statsArgument...,
+                           dropout.seedPointer,
+                           dropout.offsetPointer,
+                           dropout.seed,
+                           dropout.offset,
+                           dropout.threshold,
+                           dropout.scale,
+                           maxSeqLenQ,
+                           maxSeqLenKv);
+            }
+            else if(binding.dropout.form == attention_dropout::DropoutForm::MASK)
+            {
+                launchWith(statsArgument...,
+                           dropout.mask,
+                           dropout.maskStrides.at(0),
+                           dropout.maskStrides.at(1),
+                           dropout.maskStrides.at(2),
+                           dropout.scalePointer,
+                           dropout.scale);
+            }
+            else
+            {
+                launchWith(statsArgument...);
+            }
         };
         if(binding.stats != NO_STATS)
         {
             const auto stats = hipdnn_plugin_sdk::findDeviceBuffer(
                 binding.stats, deviceBuffers, numDeviceBuffers);
-            launchWith(stats.ptr);
+            launchWithDropout(stats.ptr);
             return;
         }
-        launchWith();
+        launchWithDropout();
     }
 
 private:

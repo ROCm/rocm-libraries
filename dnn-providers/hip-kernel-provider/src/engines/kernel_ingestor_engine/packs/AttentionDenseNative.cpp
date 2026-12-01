@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -40,6 +41,7 @@
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDenseCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/PackFeatures.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
@@ -57,7 +59,8 @@
  * registers them under its own symbols.
  *
  * Every KMD field read here is one both engine manifests declare, except kv_segments,
- * which only gfx942's declares (KV_SEGMENTS_FIELD).
+ * which only gfx942's declares (KV_SEGMENTS_FIELD), and dropout and dropout_mask, which
+ * only the dropout catalogs' manifests declare (candidateDropoutForm).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::attention_dense
 {
@@ -482,6 +485,12 @@ std::optional<int64_t> statsFor(const MatchContext& context,
     return statsUid;
 }
 
+/// The head of every error the dense dispatch throws for @p arch.
+std::string denseErrorPrefix(const AttentionDenseArch& arch)
+{
+    return std::string(arch.label) + " attention_dense: ";
+}
+
 } // namespace
 
 /**
@@ -688,13 +697,12 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
                                   "kernel");
         return std::nullopt;
     }
-    // Dropout.
-    if(attributes.seed_tensor_uid().has_value() || attributes.offset_tensor_uid().has_value()
-       || attributes.dropout_mask_tensor_uid().has_value()
-       || attributes.dropout_scale_tensor_uid().has_value()
-       || attributes.dropout_probability().has_value())
+    // Dropout, served by the kernels built with its form. The RNG dump it may name is an
+    // output these kernels do not write; the stats checks below decline it.
+    const auto dropout = attention_dropout::admitDropout(context, attributes, problem);
+    if(!dropout.served())
     {
-        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "dropout") << "dropout is not supported");
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "dropout") << dropout.declineReason);
         return std::nullopt;
     }
     // Paged KV.
@@ -836,6 +844,22 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
     {
         bound[std::string(arch.tokens.stats)] = statsUid;
     }
+    const auto& drop = dropout.dropout;
+    bound[std::string(arch.tokens.dropoutForm)] = static_cast<int64_t>(drop.form);
+    if(drop.form == attention_dropout::DropoutForm::PHILOX)
+    {
+        int32_t probabilityBits = 0;
+        std::memcpy(&probabilityBits, &drop.probability, sizeof(drop.probability));
+        bound[std::string(arch.tokens.dropoutProbabilityBits)]
+            = static_cast<int64_t>(probabilityBits);
+        bound[std::string(arch.tokens.dropoutSeed)] = drop.seed;
+        bound[std::string(arch.tokens.dropoutOffset)] = drop.offset;
+    }
+    else if(drop.form == attention_dropout::DropoutForm::MASK)
+    {
+        bound[std::string(arch.tokens.dropoutMask)] = drop.mask;
+        bound[std::string(arch.tokens.dropoutScale)] = drop.scale;
+    }
     return bound;
 }
 
@@ -871,6 +895,31 @@ AttentionDenseBinding attentionDenseBinding(const BoundTokens& bound,
     if(arch.servesStats())
     {
         binding.stats = read(arch.tokens.stats);
+    }
+
+    auto& dropout = binding.dropout;
+    const int64_t form = read(arch.tokens.dropoutForm);
+    if(form == static_cast<int64_t>(attention_dropout::DropoutForm::PHILOX))
+    {
+        dropout.form = attention_dropout::DropoutForm::PHILOX;
+        const auto probabilityBits = static_cast<int32_t>(read(arch.tokens.dropoutProbabilityBits));
+        std::memcpy(&dropout.probability, &probabilityBits, sizeof(dropout.probability));
+        dropout.seed = read(arch.tokens.dropoutSeed);
+        dropout.offset = read(arch.tokens.dropoutOffset);
+    }
+    else if(form == static_cast<int64_t>(attention_dropout::DropoutForm::MASK))
+    {
+        dropout.form = attention_dropout::DropoutForm::MASK;
+        dropout.mask = read(arch.tokens.dropoutMask);
+        dropout.scale = read(arch.tokens.dropoutScale);
+    }
+    else if(form != static_cast<int64_t>(attention_dropout::DropoutForm::NONE))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            std::string(arch.label) + " attention_dense dispatch reads bound token '"
+                + std::string(arch.tokens.dropoutForm) + "' = " + std::to_string(form)
+                + ", which names no dropout form");
     }
     return binding;
 }
@@ -959,6 +1008,10 @@ std::optional<AttentionDenseTile> candidateTile(const KernelDefinition& kernel,
  * On an arch that serves stats, LSE is baked at compile time: a candidate that writes it
  * takes a trailing lse_ptr and serves exactly the graphs that bind a stats output, and
  * one that does not serves exactly the graphs that bind none.
+ *
+ * Dropout is baked at compile time too: a graph with dropout pairs only with a candidate
+ * built with its form, and a graph without with a candidate built without, since the
+ * kernels' arguments and results differ.
  *
  * On an arch that serves grids, the candidate's launch grid must be legal at the graph's
  * shape (AttentionDensePersistent.hpp gridIllegality): hq_minor_swz at a head count that
@@ -1049,6 +1102,15 @@ bool kernelMatches(const MatchContext& context,
         }
     }
 
+    const auto dropoutForm
+        = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.tokens.dropoutForm);
+    const auto candidateForm = attention_dropout::candidateDropoutForm(kernel);
+    if(!dropoutForm.has_value() || !candidateForm.has_value()
+       || static_cast<int64_t>(*candidateForm) != *dropoutForm)
+    {
+        return false;
+    }
+
     // No per-block check here: a block that sees no key tile runs a zero-trip key loop and the
     // kernel zeroes its rows. A graph that binds stats and has such rows is declined by the
     // graph match (windowLeavesRowsWithoutKeys says why), before any candidate is matched.
@@ -1118,14 +1180,16 @@ AttentionDenseGrid savedGridSelector(const SavedLaunchInputs& inputs)
 }
 
 /// The kernel signature a contract's launch passes, for a kernel on @p grid that writes LSE
-/// (@p writesLse) or not.
+/// (@p writesLse) or not, and draws or reads dropout of @p dropout's form or none.
 ///
 /// RUNTIME_HEAD_COUNTS is the form every kernel in both catalogs takes; BAKED_HEAD_COUNTS is
 /// the 8-argument form of kernels built before the head counts became runtime arguments. A
 /// kernel on the persistent grid (gfx942 only) takes a `<d>_magic`, `<d>_shift` i32 pair per
 /// fast-division divisor of its decode after the shape (runtime_kernarg_fields), 14 or 16
 /// arguments; a non-persistent order takes none. An emit_lse kernel (gfx942 only) takes one
-/// more argument, lse_ptr, last. use_sinks=False everywhere, so there is no sink_ptr slot.
+/// more argument, lse_ptr. A dropout kernel then takes its form's block last, in rocKE's
+/// order (`DROPOUT_PARAMS` and `DROPOUT_MASK_PARAMS` of kernels/common/_attention_dropout.py).
+/// use_sinks=False everywhere, so there is no sink_ptr slot.
 ///
 /// NAMES ARE LOAD-BEARING. requireSignatureMatch compares kind and size always, but names
 /// only when BOTH sides carry one. Kind and size alone cannot tell the four pointers
@@ -1141,11 +1205,14 @@ AttentionDenseGrid savedGridSelector(const SavedLaunchInputs& inputs)
 /// Offsets mirror the packed kernarg layout. They are not compared -- they exist so the
 /// mismatch diagnostic prints the real layout beside the recorded one instead of ten
 /// zeroes that read as data.
-std::vector<KernelArgument>
-    kernelSignature(AttentionDenseAbi abi, const AttentionDenseGrid& grid, bool writesLse)
+std::vector<KernelArgument> kernelSignature(AttentionDenseAbi abi,
+                                            const AttentionDenseGrid& grid,
+                                            bool writesLse,
+                                            attention_dropout::DropoutForm dropout)
 {
     constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
     constexpr auto I32 = static_cast<uint32_t>(sizeof(int32_t));
+    constexpr auto I64 = static_cast<uint32_t>(sizeof(int64_t));
     constexpr auto F32 = static_cast<uint32_t>(sizeof(float));
 
     std::vector<KernelArgument> signature{KernelArgument{"global_buffer", PTR, 0, "q_ptr"},
@@ -1180,6 +1247,28 @@ std::vector<KernelArgument>
         const uint32_t end = signature.back().offset + signature.back().size;
         signature.push_back(
             KernelArgument{"global_buffer", PTR, (end + PTR - 1) / PTR * PTR, "lse_ptr"});
+    }
+    const auto append = [&signature](const char* kind, uint32_t size, const char* name) {
+        const uint32_t end = signature.back().offset + signature.back().size;
+        signature.push_back(KernelArgument{kind, size, (end + size - 1) / size * size, name});
+    };
+    if(dropout == attention_dropout::DropoutForm::PHILOX)
+    {
+        append("global_buffer", PTR, "dropout_seed_ptr");
+        append("global_buffer", PTR, "dropout_offset_ptr");
+        append("by_value", I64, "dropout_seed");
+        append("by_value", I64, "dropout_offset");
+        append("by_value", I32, "dropout_threshold");
+        append("by_value", F32, "dropout_scale");
+    }
+    else if(dropout == attention_dropout::DropoutForm::MASK)
+    {
+        append("global_buffer", PTR, "dropout_mask");
+        append("by_value", I64, "dropout_mask_stride_b");
+        append("by_value", I64, "dropout_mask_stride_h");
+        append("by_value", I64, "dropout_mask_stride_q");
+        append("global_buffer", PTR, "dropout_scale_ptr");
+        append("by_value", F32, "dropout_scale");
     }
     return signature;
 }
@@ -1291,6 +1380,13 @@ std::unique_ptr<PreparedDispatch>
     return std::make_unique<PreparedAttentionDense>(std::move(code), launch, contract);
 }
 
+const AttentionDenseContract& dropoutContractOf(const AttentionDenseArch& arch,
+                                                attention_dropout::DropoutForm form)
+{
+    return form == attention_dropout::DropoutForm::MASK ? arch.dropoutMaskContract
+                                                        : arch.dropoutContract;
+}
+
 class AttentionDenseDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
@@ -1366,6 +1462,25 @@ public:
         const auto* k = findTensor(context, binding.k);
         const auto problem = problemFor(*q, *k);
 
+        // kernel_match pairs a dropout graph only with a candidate of its form; the same
+        // defence in depth, since the form decides the kernel arguments. A handler other than
+        // the current contract's (gfx950's v1) launches no dropout kernel.
+        const auto form = binding.dropout.form;
+        const auto candidateForm = attention_dropout::candidateDropoutForm(kernel);
+        const bool launchesDropout = _contract.symbol == _arch.currentContract.symbol;
+        if(!candidateForm.has_value() || *candidateForm != form
+           || (form != attention_dropout::DropoutForm::NONE && !launchesDropout))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                std::string(_arch.label) + " attention_dense: kernel '" + toString(kernel.kernelId)
+                    + "' and the graph disagree on dropout, or " + std::string(_contract.symbol)
+                    + " launches no dropout kernel");
+        }
+        const AttentionDenseContract contract = form == attention_dropout::DropoutForm::NONE
+                                                    ? _contract
+                                                    : dropoutContractOf(_arch, form);
+
         // The same defence in depth for the stats output: graph_match binds only one the
         // kernel can write, and the kernel takes no stride arguments for it.
         const bool writesLse = binding.stats != ATTENTION_DENSE_NO_STATS;
@@ -1383,15 +1498,21 @@ public:
             }
         }
 
+        const auto dropoutLaunch = attention_dropout::dropoutLaunchFor(
+            context, binding.dropout, denseErrorPrefix(_arch));
+
         auto code = buildIngestorKernelCode(
-            _kpackLoader, context, kernel, kernelSignature(_contract.abi, grid, writesLse));
+            _kpackLoader,
+            context,
+            kernel,
+            kernelSignature(contract.abi, grid, writesLse, contract.dropout));
 
         return makePreparedAttentionDense(
             std::move(code),
-            AttentionDenseLaunchInputs{binding, problem, tile->blockM, grid},
+            AttentionDenseLaunchInputs{binding, problem, tile->blockM, grid, dropoutLaunch},
             toString(kernel.kernelId),
             _arch,
-            _contract);
+            contract);
     }
 
     std::unique_ptr<PreparedDispatch> restoreLaunch(const SavedLaunchInputs& inputs,
@@ -1399,10 +1520,24 @@ public:
                                                     int deviceOrdinal) const override
     {
         const std::string kernelName = toString(code.kernelId);
+        // The current contract's handler saves dropout plans under the dropout contracts
+        // (a save's name must resolve to the handler that saved it), so it restores them too.
+        AttentionDenseContract contract = _contract;
+        if(_contract.symbol == _arch.currentContract.symbol)
+        {
+            for(const auto* dropoutContract : {&_arch.dropoutContract, &_arch.dropoutMaskContract})
+            {
+                if(!dropoutContract->symbol.empty()
+                   && inputs.dispatchSymbol == dropoutContract->symbol)
+                {
+                    contract = *dropoutContract;
+                }
+            }
+        }
         // The saved code object must take this contract's arguments (checked first, inside
         // restoreIngestorLaunch), and its values must be saved under this contract's name.
-        const auto readThisContract = [this](const SavedLaunchInputs& saved) {
-            requireLaunchContract(saved, _contract.symbol);
+        const auto readThisContract = [this, &contract](const SavedLaunchInputs& saved) {
+            requireLaunchContract(saved, contract.symbol);
             return readLaunchInputs(saved, _arch);
         };
         // Which of the contract's argument lists the saved kernel must take is selected by
@@ -1417,11 +1552,11 @@ public:
         auto restored = restoreIngestorLaunch<AttentionDenseLaunchInputs>(
             inputs,
             std::move(code),
-            kernelSignature(_contract.abi, grid, writesLse),
+            kernelSignature(contract.abi, grid, writesLse, contract.dropout),
             readThisContract,
             deviceOrdinal);
         return makePreparedAttentionDense(
-            std::move(restored.code), restored.launch, kernelName, _arch, _contract);
+            std::move(restored.code), restored.launch, kernelName, _arch, contract);
     }
 
     std::optional<SavedLaunchInputs>
@@ -1431,7 +1566,8 @@ public:
         const auto& launch = preparedDense.launchInputs();
         return SavedLaunchInputs{
             std::string(preparedDense.contract().symbol),
-            launchValues(launch.binding, launch.problem, launch.blockM, _arch, launch.grid)};
+            launchValues(
+                launch.binding, launch.problem, launch.blockM, _arch, launch.grid, launch.dropout)};
     }
 
     bool supportsSaving() const override
@@ -1464,8 +1600,9 @@ public:
         // Exactly the arguments the code object was checked against (kernelSignature): a
         // BAKED_HEAD_COUNTS code object bakes the head counts, a RUNTIME_HEAD_COUNTS one
         // reads them after seqlen_kv, a persistent one then takes its fast-division pairs,
-        // and one that writes LSE takes lse_ptr last. Only gfx950 has a BAKED_HEAD_COUNTS
-        // contract, and it binds no stats output and launches no persistent grid.
+        // one that writes LSE then takes lse_ptr, and a dropout one its form's block last.
+        // Only gfx950 has a BAKED_HEAD_COUNTS contract, and it binds no stats output, launches
+        // no persistent grid and no dropout.
         std::array<void*, 4> pointers{q.ptr, k.ptr, v.ptr, o.ptr};
         float scale = binding.scale;
         std::array<int32_t, 5> shape{static_cast<int32_t>(p.batch),
@@ -1480,10 +1617,20 @@ public:
                                     .ptr
                               : nullptr;
 
+        const auto dropoutForm = preparedDense.contract().dropout;
+        auto dropout
+            = dropoutForm == attention_dropout::DropoutForm::NONE
+                  ? attention_dropout::DropoutArguments{}
+                  : attention_dropout::resolveDropoutArguments(launchInputs.binding.dropout,
+                                                               launchInputs.dropout,
+                                                               deviceBuffers,
+                                                               numDeviceBuffers,
+                                                               denseErrorPrefix(_arch));
+
         const bool headCounts
             = preparedDense.contract().abi == AttentionDenseAbi::RUNTIME_HEAD_COUNTS;
         std::vector<void*> params;
-        params.reserve(pointers.size() + 1 + shape.size() + 2 * fastDiv.size() + 1);
+        params.reserve(pointers.size() + 1 + shape.size() + 2 * fastDiv.size() + 1 + 6);
         for(auto& pointer : pointers)
         {
             params.push_back(static_cast<void*>(&pointer));
@@ -1502,9 +1649,35 @@ public:
         {
             params.push_back(static_cast<void*>(&lse));
         }
+        if(dropoutForm == attention_dropout::DropoutForm::PHILOX)
+        {
+            for(void* argument : {static_cast<void*>(&dropout.seedPointer),
+                                  static_cast<void*>(&dropout.offsetPointer),
+                                  static_cast<void*>(&dropout.seed),
+                                  static_cast<void*>(&dropout.offset),
+                                  static_cast<void*>(&dropout.threshold),
+                                  static_cast<void*>(&dropout.scale)})
+            {
+                params.push_back(argument);
+            }
+        }
+        else if(dropoutForm == attention_dropout::DropoutForm::MASK)
+        {
+            for(void* argument : {static_cast<void*>(&dropout.mask),
+                                  static_cast<void*>(&dropout.maskStrides.at(0)),
+                                  static_cast<void*>(&dropout.maskStrides.at(1)),
+                                  static_cast<void*>(&dropout.maskStrides.at(2)),
+                                  static_cast<void*>(&dropout.scalePointer),
+                                  static_cast<void*>(&dropout.scale)})
+            {
+                params.push_back(argument);
+            }
+        }
         // The count is the signature's by construction; checked so a skew can never launch.
         const auto expected
-            = kernelSignature(preparedDense.contract().abi, launchInputs.grid, writesLse).size();
+            = kernelSignature(
+                  preparedDense.contract().abi, launchInputs.grid, writesLse, dropoutForm)
+                  .size();
         if(params.size() != expected)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1690,6 +1863,228 @@ AttentionDenseGrid readSavedGrid(const SavedLaunchInputs& inputs,
     return grid;
 }
 
+/// The `dropout.*` values a contract of dropout @p form saves; none without dropout.
+std::vector<std::string_view> dropoutValueNames(attention_dropout::DropoutForm form)
+{
+    if(form == attention_dropout::DropoutForm::PHILOX)
+    {
+        return {DROPOUT_FORM_VALUE,
+                DROPOUT_PROBABILITY_VALUE,
+                DROPOUT_SEED_UID_VALUE,
+                DROPOUT_SEED_SOURCE_VALUE,
+                DROPOUT_SEED_DATA_TYPE_VALUE,
+                DROPOUT_SEED_VALUE_VALUE,
+                DROPOUT_OFFSET_UID_VALUE,
+                DROPOUT_OFFSET_SOURCE_VALUE,
+                DROPOUT_OFFSET_DATA_TYPE_VALUE,
+                DROPOUT_OFFSET_VALUE_VALUE};
+    }
+    if(form == attention_dropout::DropoutForm::MASK)
+    {
+        return {DROPOUT_FORM_VALUE,
+                DROPOUT_MASK_UID_VALUE,
+                DROPOUT_MASK_STRIDE_B_VALUE,
+                DROPOUT_MASK_STRIDE_H_VALUE,
+                DROPOUT_MASK_STRIDE_Q_VALUE,
+                DROPOUT_SCALE_UID_VALUE,
+                DROPOUT_SCALE_SOURCE_VALUE,
+                DROPOUT_SCALE_VALUE_VALUE};
+    }
+    return {};
+}
+
+std::string_view dropoutSourceName(const attention_dropout::DropoutScalar& scalar)
+{
+    if(scalar.onDevice)
+    {
+        return DROPOUT_DEVICE_SOURCE;
+    }
+    return scalar.operand.isRuntimeUserSupplied ? DROPOUT_RUNTIME_VALUE_SOURCE
+                                                : DROPOUT_VALUE_SOURCE;
+}
+
+/// The baked value of a seed or offset with the `value` source, widened as the kernel takes
+/// it; 0 for every other source.
+int64_t savedPhiloxValue(const attention_dropout::DropoutScalar& scalar)
+{
+    if(scalar.onDevice || scalar.operand.isRuntimeUserSupplied)
+    {
+        return 0;
+    }
+    if(const auto* wide = std::get_if<int64_t>(&scalar.operand.bakedDefault))
+    {
+        return *wide;
+    }
+    if(const auto* narrow = std::get_if<int32_t>(&scalar.operand.bakedDefault))
+    {
+        return static_cast<int64_t>(*narrow);
+    }
+    return 0;
+}
+
+/// Reads a saved seed or offset. A device one must be INT64 (the kernels read 8 bytes
+/// there); a baked value must fit its data type; every other source saves 0.
+attention_dropout::DropoutScalar readSavedPhiloxScalar(const SavedLaunchInputs& inputs,
+                                                       std::string_view uidName,
+                                                       std::string_view sourceName,
+                                                       std::string_view dataTypeName,
+                                                       std::string_view valueName)
+{
+    const int64_t uid = requireLaunchInt(inputs, uidName);
+    const std::string source = requireLaunchString(inputs, sourceName);
+    const std::string typeText = requireLaunchString(inputs, dataTypeName);
+    const auto int64Type = data_objects::DataType::INT64;
+    const auto int32Type = data_objects::DataType::INT32;
+    data_objects::DataType dataType = data_objects::DataType::UNSET;
+    if(typeText == data_objects::EnumNameDataType(int64Type))
+    {
+        dataType = int64Type;
+    }
+    else if(typeText == data_objects::EnumNameDataType(int32Type))
+    {
+        dataType = int32Type;
+    }
+    else
+    {
+        refuseAttentionDenseLaunchValue(
+            inputs, dataTypeName, "must be INT64 or INT32; the plan holds '" + typeText + "'");
+    }
+
+    if(source == DROPOUT_DEVICE_SOURCE)
+    {
+        if(dataType != int64Type)
+        {
+            refuseAttentionDenseLaunchValue(
+                inputs,
+                dataTypeName,
+                "must be INT64 for a device tensor; the kernels read 8 bytes");
+        }
+        static_cast<void>(requireLaunchInt(inputs, valueName, 0, 0));
+        return attention_dropout::DropoutScalar{
+            hipdnn_plugin_sdk::ScalarOperand{uid, dataType, false, 0.0}, true};
+    }
+    if(source == DROPOUT_RUNTIME_VALUE_SOURCE)
+    {
+        static_cast<void>(requireLaunchInt(inputs, valueName, 0, 0));
+        return attention_dropout::DropoutScalar{
+            hipdnn_plugin_sdk::ScalarOperand{uid, dataType, true, 0.0}, false};
+    }
+    if(source != DROPOUT_VALUE_SOURCE)
+    {
+        refuseAttentionDenseLaunchValue(inputs,
+                                        sourceName,
+                                        "must be 'device', 'value' or 'runtime_value'; the plan "
+                                        "holds '"
+                                            + source + "'");
+    }
+    if(dataType == int64Type)
+    {
+        const int64_t value = requireLaunchInt(inputs, valueName);
+        return attention_dropout::DropoutScalar{
+            hipdnn_plugin_sdk::ScalarOperand{
+                uid, dataType, false, hipdnn_plugin_sdk::ScalarValue{value}},
+            false};
+    }
+    const int64_t value = requireLaunchInt(inputs,
+                                           valueName,
+                                           std::numeric_limits<int32_t>::min(),
+                                           std::numeric_limits<int32_t>::max());
+    return attention_dropout::DropoutScalar{
+        hipdnn_plugin_sdk::ScalarOperand{
+            uid, dataType, false, hipdnn_plugin_sdk::ScalarValue{static_cast<int32_t>(value)}},
+        false};
+}
+
+/// Reads the saved mask scale: FLOAT, a finite float for the `value` source, 0 otherwise.
+attention_dropout::DropoutScalar readSavedMaskScale(const SavedLaunchInputs& inputs, int64_t uid)
+{
+    const auto floatType = data_objects::DataType::FLOAT;
+    const std::string source = requireLaunchString(inputs, DROPOUT_SCALE_SOURCE_VALUE);
+    const double value = requireLaunchDouble(inputs, DROPOUT_SCALE_VALUE_VALUE);
+    const bool baked = source == DROPOUT_VALUE_SOURCE;
+    if(!baked && source != DROPOUT_DEVICE_SOURCE && source != DROPOUT_RUNTIME_VALUE_SOURCE)
+    {
+        refuseAttentionDenseLaunchValue(inputs,
+                                        DROPOUT_SCALE_SOURCE_VALUE,
+                                        "must be 'device', 'value' or 'runtime_value'; the plan "
+                                        "holds '"
+                                            + source + "'");
+    }
+    if(!baked && value != 0.0)
+    {
+        refuseAttentionDenseLaunchValue(
+            inputs, DROPOUT_SCALE_VALUE_VALUE, "must be 0 unless the scale is baked by value");
+    }
+    if(baked
+       && (!std::isfinite(value)
+           || std::fabs(value) > static_cast<double>(std::numeric_limits<float>::max())
+           || static_cast<double>(static_cast<float>(value)) != value))
+    {
+        refuseAttentionDenseLaunchValue(inputs,
+                                        DROPOUT_SCALE_VALUE_VALUE,
+                                        "must be a finite double that a float holds exactly");
+    }
+    if(source == DROPOUT_DEVICE_SOURCE)
+    {
+        return attention_dropout::DropoutScalar{
+            hipdnn_plugin_sdk::ScalarOperand{uid, floatType, false, 0.0}, true};
+    }
+    if(!baked)
+    {
+        return attention_dropout::DropoutScalar{
+            hipdnn_plugin_sdk::ScalarOperand{uid, floatType, true, 0.0}, false};
+    }
+    return attention_dropout::DropoutScalar{
+        hipdnn_plugin_sdk::ScalarOperand{
+            uid, floatType, false, hipdnn_plugin_sdk::ScalarValue{static_cast<float>(value)}},
+        false};
+}
+
+/// Reads the `dropout.*` values of a contract of dropout @p form into @p launch.
+void readSavedDropout(const SavedLaunchInputs& inputs,
+                      attention_dropout::DropoutForm form,
+                      AttentionDenseLaunchInputs& launch)
+{
+    const auto formValue = static_cast<int64_t>(form);
+    static_cast<void>(requireLaunchInt(inputs, DROPOUT_FORM_VALUE, formValue, formValue));
+    auto& dropout = launch.binding.dropout;
+    dropout.form = form;
+    if(form == attention_dropout::DropoutForm::PHILOX)
+    {
+        // graph_match serves no PHILOX graph at p = 0 (the undropped result), and admits
+        // only p < 1.
+        const double probability = requireLaunchDouble(inputs, DROPOUT_PROBABILITY_VALUE);
+        if(!(probability > 0.0 && probability < 1.0)
+           || static_cast<double>(static_cast<float>(probability)) != probability)
+        {
+            refuseAttentionDenseLaunchValue(
+                inputs, DROPOUT_PROBABILITY_VALUE, "must be a float in (0, 1)");
+        }
+        dropout.probability = static_cast<float>(probability);
+        launch.dropout.seed = readSavedPhiloxScalar(inputs,
+                                                    DROPOUT_SEED_UID_VALUE,
+                                                    DROPOUT_SEED_SOURCE_VALUE,
+                                                    DROPOUT_SEED_DATA_TYPE_VALUE,
+                                                    DROPOUT_SEED_VALUE_VALUE);
+        launch.dropout.offset = readSavedPhiloxScalar(inputs,
+                                                      DROPOUT_OFFSET_UID_VALUE,
+                                                      DROPOUT_OFFSET_SOURCE_VALUE,
+                                                      DROPOUT_OFFSET_DATA_TYPE_VALUE,
+                                                      DROPOUT_OFFSET_VALUE_VALUE);
+        dropout.seed = launch.dropout.seed.operand.uid;
+        dropout.offset = launch.dropout.offset.operand.uid;
+        return;
+    }
+    dropout.mask = requireLaunchInt(inputs, DROPOUT_MASK_UID_VALUE);
+    launch.dropout.maskStrides = {
+        requireLaunchInt(inputs, DROPOUT_MASK_STRIDE_B_VALUE, 0),
+        requireLaunchInt(inputs, DROPOUT_MASK_STRIDE_H_VALUE, 0),
+        requireLaunchInt(inputs, DROPOUT_MASK_STRIDE_Q_VALUE, 0),
+    };
+    dropout.scale = requireLaunchInt(inputs, DROPOUT_SCALE_UID_VALUE);
+    launch.dropout.scale = readSavedMaskScale(inputs, dropout.scale);
+}
+
 } // namespace
 
 std::unique_ptr<IKernelDispatchHandler<Handle>>
@@ -1704,7 +2099,8 @@ MetadataValues launchValues(const AttentionDenseBinding& binding,
                             const AttentionDenseProblem& problem,
                             int64_t blockM,
                             const AttentionDenseArch& arch,
-                            const AttentionDenseGrid& grid)
+                            const AttentionDenseGrid& grid,
+                            const AttentionDenseDropoutLaunch& dropout)
 {
     MetadataValues values{{std::string(Q_UID_VALUE), binding.q},
                           {std::string(K_UID_VALUE), binding.k},
@@ -1736,18 +2132,68 @@ MetadataValues launchValues(const AttentionDenseBinding& binding,
         values.emplace(std::string(NUM_PERSISTENT_VALUE),
                        grid.persistent() ? grid.numPersistent : int64_t{0});
     }
+    const auto& drop = binding.dropout;
+    if(drop.form == attention_dropout::DropoutForm::NONE)
+    {
+        return values;
+    }
+    values.emplace(std::string(DROPOUT_FORM_VALUE), static_cast<int64_t>(drop.form));
+    if(drop.form == attention_dropout::DropoutForm::PHILOX)
+    {
+        values.emplace(std::string(DROPOUT_PROBABILITY_VALUE),
+                       static_cast<double>(drop.probability));
+        for(const auto& [uid, scalar, uidName, sourceName, dataTypeName, valueName] :
+            {std::tuple{drop.seed,
+                        &dropout.seed,
+                        DROPOUT_SEED_UID_VALUE,
+                        DROPOUT_SEED_SOURCE_VALUE,
+                        DROPOUT_SEED_DATA_TYPE_VALUE,
+                        DROPOUT_SEED_VALUE_VALUE},
+             std::tuple{drop.offset,
+                        &dropout.offset,
+                        DROPOUT_OFFSET_UID_VALUE,
+                        DROPOUT_OFFSET_SOURCE_VALUE,
+                        DROPOUT_OFFSET_DATA_TYPE_VALUE,
+                        DROPOUT_OFFSET_VALUE_VALUE}})
+        {
+            values.emplace(std::string(uidName), uid);
+            values.emplace(std::string(sourceName), std::string(dropoutSourceName(*scalar)));
+            values.emplace(std::string(dataTypeName),
+                           std::string(data_objects::EnumNameDataType(scalar->operand.dataType)));
+            values.emplace(std::string(valueName), savedPhiloxValue(*scalar));
+        }
+        return values;
+    }
+    values.emplace(std::string(DROPOUT_MASK_UID_VALUE), drop.mask);
+    values.emplace(std::string(DROPOUT_MASK_STRIDE_B_VALUE), dropout.maskStrides.at(0));
+    values.emplace(std::string(DROPOUT_MASK_STRIDE_H_VALUE), dropout.maskStrides.at(1));
+    values.emplace(std::string(DROPOUT_MASK_STRIDE_Q_VALUE), dropout.maskStrides.at(2));
+    values.emplace(std::string(DROPOUT_SCALE_UID_VALUE), drop.scale);
+    values.emplace(std::string(DROPOUT_SCALE_SOURCE_VALUE),
+                   std::string(dropoutSourceName(dropout.scale)));
+    const auto* bakedScale = std::get_if<float>(&dropout.scale.operand.bakedDefault);
+    const bool baked = !dropout.scale.onDevice && !dropout.scale.operand.isRuntimeUserSupplied;
+    values.emplace(std::string(DROPOUT_SCALE_VALUE_VALUE),
+                   baked && bakedScale != nullptr ? static_cast<double>(*bakedScale) : 0.0);
     return values;
 }
 
 AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
                                             const AttentionDenseArch& arch)
 {
-    // Every contract of an arch shares this value set; anything else, including the
-    // unversioned name, is refused against the current contract.
-    const bool legacy = !arch.legacyContract.symbol.empty()
-                        && inputs.dispatchSymbol == arch.legacyContract.symbol;
-    requireLaunchContract(inputs,
-                          legacy ? arch.legacyContract.symbol : arch.currentContract.symbol);
+    // Every contract of an arch shares the value set below, and a dropout contract adds its
+    // form's; anything else, including the unversioned name, is refused against the current
+    // contract.
+    const AttentionDenseContract* contract = &arch.currentContract;
+    for(const auto* named :
+        {&arch.legacyContract, &arch.dropoutContract, &arch.dropoutMaskContract})
+    {
+        if(!named->symbol.empty() && inputs.dispatchSymbol == named->symbol)
+        {
+            contract = named;
+        }
+    }
+    requireLaunchContract(inputs, contract->symbol);
     // The sixteen values both arches share; an arch that serves stats also saves the
     // stats uid.
     std::vector<std::string_view> names{Q_UID_VALUE,
@@ -1776,6 +2222,8 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
         names.push_back(PERSIST_DECODE_VALUE);
         names.push_back(NUM_PERSISTENT_VALUE);
     }
+    const auto dropoutNames = dropoutValueNames(contract->dropout);
+    names.insert(names.end(), dropoutNames.begin(), dropoutNames.end());
     requireOnlyLaunchValues(inputs, names);
 
     constexpr int64_t INT32_LIMIT = std::numeric_limits<int32_t>::max();
@@ -1873,6 +2321,10 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
     if(arch.servesGrids())
     {
         launch.grid = readSavedGrid(inputs, launch);
+    }
+    if(contract->dropout != attention_dropout::DropoutForm::NONE)
+    {
+        readSavedDropout(inputs, contract->dropout, launch);
     }
     return launch;
 }

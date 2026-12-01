@@ -15,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -33,6 +34,7 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
@@ -113,6 +115,11 @@ struct TensorSpec
     std::vector<int64_t> strides;
     data_objects::DataType dataType = data_objects::DataType::FLOAT;
     bool isVirtual = false;
+    /// A host scalar supplied at execute (the dropout seed, offset or scale given by value).
+    bool passByValue = false;
+    /// A FLOAT host scalar's value baked into the graph.
+    std::optional<float> bakedFloat;
+    int64_t alignmentBytes = DEFAULT_ALIGNMENT_BYTES;
 };
 
 /// An SDPA-forward graph. The defaults are a top-left causal graph both arches serve; each
@@ -277,6 +284,66 @@ inline GraphSpec withStats(GraphSpec spec, int64_t uid = STATS_UID)
     return spec;
 }
 
+/// The uids of the tensors withPhiloxDropout and withMaskDropout add.
+inline constexpr int64_t DROPOUT_SEED_UID = 20;
+inline constexpr int64_t DROPOUT_OFFSET_UID = 21;
+inline constexpr int64_t DROPOUT_MASK_UID = 22;
+inline constexpr int64_t DROPOUT_SCALE_UID = 23;
+
+/// A one-element tensor, the shape of a dropout seed, offset or scale.
+inline TensorSpec dropoutScalarTensor(int64_t uid, data_objects::DataType dataType, bool byValue)
+{
+    TensorSpec tensor;
+    tensor.uid = uid;
+    tensor.dims = {1, 1, 1, 1};
+    tensor.dataType = dataType;
+    tensor.passByValue = byValue;
+    return tensor;
+}
+
+/// @p spec with Philox dropout at @p probability, its INT64 seed and offset on the device,
+/// or given by value for @p byValue.
+inline GraphSpec withPhiloxDropout(GraphSpec spec, bool byValue = false, float probability = 0.2F)
+{
+    spec.dropoutProbability = probability;
+    spec.seedUid = DROPOUT_SEED_UID;
+    spec.offsetUid = DROPOUT_OFFSET_UID;
+    spec.unnamedTensors.push_back(
+        dropoutScalarTensor(DROPOUT_SEED_UID, data_objects::DataType::INT64, byValue));
+    spec.unnamedTensors.push_back(
+        dropoutScalarTensor(DROPOUT_OFFSET_UID, data_objects::DataType::INT64, byValue));
+    return spec;
+}
+
+/// @p spec with an explicit FLOAT dropout mask broadcast over the heads, and its scale given
+/// by value.
+inline GraphSpec withMaskDropout(GraphSpec spec)
+{
+    spec.dropoutMaskUid = DROPOUT_MASK_UID;
+    spec.dropoutScaleUid = DROPOUT_SCALE_UID;
+    TensorSpec mask;
+    mask.uid = DROPOUT_MASK_UID;
+    mask.dims = {spec.batch, 1, spec.seqLenQ, spec.seqLenKv};
+    spec.unnamedTensors.push_back(mask);
+    spec.unnamedTensors.push_back(
+        dropoutScalarTensor(DROPOUT_SCALE_UID, data_objects::DataType::FLOAT, true));
+    return spec;
+}
+
+/// @p spec with dropout of @p form; NONE leaves it as it is.
+inline GraphSpec withDropout(GraphSpec spec, attention_dropout::DropoutForm form)
+{
+    if(form == attention_dropout::DropoutForm::PHILOX)
+    {
+        return withPhiloxDropout(std::move(spec));
+    }
+    if(form == attention_dropout::DropoutForm::MASK)
+    {
+        return withMaskDropout(std::move(spec));
+    }
+    return spec;
+}
+
 inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
 {
     flatbuffers::FlatBufferBuilder builder;
@@ -313,8 +380,26 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                   ? std::vector<int64_t>{spec.batch, spec.numQueryHeads, spec.seqLenQ, 1}
                   : tensor.dims;
         const auto strides = tensor.strides.empty() ? packedStrides(dims) : tensor.strides;
-        tensors.push_back(data_objects::CreateTensorAttributesDirect(
-            builder, tensor.uid, nullptr, tensor.dataType, &strides, &dims, tensor.isVirtual));
+        const auto valueType = tensor.bakedFloat.has_value()
+                                   ? data_objects::TensorValue::Float32Value
+                                   : data_objects::TensorValue::NONE;
+        const auto value
+            = tensor.bakedFloat.has_value()
+                  ? builder.CreateStruct(data_objects::Float32Value(*tensor.bakedFloat)).Union()
+                  : ::flatbuffers::Offset<void>();
+        tensors.push_back(
+            data_objects::CreateTensorAttributesDirect(builder,
+                                                       tensor.uid,
+                                                       nullptr,
+                                                       tensor.dataType,
+                                                       &strides,
+                                                       &dims,
+                                                       tensor.isVirtual,
+                                                       valueType,
+                                                       value,
+                                                       tensor.passByValue && !tensor.bakedFloat,
+                                                       ::flatbuffers::Optional<int64_t>(),
+                                                       tensor.alignmentBytes));
     };
     for(const auto& tensor : spec.unnamedTensors)
     {
@@ -683,6 +768,34 @@ inline KernelDefinition kpackKernel(const AttentionDenseTestArch& arch,
     kernel.treeRoot = emptyDescriptorTree();
     kernel.metadata = completedAttentionDenseMetadata(arch, HEAD_SIZE, blockM, blockN);
     return kernel;
+}
+
+/// @p kernel as a dropout catalog records it: `dropout: 1` for PHILOX, `dropout_mask: 1` for
+/// MASK. A plain catalog records neither, which reads as 0.
+inline KernelDefinition withDropoutForm(KernelDefinition kernel,
+                                        attention_dropout::DropoutForm form)
+{
+    if(form == attention_dropout::DropoutForm::PHILOX)
+    {
+        kernel.metadata[std::string("dropout")] = int64_t{1};
+    }
+    else if(form == attention_dropout::DropoutForm::MASK)
+    {
+        kernel.metadata[std::string("dropout_mask")] = int64_t{1};
+    }
+    return kernel;
+}
+
+/// The argument list rocKE declares for @p arch's grid form built with @p form's dropout,
+/// with lse_ptr before the dropout block for @p lse (gfx942 only).
+inline std::vector<KernelArgument> pythonDropoutAbi(const AttentionDenseTestArch& arch,
+                                                    attention_dropout::DropoutForm form,
+                                                    bool lse = false)
+{
+    const std::string formKey
+        = form == attention_dropout::DropoutForm::MASK ? ".dropout_mask" : ".dropout";
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense" + formKey
+                                + (lse ? ".lse" : ""));
 }
 
 inline const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>*

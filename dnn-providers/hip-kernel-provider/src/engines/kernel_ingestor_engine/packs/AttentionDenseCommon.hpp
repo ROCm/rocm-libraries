@@ -5,12 +5,14 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 
+#include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -18,6 +20,7 @@
 #include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/AttentionDensePersistent.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -32,7 +35,9 @@
  * serves both engines. What differs per arch reaches it through the descriptor: the tile
  * rules and launch geometry, whether a causal sliding window is served, whether the
  * candidate's head counts are compared, the launch grids its catalog carries
- * (AttentionDensePersistent.hpp), and the launch contracts. Scoring and
+ * (AttentionDensePersistent.hpp), and the launch contracts. A graph with dropout
+ * launches a kernel built with it under a dropout contract of its own, which appends the
+ * dropout arguments to the current contract's. Scoring and
  * every read of a KMD field only one engine declares stay in that engine's own
  * `Gfx9xxAttentionDenseNative.cpp`, which also owns the module cache and registration.
  */
@@ -66,7 +71,11 @@ struct AttentionDenseBinding
     /// The stats output the kernel writes the LSE to, or ATTENTION_DENSE_NO_STATS. Only an
     /// arch that serves stats (AttentionDenseArch::servesStats) ever binds one.
     int64_t stats = ATTENTION_DENSE_NO_STATS;
+    /// The dropout the graph asks for, and the tensors it reads; form NONE for none.
+    attention_dropout::AttentionDropout dropout{};
 };
+
+using AttentionDenseDropoutLaunch = attention_dropout::DropoutLaunch;
 
 /// The graph facts the matcher and prepare() both need, derived once from the tensors by
 /// sdpa_graph::problemFor().
@@ -81,6 +90,8 @@ struct AttentionDenseLaunchInputs
     /// The candidate's launch grid: the qb_minor grid unless its arch reads another
     /// (AttentionDenseArch::candidateGrid).
     attention_dense::AttentionDenseGrid grid;
+    /// Read only when binding.dropout.form is not NONE.
+    AttentionDenseDropoutLaunch dropout{};
 };
 
 namespace attention_dense
@@ -115,6 +126,35 @@ inline constexpr std::string_view STATS_UID_VALUE = "stats.uid";
 inline constexpr std::string_view GRID_ORDER_VALUE = "grid_order";
 inline constexpr std::string_view PERSIST_DECODE_VALUE = "persist_decode";
 inline constexpr std::string_view NUM_PERSISTENT_VALUE = "num_persistent";
+/// The dropout values, saved only under a dropout contract. `dropout.form` is the
+/// DropoutForm (1 PHILOX, 2 MASK). PHILOX saves the probability (a double holding the f32),
+/// and per seed and offset its uid, its source (DROPOUT_DEVICE_SOURCE, DROPOUT_VALUE_SOURCE
+/// or DROPOUT_RUNTIME_VALUE_SOURCE), its data type (INT64 or INT32) and its value (the baked
+/// value of a `value` source, 0 for the others). MASK saves the mask's uid and element
+/// strides, and the scale's uid, source and value (a double holding the f32; 0 unless the
+/// source is `value`).
+inline constexpr std::string_view DROPOUT_FORM_VALUE = "dropout.form";
+inline constexpr std::string_view DROPOUT_PROBABILITY_VALUE = "dropout.probability";
+inline constexpr std::string_view DROPOUT_SEED_UID_VALUE = "dropout.seed.uid";
+inline constexpr std::string_view DROPOUT_SEED_SOURCE_VALUE = "dropout.seed.source";
+inline constexpr std::string_view DROPOUT_SEED_DATA_TYPE_VALUE = "dropout.seed.data_type";
+inline constexpr std::string_view DROPOUT_SEED_VALUE_VALUE = "dropout.seed.value";
+inline constexpr std::string_view DROPOUT_OFFSET_UID_VALUE = "dropout.offset.uid";
+inline constexpr std::string_view DROPOUT_OFFSET_SOURCE_VALUE = "dropout.offset.source";
+inline constexpr std::string_view DROPOUT_OFFSET_DATA_TYPE_VALUE = "dropout.offset.data_type";
+inline constexpr std::string_view DROPOUT_OFFSET_VALUE_VALUE = "dropout.offset.value";
+inline constexpr std::string_view DROPOUT_MASK_UID_VALUE = "dropout.mask.uid";
+inline constexpr std::string_view DROPOUT_MASK_STRIDE_B_VALUE = "dropout.mask.stride_b";
+inline constexpr std::string_view DROPOUT_MASK_STRIDE_H_VALUE = "dropout.mask.stride_h";
+inline constexpr std::string_view DROPOUT_MASK_STRIDE_Q_VALUE = "dropout.mask.stride_q";
+inline constexpr std::string_view DROPOUT_SCALE_UID_VALUE = "dropout.scale.uid";
+inline constexpr std::string_view DROPOUT_SCALE_SOURCE_VALUE = "dropout.scale.source";
+inline constexpr std::string_view DROPOUT_SCALE_VALUE_VALUE = "dropout.scale.value";
+/// The sources a saved seed, offset or scale names: a device tensor, a value baked into
+/// the plan, or a value the variant pack supplies at execute.
+inline constexpr std::string_view DROPOUT_DEVICE_SOURCE = "device";
+inline constexpr std::string_view DROPOUT_VALUE_SOURCE = "value";
+inline constexpr std::string_view DROPOUT_RUNTIME_VALUE_SOURCE = "runtime_value";
 
 /// The one stride layout the kernels support. prepare() refuses every other layout.
 inline constexpr std::string_view BSHD_LAYOUT = "bshd";
@@ -134,6 +174,8 @@ struct AttentionDenseContract
 {
     std::string_view symbol;
     AttentionDenseAbi abi = AttentionDenseAbi::RUNTIME_HEAD_COUNTS;
+    /// The dropout arguments appended last, and the dropout values saved; NONE for neither.
+    attention_dropout::DropoutForm dropout = attention_dropout::DropoutForm::NONE;
 };
 
 /// The tokens an engine's graph match binds, spelled per engine.
@@ -153,6 +195,14 @@ struct AttentionDenseTokens
     /// The stats output's uid, or ATTENTION_DENSE_NO_STATS. Bound only by an arch that
     /// serves stats; empty for one that does not.
     std::string_view stats;
+    /// The DropoutForm, bound for every graph; the uids and the probability (f32 bits) only
+    /// for the form that reads them.
+    std::string_view dropoutForm;
+    std::string_view dropoutProbabilityBits;
+    std::string_view dropoutSeed;
+    std::string_view dropoutOffset;
+    std::string_view dropoutMask;
+    std::string_view dropoutScale;
 };
 
 /// The grid and block a variant must launch with.
@@ -214,6 +264,11 @@ struct AttentionDenseArch
     /// A superseded contract whose plans still restore, or an empty symbol for none. It
     /// shares currentContract's launch values and differs only in its kernel arguments.
     AttentionDenseContract legacyContract;
+    /// currentContract's arguments and values plus PHILOX's, and plus MASK's. The handler of
+    /// currentContract also launches, saves and restores under these, since a catalog
+    /// dispatch reaches it alone.
+    AttentionDenseContract dropoutContract;
+    AttentionDenseContract dropoutMaskContract;
 
     bool servesSlidingWindow() const
     {
@@ -295,20 +350,23 @@ std::unique_ptr<hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>>
                         const AttentionDenseArch& arch,
                         const AttentionDenseContract& contract);
 
-/// The launch values @p arch saves, one value set for every contract of the arch: the
-/// sixteen both engines save, `stats.uid` where the arch serves stats, and `grid_order`,
-/// `persist_decode` and `num_persistent` where it serves grids past qb_minor.
+/// The launch values @p arch saves: the sixteen both engines save, `stats.uid` where the
+/// arch serves stats, and `grid_order`, `persist_decode` and `num_persistent` where it
+/// serves grids past qb_minor; for a binding with dropout, also the `dropout.*` values of
+/// its form, taken from @p dropout.
 hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBinding& binding,
                                                          const AttentionDenseProblem& problem,
                                                          int64_t blockM,
                                                          const AttentionDenseArch& arch,
-                                                         const AttentionDenseGrid& grid = {});
+                                                         const AttentionDenseGrid& grid = {},
+                                                         const AttentionDenseDropoutLaunch& dropout
+                                                         = {});
 
 /**
  * @brief Reads @p arch's launch values back into the launch state.
  *
- * The dispatch name must be the arch's current or legacy contract; anything else, including
- * the unversioned name, is refused against the current one. `batch`, `seqlen_q`,
+ * The dispatch name must be one of the arch's contracts; anything else, including the
+ * unversioned name, is refused against the current one. `batch`, `seqlen_q`,
  * `seqlen_kv`, the head counts and `head_size` must be in [1, INT32_MAX]; the kernel takes
  * the first three as 32-bit integers. `block_m` must be one the arch's geometry accepts;
  * block_n is not saved, so the arch's full tile rule is not re-run. `scale` must convert to
@@ -335,6 +393,10 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
  * gridIllegality). The restore selects the kernel's argument list from the saved stats uid
  * and grid before this reader runs, so its signature check, which this reader does not
  * see, refuses a kernel whose LSE output or grid disagrees with the plan.
+ *
+ * A dropout contract also reads the `dropout.*` values of its form, and every other
+ * contract refuses them as extra values. A device seed or offset must be INT64: the kernels
+ * read 8 bytes there. The dropout contract itself selects the kernel's argument list.
  *
  * @throws HipdnnPluginException with a load refusal when the dispatch name is neither
  *         contract, or when a value is missing, extra, of another type or out of range.

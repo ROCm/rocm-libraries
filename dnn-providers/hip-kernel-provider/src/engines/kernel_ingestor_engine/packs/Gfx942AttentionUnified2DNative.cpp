@@ -67,6 +67,8 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_unified
 // production stack sets (the rest of the mask stack, waves_per_eu, the K ring's depth and
 // slice width, the KV cache policy) move only with those five, so they stay in the kernel's
 // spec, not in the KMD. registry_enumerator.py refuses a catalog whose kernel names repeat.
+// The dropout catalogs' `dropout` and `dropout_mask` fields are read by the shared kernel
+// match (UnifiedAttention2DCommon.hpp).
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view NUM_QUERIES_PER_KV_FIELD = "num_queries_per_kv";
 constexpr std::string_view BLOCK_SIZE_FIELD = "block_size";
@@ -107,6 +109,16 @@ constexpr std::string_view SLIDING_WINDOW_TOKEN = "gfx942_attention_unified_2d.s
 constexpr std::string_view SCALE_BITS_TOKEN = "gfx942_attention_unified_2d.scale_bits";
 /// Always NO_STATS: graph_match declines a graph that asks for a stats output.
 constexpr std::string_view STATS_TOKEN = "gfx942_attention_unified_2d.stats.uid";
+/// The dropout form (a DropoutForm value), bound for every graph: 0 for none.
+constexpr std::string_view DROPOUT_FORM_TOKEN = "gfx942_attention_unified_2d.dropout.form";
+/// PHILOX: the probability, f32, bound as its bit pattern, and the seed and offset uids.
+constexpr std::string_view DROPOUT_PROBABILITY_BITS_TOKEN
+    = "gfx942_attention_unified_2d.dropout.probability_bits";
+constexpr std::string_view DROPOUT_SEED_TOKEN = "gfx942_attention_unified_2d.dropout.seed.uid";
+constexpr std::string_view DROPOUT_OFFSET_TOKEN = "gfx942_attention_unified_2d.dropout.offset.uid";
+/// MASK: the mask and scale uids.
+constexpr std::string_view DROPOUT_MASK_TOKEN = "gfx942_attention_unified_2d.dropout.mask.uid";
+constexpr std::string_view DROPOUT_SCALE_TOKEN = "gfx942_attention_unified_2d.dropout.scale.uid";
 
 /// The engine's bound-token names, field by field.
 constexpr unified_attention::BoundTokenNames tokenNames()
@@ -121,6 +133,12 @@ constexpr unified_attention::BoundTokenNames tokenNames()
     names.scaleBits = SCALE_BITS_TOKEN;
     names.stats = STATS_TOKEN;
     names.dispatchLabel = "gfx942 attention_unified_2d";
+    names.dropoutForm = DROPOUT_FORM_TOKEN;
+    names.dropoutProbabilityBits = DROPOUT_PROBABILITY_BITS_TOKEN;
+    names.dropoutSeed = DROPOUT_SEED_TOKEN;
+    names.dropoutOffset = DROPOUT_OFFSET_TOKEN;
+    names.dropoutMask = DROPOUT_MASK_TOKEN;
+    names.dropoutScale = DROPOUT_SCALE_TOKEN;
     return names;
 }
 
@@ -220,6 +238,13 @@ std::optional<AttentionUnified2DCandidate> candidateFor(const KernelDefinition& 
                                                  *useMfma32x32x8 != 0,
                                                  *useTransposedQk32x32 != 0};
     if(!isSupportedGfx942Unified2DGeometry(geometry))
+    {
+        return std::nullopt;
+    }
+    // The dropout mask follows the 16x16 body's P and the transposed 32x32x8 body's S^T; the
+    // builder refuses dropout on the non-transposed 32x32x8 body, which holds P otherwise.
+    if(*useMfma32x32x8 != 0 && *useTransposedQk32x32 == 0
+       && attention_dropout::candidateDropoutForm(kernel) != attention_dropout::DropoutForm::NONE)
     {
         return std::nullopt;
     }

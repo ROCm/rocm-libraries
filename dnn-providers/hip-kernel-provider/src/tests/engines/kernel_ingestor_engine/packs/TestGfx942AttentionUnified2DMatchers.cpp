@@ -495,11 +495,6 @@ TEST(TestGfx942AttentionUnified2DMatchers, DeclinesEveryOptionalFeatureTheKernel
     withExtra("scale tensor", [](auto& b) { b.add_scale_tensor_uid(EXTRA_UID); });
     withExtra("seq_len_q tensor", [](auto& b) { b.add_seq_len_q_tensor_uid(EXTRA_UID); });
     withExtra("seq_len_kv tensor", [](auto& b) { b.add_seq_len_kv_tensor_uid(EXTRA_UID); });
-    withExtra("seed tensor", [](auto& b) { b.add_seed_tensor_uid(EXTRA_UID); });
-    withExtra("offset tensor", [](auto& b) { b.add_offset_tensor_uid(EXTRA_UID); });
-    withExtra("dropout mask", [](auto& b) { b.add_dropout_mask_tensor_uid(EXTRA_UID); });
-    withExtra("dropout scale", [](auto& b) { b.add_dropout_scale_tensor_uid(EXTRA_UID); });
-    withExtra("dropout probability", [](auto& b) { b.add_dropout_probability(0.1F); });
     withExtra("page table K", [](auto& b) { b.add_page_table_k_tensor_uid(EXTRA_UID); });
     withExtra("page table V", [](auto& b) { b.add_page_table_v_tensor_uid(EXTRA_UID); });
     withExtra("max_seq_len_kv", [](auto& b) { b.add_max_seq_len_kv(512); });

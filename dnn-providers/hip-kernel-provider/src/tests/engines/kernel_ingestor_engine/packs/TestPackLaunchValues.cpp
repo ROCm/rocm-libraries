@@ -3,12 +3,14 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -822,17 +824,43 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseRefusesABlockMGfx942DoesNotBuild)
 // differs.
 // ---------------------------------------------------------------------------
 
+MetadataValues gfx942DenseValues(const AttentionDenseLaunchInputs& launch)
+{
+    return gfx942AttentionDenseLaunchValues(
+        launch.binding, launch.problem, launch.blockM, launch.grid, launch.dropout);
+}
+
+MetadataValues gfx950DenseValues(const AttentionDenseLaunchInputs& launch)
+{
+    return gfx950AttentionDenseLaunchValues(
+        launch.binding, launch.problem, launch.blockM, launch.dropout);
+}
+
 struct AttentionDenseReader
 {
     std::string_view label;
     AttentionDenseLaunchInputs (*read)(const SavedLaunchInputs&);
     SavedLaunchInputs (*saved)();
+    /// The arch's values for a launch, its dropout values included.
+    MetadataValues (*values)(const AttentionDenseLaunchInputs&);
+    std::string_view dropoutSymbol;
+    std::string_view dropoutMaskSymbol;
 };
 
 const AttentionDenseReader GFX942_ATTENTION_DENSE_READER{
-    "Gfx942", &readGfx942AttentionDenseLaunchInputs, &savedGfx942AttentionDense};
+    "Gfx942",
+    &readGfx942AttentionDenseLaunchInputs,
+    &savedGfx942AttentionDense,
+    &gfx942DenseValues,
+    "hipkernel.gfx942_attention_dense.dispatch.dropout.v1",
+    "hipkernel.gfx942_attention_dense.dispatch.dropout_mask.v1"};
 const AttentionDenseReader GFX950_ATTENTION_DENSE_READER{
-    "Gfx950", &readGfx950AttentionDenseLaunchInputs, &savedGfx950AttentionDense};
+    "Gfx950",
+    &readGfx950AttentionDenseLaunchInputs,
+    &savedGfx950AttentionDense,
+    &gfx950DenseValues,
+    "hipkernel.gfx950_attention_dense.dispatch.dropout.v1",
+    "hipkernel.gfx950_attention_dense.dispatch.dropout_mask.v1"};
 
 class TestAttentionDenseSavedValues : public ::testing::TestWithParam<const AttentionDenseReader*>
 {
@@ -1008,6 +1036,189 @@ TEST_P(TestAttentionDenseSavedValues, RefusesASeqLenQNotAMultipleOfBlockM)
     SavedLaunchInputs oneTile = valid;
     oneTile.values["seqlen_q"] = blockM;
     EXPECT_EQ(read(oneTile).problem.seqLenQ, blockM);
+}
+
+// ---------------------------------------------------------------------------
+// Both dense readers: the dropout contracts
+// ---------------------------------------------------------------------------
+
+using attention_dropout::DropoutForm;
+using hipdnn_flatbuffers_sdk::data_objects::DataType;
+using hipdnn_plugin_sdk::ScalarOperand;
+using hipdnn_plugin_sdk::ScalarValue;
+
+/// The reader's plain plan with Philox dropout: a device INT64 seed and an INT32 offset
+/// baked by value.
+AttentionDenseLaunchInputs philoxLaunch(const AttentionDenseReader& reader)
+{
+    auto launch = reader.read(reader.saved());
+    launch.binding.dropout.form = DropoutForm::PHILOX;
+    launch.binding.dropout.probability = 0.25F;
+    launch.binding.dropout.seed = 81;
+    launch.binding.dropout.offset = 82;
+    launch.dropout.seed = {ScalarOperand{81, DataType::INT64, false, 0.0}, true};
+    launch.dropout.offset
+        = {ScalarOperand{82, DataType::INT32, false, ScalarValue{int32_t{-7}}}, false};
+    return launch;
+}
+
+/// The reader's plain plan with an explicit mask broadcast over batch, and a scale the
+/// variant pack supplies at execute.
+AttentionDenseLaunchInputs maskLaunch(const AttentionDenseReader& reader)
+{
+    auto launch = reader.read(reader.saved());
+    launch.binding.dropout.form = DropoutForm::MASK;
+    launch.binding.dropout.mask = 83;
+    launch.binding.dropout.scale = 84;
+    launch.dropout.maskStrides = {0, 1536 * 1600, 1600};
+    launch.dropout.scale = {ScalarOperand{84, DataType::FLOAT, true, 0.0}, false};
+    return launch;
+}
+
+SavedLaunchInputs savedWith(const AttentionDenseReader& reader,
+                            std::string_view symbol,
+                            const AttentionDenseLaunchInputs& launch)
+{
+    return {std::string(symbol), reader.values(launch)};
+}
+
+TEST_P(TestAttentionDenseSavedValues, PlainPlansReadNoDropout)
+{
+    EXPECT_EQ(GetParam()->read(GetParam()->saved()).binding.dropout.form, DropoutForm::NONE);
+}
+
+TEST_P(TestAttentionDenseSavedValues, PhiloxDropoutRoundTripsUnderItsContract)
+{
+    const auto& reader = *GetParam();
+    const auto launch = philoxLaunch(reader);
+    const auto saved = savedWith(reader, reader.dropoutSymbol, launch);
+
+    const MetadataValues plain = reader.values(reader.read(reader.saved()));
+    EXPECT_EQ(saved.values.size(), plain.size() + 10);
+    EXPECT_EQ(saved.values.at("dropout.form"), MetadataValue{int64_t{1}});
+    EXPECT_EQ(saved.values.at("dropout.probability"), MetadataValue{0.25});
+    EXPECT_EQ(saved.values.at("dropout.seed.uid"), MetadataValue{int64_t{81}});
+    EXPECT_EQ(saved.values.at("dropout.seed.source"), MetadataValue{std::string("device")});
+    EXPECT_EQ(saved.values.at("dropout.seed.data_type"), MetadataValue{std::string("INT64")});
+    EXPECT_EQ(saved.values.at("dropout.seed.value"), MetadataValue{int64_t{0}});
+    EXPECT_EQ(saved.values.at("dropout.offset.uid"), MetadataValue{int64_t{82}});
+    EXPECT_EQ(saved.values.at("dropout.offset.source"), MetadataValue{std::string("value")});
+    EXPECT_EQ(saved.values.at("dropout.offset.data_type"), MetadataValue{std::string("INT32")});
+    EXPECT_EQ(saved.values.at("dropout.offset.value"), MetadataValue{int64_t{-7}});
+
+    const auto read = reader.read(saved);
+    EXPECT_EQ(read.binding.dropout.form, DropoutForm::PHILOX);
+    EXPECT_EQ(read.binding.dropout.probability, 0.25F);
+    EXPECT_EQ(read.binding.dropout.seed, 81);
+    EXPECT_EQ(read.binding.dropout.offset, 82);
+    EXPECT_TRUE(read.dropout.seed.onDevice);
+    EXPECT_EQ(read.dropout.seed.operand.uid, 81);
+    EXPECT_EQ(read.dropout.seed.operand.dataType, DataType::INT64);
+    EXPECT_FALSE(read.dropout.offset.onDevice);
+    EXPECT_FALSE(read.dropout.offset.operand.isRuntimeUserSupplied);
+    const auto* offset = std::get_if<int32_t>(&read.dropout.offset.operand.bakedDefault);
+    ASSERT_NE(offset, nullptr);
+    EXPECT_EQ(*offset, -7);
+    EXPECT_EQ(reader.values(read), saved.values);
+}
+
+TEST_P(TestAttentionDenseSavedValues, MaskDropoutRoundTripsUnderItsContract)
+{
+    const auto& reader = *GetParam();
+    const auto saved = savedWith(reader, reader.dropoutMaskSymbol, maskLaunch(reader));
+
+    EXPECT_EQ(saved.values.at("dropout.form"), MetadataValue{int64_t{2}});
+    EXPECT_EQ(saved.values.at("dropout.mask.uid"), MetadataValue{int64_t{83}});
+    EXPECT_EQ(saved.values.at("dropout.mask.stride_b"), MetadataValue{int64_t{0}});
+    EXPECT_EQ(saved.values.at("dropout.mask.stride_h"), MetadataValue{int64_t{1536 * 1600}});
+    EXPECT_EQ(saved.values.at("dropout.mask.stride_q"), MetadataValue{int64_t{1600}});
+    EXPECT_EQ(saved.values.at("dropout.scale.uid"), MetadataValue{int64_t{84}});
+    EXPECT_EQ(saved.values.at("dropout.scale.source"), MetadataValue{std::string("runtime_value")});
+    EXPECT_EQ(saved.values.at("dropout.scale.value"), MetadataValue{0.0});
+
+    const auto read = reader.read(saved);
+    EXPECT_EQ(read.binding.dropout.form, DropoutForm::MASK);
+    EXPECT_EQ(read.binding.dropout.mask, 83);
+    EXPECT_EQ(read.binding.dropout.scale, 84);
+    EXPECT_EQ(read.dropout.maskStrides, (std::array<int64_t, 3>{0, 1536 * 1600, 1600}));
+    EXPECT_FALSE(read.dropout.scale.onDevice);
+    EXPECT_TRUE(read.dropout.scale.operand.isRuntimeUserSupplied);
+    EXPECT_EQ(read.dropout.scale.operand.uid, 84);
+    EXPECT_EQ(reader.values(read), saved.values);
+}
+
+// Dropout values belong to the dropout contracts alone: a plain contract refuses them as
+// extra, and a dropout contract refuses a plan missing any one of them.
+TEST_P(TestAttentionDenseSavedValues, RefusesDropoutValuesUnderTheWrongContract)
+{
+    const auto& reader = *GetParam();
+    for(const auto& [symbol, launch] : {std::pair{reader.dropoutSymbol, philoxLaunch(reader)},
+                                        std::pair{reader.dropoutMaskSymbol, maskLaunch(reader)}})
+    {
+        SCOPED_TRACE(std::string(symbol));
+        const auto valid = savedWith(reader, symbol, launch);
+        static_cast<void>(reader.read(valid));
+
+        auto plain = valid;
+        plain.dispatchSymbol = reader.saved().dispatchSymbol;
+        expectReadRefusal(reader.read, plain, "is not part of the contract");
+
+        for(const auto& [name, value] : valid.values)
+        {
+            if(name.rfind("dropout.", 0) != 0)
+            {
+                continue;
+            }
+            SCOPED_TRACE(name);
+            auto missing = valid;
+            missing.values.erase(name);
+            expectReadRefusal(reader.read, missing, "needs launch value '" + name + "'");
+        }
+    }
+
+    auto plainUnderDropout = reader.saved();
+    plainUnderDropout.dispatchSymbol = std::string(reader.dropoutSymbol);
+    expectReadRefusal(reader.read, plainUnderDropout, "needs launch value 'dropout.form'");
+}
+
+TEST_P(TestAttentionDenseSavedValues, RefusesDropoutValuesTheMatchNeverBinds)
+{
+    const auto& reader = *GetParam();
+    const auto philox = savedWith(reader, reader.dropoutSymbol, philoxLaunch(reader));
+    const auto mask = savedWith(reader, reader.dropoutMaskSymbol, maskLaunch(reader));
+    const std::vector<std::tuple<const SavedLaunchInputs*, const char*, MetadataValue>> cases{
+        {&philox, "dropout.form", int64_t{2}},
+        {&philox, "dropout.probability", 0.0},
+        {&philox, "dropout.probability", 1.0},
+        {&philox, "dropout.probability", 0.1},
+        {&philox, "dropout.seed.data_type", std::string("INT32")},
+        {&philox, "dropout.seed.data_type", std::string("FLOAT")},
+        {&philox, "dropout.seed.value", int64_t{1}},
+        {&philox, "dropout.seed.source", std::string("host")},
+        {&philox, "dropout.offset.value", int64_t{1} << 40},
+        {&mask, "dropout.form", int64_t{1}},
+        {&mask, "dropout.mask.stride_q", int64_t{-1}},
+        {&mask, "dropout.scale.value", 0.5},
+        {&mask, "dropout.scale.source", std::string("host")},
+    };
+    for(const auto& [valid, name, value] : cases)
+    {
+        SCOPED_TRACE(std::string(name));
+        auto broken = *valid;
+        broken.values[name] = value;
+        expectReadRefusal(reader.read, broken, "launch value '" + std::string(name) + "'");
+    }
+
+    // The scale baked by value must be a finite float.
+    auto baked = mask;
+    baked.values["dropout.scale.source"] = std::string("value");
+    baked.values["dropout.scale.value"] = 1.25;
+    const auto restored = reader.read(baked);
+    const auto* bakedScale = std::get_if<float>(&restored.dropout.scale.operand.bakedDefault);
+    ASSERT_NE(bakedScale, nullptr);
+    EXPECT_EQ(*bakedScale, 1.25F);
+    baked.values["dropout.scale.value"] = 0.1;
+    expectReadRefusal(reader.read, baked, "launch value 'dropout.scale.value'");
 }
 
 INSTANTIATE_TEST_SUITE_P(,
