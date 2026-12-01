@@ -209,6 +209,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] algo Controls algorithm selection. Use `HIPTENSOR_ALGO_DEFAULT` to let the heuristic choose. Returns `HIPTENSOR_STATUS_NOT_SUPPORTED` if the specified algorithm isn't available.
 //! @param[in] jitMode Controls whether hipTensor can use JIT-compiled kernels.
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When `handle` or `pref` is null.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handle,
                                                                  hiptensorPlanPreference_t* pref,
                                                                  hiptensorAlgo_t            algo,
@@ -220,6 +221,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensor
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlanPreference(hiptensorPlanPreference_t pref);
 
 //! @brief Configures an attribute in a `hiptensorPlanPreference_t` object.
+//! @details Plans already created from `pref` keep their own copy of it and aren't affected.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in,out] pref Opaque structure that narrows the search space for viable kernel candidates.
 //! @param[in] attr The attribute to configure.
@@ -255,11 +257,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHand
 //! @brief Calculates the workspace size needed for a specific operation.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in] desc Opaque structure encoding the operation details.
-//! @param[in] planPref Opaque structure limiting the viable candidate space.
+//! @param[in] planPref Opaque structure limiting the viable candidate space. Required for contractions.
 //! @param[in] workspacePref Parameter that affects workspace size calculation.
 //! @param[out] workspaceSizeEstimate The estimated workspace size in bytes needed for the operation.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `desc` or `workspaceSizeEstimate` is null, or `planPref` is null for a contraction.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorEstimateWorkspaceSize(const hiptensorHandle_t              handle,
@@ -305,13 +307,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! The resulting plan can be passed to the corresponding `hiptensor*Execute` function to perform the operation.
 //! The plan is created for the currently active HIP device.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
-//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel).
+//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Left unchanged when an argument is null; set to `nullptr` when plan creation fails otherwise.
 //! @param[in] desc Opaque structure encoding the operation details.
-//! @param[in] pref Opaque structure limiting the applicable kernels. May be `nullptr` to use defaults.
+//! @param[in] pref Opaque structure limiting the applicable kernels. The plan keeps its own copy of it, so changing or destroying `pref` after this call doesn't affect the plan.
 //! @param[in] workspaceSizeLimit Maximum workspace size in bytes that the operation may use.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When a viable kernel is found.
 //! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `plan`, `desc` or `pref` is null.
 //! @retval `HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE` When the provided workspace is too small.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handle,
