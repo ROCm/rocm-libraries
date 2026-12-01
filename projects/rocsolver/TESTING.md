@@ -291,41 +291,17 @@ own suite rather than left to a default:
 
 #### Verification
 
-The reference is whatever host LAPACK CMake found (reference LAPACK or
-OpenBLAS), wrapped by `clients/common/misc/lapack_host_reference.hpp`
-(`cpu_getrf`, `cpu_lange`, `cpu_gemm`, ...); helpers with no LAPACK equivalent
-live in `cpu_blas.hpp`. Not every routine is compared entry by entry; some are
-validated by the residual of the problem they solve.
+Results are compared against the host LAPACK found by CMake (reference LAPACK
+or OpenBLAS), or validated through the residual of the solved problem. The
+error is a relative norm, `||gold - computed|| / ||gold||`, and the tolerance
+is expressed in multiples of machine epsilon, with the multiplier chosen per
+routine (`ROCSOLVER_TEST_CHECK` in `rocsolver_test.hpp`).
 
-The error metric is relative and norm-based: `norm_error()` in `norm.hpp`
-promotes both matrices to double precision and returns
-`||gold - computed|| / ||gold||` in the one, infinity or Frobenius norm
-(`'O'`, `'I'`, `'F'`; Frobenius is usual). `norm_error_upperTr` / `_lowerTr`
-zero the opposite triangle first.
-
-Tolerances are multiples of machine epsilon (`rocsolver_test.hpp`):
-
-```cpp
-#define ROCSOLVER_TEST_CHECK(T, max_error, tol) EXPECT_LE((max_error), (tol)*get_epsilon<T>())
-#define ROCSOLVER_TEST_CHECK2(err2, err1)       EXPECT_LE((err2), (err1))
-```
-
-By convention `tol` is a problem dimension, so the check reads "error at most
-n epsilons", e.g. `ROCSOLVER_TEST_CHECK(T, max_error, min(m, n))`. Both macros
-are empty under `ROCSOLVER_CLIENTS_BENCH`.
-
-Behaviour is controlled by flags on `Arguments` (`rocsolver_arguments.hpp`):
-
-| Flag | Default in tests | Effect |
-| --- | --- | --- |
-| `unit_check` | 1 | Performs the tolerance assertion. |
-| `norm_check` | 0 | Computes and prints the error without asserting. Set by `rocsolver-bench -v`. |
-| `hash_check` | 0 | Prints deterministic hashes of inputs/outputs for reproducibility comparisons. |
-| `singular` | 0 | Feeds degenerate/singular matrices. |
-| `perf` | 0 | GPU timing only; skips the host reference. |
-
-`Arguments` also checks that every command-line argument was consumed, so a
-misspelled benchmark option is an error rather than a silent no-op.
+Three `Arguments` flags control what happens with that error: `unit_check`
+(default in tests) asserts it, `norm_check` (set by `rocsolver-bench -v`) only
+prints it, and `perf` skips the host reference entirely. The assertion macros
+compile to nothing in `rocsolver-bench`, which is how one harness serves both
+clients.
 
 #### Test categories
 
