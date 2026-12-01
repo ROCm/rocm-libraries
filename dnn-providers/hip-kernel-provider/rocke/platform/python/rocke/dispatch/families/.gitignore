@@ -1,0 +1,4 @@
+# DVC-tracked data: git carries <file>.dvc, and `dvc pull` fetches the file beside it.
+/tensor_gett_tuned.json
+/tensor_gett_aot.json
+/hiptensor_rreduce.json

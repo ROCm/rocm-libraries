@@ -296,4 +296,5 @@ with one bitcast); another number format is rejected. C/D take four and one, so
 follows the atom's `c_dtype`. Both C/D layouts differ from the f32 atoms (see
 the [MFMA atom catalog](mfma_atom_catalog.md)). The probe instance
 `instances/common/f64_mma_probe.py` (`build_f64_mma_probe(spec, arch)`) drives
-both atoms through both engines on each of the three targets.
+both atoms through both engines on each of the three targets; the
+[f64 GETT family](../instances/gett_f64.md) is their GEMM / contraction user.

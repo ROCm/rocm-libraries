@@ -1,0 +1,5 @@
+outs:
+- md5: 0169cb02d4df834725f07aa44052181f
+  size: 20821
+  hash: md5
+  path: tensor_gett_tuned.json
