@@ -133,7 +133,10 @@ namespace hiptensor
     }
 
     // Whether an elementwise input addresses its elements at the output's offsets: it carries
-    // every output mode of extent > 1 with the output's stride.
+    // every output mode of extent > 1 with the output's stride. A broadcast input (one without
+    // some output mode) and a transposed or padded input (a different stride) don't. That is not
+    // a rejection: every such layout is supported, and for f64 it only selects the lower
+    // ckMaxF64PermutedTensorBytes limit, since those are the layouts the CK bug affects.
     inline bool hasElementwiseOutputLayout(hiptensorTensorDescriptor const& in,
                                            std::vector<int32_t> const&      modeIn,
                                            hiptensorTensorDescriptor const& out,
