@@ -196,7 +196,8 @@ namespace hipblaslt_experimental
         * number of partitions.
         *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     If a partition's device is not a gfx1250
         * (the only architecture PartitionedGemm supports), the types or operations are not
-        * supported (conjugate transpose, int4), or a partition rejects its slice.
+        * supported (conjugate transpose; any type other than f64, f32, i32, f16, bf16, i8,
+        * fp8, fp6 and fp4, such as int4 or complex types), or a partition rejects its slice.
         */
         HIPBLASLT_EXPORT hipblasStatus_t
             setProblem(int64_t                                       m,
@@ -223,13 +224,16 @@ namespace hipblaslt_experimental
         * epilogue mode and its activation arguments, bias, scaleA, scaleB, scaleC, scaleD,
         * scaleAlphaVec or scaleAlphaScalar, aux and amaxD, and the scaling types of A and B
         * (MX block scales). ``epilogue`` and every GemmInputs describe the full problem, as for
-        * one Gemm. The aux leading dimension and batch stride describe the whole aux matrix
-        * (0 means what it means for Gemm: ``m``, and the aux leading dimension times ``n``).
+        * one Gemm. The aux leading dimension and batch stride describe the whole aux matrix;
+        * 0 means ``m`` for the leading dimension and the leading dimension times ``n`` for the
+        * batch stride (each partition's Gemm is given both explicitly). Smaller values return
+        * ``HIPBLAS_STATUS_INVALID_VALUE``.
         *
         *  Every extra pointer is set in every element of ``inputs`` or in none. As for A to D,
         * the same pointer in every element is one tensor shared by the partitions and different
-        * pointers are copies (element ``j`` goes with the copies of A to D in element ``j``);
-        * the library adds the slice offset to each:
+        * pointers are copies. The extra pointers are not sampled for placement: those of
+        * element ``j`` go to the partition that the copies of A to D in element ``j`` go to.
+        * The library adds the slice offset to each:
         *
         *  - bias (a vector over the rows of D): offset by the slice with SplitDim::M; whole
         *   with N and Batch (one bias for every batch). A bias gradient output
@@ -261,24 +265,27 @@ namespace hipblaslt_experimental
         * addressed with the strides of its slice, a split that cuts the rows of a scale tensor
         * needs those rows outermost and one batch: an M split with an MX scaleA needs
         * ``HIPBLAS_OP_T`` for A and ``batch_count`` 1, and an N split with an MX scaleB needs
-        * ``HIPBLAS_OP_N`` for B and ``batch_count`` 1. A Batch split works for every op. An M
-        * (N) split with HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT on A (B) is refused:
-        * its tiles depend on the number of rows. BLK32_UE8M0_32_8_EXT (a gfx950 layout) and the
-        * int4 group-scale modes are refused. Each refusal returns
-        * ``HIPBLAS_STATUS_NOT_SUPPORTED`` and logs the reason.
+        * ``HIPBLAS_OP_N`` for B and ``batch_count`` 1. A Batch split works for every op.
+        * HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT is refused: it needs
+        * HIPBLASLT_ORDER_COL256_R128_EXT, which a PartitionedGemm cannot set.
+        * BLK32_UE8M0_32_8_EXT (a gfx950 layout) and the int4 group-scale modes are refused too.
+        * Each refusal returns ``HIPBLAS_STATUS_NOT_SUPPORTED`` and logs the reason.
         *
         *  Sub-byte types (fp4, fp6) are split so that every slice starts on a whole byte of
         * each matrix it cuts: the slice size is rounded to the multiple of indices that needs.
         *
-        *  What each partition reads and writes: the slice of every split matrix, and of each
-        * extra tensor above, and nothing outside it (shared tensors and full copies cover
-        * that). A caller that does not share a tensor may therefore give a partition a copy
-        * that holds only that range, addressed as if it were the whole tensor; making such
-        * copies is the caller's job, the library copies nothing. setProblem does not read
+        *  What each partition reads and writes: partition ``i`` computes the slice that
+        * getSlice(i) reports, and touches only that slice of every split matrix and of each
+        * extra tensor above. That slice can differ from slice ``i``: setProblem may reassign
+        * slices to partitions by where the pages of A, B, C and D are (see above). Whole
+        * copies and shared tensors are always right. A caller that gives a partition a copy
+        * holding only its range (addressed as if it were the whole tensor; making such copies
+        * is the caller's job, the library copies nothing) must make the assignment
+        * predictable, for example by putting each partition's copies of A to D on that
+        * partition's own device, and check getSlice after setProblem. setProblem does not read
         * memory: it queries which device owns a few addresses of A, B, C and D across the
-        * whole matrix to place the slices, and a copy that holds only its range is placed right
-        * when the addresses outside it are unmapped or on the same device. The extra inputs are
-        * not sampled.
+        * whole matrix, so addresses outside such a copy must be unmapped or on the same device
+        * as the copy. The extra inputs are not sampled.
         *
         *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     As for the other overload, and for the
         * combinations listed above.

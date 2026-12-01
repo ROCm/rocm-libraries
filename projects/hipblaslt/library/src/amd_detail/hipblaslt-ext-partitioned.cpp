@@ -13,6 +13,7 @@
 #include "hipblaslt_internal.hpp"
 #include "utility.hpp"
 
+#include <Tensile/ContractionProblem.hpp>
 #include <Tensile/SliceAlignment.hpp>
 
 #include <hip/hip_runtime.h>
@@ -50,8 +51,8 @@ namespace hipblaslt_experimental
             bool                     storePeerD = false;
         };
 
-        // Size in bits of one element, or 0 for a type this version cannot offset into (int4,
-        // whose group scales are laid out over the whole M).
+        // Size in bits of one element, or 0 for a type PartitionedGemm does not support (int4,
+        // whose group scales are laid out over the whole M, complex and other integer types).
         int64_t elementBits(hipDataType type)
         {
             switch(type)
@@ -88,7 +89,6 @@ namespace hipblaslt_experimental
             Whole, // none or a scalar
             Vector, // one per row of op(A) (column of op(B))
             Block,
-            Block128x4, // Block, shuffled in tiles of 128 rows that depend on the row count
             Refused,
         };
 
@@ -115,44 +115,26 @@ namespace hipblaslt_experimental
             case ScalingFormat::Block_128_UE8M0:
                 block = 128;
                 return ScaleKind::Block;
-            case ScalingFormat::Block_32_UE8M0_128_4_EXT:
-                block = 32;
-                return ScaleKind::Block128x4;
-            default: // the gfx950 32x8 layout and the int4 group scales
+            default: // 128x4 (needs an order PartitionedGemm cannot set), the gfx950 32x8
+                // layout and the int4 group scales
                 return ScaleKind::Refused;
             }
         }
 
-        // The bias type rocblaslt uses when the epilogue leaves it unset (the constructor of
-        // RocblasltContractionProblem in tensile_host.cpp).
-        hipDataType defaultBiasType(hipDataType          typeA,
-                                    hipDataType          typeB,
-                                    hipDataType          typeD,
-                                    hipblasComputeType_t typeCompute)
-        {
-            const auto compute = static_cast<rocblaslt_compute_type>(typeCompute);
-            if(compute == rocblaslt_compute_i32)
-                return HIP_R_32I;
-            if(compute == rocblaslt_compute_f32_fast_xf32)
-                return HIP_R_32F;
-            auto fp8 = [](hipDataType t, bool fnuz) {
-                return fnuz ? (t == HIP_R_8F_E4M3_FNUZ || t == HIP_R_8F_E5M2_FNUZ)
-                            : (t == HIP_R_8F_E4M3 || t == HIP_R_8F_E5M2);
-            };
-            for(bool fnuz : {true, false})
-                if(fp8(typeA, fnuz) && fp8(typeB, fnuz))
-                    return typeD == HIP_R_32F || typeD == HIP_R_16BF ? HIP_R_16BF : HIP_R_16F;
-            return typeD;
-        }
-
-        // Bits of a scaleAlphaVec or vector scale element: the compute type, as tensile_host.cpp
-        // passes it (roc2TensileType without the f16 fallback).
+        // Bits of a scaleAlphaVec or outer-vector scale element, or 0 for an unknown compute
+        // type (RocblasltContractionProblem::scaleVectorElementBytes throws then).
         int64_t computeBits(hipblasComputeType_t typeCompute)
         {
-            const auto compute = static_cast<rocblaslt_compute_type>(typeCompute);
-            return compute == rocblaslt_compute_f16   ? 16
-                   : compute == rocblaslt_compute_f64 ? 64
-                                                      : 32;
+            try
+            {
+                return 8
+                       * int64_t(RocblasltContractionProblem::scaleVectorElementBytes(
+                           static_cast<rocblaslt_compute_type>(typeCompute)));
+            }
+            catch(...)
+            {
+                return 0;
+            }
         }
 
         // Makes `device` current for the lifetime of the object.
@@ -551,7 +533,9 @@ namespace hipblaslt_experimental
         for(int64_t b : bits)
             if(b == 0)
             {
-                log_error(__func__, "PartitionedGemm: a matrix type is not supported (int4)");
+                log_error(__func__,
+                          "PartitionedGemm: a matrix type is not supported (supported: f64, f32,"
+                          " i32, f16, bf16, i8, fp8, fp6 and fp4)");
                 return HIPBLAS_STATUS_NOT_SUPPORTED;
             }
         auto refuse = [&](const char* why) {
@@ -740,10 +724,13 @@ namespace hipblaslt_experimental
         int64_t                  ldE = 0, strideE = 0;
         if(is_bias_enabled(mode))
         {
-            const hipDataType type
-                = ep.bias_data_type != HIPBLASLT_DATATYPE_INVALID
-                      ? ep.bias_data_type
-                      : defaultBiasType(s.typeA, s.typeB, s.typeD, s.typeCompute);
+            const hipDataType type = ep.bias_data_type != HIPBLASLT_DATATYPE_INVALID
+                                         ? ep.bias_data_type
+                                         : RocblasltContractionProblem::defaultBiasType(
+                                               s.typeA,
+                                               s.typeB,
+                                               s.typeD,
+                                               static_cast<rocblaslt_compute_type>(s.typeCompute));
             biasCut.bits = elementBits(type);
             if(biasCut.bits == 0)
                 return refuse("the bias type is not supported");
@@ -765,24 +752,25 @@ namespace hipblaslt_experimental
             int64_t   block = 0;
             ScaleKind kind  = scaleKind(formats[t], block);
             if(kind == ScaleKind::Refused)
-                return refuse("this scaling type of A or B is not supported (the gfx950 32x8 layout"
-                              " or int4 group scales)");
+                return refuse("this scaling type of A or B is not supported: BLK32_UE8M0_128_4"
+                              " (needs HIPBLASLT_ORDER_COL256_R128_EXT, which PartitionedGemm"
+                              " cannot set), the gfx950 BLK32_UE8M0_32_8 layout, or int4 group"
+                              " scales");
             if(kind == ScaleKind::Vector && dim == rowsOf[t])
-                scaleCut[t] = {1, computeBits(s.typeCompute)};
-            if(kind == ScaleKind::Block || kind == ScaleKind::Block128x4)
             {
-                // Scales per row: K blocks, padded to tile the 128-element K step (gfx1250).
-                const int64_t pad = std::max<int64_t>(1, 128 / block);
-                const int64_t kb  = (k + block - 1) / block;
-                const int64_t kbp = (kb + pad - 1) / pad * pad;
+                scaleCut[t] = {1, computeBits(s.typeCompute)};
+                if(scaleCut[t].bits == 0)
+                    return refuse("the compute type is not supported with a vector scale");
+            }
+            if(kind == ScaleKind::Block)
+            {
+                // Scales per row of the tensor; no free-dimension padding on gfx1250.
+                const int64_t kbp = static_cast<int64_t>(
+                    TensileLite::ContractionProblemGemm::mxScaleKBlocks(k, int(block), false));
                 if(dim == SplitDim::Batch)
                     scaleCut[t].step = mnOf[t] * kbp;
                 else if(dim == rowsOf[t])
                 {
-                    if(kind == ScaleKind::Block128x4)
-                        return refuse(
-                            "a BLK32_UE8M0_128_4 scale tensor cannot be cut along its rows:"
-                            " its tiles depend on the row count");
                     // A partition addresses its scales with the strides of its slice, which match
                     // the whole tensor only when the rows are outermost and there is one batch.
                     if(!kOuter[t] || batch_count != 1)
@@ -792,8 +780,12 @@ namespace hipblaslt_experimental
                 }
             }
         }
-        if(dim == SplitDim::M)
+        if(dim == SplitDim::M && gemmInputs[0].getScaleAlphaVec() != nullptr)
+        {
             alphaCut = {1, computeBits(s.typeCompute)};
+            if(alphaCut.bits == 0)
+                return refuse("the compute type is not supported with scaleAlphaVec");
+        }
         if(is_e_enabled(mode))
         {
             const hipDataType type
@@ -801,11 +793,19 @@ namespace hipblaslt_experimental
             auxCut.bits = elementBits(type);
             if(auxCut.bits == 0)
                 return refuse("the aux type is not supported");
-            // The whole aux matrix, with Gemm's defaults; each partition gets them explicitly.
+            // The whole aux matrix (0: m, and ldE * n); each partition gets them explicitly.
             ldE     = ep.aux_ld > 0 ? ep.aux_ld : m;
-            strideE = ep.aux_stride > 0 ? ep.aux_stride : int64_t(ep.aux_ld) * n;
+            strideE = ep.aux_stride > 0 ? ep.aux_stride : ldE * n;
             if(ldE < m || strideE < m * n)
+            {
+                log_error(__func__,
+                          "PartitionedGemm: the aux leading dimension",
+                          ldE,
+                          "or batch stride",
+                          strideE,
+                          "is smaller than m or m * n");
                 return HIPBLAS_STATUS_INVALID_VALUE;
+            }
             if(ldE > INT32_MAX || strideE > INT32_MAX)
                 return refuse("the aux leading dimension or batch stride does not fit an int");
             auxCut.step = dim == SplitDim::M ? 1 : dim == SplitDim::N ? ldE : strideE;

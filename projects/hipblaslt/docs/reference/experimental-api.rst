@@ -217,15 +217,20 @@ gradients), the scale inputs, ``amaxD``, and MX (block-scaled) types. The epilog
 describe the full problem; the library adds each partition's slice offset to every tensor the
 split cuts (a bias or alpha vector with an M split, an aux matrix like D, the scale rows or batches
 of an MX scale tensor) and passes the rest unchanged. Each partition writes the ``amaxD`` of its
-own slice to its own pointer, and the caller takes the largest. A partition reads and writes only
-its slice of every tensor, so a framework that does not share a tensor may give each partition a
-copy that holds just that range; making copies is the caller's job. MX scale blocks run along K,
+own slice to its own pointer, and the caller takes the largest. Partition ``i`` reads and writes
+only the slice that ``getSlice(i)`` reports, of every tensor; that can differ from slice ``i``,
+because ``setProblem`` may reassign slices by where A to D live. Whole copies and shared tensors
+always work. A framework that gives a partition a copy holding only its range must make the
+assignment predictable (for example, each partition's copies of A to D on its own device) and
+check ``getSlice``; making copies is the caller's job. The extra pointers are not sampled for
+placement and go with the copies of A to D in the same list element. MX scale blocks run along K,
 which is never split. The combinations that cannot be sliced return
 ``HIPBLAS_STATUS_NOT_SUPPORTED`` and log the reason: a bias gradient split across the dimension
 it sums over, an MX scale tensor cut along its rows unless K is innermost (A with ``op T``, B
-with ``op N``) and ``batch_count`` is 1, a ``BLK32_UE8M0_128_4`` scale tensor cut along its rows,
-the gfx950 ``BLK32_UE8M0_32_8`` layout, int4 with its group scales, and ``scaleAux`` (refused by
-``Gemm`` too). See the ``setProblem`` reference below for the exact rules.
+with ``op N``) and ``batch_count`` is 1, ``BLK32_UE8M0_128_4`` (it needs an order a
+PartitionedGemm cannot set), the gfx950 ``BLK32_UE8M0_32_8`` layout, int4 with its group scales,
+and ``scaleAux`` (refused by ``Gemm`` too). See the ``setProblem`` reference below for the exact
+rules.
 
 .. doxygendefine:: HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM
 
