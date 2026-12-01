@@ -69,6 +69,10 @@ void resetHipConvFwdBiasFmaIgemmRdnaModuleCache();
 void registerHipConvFwdBiasActFmaIgemmRdnaSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetHipConvFwdBiasActFmaIgemmRdnaModuleCache();
+/// @see packs/HipConvFwdResidualFmaIgemmRdnaNative.cpp
+void registerHipConvFwdResidualFmaIgemmRdnaSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetHipConvFwdResidualFmaIgemmRdnaModuleCache();
 
 /// The engine name gfx950_attention_dense.ued.json declares. The pack table, the pack's
 /// own log lines and the descriptor census (which looks the loaded set up by this name)

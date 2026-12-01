@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "id": "f0aedc69-2723-486a-be93-d53b1d524872",
+  "name": "hip_conv_fwd_residual_fma_igemm_rdna variant fields",
+  "fields": [
+    {
+      "name": "kernel_family",
+      "type": "string"
+    },
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "name": "tile_n",
+      "type": "int"
+    }
+  ]
+}

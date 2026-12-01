@@ -1,0 +1,548 @@
+{
+  "version": "1.0",
+  "id": "2d87792b-c05a-4565-b599-37194920fb56",
+  "name": "hipkernel:hip_conv_fwd_residual_fma_igemm_rdna",
+  "matchers": [
+    "6a9083db-8868-42e1-92ce-26e793c1bf57"
+  ],
+  "engine": "b2a911c0-0e90-4372-a7e3-e4a631202cf0",
+  "dispatch": "a927ef0c-f9b9-428e-9218-617d4c525e2d",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "b2a911c0-0e90-4372-a7e3-e4a631202cf0",
+          "kmd_id": "f0aedc69-2723-486a-be93-d53b1d524872",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "kernel_family",
+            "dtype",
+            "layout",
+            "tile_n"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "1a35bd04-460a-4877-9828-a1e42a4b03c9",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f32_nchw_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e57f0c0d-45aa-4396-926d-7cc63fda0af9",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f32_nchw_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "59d2a633-cda6-4637-88b5-9205159daecd",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f32_nchw_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2791127d-a1f4-4e56-923d-62bd23e6b48a",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f32_nhwc_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "239026e3-7d61-4831-bc2b-b4f41d06457d",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f32_nhwc_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0c4f7a0e-cf70-454e-8b38-ee857800c3fe",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f32_nhwc_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 0,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "FLOAT",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f2576759-5f39-4ff7-8b5f-dafd1cc0c4a2",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f16_nchw_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "cc2b8ddd-a1e5-4d70-bbfc-c9de2dfee302",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f16_nchw_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1b404548-f1c1-4b3e-9e46-a4f1a52387ab",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f16_nchw_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b8cd6903-ace1-464f-82d5-670e8e378d6b",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f16_nhwc_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "7348f292-dfb0-488c-a762-dd4d1766654f",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f16_nhwc_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "bdd74b3c-21a1-4ad6-af8b-607a09848ca3",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_f16_nhwc_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 1,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "HALF",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "805ab719-2fbb-42e0-94ab-08d4e05673ed",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_bf16_nchw_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "91daa0a7-7699-430d-90d9-14867ac283d4",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_bf16_nchw_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e06386b4-887d-44d0-a25a-2e95fd63d0c9",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_bf16_nchw_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 0,
+            "CONV_WEI_KCZYX": 1,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_FIRST",
+        "tile_n": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0c240d6d-2aac-45fa-ac7b-b8ed323ab520",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_bf16_nhwc_tile_n32",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 32,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 32
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1d2870c2-c039-45d3-a25f-145f4c3f9598",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_bf16_nhwc_tile_n64",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 64,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f4561c89-0ddb-4daa-b4b6-1209191a8f24",
+      "name": "hip_conv_fwd_residual_fma_igemm_rdna.fma_bf16_nhwc_tile_n128",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "../conv_rdna/kernels/ConvFwdFmaIgemm.cpp",
+        "entry": "ConvFwdFmaIgemm",
+        "build": {
+          "defines": {
+            "CONV_DTYPE": 2,
+            "CONV_CHANNELS_LAST": 1,
+            "CONV_WEI_KCZYX": 0,
+            "TILE_N": 128,
+            "CONV_HAS_BIAS": 1,
+            "CONV_HAS_ACT": 1,
+            "CONV_HAS_RESIDUAL": 1
+          }
+        }
+      },
+      "metadata": {
+        "kernel_family": "fma_igemm",
+        "dtype": "BFLOAT16",
+        "layout": "CHANNELS_LAST",
+        "tile_n": 128
+      },
+      "priority": 0
+    }
+  ],
+  "arch": [
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1103",
+    "gfx1150",
+    "gfx1151",
+    "gfx1152",
+    "gfx1153",
+    "gfx1200",
+    "gfx1201"
+  ]
+}

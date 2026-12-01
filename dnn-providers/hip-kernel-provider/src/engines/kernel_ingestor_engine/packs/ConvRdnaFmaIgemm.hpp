@@ -27,7 +27,8 @@
  *        saved launch. `hip_conv_fwd_fma_igemm_rdna` runs it as is,
  *        `hip_conv_fwd_bias_fma_igemm_rdna` with its bias epilogue (CONV_HAS_BIAS) and
  *        `hip_conv_fwd_bias_act_fma_igemm_rdna` with the bias and activation epilogues
- *        (CONV_HAS_BIAS, CONV_HAS_ACT).
+ *        (CONV_HAS_BIAS, CONV_HAS_ACT) and `hip_conv_fwd_residual_fma_igemm_rdna` with those and
+ *        the residual epilogue (CONV_HAS_RESIDUAL).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_rdna::fma_igemm
 {
@@ -55,21 +56,32 @@ bool serves(const ConvProblem& problem);
 bool isVariantOf(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
                  const ConvProblem& problem);
 
-/// The argument list of the kernel: in, wei, out, [bias,] then 22 ints [, then the activation,
-/// its three float parameters and has_bias].
+/// The argument list of the kernel: in, wei, out, [bias, [residual,]] then 22 ints [, then the
+/// activation, its three float parameters and has_bias [, then residual_after_act]].
 const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>&
-    kernelSignature(bool hasBias, bool hasActivation = false);
+    kernelSignature(bool hasBias, bool hasActivation = false, bool hasResidual = false);
 
 /// The defines a variant is built with, for a kernel compiled at run time.
 void addCompileOptions(compilation::KernelCompileOptions& options,
                        const ConvProblem& problem,
                        bool hasBias,
-                       bool hasActivation = false);
+                       bool hasActivation = false,
+                       bool hasResidual = false);
+
+/// The residual epilogue of a launch: the tensor of the output's shape added to every output, and
+/// whether it is added after the activation (else before it).
+struct Residual
+{
+    const void* data = nullptr;
+    bool afterActivation = false;
+};
 
 /// Launches the kernel over the grid of @p problem (set by the caller). @p bias is ignored
 /// unless the kernel was built with CONV_HAS_BIAS; @p activation is given exactly when it was
 /// built with CONV_HAS_ACT, which this engine family only builds together with the bias. With
 /// an activation, @p hasBias false launches without a bias (@p bias may then be null).
+/// @p residual is given exactly when the kernel was built with CONV_HAS_RESIDUAL, which this
+/// engine family only builds together with the bias and the activation.
 void launch(const compilation::IRunnableKernel& kernel,
             hipStream_t stream,
             const void* x,
@@ -78,7 +90,8 @@ void launch(const compilation::IRunnableKernel& kernel,
             const void* bias,
             bool hasBias,
             const ConvProblem& problem,
-            const Activation* activation = nullptr);
+            const Activation* activation = nullptr,
+            const Residual* residual = nullptr);
 
 /// The problem values of a saved launch: `n`, `c`, `k`, `groups`, and per spatial axis (`_d`,
 /// `_h`, `_w`; a 2-D plan saves depth 1) `in_`, `filter_`, `out_`, `pad_`, `stride_`,
