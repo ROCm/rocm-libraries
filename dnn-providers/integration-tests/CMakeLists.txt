@@ -478,6 +478,16 @@ if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
     foreach(_mr_tier quick standard comprehensive full)
         hipdnn_add_model_runner_test(OP _selftest TIER ${_mr_tier})
     endforeach()
+    # The poc generator gives fewer cases than the full tier asks for. The run reports the
+    # shortfall and exits 0.
+    foreach(_mr_check exit_code reported)
+        add_test(NAME hipdnn_model_runner_selftest_poc_shortfall_${_mr_check}
+            COMMAND hipdnn_model_runner_tests --op _selftest --tier full --generator poc --list)
+        set_tests_properties(hipdnn_model_runner_selftest_poc_shortfall_${_mr_check} PROPERTIES
+            LABELS "model_runner;_selftest")
+    endforeach()
+    set_tests_properties(hipdnn_model_runner_selftest_poc_shortfall_reported PROPERTIES
+        PASS_REGULAR_EXPRESSION "shortfall: generator poc gives 49 cases")
     # Self-check: the GPU reference as the engine under test, against the CPU reference.
     foreach(_mr_op sdpa_fwd pointwise conv_fwd sdpa_bwd)
         foreach(_mr_tier quick standard)

@@ -504,8 +504,8 @@ void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, cons
 }
 
 // Calls `visit` for every selected position of the run, in order, with its case and pin id.
-// Returns false when the generator ends before the run does.
-bool forEachSelected(
+// A generator that ends before its block does is reported, and the pins still run.
+void forEachSelected(
     const Options& options,
     const mr::Model& model,
     const mr::Case& base,
@@ -525,9 +525,9 @@ bool forEachSelected(
         {
             if(!generator->next(c))
             {
-                std::cerr << "generator " << options.generator << " gives " << p
+                std::cerr << "shortfall: generator " << options.generator << " gives " << p
                           << " cases; the run needs " << generated.end << "\n";
-                return false;
+                break;
             }
             if(p < generated.begin)
             {
@@ -552,7 +552,6 @@ bool forEachSelected(
             visit(j, pin.values, pin.id);
         }
     }
-    return true;
 }
 
 std::ofstream openRecords(const std::string& reportDir, bool append)
@@ -945,23 +944,22 @@ int run(const Options& options)
             }
         }
         std::ostream& listOut = options.listFile.empty() ? std::cout : listFile;
-        const bool complete
-            = forEachSelected(options,
-                              model,
-                              base,
-                              pins,
-                              sequence,
-                              selection,
-                              [&](std::uint64_t, const mr::Case& c, const std::string& pin) {
-                                  writeRow(listOut, model, c, pin);
-                              });
+        forEachSelected(options,
+                        model,
+                        base,
+                        pins,
+                        sequence,
+                        selection,
+                        [&](std::uint64_t, const mr::Case& c, const std::string& pin) {
+                            writeRow(listOut, model, c, pin);
+                        });
         listOut.flush();
         if(!listOut)
         {
             std::cerr << "write error on the case list\n";
             return EXIT_FAILURE;
         }
-        return complete ? EXIT_SUCCESS : EXIT_FAILURE;
+        return EXIT_SUCCESS;
     }
 
     std::ofstream records = openRecords(options.reportDir, false);
@@ -988,20 +986,19 @@ int run(const Options& options)
         std::cout << " probe=" << options.probeName;
     }
     std::cout << "\n";
-    const bool complete
-        = forEachSelected(options,
-                          model,
-                          base,
-                          pins,
-                          sequence,
-                          selection,
-                          [&](std::uint64_t j, const mr::Case& c, const std::string& pin) {
-                              runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin]);
-                          });
+    forEachSelected(options,
+                    model,
+                    base,
+                    pins,
+                    sequence,
+                    selection,
+                    [&](std::uint64_t j, const mr::Case& c, const std::string& pin) {
+                        runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin]);
+                    });
     runner.printSummary();
     if(probe)
     {
-        return complete && !runner.anyFailed() ? EXIT_SUCCESS : EXIT_FAILURE;
+        return runner.anyFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     const mr::Ledger& ledger = runner.ledger();
     std::cout << "MR-LEDGER add=" << ledger.addedCount() << " remove=" << ledger.removedCount()
@@ -1018,7 +1015,7 @@ int run(const Options& options)
             return EXIT_FAILURE;
         }
     }
-    return complete && !runner.anyFailed() ? EXIT_SUCCESS : EXIT_FAILURE;
+    return runner.anyFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 } // namespace

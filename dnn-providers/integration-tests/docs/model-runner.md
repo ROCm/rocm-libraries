@@ -46,7 +46,8 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick --generator plan \
 
 The runner prints one `MR` line per case and a summary at the end. With `--report-dir` it also
 writes `records.jsonl` (one JSON object per case) and, except in a `--probe` run,
-`ledger-delta.json`. The exit code is not zero when a case fails.
+`ledger-delta.json`. The exit code is not zero when a case fails. A generator that gives fewer
+cases than the run asks for is reported on stderr and does not change the exit code.
 
 ## Fuzzing
 
