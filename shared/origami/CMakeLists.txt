@@ -122,8 +122,6 @@ if(ORIGAMI_ENABLE_NN)
         FILE_SET HEADERS
         BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
         FILES
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/filter.hpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/features/gemm_tilewright.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/nn.hpp"
     )
     target_compile_definitions(origami-headers INTERFACE ORIGAMI_ENABLE_NN=1)
@@ -217,12 +215,21 @@ if(ORIGAMI_ENABLE_NN)
     # cmake/origami-yaml-deps.cmake, installed with the package config on both install
     # paths below, defines it and finds yaml-cpp. The name is used instead of
     # yaml-cpp::yaml-cpp because install(EXPORT) rejects that one when it is the fetched
-    # target. A shared liborigami has yaml-cpp inside it (the fetched copy is static) or
-    # as its own dependency, so its consumers need nothing.
+    # target. A shared liborigami built with the fetched copy has yaml-cpp inside it. One built
+    # against an installed shared yaml-cpp has it as a run-time dependency (see the README).
     if(NOT BUILD_SHARED_LIBS)
         target_link_libraries(origami INTERFACE $<INSTALL_INTERFACE:origami_yaml_cpp>)
         set(_origami_yaml_deps "${CMAKE_CURRENT_SOURCE_DIR}/cmake/origami-yaml-deps.cmake")
     endif()
+    # A static yaml-cpp linked into a shared liborigami keeps default visibility (the
+    # hidden-visibility preset covers only origami's own objects), so its YAML:: symbols
+    # would be exported and could clash with rocRoller's or a distro yaml-cpp.
+    get_target_property(_origami_yaml_type yaml-cpp::yaml-cpp TYPE)
+    if(BUILD_SHARED_LIBS AND _origami_yaml_type STREQUAL "STATIC_LIBRARY"
+            AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(origami PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
+    unset(_origami_yaml_type)
 endif()
 
 target_link_libraries(origami PRIVATE hip::host)
