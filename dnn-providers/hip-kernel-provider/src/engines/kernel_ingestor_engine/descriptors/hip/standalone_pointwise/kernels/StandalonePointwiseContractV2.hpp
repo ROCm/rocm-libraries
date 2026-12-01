@@ -128,8 +128,11 @@ HKP_POINTWISE_DEVICE inline float evaluate(const Metadata& meta, float a, float 
     }
     case 40:
     {
-        const auto value = meta.beta * a;
-        return (value > 0.0f ? value + log1pf(expf(-value)) : log1pf(expf(value))) / meta.beta;
+        // Keep the scaled input and exponential in double until after division:
+        // either can exceed float's range even when the final result does not.
+        const auto beta = static_cast<double>(meta.beta);
+        const auto value = beta * static_cast<double>(a);
+        return value > 20.0 ? a : static_cast<float>(log1p(exp(value)) / beta);
     }
     case 42:
         return a - b;

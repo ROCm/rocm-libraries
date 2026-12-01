@@ -65,7 +65,8 @@ descriptors select only `.v2`, so retaining `.v1` adds no production code varian
 
 Plans with runtime pass-by-value inputs **cannot be saved**. Each execution reads
 the current host scalar into its own launch metadata; no host pointer is retained
-in a saved plan. Baked scalars are preserved across save/restore.
+in a saved plan. Baked scalars, including floating negative zero, are preserved
+across save/restore without changing the saved format.
 
 ## Testing
 
@@ -73,13 +74,25 @@ Native applicability, formula and plan-contract tests:
 
 ```sh
 build/bin/hip_kernel_provider_tests \
-  --gtest_filter='TestStandalonePointwise*.*:TestGpuStandalonePointwiseV2Plan.*'
+  --gtest_filter='TestStandalonePointwise*.*:TestIngestorPlanCodec*.*:SourceKinds/TestIngestorPlanCodecRoundTrip.*'
 ```
 
-Graph correctness uses 74 frontend-captured cases under
-`quick/StandalonePointwise`, covering ranks 1-5, right-aligned broadcasting,
+The device persistence/runtime-refresh case is in the standard tier:
+
+```sh
+build/bin/hip_kernel_provider_tests \
+  --gtest_filter='StandardStandalonePointwiseV2Plan.*'
+```
+
+Graph correctness uses 74 cases under `quick/StandalonePointwise` (27 retained
+baseline cases) and `standard/StandalonePointwise` (47 added cases), covering
+ranks 1-5, right-aligned broadcasting,
 padded strides, BOOLEAN comparison, mixed FLOAT/HALF/BFLOAT16 storage and all
 25 supported modes, all seven parameter fields, and baked/runtime scalar operands.
+The standard tier includes a mixed BOOLEAN mask with non-unit strides broadcast
+into a rank-5 output: the CPU oracle checks every output element against distinct
+input branches. The other cases derive from frontend captures; the identical
+rank-one/parameterized-ReLU captures are consolidated into one row.
 Their support sidecars are intentionally empty until engine claims are added.
 The engine-pinned external CTest lanes run these bundles when the configured
 production descriptor root actually ships this pack.
@@ -91,5 +104,5 @@ build/bin/hipdnn_integration_tests \
   --test-config dnn-providers/hip-kernel-provider/config/hipkernel_StandalonePointwise.toml \
   --verification-mode cpu --validator cpu \
   --golden-data-dir dnn-providers/integration-tests/integration-test-bundles \
-  --gtest_filter='quick_StandalonePointwise*.*'
+  --gtest_filter='quick_StandalonePointwise*.*:standard_StandalonePointwise*.*'
 ```

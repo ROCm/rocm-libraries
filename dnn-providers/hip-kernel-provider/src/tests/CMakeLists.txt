@@ -338,7 +338,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     hkp_product_offers_engine(_standalone_pointwise_available "hipkernel:StandalonePointwise")
     if(_standalone_pointwise_available)
-        add_dependencies(hip_kernel_provider_tests hkp_packaging_product)
+        if(TARGET hkp_packaging_product)
+            add_dependencies(hip_kernel_provider_tests hkp_packaging_product)
+        endif()
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product

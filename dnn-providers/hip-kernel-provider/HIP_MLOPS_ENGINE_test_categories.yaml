@@ -16,7 +16,7 @@
 #   - quick: host unit tests only. Excludes Comprehensive* and Full* parameterised
 #     expansions, Standard*-prefixed expansions, and every FlyDSL device suite
 #     (TestGpuFlydsl*, IntegrationGpuFlydsl*, with or without an instantiation prefix).
-#   - standard: quick coverage plus the FlyDSL device tests: the Standard*-prefixed
+#   - standard: quick coverage plus the standalone-pointwise and FlyDSL device tests: the Standard*-prefixed
 #     expansions and the unprefixed TestGpuFlydsl* / IntegrationGpuFlydsl* cases, at
 #     small shapes that give per-feature signal on every PR. Excludes Comprehensive*
 #     and Full* parameterised expansions.
@@ -64,7 +64,7 @@ test_categories:
       - "smoke"
 
   standard:
-    description: "Pre-checkin validation (cumulative: runs quick coverage plus the FlyDSL device tests and Standard* expansions) - excludes Comprehensive* and Full* parameterised expansions"
+    description: "Pre-checkin validation (cumulative: runs quick coverage plus standalone-pointwise and FlyDSL device tests and Standard* expansions) - excludes Comprehensive* and Full* parameterised expansions"
     test_patterns:
       - "*"
     exclude:

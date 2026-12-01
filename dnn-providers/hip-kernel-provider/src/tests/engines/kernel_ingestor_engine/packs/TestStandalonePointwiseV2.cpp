@@ -409,6 +409,23 @@ TEST(TestStandalonePointwiseV2, PlanRejectsMissingBindingsBeforeCompiling)
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+TEST(TestStandalonePointwiseV2, SoftplusRetainsFiniteResultsAtFloatRangeBoundaries)
+{
+    contract::Metadata meta;
+    meta.operation = static_cast<int32_t>(data::PointwiseMode::SOFTPLUS_FWD);
+    for(const auto& [input, beta] : {std::pair{3e38f, 2.0f}, std::pair{-1.05e32f, 1e-30f}})
+    {
+        SCOPED_TRACE(::testing::Message() << "input=" << input << " beta=" << beta);
+        meta.beta = beta;
+        const auto expected = reference::SoftplusForward<float>{beta}(input);
+        const auto actual = contract::evaluate(meta, input, 0.0f, false);
+        ASSERT_TRUE(std::isfinite(expected));
+        ASSERT_GT(expected, 0.0f);
+        EXPECT_TRUE(std::isfinite(actual));
+        EXPECT_NEAR(actual / expected, 1.0f, 2e-6f);
+    }
+}
+
 TEST(TestStandalonePointwiseV2, ReferenceBoundaryAndNaNSelectionSemantics)
 {
     contract::Metadata meta;
@@ -546,7 +563,7 @@ TEST(TestStandalonePointwiseV2, IrrelevantParametersDeclineEvenAtTheirDefaultVal
     }
 }
 
-TEST(TestGpuStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreReadOnEachLaunch)
+TEST(StandardStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreReadOnEachLaunch)
 {
     SKIP_IF_NO_DEVICES();
     namespace provider = hip_kernel_provider::kernel_ingestor_engine;
@@ -568,16 +585,21 @@ TEST(TestGpuStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreRe
     const auto& handler = dispatchHandler(SYMBOLS);
     const Handle handle;
 
-    for(const bool runtime : {false, true})
+    for(const auto& [runtime, mode] : {std::pair{false, data::PointwiseMode::ADD},
+                                       std::pair{true, data::PointwiseMode::ADD},
+                                       std::pair{false, data::PointwiseMode::IDENTITY}})
     {
-        SCOPED_TRACE(runtime);
-        auto g = graph();
-        g.tensors[1]->dims = {1};
-        g.tensors[1]->strides = {1};
-        g.tensors[1]->is_runtime_pass_by_value = runtime;
+        SCOPED_TRACE(::testing::Message()
+                     << "runtime=" << runtime << " mode=" << data::EnumNamePointwiseMode(mode));
+        auto g = graph(mode);
+        const auto operand = mode == data::PointwiseMode::IDENTITY ? 0U : 1U;
+        const auto baked = mode == data::PointwiseMode::IDENTITY ? -0.0f : 1.25f;
+        g.tensors[operand]->dims = {1};
+        g.tensors[operand]->strides = {1};
+        g.tensors[operand]->is_runtime_pass_by_value = runtime;
         if(!runtime)
         {
-            g.tensors[1]->value.Set(data::Float32Value(1.25f));
+            g.tensors[operand]->value.Set(data::Float32Value(baked));
         }
         const GraphFixture fixture(pack(g), currentDeviceProperties());
         const auto bound = matchesGraph(SYMBOLS, fixture.context());
@@ -620,7 +642,17 @@ TEST(TestGpuStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreRe
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             output.markDeviceModified();
             static_cast<void>(output.rawHostData());
-            EXPECT_EQ(output.getHostValue(1, 2), 0.5f + (runtime ? scalar : 1.25f));
+            const auto expected
+                = mode == data::PointwiseMode::IDENTITY ? baked : 0.5f + (runtime ? scalar : baked);
+            for(int64_t row = 0; row < 2; ++row)
+            {
+                for(int64_t column = 0; column < 3; ++column)
+                {
+                    const auto actual = output.getHostValue(row, column);
+                    EXPECT_EQ(actual, expected);
+                    EXPECT_EQ(std::signbit(actual), std::signbit(expected));
+                }
+            }
         }
     }
 }
