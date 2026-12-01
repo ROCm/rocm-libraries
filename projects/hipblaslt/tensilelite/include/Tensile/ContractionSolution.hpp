@@ -977,14 +977,15 @@ namespace TensileLite
         std::string betaOnlyKernelName(Problem const& problem) const;
 
         template <bool T_Debug, typename KA>
-        void outputConversionCallArgs(Problem const&           problem,
-                                      ContractionInputs const& inputs,
-                                      uint32_t const&          workspaceOffsetInByte,
-                                      KA&                      args,
-                                      PersistentLaunchSettings const&   launch,
-                                      uint32_t                 autoGsuVal,
-                                      size_t                   resolvedGlobalAccumulation,
-                                      uint32_t                 additionalPaddingPerBatchGeneralBatch=0) const;
+        void outputConversionCallArgs(Problem const&                  problem,
+                                      ContractionInputs const&        inputs,
+                                      uint32_t const&                 workspaceOffsetInByte,
+                                      KA&                             args,
+                                      Hardware const&                 hardware,
+                                      PersistentLaunchSettings const& launch,
+                                      uint32_t                        autoGsuVal,
+                                      size_t                          resolvedGlobalAccumulation,
+                                      uint32_t additionalPaddingPerBatchGeneralBatch = 0) const;
 
         template <typename KA>
         inline void calculateConversionCallWorkGroupItems(
@@ -996,10 +997,11 @@ namespace TensileLite
             KA&                                              args) const;
 
         template <bool T_Debug>
-        KernelInvocation generateOutputConversionCall(Problem const&           problem,
-                                                      ContractionInputs const& inputs,
-                                                      PersistentLaunchSettings const&   launch,
-                                                      uint32_t                 autoGsuVal,
+        KernelInvocation generateOutputConversionCall(Problem const&                  problem,
+                                                      ContractionInputs const&        inputs,
+                                                      Hardware const&                 hardware,
+                                                      PersistentLaunchSettings const& launch,
+                                                      uint32_t                        autoGsuVal,
                                                       size_t resolvedGlobalAccumulation) const;
 
         template <bool T_Debug, typename KA>
@@ -1050,6 +1052,9 @@ namespace TensileLite
             // tiles split into exactly the parts asked for. Older/custom kernels
             // decode equal parts and leave this false.
             bool dynamicUnevenParts = false;
+            // SupportStreamKDynamicParallel (GlobalParameters.py): the parallel
+            // bit is set only for these. Older/custom kernels leave this false.
+            bool dynamicParallel = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
             // Kernel reads bit 29 of the gemm_count arg (PureGemmArgBit) as "pure gemm call".
@@ -1364,6 +1369,16 @@ namespace TensileLite
         // Whether the decomposition, not the grid, sizes the partials: true on
         // the dynamic-queue path, except for handwritten kernels.
         bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
+
+        // The reduction the launch runs: on the dynamic-queue path the
+        // decomposition's (dynamicSplit, nullptr elsewhere), otherwise
+        // getSKReduction(). Grid selection reads it (the tree-fixup bound and
+        // the flag-region clamp), so the workspace query, launch settings and
+        // launch summary all pass it to getPersistentGridImpl().
+        origami::reduction_t
+            streamKLaunchReduction(Problem const&                           problem,
+                                   Hardware const&                          hardware,
+                                   StreamK::Dynamic::KernelArguments const* dynamicSplit) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.
         // Empty means the launch is row-uniform. requireSynchronizer is the

@@ -454,10 +454,18 @@ namespace TensileLite
         constexpr size_t      defaultSplit = 2;
         const KernelArguments allWhole     = splitTiles(0, defaultSplit);
 
-        // The partials a split needs must fit the workspace and the flag region.
+        // Parallel reduction needs every tile split into at least two parts.
+        auto canReduceInParallel = [&](KernelArguments const& d) {
+            return in.allowParallel && in.parallelSelected && d.tiles > 0
+                   && d.tiles == in.totalTiles && d.split >= 2;
+        };
+
+        // The partials a split needs must fit the workspace; the arrival fixup's
+        // must also fit the flag region.
         auto partialsFit = [&](KernelArguments const& d) {
             const size_t slots = d.partialSlots();
-            return slots <= in.flagSlots && slots * in.partialTileBytes <= in.workspaceBytes;
+            return (d.parallel || slots <= in.flagSlots)
+                   && slots * in.partialTileBytes <= in.workspaceBytes;
         };
 
         // Debug overrides replace the policy below; uniform summation order
@@ -467,22 +475,35 @@ namespace TensileLite
         {
             const size_t skTiles
                 = std::min(in.totalTiles, size_t(in.overrideTiles > -1 ? in.overrideTiles : 0));
-            const KernelArguments d
+            KernelArguments d
                 = splitTiles(skTiles, in.overrideSplit > -1 ? in.overrideSplit : defaultSplit);
+            d.parallel            = canReduceInParallel(d);
             const bool rowUniform = isRowUniform(d, in.totalTiles);
             const bool overrideApplies
-                = !in.uniformSummationOrder || d.tiles == 0 || (rowUniform && in.allowSplit);
+                = !in.uniformSummationOrder || d.tiles == 0
+                  || (rowUniform && (in.allowSplit || d.parallel));
             if(overrideApplies)
                 return (d.tiles == 0 || partialsFit(d)) ? d : allWhole;
             if(!rowUniform)
                 warnPartialSplitOverrideOnce(d.tiles, in.totalTiles);
         }
 
-        // Split as static StreamK does: staticGrid / totalTiles parts per tile.
-        if(!in.allowSplit || in.totalTiles == 0 || in.staticGrid <= in.totalTiles
-           || in.staticGrid % in.totalTiles != 0)
+        // Split as static StreamK does: grid / totalTiles parts per tile.
+        auto splitAsStatic = [&](size_t grid) {
+            if(in.totalTiles == 0 || grid <= in.totalTiles || grid % in.totalTiles != 0)
+                return allWhole;
+            return splitTiles(in.totalTiles, grid / in.totalTiles);
+        };
+        if(in.allowParallel && in.parallelSelected)
+        {
+            KernelArguments d = splitAsStatic(in.parallelGrid);
+            d.parallel        = canReduceInParallel(d);
+            if(d.parallel && partialsFit(d))
+                return d;
+        }
+        if(!in.allowSplit)
             return allWhole;
-        const KernelArguments d = splitTiles(in.totalTiles, in.staticGrid / in.totalTiles);
+        const KernelArguments d = splitAsStatic(in.staticGrid);
         return (d.split >= 2 && partialsFit(d)) ? d : allWhole;
     }
 
