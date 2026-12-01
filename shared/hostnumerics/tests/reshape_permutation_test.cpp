@@ -142,7 +142,8 @@ TEST(ReshapePermutationTest, CopiesScalarsEmptyTensorsAndWholeTiles) {
     EXPECT_EQ(copied, matrix);
 }
 
-// 25,000 elements split into uneven chunks that run on several threads.
+// The standalone CTest configuration splits 25,000 elements into six
+// uneven chunks, with chunk boundaries inside rows.
 TEST(ReshapePermutationTest, LargePaddedTileCopyCoversEveryChunk) {
     constexpr size_t rows = 250, columns = 100, paddedRows = 256, paddedColumns = 104;
     const ReshapePermutation transform({rows, columns}, {paddedRows, paddedColumns},

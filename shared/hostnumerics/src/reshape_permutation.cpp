@@ -81,7 +81,7 @@ namespace {
 // advances like a mixed-radix counter whose digits are the reshaped factor
 // coordinates. Divisions are needed only where the range starts or enters a row.
 void copyNaturalRange(const std::byte* input, std::byte* output, size_t elementSize,
-                      const ReshapePermutation& transform, std::span<const size_t> strides,
+                      const ReshapePermutation& transform, std::span<const ptrdiff_t> strides,
                       std::span<size_t> digits, size_t begin, size_t end) noexcept {
     const Shape& natural = transform.naturalShape();
     const Shape& padded = transform.paddedShape();
@@ -100,15 +100,16 @@ void copyNaturalRange(const std::byte* input, std::byte* output, size_t elementS
         for (size_t axis = factors.rank(); axis-- > 0;) {
             digits[axis] = paddedIndex % factors[axis];
             paddedIndex /= factors[axis];
-            offset += digits[axis] * strides[axis];
+            offset += digits[axis] * static_cast<size_t>(strides[axis]);
         }
         const size_t rowEnd = std::min(end, index - index % rowLength + rowLength);
         for (; index < rowEnd; ++index) {
             std::memcpy(output + offset * elementSize, input + index * elementSize, elementSize);
             for (size_t axis = factors.rank(); axis-- > 0;) {
-                offset += strides[axis];
+                const size_t stride = static_cast<size_t>(strides[axis]);
+                offset += stride;
                 if (++digits[axis] < factors[axis]) break;
-                offset -= factors[axis] * strides[axis];
+                offset -= factors[axis] * stride;
                 digits[axis] = 0;
             }
         }
@@ -126,22 +127,18 @@ void detail::copyReshapePermutationBytes(const std::byte* input, std::byte* outp
         std::memcpy(output, input, count * elementSize);
         return;
     }
-    const Shape& factors = transform.reshapedShape();
-    const Layout physicalLayout = Layout::contiguous(factors, transform.order());
-    std::vector<size_t> strides(factors.rank());
-    for (size_t axis = 0; axis < strides.size(); ++axis)
-        strides[axis] = static_cast<size_t>(physicalLayout.stride(axis));
+    const size_t factorCount = transform.reshapedShape().rank();
     const size_t chunkCount = parallelChunkCount(count);
     // Each chunk updates its counter for every element, so keep the counters of
     // different chunks at least one 64-byte cache line apart.
     constexpr size_t wordsPerCacheLine = 64 / sizeof(size_t);
-    const size_t digitStride = factors.rank() + wordsPerCacheLine;
+    const size_t digitStride = factorCount + (chunkCount > 1 ? wordsPerCacheLine : 0);
     std::vector<size_t> digits(chunkCount * digitStride);
     // Natural elements have distinct destinations; padding keeps its initial value.
     parallelForChunks(count, chunkCount, [&](size_t chunk, size_t begin, size_t end) noexcept {
-        copyNaturalRange(input, output, elementSize, transform, strides,
-                         std::span(digits).subspan(chunk * digitStride, factors.rank()), begin,
-                         end);
+        copyNaturalRange(input, output, elementSize, transform,
+                         transform.m_physicalLayout.strides(),
+                         std::span(digits).subspan(chunk * digitStride, factorCount), begin, end);
     });
 }
 

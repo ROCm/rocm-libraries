@@ -13,6 +13,13 @@
 
 namespace roc::hostnumerics {
 
+class ReshapePermutation;
+
+namespace detail {
+void copyReshapePermutationBytes(const std::byte* input, std::byte* output, size_t elementSize,
+                                 const ReshapePermutation& transform);
+}  // namespace detail
+
 // Describes a contiguous copy made by padding a natural tensor, reshaping
 // it into factors, and permuting those factors. All shapes use last-dimension-
 // fastest order; order lists the reshaped axes from slowest to fastest.
@@ -93,16 +100,14 @@ class ReshapePermutation {
     size_t physicalIndex(size_t naturalIndex) const noexcept;
 
    private:
+    friend void detail::copyReshapePermutationBytes(const std::byte*, std::byte*, size_t,
+                                                    const ReshapePermutation&);
+
     Shape m_naturalShape;
     Layout m_paddedLayout;
     Layout m_physicalLayout;
     Permutation m_order;
 };
-
-namespace detail {
-void copyReshapePermutationBytes(const std::byte* input, std::byte* output, size_t elementSize,
-                                 const ReshapePermutation& transform);
-}  // namespace detail
 
 // Copy natural elements to their physical offsets, preserving their object
 // representations. Input and output must not overlap; T must be trivially copyable.
@@ -111,10 +116,6 @@ void copyReshapePermutationBytes(const std::byte* input, std::byte* output, size
 // std::runtime_error is thrown. Padding is left untouched, so the caller can
 // initialize it to any value before copying. The output has last-dimension-fastest
 // storage in the permuted factor order.
-// A copy that rearranges elements gives each OpenMP thread at least 4096 of
-// them, using up to 8 threads, or up to the OpenMP thread count when
-// OMP_NUM_THREADS is set. A call made inside an OpenMP parallel region runs on
-// the calling thread. The result does not depend on the thread count.
 //
 //   fill output with the chosen padding value
 //   for each natural index i:

@@ -5,16 +5,17 @@
 The standalone build requires CMake 3.25.2 or newer, a C++20 compiler and
 OpenMP for C++; HostNumerics has no serial-only build. With Clang on Linux,
 install the LLVM OpenMP runtime, such as Ubuntu's `libomp-18-dev` for Clang 18.
-Installed-package consumers also need CMake to find OpenMP, because the static
-libraries link its runtime; they do not compile with OpenMP flags. That runtime
-must support the OpenMP calls compiled into the package: LLVM's `libomp` also
-implements GCC's `libgomp` interface, so a Clang consumer can use a package
-built with GCC, but a GCC consumer cannot link a package built with Clang. The
-commands below use Ninja. The Python module requires Python 3.10 or newer with
-development headers and nanobind; CI uses nanobind 3.0.1. The Python test suite
-also requires NumPy. C++ tests require
-GoogleTest 1.12.1 or newer. See [test dependencies](#test-dependencies) for
-installed and fetched dependency options.
+Installed-package consumers need CMake to find OpenMP at link time. The
+exported targets keep OpenMP compile flags private. LLVM's `libomp` implements
+GCC's `libgomp` interface, so a Clang consumer can use a GCC-built package.
+CMake warns when a GNU C++ consumer selects `libgomp` for a package built with
+Clang and `libomp`. Use a GCC-built package or select `libomp` in the consumer.
+
+The commands below use Ninja. The Python module requires Python 3.10 or newer
+with development headers and nanobind. CI uses nanobind 3.0.1. The Python test
+suite also requires NumPy. C++ tests require GoogleTest 1.12.1 or newer. See
+[test dependencies](#test-dependencies) for installed and fetched dependency
+options.
 
 Test numerical behavior primarily through the Python API, using independent
 expected results. Native tests cover contracts that Python cannot exercise,
@@ -92,14 +93,24 @@ links Core transitively. Their responsibilities, as implementation lands, are:
 The AMD GPU layout target is a static library with a public dependency on Core.
 Linking it also provides the descriptor API exposed by an MX storage plan; an
 installed consumer needs only `roc::hostnumerics-amd-gpu-layout` in its link
-list. Both libraries require only the C++ standard library. Layout copies are
-serial. The [descriptor](../include/roc/hostnumerics/reshape_permutation.hpp) and
+list. The [descriptor](../include/roc/hostnumerics/reshape_permutation.hpp) and
 [MX scale header](../include/roc/hostnumerics/amd_gpu_layout/mx.hpp) explain the
 generic transform and kernel presets, with examples.
 
 The Python package installs under the prefix's library directory in
 `python<major>.<minor>/site-packages`. Add that directory to `PYTHONPATH` to
 import the installed module with the Python interpreter used for the build.
+
+## Layout copy threading
+
+Rearranging copies can use OpenMP when there are enough elements for at least
+two chunks of 4096. A call from an active OpenMP parallel region runs on the
+calling thread. The result is independent of the number of threads.
+
+By default, the copy requests at most eight threads, even when a caller raises
+the runtime maximum with `omp_set_num_threads`. Set `OMP_NUM_THREADS` before
+starting the process to use the runtime maximum without that cap. OpenMP may
+still supply fewer threads than requested.
 
 ## CI and package validation
 

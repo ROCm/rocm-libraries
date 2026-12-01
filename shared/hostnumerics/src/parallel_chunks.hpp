@@ -14,25 +14,24 @@
 
 namespace roc::hostnumerics::detail {
 
-// Number of threads to use for `itemCount` independent items: as many as give
-// each thread at least 4096 items, and at most 8 unless OMP_NUM_THREADS is set.
-// Inside an OpenMP parallel region this is 1, so nested calls run serially.
 inline size_t parallelChunkCount(size_t itemCount) {
     constexpr size_t minimumItemsPerThread = 4096;
-    constexpr int defaultMaximumThreadCount = 8;
-    if (omp_in_parallel()) return 1;
-    const int runtimeMaximum = std::max(1, omp_get_max_threads());
+    constexpr size_t defaultMaximumThreadCount = 8;
+    const size_t chunksBySize = itemCount / minimumItemsPerThread;
+    if (chunksBySize < 2 || omp_in_parallel()) return 1;
+    const size_t chunkCount = std::min(chunksBySize, static_cast<size_t>(omp_get_max_threads()));
+    if (chunkCount <= defaultMaximumThreadCount) return chunkCount;
+
     const char* configuredThreadCount = std::getenv("OMP_NUM_THREADS");
-    const int maximum = configuredThreadCount != nullptr && configuredThreadCount[0] != '\0'
-                            ? runtimeMaximum
-                            : std::min(runtimeMaximum, defaultMaximumThreadCount);
-    return std::clamp(itemCount / minimumItemsPerThread, size_t{1}, static_cast<size_t>(maximum));
+    return configuredThreadCount != nullptr && *configuredThreadCount != '\0'
+               ? chunkCount
+               : defaultMaximumThreadCount;
 }
 
 // Calls function(chunk, begin, end) once for each chunk in [0, chunkCount).
 // The ranges [begin, end) are disjoint, differ in length by at most one and
-// cover [0, itemCount). Chunks run on separate OpenMP threads when chunkCount
-// exceeds 1; `chunk` lets the caller give each one preallocated state.
+// cover [0, itemCount). OpenMP distributes the chunks across its team when
+// chunkCount exceeds 1. The caller can give each chunk its own preallocated state.
 // `function` must be noexcept, because an exception cannot leave an OpenMP
 // parallel region.
 template <typename Function>
