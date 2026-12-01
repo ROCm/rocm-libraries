@@ -120,6 +120,11 @@ STINKYTOFU_EXPORT size_t eraseSplitCopies(Function& function);
 /// for nothing. Called after destruction; returns how many.
 STINKYTOFU_EXPORT size_t eraseIdentitySplitCopies(Function& function);
 
+/// Takes the split mark off every copy in \p function, so the copies a
+/// colouring kept are ordinary moves to the passes that follow, a later
+/// allocation included. Returns how many were marked.
+STINKYTOFU_EXPORT size_t clearSplitCopyMarks(Function& function);
+
 /// True when \p function holds a split copy.
 STINKYTOFU_EXPORT bool hasSplitCopies(const Function& function);
 

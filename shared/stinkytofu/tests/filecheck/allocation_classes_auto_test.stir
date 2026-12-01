@@ -5,11 +5,13 @@
 #
 # The kernel of allocation_split_report_test.stir, whose VGPRs the greedy
 # cannot colour, with two SGPRs made high in the file. The refusal is still
-# reported; the report shows the SGPRs compacted and the VGPRs as written, and
-# the summary says that only the SGPRs were coloured.
+# reported. The SGPRs are then lifted and coloured alone, as under classes=s,
+# so the report shows them compacted and says nothing of the VGPRs, which keep
+# the producer's registers, and the summary says that only the SGPRs were
+# coloured.
 #
 # CHECK: missed: RegisterAllocation: @allocation_classes_auto: no v register at or below index 255 is free for
-# CHECK-NEXT: analysis: RegisterAllocation: @allocation_classes_auto: greedy-compact shadow: {{.*}} v[peak=42 highest=823->823 {{.*}} s[peak=1 highest=41->0]
+# CHECK-NEXT: analysis: RegisterAllocation: @allocation_classes_auto: greedy-compact shadow: values=2 s[peak=1 highest=41->0]
 # CHECK: remark: RegisterAllocation: @allocation_classes_auto: coloured {{[0-9]+}} value(s) with greedy-compact, SGPRs alone, since colouring both classes was refused
 # CHECK-LABEL: ^entry:
 # CHECK-NEXT: v254 = "st.v_mov_b32"(0)

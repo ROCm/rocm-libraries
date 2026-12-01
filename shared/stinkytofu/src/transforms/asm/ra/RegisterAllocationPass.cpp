@@ -441,8 +441,10 @@ std::string shadowReport(const Function& function, const AllocationResult& colou
     // force even though nothing is frozen -- a silent report there would read
     // as no constraint at all. "auto" marks a treatment found by trying; the
     // refusal that sent Auto on to allocating follows on a line of its own.
+    // A run that colours no VGPR moves none of them, so it says nothing here.
     const std::string chosen = unbankable.automatic ? "auto " : "";
-    if (!unbankable.held.empty()) {
+    if (!scope.classes().contains(RegType::V)) {
+    } else if (!unbankable.held.empty()) {
         text += " unbankable[" + chosen + "held";
         for (const AllocationScope::HeldRange& range : unbankable.held) {
             text += " " + regTypeToString(range.regClass) + std::to_string(range.start);
@@ -549,12 +551,13 @@ Expected<AllocationRules> resolveRules(const Function& function,
 }
 
 /// The matrix placements to try, in order. Auto is Shape and then Pin, or Pin
-/// alone where nothing places by shape; every other setting is itself.
+/// alone where nothing places by shape or no VGPR is coloured, since the
+/// placements differ only in where VGPRs go; every other setting is itself.
 std::vector<RegisterAllocationOptions::Matrix> matrixAttempts(
-    RegisterAllocationOptions::Matrix asked, const AllocationRules& rules) {
+    RegisterAllocationOptions::Matrix asked, const AllocationRules& rules, bool vectors) {
     using Matrix = RegisterAllocationOptions::Matrix;
     if (asked != Matrix::Auto) return {asked};
-    if (!rules.hasRole(MatrixRole::Shape)) return {Matrix::Pin};
+    if (!vectors || !rules.hasRole(MatrixRole::Shape)) return {Matrix::Pin};
     return {Matrix::Shape, Matrix::Pin};
 }
 
@@ -740,10 +743,19 @@ struct Request {
     AllocationRules rules;
 };
 
-/// The allocator-independent half of colouring \p function, or why no
-/// allocator could colour it as asked.
-Expected<Request> prepareColouring(Function& function, const RegisterAllocationOptions& options) {
-    using Result = Expected<Request>;
+/// What \p options asks of \p function, checked before anything is built.
+struct CheckedRequest {
+    AllocationRules rules;
+    /// The block whose end bounds what may move, or null for the whole function.
+    const BasicBlock* regionEnd = nullptr;
+};
+
+/// The checks of prepareColouring that need no live ranges: why no allocator
+/// could colour \p function as asked, whatever it is given, or the rules and
+/// region the request names.
+Expected<CheckedRequest> checkRequest(Function& function,
+                                      const RegisterAllocationOptions& options) {
+    using Result = Expected<CheckedRequest>;
     if (!function.hasAttachedSSA())
         return Result::Error("@" + function.getName() + ": no attached SSA; nothing to colour");
 
@@ -779,7 +791,16 @@ Expected<Request> prepareColouring(Function& function, const RegisterAllocationO
                 ", which is empty because the bounds are inclusive and run backwards");
         }
     }
-    return Request{std::make_unique<ProgramFacts>(function, options, regionEnd), std::move(*rules)};
+    return CheckedRequest{std::move(*rules), regionEnd};
+}
+
+/// The allocator-independent half of colouring \p function, or why no
+/// allocator could colour it as asked.
+Expected<Request> prepareColouring(Function& function, const RegisterAllocationOptions& options) {
+    Expected<CheckedRequest> checked = checkRequest(function, options);
+    if (checked.hasError()) return Expected<Request>::Error(checked.getError());
+    return Request{std::make_unique<ProgramFacts>(function, options, checked->regionEnd),
+                   std::move(checked->rules)};
 }
 
 /// How the refusal keptLoopCopiesOver() writes begins, after the function name.
@@ -838,14 +859,14 @@ Expected<AllocationResult> colourWith(const RuleRun& run, RegisterAllocator& all
     // refuses kernels the other colours, and Hold first: the schedule was made
     // for the producer's registers, and allocating the operands anew can add
     // write-after-read waits it never saw. Holding differs from allocating only
-    // when such an operand exists, so without one Auto is a single attempt.
-    // The ceiling is collected either way; Allocate places under it and Hold
-    // leaves it nothing to move.
+    // when such an operand exists and VGPRs are coloured, so otherwise Auto is
+    // a single attempt. The ceiling is collected either way; Allocate places
+    // under it and Hold leaves it nothing to move.
     using Unbankable = RegisterAllocationOptions::UnbankableOperands;
     const bool automatic = options.unbankableOperands == Unbankable::Auto;
     std::vector<Unbankable> attempts{options.unbankableOperands};
     if (automatic) {
-        attempts = facts.unbankable.empty()
+        attempts = facts.unbankable.empty() || !options.allocate.contains(RegType::V)
                        ? std::vector<Unbankable>{Unbankable::Allocate}
                        : std::vector<Unbankable>{Unbankable::Hold, Unbankable::Allocate};
     }
@@ -1009,7 +1030,8 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
 
     // The live ranges, loops and bank model are built once, and each
     // placement's rules once, whichever bank choice is tried.
-    const std::vector<Matrix> placements = matrixAttempts(options.matrix, request->rules);
+    const std::vector<Matrix> placements =
+        matrixAttempts(options.matrix, request->rules, options.allocate.contains(RegType::V));
     std::vector<std::unique_ptr<const RuleRun>> runs(placements.size());
     const std::vector<Quadrant> banks = quadrantAttempts(options);
     std::vector<std::string> bankRefusals;
@@ -1082,13 +1104,21 @@ Expected<Colouring> colourOnce(Function& function, const RegisterAllocationOptio
                                         under(bank) + " ran " + std::to_string(firstWaves);
                     }
                     result = colourWith(*runs[index], *winner, winnerBank, note, report, nullptr);
+                    // The winner coloured as a trial, so only applying it can
+                    // refuse here; the first colouring is then kept instead.
+                    if (result.hasError() && (winner != allocator || winnerBank != bank)) {
+                        winner = allocator;
+                        winnerBank = bank;
+                        occupancyNote.clear();
+                        result = colourWith(*runs[index], *allocator, bank, note, report, nullptr);
+                    }
                     if (result.hasError()) return Expected<Colouring>::Error(result.getError());
                 }
                 Colouring colouring{
                     std::move(*result), winner,
                     winner == allocator ? std::move(refusals) : std::vector<std::string>{}};
                 colouring.occupancyNote = occupancyNote;
-                if (!bankRefusals.empty() && occupancyNote.empty()) {
+                if (!bankRefusals.empty()) {
                     colouring.bankNote = std::string("quadrant=") + quadrantName(bank) + ", since";
                     for (size_t tried = 0; tried < bankRefusals.size(); ++tried) {
                         colouring.bankNote += std::string(tried == 0 ? " " : " and ") +
@@ -1278,17 +1308,17 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
             split.skipped.push_back({plan, plan.ready() ? "no round is left to make it" : ""});
     }
 
+    // No round inserted a copy, so the program is the one the pass was handed.
+    if (split.rounds == 0)
+        return Expected<Colouring>::Error(first.getError() + "\n  split: " + stopped);
+
     // Nothing coloured, so nothing was applied: every copy is still a move to
     // itself, and erasing them gives back the program the pass was handed.
     function.clearAttachedSSA();
     eraseSplitCopies(function);
     Expected<LiftAttachedSSAResult> restored = liftAsmRegistersToAttachedSSA(function, lift);
-    std::string note = "\n  split: ";
-    if (split.rounds == 0)
-        note += stopped;
-    else
-        note += "tried " + std::to_string(split.rounds) + " round(s) and " +
-                copiesText(split.copies) + ", then " + stopped + "; the copies are removed";
+    std::string note = "\n  split: tried " + std::to_string(split.rounds) + " round(s) and " +
+                       copiesText(split.copies) + ", then " + stopped + "; the copies are removed";
     if (restored.hasError()) note += "; lifting it again failed: " + restored.getError();
     return Expected<Colouring>::Error(first.getError() + note);
 }
@@ -1302,20 +1332,36 @@ Expected<Colouring> colourAndSplit(Function& function, const RegisterAllocationO
 Expected<Colouring> colourFunction(Function& function, const RegisterAllocationOptions& options,
                                    std::span<RegisterAllocator* const> chain, std::string* report,
                                    SplitRecord* record) {
+    // A request no allocator can colour, whatever it is given, is refused as
+    // it stands: no split round and no fallback would read it differently.
+    if (Expected<CheckedRequest> checked = checkRequest(function, options); checked.hasError())
+        return Expected<Colouring>::Error(checked.getError());
+
     Expected<Colouring> together = colourAndSplit(function, options, chain, report, record);
     if (together.hasValue() || !options.scalarsAlone || !options.allocate.contains(RegType::V) ||
         !options.allocate.contains(RegType::S))
         return together;
 
-    // The matrix and unbankable choices place VGPRs, which stay where they are,
-    // so each is one attempt here.
+    // Lifted alone, the SGPRs colour as classes=s colours them: every VGPR is
+    // left physical, so nothing about one can refuse the run.
+    LiftAsmRegistersToSSAOptions lift;
+    const RegClassSet handed = function.ssaArena().liftedClasses();
+    function.clearAttachedSSA();
+    lift.classes = RegClassSet::only(RegType::S);
+    Expected<LiftAttachedSSAResult> lifted = liftAsmRegistersToAttachedSSA(function, lift);
     RegisterAllocationOptions scalars = options;
     scalars.allocate = RegClassSet::only(RegType::S);
     scalars.split = RegisterAllocationOptions::Split::Off;
-    scalars.matrix = RegisterAllocationOptions::Matrix::Pin;
-    scalars.unbankableOperands = RegisterAllocationOptions::UnbankableOperands::Allocate;
-    Expected<Colouring> alone = colourOnce(function, scalars, chain, report, nullptr);
+    Expected<Colouring> alone =
+        lifted.hasError()
+            ? Expected<Colouring>::Error("@" + function.getName() +
+                                         ": the SGPRs do not lift alone: " + lifted.getError())
+            : colourOnce(function, scalars, chain, report, nullptr);
     if (alone.hasError()) {
+        // Give back the lift the pass was handed.
+        function.clearAttachedSSA();
+        lift.classes = handed;
+        (void)liftAsmRegistersToAttachedSSA(function, lift);
         return Expected<Colouring>::Error(together.getError() + "\n  SGPRs alone: " +
                                           nested(withoutFunctionName(function, alone.getError())));
     }
@@ -1449,6 +1495,8 @@ class RegisterAllocationPassImpl : public Pass {
             emitRemark(passCtx, {OptimizationRemark::Kind::Analysis, kPassName, "ShadowColoring",
                                  summary + " (shadow, not applied)"});
         }
+        // From here on the copies the colouring kept are moves like any other.
+        clearSplitCopyMarks(func);
         return preserveCFGAnalyses();
     }
 

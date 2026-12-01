@@ -869,6 +869,24 @@ TEST_F(RegisterAllocationPassTest, AutoIsOneAttemptWhenNoOperandIsUnbankable) {
     EXPECT_EQ(result.getError(), "@kernel: refused");
 }
 
+TEST_F(RegisterAllocationPassTest, AColouringOfTheScalarsAloneIsOneAttempt) {
+    // The matrix placements and the unbankable treatments differ only in where
+    // VGPRs go, so a run that colours none tries one of each.
+    inReachScaleOperand(*func, block("entry"));
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options;
+    options.allocate = RegClassSet::only(RegType::S);
+    options.matrix = RegisterAllocationOptions::Matrix::Auto;
+    ASSERT_EQ(options.unbankableOperands, RegisterAllocationOptions::UnbankableOperands::Auto);
+    AlwaysRefuses allocator;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options);
+
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(allocator.attempts, 1);
+    EXPECT_EQ(result.getError(), "@kernel: refused");
+}
+
 TEST_F(RegisterAllocationPassTest, AChainAppliesTheFirstAllocatorThatColours) {
     // Registered for the rest of the run. The conformance suite took its list
     // of allocators before any test ran, so it never sees this one.
@@ -1164,6 +1182,41 @@ TEST_F(RegisterAllocationPassTest, ClassesAutoSaysWhatSplittingMadeOfTheRefusalF
     EXPECT_TRUE(contains(text, "missed: RegisterAllocation: @kernel: did not split")) << text;
     EXPECT_TRUE(contains(text, ", SGPRs alone, since colouring both classes was refused")) << text;
     EXPECT_FALSE(contains(text, "round(s) of splitting")) << text;
+    EXPECT_FALSE(func->hasAttachedSSA());
+}
+
+TEST_F(RegisterAllocationPassTest, ClassesAutoColoursTheScalarsAlonePastAVectorOutOfReach) {
+    // For the fallback the scalars are lifted alone, as classes=s lifts them,
+    // so a vector the producer put out of reach cannot refuse their colouring.
+    BasicBlock* entry = block("entry");
+    outOfReachScaleOperand(*func, entry);
+    buildVectorsReadIntoHighScalars(entry);
+    ASSERT_TRUE(liftForAllocation(*func));
+
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.scalarsAlone = true;
+    const std::string text =
+        runCapturingRemarks(*func, options, std::make_unique<RefusesVectors>());
+
+    EXPECT_TRUE(contains(text, "SGPRs alone, since colouring both classes was refused")) << text;
+    EXPECT_FALSE(func->hasAttachedSSA()) << "the scalar colouring was applied";
+    const std::string ir = physicalIR(*func);
+    EXPECT_TRUE(contains(ir, "v300")) << ir;
+    EXPECT_FALSE(contains(ir, "s40")) << ir;
+}
+
+TEST_F(RegisterAllocationPassTest, ARequestNoAllocatorCanColourIsRefusedBeforeAnySplitOrFallback) {
+    // Nothing was lifted, so no allocator can colour the function. No split
+    // round lifts it to try, and classes=auto does not colour its SGPRs.
+    buildVectorsReadIntoHighScalars(block("entry"));
+    RegisterAllocationOptions options = bothClassesApplied();
+    options.scalarsAlone = true;
+    options.split = RegisterAllocationOptions::Split::Merges;
+    RefusesVectors allocator;
+    const Expected<AllocationResult> result = allocateRegisters(*func, allocator, options);
+
+    ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(result.getError(), "@kernel: no attached SSA; nothing to colour");
     EXPECT_FALSE(func->hasAttachedSSA());
 }
 
@@ -1715,4 +1768,53 @@ TEST_F(RegisterAllocationPassTest, QuadrantAutoSaysWhichBankChoiceColoured) {
                          "with colours-under-one-bank, with quadrant=prefer, since "
                          "quadrant=any refused"))
         << text;
+}
+
+namespace {
+
+/// Colours as ColoursHigh does, under quadrant=prefer only.
+class ColoursHighUnderPrefer : public RegisterAllocator {
+   public:
+    const char* name() const override {
+        return "colours-high-under-prefer";
+    }
+    AllocatorCapabilities capabilities() const override {
+        return {};
+    }
+    Expected<AllocationResult> allocate(const AllocationContext& context) override {
+        if (!context.preferProducerQuadrant || context.bankCost != nullptr) {
+            return Expected<AllocationResult>::Error("@" + context.function.getName() +
+                                                     ": no room in the banks");
+        }
+        return high_.allocate(context);
+    }
+
+   private:
+    ColoursHigh high_;
+};
+
+}  // namespace
+
+TEST_F(RegisterAllocationPassTest, OccupancyBestStillSaysWhichBankChoiceColoured) {
+    // Both allocators refuse under any. Under prefer the first colours high and
+    // the second runs more waves, so the summary says how prefer was reached
+    // as well as why the second was kept.
+    AllocatorRegistry::registerAllocator("test-colours-high-under-prefer",
+                                         [] { return std::make_unique<ColoursHighUnderPrefer>(); });
+    AllocatorRegistry::registerAllocator("test-colours-under-prefer", [] {
+        return std::make_unique<ColoursUnderOneBank>(Quadrant::Prefer);
+    });
+    createVAddInBlock(block("entry"), kRaTestArch, 2, 0, 1);
+    ASSERT_TRUE(liftForAllocation(*func));
+    RegisterAllocationOptions options = legacyApply();
+    options.allocator = "test-colours-high-under-prefer+test-colours-under-prefer";
+    options.quadrant = Quadrant::Auto;
+    options.occupancy = RegisterAllocationOptions::Occupancy::Best;
+
+    const std::string text = runCapturingRemarks(*func, options, nullptr, withVgprBanks());
+    EXPECT_TRUE(contains(text,
+                         "with colours-under-one-bank, with quadrant=prefer, since quadrant=any "
+                         "refused, for "))
+        << text;
+    EXPECT_TRUE(contains(text, " waves, since colours-high-under-prefer ran 1\n")) << text;
 }
