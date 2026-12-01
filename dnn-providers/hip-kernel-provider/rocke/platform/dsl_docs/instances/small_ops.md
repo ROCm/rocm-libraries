@@ -683,14 +683,15 @@ its runtime admission check accepts.
 
 Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel and
 the NHWC kinds (`f16` / `bf16` only). `f32` uses vector widths 2 and 4; 16-bit data
-uses 2 to 8. Only `X` / `Y` / `dY` / `dX` use the data dtype: `Gamma`, `Beta`, `Scale`
+uses 2 to 8. Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
+below): `Gamma`, `Beta`, `Scale`
 and every statistic (inference `Mean` / `Var` / `InvVar`, running statistics, saved
 mean / inverse standard deviation of a training forward and those a backward reads)
 are always `f32`, the MIOpen / hipDNN contract. A tensor of `N*C*H*W >= 2**31`
 elements is refused by every kind (flat `i32` element indexes); this is a documented
 limit, not a gap.
 
-ABI of the forward kinds (`hipkg-batchnorm2d/v3`). Training: `X, Gamma, Beta, Y,
+ABI of the forward kinds (`hipkg-batchnorm2d/v4`). Training: `X, Gamma, Beta, Y,
 RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut, SavedMean, SavedInvStd,
 N, C, H, W, eps, momentum` (the multi-launch kinds add their workspace / geometry).
 The In and Out running buffers may alias (every channel is read, then written, by the
@@ -728,6 +729,23 @@ dx     = scale * invstd / M * (M * dy - dbias - xhat * dscale)
 ```
 
 Both reductions are plain sums, so the partials of any split merge by addition.
+
+**Mixed output dtype.** For an `f16` / `bf16` `X` the activation-sized output stream
+may be `f32`: `Y` of every forward kind (training, both inference statistic forms) and
+`dY`, the gradient the backward kinds read (`dX` keeps the `X` dtype). The spec field
+`out_dtype` (empty = same as `dtype`) and `BatchNormRequest.out_dtype` select it for
+every kind (one-block dynamic and static, flat inference, dynamic split, single-launch
+and split backward, NHWC, multi-channel-per-wave, read-once); an `f32` `X` with a
+narrower stream, and `f16` with `bf16`, are refused. Only the pointer element type
+of `Y` / `dY` changes, so a mixed kernel is the same-dtype kernel with that stream
+widened: every thread handles the same number of elements of both streams, so the
+`f32` stream moves twice the bytes per access (`vec` stays the number of elements per
+thread, e.g. 8 x `f32` = two 16-byte accesses). A mixed kernel carries `_of32` in its
+name; same-dtype kernels keep their names and code, and the forward statistics-reduce
+kernels (no `Y`) are shared with the same-dtype spec. The statistics pass of a
+backward without saved statistics reads no `dY`, so it is always the same-dtype
+training kernel. `BatchNormRequest.normalized()` omits `out_dtype` when it equals
+`dtype`, so same-dtype cache keys are unchanged.
 
 **Backward without saved statistics.** The backward kernels always read `f32`
 `Mean` / `InvStd`. When either saved tensor is absent, both are recomputed from `x`:

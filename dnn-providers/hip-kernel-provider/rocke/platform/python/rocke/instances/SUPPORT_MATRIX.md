@@ -443,7 +443,10 @@ parity runs on the matching device and is not implied by the ✅ here.
     (admitted only for tensors of at least 8,000,000 bytes with a per-channel
     split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32`, except flat
     inference and NHWC (`f16` / `bf16`). All per-channel parameters
-    and statistics are `f32` (ABI `hipkg-batchnorm2d/v3`). Training updates
+    and statistics are `f32` (ABI `hipkg-batchnorm2d/v4`). For an `f16` / `bf16`
+    `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
+    (`out_dtype`, mixed output dtype, `dX` keeps the `X` dtype; an `f32` `X` with a
+    narrower stream is refused). Training updates
     the running variance with the unbiased variance (every kind); the
     running-statistics update (null `RunningMeanOut` skips it) and the saved
     mean / inverse standard deviation (null `SavedMean` skips them) are
