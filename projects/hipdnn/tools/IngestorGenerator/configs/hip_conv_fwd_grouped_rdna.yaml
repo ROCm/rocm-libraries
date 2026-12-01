@@ -1,0 +1,807 @@
+# Source of truth for the shipped hipkernel:hip_conv_fwd_grouped_rdna catalog: a direct forward
+# convolution for groups with 2 to 15 input channels and fewer than 16 output channels each, for
+# the gfx11 (RDNA3/3.5) and gfx12 (RDNA4) targets, compiled from HIP source
+# (kernels/ConvFwdGrouped.cpp). One kernel per dtype x layout x input channels per group
+# (CONV_CG); CONV_GT is the groups per workgroup its fast paths are built for (32 / CONV_CG
+# channels-last, 1 channels-first). Batch, channels, groups, every spatial extent, filter,
+# stride, dilation and padding are launch arguments; 2D runs as 3D with depth 1. No variant needs
+# a workspace.
+#
+# The native matcher (HipConvFwdGroupedRdnaNative.cpp) admits one conv_fprop node and picks the
+# kernel of its input channels per group, so each graph has one candidate. The RDNA targets are
+# listed one by one rather than as gfx11-generic / gfx12-generic, so each shard compiles its own
+# targets and is stamped with its architecture.
+
+dialect: packaged
+authored_subpath: hip/conv_fwd_grouped_rdna
+engine:
+  name: hipkernel:hip_conv_fwd_grouped_rdna
+  sdk_version: "1.0.0"
+  knobs: []
+  heuristic: native
+
+kmd_fields:
+- name: kernel_family
+  type: string
+- name: dtype
+  type: string
+- name: layout
+  type: string
+- name: channels_per_group
+  type: int
+
+graph_match:
+  shape: shared_shape
+  discriminator: none
+
+kernel_source_kind: hip
+workspace_policy: none
+
+packs:
+- name: hip_conv_fwd_grouped_rdna
+  arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201]
+  kernels:
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg2
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 2, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 2}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg3
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 3, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 3}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg4
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 4, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 4}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg5
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 5, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 5}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg6
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 6, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 6}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg7
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 7, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 7}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg8
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 8, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 8}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg9
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 9, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 9}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg10
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 10, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 10}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg11
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 11, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 11}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg12
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 12, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 12}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg13
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 13, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 13}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg14
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 14, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 14}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nchw_cg15
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 0, CONV_CG: 15, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_FIRST, channels_per_group: 15}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg2
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 2, CONV_GT: 16}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 2}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg3
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 3, CONV_GT: 10}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 3}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg4
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 4, CONV_GT: 8}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 4}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg5
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 5, CONV_GT: 6}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 5}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg6
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 6, CONV_GT: 5}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 6}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg7
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 7, CONV_GT: 4}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 7}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg8
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 8, CONV_GT: 4}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 8}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg9
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 9, CONV_GT: 3}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 9}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg10
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 10, CONV_GT: 3}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 10}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg11
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 11, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 11}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg12
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 12, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 12}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg13
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 13, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 13}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg14
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 14, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 14}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f32_nhwc_cg15
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 0, CONV_CHANNELS_LAST: 1, CONV_CG: 15, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: FLOAT, layout: CHANNELS_LAST, channels_per_group: 15}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg2
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 2, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 2}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg3
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 3, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 3}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg4
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 4, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 4}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg5
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 5, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 5}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg6
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 6, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 6}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg7
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 7, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 7}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg8
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 8, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 8}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg9
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 9, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 9}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg10
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 10, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 10}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg11
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 11, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 11}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg12
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 12, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 12}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg13
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 13, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 13}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg14
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 14, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 14}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nchw_cg15
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 0, CONV_CG: 15, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_FIRST, channels_per_group: 15}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg2
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 2, CONV_GT: 16}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 2}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg3
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 3, CONV_GT: 10}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 3}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg4
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 4, CONV_GT: 8}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 4}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg5
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 5, CONV_GT: 6}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 5}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg6
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 6, CONV_GT: 5}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 6}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg7
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 7, CONV_GT: 4}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 7}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg8
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 8, CONV_GT: 4}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 8}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg9
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 9, CONV_GT: 3}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 9}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg10
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 10, CONV_GT: 3}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 10}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg11
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 11, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 11}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg12
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 12, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 12}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg13
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 13, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 13}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg14
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 14, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 14}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.f16_nhwc_cg15
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 1, CONV_CHANNELS_LAST: 1, CONV_CG: 15, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: HALF, layout: CHANNELS_LAST, channels_per_group: 15}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg2
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 2, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 2}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg3
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 3, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 3}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg4
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 4, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 4}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg5
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 5, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 5}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg6
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 6, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 6}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg7
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 7, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 7}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg8
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 8, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 8}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg9
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 9, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 9}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg10
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 10, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 10}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg11
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 11, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 11}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg12
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 12, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 12}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg13
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 13, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 13}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg14
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 14, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 14}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nchw_cg15
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 0, CONV_CG: 15, CONV_GT: 1}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_FIRST, channels_per_group: 15}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg2
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 2, CONV_GT: 16}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 2}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg3
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 3, CONV_GT: 10}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 3}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg4
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 4, CONV_GT: 8}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 4}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg5
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 5, CONV_GT: 6}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 5}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg6
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 6, CONV_GT: 5}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 6}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg7
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 7, CONV_GT: 4}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 7}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg8
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 8, CONV_GT: 4}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 8}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg9
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 9, CONV_GT: 3}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 9}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg10
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 10, CONV_GT: 3}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 10}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg11
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 11, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 11}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg12
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 12, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 12}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg13
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 13, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 13}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg14
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 14, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 14}
+    priority: 0
+  - name: hip_conv_fwd_grouped_rdna.bf16_nhwc_cg15
+    kernel_source:
+      kind: hip
+      source: kernels/ConvFwdGrouped.cpp
+      entry: ConvFwdGrouped
+      build:
+        defines: {CONV_DTYPE: 2, CONV_CHANNELS_LAST: 1, CONV_CG: 15, CONV_GT: 2}
+    metadata: {kernel_family: grouped_direct, dtype: BFLOAT16, layout: CHANNELS_LAST, channels_per_group: 15}
+    priority: 0
+
+# hip kernels are compiled from source by hkp_pack and hydrate no builder object, so every
+# field is matcher-only.
+specialization:
+  metadata_fields: []
+  matcher_only_fields: [kernel_family, dtype, layout, channels_per_group]
+  bindings: {}
+  vocabulary: {}

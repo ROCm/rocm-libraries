@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "71f39b54-f401-4b4f-b785-ed2f339d5001",
+  "name": "hipkernel:hip_conv_fwd_grouped_rdna",
+  "sdk_version": "1.0.0",
+  "graph_match": {
+    "native": "hipkernel.hip_conv_fwd_grouped_rdna.graph_match"
+  },
+  "metadata": "13a85d05-e0c3-4f42-8f92-319c23dda1dc",
+  "sort_kernel_catalog": {
+    "default": "dd2c4ffc-4052-41e2-b233-9659a4b1c564"
+  }
+}
