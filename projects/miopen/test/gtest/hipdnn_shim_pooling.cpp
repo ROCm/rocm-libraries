@@ -25,6 +25,7 @@
 #include <miopen/errors.hpp>
 #include <miopen/pooling.hpp>
 
+#include <cmath>
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -448,6 +449,13 @@ struct PoolData
 
     hs::CallResult Forward(Route route, bool do_backward)
     {
+        return Forward(route, do_backward, ws.ptr(), ws.size());
+    }
+
+    // The workspace and its size as the caller passes them, which need not be `ws`.
+    hs::CallResult
+    Forward(Route route, bool do_backward, void* workspace, std::size_t workspace_size)
+    {
         auto&& handle             = get_handle();
         miopenHandle_t handle_ptr = &handle;
         const auto result         = hs::CaptureCall([&] {
@@ -461,8 +469,8 @@ struct PoolData
                                             &y.desc,
                                             y_dev.get(),
                                             do_backward,
-                                            ws.ptr(),
-                                            ws.size());
+                                            workspace,
+                                            workspace_size);
             return miopen::try_([&] {
                 miopen::deref(pool.handle)
                     .Forward(handle,
@@ -473,8 +481,8 @@ struct PoolData
                              y.desc,
                              y_dev.get(),
                              do_backward,
-                             ws.ptr(),
-                             ws.size());
+                             workspace,
+                             workspace_size);
             });
         });
         handle.Finish();
@@ -482,39 +490,44 @@ struct PoolData
         return result;
     }
 
-    hs::CallResult Backward(Route route)
+    hs::CallResult Backward(Route route) { return Backward(route, ws.ptr(), false); }
+
+    // `null_y_and_x` passes null for y and x, which MIOpen's backward never reads.
+    hs::CallResult Backward(Route route, void* workspace, bool null_y_and_x)
     {
         auto&& handle             = get_handle();
         miopenHandle_t handle_ptr = &handle;
+        const void* y_data        = null_y_and_x ? nullptr : y_dev.get();
+        const void* x_data        = null_y_and_x ? nullptr : x_dev.get();
         const auto result         = hs::CaptureCall([&] {
             if(route == Route::Public)
                 return miopenPoolingBackward(handle_ptr,
                                              pool.handle,
                                              &hs::kOne,
                                              &y.desc,
-                                             y_dev.get(),
+                                             y_data,
                                              &dy.desc,
                                              dy_dev.get(),
                                              &x.desc,
-                                             x_dev.get(),
+                                             x_data,
                                              &hs::kZero,
                                              &dx.desc,
                                              dx_dev.get(),
-                                             ws.ptr());
+                                             workspace);
             return miopen::try_([&] {
                 miopen::deref(pool.handle)
                     .Backward(handle,
                               &hs::kOne,
                               y.desc,
-                              y_dev.get(),
+                              y_data,
                               dy.desc,
                               dy_dev.get(),
                               x.desc,
-                              x_dev.get(),
+                              x_data,
                               &hs::kZero,
                               dx.desc,
                               dx_dev.get(),
-                              ws.ptr());
+                              workspace);
             });
         });
         handle.Finish();
@@ -628,23 +641,37 @@ void RunForwardSuite(const PoolCase& c)
     if(c.mode != miopenPoolingMax || c.channelsLast)
         return;
 
-    PoolData<T> d;
-    ASSERT_NO_FATAL_FAILURE(d.Init(c, miopenIndexUint32, miopenPoolingWorkspaceIndexImage));
-    const auto call = d.Forward(Route::Public, true);
-    ASSERT_EQ(call.status, miopenStatusSuccess) << call.message << '\n' << call.logged;
-    ASSERT_NO_FATAL_FAILURE(CheckForward<T>(c, true));
+    // Every catalog image has fewer than 255 positions per plane, which a uint8 index can count.
+    for(const auto type : {miopenIndexUint32, miopenIndexUint8})
+    {
+        SCOPED_TRACE(IndexName(type));
+        PoolData<T> d;
+        ASSERT_NO_FATAL_FAILURE(d.Init(c, type, miopenPoolingWorkspaceIndexImage));
+        const auto call = d.Forward(Route::Public, true);
+        ASSERT_EQ(call.status, miopenStatusSuccess) << call.message << '\n' << call.logged;
+        ASSERT_NO_FATAL_FAILURE(CheckForward<T>(c, true, type));
 
-    // Max pooling copies values, so both modes must write the same bits.
-    hs::OutputHash hash;
-    hash.Add(d.y.data);
-    hash.Add(d.Index(static_cast<std::size_t>(d.y.desc.GetElementSize())));
-    hs::RecordOutputHash(hash);
+        // Max pooling copies values, so both modes must write the same bits.
+        hs::OutputHash hash;
+        hash.Add(d.y.data);
+        hash.Add(d.Index(static_cast<std::size_t>(d.y.desc.GetElementSize())));
+        hs::RecordOutputHash(hash, IndexName(type));
+    }
 }
 
 template <class T>
 void RunBackwardSuite(const PoolCase& c)
 {
-    ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<T>(c));
+    // The index type only matters for max pooling.
+    const std::vector<miopenIndexType_t> types =
+        c.mode == miopenPoolingMax
+            ? std::vector<miopenIndexType_t>{miopenIndexUint32, miopenIndexUint8}
+            : std::vector<miopenIndexType_t>{miopenIndexUint32};
+    for(const auto type : types)
+    {
+        SCOPED_TRACE(IndexName(type));
+        ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<T>(c, type));
+    }
 }
 
 struct GPU_HipdnnShimPoolFwd_FP32 : testing::TestWithParam<PoolCase>
@@ -803,6 +830,40 @@ TEST(GPU_HipdnnShimPoolIndex_FP32, MixedRoutesMatchCpuReference)
                     CheckRoundTrip<float>(problem, type, Route::Native, Route::Public));
             }
         }
+    }
+}
+
+// A uint8 index bound as INT8 reads a position of 128 or more as negative. The kernels only store,
+// compare and write -1, so the bytes must still round trip. The small problems have at most 144
+// positions per plane and the 2-D one 64, so these two reach the upper range: 240 positions, and
+// 254, the most MIOpen lets a uint8 index count (it refuses 255 positions, since the index maximum
+// must exceed the position count; the Status test checks 256).
+TEST(GPU_HipdnnShimPoolIndex_FP32, Uint8IndexAboveSevenBitsRoundTrips)
+{
+    PoolCase wide = SmallCase();
+    wide.dims     = {1, 2, 15, 16};
+    PoolCase edge = SmallCase();
+    edge.dims     = {1, 2, 2, 127};
+
+    for(const auto& problem : {wide, edge})
+    {
+        SCOPED_TRACE(std::to_string(problem.dims[2] * problem.dims[3]) + " positions");
+        {
+            // The test is only about the range above 127, so the reference has to reach it.
+            PoolData<float> d;
+            ASSERT_NO_FATAL_FAILURE(
+                d.Init(problem, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+            tensor<float> reference{d.y.desc};
+            std::vector<std::int64_t> index;
+            CpuPoolingForward(problem, d.x, reference, &index);
+            ASSERT_GT(*std::max_element(index.begin(), index.end()), 127);
+        }
+        ASSERT_NO_FATAL_FAILURE(
+            CheckRoundTrip<float>(problem, miopenIndexUint8, Route::Public, Route::Public));
+        ASSERT_NO_FATAL_FAILURE(
+            CheckRoundTrip<float>(problem, miopenIndexUint8, Route::Public, Route::Native));
+        ASSERT_NO_FATAL_FAILURE(
+            CheckRoundTrip<float>(problem, miopenIndexUint8, Route::Native, Route::Public));
     }
 }
 
@@ -1373,4 +1434,293 @@ TEST(GPU_HipdnnShimPoolPlanKey_FP32, EachKeyFieldSeparatesPlans)
     ASSERT_NO_FATAL_FAILURE(CheckForward<half_float::half>(base));
     ASSERT_NO_FATAL_FAILURE(CheckForward<bfloat16>(base));
     ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<float>(base));
+}
+
+// ---------------------------------------------------------------------------
+// Corners of the call itself: what the caller may leave out, and where the workspace sits.
+
+namespace {
+
+// The CPU gradient of `d`'s problem, from the forward the CPU reference ran.
+template <class T>
+void ExpectGradientMatches(const PoolCase& c, const PoolData<T>& d, const char* what)
+{
+    tensor<T> reference_y{d.y.desc};
+    std::vector<std::int64_t> reference_index;
+    CpuPoolingForward(c, d.x, reference_y, &reference_index);
+    tensor<T> reference_dx{d.dx.desc};
+    CpuPoolingBackward(c, d.x, d.dy, reference_index, reference_dx);
+    ASSERT_NO_FATAL_FAILURE(CheckResult(c, reference_dx, d.dx, what));
+}
+
+template <class T>
+void ExpectResultMatches(const PoolCase& c, const PoolData<T>& d, const char* what)
+{
+    tensor<T> reference_y{d.y.desc};
+    CpuPoolingForward(c, d.x, reference_y, nullptr);
+    ASSERT_NO_FATAL_FAILURE(CheckResult(c, reference_y, d.y, what));
+}
+
+} // namespace
+
+// The header tells a caller that does not want the backward pass to pass no workspace, so this
+// is the most common call there is. Average pooling never uses the workspace, so it may be null
+// even when do_backward is set.
+TEST(GPU_HipdnnShimPoolCorners_FP32, ForwardWithoutBackwardNeedsNoWorkspace)
+{
+    for(const auto& base : {SmallCase(), SmallCase3D()})
+    {
+        for(const auto mode :
+            {miopenPoolingMax, miopenPoolingAverage, miopenPoolingAverageInclusive})
+        {
+            PoolCase c = base;
+            c.mode     = mode;
+            SCOPED_TRACE(std::string(ModeName(mode)) + (c.dims.size() == 4 ? "-2d" : "-3d"));
+            for(const bool do_backward : {false, true})
+            {
+                if(do_backward && mode == miopenPoolingMax)
+                    continue; // max pooling that keeps its index needs the workspace
+                SCOPED_TRACE(do_backward ? "do_backward" : "inference");
+                PoolData<float> d;
+                ASSERT_NO_FATAL_FAILURE(
+                    d.Init(c, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+                const auto call = d.Forward(Route::Public, do_backward, nullptr, 0);
+                ASSERT_EQ(call.status, miopenStatusSuccess) << call.message << '\n' << call.logged;
+                ASSERT_NO_FATAL_FAILURE(ExpectResultMatches(c, d, "pooling result"));
+            }
+        }
+    }
+}
+
+// MIOpen's backward never reads y or x, so a caller may pass null for both. The wrapper must not
+// start requiring them.
+TEST(GPU_HipdnnShimPoolCorners_FP32, BackwardNeverReadsYAndX)
+{
+    for(const auto& base : {SmallCase(), SmallCase3D()})
+    {
+        for(const auto mode : {miopenPoolingMax, miopenPoolingAverage})
+        {
+            for(const auto backward : {Route::Public, Route::Native})
+            {
+                PoolCase c = base;
+                c.mode     = mode;
+                SCOPED_TRACE(std::string(ModeName(mode)) + (c.dims.size() == 4 ? "-2d" : "-3d") +
+                             (backward == Route::Public ? "-public" : "-native"));
+                PoolData<float> d;
+                ASSERT_NO_FATAL_FAILURE(
+                    d.Init(c, miopenIndexUint32, miopenPoolingWorkspaceIndexImage));
+                const auto fwd = d.Forward(Route::Public, mode == miopenPoolingMax);
+                ASSERT_EQ(fwd.status, miopenStatusSuccess) << fwd.message << '\n' << fwd.logged;
+                const auto bwd = d.Backward(backward, d.ws.ptr(), true);
+                ASSERT_EQ(bwd.status, miopenStatusSuccess) << bwd.message << '\n' << bwd.logged;
+                ASSERT_NO_FATAL_FAILURE(ExpectGradientMatches(c, d, "pooling gradient"));
+            }
+        }
+    }
+}
+
+// Only max pooling declines a pad of the window or more. Average pooling is served, and a window
+// wholly in the padding averages nothing: the exclusive divisor falls back to 1, the inclusive
+// one is the whole window, and either way the result is 0. The catalog keeps every pad below its
+// window, so none of its cases has such a window.
+TEST(GPU_HipdnnShimPoolCorners_FP32, AverageWindowWhollyInThePadding)
+{
+    PoolCase flat = SmallCase(miopenPoolingAverage);
+    flat.dims     = {2, 3, 6, 6};
+    flat.pads     = {2, 2};
+    PoolCase deep = SmallCase3D(miopenPoolingAverage);
+    deep.dims     = {1, 2, 4, 4, 4};
+    deep.pads     = {2, 2, 2};
+    for(const auto& base : {flat, deep})
+    {
+        for(const auto mode : {miopenPoolingAverage, miopenPoolingAverageInclusive})
+        {
+            PoolCase c = base;
+            c.mode     = mode;
+            SCOPED_TRACE(std::string(ModeName(mode)) + (c.dims.size() == 4 ? "-2d" : "-3d"));
+            ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<float>(c));
+        }
+    }
+}
+
+// A window as large as the input leaves one output element per plane.
+TEST(GPU_HipdnnShimPoolCorners_FP32, GlobalPooling)
+{
+    PoolCase flat = SmallCase();
+    flat.dims     = {2, 3, 7, 7};
+    flat.window   = {7, 7};
+    flat.strides  = {1, 1};
+    PoolCase deep = SmallCase3D();
+    deep.dims     = {1, 2, 4, 5, 5};
+    deep.window   = {4, 5, 5};
+    deep.strides  = {1, 1, 1};
+    for(const auto& base : {flat, deep})
+    {
+        for(const auto mode :
+            {miopenPoolingMax, miopenPoolingAverage, miopenPoolingAverageInclusive})
+        {
+            PoolCase c = base;
+            c.mode     = mode;
+            for(const auto type : {miopenIndexUint32, miopenIndexUint8})
+            {
+                SCOPED_TRACE(std::string(ModeName(mode)) + (c.dims.size() == 4 ? "-2d-" : "-3d-") +
+                             IndexName(type));
+                ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<float>(c, type));
+            }
+        }
+    }
+}
+
+// A dimension of 1 makes some strides arbitrary, so the layout checks of the wrapper and of the
+// engine could read it differently.
+TEST(GPU_HipdnnShimPoolCorners_FP32, DimensionsOfOne)
+{
+    // clang-format off
+    const std::vector<Geometry> shapes = {
+        {"n1c1",   {1, 1, 8, 8},    {2, 2},    {0, 0},    {2, 2}},
+        {"n1",     {1, 3, 8, 8},    {2, 2},    {0, 0},    {2, 2}},
+        {"c1",     {2, 1, 8, 8},    {2, 2},    {0, 0},    {2, 2}},
+        {"h1",     {2, 3, 1, 8},    {1, 2},    {0, 0},    {1, 2}},
+        {"d_n1c1", {1, 1, 4, 6, 6}, {2, 2, 2}, {0, 0, 0}, {2, 2, 2}},
+        {"d_h1",   {2, 3, 4, 1, 6}, {2, 1, 2}, {0, 0, 0}, {2, 1, 2}},
+    };
+    // clang-format on
+    for(const auto& shape : shapes)
+    {
+        for(const auto mode :
+            {miopenPoolingMax, miopenPoolingAverage, miopenPoolingAverageInclusive})
+        {
+            for(const bool channels_last : {false, true})
+            {
+                // Max pooling's index is forwarded for NCHW and NCDHW only.
+                if(mode == miopenPoolingMax && channels_last)
+                    continue;
+                const PoolCase c = MakeCase(shape, mode, channels_last);
+                SCOPED_TRACE(c.name);
+                ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<float>(c));
+            }
+        }
+    }
+}
+
+// miopenPoolingGetWorkSpaceSize, the first query, assumes a 1-byte index whatever the descriptor
+// says. With a Uint32 index its answer is a quarter of what forward writes. MIOpen overruns the
+// buffer without a word, so only the forwarded path is run: it refuses, and writes nothing. The
+// buffer is the size the second query gives, so a call that did write would stay in bounds.
+TEST(GPU_HipdnnShimPoolWrapperOnly_FP32, WorkspaceFromTheFirstQueryIsRejectedForAWideIndex)
+{
+    if(!hs::ForwardingEnabled())
+        return;
+
+    PoolData<float> d;
+    ASSERT_NO_FATAL_FAILURE(
+        d.Init(SmallCase(), miopenIndexUint32, miopenPoolingWorkspaceIndexImage));
+    std::size_t first_query = 0;
+    ASSERT_EQ(miopenPoolingGetWorkSpaceSize(&d.y.desc, &first_query), miopenStatusSuccess);
+    ASSERT_LT(first_query, d.ws.size());
+
+    const auto call = d.Forward(Route::Public, true, d.ws.ptr(), first_query);
+    EXPECT_EQ(call.status, miopenStatusBadParm) << call.message;
+    hs::ExpectForwardedDecline(call, "smaller than the index");
+    for(const float value : d.y.data)
+        ASSERT_EQ(value, 777.0f) << "a refused forward wrote y";
+    for(const auto byte : d.ws.template Read<std::vector<std::uint8_t>>())
+        ASSERT_EQ(byte, 0x5a) << "a refused forward wrote the workspace";
+}
+
+// A framework hands out workspaces from one large buffer, so the pointer is not the start of an
+// allocation. hipDNN's backend refuses a pointer that is not 16-byte aligned, and MIOpen takes
+// any, so an offset that is not a multiple of 16 is declined (K12) and one that is must be served
+// and leave the bytes on either side as they were. Natively every offset is served.
+TEST(GPU_HipdnnShimPoolCorners_FP32, WorkspaceAtAnOffsetInALargerBuffer)
+{
+    const std::array<std::pair<miopenIndexType_t, std::size_t>, 7> cases = {{
+        {miopenIndexUint8, 1},
+        {miopenIndexUint8, 3},
+        {miopenIndexUint8, 16},
+        {miopenIndexUint8, 256},
+        {miopenIndexUint32, 4},
+        {miopenIndexUint32, 16},
+        {miopenIndexUint32, 256},
+    }};
+    for(const auto& [type, offset] : cases)
+    {
+        const std::string name = std::string(IndexName(type)) + "-at-" + std::to_string(offset);
+        SCOPED_TRACE(name);
+        const PoolCase c = SmallCase();
+        PoolData<float> d;
+        ASSERT_NO_FATAL_FAILURE(d.Init(c, type, miopenPoolingWorkspaceIndexImage));
+        const std::size_t needed = d.ws.size();
+        Workspace arena(needed + 512);
+        ASSERT_EQ(hipMemset(arena.ptr(), 0x5a, arena.size()), hipSuccess);
+        void* at           = static_cast<char*>(arena.ptr()) + offset;
+        const bool aligned = offset % 16 == 0;
+
+        const auto fwd = d.Forward(Route::Public, true, at, needed);
+        if(hs::ForwardingEnabled() && !aligned)
+        {
+            hs::ExpectDeclinedBecause(fwd, "16-byte aligned");
+            hs::RecordServed("workspace-" + name, false);
+            for(const auto byte : arena.template Read<std::vector<std::uint8_t>>())
+                ASSERT_EQ(byte, 0x5a) << "a declined forward wrote the workspace";
+            continue;
+        }
+        ASSERT_EQ(fwd.status, miopenStatusSuccess) << fwd.message << '\n' << fwd.logged;
+        hs::RecordServed("workspace-" + name, true);
+
+        tensor<float> reference_y{d.y.desc};
+        std::vector<std::int64_t> reference_index;
+        CpuPoolingForward(c, d.x, reference_y, &reference_index);
+        const std::size_t width = IndexWidth(type);
+        const auto bytes        = arena.template Read<std::vector<std::uint8_t>>();
+        for(std::size_t i = 0; i < bytes.size(); ++i)
+        {
+            const bool in_index = i >= offset && i < offset + reference_index.size() * width;
+            if(in_index)
+                continue;
+            ASSERT_EQ(bytes[i], 0x5a) << "byte " << i << " outside the index was written";
+        }
+        for(std::size_t i = 0; i < reference_index.size(); ++i)
+        {
+            std::uint64_t value = 0;
+            std::memcpy(&value, bytes.data() + offset + i * width, width);
+            ASSERT_EQ(value, static_cast<std::uint64_t>(reference_index[i])) << "index entry " << i;
+        }
+
+        const auto bwd = d.Backward(Route::Public, at, false);
+        ASSERT_EQ(bwd.status, miopenStatusSuccess) << bwd.message << '\n' << bwd.logged;
+        ASSERT_NO_FATAL_FAILURE(ExpectGradientMatches(c, d, "pooling gradient"));
+    }
+}
+
+// A window with no element above -FLT_MAX has no maximum: all NaN, all -inf, or all -FLT_MAX.
+// The kernels start from different values, so they disagree on what they write (K8): MIOpen
+// writes index 0, hipDNN an index of all ones that no position equals, and in half precision
+// MIOpen writes the lowest half (-65504) where hipDNN writes -inf. Recorded, not asserted
+// equal: both modes must keep writing exactly these, so a change in either shows up.
+template <class T>
+void RecordNoMaximum(const std::string& name, float value)
+{
+    PoolData<T> d;
+    ASSERT_NO_FATAL_FAILURE(
+        d.Init(SmallCase(), miopenIndexUint32, miopenPoolingWorkspaceIndexImage));
+    std::fill(d.x.data.begin(), d.x.data.end(), static_cast<T>(value));
+    d.x_dev         = get_handle().Write(d.x.data);
+    const auto call = d.Forward(Route::Public, true);
+    ASSERT_EQ(call.status, miopenStatusSuccess) << call.message << '\n' << call.logged;
+    const float y = static_cast<float>(d.y.data[0]);
+    hs::RecordParity("no_maximum_y_" + name, std::isinf(y) ? "-inf" : std::to_string(y));
+    hs::RecordParity("no_maximum_index_" + name, std::to_string(d.Index(1)[0]));
+}
+
+TEST(GPU_HipdnnShimPoolCorners_FP32, WindowWithNoMaximumIsRecorded)
+{
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    ASSERT_NO_FATAL_FAILURE(RecordNoMaximum<float>("f32-neg-inf", -inf));
+    ASSERT_NO_FATAL_FAILURE(RecordNoMaximum<float>("f32-nan", nan));
+    ASSERT_NO_FATAL_FAILURE(RecordNoMaximum<float>("f32-lowest", -FLT_MAX));
+    ASSERT_NO_FATAL_FAILURE(RecordNoMaximum<half_float::half>("f16-neg-inf", -inf));
+    ASSERT_NO_FATAL_FAILURE(RecordNoMaximum<half_float::half>("f16-nan", nan));
+    ASSERT_NO_FATAL_FAILURE(RecordNoMaximum<bfloat16>("bf16-neg-inf", -inf));
 }

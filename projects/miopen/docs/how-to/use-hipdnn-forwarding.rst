@@ -215,6 +215,8 @@ What changes when a call is forwarded
   * tensors that are not packed NCHW, NHWC, NCDHW or NDHWC, or ``y`` of another shape than the one
     ``miopenGetPoolingNdForwardOutputDim`` returns
   * a window larger than the padded input, and max pooling with a pad of the window or more
+  * a workspace, ``x``, ``y``, ``dy`` or ``dx`` pointer that isn't a multiple of 16 bytes, such
+    as a workspace cut from the middle of a larger buffer
 
 .. _hipdnn-forwarding-tell-apart:
 

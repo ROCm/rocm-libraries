@@ -24,6 +24,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <utility>
 #include <limits>
 #include <memory>
 #include <string>
@@ -467,6 +469,23 @@ std::string CheckSupported(const PoolProblem& problem)
     return {};
 }
 
+// The provider serves a tensor only when its pointer is 16-byte aligned: hipDNN's backend refuses
+// a pointer that does not meet the alignment the graph declares, which is 16 bytes unless the
+// graph says otherwise, and the provider declines any graph that declares less. MIOpen takes
+// any pointer, so a workspace cut from the middle of a larger buffer is served natively and
+// refused here. An empty string means every pointer is aligned.
+constexpr uintptr_t kRequiredAlignment = 16;
+
+std::string CheckPointers(const std::initializer_list<std::pair<const char*, const void*>>& buffers)
+{
+    for(const auto& [name, pointer] : buffers)
+    {
+        if(pointer != nullptr && reinterpret_cast<uintptr_t>(pointer) % kRequiredAlignment != 0)
+            return std::string("hipDNN pooling needs a 16-byte aligned ") + name + " pointer";
+    }
+    return {};
+}
+
 PlanKey MakePlanKey(miopenHandle_t handle, const PoolProblem& problem)
 {
     PlanKey key;
@@ -630,6 +649,10 @@ miopenStatus_t PoolingForward(miopenHandle_t handle,
 
     if(const std::string reason = CheckSupported(problem); !reason.empty())
         return RecordFailure(miopenStatusUnsupportedOp, reason);
+    if(const std::string reason = CheckPointers(
+           {{"x", x}, {"y", y}, {"workspace", problem.hasIndex ? workSpace : nullptr}});
+       !reason.empty())
+        return RecordFailure(miopenStatusUnsupportedOp, reason);
 
     // MIOpen does not compare the size it is given with anything, so a short
     // workspace is overrun. The index is the only thing written to it.
@@ -691,6 +714,10 @@ miopenStatus_t PoolingBackward(miopenHandle_t handle,
         return status;
 
     if(const std::string reason = CheckSupported(problem); !reason.empty())
+        return RecordFailure(miopenStatusUnsupportedOp, reason);
+    if(const std::string reason = CheckPointers(
+           {{"dy", dy}, {"dx", dx}, {"workspace", problem.hasIndex ? workSpace : nullptr}});
+       !reason.empty())
         return RecordFailure(miopenStatusUnsupportedOp, reason);
 
     VariantPack variantPack{
