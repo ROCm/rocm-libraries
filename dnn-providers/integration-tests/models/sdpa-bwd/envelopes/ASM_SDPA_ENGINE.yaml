@@ -43,14 +43,20 @@ rules:
       - {head_dim_qk: d96, head_dim_v: d128}
       - {head_dim_qk: d128, head_dim_v: d96}
       - {head_dim_qk: d192, head_dim_v: d96}
-  - id: ENV-ASMB-WINDOW-GFX942
-    reason: "isBatchWindowSupported on gfx942: the window kernels serve head dims above 64 up to 128"
-    gpus: [gfx942]
-    forbid: {head_dim_qk: [d64, d192], sliding_window: present}
-  - id: ENV-ASMB-WINDOW-GFX950
-    reason: "isBatchWindowSupported on gfx950: the window kernels serve head dims up to 128"
-    gpus: [gfx950]
-    forbid: {head_dim_qk: d192, sliding_window: present}
+  - id: ENV-ASMB-WINDOW
+    reason: >-
+      isBatchWindowSupported: no window kernel for D_qk 64 on gfx942 or 192; a band whose bounds
+      cover the span is causal or no mask (makeCoveringBoundsUnbound), so the lines depend on
+      the sequence lengths
+    forbid:
+      - {head_dim_qk: [d64, d192], window_alignment: top_left, window_right: partial}
+      - {head_dim_qk: [d64, d192], window_alignment: top_left, seq_q_vs_seq_kv: longer}
+      - {head_dim_qk: [d64, d192], window_right: [partial, whole_span], seq_q_vs_seq_kv: longer}
+      - {head_dim_qk: [d64, d192], window_right: partial, seq_q_vs_seq_kv: [equal, longer]}
+      - {head_dim_qk: [d64, d192], window_left: [zero, partial], window_alignment: bottom_right, seq_kv: many}
+      - {head_dim_qk: [d64, d192], window_left: [zero, partial], seq_q: many, seq_q_vs_seq_kv: equal}
+      - {head_dim_qk: [d64, d192], window_left: zero, seq_q: many, seq_q_vs_seq_kv: [equal, shorter]}
+      - {head_dim_qk: [d64, d192], window_left: partial, seq_q: many, size_class: medium}
   - id: ENV-ASMB-HEAD-DIM-STRIDE
     reason: >-
       checkBwdApplicability: every tensor needs a head-dim stride of 1; bsdh has it only with one

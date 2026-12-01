@@ -71,8 +71,8 @@ rules:
     forbid:
       - {dim_order_q: [bhsd, bsdh], q_heads: many}
       - {dim_order_o: [bhsd, bsdh], q_heads: many}
-      - {dim_order_k: [bhsd, bsdh], q_heads: many}
-      - {dim_order_v: [bhsd, bsdh], q_heads: many}
+      - {dim_order_k: [bhsd, bsdh], q_heads: many, k_head_sharing: [mha, gqa]}
+      - {dim_order_v: [bhsd, bsdh], q_heads: many, v_head_sharing: [mha, gqa]}
       - {dim_order_q: other_permutation, batch_size: many}
       - {dim_order_k: other_permutation, batch_size: many}
       - {dim_order_v: other_permutation, batch_size: many}
@@ -84,18 +84,21 @@ rules:
   - id: ENV-DENSE-SIZE
     reason: >-
       kernelMatches: tileDivides fails for the odd medium and H sizes. It also fails for an S_q or
-      S_kv of 32 with every catalog tile. The sample holds no accepted large case
+      S_kv of 32 with every catalog tile
     forbid:
-      - {size_class: [medium, large, H]}
+      - {size_class: [medium, H]}
       - {size_class: [S, small], seq_q_vs_seq_kv: [longer, shorter]}
   - id: ENV-DENSE-MASK
     reason: >-
-      maskFor serves no mask, top-left causal, bottom-right causal at equal lengths and a top-left
-      causal window; kernelMatches needs a catalog window of 128, 512, 1024 or 2048 keys
+      maskFor serves no mask, causal bands and windows that end at the diagonal, bottom-right
+      ones at equal lengths only. kernelMatches needs a catalog window of 128, 512, 1024 or 2048
+      keys. windowLeavesRowsWithoutKeys declines a window that leaves rows without keys when
+      stats are bound
     forbid:
       - {causal_alignment: bottom_right, seq_q_vs_seq_kv: [longer, shorter]}
-      - {sliding_window: present, window_alignment: bottom_right}
-      - {sliding_window: present, window_left: [zero, whole_span]}
-      - {sliding_window: present, window_right: [partial, whole_span]}
-      - {window_left: partial, size_class: [S, small, H, medium, L]}
-      - {window_left: partial, seq_q_vs_seq_kv: longer}
+      - {window_alignment: bottom_right, seq_q_vs_seq_kv: [longer, shorter]}
+      - {window_left: [zero, whole_span]}
+      - {window_right: [partial, whole_span]}
+      - {sliding_window: present, seq_q_vs_seq_kv: [equal, shorter], size_class: [S, small, L]}
+      - {sliding_window: present, seq_q_vs_seq_kv: longer, size_class: [M, large]}
+      - {sliding_window: present, seq_q_vs_seq_kv: longer, stats_output: requested}
