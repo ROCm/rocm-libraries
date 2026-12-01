@@ -325,7 +325,7 @@ rocke_for_t Emit::when_open(V* cond, const std::vector<V*>& vals)
     int k = next_uid();
     std::vector<std::string> names;
     for(size_t i = 0; i < vals.size(); ++i)
-        names.push_back("w" + std::to_string(k) + "_" + std::to_string(i));
+        names.push_back("w" + std::to_string(k) + "v" + std::to_string(i));
     std::vector<rocke_iter_arg_t> args(vals.size());
     for(size_t i = 0; i < vals.size(); ++i)
     {
@@ -511,7 +511,7 @@ std::vector<V*> Emit::math_loop(const char* fam,
     V* opaque = aop != nullptr ? aop->results[0] : nullptr;
     std::vector<std::string> names;
     for(size_t i = 0; i < xs.size(); ++i)
-        names.push_back("m" + std::to_string(k) + "_" + std::to_string(i));
+        names.push_back("m" + std::to_string(k) + "v" + std::to_string(i));
     std::vector<rocke_iter_arg_t> args(xs.size());
     for(size_t i = 0; i < xs.size(); ++i)
     {

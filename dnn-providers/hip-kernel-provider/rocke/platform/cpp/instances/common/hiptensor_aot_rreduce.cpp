@@ -490,7 +490,7 @@ std::vector<V*> red_loop(RedEmit& e,
     int k = e.next_uid();
     std::vector<std::string> names;
     for(size_t i = 0; i < init.size(); ++i)
-        names.push_back("racc" + std::to_string(k) + "_" + std::to_string(i));
+        names.push_back("racc" + std::to_string(k) + "v" + std::to_string(i));
     std::vector<rocke_iter_arg_t> args(init.size());
     for(size_t i = 0; i < init.size(); ++i)
     {

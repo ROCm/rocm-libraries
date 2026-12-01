@@ -273,7 +273,7 @@ std::vector<V*> unary_looped(Emit& e, const std::vector<V*>& vs, V* code)
         V* opaque = aop != nullptr ? aop->results[0] : nullptr;
         std::vector<std::string> names;
         for(int i = 0; i < n; ++i)
-            names.push_back("u" + std::to_string(k) + "_" + std::to_string(i));
+            names.push_back("u" + std::to_string(k) + "v" + std::to_string(i));
         std::vector<rocke_iter_arg_t> args(n);
         for(int i = 0; i < n; ++i)
         {
