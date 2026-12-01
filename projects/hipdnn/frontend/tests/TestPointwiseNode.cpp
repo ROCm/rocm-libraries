@@ -39,7 +39,6 @@ template <typename CheckerFunc>
 std::vector<PointwiseMode> getPointwiseModesByChecker(CheckerFunc checker)
 {
     std::vector<PointwiseMode> modes;
-    // Iterate through all possible PointwiseMode values and check if they match the criteria
     for(int i = static_cast<int>(PointwiseMode::NOT_SET);
         i < static_cast<int>(K_POINTWISE_MODE_COUNT);
         ++i)
@@ -53,7 +52,6 @@ std::vector<PointwiseMode> getPointwiseModesByChecker(CheckerFunc checker)
     return modes;
 }
 
-// Helper functions that use the generic function with specific checkers
 std::vector<PointwiseMode> getUnaryPointwiseModes()
 {
     return getPointwiseModesByChecker(isUnaryPointwiseMode);
@@ -71,7 +69,6 @@ std::vector<PointwiseMode> getTernaryPointwiseModes()
 }
 }
 
-// Parameterized test for unary operations
 class TestPointwiseNodeUnaryOps : public ::testing::TestWithParam<PointwiseMode>
 {
 protected:
@@ -141,12 +138,10 @@ TEST_P(TestPointwiseNodeUnaryOps, ValidWithSurplusSecondAndThirdInputs)
                                          << " should accept surplus second and third inputs";
 }
 
-// Instantiate test suite with all unary operations from Types.hpp
 INSTANTIATE_TEST_SUITE_P(,
                          TestPointwiseNodeUnaryOps,
                          ::testing::ValuesIn(getUnaryPointwiseModes()));
 
-// Parameterized test for binary operations
 class TestPointwiseNodeBinaryOps : public ::testing::TestWithParam<PointwiseMode>
 {
 protected:
@@ -223,12 +218,10 @@ TEST_P(TestPointwiseNodeBinaryOps, ValidWithSurplusThirdInput)
         << "Binary operation " << static_cast<int>(_mode) << " should accept a surplus third input";
 }
 
-// Instantiate test suite with all binary operations from Types.hpp
 INSTANTIATE_TEST_SUITE_P(,
                          TestPointwiseNodeBinaryOps,
                          ::testing::ValuesIn(getBinaryPointwiseModes()));
 
-// Parameterized test for ternary operations
 class TestPointwiseNodeTernaryOps : public ::testing::TestWithParam<PointwiseMode>
 {
 protected:
@@ -312,14 +305,12 @@ TEST_P(TestPointwiseNodeTernaryOps, ValidWithThreeInputs)
         << "Ternary operation " << static_cast<int>(_mode) << " should be valid with three inputs";
 }
 
-// Instantiate test suite with all ternary operations from Types.hpp
 INSTANTIATE_TEST_SUITE_P(,
                          TestPointwiseNodeTernaryOps,
                          ::testing::ValuesIn(getTernaryPointwiseModes()));
 
 namespace
 {
-// A pointwise node for `mode` whose inputs match the mode's operand count, with valid shapes.
 PointwiseNode makeNodeWithModeOperands(PointwiseMode mode)
 {
     PointwiseAttributes attributes;
@@ -427,7 +418,6 @@ TEST(TestPointwiseNode, BroadcastableDimsValid)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
 
-    // Input0: [1, 3, 1, 4] - broadcastable to output
     const auto inputTensor0 = attributes.get_input_0();
     inputTensor0->set_uid(1)
         .set_name("InputTensor0")
@@ -435,7 +425,6 @@ TEST(TestPointwiseNode, BroadcastableDimsValid)
         .set_dim({1, 3, 1, 4})
         .set_stride({12, 4, 4, 1});
 
-    // Input1: [2, 1, 5, 1] - broadcastable to output
     const auto inputTensor1 = attributes.get_input_1();
     inputTensor1->set_uid(2)
         .set_name("InputTensor1")
@@ -443,7 +432,6 @@ TEST(TestPointwiseNode, BroadcastableDimsValid)
         .set_dim({2, 1, 5, 1})
         .set_stride({5, 5, 1, 1});
 
-    // Output: [2, 3, 5, 4] - common broadcast shape
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(3)
         .set_name("OutputTensor")
@@ -464,7 +452,6 @@ TEST(TestPointwiseNode, StrideInferenceFailsWithMismatchedDims)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    // Input: [2, 3, 4] with strides
     const auto inputTensor = attributes.get_input_0();
     inputTensor->set_uid(1)
         .set_name("InputTensor")
@@ -472,7 +459,6 @@ TEST(TestPointwiseNode, StrideInferenceFailsWithMismatchedDims)
         .set_dim({2, 3, 4})
         .set_stride({12, 4, 1});
 
-    // Output: [5, 6, 7] - completely different dims, no stride set
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(2)
         .set_name("OutputTensor")
@@ -493,7 +479,6 @@ TEST(TestPointwiseNode, InferDimsAndStridesFromSingleInput)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::RELU_FWD);
 
-    // Input with dims and strides
     const auto inputTensor = attributes.get_input_0();
     inputTensor->set_uid(1)
         .set_name("InputTensor")
@@ -501,7 +486,6 @@ TEST(TestPointwiseNode, InferDimsAndStridesFromSingleInput)
         .set_dim({2, 3, 4})
         .set_stride({12, 4, 1});
 
-    // Output with no dims or strides - should be inferred
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(2).set_name("OutputTensor").set_data_type(DataType::FLOAT);
 
@@ -511,7 +495,6 @@ TEST(TestPointwiseNode, InferDimsAndStridesFromSingleInput)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Check that dims and strides were inferred
     EXPECT_EQ(outputTensor->get_dim(), (std::vector<int64_t>{2, 3, 4}));
     EXPECT_EQ(outputTensor->get_stride(), (std::vector<int64_t>{12, 4, 1}));
 }
@@ -524,7 +507,6 @@ TEST(TestPointwiseNode, BroadcastTwoInputsWithMismatchedDims)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
 
-    // Input0: [1, 3, 1] - smaller shape
     const auto inputTensor0 = attributes.get_input_0();
     inputTensor0->set_uid(1)
         .set_name("InputTensor0")
@@ -532,7 +514,6 @@ TEST(TestPointwiseNode, BroadcastTwoInputsWithMismatchedDims)
         .set_dim({1, 3, 1})
         .set_stride({3, 1, 1});
 
-    // Input1: [2, 1, 4] - different shape
     const auto inputTensor1 = attributes.get_input_1();
     inputTensor1->set_uid(2)
         .set_name("InputTensor1")
@@ -540,7 +521,6 @@ TEST(TestPointwiseNode, BroadcastTwoInputsWithMismatchedDims)
         .set_dim({2, 1, 4})
         .set_stride({4, 4, 1});
 
-    // Output: [2, 3, 4] - matches the broadcast result
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(3)
         .set_name("OutputTensor")
@@ -563,7 +543,6 @@ TEST(TestPointwiseNode, InferCommonShapeFromMultipleInputs)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
 
-    // Input0: [2, 3, 4]
     const auto inputTensor0 = attributes.get_input_0();
     inputTensor0->set_uid(1)
         .set_name("InputTensor0")
@@ -571,7 +550,6 @@ TEST(TestPointwiseNode, InferCommonShapeFromMultipleInputs)
         .set_dim({2, 3, 4})
         .set_stride({3, 1, 1});
 
-    // Input1: [2, 1, 4]
     const auto inputTensor1 = attributes.get_input_1();
     inputTensor1->set_uid(2)
         .set_name("InputTensor1")
@@ -579,8 +557,6 @@ TEST(TestPointwiseNode, InferCommonShapeFromMultipleInputs)
         .set_dim({2, 1, 4})
         .set_stride({4, 4, 1});
 
-    // Output with no dims - should be inferred as [2, 3, 4]
-    // strides not set, should be inferred as [3, 1, 1]
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(3).set_name("OutputTensor").set_data_type(DataType::FLOAT);
 
@@ -590,7 +566,6 @@ TEST(TestPointwiseNode, InferCommonShapeFromMultipleInputs)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Check that common shape was inferred correctly
     EXPECT_EQ(outputTensor->get_dim(), (std::vector<int64_t>{2, 3, 4}));
     EXPECT_EQ(outputTensor->get_stride(), (std::vector<int64_t>{3, 1, 1}));
 }
@@ -603,7 +578,6 @@ TEST(TestPointwiseNode, ScalarBroadcast)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
 
-    // Input0: scalar [1]
     const auto inputTensor0 = attributes.get_input_0();
     inputTensor0->set_uid(1)
         .set_name("ScalarInput")
@@ -611,7 +585,6 @@ TEST(TestPointwiseNode, ScalarBroadcast)
         .set_dim({1})
         .set_stride({1});
 
-    // Input1: [2, 3, 4]
     const auto inputTensor1 = attributes.get_input_1();
     inputTensor1->set_uid(2)
         .set_name("TensorInput")
@@ -619,7 +592,6 @@ TEST(TestPointwiseNode, ScalarBroadcast)
         .set_dim({2, 3, 4})
         .set_stride({12, 4, 1});
 
-    // Output: [2, 3, 4]
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(3)
         .set_name("OutputTensor")
@@ -642,7 +614,6 @@ TEST(TestPointwiseNode, BroadcastWithFewerDimensions)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
 
-    // Input0: [3, 4] - can broadcast to [2, 3, 4]
     const auto inputTensor0 = attributes.get_input_0();
     inputTensor0->set_uid(1)
         .set_name("InputTensor0")
@@ -650,7 +621,6 @@ TEST(TestPointwiseNode, BroadcastWithFewerDimensions)
         .set_dim({3, 4})
         .set_stride({4, 1});
 
-    // Input1: [4] - can broadcast to [2, 3, 4]
     const auto inputTensor1 = attributes.get_input_1();
     inputTensor1->set_uid(2)
         .set_name("InputTensor1")
@@ -658,7 +628,6 @@ TEST(TestPointwiseNode, BroadcastWithFewerDimensions)
         .set_dim({4})
         .set_stride({1});
 
-    // Output: [2, 3, 4]
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(3)
         .set_name("OutputTensor")
@@ -681,7 +650,6 @@ TEST(TestPointwiseNode, NonBroadcastableDimensionsError)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
 
-    // Input0: [2, 3, 4] - NOT broadcastable to output [2, 5, 4]
     const auto inputTensor0 = attributes.get_input_0();
     inputTensor0->set_uid(1)
         .set_name("InputTensor0")
@@ -689,7 +657,6 @@ TEST(TestPointwiseNode, NonBroadcastableDimensionsError)
         .set_dim({2, 3, 4})
         .set_stride({12, 4, 1});
 
-    // Input1: [2, 5, 4] - matches output
     const auto inputTensor1 = attributes.get_input_1();
     inputTensor1->set_uid(2)
         .set_name("InputTensor1")
@@ -697,7 +664,6 @@ TEST(TestPointwiseNode, NonBroadcastableDimensionsError)
         .set_dim({2, 5, 4})
         .set_stride({20, 4, 1});
 
-    // Output: [2, 5, 4]
     const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(3)
         .set_name("OutputTensor")
@@ -718,7 +684,6 @@ TEST(TestPointwiseNode, MultipleOutputsError)
     attributes.set_input_0(std::make_shared<TensorAttributes>());
     attributes.set_output_0(std::make_shared<TensorAttributes>());
 
-    // Manually add a second output
     attributes.outputs[static_cast<PointwiseAttributes::OutputNames>(2)]
         = std::make_shared<TensorAttributes>();
 
@@ -734,7 +699,6 @@ TEST(TestPointwiseNode, MultipleOutputsError)
 TEST(TestPointwiseNode, NullInputTensorPreValidation)
 {
     PointwiseAttributes attributes;
-    // Set input_0 to nullptr explicitly
     attributes.inputs[PointwiseAttributes::InputNames::IN_0] = nullptr;
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::RELU_FWD);
@@ -757,7 +721,6 @@ TEST(TestPointwiseNode, NullInputAmongMultipleInputsPreValidation)
 {
     PointwiseAttributes attributes;
     attributes.set_input_0(std::make_shared<TensorAttributes>());
-    // Set input_1 to nullptr
     attributes.inputs[PointwiseAttributes::InputNames::IN_1] = nullptr;
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);
@@ -786,7 +749,6 @@ TEST(TestPointwiseNode, NullInputAmongMultipleInputsPreValidation)
 TEST(TestPointwiseNode, NullInputTensorInferProperties)
 {
     PointwiseAttributes attributes;
-    // Set input_0 to nullptr
     attributes.inputs[PointwiseAttributes::InputNames::IN_0] = nullptr;
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::RELU_FWD);
@@ -806,7 +768,6 @@ TEST(TestPointwiseNode, NullInputAmongMultipleInferProperties)
     PointwiseAttributes attributes;
     attributes.set_input_0(std::make_shared<TensorAttributes>());
     attributes.set_input_1(std::make_shared<TensorAttributes>());
-    // Set input_2 to nullptr
     attributes.inputs[PointwiseAttributes::InputNames::IN_2] = nullptr;
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::BINARY_SELECT);
@@ -839,7 +800,6 @@ TEST(TestPointwiseNode, NullSecondInputInferProperties)
 {
     PointwiseAttributes attributes;
     attributes.set_input_0(std::make_shared<TensorAttributes>());
-    // Manually add nullptr as second input
     attributes.inputs[PointwiseAttributes::InputNames::IN_1] = nullptr;
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(PointwiseMode::ADD);

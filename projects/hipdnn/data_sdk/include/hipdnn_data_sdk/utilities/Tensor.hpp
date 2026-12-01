@@ -78,13 +78,11 @@ inline std::ostream& operator<<(std::ostream& os, const TensorLayout& layout)
 
 // NOLINTBEGIN(portability-template-virtual-member-function)
 
-// Helper to check if all types in a parameter pack satisfy a predicate
 template <template <typename> class Predicate, typename... Ts>
 struct AllOfTypes : std::conjunction<Predicate<Ts>...>
 {
 };
 
-// Forward declarations
 class ITensor;
 
 /**
@@ -200,7 +198,6 @@ template <bool IsConst = false>
 class ITensorIterator
 {
 public:
-    // forward declarations
     struct LinearIndex;
     struct CompositeIndex;
     struct RaggedCompositeIndex;
@@ -367,7 +364,6 @@ public:
                 indices[dimIdx] = 0;
             }
 
-            //set 1 past end.
             indices[0] = dims[0];
             return *this;
         }

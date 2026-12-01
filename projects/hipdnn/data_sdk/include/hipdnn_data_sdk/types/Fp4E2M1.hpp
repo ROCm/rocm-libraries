@@ -14,7 +14,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// Forward declarations for cross-type conversions
 // NOLINTBEGIN(readability-identifier-naming) - lowercase to match type definitions
 enum class Bfloat16RoundingMode;
 template <Bfloat16RoundingMode>
@@ -24,15 +23,6 @@ struct half;
 
 namespace detail
 {
-
-// ============================================================================
-// FP4 E2M1 (OCP MX Format) Bit Layout Constants
-// ============================================================================
-// See fp4_e2m1 struct documentation for full format specification.
-//
-// Bit layout: [S|EE|M]
-//              3 2 1 0
-// ============================================================================
 
 /// Sign bit mask (bit 3)
 constexpr uint8_t FP4_E2M1_SIGN_MASK = 0x08;
@@ -54,10 +44,6 @@ constexpr int FP4_E2M1_EXP_BITS = 2;
 
 /// Number of mantissa bits
 constexpr int FP4_E2M1_MANT_BITS = 1;
-
-// ============================================================================
-// FP4 E2M1 Special Values (bit patterns)
-// ============================================================================
 
 /// Positive zero
 constexpr uint8_t FP4_E2M1_POS_ZERO = 0x00;
@@ -86,12 +72,9 @@ constexpr uint8_t FP4_E2M1_ROUND_ERROR = 0x01;
 /// Rounding threshold for round-to-nearest-even (midpoint of 22-bit remainder)
 constexpr uint32_t FP4_E2M1_ROUND_THRESHOLD = 0x200000;
 
-// Convert float to FP4 E2M1 bits (OCP MX format: 1 sign, 2 exponent, 1 mantissa)
-// Range: +/- 6, no infinity (saturates to max), no NaN (returns zero)
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline uint8_t float_to_fp4_e2m1_bits(float f) noexcept
 {
-    // Handle special values first using std library functions
     if(std::isnan(f))
     {
         // Per OCP MX Specification v1.0, conversion from NaN is implementation-defined.
@@ -101,54 +84,45 @@ inline uint8_t float_to_fp4_e2m1_bits(float f) noexcept
 
     if(std::isinf(f))
     {
-        // E2M1 has no infinity - saturate to max
         return std::signbit(f) ? FP4_E2M1_LOWEST : FP4_E2M1_MAX;
     }
 
     uint32_t bits;
     std::memcpy(&bits, &f, sizeof(float));
 
-    const uint32_t sign = (bits >> 28) & FP4_E2M1_SIGN_MASK; // Extract sign to bit 3
+    const uint32_t sign = (bits >> 28) & FP4_E2M1_SIGN_MASK;
     const uint32_t fp32Exp = (bits >> 23) & 0xFF;
-    // Rebias from float (127) to E2M1 (1)
     int32_t exp = static_cast<int32_t>(fp32Exp) - 127 + FP4_E2M1_EXP_BIAS;
     uint32_t mant = bits & 0x007FFFFF;
 
-    // Handle overflow
     if(exp > 3)
     {
-        return static_cast<uint8_t>(sign | FP4_E2M1_ABS_MASK); // Saturate to max finite value
+        return static_cast<uint8_t>(sign | FP4_E2M1_ABS_MASK);
     }
 
-    // Handle zero
     if(fp32Exp == 0 && mant == 0)
     {
-        return static_cast<uint8_t>(sign); // Signed zero
+        return static_cast<uint8_t>(sign);
     }
 
-    // Handle inputs in the subnormal/underflow range (may round up to normal)
     if(exp <= 0)
     {
-        mant |= 0x00800000; // Add implicit 1
-        const auto shift = static_cast<uint32_t>(1 - exp + 22); // 23 - 1 = 22 bits to shift
+        mant |= 0x00800000;
+        const auto shift = static_cast<uint32_t>(1 - exp + 22);
         if(shift > 24)
         {
-            return static_cast<uint8_t>(sign); // Too small, return zero
+            return static_cast<uint8_t>(sign);
         }
 
-        // Apply round-to-nearest-even for subnormal results
         const uint32_t halfPoint = 1u << (shift - 1);
         const uint32_t remainder = mant & ((1u << shift) - 1);
         mant >>= shift;
 
-        // Round to nearest even: round up if above midpoint, or at midpoint with odd result
         if(remainder > halfPoint || (remainder == halfPoint && ((mant & 1) != 0)))
         {
             mant++;
-            // Check if rounding caused carry into normal range
             if(mant > FP4_E2M1_MANT_MASK)
             {
-                // Promoted to smallest normal: exp=1, mant=0 -> value 1.0
                 return static_cast<uint8_t>(sign | FP4_E2M1_MIN_NORMAL);
             }
         }
@@ -156,11 +130,9 @@ inline uint8_t float_to_fp4_e2m1_bits(float f) noexcept
         return static_cast<uint8_t>(sign | (mant & FP4_E2M1_MANT_MASK));
     }
 
-    // Normal case: shift mantissa from 23 bits to 1 bit with rounding
     uint32_t fp4Mant = (mant >> 22) & FP4_E2M1_MANT_MASK;
     const uint32_t remainder = mant & 0x003FFFFF;
 
-    // Round to nearest even
     if(remainder > FP4_E2M1_ROUND_THRESHOLD
        || (remainder == FP4_E2M1_ROUND_THRESHOLD && ((fp4Mant & 1) != 0)))
     {
@@ -179,7 +151,6 @@ inline uint8_t float_to_fp4_e2m1_bits(float f) noexcept
     return static_cast<uint8_t>(sign | (static_cast<uint32_t>(exp) << 1) | fp4Mant);
 }
 
-// Convert FP4 E2M1 bits to float using lookup table
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline float fp4_e2m1_bits_to_float(uint8_t bits) noexcept
 {
@@ -243,44 +214,36 @@ struct fp4_e2m1
     /// Raw bit representation of the FP4 E2M1 value.
     uint8_t data;
 
-    // Default constructor - value-initialized to zero for constexpr support
     constexpr fp4_e2m1() noexcept
         : data(0)
     {
     }
 
-    // Copy/move constructors - implicit
     fp4_e2m1(const fp4_e2m1&) = default;
     fp4_e2m1(fp4_e2m1&&) noexcept = default;
     fp4_e2m1& operator=(const fp4_e2m1&) = default;
     fp4_e2m1& operator=(fp4_e2m1&&) noexcept = default;
 
-    // EXPLICIT constructor from float
     explicit fp4_e2m1(float f) noexcept
         : data(detail::float_to_fp4_e2m1_bits(f))
     {
     }
 
-    // EXPLICIT constructor from double (via float)
     explicit fp4_e2m1(double d) noexcept
         : fp4_e2m1(static_cast<float>(d))
     {
     }
 
-    // EXPLICIT constructor from integral types
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
     explicit fp4_e2m1(T value) noexcept
         : fp4_e2m1(static_cast<float>(value))
     {
     }
 
-    // EXPLICIT constructors from other custom types (via float)
-    // These are defined out-of-line in cross_types.hpp
     template <Bfloat16RoundingMode M>
     inline explicit fp4_e2m1(bfloat16_t<M> b) noexcept;
     inline explicit fp4_e2m1(half h) noexcept;
 
-    // Factory for raw bits
     // NOLINTNEXTLINE(readability-identifier-naming)
     static constexpr fp4_e2m1 from_bits(uint8_t bits) noexcept
     {
@@ -289,38 +252,32 @@ struct fp4_e2m1
         return val;
     }
 
-    // EXPLICIT conversion to float
     explicit operator float() const noexcept
     {
         return detail::fp4_e2m1_bits_to_float(data);
     }
 
-    // EXPLICIT conversion to double
     explicit operator double() const noexcept
     {
         return static_cast<double>(detail::fp4_e2m1_bits_to_float(data));
     }
 
-    // Unary negation - flip sign bit
     fp4_e2m1 operator-() const noexcept
     {
         return from_bits(data ^ detail::FP4_E2M1_SIGN_MASK);
     }
 
-    // Unary plus
     fp4_e2m1 operator+() const noexcept
     {
         return *this;
     }
 
-    // Stream output
     friend std::ostream& operator<<(std::ostream& os, fp4_e2m1 val)
     {
         return os << static_cast<float>(val);
     }
 };
 
-// Static assertions for type properties
 static_assert(sizeof(fp4_e2m1) == sizeof(uint8_t), "fp4_e2m1 must be 1 byte");
 static_assert(std::is_trivially_copyable_v<fp4_e2m1>, "fp4_e2m1 must be trivially copyable");
 static_assert(std::is_standard_layout_v<fp4_e2m1>, "fp4_e2m1 must be standard layout");
@@ -328,29 +285,19 @@ static_assert(std::is_default_constructible_v<fp4_e2m1>, "fp4_e2m1 must be defau
 static_assert(std::is_copy_constructible_v<fp4_e2m1>, "fp4_e2m1 must be copy constructible");
 static_assert(std::is_move_constructible_v<fp4_e2m1>, "fp4_e2m1 must be move constructible");
 
-// User-defined literal
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline fp4_e2m1 operator""_e2m1(long double val)
 {
     return fp4_e2m1(static_cast<float>(val));
 }
 
-// ============================================================================
-// Math functions for fp4_e2m1 (in hipdnn_data_sdk::types namespace)
-// ============================================================================
-// These are defined in our namespace to enable ADL (Argument Dependent Lookup).
-// Use unqualified calls like: isnan(x), isinf(x), etc.
-// ============================================================================
-
 inline bool isnan(fp4_e2m1 /*x*/)
 {
-    // FP4 E2M1 has no NaN representation
     return false;
 }
 
 inline bool isinf(fp4_e2m1 /*x*/)
 {
-    // FP4 E2M1 has no infinity representation
     return false;
 }
 
@@ -361,13 +308,8 @@ inline bool signbit(fp4_e2m1 x)
 
 inline bool isfinite(fp4_e2m1 /*x*/)
 {
-    // All FP4 E2M1 values are finite (no NaN or Inf)
     return true;
 }
-
-// ============================================================================
-// Packed FP4 E2M1 Storage Type (2 values per byte)
-// ============================================================================
 
 /**
  * @brief Packed storage type for 2 FP4 E2M1 values in a single byte
@@ -388,53 +330,43 @@ struct fp4x2_e2m1
     /// Raw bit representation storing 2 packed FP4 values.
     uint8_t data;
 
-    // Default constructor - both elements zero
     constexpr fp4x2_e2m1() noexcept
         : data(0)
     {
     }
 
-    // Copy/move constructors - implicit
     fp4x2_e2m1(const fp4x2_e2m1&) = default;
     fp4x2_e2m1(fp4x2_e2m1&&) noexcept = default;
     fp4x2_e2m1& operator=(const fp4x2_e2m1&) = default;
     fp4x2_e2m1& operator=(fp4x2_e2m1&&) noexcept = default;
 
-    // Single value constructor - lo = val, hi = zero
     constexpr explicit fp4x2_e2m1(fp4_e2m1 lo) noexcept
         : data(lo.data & 0x0F)
     {
     }
 
-    // Two values constructor
     constexpr fp4x2_e2m1(fp4_e2m1 lo, fp4_e2m1 hi) noexcept
         : data(static_cast<uint8_t>((lo.data & 0x0F) | ((hi.data & 0x0F) << 4)))
     {
     }
 
-    // Get lo element (low nibble)
     constexpr fp4_e2m1 lo() const noexcept
     {
         return fp4_e2m1::from_bits(data & 0x0F);
     }
 
-    // Get hi element (high nibble)
     constexpr fp4_e2m1 hi() const noexcept
     {
         return fp4_e2m1::from_bits((data >> 4) & 0x0F);
     }
 };
 
-// Static assertions for packed type properties
 static_assert(sizeof(fp4x2_e2m1) == sizeof(uint8_t), "fp4x2_e2m1 must be 1 byte");
 static_assert(std::is_trivially_copyable_v<fp4x2_e2m1>, "fp4x2_e2m1 must be trivially copyable");
 static_assert(std::is_standard_layout_v<fp4x2_e2m1>, "fp4x2_e2m1 must be standard layout");
 
 } // namespace hipdnn_data_sdk::types
 
-// ============================================================================
-// std::numeric_limits specialization for fp4_e2m1 (single value type)
-// ============================================================================
 // NOLINTBEGIN(readability-identifier-naming) - standard library names must match exactly
 template <>
 class std::numeric_limits<hipdnn_data_sdk::types::fp4_e2m1>
@@ -466,35 +398,30 @@ public:
 
     static constexpr hipdnn_data_sdk::types::fp4_e2m1 min() noexcept
     {
-        // Minimum positive normal value: 1.0
         return hipdnn_data_sdk::types::fp4_e2m1::from_bits(
             hipdnn_data_sdk::types::detail::FP4_E2M1_MIN_NORMAL);
     }
 
     static constexpr hipdnn_data_sdk::types::fp4_e2m1 lowest() noexcept
     {
-        // Most negative finite value: -6.0
         return hipdnn_data_sdk::types::fp4_e2m1::from_bits(
             hipdnn_data_sdk::types::detail::FP4_E2M1_LOWEST);
     }
 
     static constexpr hipdnn_data_sdk::types::fp4_e2m1 max() noexcept
     {
-        // Maximum positive finite value: 6.0
         return hipdnn_data_sdk::types::fp4_e2m1::from_bits(
             hipdnn_data_sdk::types::detail::FP4_E2M1_MAX);
     }
 
     static constexpr hipdnn_data_sdk::types::fp4_e2m1 epsilon() noexcept
     {
-        // Epsilon: 0.5 (smallest difference at 1.0)
         return hipdnn_data_sdk::types::fp4_e2m1::from_bits(
             hipdnn_data_sdk::types::detail::FP4_E2M1_EPSILON);
     }
 
     static constexpr hipdnn_data_sdk::types::fp4_e2m1 round_error() noexcept
     {
-        // Round error: 0.5
         return hipdnn_data_sdk::types::fp4_e2m1::from_bits(
             hipdnn_data_sdk::types::detail::FP4_E2M1_ROUND_ERROR);
     }
@@ -523,7 +450,6 @@ public:
 
     static constexpr hipdnn_data_sdk::types::fp4_e2m1 denorm_min() noexcept
     {
-        // Minimum positive subnormal value: 0.5
         return hipdnn_data_sdk::types::fp4_e2m1::from_bits(
             hipdnn_data_sdk::types::detail::FP4_E2M1_DENORM_MIN);
     }

@@ -67,7 +67,6 @@ public:
                     "ResampleFwdNode missing output Index when index generation requested"};
         }
 
-        // Validate tensor ranks if dimensions are already set
         const auto x = attributes.get_x();
         if(!x->get_dim().empty() && x->get_dim().size() < 3)
         {
@@ -122,7 +121,6 @@ public:
 
         auto yDims = y->get_dim();
 
-        // Infer output dimensions if not set
         if(yDims.empty())
         {
             auto& xDims = x->get_dim();
@@ -149,8 +147,8 @@ public:
                                                              postPadding));
 
             yDims.resize(xDims.size());
-            yDims[0] = xDims[0]; // N (batch)
-            yDims[1] = xDims[1]; // C (channels preserved)
+            yDims[0] = xDims[0];
+            yDims[1] = xDims[1];
 
             // Calculate spatial dimensions with truncating division, as cuDNN does: a window
             // wider than the padded input by less than the stride still yields one element
@@ -188,7 +186,6 @@ public:
             y->set_dim(yDims);
         }
 
-        // Infer output strides if not set
         if(y->get_stride().empty())
         {
             auto& xStrides = x->get_stride();

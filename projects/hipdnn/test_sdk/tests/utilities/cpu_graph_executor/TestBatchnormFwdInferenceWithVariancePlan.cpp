@@ -262,20 +262,16 @@ TEST(TestBatchnormFwdInferenceWithVariancePlan, PlanBuilderMapContainsExpectedKe
 {
     auto planBuilders = BatchnormFwdInferenceWithVarianceSignatureKey::getPlanBuilders();
 
-    // Verify we have builders for common type combinations
     EXPECT_GT(planBuilders.size(), 0);
 
-    // FP32 case
     const BatchnormFwdInferenceWithVarianceSignatureKey fp32Key(
         DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
     EXPECT_TRUE(planBuilders.find(fp32Key) != planBuilders.end());
 
-    // FP16 case with FP32 params
     const BatchnormFwdInferenceWithVarianceSignatureKey fp16Key(
         DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::FLOAT);
     EXPECT_TRUE(planBuilders.find(fp16Key) != planBuilders.end());
 
-    // BFP16 case with FP32 params
     const BatchnormFwdInferenceWithVarianceSignatureKey bfp16Key(
         DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT);
     EXPECT_TRUE(planBuilders.find(bfp16Key) != planBuilders.end());
@@ -292,13 +288,10 @@ TEST(TestBatchnormFwdInferenceWithVariancePlan, SignatureKeyHashingWorks)
     const BatchnormFwdInferenceWithVarianceSignatureKey key3(
         DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::FLOAT);
 
-    // Same keys should be equal
     EXPECT_TRUE(key1 == key2);
     EXPECT_EQ(key1.hashSelf(), key2.hashSelf());
 
-    // Different keys should not be equal
     EXPECT_FALSE(key1 == key3);
-    // Hash collision is possible but unlikely for these specific cases
     EXPECT_NE(key1.hashSelf(), key3.hashSelf());
 }
 

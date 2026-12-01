@@ -24,7 +24,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr::detail
 {
-// ---- operator table -------------------------------------------------------
 // A row that names no implementation fails the static_assert below. Without
 // that check the operator would evaluate to null, which the language reads as
 // "unresolved", so a half-wired operator would silently make predicates

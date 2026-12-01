@@ -54,12 +54,11 @@ public:
                            indices);
         };
 
-        // Iterate all indices in parallel
         const auto parallelFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
             batchnormFwdInferenceFunc, x.dims());
         parallelFunc(std::thread::hardware_concurrency());
 
-        y.memory().markHostModified(); // Mark y memory as modified on host
+        y.memory().markHostModified();
     }
 
     // Uses raw variance from fwdTraining runningVariance. Computes invVariance=1/sqrt(var+eps).
@@ -93,7 +92,6 @@ public:
                 const auto varianceValue
                     = static_cast<ComputeDataType>(variance.getHostValue(0, cidx));
 
-                // Compute inv_variance = 1 / sqrt(variance + epsilon)
                 const auto invVarianceValue
                     = static_cast<ComputeDataType>(1.0)
                       / hipdnn_data_sdk::types::sqrt(varianceValue + epsilonCompute);
@@ -110,12 +108,11 @@ public:
                     indices);
             };
 
-        // Iterate all indices in parallel
         const auto parallelFunc = hipdnn_test_sdk::detail::makeParallelTensorFunctor(
             batchnormFwdInferenceWithVarianceFunc, x.dims());
         parallelFunc(std::thread::hardware_concurrency());
 
-        y.memory().markHostModified(); // Mark y memory as modified on host
+        y.memory().markHostModified();
     }
 
     template <class XDataType,
@@ -151,7 +148,6 @@ public:
         auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
         auto momentumCompute = static_cast<ComputeDataType>(momentum);
 
-        // Build dimensions for iteration: [batch, spatial...]
         std::vector<int64_t> batchAndSpatial = {x.dims()[0]};
         batchAndSpatial.insert(batchAndSpatial.end(), x.dims().begin() + 2, x.dims().end());
 
@@ -159,7 +155,6 @@ public:
             auto cidx = indices[0];
             auto meanAccum = static_cast<ComputeDataType>(0.0);
 
-            // Calculate the mean for this channel
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                     const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
@@ -186,7 +181,6 @@ public:
             auto invVar = static_cast<ComputeDataType>(1.0)
                           / hipdnn_data_sdk::types::sqrt(channelVariance + epsilonCompute);
 
-            // Apply normalization with scale and bias
             hipdnn_data_sdk::utilities::iterateAlongDimensions(
                 batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                     const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
@@ -201,7 +195,6 @@ public:
                         fullIndices);
                 });
 
-            // Save mean and inverse variance for backward pass if provided
             if(mean != nullptr)
             {
                 mean->setHostValue(static_cast<MeanVarianceDataType>(channelMean), 0, cidx);
@@ -212,7 +205,6 @@ public:
                 invVariance->setHostValue(static_cast<MeanVarianceDataType>(invVar), 0, cidx);
             }
 
-            // Update running statistics if all required tensors are provided
             if(prevRunningMean != nullptr && prevRunningVariance != nullptr
                && nextRunningMean != nullptr && nextRunningVariance != nullptr)
             {
@@ -236,7 +228,6 @@ public:
             }
         };
 
-        // Build dimensions for parallel iteration
         const auto nChannels = x.dims().at(1);
         const std::vector<int64_t> parallelDims = {nChannels};
 
@@ -244,7 +235,6 @@ public:
             batchnormFwdTrainingFunc, parallelDims);
         parallelFunc(std::thread::hardware_concurrency());
 
-        // Mark all modified tensors as host-modified
         y.memory().markHostModified();
 
         if(mean != nullptr)
@@ -302,8 +292,7 @@ public:
         auto nhwF = static_cast<ComputeDataType>(elementsPerChannel);
         auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
 
-        // Include batch dimension with spatial dimensions for iteration
-        std::vector<int64_t> batchAndSpatial = {x.dims()[0]}; // batch dimension
+        std::vector<int64_t> batchAndSpatial = {x.dims()[0]};
         batchAndSpatial.insert(batchAndSpatial.end(), x.dims().begin() + 2, x.dims().end());
 
         const auto batchnormBwdFunc = [&](const std::vector<int64_t>& indices) {
@@ -312,12 +301,10 @@ public:
             ComputeDataType channelMean;
             ComputeDataType channelInvVariance;
 
-            // Compute mean and invVariance if either are not provided
             if(mean == nullptr || invVariance == nullptr)
             {
                 auto meanAccum = static_cast<ComputeDataType>(0.0);
 
-                // Calculate the mean for this channel.
                 hipdnn_data_sdk::utilities::iterateAlongDimensions(
                     batchAndSpatial, [&](const std::vector<int64_t>& batchSpatialIndices) {
                         const auto fullIndices = hipdnn_data_sdk::utilities::buildTensorIndices(
@@ -356,7 +343,6 @@ public:
 
             const auto channelScale = static_cast<ComputeDataType>(scale.getHostValue(0, cidx));
 
-            // Calculate dot product for (x - mean) * channelInvVariance * dy and ∑ dy for this channel
             auto dotProduct = static_cast<ComputeDataType>(0.0);
             auto sumDy = static_cast<ComputeDataType>(0.0);
 
@@ -400,7 +386,6 @@ public:
                 });
         };
 
-        // Build dimensions for parallel iteration - only channels
         const auto nChannels = x.dims().at(1);
         const std::vector<int64_t> parallelDims = {nChannels};
 
@@ -413,7 +398,6 @@ public:
         dbias.memory().markHostModified();
     }
 
-    // Backwards compatible overload for old function signature
     template <class DyDataType,
               class XDataType,
               class ScaleBiasDataType,
@@ -446,7 +430,7 @@ private:
             throw std::runtime_error("Tensor must have at least 2 dimensions (batch and channel).");
         }
 
-        int64_t elementsPerChannel = dims.at(0); // batch dimension
+        int64_t elementsPerChannel = dims.at(0);
         for(size_t i = 2; i < dims.size(); ++i)
         {
             elementsPerChannel *= dims.at(i);

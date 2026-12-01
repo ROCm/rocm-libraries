@@ -6,10 +6,6 @@
 
 using namespace hipdnn_frontend;
 
-// ============================================================================
-// Basic Knob Creation and Accessors Tests
-// ============================================================================
-
 TEST(TestKnob, TryCreateIntKnob)
 {
     auto [error, knob]
@@ -186,10 +182,6 @@ TEST(TestKnob, TryCreateRejectsStringDefaultNotInValidValues)
     (void)knob;
 }
 
-// ============================================================================
-// KnobSetting Tests
-// ============================================================================
-
 TEST(TestKnobSetting, CreateIntKnobSetting)
 {
     const KnobSetting setting("test.knob", 42);
@@ -239,7 +231,6 @@ TEST(TestKnobSetting, GetValueWrongType)
 {
     const KnobSetting setting("test.knob", 42);
 
-    // Try to get as wrong type
     auto wrongValue = std::get_if<double>(&setting.value());
     EXPECT_EQ(wrongValue, nullptr);
 
@@ -283,10 +274,6 @@ TEST(TestKnobSetting, InequalityDetectsDifferentValueType)
     EXPECT_TRUE(lhs != rhs);
 }
 
-// ============================================================================
-// Constraint Tests
-// ============================================================================
-
 TEST(TestKnobIntConstraint, ConstraintToString)
 {
     const hipdnn_frontend::IntConstraint constraint(0, 100, 1);
@@ -314,7 +301,6 @@ TEST(TestKnobIntConstraint, ConstraintWithValidValues)
 
     const std::string str = constraint->toString();
     EXPECT_NE(str.find("validValues"), std::string::npos);
-    // Values should be sorted in output
     EXPECT_NE(str.find("[1, 2, 4, 8, 16]"), std::string::npos);
 }
 
@@ -369,7 +355,6 @@ TEST(TestKnobStringConstraint, ConstraintWithValidValues)
     const std::string str = constraint->toString();
 
     EXPECT_NE(str.find("validValues"), std::string::npos);
-    // Check that values are quoted
     EXPECT_NE(str.find("\"option1\""), std::string::npos);
     EXPECT_NE(str.find("\"option2\""), std::string::npos);
     EXPECT_NE(str.find("\"option3\""), std::string::npos);
@@ -399,10 +384,6 @@ TEST(TestEmptyConstraint, KindReportsEmpty)
     EXPECT_EQ(constraint.kind(), hipdnn_frontend::ConstraintKind::EMPTY);
 }
 
-// ============================================================================
-// Validation Tests
-// ============================================================================
-
 TEST(TestKnob, ValidateIntKnobInRange)
 {
     auto [error, knob] = hipdnn_frontend::Knob::tryCreate(
@@ -410,17 +391,14 @@ TEST(TestKnob, ValidateIntKnobInRange)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Valid value
     const KnobSetting setting1(knob.knobId(), 50);
     auto err = knob.validate(setting1);
     EXPECT_EQ(err.code, ErrorCode::OK);
 
-    // Value at min boundary
     const KnobSetting setting2(knob.knobId(), 0);
     err = knob.validate(setting2);
     EXPECT_EQ(err.code, ErrorCode::OK);
 
-    // Value at max boundary
     const KnobSetting setting3(knob.knobId(), 100);
     err = knob.validate(setting3);
     EXPECT_EQ(err.code, ErrorCode::OK);
@@ -433,13 +411,11 @@ TEST(TestKnob, ValidateIntKnobOutOfRange)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Value below min
     const KnobSetting setting1(knob.knobId(), -1);
     auto err = knob.validate(setting1);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
     EXPECT_NE(err.err_msg.find("out of range"), std::string::npos);
 
-    // Value above max
     const KnobSetting setting2(knob.knobId(), 101);
     err = knob.validate(setting2);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
@@ -453,12 +429,10 @@ TEST(TestKnob, ValidateIntKnobWithStep)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Valid step values
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), 0)).code, ErrorCode::OK);
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), 10)).code, ErrorCode::OK);
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), 100)).code, ErrorCode::OK);
 
-    // Invalid step value
     const KnobSetting invalidSetting(knob.knobId(), 15);
     const auto err = knob.validate(invalidSetting);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
@@ -476,14 +450,12 @@ TEST(TestKnob, ValidateIntKnobWithValidValues)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Valid values
     for(const auto val : {1, 2, 4, 8, 16})
     {
         const KnobSetting setting(knob.knobId(), static_cast<int64_t>(val));
         EXPECT_EQ(knob.validate(setting).code, ErrorCode::OK);
     }
 
-    // Invalid value
     const KnobSetting invalidSetting(knob.knobId(), 3);
     const auto err = knob.validate(invalidSetting);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
@@ -528,14 +500,12 @@ TEST(TestKnob, ValidateStringKnobWithValidValues)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Valid values
     for(const auto& validVal : {"option1", "option2", "option3"})
     {
         const KnobSetting setting(knob.knobId(), std::string(validVal));
         EXPECT_EQ(knob.validate(setting).code, ErrorCode::OK);
     }
 
-    // Invalid value
     const KnobSetting invalidSetting(knob.knobId(), std::string("invalid"));
     const auto err = knob.validate(invalidSetting);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
@@ -553,14 +523,11 @@ TEST(TestKnob, ValidateStringKnobMaxLength)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Valid length
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), std::string("short"))).code, ErrorCode::OK);
 
-    // Exactly at max length
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), std::string("1234567890"))).code,
               ErrorCode::OK);
 
-    // Exceeds max length
     const KnobSetting invalidSetting(knob.knobId(), std::string("12345678901"));
     const auto err = knob.validate(invalidSetting);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
@@ -586,15 +553,10 @@ TEST(TestKnob, ValidateWrongValueType)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Pass a float value for an int knob
     const KnobSetting wrongType(knob.knobId(), 3.14);
     const auto err = knob.validate(wrongType);
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
 }
-
-// ============================================================================
-// toString Tests
-// ============================================================================
 
 TEST(TestKnob, ToStringIntKnob)
 {
@@ -694,22 +656,16 @@ TEST(TestKnob, GetDefaultValueWrongType)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Try to get default value as wrong type
     auto wrongDefault = std::get_if<double>(&knob.defaultValue());
     EXPECT_EQ(wrongDefault, nullptr);
 
     auto stringDefault = std::get_if<std::string>(&knob.defaultValue());
     EXPECT_EQ(stringDefault, nullptr);
 
-    // Correct type should work
     auto correctDefault = std::get_if<int64_t>(&knob.defaultValue());
     ASSERT_NE(correctDefault, nullptr);
     EXPECT_EQ(*correctDefault, 42);
 }
-
-// ============================================================================
-// Edge Cases
-// ============================================================================
 
 TEST(TestKnobSetting, EmptyStringValue)
 {
@@ -745,7 +701,7 @@ TEST(TestKnobSetting, ZeroValues)
 
 TEST(TestKnobSetting, LargeIntValue)
 {
-    const int64_t largeValue = 9223372036854775807LL; // INT64_MAX
+    const int64_t largeValue = 9223372036854775807LL;
     const KnobSetting setting("test.knob", largeValue);
 
     auto value = std::get_if<int64_t>(&setting.value());
@@ -773,10 +729,6 @@ TEST(TestKnobSetting, SpecialCharactersInString)
     EXPECT_EQ(*value, specialChars);
 }
 
-// ============================================================================
-// EmptyConstraint Tests
-// ============================================================================
-
 TEST(TestEmptyConstraint, ToString)
 {
     const hipdnn_frontend::EmptyConstraint constraint;
@@ -789,7 +741,6 @@ TEST(TestEmptyConstraint, ValidatesAnyIntValue)
 {
     const hipdnn_frontend::EmptyConstraint constraint;
 
-    // Any int value should be valid
     const KnobSetting setting1("test", static_cast<int64_t>(0));
     EXPECT_EQ(constraint.validateKnobSetting(setting1).code, ErrorCode::OK);
 
@@ -836,10 +787,8 @@ TEST(TestKnob, NoneConstraintCreatesEmptyConstraint)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Constraint should NOT be nullptr - should be EmptyConstraint
     ASSERT_NE(knob.constraint(), nullptr);
 
-    // Should be EmptyConstraint
     auto* emptyConstraint
         = dynamic_cast<const hipdnn_frontend::EmptyConstraint*>(knob.constraint());
     EXPECT_NE(emptyConstraint, nullptr)
@@ -864,7 +813,6 @@ TEST(TestKnob, UnconstrainedKnobValidatesAnyValue)
 
     ASSERT_EQ(error.code, ErrorCode::OK) << error.err_msg;
 
-    // Any int value should be valid for an unconstrained knob
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), static_cast<int64_t>(-999999))).code,
               ErrorCode::OK);
     EXPECT_EQ(knob.validate(KnobSetting(knob.knobId(), static_cast<int64_t>(0))).code,

@@ -146,7 +146,6 @@ public:
             hipdnn_plugin_sdk::throwIfNull(numEngines);
 
             const uint32_t engineCount = totalEngines();
-            // When maxEngines=0, return total count for discovery; otherwise return actual count
             *numEngines = (maxEngines == 0) ? engineCount : std::min(maxEngines, engineCount);
 
             if(maxEngines >= 1)
@@ -208,7 +207,6 @@ public:
             hipdnn_plugin_sdk::throwIfNull(numEngines);
 
             const uint32_t engineCount = totalEngines();
-            // When maxEngines=0, return total count for discovery; otherwise return actual count
             *numEngines = (maxEngines == 0) ? engineCount : std::min(maxEngines, engineCount);
 
             if(maxEngines >= 1)
@@ -248,7 +246,6 @@ public:
         });
     }
 
-    // Custom createExecutionContext that parses knob settings to detect priming mode.
     static hipdnnPluginStatus_t
         createExecutionContext(hipdnnEnginePluginHandle_t handle,
                                const hipdnnPluginConstData_t* engineConfig,
@@ -282,7 +279,6 @@ public:
             auto context = std::make_unique<HipdnnEnginePluginExecutionContext>();
             context->engineId = engineConfigWrapper.engineId();
 
-            // Detect benchmarking mode (global.benchmarking = 1)
             context->hasBenchmarkingKnobEnabled = benchmarkingKnobEnabled(engineConfigWrapper);
 
             *executionContext = context.release();
@@ -307,7 +303,6 @@ public:
         {
             const auto* ctx = static_cast<HipdnnEnginePluginExecutionContext*>(executionContext);
 
-            // AutotunePluginEngineFails: fails unconditionally
             if(ctx->engineId
                == hipdnn_tests::plugin_constants::engineId<AutotunePluginEngineFails>())
             {
@@ -318,7 +313,6 @@ public:
                 });
             }
 
-            // AutotunePluginEnginePrimingOnlyFails: fails only when benchmarking knob is enabled
             if(ctx->engineId
                == hipdnn_tests::plugin_constants::engineId<AutotunePluginEnginePrimingOnlyFails>())
             {
@@ -330,7 +324,6 @@ public:
                             "AutotunePluginEnginePrimingOnlyFails: priming execution failed");
                     });
                 }
-                // Normal execution succeeds - fall through to base implementation
             }
         }
 
@@ -416,9 +409,6 @@ public:
         });
     }
 
-    // Compiled (execution-plan) workspace size, keyed on the engine ID and benchmarking
-    // knob state stored im the execution context, allowing each engines to produce different
-    // behaviors needed for the varioius test scenarios.
     static hipdnnPluginStatus_t
         getWorkspaceSizeFromExecutionContext(hipdnnEnginePluginHandle_t handle,
                                              hipdnnEnginePluginExecutionContext_t executionContext,
@@ -451,7 +441,6 @@ public:
         });
     }
 
-    // Override to return knobs that support the autotune workflow
     static hipdnnPluginStatus_t getEngineDetails(hipdnnEnginePluginHandle_t handle,
                                                  int64_t engineId,
                                                  const hipdnnPluginConstData_t* opGraph,
@@ -509,30 +498,28 @@ public:
             }
             else if(engineId == engineA)
             {
-                // Engine A: global.benchmarking + test.autotune_variant knobs
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createIntKnob(
                     builder,
                     "global.benchmarking",
                     "Enable benchmarking mode for cache priming",
-                    0, // default value
-                    0, // min
-                    1, // max
-                    1, // step
-                    {})); // no explicit valid values
+                    0,
+                    0,
+                    1,
+                    1,
+                    {}));
 
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createIntKnob(
                     builder,
                     "test.autotune_variant",
                     "Test variant knob for autotune testing",
-                    0, // default value
-                    0, // min
-                    3, // max
-                    1, // step
-                    {})); // no explicit valid values
+                    0,
+                    0,
+                    3,
+                    1,
+                    {}));
             }
             else if(engineId == engineB)
             {
-                // Engine B: algorithm string knob
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createStringKnob(
                     builder,
                     "test.engine_b.algorithm",
@@ -540,7 +527,6 @@ public:
                     "direct",
                     {"direct", "winograd", "fft"}));
             }
-            // Engine C: no knobs (empty vector)
 
             const auto knobsVector = builder.CreateVector(knobOffsets);
             const auto newEngineDetails = hipdnn_flatbuffers_sdk::data_objects::CreateEngineDetails(
@@ -559,13 +545,11 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<AutotunePlugin>());
 }
 
-// Custom API registration that overrides enginePluginGetEngineDetails
 extern "C" {
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginGetName(const char** name)
 {
@@ -652,7 +636,6 @@ HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
         handle, opGraph, engineIds, maxEngines, numEngines);
 }
 
-// Override to use AutotunePlugin::getEngineDetails (returns knobs)
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginGetEngineDetails(hipdnnEnginePluginHandle_t handle,
                                        int64_t engineId,

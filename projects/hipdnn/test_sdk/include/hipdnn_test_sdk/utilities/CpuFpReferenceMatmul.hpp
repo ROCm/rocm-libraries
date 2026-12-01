@@ -16,7 +16,6 @@ namespace hipdnn_test_sdk::utilities
 class CpuFpReferenceMatmul
 {
 public:
-    // Check if this CPU implementation supports the given node configuration
     static bool isApplicable(const hipdnn_flatbuffers_sdk::data_objects::Node& node)
     {
         using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -30,15 +29,14 @@ public:
     {
         validateInput(a, b, c);
 
-        const auto& aDims = a.dims(); // [..., M, K]
-        const auto& bDims = b.dims(); // [..., K, N]
-        const auto& cDims = c.dims(); // [..., M, N]
+        const auto& aDims = a.dims();
+        const auto& bDims = b.dims();
+        const auto& cDims = c.dims();
 
         const auto rank = static_cast<int64_t>(cDims.size());
         const auto batchDims = rank - static_cast<int64_t>(K_BATCH_IDX);
 
         const auto matmulFunc = [&](const std::vector<int64_t>& indices) {
-            // C dims: [...batch..., M, N]
             const int64_t m = *(indices.rbegin() + K_M_IDX);
             const int64_t n = *(indices.rbegin() + K_N_IDX);
 
@@ -60,7 +58,6 @@ public:
                 bIndices[idx] = indices[idx] / bScale;
             }
 
-            // Set matrix indices from the last dimension to match the [..., M, K] and [..., K, N] shapes
             *(aIndices.rbegin() + K_M_IDX) = m;
             *(bIndices.rbegin() + K_N_IDX) = n;
 
@@ -91,7 +88,6 @@ public:
                                       const std::vector<int64_t>& bDims,
                                       const std::vector<int64_t>& cDims)
     {
-        // Needs to be rechecked as this is a public facing function
         if(!validateEqualRank(aDims, bDims, cDims) || !validateRank(aDims))
         {
             return false;
@@ -128,7 +124,6 @@ public:
                                         const std::vector<int64_t>& bDims,
                                         const std::vector<int64_t>& cDims)
     {
-        // Needs to be rechecked as this is a public facing function
         if(!validateEqualRank(aDims, bDims, cDims) || !validateRank(aDims))
         {
             return false;
@@ -165,7 +160,6 @@ private:
         const auto& bDims = b.dims();
         const auto& cDims = c.dims();
 
-        // Matmul node requires A and B have the same rank
         if(!validateEqualRank(aDims, bDims, cDims))
         {
             throw std::invalid_argument("Matmul expects A, B, and C to have the same rank (A rank="
@@ -191,7 +185,6 @@ private:
         }
     }
 
-    // Indexes for the matrix dimensions starting from the last dimension
     constexpr static size_t K_BATCH_IDX = 2;
     constexpr static size_t K_M_IDX = 1;
     constexpr static size_t K_K_IDX_A = 0;

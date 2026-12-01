@@ -40,11 +40,9 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<IncompatibleVersionPlugin>());
 }
 
-// Register all API functions
 REGISTER_TEST_PLUGIN_API()

@@ -29,11 +29,9 @@ struct BatchnormTrainParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& biasAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& yAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& epsilonAttributes,
-        // Optional mean/variance tensors
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* meanAttributes = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVarianceAttributes
         = nullptr,
-        // Optional running mean/variance tensors
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* momentumAttributes = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* prevRunningMeanAttributes
         = nullptr,
@@ -138,12 +136,10 @@ public:
         const auto shallowYTensor = createShallowTensor<OutputDataType>(
             _params.yTensor, variantPack.at(_params.yTensor.uid));
 
-        // Extract epsilon from pass-by-value tensor (cast to double)
         const double epsilon
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
 
-        // Optional batch statistics tensors
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>> mean;
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>> invVariance;
         hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* meanPtr = nullptr;
@@ -164,7 +160,6 @@ public:
             invVariancePtr = invVariance.get();
         }
 
-        // Optional momentum and running statistics tensors
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
             prevRunningMean;
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
@@ -180,7 +175,6 @@ public:
         hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningVariancePtr
             = nullptr;
 
-        // Extract momentum from pass-by-value tensor if present (cast to double)
         double momentumValue = 0.1;
         if(_params.momentumTensor.has_value())
         {
@@ -266,7 +260,6 @@ public:
             return false;
         }
 
-        // Check required tensors
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->bias_tensor_uid());
@@ -278,7 +271,6 @@ public:
         CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->bias_tensor_uid(), ScaleBiasDataTypeEnum);
         CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
 
-        // Optional batch statistics tensors
         if(nodeAttributes->mean_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid());
@@ -299,7 +291,6 @@ public:
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->momentum_tensor_uid());
         }
 
-        // Optional running mean/variance tensors
         if(nodeAttributes->prev_running_mean_tensor_uid())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->prev_running_mean_tensor_uid());

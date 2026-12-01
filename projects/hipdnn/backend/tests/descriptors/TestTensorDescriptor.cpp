@@ -63,10 +63,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -122,7 +118,7 @@ TEST_F(TestTensorDescriptor, FinalizeFailsDimsStridesMismatch)
 {
     const auto desc = getDescriptor();
     std::vector<int64_t> dims = {1, 3, 32, 32};
-    std::vector<int64_t> strides = {3072, 1024, 32}; // Only 3 elements
+    std::vector<int64_t> strides = {3072, 1024, 32};
     auto dataType = HIPDNN_DATA_FLOAT;
 
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -132,10 +128,6 @@ TEST_F(TestTensorDescriptor, FinalizeFailsDimsStridesMismatch)
     ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - UNIQUE_ID
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, SetAttributeUniqueId)
 {
     const auto desc = getDescriptor();
@@ -143,7 +135,6 @@ TEST_F(TestTensorDescriptor, SetAttributeUniqueId)
 
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &uid));
 
-    // Verify via getData()
     ASSERT_EQ(desc->getData().uid, 42);
 }
 
@@ -167,10 +158,6 @@ TEST_F(TestTensorDescriptor, SetAttributeUniqueIdWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - NAME
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, SetAttributeName)
 {
     const auto desc = getDescriptor();
@@ -191,10 +178,6 @@ TEST_F(TestTensorDescriptor, SetAttributeNameWrongType)
         desc->setAttribute(HIPDNN_ATTR_TENSOR_NAME_EXT, HIPDNN_TYPE_INT64, 4, name),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests - DATA_TYPE
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, SetAttributeDataType)
 {
@@ -227,10 +210,6 @@ TEST_F(TestTensorDescriptor, SetAttributeDataTypeWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - DIMENSIONS
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, SetAttributeDimensions)
 {
     const auto desc = getDescriptor();
@@ -257,10 +236,6 @@ TEST_F(TestTensorDescriptor, SetAttributeDimensionsWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - STRIDES
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, SetAttributeStrides)
 {
     const auto desc = getDescriptor();
@@ -286,10 +261,6 @@ TEST_F(TestTensorDescriptor, SetAttributeStridesWrongType)
         desc->setAttribute(HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_BOOLEAN, 4, strides.data()),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests - IS_VIRTUAL
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, SetAttributeIsVirtual)
 {
@@ -322,10 +293,6 @@ TEST_F(TestTensorDescriptor, SetAttributeIsVirtualWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, SetAttributeFailsNullPointer)
 {
     const auto desc = getDescriptor();
@@ -356,10 +323,6 @@ TEST_F(TestTensorDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - UNIQUE_ID
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, GetAttributeUniqueId)
 {
     const auto desc = getDescriptor();
@@ -376,10 +339,6 @@ TEST_F(TestTensorDescriptor, GetAttributeUniqueId)
     ASSERT_EQ(retrievedUid, 123);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Tests - NAME
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeName)
 {
@@ -412,14 +371,9 @@ TEST_F(TestTensorDescriptor, GetAttributeNamePartialCopy)
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_TENSOR_NAME_EXT, HIPDNN_TYPE_CHAR, 10, &elementCount, buffer.data()));
 
-    // Should copy 9 characters + null terminator within the 10-byte buffer
     ASSERT_EQ(elementCount, 10);
     ASSERT_STREQ(buffer.data(), "this_is_a");
 }
-
-// =============================================================================
-// GetAttribute Tests - DATA_TYPE
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeDataType)
 {
@@ -441,10 +395,6 @@ TEST_F(TestTensorDescriptor, GetAttributeDataType)
     ASSERT_EQ(retrievedType, HIPDNN_DATA_BFLOAT16);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Tests - DIMENSIONS
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeDimensions)
 {
@@ -473,15 +423,10 @@ TEST_F(TestTensorDescriptor, GetAttributeDimensionsPartialCopy)
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 2, &elementCount, dims.data()));
 
-    // Should only copy 2 elements
     ASSERT_EQ(elementCount, 2);
     ASSERT_EQ(dims[0], 1);
     ASSERT_EQ(dims[1], 3);
 }
-
-// =============================================================================
-// GetAttribute Tests - STRIDES
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeStrides)
 {
@@ -500,10 +445,6 @@ TEST_F(TestTensorDescriptor, GetAttributeStrides)
     ASSERT_EQ(strides[3], 1);
 }
 
-// =============================================================================
-// GetAttribute Tests - IS_VIRTUAL
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, GetAttributeIsVirtual)
 {
     const auto desc = getDescriptor();
@@ -520,10 +461,6 @@ TEST_F(TestTensorDescriptor, GetAttributeIsVirtual)
     ASSERT_EQ(retrievedVirtual, true);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -579,24 +516,15 @@ TEST_F(TestTensorDescriptor, GetAttributeQueryFailsNullElementCount)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// GetAttribute Tests - elementCount output with nullptr
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, GetAttributeElementCountNullable)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
     int64_t uid = 0;
-    // elementCount is nullptr - should still work
     ASSERT_NO_THROW(
         desc->getAttribute(HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, nullptr, &uid));
 }
-
-// =============================================================================
-// GetAttribute Tests - Two-Call Query Pattern
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeDimensionsQueryReturnsSize)
 {
@@ -663,13 +591,11 @@ TEST_F(TestTensorDescriptor, GetAttributeDimensionsQueryThenRetrieve)
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // First call: query the size
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 0, &elementCount, nullptr));
     ASSERT_EQ(elementCount, 4);
 
-    // Second call: retrieve the data
     std::vector<int64_t> dims(static_cast<size_t>(elementCount));
     int64_t retrievedCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS,
@@ -710,13 +636,11 @@ TEST_F(TestTensorDescriptor, GetAttributeNameQueryThenRetrieve)
     setRequiredAttributes();
     desc->finalize();
 
-    // First call: query the size
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_TENSOR_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &elementCount, nullptr));
     ASSERT_EQ(elementCount, static_cast<int64_t>(strlen("test_tensor") + 1));
 
-    // Second call: retrieve the data
     std::vector<char> buffer(static_cast<size_t>(elementCount));
     int64_t retrievedCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_TENSOR_NAME_EXT,
@@ -752,13 +676,11 @@ TEST_F(TestTensorDescriptor, GetAttributeValueFloat32QueryThenRetrieve)
     desc->setAttribute(HIPDNN_ATTR_TENSOR_VALUE_EXT, HIPDNN_TYPE_CHAR, sizeof(float), &setVal);
     desc->finalize();
 
-    // First call: query the size
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_TENSOR_VALUE_EXT, HIPDNN_TYPE_CHAR, 0, &elementCount, nullptr));
     ASSERT_EQ(elementCount, static_cast<int64_t>(sizeof(float)));
 
-    // Second call: retrieve the data
     float retrieved = 0.0f;
     int64_t retrievedCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -806,10 +728,6 @@ TEST_F(TestTensorDescriptor, IsByValueReturnsTrueWhenValueSet)
         HIPDNN_ATTR_TENSOR_IS_BY_VALUE, HIPDNN_TYPE_BOOLEAN, 1, &count, &isByValue));
     EXPECT_TRUE(isByValue);
 }
-
-// =============================================================================
-// SetAttribute Tests - VALUE (pass-by-value)
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, SetAttributeValueFloat32)
 {
@@ -900,7 +818,6 @@ TEST_F(TestTensorDescriptor, SetGetValueBoolean)
     ASSERT_NE(stored, nullptr);
     ASSERT_TRUE(stored->value());
 
-    // Round-trip through getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -1004,15 +921,10 @@ TEST_F(TestTensorDescriptor, SetAttributeValueCopiesData)
         float val = 3.14f;
         desc->setAttribute(HIPDNN_ATTR_TENSOR_VALUE_EXT, HIPDNN_TYPE_CHAR, sizeof(float), &val);
     }
-    // val is out of scope — descriptor must have its own copy
     auto* stored = desc->getData().value.AsFloat32Value();
     ASSERT_NE(stored, nullptr);
     ASSERT_FLOAT_EQ(stored->value(), 3.14f);
 }
-
-// =============================================================================
-// GetAttribute Tests - VALUE
-// =============================================================================
 
 TEST_F(TestTensorDescriptor, GetAttributeValueFloat32)
 {
@@ -1207,10 +1119,6 @@ TEST_F(TestTensorDescriptor, GetAttributeValueWrongAttributeType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// ToString Test
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, ToStringContainsExpectedInfo)
 {
     const auto desc = getDescriptor();
@@ -1242,16 +1150,11 @@ TEST_F(TestTensorDescriptor, ToStringValueBool)
 TEST_F(TestTensorDescriptor, ToStringHandlesUnsetDataType)
 {
     const auto desc = getDescriptor();
-    // Do not set data type — it remains UNSET
 
     std::string str;
     ASSERT_NO_THROW(str = desc->toString());
     ASSERT_NE(str.find("UNSET"), std::string::npos);
 }
-
-// =============================================================================
-// Data Type Round-Trip Tests
-// =============================================================================
 
 struct DataTypeRoundTripParam
 {
@@ -1282,22 +1185,18 @@ TEST_P(TestTensorDescriptorDataTypeRoundTrip, SetAndGetDataType)
     const auto param = GetParam();
     const auto desc = getDescriptor();
 
-    // Set the data type
     auto dataType = param.apiType;
     ASSERT_NO_THROW(
         desc->setAttribute(HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dataType));
 
-    // Verify internal SDK type
     ASSERT_EQ(desc->getData().data_type, param.sdkType);
 
-    // Finalize so we can call getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
     desc->setAttribute(HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, 4, strides.data());
     desc->finalize();
 
-    // Get the data type back
     hipdnnDataType_t retrieved = HIPDNN_DATA_FLOAT;
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -1323,10 +1222,6 @@ INSTANTIATE_TEST_SUITE_P(
                       DataTypeRoundTripParam{HIPDNN_DATA_BOOLEAN, DataType::BOOLEAN, "Boolean"}),
     [](const ::testing::TestParamInfo<DataTypeRoundTripParam>& info) { return info.param.name; });
 
-// =============================================================================
-// Pass-By-Value Native Type Tests
-// =============================================================================
-
 TEST_F(TestTensorDescriptor, SetGetValueUint8)
 {
     const auto desc = getDescriptor();
@@ -1341,7 +1236,6 @@ TEST_F(TestTensorDescriptor, SetGetValueUint8)
     ASSERT_NE(stored, nullptr);
     ASSERT_EQ(stored->value(), 200);
 
-    // Round-trip through getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -1373,7 +1267,6 @@ TEST_F(TestTensorDescriptor, SetGetValueInt8)
     ASSERT_NE(stored, nullptr);
     ASSERT_EQ(stored->value(), static_cast<uint8_t>(static_cast<int8_t>(-42)));
 
-    // Round-trip through getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -1402,7 +1295,6 @@ TEST_F(TestTensorDescriptor, SetGetValueFp8E4M3)
     ASSERT_NE(stored, nullptr);
     ASSERT_EQ(stored->value(), setVal.data);
 
-    // Round-trip through getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -1434,7 +1326,6 @@ TEST_F(TestTensorDescriptor, SetGetValueFp8E5M2)
     ASSERT_NE(stored, nullptr);
     ASSERT_EQ(stored->value(), setVal.data);
 
-    // Round-trip through getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -1466,7 +1357,6 @@ TEST_F(TestTensorDescriptor, SetGetValueInt64)
     ASSERT_NE(stored, nullptr);
     ASSERT_EQ(stored->value(), 9876543210LL);
 
-    // Round-trip through getAttribute
     std::vector<int64_t> dims = {1, 3, 32, 32};
     std::vector<int64_t> strides = {3072, 1024, 32, 1};
     desc->setAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, dims.data());
@@ -1490,7 +1380,6 @@ TEST_F(TestTensorDescriptor, SetGetByteAlignment)
     setRequiredAttributes();
     desc->finalize();
 
-    // Default alignment is 16
     int64_t alignment = 0;
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -1503,7 +1392,6 @@ TEST_F(TestTensorDescriptor, SetGetRaggedOffsetDesc)
 {
     const auto desc = getDescriptor();
 
-    // Before setting: elementCount should be 0 (unset)
     setRequiredAttributes();
     desc->finalize();
 

@@ -17,7 +17,6 @@
 using namespace hipdnn_frontend;
 using namespace hipdnn_frontend::graph;
 
-// --- Helper: create fully configured attributes for a valid node ---
 namespace
 {
 
@@ -52,7 +51,6 @@ std::shared_ptr<TensorAttributes> createValidIndexTensor()
     return indexTensor;
 }
 
-// dy = {1, 3, 4, 4} with dx left to inference
 ResampleBwdAttributes createInferableAttributes()
 {
     ResampleBwdAttributes attrs;
@@ -78,16 +76,12 @@ constexpr int K_MODE_PROBE_END = 16;
 
 } // namespace
 
-// --- GetNodeType ---
-
 TEST(TestResampleBwdNode, GetNodeTypeReturnsResampleBwd)
 {
     const GraphAttributes graphAttrs;
     const ResampleBwdNode node(ResampleBwdAttributes{}, graphAttrs);
     EXPECT_EQ(node.getNodeType(), NodeType::RESAMPLE_BWD);
 }
-
-// --- PreValidateNode (success case) ---
 
 TEST(TestResampleBwdNode, PreValidateNode)
 {
@@ -100,13 +94,10 @@ TEST(TestResampleBwdNode, PreValidateNode)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: missing required tensors ---
-
 TEST(TestResampleBwdNode, PreValidateNodeMissingDyTensor)
 {
     ResampleBwdAttributes attrs;
 
-    // Set all required tensors except dy
     const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({1, 3, 32, 32});
     dxTensor->set_stride({3072, 1024, 32, 1});
@@ -117,7 +108,6 @@ TEST(TestResampleBwdNode, PreValidateNodeMissingDyTensor)
     attrs.set_stride({2, 2});
     attrs.set_window({3, 3});
 
-    // dy tensor is missing
     const GraphAttributes graphAttributes;
     const ResampleBwdNode node(std::move(attrs), graphAttributes);
 
@@ -129,7 +119,6 @@ TEST(TestResampleBwdNode, PreValidateNodeMissingDxTensor)
 {
     ResampleBwdAttributes attrs;
 
-    // Set all required tensors except dx
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 3, 16, 16});
     dyTensor->set_stride({768, 256, 16, 1});
@@ -140,7 +129,6 @@ TEST(TestResampleBwdNode, PreValidateNodeMissingDxTensor)
     attrs.set_stride({2, 2});
     attrs.set_window({3, 3});
 
-    // dx tensor is missing
     const GraphAttributes graphAttributes;
     const ResampleBwdNode node(std::move(attrs), graphAttributes);
 
@@ -152,7 +140,6 @@ TEST(TestResampleBwdNode, PreValidateNodeMissingParameters)
 {
     ResampleBwdAttributes attrs;
 
-    // Set all required tensors but not data field parameters
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({1, 3, 16, 16});
     dyTensor->set_stride({768, 256, 16, 1});
@@ -163,7 +150,6 @@ TEST(TestResampleBwdNode, PreValidateNodeMissingParameters)
     attrs.set_dx(dxTensor);
     attrs.set_resample_mode(ResampleMode::AVGPOOL_EXCLUDE_PADDING);
 
-    // Required parameters are missing
     const GraphAttributes graphAttributes;
     const ResampleBwdNode node(std::move(attrs), graphAttributes);
 
@@ -395,8 +381,6 @@ TEST(TestResampleBwdNode, PreValidateNodeAcceptsExactlyThePaddingModesLoweringMa
     }
 }
 
-// --- InferPropertiesNode ---
-
 TEST(TestResampleBwdNode, InferPropertiesNode)
 {
     ResampleBwdAttributes attrs;
@@ -515,8 +499,6 @@ TEST(TestResampleBwdNode, InferPropertiesNodeRejectsPaddingUnderflow)
     EXPECT_NE(error.err_msg.find("overflows int64"), std::string::npos) << error.err_msg;
     EXPECT_TRUE(dxTensor->get_dim().empty());
 }
-
-// --- GatherHipdnnTensors ---
 
 TEST(TestResampleBwdNode, GatherHipdnnTensor)
 {

@@ -9,7 +9,6 @@ if(NOT DEFINED ROCM_LIBRARIES_ROOT)
     set(ROCM_LIBRARIES_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 endif()
 
-# hipDNN dependency versions to use
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/default_flatc_version.txt"
      _HIPDNN_DEFAULT_FLATBUFFERS_VERSION LIMIT_COUNT 1)
 
@@ -22,7 +21,6 @@ set(HIPDNN_GTEST_VERSION "1.17.0" CACHE STRING
 
 option(HIPDNN_SKIP_JSON_LIB "Defines whether SDK public headers should not include nlohmann/json.hpp." OFF)
 
-# Status message
 if(HIPDNN_SKIP_JSON_LIB)
     message(STATUS "hipDNN: JSON serialization disabled in SDK public headers")
 else()
@@ -42,7 +40,6 @@ endif()
 # cmake/VersionUtils.cmake); the umbrella project is intentionally unversioned.
 project(hipdnn LANGUAGES CXX)
 
-# ----------------------------------------------------------------------------
 # TheRock Feature Flags
 #
 # See: https://github.com/ROCm/TheRock/blob/main/docs/development/flags.md
@@ -53,7 +50,6 @@ project(hipdnn LANGUAGES CXX)
 # project(): declared before, option() captures the pre-injection default
 # (typically OFF) and the injected value is silently ignored, leaving the
 # feature compiled out despite the flag being set.
-# ----------------------------------------------------------------------------
 option(HIPDNN_ENABLE_SDPA "Enable SDPA (Scaled Dot-Product Attention) support" OFF)
 if(HIPDNN_ENABLE_SDPA)
     message(STATUS "hipDNN: SDPA support enabled")
@@ -109,7 +105,6 @@ if(NOT WIN32)
     endif()
 endif()
 
-# Only set if not already specified by user
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT AND ROCM_PATH)
     set(CMAKE_INSTALL_PREFIX "${ROCM_PATH}" CACHE PATH "Install path prefix" FORCE)
     message(STATUS "CMAKE_INSTALL_PREFIX set using ROCM_PATH: ${CMAKE_INSTALL_PREFIX}")
@@ -198,7 +193,6 @@ file(RELATIVE_PATH HIPDNN_TEST_DATA_RELDIR "/${CMAKE_INSTALL_BINDIR}"
      "/${HIPDNN_TEST_DATA_INSTALL_DIR}"
 )
 
-# Migrate HIP_DNN_BUILD_BACKEND -> HIPDNN_BUILD_BACKEND
 if(DEFINED HIP_DNN_BUILD_BACKEND)
     set(HIPDNN_BUILD_BACKEND ${HIP_DNN_BUILD_BACKEND} CACHE BOOL "Build the backend code" FORCE)
     unset(HIP_DNN_BUILD_BACKEND CACHE)
@@ -206,7 +200,6 @@ if(DEFINED HIP_DNN_BUILD_BACKEND)
 endif()
 option(HIPDNN_BUILD_BACKEND "Build the backend code" ON)
 
-# Migrate HIP_DNN_BUILD_FRONTEND -> HIPDNN_BUILD_FRONTEND
 if(DEFINED HIP_DNN_BUILD_FRONTEND)
     set(HIPDNN_BUILD_FRONTEND ${HIP_DNN_BUILD_FRONTEND} CACHE BOOL "Build the frontend code" FORCE)
     unset(HIP_DNN_BUILD_FRONTEND CACHE)
@@ -214,7 +207,6 @@ if(DEFINED HIP_DNN_BUILD_FRONTEND)
 endif()
 option(HIPDNN_BUILD_FRONTEND "Build the frontend code" ON)
 
-# Migrate HIP_DNN_GENERATE_SDK_HEADERS -> HIPDNN_GENERATE_SDK_HEADERS
 if(DEFINED HIP_DNN_GENERATE_SDK_HEADERS)
     set(HIPDNN_GENERATE_SDK_HEADERS ${HIP_DNN_GENERATE_SDK_HEADERS} CACHE BOOL "Automatically generates sdk headers from schema during build" FORCE)
     unset(HIP_DNN_GENERATE_SDK_HEADERS CACHE)
@@ -222,7 +214,6 @@ if(DEFINED HIP_DNN_GENERATE_SDK_HEADERS)
 endif()
 option(HIPDNN_GENERATE_SDK_HEADERS "Automatically generates sdk headers from schema during build" ON)
 
-# Migrate HIP_DNN_SKIP_TESTS -> HIPDNN_SKIP_TESTS
 if(DEFINED HIP_DNN_SKIP_TESTS)
     set(HIPDNN_SKIP_TESTS ${HIP_DNN_SKIP_TESTS} CACHE BOOL "Skips building all tests" FORCE)
     unset(HIP_DNN_SKIP_TESTS CACHE)
@@ -268,7 +259,6 @@ include(cmake/Spdlog.cmake)
 include(cmake/ResourceCompiler.cmake)
 include(cmake/LongPathManifest.cmake)
 
-# Add global compile options
 set(EXTRA_COMPILE_OPTIONS)
 set(EXTRA_LINK_OPTIONS)
 if(HIPDNN_ENABLE_COVERAGE)
@@ -280,27 +270,26 @@ endif()
 list(
     PREPEND
     HIPDNN_WARNING_COMPILE_OPTIONS
-    -Werror # Treat all warnings as errors
-    -Wall # Enable most common warnings
-    -Wextra # Enable additional warnings not covered by -Wall
-    -Wpedantic # Enforce strict ISO C++ compliance
-    -Wshadow # Warn about variable shadowing
-    -Wnon-virtual-dtor # Warn if a class with virtual functions has a non-virtual destructor
-    -Wold-style-cast # Warn about C-style casts
-    -Wcast-align # Warn about potential performance issues with misaligned casts
-    -Woverloaded-virtual # Warn if a base class function is hidden by a derived class function with
-                         # the same name
-    -Wconversion # Warn about implicit type conversions that may alter a value
-    -Wsign-conversion # Warn about implicit conversions between signed and unsigned types
-    -Wnull-dereference # Warn about dereferencing null pointers
-    -Wdouble-promotion # Warn when a float is implicitly promoted to a double
-    -Wformat=2 # Enable stricter format string checks
-    -Winit-self # Warn about variables initialized with itself
-    -Wunreachable-code # Warn about unreachable code
-    $<$<CXX_COMPILER_ID:Clang>:-Wno-error=unused-command-line-argument> # Clang: disable error for unused command line arguments
+    -Werror
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wshadow
+    -Wnon-virtual-dtor
+    -Wold-style-cast
+    -Wcast-align
+    -Woverloaded-virtual
+    -Wconversion
+    -Wsign-conversion
+    -Wnull-dereference
+    -Wdouble-promotion
+    -Wformat=2
+    -Winit-self
+    -Wunreachable-code
+    $<$<CXX_COMPILER_ID:Clang>:-Wno-error=unused-command-line-argument>
     $<$<CXX_COMPILER_ID:Clang>:-Wunused-template> # Clang: catch unused internal-linkage templates (matches llvm-project CI)
     -Wno-error=null-dereference # Downgrade null-dereference to warning (false positives with flatbuffers in backend/data_sdk)
-    -Wswitch-default # Warn if a switch statement does not have a default case
+    -Wswitch-default
 )
 
 add_compile_options(${EXTRA_COMPILE_OPTIONS})
@@ -413,7 +402,6 @@ if(HIPDNN_ENABLE_COVERAGE)
     #                    coverage (required, use "" for no dependency)
     # ~~~
     function(add_custom_coverage_target TARGET_NAME DEPENDS_TARGET)
-        # Build the DEPENDS clause
         set(DEPENDS_CLAUSE "")
         if(NOT "${DEPENDS_TARGET}" STREQUAL "")
             set(DEPENDS_CLAUSE DEPENDS ${DEPENDS_TARGET})
@@ -454,11 +442,10 @@ if(HIPDNN_ENABLE_COVERAGE)
                 "\nThe code coverage targets depend on test targets but test targets don't exist because HIPDNN_SKIP_TESTS is enabled."
         )
     else()
-        add_custom_coverage_target(code_coverage check) # code_coverage depends on 'check'
-        add_custom_coverage_target(unit-coverage unit-check) # unit-coverage depends on 'unit-check'
-        add_custom_coverage_target(integration-coverage integration-check) # ... 'integration-check'
+        add_custom_coverage_target(code_coverage check)
+        add_custom_coverage_target(unit-coverage unit-check)
+        add_custom_coverage_target(integration-coverage integration-check)
 
-        # Make alias to target coverage
         add_custom_target(
             coverage DEPENDS code_coverage COMMENT "Alias for code_coverage to match mathci"
         )

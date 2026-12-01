@@ -95,7 +95,6 @@ TEST_F(TestPointwisePlan, ExecutePlanUnaryReluFwd)
     const std::vector<int64_t> outputDims = {1, 3, 4, 4};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseUnaryGraph(inputDims,
                                    outputDims,
@@ -106,14 +105,11 @@ TEST_F(TestPointwisePlan, ExecutePlanUnaryReluFwd)
                                    seed,
                                    TensorLayout::NCHW);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify output is correct (non-negative since it's RELU)
-    // For this test we just verify execution succeeded without throwing
     SUCCEED();
 }
 
@@ -124,7 +120,6 @@ TEST_F(TestPointwisePlan, ExecutePlanBinaryAdd)
     const std::vector<int64_t> outputDims = {1, 3, 2, 2};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseBinaryGraph(input1Dims,
                                     input2Dims,
@@ -137,13 +132,11 @@ TEST_F(TestPointwisePlan, ExecutePlanBinaryAdd)
                                     seed,
                                     TensorLayout::NCHW);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify execution succeeded
     SUCCEED();
 }
 
@@ -154,7 +147,6 @@ TEST_F(TestPointwisePlan, ExecutePlanBackwardReluBwd)
     const std::vector<int64_t> dxDims = {1, 3, 2, 2};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseBinaryGraph(dyDims,
                                     xDims,
@@ -167,13 +159,11 @@ TEST_F(TestPointwisePlan, ExecutePlanBackwardReluBwd)
                                     seed,
                                     TensorLayout::NCHW);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify execution succeeded
     SUCCEED();
 }
 
@@ -556,7 +546,6 @@ TEST_F(TestPointwisePlan, ExecutePlanBinaryDiv)
     const std::vector<int64_t> outputDims = {1, 3, 2, 2};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseBinaryGraph(input1Dims,
                                     input2Dims,
@@ -569,13 +558,11 @@ TEST_F(TestPointwisePlan, ExecutePlanBinaryDiv)
                                     seed,
                                     TensorLayout::NCHW);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify execution succeeded
     SUCCEED();
 }
 
@@ -586,7 +573,6 @@ TEST_F(TestPointwisePlan, ExecutePlanGeluBwd)
     const std::vector<int64_t> outputDims = {1, 3, 2, 2};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseBinaryGraph(input1Dims,
                                     input2Dims,
@@ -599,13 +585,11 @@ TEST_F(TestPointwisePlan, ExecutePlanGeluBwd)
                                     seed,
                                     TensorLayout::NCHW);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify execution succeeded
     SUCCEED();
 }
 
@@ -616,7 +600,6 @@ TEST_F(TestPointwisePlan, ExecutePlanSoftplusBwdWithBeta)
     const std::vector<int64_t> outputDims = {1, 3, 2, 2};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseBinaryGraph(input1Dims,
                                     input2Dims,
@@ -635,13 +618,11 @@ TEST_F(TestPointwisePlan, ExecutePlanSoftplusBwdWithBeta)
                                     std::nullopt,
                                     2.0f);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify execution succeeded
     SUCCEED();
 }
 
@@ -652,7 +633,6 @@ TEST_F(TestPointwisePlan, ExecutePlanEluBwdWithAlpha)
     const std::vector<int64_t> outputDims = {1, 3, 2, 2};
     const unsigned int seed = getGlobalTestSeed();
 
-    // Build graph using new GraphTensorBundle pattern
     auto [graph, tensorBundle, variantPack]
         = buildPointwiseBinaryGraph(input1Dims,
                                     input2Dims,
@@ -670,13 +650,11 @@ TEST_F(TestPointwisePlan, ExecutePlanEluBwdWithAlpha)
                                     std::nullopt,
                                     0.5f);
 
-    // Execute using CpuReferenceGraphExecutor
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Verify execution succeeded
     SUCCEED();
 }
 
@@ -1025,7 +1003,6 @@ TEST(TestPointwisePlanBuilder, IsApplicableUnary)
         floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Test with mismatched data types
     const PointwisePlanBuilder<DataType::HALF,
                                DataType::HALF,
                                DataType::HALF,
@@ -1066,7 +1043,6 @@ TEST(TestPointwisePlanBuilder, IsApplicableBinary)
         floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Test with missing tensor - erase a tensor from the map
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(2);
     EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));

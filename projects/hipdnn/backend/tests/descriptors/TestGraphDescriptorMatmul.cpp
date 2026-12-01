@@ -232,8 +232,6 @@ TEST_F(TestGraphDescriptorMatmul, ComputeDataTypePreserved)
     EXPECT_EQ(matmulAttrs->c_tensor_uid, K_MATMUL_TENSOR_C_UID);
 }
 
-// Verifies that the operation name set via HIPDNN_ATTR_OPERATION_NAME_EXT is
-// preserved in the serialized FlatBuffer graph node.
 TEST_F(TestGraphDescriptorMatmul, NamePreservedInFlatBuffer)
 {
     const auto aDesc = createFinalizedTensor(
@@ -264,8 +262,6 @@ TEST_F(TestGraphDescriptorMatmul, NamePreservedInFlatBuffer)
     EXPECT_EQ(graphT->nodes[0]->name, opName);
 }
 
-// Serializes a named matmul graph, unpacks via NodeFactory, and verifies the
-// operation name and attribute type survive the FlatBuffer → NodeFactory lifting path.
 TEST_F(TestGraphDescriptorMatmul, OperationNameRoundTripThroughLifting)
 {
     const auto aDesc = createFinalizedTensor(
@@ -289,11 +285,9 @@ TEST_F(TestGraphDescriptorMatmul, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize and deserialize via FlatBuffer
     const auto serialized = desc->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
 
-    // Rebuild from the deserialized graph using NodeFactory
     const auto tensorMap = NodeFactory::buildTensorMap(graphT->tensors);
     ASSERT_EQ(graphT->nodes.size(), 1);
 

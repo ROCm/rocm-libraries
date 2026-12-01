@@ -20,7 +20,6 @@ def run_autotune():
     print("Autotune Test")
     print("=" * 70)
 
-    # Dimensions
     n, c, h, w = 8, 16, 32, 32
     k, r, s = 16, 3, 3
     stride, pad, dil = 1, 1, 1
@@ -68,7 +67,6 @@ def run_autotune():
         print(f"✗ build_operation_graph failed: {build_result.get_message()}")
         return
 
-    # 1. Discover the engines that can run this graph, and their knobs.
     print("\nDiscovering engines...")
     configs = graph.get_engine_configs(handle=handle)
     for config in configs:
@@ -79,8 +77,6 @@ def run_autotune():
             f"exhaustive={config.supports_exhaustive}"
         )
         for knob in config.knobs:
-            # knob.constraint describes the legal values, so a KnobSweepAxis can
-            # be generated from it instead of hardcoding candidates.
             print(
                 f"      {knob.knob_id}: type={knob.value_type.name}, "
                 f"default={knob.default_value}, constraint={knob.constraint}"
@@ -90,16 +86,12 @@ def run_autotune():
         print("✗ No engine supports this graph")
         return
 
-    # 2. Collect autotune candidates. add_all_engines() takes every engine; use
-    #    add_engine(id, [KnobSetting(...)]) or add_engine_sweep() for finer control.
     print("\nAdding all engines as autotune candidates...")
     add_result = graph.add_all_engines()
     if not add_result.is_good():
         print(f"✗ add_all_engines failed: {add_result.get_message()}")
         return
 
-    # 3. Allocate device buffers plus workspace. The pre-compile estimate covers the
-    #    exhaustive priming configuration; plans needing more are skipped.
     estimated_workspace = graph.get_estimated_max_workspace_size()
     workspace_size = max(estimated_workspace, 1 << 20)
     print(f"Workspace estimate: {estimated_workspace} B, budget {workspace_size} B")
@@ -116,7 +108,6 @@ def run_autotune():
         buffers[tensor] = buffer
     workspace_buffer = hipdnn.DeviceBuffer(workspace_size)
 
-    # 4. Tune. The variant pack may be keyed by tensor or by tensor UID.
     config = hipdnn.AutotuneConfig()
     config.mode = hipdnn.TuneMode.STANDARD
     config.strategy = hipdnn.AutotuneStrategy.RUN_UNTIL_STABLE
@@ -156,7 +147,6 @@ def run_autotune():
         print("\n✗ No engine benchmarked successfully")
         return
 
-    # 5. The winning plan is already active: execute uses it directly.
     print(
         f"\nActive plan after autotune: {graph.get_plan_name(handle)} "
         f"(engine {graph.get_execution_plan_engine_id()})"

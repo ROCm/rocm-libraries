@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard batchnorm inference constants for testing get/set of valid operations.
-// These represent "any valid batchnorm inference" — specific values are not significant.
-
 constexpr int64_t K_BN_INF_TENSOR_X_UID = 70;
 constexpr int64_t K_BN_INF_TENSOR_MEAN_UID = 71;
 constexpr int64_t K_BN_INF_TENSOR_INV_VARIANCE_UID = 72;

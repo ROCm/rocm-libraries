@@ -49,7 +49,7 @@ inline Value jsonScalarToValue(const nlohmann::json& j)
     {
         return {j.get<double>()};
     }
-    return {}; // null
+    return {};
 }
 
 inline NodePtr compileNode(const nlohmann::json& j, std::size_t depth = 0);

@@ -12,9 +12,6 @@
 #include <cmath>
 #include <limits>
 
-// These tests verify that the forwarding functions in our namespace work correctly.
-// We test by calling functions explicitly with the namespace prefix to avoid ambiguity.
-
 class TestForwardingFunctions : public ::testing::Test
 {
 protected:
@@ -31,10 +28,6 @@ protected:
         return std::fabs(a - b) <= tol;
     }
 };
-
-// ============================================================================
-// Float forwarding function tests (using explicit namespace)
-// ============================================================================
 
 TEST_F(TestForwardingFunctions, FloatAbs)
 {
@@ -238,10 +231,6 @@ TEST_F(TestForwardingFunctions, FloatFmod)
     EXPECT_TRUE(nearEqual(hipdnn_data_sdk::types::fmod(7.5f, 3.0f), std::fmod(7.5f, 3.0f)));
 }
 
-// ============================================================================
-// Double forwarding function tests
-// ============================================================================
-
 TEST_F(TestForwardingFunctions, DoubleAbs)
 {
     EXPECT_EQ(hipdnn_data_sdk::types::abs(-5.0), std::abs(-5.0));
@@ -441,10 +430,6 @@ TEST_F(TestForwardingFunctions, DoubleFma)
 {
     EXPECT_TRUE(nearEqual(hipdnn_data_sdk::types::fma(2.0, 3.0, 1.0), std::fma(2.0, 3.0, 1.0)));
 }
-
-// ============================================================================
-// Integer type forwarding function tests
-// ============================================================================
 
 TEST_F(TestForwardingFunctions, Int8Abs)
 {

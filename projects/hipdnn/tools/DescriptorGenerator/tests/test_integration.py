@@ -17,10 +17,6 @@ from codegen.generator import BACKEND_FRAGMENT_FILENAMES, DescriptorGenerator
 from generate import _preview_files
 
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
 from tests.helpers import ALL_CONFIG_NAMES
 
 # Configs with complete frontend fields (inputs, outputs, node_type_enum)
@@ -49,11 +45,6 @@ def _applicable_modes(config_name: str) -> list[str]:
     if config_name in FRONTEND_CAPABLE_CONFIGS:
         modes.extend(["frontend", "full"])
     return modes
-
-
-# ---------------------------------------------------------------------------
-# Task 3.1.1: Full pipeline per config x mode (parameterized)
-# ---------------------------------------------------------------------------
 
 
 def _build_config_mode_params():
@@ -147,11 +138,6 @@ class TestFullPipeline:
         ), f"Frontend files missing from full: {frontend_files - full_files}"
 
 
-# ---------------------------------------------------------------------------
-# Task 3.1.2: Dry-run parity
-# ---------------------------------------------------------------------------
-
-
 class TestDryRunParity:
     """Verify _preview_files matches actual generation."""
 
@@ -202,11 +188,6 @@ class TestDryRunParity:
             f"  Only in preview: {expected - actual}\n"
             f"  Only in render:  {actual - expected}"
         )
-
-
-# ---------------------------------------------------------------------------
-# Task 3.1.3: Descriptor lifting additions content
-# ---------------------------------------------------------------------------
 
 
 class TestDescriptorLiftingAdditions:
@@ -307,11 +288,6 @@ class TestDescriptorLiftingAdditions:
         assert '#include "HipdnnOperationType.h"' in output
 
 
-# ---------------------------------------------------------------------------
-# Task 3.1.4: Mode enum conditional generation
-# ---------------------------------------------------------------------------
-
-
 class TestModeEnumGeneration:
     """Test conditional mode enum file generation."""
 
@@ -328,7 +304,6 @@ class TestModeEnumGeneration:
         mode_files = [f for f in written if "mode_" in f]
         assert len(mode_files) > 0, "Expected mode enum files in backend output"
 
-        # Verify backend header exists
         backend_headers = [f for f in written if f.startswith("backend/include/")]
         assert len(backend_headers) > 0, "Expected backend include header for mode enum"
 
@@ -417,11 +392,6 @@ class TestModeEnumGeneration:
             assert expected_test_frag in written
 
 
-# ---------------------------------------------------------------------------
-# Task 3.1.5: Generator error handling
-# ---------------------------------------------------------------------------
-
-
 class TestGeneratorErrorHandling:
     """Test error paths in generator."""
 
@@ -464,11 +434,6 @@ class TestGeneratorErrorHandling:
         config = make_minimal_config()
         with pytest.raises(RuntimeError, match="Failed to render template"):
             generator._render_template("nonexistent_template_xyz.j2", config)
-
-
-# ---------------------------------------------------------------------------
-# Task 3.1.6: Template output content verification
-# ---------------------------------------------------------------------------
 
 
 class TestTemplateOutputContent:
@@ -626,7 +591,7 @@ class TestTemplateOutputContent:
     def test_integration_lifting_content(
         self, convolution_fwd_config, generator, tmp_path
     ):
-        """Integration lifting test contains TestableGraph and fromBackendDescriptor."""
+        """Integration lifting test contains TestableGraphLifting and liftGraph."""
         config = convolution_fwd_config
         output_dir = tmp_path / "output"
         output_dir.mkdir()
@@ -638,7 +603,8 @@ class TestTemplateOutputContent:
         content = test_path.read_text()
 
         assert "TEST_F" in content
-        assert "fromBackendDescriptor" in content or "fromNode" in content
+        assert "TestableGraphLifting" in content
+        assert "liftGraph" in content
 
     @pytest.mark.parametrize("config_name", ALL_CONFIG_NAMES)
     def test_integration_round_trip_tests_compare_tensor_names(
@@ -1005,11 +971,6 @@ class TestTemplateOutputContent:
         assert config.frontend.packer_function in content
 
 
-# ---------------------------------------------------------------------------
-# Additional: render_mode_enums and _render_mode_template coverage
-# ---------------------------------------------------------------------------
-
-
 class TestRenderModeEnums:
     """Directly test render_mode_enums method."""
 
@@ -1034,11 +995,6 @@ class TestRenderModeEnums:
         assert written == []
 
 
-# ---------------------------------------------------------------------------
-# Additional: DescriptorGenerator initialization
-# ---------------------------------------------------------------------------
-
-
 class TestGeneratorInit:
     """Test DescriptorGenerator.__init__() Jinja2 environment setup."""
 
@@ -1061,11 +1017,6 @@ class TestGeneratorInit:
         """Jinja2 environment is configured to left-strip blocks."""
         gen = DescriptorGenerator(template_dir)
         assert gen.env.lstrip_blocks is True
-
-
-# ---------------------------------------------------------------------------
-# Additional: Direct render method tests for maximum coverage
-# ---------------------------------------------------------------------------
 
 
 class TestDirectRenderMethods:
@@ -1239,11 +1190,6 @@ class TestDirectRenderMethods:
             assert len(result) > 0
 
 
-# ---------------------------------------------------------------------------
-# Additional: _render_template direct coverage
-# ---------------------------------------------------------------------------
-
-
 class TestRenderTemplate:
     """Test _render_template directly."""
 
@@ -1298,11 +1244,6 @@ class TestRenderTemplate:
         rendered = generator._render_template("descriptor.cpp.j2", pointwise_config)
         assert "PointwiseMode::UNSET" in rendered
         assert "PointwiseMode::NOT_SET" not in rendered
-
-
-# ---------------------------------------------------------------------------
-# tensor_fields[].frontend_getter override — render-level verification
-# ---------------------------------------------------------------------------
 
 
 class TestTensorFieldFrontendGetterOverride:
@@ -1416,15 +1357,8 @@ class TestTensorFieldFrontendGetterOverride:
         )
 
 
-# ---------------------------------------------------------------------------
-# Optional tensor and shared utility template output verification
-# ---------------------------------------------------------------------------
-
-
 class TestOptionalTensorTemplateOutput:
     """Verify template changes for optional tensor support and shared utilities."""
-
-    # --- Packer tests ---
 
     def test_packer_optional_tensors_use_optional_ref(
         self, pointwise_config, generator, tmp_path
@@ -1495,8 +1429,6 @@ class TestOptionalTensorTemplateOutput:
         content = packer_path.read_text()
         assert "ensureAndSetOptionalTensorRef" not in content
 
-    # --- Descriptor setAttribute tests ---
-
     def test_descriptor_set_optional_tensor(
         self, pointwise_config, generator, tmp_path
     ):
@@ -1536,8 +1468,6 @@ class TestOptionalTensorTemplateOutput:
             has_required_set
         ), "Expected setTensorDescriptor for required tensors (in_0, out_0)"
 
-    # --- Descriptor getAttribute tests ---
-
     def test_descriptor_get_optional_tensor(
         self, pointwise_config, generator, tmp_path
     ):
@@ -1553,8 +1483,6 @@ class TestOptionalTensorTemplateOutput:
         content = cpp_path.read_text()
         assert "getOptionalTensorDescriptor" in content
 
-    # --- getTensorDescriptors() tests ---
-
     def test_descriptor_get_tensors_guards_optional(
         self, pointwise_config, generator, tmp_path
     ):
@@ -1569,8 +1497,6 @@ class TestOptionalTensorTemplateOutput:
         )
         content = cpp_path.read_text()
         assert "if(_in1Desc)" in content
-
-    # --- toString() tests ---
 
     def test_descriptor_to_string_optional_uid(
         self, pointwise_config, generator, tmp_path
@@ -1610,8 +1536,6 @@ class TestOptionalTensorTemplateOutput:
             optional_scalar_count >= 1
         ), "Expected at least one optional scalar with nullopt pattern in toString()"
 
-    # --- Vector field (setScalarVector / getScalarVector) tests ---
-
     def test_descriptor_vectors_use_scalar_vector(
         self, convolution_fwd_config, generator, tmp_path
     ):
@@ -1644,8 +1568,6 @@ class TestOptionalTensorTemplateOutput:
         assert "setInt64Vector" not in content
         assert "getInt64Vector" not in content
 
-    # --- Tensor array shared utility tests ---
-
     def test_descriptor_tensor_array_uses_shared_utils(
         self, batchnorm_config, generator, tmp_path
     ):
@@ -1661,8 +1583,6 @@ class TestOptionalTensorTemplateOutput:
         content = cpp_path.read_text()
         assert "setTensorDescriptorArray" in content
         assert "getTensorDescriptorArray" in content
-
-    # --- Optional scalar field (setOptionalScalar / getOptionalScalar) tests ---
 
     def test_descriptor_optional_scalars_use_set_optional_scalar(
         self, pointwise_config, generator, tmp_path
@@ -1710,8 +1630,6 @@ class TestOptionalTensorTemplateOutput:
         assert "setOptionalScalar" not in content
         assert "getOptionalScalar" not in content
 
-    # --- fromNode() dereference tests ---
-
     def test_descriptor_from_node_dereferences_optional_uid(
         self, pointwise_config, generator, tmp_path
     ):
@@ -1728,11 +1646,6 @@ class TestOptionalTensorTemplateOutput:
         # Optional tensor UIDs must be dereferenced with * in findTensorInMap calls
         assert "*attrs->in_1_tensor_uid" in content
         assert "*attrs->in_2_tensor_uid" in content
-
-
-# ---------------------------------------------------------------------------
-# Constants file generation
-# ---------------------------------------------------------------------------
 
 
 class TestConstantsGeneration:
@@ -1755,7 +1668,6 @@ class TestConstantsGeneration:
         )
         assert constants_path in written
 
-        # Verify the file exists and has correct content
         full_path = output_dir / constants_path
         assert full_path.exists()
         content = full_path.read_text()
@@ -2050,11 +1962,6 @@ class TestIntegrationFixtureNameHonorsAttributesFilename:
         assert "TEST_F(IntegrationPointwiseDescriptorLifting," in content
 
 
-# ---------------------------------------------------------------------------
-# Task 2.1: tensor-array unpacking emit
-# ---------------------------------------------------------------------------
-
-
 class TestUnpackerTensorArray:
     """Verify the unpacker emits a tensor-array block for each tensor_array_field."""
 
@@ -2109,11 +2016,6 @@ class TestUnpackerTensorArray:
         assert "unpackAndRegisterTensorArray" not in content
 
 
-# ---------------------------------------------------------------------------
-# Task 2.2: camelCase normalization for tensor_array names in packer
-# ---------------------------------------------------------------------------
-
-
 class TestPackerTensorArrayCamelCase:
     """Verify tensor_array_field local variables use camelCase, identifiers stay snake."""
 
@@ -2156,11 +2058,6 @@ class TestPackerTensorArrayCamelCase:
         assert "attributes.get_peer_stats()" in content
         # Error label uses the snake-case taf.name
         assert "batchnorm peer_stats" in content
-
-
-# ---------------------------------------------------------------------------
-# Task 2.3: backend C-API mode-enum header includes in packer
-# ---------------------------------------------------------------------------
 
 
 class TestPackerModeBackendHeader:
@@ -2348,11 +2245,6 @@ class TestTensorArrayFieldCamelCase:
 
         assert "peerStatsAttrs0" in content
         assert "peer_statsAttrs0" not in content
-
-
-# ---------------------------------------------------------------------------
-# extra_data_type_fields template branches
-# ---------------------------------------------------------------------------
 
 
 class TestExtraDataTypeFieldsUnpacker:
@@ -2600,10 +2492,6 @@ class TestMissingRequiredInputTestsAreParameterized:
         assert "public ::testing::WithParamInterface<int64_t>" in from_node
         assert "MissingTensorCase" not in from_node
 
-
-# ---------------------------------------------------------------------------
-# Work model: schema annotations and FLOP fragments
-# ---------------------------------------------------------------------------
 
 HIPDNN_SCHEMAS_DIR = Path(__file__).resolve().parents[3] / "flatbuffers_sdk" / "schemas"
 # Every config on disk, not only ALL_CONFIG_NAMES: a stale annotation in any of them

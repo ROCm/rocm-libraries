@@ -35,7 +35,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized BatchnormOperationDescriptor with all tensors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedBatchnormOp(HipdnnBackendDescriptor* xDesc,
                                HipdnnBackendDescriptor* scaleDesc,
@@ -167,7 +166,6 @@ public:
                            static_cast<const void*>(&handle));
     }
 
-    // Creates a finalized op using the standard fixture tensors, with optional overrides
     std::unique_ptr<HipdnnBackendDescriptor>
         makeOp(HipdnnBackendDescriptor* meanDesc = nullptr,
                HipdnnBackendDescriptor* invVarianceDesc = nullptr,
@@ -201,7 +199,6 @@ protected:
     std::unique_ptr<HipdnnBackendDescriptor> _wrapper = nullptr;
     mutable MockHandle _mockHandle;
 
-    // Standard tensors used across tests
     std::unique_ptr<HipdnnBackendDescriptor> _xDesc;
     std::unique_ptr<HipdnnBackendDescriptor> _scaleDesc;
     std::unique_ptr<HipdnnBackendDescriptor> _biasDesc;
@@ -407,12 +404,10 @@ TEST_F(TestGraphDescriptorBatchnorm, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -424,14 +419,12 @@ TEST_F(TestGraphDescriptorBatchnorm, OperationNameRoundTripThroughLifting)
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 
     ASSERT_EQ(graphT->nodes.size(), 1u);
     EXPECT_EQ(graphT->nodes[0]->name, "bn_fwd_train");
 
-    // Also verify all tensor UIDs survived
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormAttributes();
     ASSERT_NE(attrs, nullptr);
     EXPECT_EQ(attrs->x_tensor_uid, K_BATCHNORM_TENSOR_X_UID);
@@ -466,12 +459,10 @@ TEST_F(TestGraphDescriptorBatchnorm, AllTensorsRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -483,7 +474,6 @@ TEST_F(TestGraphDescriptorBatchnorm, AllTensorsRoundTripThroughLifting)
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify everything survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 
@@ -493,20 +483,17 @@ TEST_F(TestGraphDescriptorBatchnorm, AllTensorsRoundTripThroughLifting)
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Required tensors
     EXPECT_EQ(attrs->x_tensor_uid, K_BATCHNORM_TENSOR_X_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_BATCHNORM_TENSOR_SCALE_UID);
     EXPECT_EQ(attrs->bias_tensor_uid, K_BATCHNORM_TENSOR_BIAS_UID);
     EXPECT_EQ(attrs->epsilon_tensor_uid, K_BATCHNORM_TENSOR_EPSILON_UID);
     EXPECT_EQ(attrs->y_tensor_uid, K_BATCHNORM_TENSOR_Y_UID);
 
-    // Batch statistics
     ASSERT_TRUE(attrs->mean_tensor_uid.has_value());
     EXPECT_EQ(attrs->mean_tensor_uid.value(), K_BATCHNORM_TENSOR_MEAN_UID);
     ASSERT_TRUE(attrs->inv_variance_tensor_uid.has_value());
     EXPECT_EQ(attrs->inv_variance_tensor_uid.value(), K_BATCHNORM_TENSOR_INV_VARIANCE_UID);
 
-    // Running statistics
     ASSERT_TRUE(attrs->prev_running_mean_tensor_uid.has_value());
     EXPECT_EQ(attrs->prev_running_mean_tensor_uid.value(),
               K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_UID);
@@ -522,7 +509,6 @@ TEST_F(TestGraphDescriptorBatchnorm, AllTensorsRoundTripThroughLifting)
     EXPECT_EQ(attrs->next_running_variance_tensor_uid.value(),
               K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID);
 
-    // Peer stats
     ASSERT_EQ(attrs->peer_stats_tensor_uid.size(), 2u);
     EXPECT_EQ(attrs->peer_stats_tensor_uid[0], K_BATCHNORM_TENSOR_PEER_STAT_0_UID);
     EXPECT_EQ(attrs->peer_stats_tensor_uid[1], K_BATCHNORM_TENSOR_PEER_STAT_1_UID);

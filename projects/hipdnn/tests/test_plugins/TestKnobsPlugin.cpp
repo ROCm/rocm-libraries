@@ -50,7 +50,6 @@ public:
         return 2;
     }
 
-    // Override enginePluginGetAllEngineIds to return both engines
     static hipdnnPluginStatus_t
         getAllEngineIds(int64_t* engineIds, uint32_t maxEngines, uint32_t* numEngines)
     {
@@ -79,7 +78,6 @@ public:
         });
     }
 
-    // Override enginePluginGetApplicableEngineIds to return both engines
     static hipdnnPluginStatus_t getApplicableEngineIds(hipdnnEnginePluginHandle_t handle,
                                                        const hipdnnPluginConstData_t* opGraph,
                                                        int64_t* engineIds,
@@ -116,7 +114,6 @@ public:
         });
     }
 
-    // Override enginePluginGetEngineDetails to return knobs
     static hipdnnPluginStatus_t getEngineDetails(hipdnnEnginePluginHandle_t handle,
                                                  [[maybe_unused]] int64_t engineId,
                                                  const hipdnnPluginConstData_t* opGraph,
@@ -141,59 +138,49 @@ public:
 
             flatbuffers::FlatBufferBuilder builder;
 
-            // Create knobs vector using KnobFactory
             std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Knob>>
                 knobOffsets;
 
             if(engineId == hipdnn_tests::plugin_constants::engineId<KnobsPlugin>())
             {
-                // Engine A (4 unique knobs + 1 shared knob)
-
-                // Knob 1: Integer knob with min/max/step constraints
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createIntKnob(
                     builder,
                     "test.int_knob",
                     "Test integer knob with range 0-100",
-                    50, // default value
-                    0, // min
-                    100, // max
-                    10, // step
-                    {})); // no explicit valid values
+                    50,
+                    0,
+                    100,
+                    10,
+                    {}));
 
-                // Knob 2: Float knob with min/max constraints
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createFloatKnob(
                     builder,
                     "test.float_knob",
                     "Test float knob with range 0.0-1.0",
-                    0.5f, // default value
-                    0.0f, // min
-                    1.0f)); // max
+                    0.5f,
+                    0.0f,
+                    1.0f));
 
-                // Knob 3: String knob with valid_values constraint
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createStringKnob(
                     builder,
                     "test.string_knob",
                     "Test string knob with enum values",
-                    "fast", // default value
-                    {"fast", "accurate", "balanced"})); // valid values
+                    "fast",
+                    {"fast", "accurate", "balanced"}));
 
-                // Knob 4: Deprecated integer knob
                 knobOffsets.push_back(
                     hipdnn_plugin_sdk::KnobFactory::createIntKnob(builder,
                                                                   "test.deprecated_knob",
                                                                   "Deprecated knob for testing",
-                                                                  0, // default value
-                                                                  0, // min
-                                                                  10, // max
-                                                                  1, // step
-                                                                  {}, // no explicit valid values
-                                                                  true)); // deprecated
+                                                                  0,
+                                                                  0,
+                                                                  10,
+                                                                  1,
+                                                                  {},
+                                                                  true));
             }
             else if(engineId == hipdnn_tests::plugin_constants::engineId<KnobsPluginEngineB>())
             {
-                // Engine B (2 different unique knobs + 1 shared knob)
-
-                // Knob 1: Int knob with specific value constraint.
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createIntKnob(
                     builder,
                     "test.engine_b.block_size",
@@ -204,7 +191,6 @@ public:
                     1,
                     {8, 16, 32, 64}));
 
-                // Knob 2: String knob with specific values.
                 knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createStringKnob(
                     builder,
                     "test.engine_b.algorithm",
@@ -213,7 +199,6 @@ public:
                     {"direct", "winograd", "fft"}));
             }
 
-            // New shared knob for both engines
             knobOffsets.push_back(hipdnn_plugin_sdk::KnobFactory::createIntKnob(
                 builder,
                 "test.shared.deterministic",
@@ -242,13 +227,11 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<KnobsPlugin>());
 }
 
-// Custom API registration that overrides enginePluginGetEngineDetails
 extern "C" {
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginGetName(const char** name)
 {
@@ -315,7 +298,6 @@ HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     return KnobsPlugin::getApplicableEngineIds(handle, opGraph, engineIds, maxEngines, numEngines);
 }
 
-// Override to use KnobsPlugin::getEngineDetails
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginGetEngineDetails(hipdnnEnginePluginHandle_t handle,
                                        int64_t engineId,

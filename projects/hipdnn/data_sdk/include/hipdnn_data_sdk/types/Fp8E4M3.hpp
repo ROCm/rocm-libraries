@@ -14,7 +14,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// Forward declarations for cross-type conversions
 // NOLINTBEGIN(readability-identifier-naming) - lowercase to match type definitions
 enum class Bfloat16RoundingMode;
 template <Bfloat16RoundingMode>
@@ -25,17 +24,6 @@ struct fp8_e5m2;
 
 namespace detail
 {
-
-// ============================================================================
-// FP8 E4M3 (OCP Format) Bit Layout Constants
-// ============================================================================
-// OCP E4M3 format: 1 sign bit, 4 exponent bits, 3 mantissa bits
-// - No infinity representation (uses max value for saturation)
-// - NaN represented as all 1s in mantissa (0x7F positive, 0xFF negative)
-//
-// Bit layout: [S|EEEE|MMM]
-//              7 6  3 2 0
-// ============================================================================
 
 /// Sign bit mask (bit 7)
 constexpr uint8_t FP8_E4M3_SIGN_MASK = 0x80;
@@ -61,10 +49,6 @@ constexpr int FP8_E4M3_EXP_BITS = 4;
 /// Maximum biased exponent representable in EXP_BITS bits
 constexpr int FP8_E4M3_MAX_BIASED_EXP = (1 << FP8_E4M3_EXP_BITS) - 1;
 
-// ============================================================================
-// FP8 E4M3 Special Values (bit patterns)
-// ============================================================================
-
 /// NaN: all mantissa bits set (0x7F for positive sign, 0xFF for negative)
 constexpr uint8_t FP8_E4M3_NAN = 0x7F;
 
@@ -89,21 +73,17 @@ constexpr uint8_t FP8_E4M3_ROUND_ERROR = 0x30;
 /// Rounding threshold for round-to-nearest-even (midpoint of 20-bit remainder)
 constexpr uint32_t FP8_E4M3_ROUND_THRESHOLD = 0x80000;
 
-// Convert float to FP8 E4M3 bits (OCP format: 1 sign, 4 exponent, 3 mantissa)
-// Range: +/- 448, no infinity, NaN = 0x7F or 0xFF
 // NOTE: The `saturate=false` paths return NaN on overflow per the OCP spec and
 // are reserved for future non-saturating-mode support.
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline uint8_t float_to_fp8_e4m3_bits(float f, bool saturate = true) noexcept
 {
-    // Handle NaN: preserve sign bit in the OCP NaN encoding (0x7F / 0xFF)
     if(std::isnan(f))
     {
         return std::signbit(f) ? static_cast<uint8_t>(FP8_E4M3_NAN | FP8_E4M3_SIGN_MASK)
                                : FP8_E4M3_NAN;
     }
 
-    // Handle infinity: E4M3 OCP has no infinity; saturate to MAX or return NaN
     if(std::isinf(f))
     {
         if(saturate)
@@ -117,13 +97,11 @@ inline uint8_t float_to_fp8_e4m3_bits(float f, bool saturate = true) noexcept
     uint32_t bits;
     std::memcpy(&bits, &f, sizeof(float));
 
-    const uint32_t sign = (bits >> 24) & FP8_E4M3_SIGN_MASK; // Extract sign to bit 7
+    const uint32_t sign = (bits >> 24) & FP8_E4M3_SIGN_MASK;
     const uint32_t fp32Exp = (bits >> 23) & 0xFF;
-    // Rebias from float (127) to OCP E4M3 (7)
     int32_t exp = static_cast<int32_t>(fp32Exp) - 127 + FP8_E4M3_EXP_BIAS;
     uint32_t mant = bits & 0x007FFFFF;
 
-    // Handle +0.0 / -0.0 and fp32 subnormal inputs:
     // fp32 subnormals (fp32Exp==0, mant!=0) are far smaller than any representable
     // OCP E4M3 value; flush to signed zero explicitly.
     if(fp32Exp == 0)
@@ -131,7 +109,6 @@ inline uint8_t float_to_fp8_e4m3_bits(float f, bool saturate = true) noexcept
         return static_cast<uint8_t>(sign);
     }
 
-    // Handle overflow: saturate to MAX or return NaN (E4M3 OCP has no infinity).
     // Note the asymmetry vs E5M2: in OCP E4M3, biased_exp == MAX_BIASED_EXP (15) is a
     // valid normal exponent (used by MAX = 448 at exp=15, mant=6), so only exp > 15
     // overflows. In OCP E5M2, biased_exp == MAX_BIASED_EXP (31) is reserved for Inf/NaN,
@@ -145,42 +122,37 @@ inline uint8_t float_to_fp8_e4m3_bits(float f, bool saturate = true) noexcept
         return static_cast<uint8_t>(sign | FP8_E4M3_NAN);
     }
 
-    // Handle inputs in the subnormal/underflow range (may round up to normal)
     if(exp <= 0)
     {
-        mant |= 0x00800000; // Add implicit 1
-        const auto shift = static_cast<uint32_t>(1 - exp + 20); // 23 - 3 = 20 bits to shift
+        mant |= 0x00800000;
+        const auto shift = static_cast<uint32_t>(1 - exp + 20);
         if(shift > 24)
         {
-            return static_cast<uint8_t>(sign); // Too small, return zero
+            return static_cast<uint8_t>(sign);
         }
 
         const uint32_t halfPoint = 1u << (shift - 1);
         const uint32_t remainder = mant & ((1u << shift) - 1u);
         mant >>= shift;
 
-        // Round to nearest even
         if(remainder > halfPoint || (remainder == halfPoint && ((mant & 1) != 0)))
         {
             mant++;
             if(mant > FP8_E4M3_MANT_MASK)
             {
-                // Rounded up into the smallest normal (exp=1, mant=0)
                 return static_cast<uint8_t>(sign | FP8_E4M3_MIN_NORMAL);
             }
         }
         if(mant == 0u)
         {
-            return static_cast<uint8_t>(sign); // Rounded down to zero
+            return static_cast<uint8_t>(sign);
         }
         return static_cast<uint8_t>(sign | (mant & FP8_E4M3_MANT_MASK));
     }
 
-    // Normal case: shift mantissa from 23 bits to 3 bits with round-to-nearest-even
     uint32_t fp8Mant = (mant >> 20) & FP8_E4M3_MANT_MASK;
     const uint32_t remainder = mant & 0x000FFFFF;
 
-    // Round to nearest even
     if(remainder > FP8_E4M3_ROUND_THRESHOLD
        || (remainder == FP8_E4M3_ROUND_THRESHOLD && ((fp8Mant & 1) != 0)))
     {
@@ -216,10 +188,6 @@ inline uint8_t float_to_fp8_e4m3_bits(float f, bool saturate = true) noexcept
     return static_cast<uint8_t>(sign | (static_cast<uint32_t>(exp) << 3) | fp8Mant);
 }
 
-// Convert FP8 E4M3 bits to float using a half-size lookup table.
-// Only positive values (0x00..0x7E) are stored; 0x7F is NaN.
-// For bits in 0x80..0xFE the function negates the positive entry at (bits & 0x7F).
-// For 0xFF it returns a negative NaN. This halves the table size from 1024 to 512 bytes.
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline float fp8_e4m3_bits_to_float(uint8_t bits) noexcept
 {
@@ -244,7 +212,6 @@ inline float fp8_e4m3_bits_to_float(uint8_t bits) noexcept
     };
     // clang-format on
     const uint8_t absBits = bits & FP8_E4M3_ABS_MASK;
-    // Handle both NaN patterns: 0x7F (positive) and 0xFF (negative)
     if(absBits == FP8_E4M3_NAN)
     {
         constexpr float QUIET_NAN = std::numeric_limits<float>::quiet_NaN();
@@ -280,45 +247,37 @@ struct fp8_e4m3
     /// Public to ensure binary compatibility with HIP native types.
     uint8_t data;
 
-    // Default constructor - value-initialized to zero for constexpr support
     constexpr fp8_e4m3() noexcept
         : data(0)
     {
     }
 
-    // Copy/move constructors - implicit
     fp8_e4m3(const fp8_e4m3&) = default;
     fp8_e4m3(fp8_e4m3&&) noexcept = default;
     fp8_e4m3& operator=(const fp8_e4m3&) = default;
     fp8_e4m3& operator=(fp8_e4m3&&) noexcept = default;
 
-    // EXPLICIT constructor from float
     explicit fp8_e4m3(float f) noexcept
         : data(detail::float_to_fp8_e4m3_bits(f))
     {
     }
 
-    // EXPLICIT constructor from double (via float)
     explicit fp8_e4m3(double d) noexcept
         : fp8_e4m3(static_cast<float>(d))
     {
     }
 
-    // EXPLICIT constructor from integral types
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
     explicit fp8_e4m3(T value) noexcept
         : fp8_e4m3(static_cast<float>(value))
     {
     }
 
-    // EXPLICIT constructors from other custom types (via float)
-    // These are defined inline but require forward declarations above
     template <Bfloat16RoundingMode M>
     inline explicit fp8_e4m3(bfloat16_t<M> b) noexcept;
     inline explicit fp8_e4m3(half h) noexcept;
     inline explicit fp8_e4m3(fp8_e5m2 f) noexcept;
 
-    // Factory for raw bits
     // NOLINTNEXTLINE(readability-identifier-naming)
     static constexpr fp8_e4m3 from_bits(uint8_t bits) noexcept
     {
@@ -327,38 +286,32 @@ struct fp8_e4m3
         return val;
     }
 
-    // EXPLICIT conversion to float
     explicit operator float() const noexcept
     {
         return detail::fp8_e4m3_bits_to_float(data);
     }
 
-    // EXPLICIT conversion to double
     explicit operator double() const noexcept
     {
         return static_cast<double>(detail::fp8_e4m3_bits_to_float(data));
     }
 
-    // Unary negation - XOR sign bit
     fp8_e4m3 operator-() const noexcept
     {
         return from_bits(data ^ detail::FP8_E4M3_SIGN_MASK);
     }
 
-    // Unary plus
     fp8_e4m3 operator+() const noexcept
     {
         return *this;
     }
 
-    // Stream output
     friend std::ostream& operator<<(std::ostream& os, fp8_e4m3 val)
     {
         return os << static_cast<float>(val);
     }
 };
 
-// Static assertions for binary compatibility
 static_assert(sizeof(fp8_e4m3) == sizeof(uint8_t), "fp8_e4m3 must be 1 byte");
 static_assert(std::is_trivially_copyable_v<fp8_e4m3>, "fp8_e4m3 must be trivially copyable");
 static_assert(std::is_standard_layout_v<fp8_e4m3>, "fp8_e4m3 must be standard layout");
@@ -366,29 +319,19 @@ static_assert(std::is_default_constructible_v<fp8_e4m3>, "fp8_e4m3 must be defau
 static_assert(std::is_copy_constructible_v<fp8_e4m3>, "fp8_e4m3 must be copy constructible");
 static_assert(std::is_move_constructible_v<fp8_e4m3>, "fp8_e4m3 must be move constructible");
 
-// User-defined literal
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline fp8_e4m3 operator""_e4m3(long double val)
 {
     return fp8_e4m3(static_cast<float>(val));
 }
 
-// ============================================================================
-// Math functions for fp8_e4m3 (in hipdnn_data_sdk::types namespace)
-// ============================================================================
-// These are defined in our namespace to enable ADL (Argument Dependent Lookup).
-// Use unqualified calls like: isnan(x), isinf(x), etc.
-// ============================================================================
-
 inline bool isnan(fp8_e4m3 x)
 {
-    // E4M3 NaN: all exponent and mantissa bits set (0x7F or 0xFF)
     return (x.data & detail::FP8_E4M3_ABS_MASK) == detail::FP8_E4M3_NAN;
 }
 
 inline bool isinf(fp8_e4m3 /*x*/)
 {
-    // E4M3 has no infinity representation
     return false;
 }
 
@@ -404,7 +347,6 @@ inline bool isfinite(fp8_e4m3 x)
 
 } // namespace hipdnn_data_sdk::types
 
-// std::numeric_limits specialization
 // NOLINTBEGIN(readability-identifier-naming) - standard library names must match exactly
 template <>
 class std::numeric_limits<hipdnn_data_sdk::types::fp8_e4m3>

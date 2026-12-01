@@ -24,23 +24,18 @@ public:
         const auto& inputDims = input.dims();
         const auto& outputDims = output.dims();
 
-        // Validate that input and output dimensions are compatible
         if(!hipdnn_data_sdk::utilities::areDimensionsBroadcastCompatible(inputDims, outputDims))
         {
             throw std::runtime_error("Input dimensions are not broadcast compatible with output");
         }
 
-        // Use output dimensions as the broadcast shape
         const auto& broadcastShape = outputDims;
 
         const auto func = [&](const std::vector<int64_t>& indices) {
-            // Get broadcasted index for input
             const auto inputIndices = getBroadcastableIndex(indices, inputDims);
 
-            // Get value from input tensor and apply operation
             const auto inputValue = input.getHostValue(inputIndices);
 
-            // Apply operation and set output
             const auto result = op(inputValue);
             output.setHostValue(hipdnn_test_sdk::detail::safeConvert<OutputType>(result), indices);
         };
@@ -60,7 +55,6 @@ public:
         const auto& input2Dims = input2.dims();
         const auto& outputDims = output.dims();
 
-        // Validate broadcast compatibility using existing utility function
         if(!hipdnn_data_sdk::utilities::areDimensionsBroadcastCompatible(input1Dims, outputDims))
         {
             throw std::runtime_error("Input1 dimensions are not broadcast compatible with output");
@@ -71,19 +65,15 @@ public:
             throw std::runtime_error("Input2 dimensions are not broadcast compatible with output");
         }
 
-        // Use output dimensions as the broadcast shape
         const auto& broadcastShape = outputDims;
 
         const auto func = [&](const std::vector<int64_t>& indices) {
-            // Get broadcasted indices for each input
             const auto input1Indices = getBroadcastableIndex(indices, input1Dims);
             const auto input2Indices = getBroadcastableIndex(indices, input2Dims);
 
-            // Get values from input tensors and apply operation
             const auto input1Value = input1.getHostValue(input1Indices);
             const auto input2Value = input2.getHostValue(input2Indices);
 
-            // Apply operation and set output
             const auto result = op(input1Value, input2Value);
             output.setHostValue(hipdnn_test_sdk::detail::safeConvert<OutputType>(result), indices);
         };
@@ -130,7 +120,6 @@ public:
         hipdnn_test_sdk::detail::makeParallelTensorFunctor(func, outputDims)();
     }
 
-    // Fills output with the index of each element along the given axis
     void executeGenerateIndex(hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
                               int64_t axis)
     {

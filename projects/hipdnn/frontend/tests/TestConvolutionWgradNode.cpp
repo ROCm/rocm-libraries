@@ -655,7 +655,6 @@ TEST(TestConvolutionWgradNode, PreValidateTensorDimsTooFew)
 {
     ConvWgradAttributes convAttributes;
 
-    // Test with too few dimensions (less than 3)
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({1, 3}); // Only 2 dimensions
     xTensor->set_stride({3, 1});
@@ -1286,7 +1285,6 @@ TEST(TestConvolutionWgradNode, InferGroupedConvStrideInferenceNchwLayout)
     convAttributes.set_dy(dyTensor);
 
     const auto dwTensor = std::make_shared<TensorAttributes>();
-    // Set dimensions to establish groups = 2
     dwTensor->set_dim({128, 32, 3, 3});
     // No stride set - should be inferred
     convAttributes.set_dw(dwTensor);
@@ -1325,7 +1323,6 @@ TEST(TestConvolutionWgradNode, InferGroupedConvStrideInferenceNhwcLayout)
     convAttributes.set_dy(dyTensor);
 
     const auto dwTensor = std::make_shared<TensorAttributes>();
-    // Set dimensions to establish groups = 2
     dwTensor->set_dim({128, 32, 3, 3}); // Dims in KCRS order
     // No stride set - should be inferred
     convAttributes.set_dw(dwTensor);
@@ -2261,10 +2258,6 @@ TEST(TestConvolutionWgradNode, PreValidateNodeLargeDilationKeepsInputTooSmallErr
     EXPECT_NE(error.err_msg.find("is too small"), std::string::npos) << error.err_msg;
     EXPECT_EQ(error.err_msg.find("overflows"), std::string::npos) << error.err_msg;
 }
-
-// =============================================================================
-// create_operation() Tests
-// =============================================================================
 
 class TestConvolutionWgradNodeCreateOperation : public ::testing::Test
 {

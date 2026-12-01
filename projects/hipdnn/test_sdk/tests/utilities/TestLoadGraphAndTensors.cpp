@@ -73,7 +73,6 @@ TEST(TestFillTensorFromFile, SizeMismatchSmaller)
     const std::filesystem::path filename = "SizeMismatchSmallerTensor.bin";
     const ScopedExecute fileDeleter([filename]() { std::filesystem::remove(filename); });
 
-    // Write 3 ints to file but create a tensor expecting 4
     const std::vector<int> values{0, 1, 2};
     writeVectorToFile(filename, values);
 
@@ -86,7 +85,6 @@ TEST(TestFillTensorFromFile, SizeMismatchLarger)
     const std::filesystem::path filename = "SizeMismatchLargerTensor.bin";
     const ScopedExecute fileDeleter([filename]() { std::filesystem::remove(filename); });
 
-    // Write 5 ints to file but create a tensor expecting 4
     const std::vector<int> values{0, 1, 2, 3, 4};
     writeVectorToFile(filename, values);
 
@@ -99,15 +97,12 @@ TEST(TestFillTensorFromFile, NonPackedTensor)
     const std::filesystem::path filename = "NonPackedTensor.bin";
     const ScopedExecute fileDeleter([filename]() { std::filesystem::remove(filename); });
 
-    // dims={2,3}, strides={4,1} -> elementCount=6, elementSpace=7
-    // File must have exactly 7 ints (elementSpace * elementSize)
     const std::vector<int> values{0, 1, 2, 0, 3, 4, 5};
     writeVectorToFile(filename, values);
 
     Tensor<int> tensor({2, 3}, {4, 1});
     ASSERT_NO_THROW(fillTensorFromFile(tensor, filename));
 
-    // Verify the raw buffer matches what was written
     const int* data = tensor.memory().hostData();
     ASSERT_NE(data, nullptr);
     for(size_t i = 0; i < values.size(); i++)
@@ -115,8 +110,6 @@ TEST(TestFillTensorFromFile, NonPackedTensor)
         EXPECT_EQ(data[i], values[i]) << "Mismatch at buffer index " << i;
     }
 }
-
-// --- Tests for scanBundleJsonFiles ---
 
 namespace
 {
@@ -149,7 +142,7 @@ TEST(TestScanBundleJsonFiles, DiscoversJsonRecursively)
 
     touchFile(dir.path() / "top.json");
     touchFile(nested / "deep.json");
-    touchFile(nested / "data.bin"); // non-json, excluded
+    touchFile(nested / "data.bin");
 
     const auto results = scanBundleJsonFiles(dir.path());
     ASSERT_EQ(results.size(), 2u);
@@ -170,7 +163,7 @@ TEST(TestScanBundleJsonFiles, ExcludesMetaJson)
 
     touchFile(dir.path() / "bundle.json");
     touchFile(dir.path() / "meta.json");
-    touchFile(dir.path() / "bundle.meta.json"); // compound .meta.json extension
+    touchFile(dir.path() / "bundle.meta.json");
 
     auto results = scanBundleJsonFiles(dir.path());
     ASSERT_EQ(results.size(), 1u);
@@ -225,12 +218,12 @@ TEST(TestLoadGraphAndTensors, Valid)
     EXPECT_EQ(res.graph().tensors()->size(), 6);
 
     std::unordered_map<int64_t, std::vector<int64_t>> expectedAttributes;
-    expectedAttributes[0] = {2, 3, 4, 5}; // x
-    expectedAttributes[1] = {1, 3, 1, 1}; // mean
-    expectedAttributes[2] = {1, 3, 1, 1}; // inv_variance
-    expectedAttributes[3] = {1, 3, 1, 1}; // scale
-    expectedAttributes[4] = {1, 3, 1, 1}; // bias
-    expectedAttributes[5] = {2, 3, 4, 5}; // y
+    expectedAttributes[0] = {2, 3, 4, 5};
+    expectedAttributes[1] = {1, 3, 1, 1};
+    expectedAttributes[2] = {1, 3, 1, 1};
+    expectedAttributes[3] = {1, 3, 1, 1};
+    expectedAttributes[4] = {1, 3, 1, 1};
+    expectedAttributes[5] = {2, 3, 4, 5};
 
     for(const auto& [uid, tensorPtr] : res.tensorMap)
     {
@@ -268,7 +261,6 @@ TEST(TestLoadGraphAndTensors, ExtractAndClearOutputTensorData)
 
     std::unordered_map<int64_t, std::shared_ptr<ITensor>> savedTensorOutputs;
 
-    // Save tensor data
     for(const auto id : res.outputTensorUids)
     {
         const auto& tensor = res.tensorMap.at(id);
@@ -417,7 +409,6 @@ std::string denseStatsTensorJson(int64_t uid)
              R"("virtual": false})";
 }
 
-// The offset tensor is declared last so loading must defer the ragged tensors until it exists.
 void writeRaggedBatchnormBundle(const std::filesystem::path& jsonPath,
                                 int64_t referencedOffsetUid,
                                 const std::vector<int32_t>& offsets,
@@ -564,9 +555,6 @@ std::string int32TensorJson(int64_t uid, int64_t count)
            + R"(, 1, 1, 1], "data_type": "int32", "virtual": false})";
 }
 
-// A one-node SDPA bundle: Q, K, V and O are [2, 1, 4, 2] ragged tensors that share one offset
-// table, and seq_len_q / seq_len_kv give their per-batch lengths. Each ragged blob is written with
-// the given element counts (a payload of elementSpace elements is the valid size).
 void writeRaggedSdpaBundle(const std::filesystem::path& jsonPath,
                            const std::vector<int32_t>& offsets,
                            const std::vector<int32_t>& seqLenQ,
@@ -594,7 +582,6 @@ void writeRaggedSdpaBundle(const std::filesystem::path& jsonPath,
            R"("attn_scale_value": 0.5, "left_bound": null, "right_bound": null, )"
            R"("max_seq_len_kv": null, "diagonal_alignment": "TOP_LEFT", )"
            R"("mma_core_mode": "unset", "implementation": "AUTO"}}], "tensors": [)"
-        // The length and offset tensors are declared last so loading must defer the ragged ones.
         << sdpaRaggedTensorJson(SDPA_Q_UID) << ", " << sdpaRaggedTensorJson(SDPA_K_UID) << ", "
         << sdpaRaggedTensorJson(SDPA_V_UID) << ", " << sdpaRaggedTensorJson(SDPA_O_UID) << ", "
         << int32TensorJson(SDPA_OFFSET_UID, 3) << ", " << int32TensorJson(SDPA_SEQ_LEN_Q_UID, 2)
@@ -622,13 +609,10 @@ void writeRaggedSdpaBundle(const std::filesystem::path& jsonPath,
 
 } // namespace
 
-// L9 on Q/O and a different length role on K/V: the loader binds seq_len_q to Q and O and
-// seq_len_kv to K and V, and each payload is exactly elementSpace elements.
 TEST(TestLoadGraphAndTensors, BindsSeqLenTensorsToRaggedRoles)
 {
     const ScopedDirectory dir = claimScratchDirectory("load_ragged_seq_len");
     const auto jsonPath = dir.path() / "RaggedSdpa.json";
-    // Q/O: origins rows 5 and 0, lengths {2, 3}: elementSpace 14. K/V: lengths {3, 2}: 16.
     writeRaggedSdpaBundle(jsonPath, {10, 0, 0}, {2, 3}, {3, 2}, 14, 16);
 
     auto res = loadGraphAndTensors(jsonPath);
@@ -656,8 +640,6 @@ TEST(TestLoadGraphAndTensors, BindsSeqLenTensorsToRaggedRoles)
     EXPECT_EQ(res.tensorMap.at(SDPA_O_UID)->raggedIterationInfo(), loadedOutputLayout);
 }
 
-// L14: with seq_len the offset table's last entry is unused, so a payload sized to it (12) rather
-// than to elementSpace (10) does not load.
 TEST(TestLoadGraphAndTensors, RejectsRaggedPayloadSizedToOffsetTail)
 {
     const ScopedDirectory dir = claimScratchDirectory("load_ragged_trailing_gap");

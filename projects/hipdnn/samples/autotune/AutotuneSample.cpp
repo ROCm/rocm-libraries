@@ -29,8 +29,6 @@
 using namespace hipdnn_frontend;
 using namespace hipdnn_data_sdk;
 
-// --- ConvGraph helper ---
-
 /// All state needed to run autotune scenarios against a convolution graph.
 struct ConvGraphState
 {
@@ -57,7 +55,6 @@ static ConvGraphState buildConvGraph(hipdnnHandle_t handle, bool largeMode)
     const int64_t w = largeMode ? 32 : 4;
 
     const int64_t k = largeMode ? 32 : 4;
-    // Filter channels must match input channels
     const int64_t r = 3;
     const int64_t s = 3;
 
@@ -89,7 +86,6 @@ static ConvGraphState buildConvGraph(hipdnnHandle_t handle, bool largeMode)
     HIPDNN_FE_CHECK(graph->validate());
     HIPDNN_FE_CHECK(graph->build_operation_graph(handle));
 
-    // Allocate device tensors
     auto xTensor = std::make_unique<utilities::Tensor<float>>(xAttr->get_dim(), layout);
     auto wTensor = std::make_unique<utilities::Tensor<float>>(wAttr->get_dim(), layout);
     auto yTensor = std::make_unique<utilities::Tensor<float>>(yAttr->get_dim(), layout);
@@ -116,8 +112,6 @@ static ConvGraphState buildConvGraph(hipdnnHandle_t handle, bool largeMode)
     return state;
 }
 
-// --- Scenario 1: Quick Autotune ---
-
 /// Simplest possible autotune flow:
 /// add_all_engines() -> autotune() -> execute()
 static void demonstrateStandardAutotune(hipdnnHandle_t handle,
@@ -129,10 +123,8 @@ static void demonstrateStandardAutotune(hipdnnHandle_t handle,
 
     auto state = buildConvGraph(handle, largeMode);
 
-    // Discover and add all available engines
     HIPDNN_FE_CHECK(state.graph->add_all_engines());
 
-    // Allocate workspace for the largest engine
     int64_t maxWs = 0;
     HIPDNN_FE_CHECK(state.graph->get_estimated_max_workspace_size(maxWs));
     const utilities::Workspace workspace(static_cast<size_t>(maxWs));
@@ -155,7 +147,6 @@ static void demonstrateStandardAutotune(hipdnnHandle_t handle,
         }
     }
 
-    // Autotune selects the fastest engine and sets it as active
     HIPDNN_FE_CHECK(
         state.graph->autotune(handle, state.variantPack, workspace.get(), maxWs, config));
 
@@ -164,10 +155,8 @@ static void demonstrateStandardAutotune(hipdnnHandle_t handle,
     HIPDNN_FE_CHECK(state.graph->get_workspace_size(ws));
     const utilities::Workspace execWorkspace(static_cast<size_t>(ws));
 
-    // Execute with the autotuned engine
     HIPDNN_FE_CHECK(state.graph->execute(handle, state.variantPack, execWorkspace.get()));
 
-    // Verify output
     state.yTensor->memory().markDeviceModified();
     const auto* yHostPtr = state.yTensor->memory().hostData();
     std::cout << "  Execution OK, output[0..4]: ";
@@ -180,8 +169,6 @@ static void demonstrateStandardAutotune(hipdnnHandle_t handle,
     std::cout << "  Autotuned successfully.\n";
 }
 
-// --- Scenario 2: Exhaustive Autotune with Result Inspection ---
-
 /// Uses EXHAUSTIVE mode and inspects the ranked results.
 /// Prints a table showing all engines with timing and status.
 static void demonstrateExhaustiveAutotune(hipdnnHandle_t handle,
@@ -193,14 +180,12 @@ static void demonstrateExhaustiveAutotune(hipdnnHandle_t handle,
 
     const auto state = buildConvGraph(handle, largeMode);
 
-    // Discover and add all available engines
     HIPDNN_FE_CHECK(state.graph->add_all_engines());
 
     int64_t maxWs = 0;
     HIPDNN_FE_CHECK(state.graph->get_estimated_max_workspace_size(maxWs));
     const utilities::Workspace workspace(static_cast<size_t>(maxWs));
 
-    // EXHAUSTIVE mode; strategy/iterations applied the same way as Scenario 1
     AutotuneConfig config;
     config.mode = TuneMode::EXHAUSTIVE;
     config.strategy = strategy;
@@ -219,12 +204,10 @@ static void demonstrateExhaustiveAutotune(hipdnnHandle_t handle,
         }
     }
 
-    // Use the overload that populates results
     std::vector<AutotuneResult> results;
     HIPDNN_FE_CHECK(state.graph->autotune(
         handle, state.variantPack, workspace.get(), maxWs, config, {}, &results));
 
-    // Print ranked results table
     std::cout << "  " << std::left << std::setw(6) << "Rank" << std::setw(30) << "Engine"
               << std::setw(12) << "Min (ms)" << std::setw(12) << "Avg (ms)" << std::setw(14)
               << "Workspace" << std::setw(10) << "Converged" << std::setw(12) << "Exhaustive"
@@ -260,8 +243,6 @@ static void demonstrateExhaustiveAutotune(hipdnnHandle_t handle,
 
     std::cout << "  Total engines benchmarked: " << results.size() << '\n';
 }
-
-// --- Scenario 3: Filtered Autotune ---
 
 /// Demonstrates engine discovery and workspace-constrained autotuning using
 /// pre-filtering by estimated workspace size.
@@ -309,7 +290,6 @@ static void demonstrateFilteredAutotune(hipdnnHandle_t handle,
 
     const auto state = buildConvGraph(handle, largeMode);
 
-    // Step 1: Discover available engines
     std::vector<EngineConfigInfo> configs;
     HIPDNN_FE_CHECK(state.graph->get_engine_configs(handle, configs));
 
@@ -321,7 +301,6 @@ static void demonstrateFilteredAutotune(hipdnnHandle_t handle,
                   << ", knobs=" << cfg.knobs.size() << ")\n";
     }
 
-    // Step 2: Filter engines by workspace size
     // Use a generous limit: allow any engine with workspace <= 256 MB. The estimate covers the
     // priming configuration, so it can exceed what a plain plan uses.
     const int64_t workspaceLimit = int64_t{256} * 1024 * 1024;
@@ -343,16 +322,13 @@ static void demonstrateFilteredAutotune(hipdnnHandle_t handle,
         return;
     }
 
-    // Step 3: Add only filtered engines
     HIPDNN_FE_CHECK(state.graph->add_engine_configs(filteredConfigs));
 
-    // Allocate workspace up to the limit
     int64_t maxWs = 0;
     HIPDNN_FE_CHECK(state.graph->get_estimated_max_workspace_size(maxWs));
     const int64_t allocatedWs = std::min(maxWs, workspaceLimit);
     const utilities::Workspace workspace(static_cast<size_t>(allocatedWs));
 
-    // Step 4: Autotune with pre-filtered engines
     AutotuneConfig config;
     config.mode = TuneMode::STANDARD;
     config.strategy = strategy;
@@ -376,8 +352,6 @@ static void demonstrateFilteredAutotune(hipdnnHandle_t handle,
     std::cout << "  Autotuned with workspace constraint successfully.\n";
 }
 
-// --- Scenario 4: Save Results to Config File ---
-
 /// Autotunes and saves results to a JSON config file that can be reused via
 /// HIPDNN_HEUR_CONFIG_PATH environment variable.
 static void demonstrateSaveToConfigFile(hipdnnHandle_t handle,
@@ -391,7 +365,6 @@ static void demonstrateSaveToConfigFile(hipdnnHandle_t handle,
 
     const auto state = buildConvGraph(handle, largeMode);
 
-    // Discover and add all available engines
     HIPDNN_FE_CHECK(state.graph->add_all_engines());
 
     int64_t maxWs = 0;
@@ -415,7 +388,6 @@ static void demonstrateSaveToConfigFile(hipdnnHandle_t handle,
         }
     }
 
-    // Write results to a config file
     const AutotuneStorageConfig storageConfig{configFile, false};
 
     HIPDNN_FE_CHECK(state.graph->autotune(
@@ -424,7 +396,6 @@ static void demonstrateSaveToConfigFile(hipdnnHandle_t handle,
     std::cout << "  Results saved to " << configFile << '\n';
     std::cout << "  To reuse: export HIPDNN_HEUR_CONFIG_PATH=" << configFile << '\n';
 
-    // Clean up the demo file
     std::error_code removeEc;
     const bool removed = std::filesystem::remove(configFile, removeEc);
     if(removed && removeEc.value() == 0)
@@ -432,8 +403,6 @@ static void demonstrateSaveToConfigFile(hipdnnHandle_t handle,
         std::cout << "  (Demo file cleaned up)\n";
     }
 }
-
-// --- Scenario 5: Compiled-Plan Autotune ---
 
 /// Demonstrates the compiled-plan autotune path (cuDNN-compatible workflow):
 /// create_execution_plans() -> build_plans(ALL) -> autotune() -> execute()
@@ -446,13 +415,10 @@ static void demonstrateCompiledPlanAutotune(hipdnnHandle_t handle,
 
     auto state = buildConvGraph(handle, largeMode);
 
-    // Create execution plans using fallback heuristic mode
     HIPDNN_FE_CHECK(state.graph->create_execution_plans({HeuristicMode::FALLBACK}));
 
-    // Build all plans so they are available for autotuning
     HIPDNN_FE_CHECK(state.graph->build_plans(BuildPlanPolicy::ALL));
 
-    // Allocate workspace large enough for any candidate plan
     const int64_t maxWs = state.graph->get_autotune_workspace_size();
     const utilities::Workspace workspace(static_cast<size_t>(maxWs));
 
@@ -473,12 +439,10 @@ static void demonstrateCompiledPlanAutotune(hipdnnHandle_t handle,
         }
     }
 
-    // Autotune across all compiled plans
     std::vector<AutotuneResult> results;
     HIPDNN_FE_CHECK(
         state.graph->autotune(handle, state.variantPack, workspace.get(), config, {}, &results));
 
-    // Print results table (ranked by autotune performance)
     std::cout << "  " << std::left << std::setw(6) << "Rank" << std::setw(30) << "Plan Name"
               << std::setw(14) << "Workspace" << std::setw(12) << "Time (ms)" << '\n';
     std::cout << "  " << std::string(62, '-') << '\n';
@@ -501,7 +465,6 @@ static void demonstrateCompiledPlanAutotune(hipdnnHandle_t handle,
         std::cout << '\n';
     }
 
-    // Execute with the autotuned winner
     int64_t ws = 0;
     HIPDNN_FE_CHECK(state.graph->get_workspace_size(ws));
     const utilities::Workspace execWorkspace(static_cast<size_t>(ws));
@@ -514,8 +477,6 @@ static void demonstrateCompiledPlanAutotune(hipdnnHandle_t handle,
     std::cout << "  Compiled-plan autotune completed successfully.\n";
 }
 
-// --- Scenario 6: Manual Benchmark Loop ---
-
 /// Demonstrates the cuDNN-compatible manual benchmark loop:
 /// create_execution_plans() -> build_plans(ALL) -> plan-indexed iteration
 /// with HIP event timing and workspace filtering.
@@ -525,14 +486,12 @@ static void demonstrateManualBenchmarkLoop(hipdnnHandle_t handle, bool largeMode
 
     auto state = buildConvGraph(handle, largeMode);
 
-    // Create execution plans and build all candidates
     HIPDNN_FE_CHECK(state.graph->create_execution_plans({HeuristicMode::FALLBACK}));
     HIPDNN_FE_CHECK(state.graph->build_plans(BuildPlanPolicy::ALL));
 
     const int64_t planCount = state.graph->get_execution_plan_count();
     std::cout << "  Found " << planCount << " compiled plan(s)\n";
 
-    // Print plan info table before benchmarking
     std::cout << "  " << std::left << std::setw(8) << "Index" << std::setw(30) << "Plan Name"
               << std::setw(14) << "Workspace" << '\n';
     std::cout << "  " << std::string(52, '-') << '\n';
@@ -546,14 +505,11 @@ static void demonstrateManualBenchmarkLoop(hipdnnHandle_t handle, bool largeMode
                   << std::setw(14) << planWs << '\n';
     }
 
-    // Workspace budget: 256 MB
     const int64_t workspaceBudget = int64_t{256} * 1024 * 1024;
 
-    // Allocate workspace large enough for any candidate plan
     const int64_t maxWs = state.graph->get_autotune_workspace_size();
     const utilities::Workspace workspace(static_cast<size_t>(maxWs));
 
-    // Manual benchmark loop with HIP event timing
     hipEvent_t startEvent;
     hipEvent_t stopEvent;
     HIP_CHECK(hipEventCreate(&startEvent));
@@ -615,7 +571,6 @@ static void demonstrateManualBenchmarkLoop(hipdnnHandle_t handle, bool largeMode
         return;
     }
 
-    // Activate the best plan
     HIPDNN_FE_CHECK(state.graph->build_plan_at_index(bestIndex));
 
     int64_t ws = 0;
@@ -630,8 +585,6 @@ static void demonstrateManualBenchmarkLoop(hipdnnHandle_t handle, bool largeMode
               << bestTimeMs << " ms)\n";
     std::cout << "  Manual benchmark loop completed successfully.\n";
 }
-
-// --- Argument Parsing ---
 
 struct AutotuneSampleConfig
 {
@@ -732,8 +685,6 @@ static AutotuneSampleConfig parseArgs(int argc, char** argv)
 
     return cfg;
 }
-
-// --- Main ---
 
 int main(int argc, char* argv[])
 {

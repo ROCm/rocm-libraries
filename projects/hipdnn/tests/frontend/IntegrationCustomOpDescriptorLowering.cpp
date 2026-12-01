@@ -44,7 +44,6 @@ TEST_F(IntegrationCustomOpDescriptorLowering, CustomOpGraphRoundTrip)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    // Create input tensors
     const auto input0 = std::make_shared<TensorAttributes>();
     input0->set_uid(K_CUSTOM_OP_INPUT_UID_0).set_name("input0").set_data_type(DataType::FLOAT);
     input0->set_dim({2, 3}).set_stride({3, 1});
@@ -53,7 +52,6 @@ TEST_F(IntegrationCustomOpDescriptorLowering, CustomOpGraphRoundTrip)
     input1->set_uid(K_CUSTOM_OP_INPUT_UID_1).set_name("input1").set_data_type(DataType::FLOAT);
     input1->set_dim({2, 3}).set_stride({3, 1});
 
-    // Build CustomOp attributes
     CustomOpAttributes attrs;
     attrs.set_custom_op_id(K_CUSTOM_OP_ID)
         .set_data(K_CUSTOM_OP_OPAQUE_DATA)
@@ -66,12 +64,10 @@ TEST_F(IntegrationCustomOpDescriptorLowering, CustomOpGraphRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // Verify graph-level attributes
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     auto tensorMap = buildTensorMap(graphT);
@@ -92,7 +88,6 @@ TEST_F(IntegrationCustomOpDescriptorLowering, CustomOpGraphRoundTrip)
     EXPECT_EQ(tensorMap[K_CUSTOM_OP_OUTPUT_UID_0]->dims, (std::vector<int64_t>{2, 3}));
     EXPECT_EQ(tensorMap[K_CUSTOM_OP_OUTPUT_UID_0]->strides, (std::vector<int64_t>{3, 1}));
 
-    // Verify custom op operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -157,7 +152,6 @@ TEST_F(IntegrationCustomOpDescriptorLowering, AutoAssignedUidsPreservedInRoundTr
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    // Create tensors without explicit UIDs (auto-assigned)
     const auto input0 = std::make_shared<TensorAttributes>();
     input0->set_name("input0").set_data_type(DataType::FLOAT);
     input0->set_dim({2, 3}).set_stride({3, 1});

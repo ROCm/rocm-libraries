@@ -39,9 +39,6 @@ double asNumber(const std::string& s)
 }
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Kinds and construction.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, KindPredicatesPartitionTheAlternatives)
 {
     EXPECT_TRUE(V().isNull());
@@ -91,9 +88,6 @@ TEST(TestJsonValue, NumberFoldsAnExactlyIntegralDoubleToAnInteger)
     EXPECT_TRUE(V::number(std::numeric_limits<double>::infinity()).isDouble());
 }
 
-// ---------------------------------------------------------------------------
-// Truthiness and numeric coercion.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, TruthinessFollowsJavaScript)
 {
     EXPECT_FALSE(V().truthy());
@@ -126,9 +120,6 @@ TEST(TestJsonValue, ToNumberCoercesEachAlternative)
     EXPECT_TRUE(std::isnan(V(V::Array{V(1), V(2)}).toNumber()));
 }
 
-// ---------------------------------------------------------------------------
-// Numeric strings. from_chars, not strtod: see Value::stringToNumber.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, NumericStringsAcceptTheOrdinarySpellings)
 {
     EXPECT_EQ(asNumber("5"), 5.0);
@@ -227,9 +218,6 @@ TEST(TestJsonValue, NumericStringParsingIsLocaleIndependent)
     std::setlocale(LC_NUMERIC, saved.c_str());
 }
 
-// ---------------------------------------------------------------------------
-// Equality.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, EqualityComparesTwoIntegersExactly)
 {
     EXPECT_EQ(V(MAX_INT64), V(MAX_INT64));
@@ -280,9 +268,6 @@ TEST(TestJsonValue, EqualityIsStrictAcrossKinds)
     EXPECT_NE(V(V::Array{V(1)}), V(V::Array{V("1")}));
 }
 
-// ---------------------------------------------------------------------------
-// Ordering.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, CompareOrdersLikeKinds)
 {
     EXPECT_EQ(V::compare(V(1), V(2)), Ordering::LESS);
@@ -395,9 +380,6 @@ TEST(TestJsonValue, CompareIsAntisymmetric)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Unresolved propagation.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, ContainsUnresolvedFindsANullAtAnyDepth)
 {
     EXPECT_TRUE(V().containsUnresolved());
@@ -414,9 +396,6 @@ TEST(TestJsonValue, ContainsUnresolvedFindsANullAtAnyDepth)
     EXPECT_FALSE(V(V::Array{V(V::Array{V(1), V(2)})}).containsUnresolved());
 }
 
-// ---------------------------------------------------------------------------
-// Rendering. GoogleTest failure output depends on these.
-// ---------------------------------------------------------------------------
 TEST(TestJsonValue, DumpRendersEachAlternative)
 {
     EXPECT_EQ(V().dump(), "null");

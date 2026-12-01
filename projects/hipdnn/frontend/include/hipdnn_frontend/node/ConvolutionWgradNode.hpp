@@ -79,7 +79,6 @@ public:
                               ErrorCode::ATTRIBUTE_NOT_SET,
                               "ConvolutionWgradNode missing dilation for pre-validation");
 
-        // dy implicitly checked here too since they must be equal
         HIPDNN_RETURN_IF_LT(
             xDims.size(),
             3,
@@ -97,7 +96,7 @@ public:
             dyDims[0],
             ErrorCode::INVALID_VALUE,
             "ConvolutionWgradNode: x tensor batch size must match dy tensor batch size");
-        const auto spatialDims = dyDims.size() - 2; // N & C dimensions aren't spatial
+        const auto spatialDims = dyDims.size() - 2;
 
         HIPDNN_RETURN_IF_TRUE(dwDims.empty(),
                               ErrorCode::ATTRIBUTE_NOT_SET,
@@ -110,14 +109,12 @@ public:
                             "ConvolutionWgradNode: dw tensor dimension count must match dy tensor "
                             "dimension count");
 
-        // Validate output channels match between dy and dw tensors
         HIPDNN_RETURN_IF_NE(
             dyDims[1],
             dwDims[0],
             ErrorCode::INVALID_VALUE,
             "ConvolutionWgradNode: dy tensor channels must match dw tensor output channels");
 
-        // Channel counts feed the group arithmetic below
         HIPDNN_RETURN_IF_LT(xDims[1],
                             1,
                             ErrorCode::INVALID_VALUE,
@@ -142,7 +139,6 @@ public:
                             "ConvolutionWgradNode: x tensor channels must be divisible by dw "
                             "tensor input channels");
 
-        // xDims[1] / dwDims[1] is group count
         const auto groupCount = xDims[1] / dwDims[1];
         HIPDNN_RETURN_IF_NE(dwDims[0] % groupCount,
                             0,
@@ -228,7 +224,6 @@ public:
             HIPDNN_CHECK_ERROR(detail::checkedStridedExtent(
                 "ConvolutionWgradNode", i, numerator, strideVal, expectedDyDim));
 
-            // Verifying dy implicitly verifies dw and x
             HIPDNN_RETURN_IF_NE(
                 dyDim,
                 expectedDyDim,
@@ -248,7 +243,6 @@ public:
         const auto dy = attributes.get_dy();
         const auto dw = attributes.get_dw();
 
-        // Repeated checks from pre_validate_node for cases where this is called standalone
         HIPDNN_RETURN_IF_FALSE(x,
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "ConvolutionWgradNode missing x for setting properties");
@@ -285,10 +279,8 @@ public:
                 ErrorCode::ATTRIBUTE_NOT_SET,
                 "ConvolutionWgradNode: Stride dimension mismatch between x and dw tensors");
 
-            // Extract stride order from x tensor and apply to dw tensor
             const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(xStrides);
 
-            // Generate dw strides using the extracted stride order and dw dimensions
             const auto dwStrides
                 = hipdnn_data_sdk::utilities::generateStrides(dwDimsFinal, strideOrder);
 

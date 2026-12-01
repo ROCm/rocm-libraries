@@ -37,7 +37,6 @@ using namespace hipdnn_data_sdk::utilities;
 namespace
 {
 
-// How the epsilon scalar of the RMSNorm graph is declared.
 enum class EpsilonKind
 {
     RUNTIME_PASS_BY_VALUE, // runtime-with-default => requires plugin API >= 1.2.0
@@ -55,8 +54,6 @@ protected:
         ASSERT_EQ(hipGetDevice(&deviceId), hipSuccess);
     }
 
-    // Loads the given absolute plugin paths and creates the handle. Each test
-    // picks the plugin set that isolates the behavior it exercises.
     void loadPlugins(const std::vector<std::string>& paths)
     {
         std::vector<const char*> cPaths;
@@ -80,10 +77,6 @@ protected:
         }
     }
 
-    // Build an RMSNorm (inference) graph whose epsilon scalar is either a
-    // runtime pass-by-value parameter or a compile-time constant. All other
-    // tensors are ordinary. Returns the graph plus its epsilon tensor so the
-    // caller can assert on classification.
     static std::pair<std::shared_ptr<Graph>, std::shared_ptr<TensorAttributes>>
         buildRMSNormGraph(EpsilonKind epsilonKind)
     {
@@ -236,7 +229,6 @@ TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarFiltersToCompatiblePlug
     const int64_t passByValueEngineId
         = hipdnn_tests::plugin_constants::engineId<PassByValuePlugin>();
 
-    // Runtime pass-by-value: only the 1.2.0 engine survives the floor.
     {
         auto [graph, epsilon] = buildRMSNormGraph(EpsilonKind::RUNTIME_PASS_BY_VALUE);
         ASSERT_TRUE(epsilon->get_is_runtime_pass_by_value());
@@ -256,7 +248,6 @@ TEST_F(IntegrationPassByValueVersionFilter, RuntimeScalarFiltersToCompatiblePlug
         EXPECT_EQ(graph->create_execution_plans().code, ErrorCode::OK);
     }
 
-    // Compile-time constant: baseline floor, so BOTH engines remain.
     {
         auto [graph, epsilon] = buildRMSNormGraph(EpsilonKind::COMPILE_TIME_CONSTANT);
         ASSERT_FALSE(epsilon->get_is_runtime_pass_by_value());

@@ -13,10 +13,6 @@ using hipdnn_tests::buildConvFpropGraph;
 namespace
 {
 
-// ============================================================================
-// buildConvFpropGraph tests
-// ============================================================================
-
 TEST(TestBuildConvFpropGraph, ReturnsNonNullGraph)
 {
     const auto graph = buildConvFpropGraph();
@@ -68,10 +64,6 @@ TEST(TestBuildConvFpropGraph, GraphHasOneNode)
     const auto& nodes = graph->getSubNodes();
     EXPECT_EQ(nodes.size(), 1u);
 }
-
-// ============================================================================
-// buildTensorMap tests
-// ============================================================================
 
 TEST(TestBuildTensorMap, EmptyGraph)
 {

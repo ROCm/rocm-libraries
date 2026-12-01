@@ -342,12 +342,10 @@ TEST_F(TestDescriptorHelpers, EnsureTensorDescDeduplicatesByUid)
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     const auto tensor = makeTensor(K_DEFAULT_TENSOR_UID);
 
-    // First call creates the descriptor
     const auto err1 = createOrFindTensorDesc(tensorDescs, tensor);
     EXPECT_TRUE(err1.is_good());
     EXPECT_EQ(tensorDescs.size(), 1u);
 
-    // Second call with same UID reuses existing -- no additional mock calls expected
     const auto err2 = createOrFindTensorDesc(tensorDescs, tensor);
     EXPECT_TRUE(err2.is_good());
     EXPECT_EQ(tensorDescs.size(), 1u);
@@ -426,13 +424,11 @@ TEST_F(TestDescriptorHelpers, SetDescriptorAttrTensorRefSucceeds)
                               toVec(K_DEFAULT_TENSOR_STRIDES));
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Create a tensor desc map with an entry
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     const auto tensor = makeTensor(K_DEFAULT_TENSOR_UID);
     const auto ensureErr = createOrFindTensorDesc(tensorDescs, tensor);
     ASSERT_TRUE(ensureErr.is_good());
 
-    // Expect the tensor ref to be set with BACKEND_DESCRIPTOR type
     EXPECT_CALL(
         *_mockBackend,
         backendSetAttribute(
@@ -492,7 +488,6 @@ TEST_F(TestDescriptorHelpers, SetDescriptorAttrTensorRefReturnsErrorOnFailure)
     const auto ensureErr = createOrFindTensorDesc(tensorDescs, tensor);
     ASSERT_TRUE(ensureErr.is_good());
 
-    // Override the mock to fail on the next setAttribute call
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
         .WillOnce(Return(HIPDNN_STATUS_BAD_PARAM));
 
@@ -511,7 +506,6 @@ TEST_F(TestDescriptorHelpers, SetDescriptorAttrTensorRefReturnsErrorOnMissingUid
     const std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     hipdnnBackendDescriptor_t desc = nullptr;
 
-    // UID does not exist in the map
     const auto err = setDescriptorAttrTensorRef(desc,
                                                 HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                 K_MISSING_TENSOR_UID,
@@ -532,7 +526,6 @@ TEST_F(TestDescriptorHelpers, EnsureAndSetTensorRefCreatesAndSetsDescriptor)
                               toVec(K_DEFAULT_TENSOR_STRIDES));
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
-    // Expect the tensor ref to be set on the operation descriptor
     EXPECT_CALL(
         *_mockBackend,
         backendSetAttribute(
@@ -561,12 +554,10 @@ TEST_F(TestDescriptorHelpers, EnsureAndSetTensorRefReusesExistingDescriptor)
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     const auto tensor = makeTensor(K_DEFAULT_TENSOR_UID);
 
-    // First call creates the descriptor
     const auto createErr = createOrFindTensorDesc(tensorDescs, tensor);
     ASSERT_TRUE(createErr.is_good());
     EXPECT_EQ(tensorDescs.size(), 1u);
 
-    // ensureAndSetTensorRef should reuse the existing descriptor (no additional create calls)
     EXPECT_CALL(
         *_mockBackend,
         backendSetAttribute(
@@ -605,7 +596,6 @@ TEST_F(TestDescriptorHelpers, EnsureAndSetTensorRefPropagatesSetAttributeError)
                               toVec(K_DEFAULT_TENSOR_STRIDES));
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
-    // The setAttribute for the tensor ref itself will fail
     EXPECT_CALL(
         *_mockBackend,
         backendSetAttribute(
@@ -620,7 +610,6 @@ TEST_F(TestDescriptorHelpers, EnsureAndSetTensorRefPropagatesSetAttributeError)
         desc, HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, tensor, tensorDescs, "conv X");
     EXPECT_TRUE(err.is_bad());
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
-    // Tensor descriptor was created successfully before the ref-set failed
     EXPECT_EQ(tensorDescs.size(), 1u);
 }
 
@@ -630,7 +619,6 @@ TEST_F(TestDescriptorHelpers, EnsureTensorDescFailsOnSetAttribute)
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
-    // First setAttribute (UID) succeeds, second (name) fails
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
@@ -737,15 +725,10 @@ TEST_F(TestDescriptorHelpers, EnsureTensorDescOmitsPassByValueAttributeForNonPbv
     EXPECT_TRUE(err.is_good()) << err.err_msg;
 }
 
-// ============================================================================
-// createKnobSettingDescriptor tests
-// ============================================================================
-
 TEST_F(TestDescriptorHelpers, CreateKnobSettingDescriptorInt64)
 {
     expectCreateAndDestroyDescriptor();
 
-    // Expect: set knob ID (CHAR), set knob value (INT64), finalize
     EXPECT_CALL(*_mockBackend,
                 backendSetAttribute(_,
                                     HIPDNN_ATTR_KNOB_CHOICE_KNOB_TYPE,
@@ -845,7 +828,6 @@ TEST_F(TestDescriptorHelpers, CreateKnobSettingDescriptorFailsOnSetAttribute)
 {
     expectCreateAndDestroyDescriptor();
 
-    // First setAttribute (knob ID) fails
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
         .WillOnce(Return(HIPDNN_STATUS_BAD_PARAM));
 
@@ -860,7 +842,6 @@ TEST_F(TestDescriptorHelpers, CreateKnobSettingDescriptorFailsOnFinalize)
 {
     expectCreateAndDestroyDescriptor();
 
-    // setAttribute calls succeed, but finalize fails
     EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendFinalize(_)).WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
@@ -872,7 +853,6 @@ TEST_F(TestDescriptorHelpers, CreateKnobSettingDescriptorFailsOnFinalize)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
-// ============================================================================
 // Pass-by-value pack -> unpack round-trip tests (RFC-0016 §4.2)
 //
 // These exercise the real pack path (createOrFindTensorDesc) writing into an
@@ -880,7 +860,6 @@ TEST_F(TestDescriptorHelpers, CreateKnobSettingDescriptorFailsOnFinalize)
 // the same finalized descriptor back. This defends the end-to-end contract that
 // the by-value classification (runtime flag + stored value) survives a full
 // serialize/deserialize round-trip and reconstructs the correct getter matrix.
-// ============================================================================
 
 namespace
 {
@@ -1062,8 +1041,6 @@ protected:
     }
 };
 
-// --- Compile-time constant: set_value() -> flag false, value survives ---------
-
 TEST_F(TestDescriptorHelpersRoundTrip, CompileTimeConstantFloatSurvives)
 {
     constexpr float K_VALUE = 3.5f;
@@ -1108,9 +1085,6 @@ TEST_F(TestDescriptorHelpersRoundTrip, CompileTimeConstantBoolSurvives)
     EXPECT_EQ(out->get_compile_time_constant<bool>().value(), K_VALUE);
     EXPECT_FALSE(out->get_pass_by_value<bool>().has_value());
 }
-
-// --- Runtime-with-default: TensorAttributes(v, RUNTIME_PARAM) -----------------
-// flag true + value survives -> get_pass_by_value<T>() == v.
 
 TEST_F(TestDescriptorHelpersRoundTrip, RuntimeWithDefaultFloatSurvives)
 {
@@ -1160,7 +1134,6 @@ TEST_F(TestDescriptorHelpersRoundTrip, RuntimeWithDefaultBoolSurvives)
     EXPECT_FALSE(out->get_compile_time_constant<bool>().has_value());
 }
 
-// --- Typed round-trip: every supported scalar type, both baked states --------
 // The three hand-written tests above (float/int64/bool) predate this suite and
 // are kept for their descriptive names; this closes the gap for
 // half/bfloat16/uint8/double that they left unexercised.
@@ -1202,9 +1175,6 @@ TYPED_TEST(DescriptorHelpersRoundTripTyped, RuntimeWithDefaultSurvives)
     EXPECT_FALSE(out->template get_compile_time_constant<TypeParam>().has_value());
 }
 
-// --- Runtime user-supplied: set_as_runtime_parameter() -----------------------
-// flag true, no value -> both typed getters nullopt, umbrella true.
-
 TEST_F(TestDescriptorHelpersRoundTrip, RuntimeUserSuppliedHasFlagNoValue)
 {
     const auto in = makeScalar(7, DataType::FLOAT);
@@ -1219,9 +1189,6 @@ TEST_F(TestDescriptorHelpersRoundTrip, RuntimeUserSuppliedHasFlagNoValue)
     EXPECT_FALSE(out->get_compile_time_constant<float>().has_value());
     EXPECT_TRUE(std::holds_alternative<std::monostate>(out->get_value_variant()));
 }
-
-// --- Legacy: value present, runtime flag never written to the descriptor ------
-// Unpacks as a compile-time constant (flag defaults false).
 
 TEST_F(TestDescriptorHelpersRoundTrip, LegacyDescriptorWithoutRuntimeFlagIsCompileTimeConst)
 {
@@ -1292,32 +1259,25 @@ TEST_F(TestDescriptorHelpersRoundTrip, UnpackToleratesNotSupportedRuntimeFlagFro
     EXPECT_FLOAT_EQ(out->get_compile_time_constant<float>().value(), K_VALUE);
 }
 
-// --- Mixed set: several scalar tensors of different types + states together ---
-
 TEST_F(TestDescriptorHelpersRoundTrip, MixedScalarTensorsRoundTripIndependently)
 {
-    // Compile-time const float.
     constexpr float K_CT_FLOAT = 2.5f;
     const auto ctFloat = makeScalar(10, DataType::FLOAT);
     ctFloat->set_compile_time_constant(K_CT_FLOAT);
 
-    // Runtime-with-default int64.
     constexpr int64_t K_RT_INT = 123456789LL;
     const auto rtInt = makeScalar(11, DataType::INT64);
     rtInt->set_value(K_RT_INT);
     rtInt->set_is_pass_by_value(true);
 
-    // Runtime user-supplied bool (flag only, no value).
     const auto rtBool = makeScalar(12, DataType::BOOLEAN);
     rtBool->set_as_runtime_parameter();
     rtBool->set_dim({1}).set_stride({1});
 
-    // Compile-time const bool.
     constexpr bool K_CT_BOOL = true;
     const auto ctBool = makeScalar(13, DataType::BOOLEAN);
     ctBool->set_compile_time_constant(K_CT_BOOL);
 
-    // Pack all four into one shared descriptor map, then unpack each descriptor.
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor> tensorDescs;
     for(const auto& t : {ctFloat, rtInt, rtBool, ctBool})
     {

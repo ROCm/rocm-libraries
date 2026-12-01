@@ -165,10 +165,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestLayernormBackwardOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -637,10 +633,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, FinalizeFailsWithoutComputeType
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestLayernormBackwardOperationDescriptor, SetTensorDescriptorDy)
 {
     const auto desc = getDescriptor();
@@ -649,7 +641,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, SetTensorDescriptorDy)
                                        1,
                                        &_dyDesc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().dy_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
     ASSERT_NE(desc->getDyDesc(), nullptr);
 }
@@ -800,10 +791,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, SetTensorFailsNullPointer)
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestLayernormBackwardOperationDescriptor, SetComputeDataType)
 {
     const auto desc = getDescriptor();
@@ -825,10 +812,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, SetComputeDataTypeWrongElementC
             HIPDNN_ATTR_LAYERNORM_BACKWARD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 2, &computeType),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
@@ -852,10 +835,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -873,10 +852,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeTensorDescriptor)
     ASSERT_NE(retrievedDy, nullptr);
     const std::unique_ptr<HipdnnBackendDescriptor> guardDy(retrievedDy);
 }
-
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeComputeType)
 {
@@ -898,10 +873,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -940,10 +911,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeTensorDyQueryReturnsOne)
 {
@@ -1098,16 +1065,11 @@ TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeTensorQueryFailsNul
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestLayernormBackwardOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getDyDesc(), nullptr);
     ASSERT_NE(desc->getXDesc(), nullptr);
     ASSERT_NE(desc->getScaleDesc(), nullptr);
@@ -1119,7 +1081,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, FinalizePreservesTensorReferenc
     ASSERT_NE(desc->getDbiasDesc(), nullptr);
     ASSERT_NE(desc->getData().normalized_dim_count, -1);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getDyDesc()->getData().uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
     ASSERT_EQ(desc->getXDesc()->getData().uid, K_LAYERNORMBACKWARD_TENSOR_X_UID);
     ASSERT_EQ(desc->getScaleDesc()->getData().uid, K_LAYERNORMBACKWARD_TENSOR_SCALE_UID);
@@ -1132,10 +1093,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, FinalizePreservesTensorReferenc
     ASSERT_EQ(desc->getDbiasDesc()->getData().uid, K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID);
     ASSERT_EQ(desc->getData().normalized_dim_count, K_LAYERNORMBACKWARD_NORMALIZED_DIM_COUNT);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -1168,10 +1125,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, ToStringContainsExpectedInfo)
               std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
@@ -1244,7 +1197,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor,
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 9);
-    // Verify ordering: [DY, X, SCALE, MEAN, INV_VARIANCE, EPSILON, DX, DSCALE, DBIAS] matches UIDs [10, 11, 12, 13, 14, 15, 16, 17, 18]
     EXPECT_EQ(tensors[0], desc->getDyDesc());
     EXPECT_EQ(tensors[1], desc->getXDesc());
     EXPECT_EQ(tensors[2], desc->getScaleDesc());
@@ -1264,7 +1216,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, TryAsInterfaceReturnsValidGraph
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 9);
     ASSERT_EQ(tensors[0]->getData().uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
@@ -1272,14 +1223,9 @@ TEST_F(TestLayernormBackwardOperationDescriptor, TryAsInterfaceReturnsValidGraph
 
 TEST_F(TestLayernormBackwardOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _dyDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Operation Name Tests
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, SetAttributeNameSuccess)
 {
@@ -1291,7 +1237,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, SetAttributeNameSuccess)
                                        static_cast<int64_t>(name.size()),
                                        name.c_str()));
 
-    // Finalize and verify name round-trips
     setRequiredAttributes();
     desc->finalize();
 
@@ -1321,10 +1266,6 @@ TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeNameQueryReturnsSiz
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     EXPECT_EQ(count, static_cast<int64_t>(name.size() + 1));
 }
-
-// =============================================================================
-// Operation Type Tests
-// =============================================================================
 
 TEST_F(TestLayernormBackwardOperationDescriptor, GetAttributeOperationTypeReturnsCorrectType)
 {

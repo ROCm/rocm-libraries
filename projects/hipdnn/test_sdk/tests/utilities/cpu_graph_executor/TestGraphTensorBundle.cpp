@@ -54,7 +54,6 @@ TEST_F(TestGraphTensorBundle, ConstructorCreatesAllNonVirtualTensors)
 
     GraphTensorBundle bundle(tensorMap);
 
-    // Should create tensors for all non-virtual entries in tensorMap
     EXPECT_EQ(bundle.tensors.size(), tensorMap.size());
 
     for(const auto& [uid, attr] : tensorMap)
@@ -81,10 +80,8 @@ TEST_F(TestGraphTensorBundle, ConstructorSkipsVirtualTensors)
 
     GraphTensorBundle bundle(tensorMap);
 
-    // Should have fewer tensors than tensorMap entries due to virtual tensors
     EXPECT_LT(bundle.tensors.size(), tensorMap.size());
 
-    // Virtual tensors should not be in the bundle
     for(const auto& [uid, attr] : tensorMap)
     {
         if(attr->virtual_())
@@ -105,11 +102,9 @@ TEST_F(TestGraphTensorBundle, RandomizeTensorSucceeds)
 
     GraphTensorBundle bundle(tensorMap);
 
-    // Get the first tensor UID
     ASSERT_FALSE(bundle.tensors.empty());
     const auto firstUid = bundle.tensors.begin()->first;
 
-    // Randomize should not throw
     EXPECT_NO_THROW(bundle.randomizeTensor(firstUid, -1.0f, 1.0f, 42));
 }
 
@@ -336,7 +331,6 @@ TEST_F(TestGraphTensorBundle, IsOutputReturnsTrueForOutputTensors)
 
     GraphTensorBundle bundle(tensorMap);
 
-    // Manually mark some tensors as outputs
     ASSERT_GE(bundle.tensors.size(), 2U);
     auto it = bundle.tensors.begin();
     const auto firstUid = it->first;
@@ -349,7 +343,6 @@ TEST_F(TestGraphTensorBundle, IsOutputReturnsTrueForOutputTensors)
     EXPECT_TRUE(bundle.isOutput(firstUid));
     EXPECT_TRUE(bundle.isOutput(secondUid));
 
-    // Other tensors should not be outputs
     for(const auto& [uid, tensorPtr] : bundle.tensors)
     {
         if(uid != firstUid && uid != secondUid)
@@ -381,23 +374,19 @@ TEST_F(TestGraphTensorBundle, SentinelFillOutputTensorsFillsOnlyOutputs)
 
     GraphTensorBundle bundle(tensorMap);
 
-    // Fill all tensors with 1.0 first
     for(auto& [uid, tensor] : bundle.tensors)
     {
         tensor->fillTensorWithValue(1.0f);
     }
 
-    // Mark one tensor as output and sentinel-fill
     const auto firstUid = bundle.tensors.begin()->first;
     bundle.outputTensorIds.insert(firstUid);
     bundle.sentinelFillOutputTensors();
 
-    // The output tensor should have NaN sentinel values
     auto& outputTensor = *bundle.tensors.at(firstUid);
     TensorView<float> outputView(outputTensor);
     EXPECT_TRUE(isnan(outputView.getHostValue({0})));
 
-    // Non-output tensors should still have 1.0
     for(const auto& [uid, tensor] : bundle.tensors)
     {
         if(uid != firstUid)

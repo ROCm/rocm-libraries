@@ -94,10 +94,6 @@ def _manifest(output_dir: Path) -> dict:
     return json.loads((output_dir / "train_manifest.json").read_text(encoding="utf-8"))
 
 
-# --------------------------------------------------------------------------------
-# Numeric-only corpora
-# --------------------------------------------------------------------------------
-
 NUMERIC_FEATURES = ["kernel.block_size", "device.cu_count"]
 
 
@@ -162,11 +158,6 @@ def test_manifest_records_the_empty_map(tmp_path, evaluator):
     assert _manifest(output_dir)["categorical_encoding"] == {}
 
 
-# --------------------------------------------------------------------------------
-# Keyed by reference, not by field name
-# --------------------------------------------------------------------------------
-
-
 def test_two_columns_sharing_a_field_name_keep_separate_vocabularies():
     """Values differ only in case on purpose: keys must keep the corpus bytes, since
     the runtime looks them up verbatim."""
@@ -215,10 +206,6 @@ def test_mixed_column_is_rejected():
     with pytest.raises(ValueError, match="mixes strings with"):
         derive_categorical_encoding(frame, ["kernel.pipeline"])
 
-
-# --------------------------------------------------------------------------------
-# The map that ships is the map that was fitted
-# --------------------------------------------------------------------------------
 
 STRING_FEATURES = ["kernel.block_size", "kernel.pipeline"]
 

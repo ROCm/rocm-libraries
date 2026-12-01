@@ -27,10 +27,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// NodeFactory::createOperationFromNode() Tests
-// =============================================================================
-
 class TestNodeFactory : public ::testing::Test
 {
 protected:
@@ -91,7 +87,6 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeConvFwd)
 
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -106,7 +101,6 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeConvFwd)
 
 TEST_F(TestNodeFactory, CreateOperationFromNodeLayernorm)
 {
-    // Build a minimal layernorm tensor map
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> lnTensorMap;
     const auto makeTensor = [](int64_t uid) {
         TensorAttributesT attrs;
@@ -152,7 +146,6 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeLayernorm)
 
 TEST_F(TestNodeFactory, CreateOperationFromNodeSdpaBwd)
 {
-    // Set up tensor map with 9 required SDPA bwd tensors
     const auto makeTensor =
         [](int64_t uid, const std::array<int64_t, 4>& dims, const std::array<int64_t, 4>& strides) {
             TensorAttributesT t;
@@ -183,7 +176,6 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeSdpaBwd)
     sdpaTensorMap[K_SDPA_BWD_TENSOR_DV_UID] = makeTensor(
         K_SDPA_BWD_TENSOR_DV_UID, K_SDPA_BWD_TENSOR_DV_DIMS, K_SDPA_BWD_TENSOR_DV_STRIDES);
 
-    // Create SDPA backward attributes
     SdpaBackwardAttributesT sdpaAttrs;
     sdpaAttrs.q_tensor_uid = K_SDPA_BWD_TENSOR_Q_UID;
     sdpaAttrs.k_tensor_uid = K_SDPA_BWD_TENSOR_K_UID;
@@ -229,10 +221,6 @@ TEST_F(TestNodeFactory, CreateOperationFromNodeUnsupportedType)
     ASSERT_THROW_HIPDNN_STATUS(NodeFactory::createOperationFromNode(node, _tensorMap),
                                HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// NodeFactory::buildTensorMap() Tests
-// =============================================================================
 
 TEST_F(TestNodeFactory, BuildTensorMapSuccess)
 {

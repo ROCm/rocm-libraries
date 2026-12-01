@@ -73,7 +73,6 @@ public:
         const auto dk = attributes.get_dk();
         const auto dv = attributes.get_dv();
 
-        // Validate required input tensors
         HIPDNN_RETURN_IF_FALSE(
             q, ErrorCode::ATTRIBUTE_NOT_SET, std::string("SdpaBwdNode missing Q input"));
         HIPDNN_RETURN_IF_FALSE(
@@ -87,7 +86,6 @@ public:
         HIPDNN_RETURN_IF_FALSE(
             stats, ErrorCode::ATTRIBUTE_NOT_SET, std::string("SdpaBwdNode missing Stats input"));
 
-        // Validate required output tensors
         HIPDNN_RETURN_IF_FALSE(
             dq, ErrorCode::ATTRIBUTE_NOT_SET, std::string("SdpaBwdNode missing dQ output"));
         HIPDNN_RETURN_IF_FALSE(
@@ -99,7 +97,6 @@ public:
         const auto& kDims = k->get_dim();
         const auto& vDims = v->get_dim();
 
-        // Rule 1: Q, K, V must be exactly rank-4
         const size_t reqRank = 4;
         HIPDNN_RETURN_IF_NE(qDims.size(),
                             reqRank,
@@ -117,7 +114,6 @@ public:
                             "SdpaBwdNode: Value tensor V must be rank-4, got rank="
                                 + std::to_string(vDims.size()));
 
-        // Rule 2: batch size consistency
         HIPDNN_RETURN_IF_NE(qDims[0],
                             kDims[0],
                             ErrorCode::INVALID_VALUE,
@@ -129,7 +125,6 @@ public:
                             "SdpaBwdNode: batch size mismatch between Q and V: "
                                 + std::to_string(qDims[0]) + " vs " + std::to_string(vDims[0]));
 
-        // Rule 3: head_dim: Q[-1] == K[-1]
         const auto headDimQ = qDims[3];
         const auto headDimK = kDims[3];
         HIPDNN_RETURN_IF_NE(headDimQ,
@@ -138,7 +133,6 @@ public:
                             "SdpaBwdNode: head_dim mismatch between Q and K: "
                                 + std::to_string(headDimQ) + " vs " + std::to_string(headDimK));
 
-        // Rule 4: seq_kv: K[-2] == V[-2]
         const auto seqKvK = kDims[2];
         const auto seqKvV = vDims[2];
         HIPDNN_RETURN_IF_NE(seqKvK,
@@ -147,7 +141,6 @@ public:
                             "SdpaBwdNode: seq_kv mismatch between K and V: "
                                 + std::to_string(seqKvK) + " vs " + std::to_string(seqKvV));
 
-        // Rule 5: num_heads % K_heads == 0; num_heads % V_heads == 0 (GQA/MQA)
         const auto numHeads = qDims[1];
         const auto numHeadsK = kDims[1];
         const auto numHeadsV = vDims[1];
@@ -172,7 +165,6 @@ public:
                                   + std::to_string(numHeads)
                                   + ", num_heads_v=" + std::to_string(numHeadsV));
 
-        // Rule 6: dO must match O shape [batch, num_heads, seq_q, head_dim_v]
         const auto& oDims = o->get_dim();
         if(!oDims.empty())
         {
@@ -203,7 +195,6 @@ public:
             }
         }
 
-        // Rule 7: Optional attention mask validation
         const auto attnMask = attributes.get_bias();
         if(attnMask)
         {
@@ -298,14 +289,12 @@ public:
                 detail::validateIndexTensor(seqLenKv, "SdpaBwdNode", "seq_len_kv", batch, "batch"));
         }
 
-        // Rule 10: attn_scale may be given as a tensor or a baked value, not both
         const auto scale = attributes.get_attn_scale();
         HIPDNN_RETURN_IF_TRUE(
             scale && attributes.attn_scale_value.has_value(),
             ErrorCode::INVALID_VALUE,
             "SdpaBwdNode: attn_scale tensor and attn_scale_value cannot both be set");
 
-        // Rule 10b: Optional attention scale must be a scalar tensor
         if(scale)
         {
             HIPDNN_CHECK_ERROR(detail::validateScalarParameter(scale, "SCALE tensor"));
@@ -381,7 +370,6 @@ public:
 
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
-        // dQ has same shape as Q: [batch, num_heads, seq_q, head_dim]
         if(dq->get_dim().empty())
         {
             dq->set_dim(q->get_dim());
@@ -391,7 +379,6 @@ public:
             dq->set_stride(hipdnn_data_sdk::utilities::generateStrides(dq->get_dim()));
         }
 
-        // dK has same shape as K: [batch, num_kv_heads, seq_kv, head_dim]
         if(dk->get_dim().empty())
         {
             dk->set_dim(k->get_dim());
@@ -401,7 +388,6 @@ public:
             dk->set_stride(hipdnn_data_sdk::utilities::generateStrides(dk->get_dim()));
         }
 
-        // dV has same shape as V: [batch, num_kv_heads, seq_kv, head_dim_v]
         if(dv->get_dim().empty())
         {
             dv->set_dim(v->get_dim());

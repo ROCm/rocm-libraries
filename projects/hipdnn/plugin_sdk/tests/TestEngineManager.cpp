@@ -172,7 +172,6 @@ TEST(TestEngineManager, AddEngineNamesTheDiscardedDuplicateFromTheRegistryWhenNo
     manager.addEngine(createTestEngine(MIOPEN_ENGINE_ID, true, 2048));
     manager.addEngine(createTestEngine(MIOPEN_ENGINE_ID, true, 4096));
 
-    // No name was declared, so this one comes from the static registry.
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "MIOPEN_ENGINE"));
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, formatEngineIdHex(MIOPEN_ENGINE_ID)));
 }

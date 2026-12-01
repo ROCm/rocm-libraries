@@ -28,7 +28,6 @@ using ::testing::Return;
 class ConvFwdPlanTest : public ::testing::Test
 {
 protected:
-    // Convolution dimensions: 1x1x4x4 input, 1x1x3x3 weight -> 1x1x2x2 output
     static constexpr int64_t INPUT_UID = 1;
     static constexpr int64_t WEIGHT_UID = 2;
     static constexpr int64_t OUTPUT_UID = 3;
@@ -139,7 +138,6 @@ TEST_F(ConvFwdPlanTest, Compile_CallsCompilerWithCorrectFilename)
     auto* rawProgram = compiledProgram.get();
     auto kernel = std::make_unique<MockRunnableKernel>();
 
-    // Verify the compiler receives the correct kernel filename with empty options.
     EXPECT_CALL(_mockCompiler, compile("ConvForwardNaive.cpp", std::vector<std::string>{}))
         .WillOnce(Return(testing::ByMove(std::move(compiledProgram))));
 
@@ -153,8 +151,6 @@ TEST_F(ConvFwdPlanTest, Execute_SetsGridAndBlockSizeAndLaunches)
 {
     const auto plan = createAndCompilePlan();
 
-    // Total output elements: N*K*outH*outW = 1*1*2*2 = 4
-    // blockSize=256, gridSize=ceil(4/256)=1
     EXPECT_CALL(*_rawKernel, setBlockSize(256, 1, 1));
     EXPECT_CALL(*_rawKernel, setGridSize(1, 1, 1));
     EXPECT_CALL(*_rawKernel, launchImpl(nullptr, _));
@@ -180,7 +176,6 @@ TEST_F(ConvFwdPlanTest, Execute_MissingBuffer_Throws)
 
     std::vector<float> inputData(N * C * H * W, 1.0f);
 
-    // Only provide input buffer, missing weight and output
     std::array<hipdnnPluginDeviceBuffer_t, 1> buffers;
     buffers[0].uid = INPUT_UID;
     buffers[0].ptr = inputData.data();

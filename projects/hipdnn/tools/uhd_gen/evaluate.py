@@ -227,11 +227,6 @@ class EvaluationResult:
     warnings: list[str] = field(default_factory=list)
 
 
-# --------------------------------------------------------------------------------------
-# Problem identity
-# --------------------------------------------------------------------------------------
-
-
 def _blank(series: pd.Series) -> pd.Series:
     text = series.astype(str).str.strip()
     return text.eq("") | text.str.lower().isin({"nan", "none"})
@@ -290,11 +285,6 @@ def problem_keys(df: pd.DataFrame, grouping: Grouping) -> pd.Series:
     """A hashable problem key per row, as a tuple of the grouping columns' values."""
     columns = [df[name].astype(str).str.strip() for name in grouping.columns]
     return pd.Series(list(zip(*columns)), index=df.index, dtype=object)
-
-
-# --------------------------------------------------------------------------------------
-# The split
-# --------------------------------------------------------------------------------------
 
 
 #: The size of the range `_problem_digest` draws from (SHA-256).
@@ -393,11 +383,6 @@ def split_problems(
         tuple(key for key in ordered if key not in held_out),
         tuple(key for key in ordered if key in held_out),
     )
-
-
-# --------------------------------------------------------------------------------------
-# Metrics
-# --------------------------------------------------------------------------------------
 
 
 #: Transforms whose inverse is a physical, strictly positive quantity whatever the metric.
@@ -506,11 +491,6 @@ def _summarise(regrets: list[float]) -> dict[str, float | None]:
         "p95": _percentile(regrets, 95),
         "max": float(np.max(regrets)),
     }
-
-
-# --------------------------------------------------------------------------------------
-# The evaluation itself
-# --------------------------------------------------------------------------------------
 
 
 def _grouping_warnings(grouping: Grouping) -> list[str]:
@@ -1334,11 +1314,6 @@ def _build_report(
     }
 
 
-# --------------------------------------------------------------------------------------
-# Scoring a trained model
-# --------------------------------------------------------------------------------------
-
-
 def _load_json(path: Path) -> dict[str, Any]:
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -1960,11 +1935,6 @@ def _holdout_integrity(
         "detail": f"none of the {len(evaluated)} evaluated problem(s) is among the "
         f"{len(trained)} recorded training problem(s)",
     }
-
-
-# --------------------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------------------
 
 
 def add_evaluate_arguments(parser: argparse.ArgumentParser) -> None:

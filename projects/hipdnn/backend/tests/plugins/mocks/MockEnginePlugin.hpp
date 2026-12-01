@@ -19,7 +19,6 @@ namespace hipdnn_backend::plugin
 class MockEnginePlugin : public EnginePlugin
 {
 public:
-    // Mock all public methods from EnginePlugin
     MOCK_METHOD(hipdnnEnginePluginHandle_t, createHandle, (), (const));
     MOCK_METHOD(std::vector<int64_t>, getAllEngineIds, (), (const));
     // Left unstubbed, gmock returns false: the "plugin exports no engine names"
@@ -122,7 +121,6 @@ public:
                  const int64_t* const* overrideStrides),
                 (const));
 
-    // Mock inherited methods from PluginBase
     MOCK_METHOD(std::string_view, name, (), (const));
     MOCK_METHOD(std::string_view, version, (), (const));
     MOCK_METHOD(std::string_view, apiVersion, (), (const));

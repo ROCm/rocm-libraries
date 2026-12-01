@@ -67,8 +67,6 @@ void expectTensorValues(const Tensor<Type>& tensor, const std::vector<float>& ex
     }
 }
 
-// E=2, K=1, N=1, offsets {0, 2} over 4 token rows: expert 0 owns rows 0-1,
-// expert 1 owns rows 2-3.
 template <typename Type>
 void runNoneModeGroupsTokensByOffset()
 {
@@ -83,13 +81,10 @@ void runNoneModeGroupsTokensByOffset()
     CpuFpReferenceMoeGroupedMatmulBwd::backward<Type, Type, Type, float>(
         doutput, token, offsets, dweight);
 
-    // expert 0: 1*10 + 2*20 = 50; expert 1: 3*30 + 4*40 = 250
     expectTensorValues(dweight, {50.0F, 250.0F});
 }
 
 } // namespace
-
-/* ============================= Exact-value tests ============================= */
 
 using NoneModeGroupsTokensByOffsetTypes = ::testing::Types<float, half, bfloat16>;
 
@@ -119,15 +114,9 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, EmptyGroupYieldsZeroRow)
     CpuFpReferenceMoeGroupedMatmulBwd::backward<float, float, float, float>(
         doutput, token, offsets, dweight);
 
-    // expert 0 owns no rows -> must be zero-filled, not the sentinel value.
-    // expert 1 owns rows 0-3: 1*10 + 2*20 + 3*30 + 4*40 = 300
     expectTensorValues(dweight, {0.0F, 300.0F});
 }
 
-// The mirror of EmptyGroupYieldsZeroRow, with the empty range at the top of the
-// token array instead of the bottom: start == end == tokenRows, so a row walk
-// that mishandled the bound would run off the end of token/doutput rather than
-// before their beginning.
 TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, FinalExpertEmptyAtTokenRows)
 {
     auto doutput = createTensor<float>({1, 4, 1});
@@ -142,15 +131,9 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, FinalExpertEmptyAtTokenRows)
     CpuFpReferenceMoeGroupedMatmulBwd::backward<float, float, float, float>(
         doutput, token, offsets, dweight);
 
-    // expert 0 owns rows 0-3: 1*10 + 2*20 + 3*30 + 4*40 = 300
-    // expert 1 starts one past the last row -> owns none, must be zero-filled.
     expectTensorValues(dweight, {300.0F, 0.0F});
 }
 
-// K=2, N=2, asymmetric DWeight: row-major {K*N, N, 1} and column-major {K*N,
-// 1, K} have genuinely different flat contents ({31,42,23,34} vs {31,23,42,34}
-// for the same logical [[31,42],[23,34]] matrix), so this only holds if the
-// kernel honours the stride split.
 TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, ColumnMajorDweightMatchesRowMajor)
 {
     auto doutput = createTensor<float>({1, 1, 2});
@@ -168,31 +151,20 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, ColumnMajorDweightMatchesRowMajor)
     CpuFpReferenceMoeGroupedMatmulBwd::backward<float, float, float, float>(
         doutput, token, offsets, columnMajorDweight);
 
-    // DWeight[k,n] = Token[0,k] * DOutput[0,n]: [[1,10],[2,20]]. Row-major
-    // {K*N,N,1} flattens as [k*N+n] -> {1,10,2,20}; column-major {K*N,1,K}
-    // flattens as [k+n*K] -> {1,2,10,20}.
     expectTensorValues(rowMajorDweight, {1.0F, 10.0F, 2.0F, 20.0F});
     expectTensorValues(columnMajorDweight, {1.0F, 2.0F, 10.0F, 20.0F});
 }
 
-// Token and DOutput are read through hoisted raw pointers rather than
-// getHostValue, so their stride[1]/stride[2] split is only exercised by a layout
-// where stride[2] != 1. Both inputs here carry the column-major {rows*W, 1,
-// rows}, the transpose of the row-major layout every other test in this file
-// builds. DWeight stays row-major in both runs so only the input strides vary.
 TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, ColumnMajorTokenAndDoutputMatchRowMajor)
 {
     auto offsets = createTensor<int32_t>({1, 1, 1});
     setValues(offsets, {0});
 
-    // Token rows [[1,2],[3,4]] and DOutput rows [[5,6],[7,8]].
     auto rowMajorToken = createTensor<float>({1, 2, 2});
     setValues(rowMajorToken, {1.0F, 2.0F, 3.0F, 4.0F});
     auto rowMajorDoutput = createTensor<float>({1, 2, 2});
     setValues(rowMajorDoutput, {5.0F, 6.0F, 7.0F, 8.0F});
 
-    // The same logical values under column-major {4, 1, 2}, where element (r, c)
-    // lands at flat index r + 2c instead of 2r + c.
     auto columnMajorToken = Tensor<float>({1, 2, 2}, {4, 1, 2});
     setValues(columnMajorToken, {1.0F, 3.0F, 2.0F, 4.0F});
     auto columnMajorDoutput = Tensor<float>({1, 2, 2}, {4, 1, 2});
@@ -206,14 +178,9 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, ColumnMajorTokenAndDoutputMatchRowMa
     CpuFpReferenceMoeGroupedMatmulBwd::backward<float, float, float, float>(
         columnMajorDoutput, columnMajorToken, offsets, dweightFromColumnMajor);
 
-    // DWeight[k,n] = sum_r Token[r,k] * DOutput[r,n]:
-    // [0,0] = 1*5 + 3*7 = 26, [0,1] = 1*6 + 3*8 = 30,
-    // [1,0] = 2*5 + 4*7 = 38, [1,1] = 2*6 + 4*8 = 44.
     expectTensorValues(dweightFromRowMajor, {26.0F, 30.0F, 38.0F, 44.0F});
     expectTensorValues(dweightFromColumnMajor, {26.0F, 30.0F, 38.0F, 44.0F});
 }
-
-/* ============================= Rejection tests ============================= */
 
 TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, DecreasingOffsetsThrows)
 {
@@ -275,8 +242,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, ExpertCountMismatchThrows)
     setValues(doutput, {1.0F, 2.0F});
     auto token = createTensor<float>({1, 2, 1});
     setValues(token, {1.0F, 2.0F});
-    // 3 offset rows but dweight only describes 2 experts -- backward requires
-    // an exact match (no batching), unlike forward's "multiple of" rule.
     auto offsets = createTensor<int32_t>({3, 1, 1});
     setValues(offsets, {0, 1, 2});
     auto dweight = createTensor<float>({2, 1, 1});
@@ -365,8 +330,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, RankTwoTensorsThrow)
                  std::runtime_error);
 }
 
-// Every non-ragged tensor here is shape-valid, so the only reason to reject is
-// the ragged doutput itself.
 TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, RaggedDoutputThrows)
 {
     const auto raggedOffset = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{2, 1, 1, 1},
@@ -404,8 +367,6 @@ TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, RaggedDweightThrows)
         },
         "ragged dweight tensor");
 }
-
-/* ============================= Randomized cross-check ============================= */
 
 TEST(TestCpuFpReferenceMoeGroupedMatmulBwd, LargeRandomMatchesNaiveLoop)
 {

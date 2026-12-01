@@ -42,7 +42,6 @@ TEST(TestRMSNormBwdSignatureKey, EqualityOperator)
         DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::FLOAT, DataType::FLOAT};
     EXPECT_FALSE(key1 == key7);
 
-    // Mismatch in dx
     const RMSNormBwdSignatureKey key8{
         DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::FLOAT};
     EXPECT_FALSE(key1 == key8);

@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized BlockScaleDequantizeOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedBlockScaleDequantizeOp(HipdnnBackendDescriptor* xDesc,
                                           HipdnnBackendDescriptor* scaleDesc,
@@ -89,7 +88,6 @@ public:
                            static_cast<const void*>(&handle));
     }
 
-    // Build a BSD graph, finalize, and return serialized bytes
     std::vector<uint8_t> buildAndSerializeGraph(HipdnnBackendDescriptor* op)
     {
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
@@ -111,7 +109,6 @@ public:
                 static_cast<const uint8_t*>(serialized.ptr) + serialized.size};
     }
 
-    // Deserialize bytes into a new GraphDescriptor and finalize it
     std::shared_ptr<GraphDescriptor> deserializeAndFinalize(const std::vector<uint8_t>& bytes)
     {
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
@@ -144,10 +141,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Serialization Tests
-// =============================================================================
-
 TEST_F(TestGraphDescriptorBlockScaleDequantize, BuildFromSingleOperation)
 {
     const auto xDesc = createFinalizedTensor(
@@ -169,7 +162,6 @@ TEST_F(TestGraphDescriptorBlockScaleDequantize, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -182,18 +174,15 @@ TEST_F(TestGraphDescriptorBlockScaleDequantize, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::BlockScaleDequantizeAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsBlockScaleDequantizeAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->x_tensor_uid, K_BSD_TENSOR_X_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_BSD_TENSOR_SCALE_UID);
     EXPECT_EQ(attrs->y_tensor_uid, K_BSD_TENSOR_Y_UID);
 
-    // Verify operation data fields survive serialization
     ASSERT_EQ(attrs->block_size.size(), 1);
     EXPECT_EQ(attrs->block_size[0], K_BSD_BLOCK_SIZE);
     EXPECT_FALSE(attrs->is_negative_scale);
@@ -226,10 +215,6 @@ TEST_F(TestGraphDescriptorBlockScaleDequantize, ComputeDataTypePreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::HALF);
 }
-
-// =============================================================================
-// Deserialization / Lifting Round-Trip Tests
-// =============================================================================
 
 TEST_F(TestGraphDescriptorBlockScaleDequantize, DeserializePreservesNodeAttributes)
 {

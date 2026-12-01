@@ -24,10 +24,6 @@ struct TypeTriple
     using ComputeType = Comp;
 };
 
-// =================================================================================================
-// TestCalculateLayernormFpropTolerance
-// =================================================================================================
-
 struct LayernormFpropToleranceTestCase
 {
     double xMin;
@@ -345,10 +341,8 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(
         getLayernormFpropToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// Test that calculateLayernormFpropTolerance catches simulated wrong outputs
 TEST(TestCalculateLayernormFpropTolerance, DetectsFailure)
 {
-    // M=100, x=[-1,1], scale=[-1,1]
     const std::vector<int64_t> dims = {1, 1, 10, 10};
     const std::vector<int64_t> strides = {100, 100, 10, 1};
 

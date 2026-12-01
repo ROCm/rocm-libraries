@@ -67,10 +67,8 @@ public:
         }
         const std::string message(formatted.data(), formatted.size());
 
-        // Convert spdlog level to hipdnnSeverity_t
         const hipdnnSeverity_t severity = fromSpdlogLevel(msg.level);
 
-        // Call user callback with their handle (exception safe)
         try
         {
             callback(_userHandle, severity, message.c_str());
@@ -85,10 +83,7 @@ public:
         }
     }
 
-    void flush() override
-    {
-        // Nothing to flush for callback
-    }
+    void flush() override {}
 
     void set_pattern(const std::string& pattern) override
     {
@@ -173,7 +168,6 @@ private:
     std::shared_ptr<std::atomic<hipdnnUserLogCallback_t>> _callbackHolder;
     hipdnnUserLogCallbackHandle_t _userHandle;
 
-    // Held around each invocation; see log().
     std::recursive_mutex _invocationMutex;
 
     std::mutex _formatterMutex;
@@ -238,10 +232,7 @@ public:
         }
     }
 
-    void flush() override
-    {
-        // Nothing to flush for callbacks
-    }
+    void flush() override {}
 
     // Each user callback sink keeps the pattern it was given when it was registered.
     void set_pattern(const std::string& /*pattern*/) override {}

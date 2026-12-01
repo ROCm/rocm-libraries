@@ -44,9 +44,6 @@ TEST(TestFlatbufferUtils, ExtractBoolValueAsBoolFalse)
 namespace
 {
 
-// Builds a scalar TensorAttributes flatbuffer and returns the owning builder
-// plus a root pointer, covering the 3 pass-by-value states plus an ordinary
-// (non-scalar) data tensor.
 flatbuffers::FlatBufferBuilder
     buildTensorAttributes(int64_t uid, bool isRuntimePassByValue, bool withValue)
 {
@@ -120,9 +117,6 @@ TEST(TestFlatbufferUtils, IsPassByValueTensorFalseForNullptr)
 namespace
 {
 
-// Builds a scalar FLOAT TensorAttributesT with the given pass-by-value state.
-// When withValue is true a baked 2.0f default is set; otherwise the value union
-// is left empty (pure runtime user-supplied).
 TensorAttributesT makeScalarAttr(int64_t uid, bool isRuntimePassByValue, bool withValue)
 {
     TensorAttributesT attr;
@@ -192,7 +186,7 @@ TEST(TestFlatbufferUtils, ResolvePureRuntimeScalarReadsPack)
 TEST(TestFlatbufferUtils, ResolvePureRuntimeScalarMissingSlotThrows)
 {
     const auto attr = makeScalarAttr(7, /*isRuntimePassByValue=*/true, /*withValue=*/false);
-    const std::unordered_map<int64_t, void*> pack; // no slot for uid 7
+    const std::unordered_map<int64_t, void*> pack;
     EXPECT_THROW(resolveScalarFromVariantPack<float>(attr, pack, "Epsilon"), std::runtime_error);
 }
 

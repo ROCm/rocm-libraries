@@ -18,7 +18,6 @@ namespace
 
 TEST(TestIngestorScoreTransform, EachTransformInvertsToTheOriginalTarget)
 {
-    // Round-tripped: what must hold is that applyInverse undoes the trainer's transform.
     constexpr double TARGET = 137.25;
 
     EXPECT_DOUBLE_EQ(score_transform::applyInverse(std::log1p(TARGET), "log1p"), TARGET);
@@ -29,7 +28,6 @@ TEST(TestIngestorScoreTransform, EachTransformInvertsToTheOriginalTarget)
 
 TEST(TestIngestorScoreTransform, AnUntransformedTargetPassesThroughUnchanged)
 {
-    // "" and "identity" are the same declaration.
     constexpr double RAW = 42.5;
     EXPECT_DOUBLE_EQ(score_transform::applyInverse(RAW, ""), RAW);
     EXPECT_DOUBLE_EQ(score_transform::applyInverse(RAW, "identity"), RAW);

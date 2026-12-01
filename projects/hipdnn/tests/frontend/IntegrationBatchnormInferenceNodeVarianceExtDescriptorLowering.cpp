@@ -34,22 +34,16 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// -- Test constants for AutoAssignedUidsPreservedInRoundTrip --
 constexpr std::array<int64_t, 4> K_AUTO_X_DIMS = {2, 32, 8, 8};
 constexpr std::array<int64_t, 4> K_AUTO_X_STRIDES = {2048, 64, 8, 1};
 
 constexpr std::array<int64_t, 4> K_AUTO_PARAM_DIMS = {1, 32, 1, 1};
 constexpr std::array<int64_t, 4> K_AUTO_PARAM_STRIDES = {32, 1, 1, 1};
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationBnInfVarExtDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds a batchnorm_inference_variance_ext graph via the frontend API, lowers it
-// to the backend via build_operation_graph_via_descriptors, retrieves the serialized
-// graph, and verifies all tensor and operation attributes match.
 TEST_F(IntegrationBnInfVarExtDescriptorLowering, BnInfVarExtGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -101,17 +95,14 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, BnInfVarExtGraphRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
     ASSERT_EQ(graphT.tensors.size(), 7u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_X_UID), 0u);
     auto* xT = tensorMap[K_BN_INF_VAR_EXT_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -120,7 +111,6 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, BnInfVarExtGraphRoundTrip)
     EXPECT_EQ(xT->strides, toVec(K_BN_INF_VAR_EXT_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Mean tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_MEAN_UID), 0u);
     auto* meanT = tensorMap[K_BN_INF_VAR_EXT_MEAN_UID];
     EXPECT_EQ(meanT->name, "Mean");
@@ -128,38 +118,32 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, BnInfVarExtGraphRoundTrip)
     EXPECT_EQ(meanT->dims, toVec(K_BN_INF_VAR_EXT_MEAN_DIMS));
     EXPECT_EQ(meanT->strides, toVec(K_BN_INF_VAR_EXT_MEAN_STRIDES));
 
-    // Verify Variance tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_VARIANCE_UID), 0u);
     auto* varianceT = tensorMap[K_BN_INF_VAR_EXT_VARIANCE_UID];
     EXPECT_EQ(varianceT->name, "Variance");
     EXPECT_EQ(varianceT->data_type, DataTypeSdk::FLOAT);
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_BN_INF_VAR_EXT_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
     EXPECT_EQ(scaleT->data_type, DataTypeSdk::FLOAT);
 
-    // Verify Bias tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_BIAS_UID), 0u);
     auto* biasT = tensorMap[K_BN_INF_VAR_EXT_BIAS_UID];
     EXPECT_EQ(biasT->name, "Bias");
     EXPECT_EQ(biasT->data_type, DataTypeSdk::FLOAT);
 
-    // Verify Epsilon tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_EPSILON_UID), 0u);
     auto* epsilonT = tensorMap[K_BN_INF_VAR_EXT_EPSILON_UID];
     EXPECT_EQ(epsilonT->name, "Epsilon");
     EXPECT_EQ(epsilonT->data_type, DataTypeSdk::FLOAT);
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_BN_INF_VAR_EXT_Y_UID), 0u);
     auto* yT = tensorMap[K_BN_INF_VAR_EXT_Y_UID];
     EXPECT_EQ(yT->name, "Y");
     EXPECT_EQ(yT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(yT->virtual_);
 
-    // -- Verify batchnorm inference variance ext operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -177,8 +161,6 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, BnInfVarExtGraphRoundTrip)
     EXPECT_EQ(bnFwd->epsilon_tensor_uid, K_BN_INF_VAR_EXT_EPSILON_UID);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationBnInfVarExtDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -221,7 +203,6 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, AutoAssignedUidsPreservedInRoun
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 7u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -230,12 +211,10 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, AutoAssignedUidsPreservedInRoun
     }
     ASSERT_EQ(uids.size(), 7u);
 
-    // The batchnorm operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* bnFwd = graphT.nodes[0]->attributes.AsBatchnormInferenceAttributesVarianceExt();
     ASSERT_NE(bnFwd, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_NE(uids.count(bnFwd->x_tensor_uid), 0u);
     EXPECT_NE(uids.count(bnFwd->mean_tensor_uid), 0u);
     EXPECT_NE(uids.count(bnFwd->variance_tensor_uid), 0u);
@@ -244,7 +223,6 @@ TEST_F(IntegrationBnInfVarExtDescriptorLowering, AutoAssignedUidsPreservedInRoun
     EXPECT_NE(uids.count(bnFwd->y_tensor_uid), 0u);
     EXPECT_NE(uids.count(bnFwd->epsilon_tensor_uid), 0u);
 
-    // All seven tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids = {bnFwd->x_tensor_uid,
                                                   bnFwd->mean_tensor_uid,
                                                   bnFwd->variance_tensor_uid,

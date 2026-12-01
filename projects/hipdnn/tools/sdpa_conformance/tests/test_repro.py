@@ -134,7 +134,6 @@ def test_saved_tensors_do_not_carry_their_whole_storage(tmp_path):
     assert (tmp_path / "tensors.pt").stat().st_size < 50_000
 
 
-# ------------------------------------------------------------------------------ replay
 
 FAKE_FRONTEND = textwrap.dedent(
     """

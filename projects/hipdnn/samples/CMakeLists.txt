@@ -193,7 +193,6 @@ add_hipdnn_sample(hipdnn_sample_knobs_usage knobs/KnobsUsage.cpp)
 
 add_hipdnn_sample(hipdnn_sample_autotune autotune/AutotuneSample.cpp)
 
-# Enable testing and add sample tests
 enable_testing()
 
 # On ASAN builds (HIPDNN_TEST_MIOPEN_CACHE_DIR set by Sanitizers.cmake), a fixture wipes the build-local
@@ -307,7 +306,6 @@ function(add_hipdnn_sample_test TARGET_NAME)
     endif()
 endfunction()
 
-# Register convolution samples as tests
 add_hipdnn_sample_test(hipdnn_sample_conv_fprop)
 add_hipdnn_sample_test(hipdnn_sample_conv_dgrad)
 add_hipdnn_sample_test(hipdnn_sample_conv_wgrad)
@@ -334,7 +332,6 @@ if(NOT WIN32)
     add_hipdnn_sample_test(hipdnn_sample_conv_fprop_deterministic)
 endif()
 
-# Register batchnorm samples as tests
 add_hipdnn_sample_test(hipdnn_sample_bn_inference)
 add_hipdnn_sample_test(hipdnn_sample_bn_inference_with_variance)
 add_hipdnn_sample_test(hipdnn_sample_bn_training)
@@ -344,13 +341,11 @@ add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_activ)
 add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_drelu_bn_backward)
 add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_variance_activ)
 
-# Register SDPA samples as tests
 # Note: SDPA sample test is disabled until the ASM SDPA engine's isApplicable
 # check properly gates on architecture, data type, and head dimension.
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_fprop)
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_fprop)
 
-# Register serialization samples as tests
 add_hipdnn_sample_test(hipdnn_sample_serialization_roundtrip)
 
 if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY AND HIPDNN_ENABLE_SDPA)
@@ -481,11 +476,9 @@ if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     endif()
 endif()
 
-# Register knobs sample
 # Note: knobs_usage is informational/educational, not validation
 install(TARGETS hipdnn_sample_knobs_usage RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-# Register dynamic backend-loading sample
 add_hipdnn_sample_test(hipdnn_sample_dynamic_backend_loading)
 # Under ASAN the dlopen interceptor ignores the executable RUNPATH, so
 # the bare-name backend .so is only found via LD_LIBRARY_PATH.
@@ -494,7 +487,6 @@ if(BUILD_ADDRESS_SANITIZER OR THEROCK_SANITIZER STREQUAL "ASAN")
         ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:hipdnn_backend>")
 endif()
 
-# Register autotune sample
 add_hipdnn_sample_test(hipdnn_sample_autotune)
 
 # Umbrella target for superbuild dependency tracking
@@ -525,18 +517,15 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_categories.yaml"
     )
 endif()
 
-# Install the generated CTestTestfile.cmake to HIPDNN_SAMPLES_CTEST_FILE_INSTALL_PATH
 install(FILES "${INSTALLED_CTEST_FILE}" DESTINATION ${HIPDNN_SAMPLES_CTEST_FILE_INSTALL_PATH}
         RENAME CTestTestfile.cmake
 )
 
-# =============================================================================
 # Example engine plugin — built as an external project to preserve its
 # standalone build capability. In superbuild mode, hipdnn is installed to a
 # staging directory, matching the environment that the standalone project
 # will be used in and enabling find_package() to work correctly.
 # Tests are forwarded to this project's CTest.
-# =============================================================================
 find_package(hiprtc REQUIRED)
 include(ExternalProject)
 
@@ -559,7 +548,6 @@ file(REMOVE
     "${CMAKE_CURRENT_BINARY_DIR}/example_engine_plugin-prefix/src/example_engine_plugin-stamp/example_engine_plugin-configure"
 )
 
-# Build CMAKE_PREFIX_PATH for the example plugin external project
 set(_example_plugin_prefix_path "${CMAKE_PREFIX_PATH}")
 set(_example_plugin_depends "")
 

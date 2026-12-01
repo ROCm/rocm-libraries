@@ -37,7 +37,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_dy(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "RMSNormBackwardNode missing dy (input) for pre-validation");
@@ -74,21 +73,17 @@ public:
             detail::validateMinimumTensorDimensions(dyTensor, 2, "Gradient input tensor (dy)"));
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(scaleTensor, 2, "Scale tensor"));
 
-        // RMSNorm preserves tensor shape - it only transforms values, not dimensions.
         HIPDNN_CHECK_ERROR(detail::validateTensorShapesMatch(
             xTensor, dyTensor, "Input tensor (x)", "Gradient input tensor (dy)"));
 
-        // dx may not have dimensions set yet (will be inferred)
         HIPDNN_CHECK_ERROR(detail::validateTensorShapesMatchIfSet(
             xTensor, dxTensor, "Input tensor (x)", "Gradient output tensor (dx)"));
 
-        // Validate Scale Tensor Shape (encodes normalized_shape)
         HIPDNN_CHECK_ERROR(
             detail::validateScaleNormalizedShape(scaleTensor, xTensor, "Scale tensor"));
         HIPDNN_CHECK_ERROR(detail::validateTensorShapesMatchIfSet(
             scaleTensor, dscaleTensor, "Input tensor (scale)", "Gradient output tensor (dscale)"));
 
-        // Bias must have the same shape as scale (scale already validated above).
         const auto dbiasTensor = attributes.get_dbias();
         if(dbiasTensor)
         {
@@ -99,7 +94,6 @@ public:
                                                        "Gradient output tensor (dbias)"));
         }
 
-        // Validate invrms shape
         // NOLINTNEXTLINE(readability-suspicious-call-argument)
         HIPDNN_CHECK_ERROR(detail::validateNormStatsShapeIfSet(
             invRmsTensor, xTensor, scaleTensor, "Inverse RMS tensor"));
@@ -108,7 +102,6 @@ public:
 
     Error infer_properties_node() override
     {
-        // Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_dy(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "RMSNormBackwardNode missing dy for setting properties");
@@ -136,7 +129,6 @@ public:
         const auto dscaleTensor = attributes.get_dscale();
         const auto scaleTensor = attributes.get_scale();
 
-        // Infer dx dimensions and strides from dy (same shape)
         if(dxTensor->get_dim().empty())
         {
             dxTensor->set_dim(dyTensor->get_dim());
@@ -147,7 +139,6 @@ public:
             dxTensor->set_stride(dyTensor->get_stride());
         }
 
-        // Infer dscale dimensions and strides from scale (same shape)
         if(dscaleTensor->get_dim().empty())
         {
             dscaleTensor->set_dim(scaleTensor->get_dim());
@@ -161,7 +152,6 @@ public:
                 hipdnn_data_sdk::utilities::generateStrides(dscaleTensor->get_dim(), strideOrder));
         }
 
-        // Infer dbias dimensions and strides from scale (same shape) if dbias is set
         const auto dbiasTensor = attributes.get_dbias();
         if(dbiasTensor)
         {

@@ -10,7 +10,6 @@
 namespace hipdnn_test_sdk::utilities
 {
 
-// Import types for convenience
 using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::half;
 

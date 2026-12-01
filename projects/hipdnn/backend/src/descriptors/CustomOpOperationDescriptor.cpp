@@ -24,10 +24,6 @@ void CustomOpOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<CustomOpOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void CustomOpOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                hipdnnBackendAttributeType_t attributeType,
                                                int64_t elementCount,
@@ -89,10 +85,6 @@ void CustomOpOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attr
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void CustomOpOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                hipdnnBackendAttributeType_t attributeType,
@@ -169,10 +161,6 @@ void CustomOpOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attr
     }
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::vector<std::shared_ptr<TensorDescriptor>>
     CustomOpOperationDescriptor::getTensorDescriptors() const
 {
@@ -207,7 +195,6 @@ std::shared_ptr<CustomOpOperationDescriptor> CustomOpOperationDescriptor::fromNo
     desc->_computeDataType = nodeT.compute_data_type;
     desc->_name = nodeT.name;
 
-    // Look up input tensors from the tensor map
     desc->_inputDescs.reserve(attrs->input_tensor_uids.size());
     for(const auto uid : attrs->input_tensor_uids)
     {
@@ -215,7 +202,6 @@ std::shared_ptr<CustomOpOperationDescriptor> CustomOpOperationDescriptor::fromNo
             findTensorInMap(tensorMap, uid, "CustomOpOperationDescriptor::fromNode: input tensor"));
     }
 
-    // Look up output tensors from the tensor map
     desc->_outputDescs.reserve(attrs->output_tensor_uids.size());
     for(const auto uid : attrs->output_tensor_uids)
     {

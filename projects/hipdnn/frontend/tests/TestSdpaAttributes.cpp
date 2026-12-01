@@ -22,13 +22,11 @@ TEST(TestSdpaAttributes, DefaultValues)
 {
     const SdpaAttributes attrs;
 
-    // Required I/O tensors
     EXPECT_EQ(attrs.get_q(), nullptr);
     EXPECT_EQ(attrs.get_k(), nullptr);
     EXPECT_EQ(attrs.get_v(), nullptr);
     EXPECT_EQ(attrs.get_o(), nullptr);
 
-    // Optional input tensors
     EXPECT_EQ(attrs.get_bias(), nullptr);
     EXPECT_EQ(attrs.get_attn_scale(), nullptr);
     EXPECT_EQ(attrs.get_seq_len_q(), nullptr);
@@ -48,7 +46,6 @@ TEST(TestSdpaAttributes, DefaultValues)
     EXPECT_EQ(attrs.get_scale_s(), nullptr);
     EXPECT_EQ(attrs.get_scale_o(), nullptr);
 
-    // Optional output tensors
     EXPECT_EQ(attrs.get_stats(), nullptr);
     EXPECT_EQ(attrs.get_max(), nullptr);
     EXPECT_EQ(attrs.get_sum_exp(), nullptr);
@@ -56,21 +53,18 @@ TEST(TestSdpaAttributes, DefaultValues)
     EXPECT_EQ(attrs.get_amax_s(), nullptr);
     EXPECT_EQ(attrs.get_amax_o(), nullptr);
 
-    // Boolean flags
     EXPECT_FALSE(attrs.generate_stats.has_value());
     EXPECT_FALSE(attrs.alibi_mask);
     EXPECT_FALSE(attrs.padding_mask);
     EXPECT_FALSE(attrs.causal_mask);
     EXPECT_FALSE(attrs.causal_mask_bottom_right);
 
-    // Scalar attributes
     EXPECT_FALSE(attrs.dropout_probability.has_value());
     EXPECT_FALSE(attrs.attn_scale_value.has_value());
     EXPECT_FALSE(attrs.left_bound.has_value());
     EXPECT_FALSE(attrs.right_bound.has_value());
     EXPECT_FALSE(attrs.max_seq_len_kv.has_value());
 
-    // Enum defaults
     EXPECT_EQ(attrs.diagonal_alignment, DiagonalAlignment::TOP_LEFT);
     EXPECT_EQ(attrs.mma_core_mode, DataType::NOT_SET);
     EXPECT_EQ(attrs.implementation, AttentionImplementation::AUTO);
@@ -92,7 +86,6 @@ TEST(TestSdpaAttributes, SetRequiredTensors)
     EXPECT_EQ(attrs.get_v(), v);
     EXPECT_EQ(attrs.get_o(), o);
 
-    // Unset optional tensors remain null
     EXPECT_EQ(attrs.get_bias(), nullptr);
     EXPECT_EQ(attrs.get_attn_scale(), nullptr);
     EXPECT_EQ(attrs.get_stats(), nullptr);
@@ -185,7 +178,6 @@ TEST(TestSdpaAttributes, SetOutputTensors)
     EXPECT_EQ(attrs.get_amax_s(), amaxS);
     EXPECT_EQ(attrs.get_amax_o(), amaxO);
 
-    // Unrelated tensors remain null
     EXPECT_EQ(attrs.get_o(), nullptr);
 }
 
@@ -350,101 +342,84 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     o2->set_uid(4).set_name("O").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_o(o2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchQ->set_uid(99).set_name("MismatchedQ");
     attr2.set_q(structuralMismatchQ);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_q(q2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_q(q2);
 
-    // generate_stats mismatch: semantic, must fail both checks
     attr2.set_generate_stats(false);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_generate_stats(true); // Revert
+    attr2.set_generate_stats(true);
 
-    // alibi_mask mismatch
     attr2.set_alibi_mask(true);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_alibi_mask(false); // Revert
+    attr2.set_alibi_mask(false);
 
-    // padding_mask mismatch
     attr2.set_padding_mask(true);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_padding_mask(false); // Revert
+    attr2.set_padding_mask(false);
 
-    // causal_mask mismatch (deprecated field, still live state)
     attr2.causal_mask = false;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.causal_mask = true; // Revert
+    attr2.causal_mask = true;
 
-    // causal_mask_bottom_right mismatch (deprecated field, still live state)
     attr2.causal_mask_bottom_right = true;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.causal_mask_bottom_right = false; // Revert
+    attr2.causal_mask_bottom_right = false;
 
-    // dropout_probability mismatch
     attr2.set_dropout_probability(0.2f);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_dropout_probability(0.1f); // Revert
+    attr2.set_dropout_probability(0.1f);
 
-    // attn_scale_value mismatch
     attr2.set_attn_scale(0.25f);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_attn_scale(0.125f); // Revert
+    attr2.set_attn_scale(0.125f);
 
-    // left_bound mismatch
     attr2.set_diagonal_band_left_bound(10);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_diagonal_band_left_bound(5); // Revert
+    attr2.set_diagonal_band_left_bound(5);
 
-    // right_bound mismatch
     attr2.set_diagonal_band_right_bound(3);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_diagonal_band_right_bound(0); // Revert
+    attr2.set_diagonal_band_right_bound(0);
 
-    // max_seq_len_kv mismatch
     attr2.set_paged_attention_max_seq_len_kv(2048);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_paged_attention_max_seq_len_kv(4096); // Revert
+    attr2.set_paged_attention_max_seq_len_kv(4096);
 
-    // diagonal_alignment mismatch: semantic, must fail both checks
     attr2.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::BOTTOM_RIGHT);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::TOP_LEFT); // Revert
+    attr2.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::TOP_LEFT);
 
-    // implementation mismatch: semantic, must fail both checks
     attr2.set_implementation(hipdnn_frontend::AttentionImplementation::UNIFIED);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_implementation(hipdnn_frontend::AttentionImplementation::AUTO); // Revert
+    attr2.set_implementation(hipdnn_frontend::AttentionImplementation::AUTO);
 
-    // mma_core_mode mismatch
     attr2.set_mma_core_mode(hipdnn_frontend::DataType::HALF);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_mma_core_mode(hipdnn_frontend::DataType::FLOAT); // Revert
+    attr2.set_mma_core_mode(hipdnn_frontend::DataType::FLOAT);
 
-    // Unset-vs-unset optional fields: two attrs with the same fields left
-    // unset should still compare equal
     hipdnn_frontend::graph::SdpaAttributes sparse1;
     sparse1.set_implementation(hipdnn_frontend::AttentionImplementation::AUTO);
     hipdnn_frontend::graph::SdpaAttributes sparse2;
@@ -452,27 +427,19 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(sparse1 == sparse2);
     EXPECT_TRUE(sparse1.logicallyEquals(sparse2));
 
-    // Set-vs-unset should differ
     sparse2.set_attn_scale(0.1f);
     EXPECT_FALSE(sparse1 == sparse2);
     EXPECT_FALSE(sparse1.logicallyEquals(sparse2));
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchQ
-        ->set_uid(555) // Diverges from attr1's q1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's q1 ("Q")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchQ->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_q(logicalMatchQ);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }
-
-//==============================================================================
-// cuDNN source-compatibility setters (native surface)
-//==============================================================================
 
 TEST(TestSdpaAttributes, NativeSetAttnScaleFloatPopulatesValueNotTensor)
 {
@@ -481,7 +448,6 @@ TEST(TestSdpaAttributes, NativeSetAttnScaleFloatPopulatesValueNotTensor)
 
     ASSERT_TRUE(attrs.attn_scale_value.has_value());
     EXPECT_FLOAT_EQ(*attrs.attn_scale_value, 0.25f);
-    // The float overload must not populate the Attn_scale tensor input.
     EXPECT_EQ(attrs.get_attn_scale(), nullptr);
 }
 
@@ -572,7 +538,6 @@ TEST(TestSdpaAttributes, NativeSetScoreModRecordsUnsupported)
 
     ASSERT_TRUE(attrs.hasUnsupportedUsage());
     EXPECT_NE(attrs.getUnsupportedReason().find("score modifier"), std::string::npos);
-    // Nothing applied: no stats-related output tensor was created as a side effect.
     EXPECT_EQ(attrs.get_max(), nullptr);
     EXPECT_EQ(attrs.get_sum_exp(), nullptr);
 }

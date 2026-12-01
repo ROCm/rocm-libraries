@@ -38,10 +38,8 @@ constexpr int64_t RAGGED_OFFSET_Q_UID = 10;
 constexpr int64_t RAGGED_OFFSET_KV_UID = 11;
 constexpr int64_t CU_SEQ_LEN_UID = 90;
 
-// [B = 1, H = 2, S = 4, D = 8]. Token-major strides are {64, 8, 16, 1}.
 const std::vector<int64_t> DIMS = raggedDims(1, 4, 2, 8);
 
-// A fully ragged bf16 graph with the ragged_offset dropped from every primary not in `ragged`.
 flatbuffers::DetachedBuffer makeGraph(const std::vector<int64_t>& ragged)
 {
     const auto graph = createRaggedSdpaFwdGraph(Q_UID,
@@ -76,7 +74,6 @@ const SdpaAttributes& sdpaAttributes(const GraphWrapper& graphWrapper)
     return *graphWrapper.getNode(0).attributes_as_SdpaAttributes();
 }
 
-// A standalone ragged tensor with the given strides and ragged_offset_multiplier.
 flatbuffers::FlatBufferBuilder makeRaggedTensor(const std::vector<int64_t>& dims,
                                                 const std::vector<int64_t>& strides,
                                                 int64_t multiplier)
@@ -118,7 +115,6 @@ constexpr int64_t SEQ_LEN_Q_UID = 30;
 constexpr int64_t SEQ_LEN_KV_UID = 31;
 const std::vector<int64_t> ROLE_UIDS = {Q_UID, K_UID, V_UID, O_UID, STATS_UID};
 
-// A fully ragged bf16 graph with a ragged Stats. `edit` changes it before serialization.
 std::vector<uint8_t> makeStatsGraph(const std::function<void(GraphT&)>& edit = {})
 {
     RaggedSdpaFwdGraphOptions options;
@@ -143,7 +139,6 @@ std::vector<uint8_t> makeStatsGraph(const std::function<void(GraphT&)>& edit = {
     return edit ? ragged_densify_test::editGraph(bytes, edit) : bytes;
 }
 
-// Adds INT32 [batch, 1, 1, 1] seq_len_q/kv tensors and binds the node to them.
 void addSeqLens(GraphT& graph, int64_t batch)
 {
     for(const int64_t uid : {SEQ_LEN_Q_UID, SEQ_LEN_KV_UID})
@@ -186,7 +181,6 @@ TEST(TestRaggedSdpaFwdSupport, HasRaggedSdpaPrimaryFalseForDenseNode)
     EXPECT_FALSE(hasRaggedSdpaPrimary(sdpaAttributes(graphWrapper), graphWrapper.getTensorMap()));
 }
 
-// Only Q is ragged. Without Q in the map, or with a null entry for it, no ragged primary is seen.
 TEST(TestRaggedSdpaFwdSupport, HasRaggedSdpaPrimaryIgnoresMissingAndNullUids)
 {
     const auto graph = makeGraph({Q_UID});
@@ -207,31 +201,24 @@ TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutForTokenMajorStrides)
     EXPECT_TRUE(isSupportedLayout(raggedStrides(DIMS), 1));
 }
 
-// RFC-0014 requires ragged_offset_multiplier >= 1.
 TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutFalseForZeroMultiplier)
 {
     EXPECT_FALSE(isSupportedLayout(raggedStrides(DIMS), 0));
 }
 
-// Head-major (contiguous BHSD, L6) is a valid ragged layout.
 TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutTrueForContiguousBhsdStrides)
 {
     EXPECT_TRUE(isSupportedLayout(generateStrides(DIMS), 1));
     EXPECT_TRUE(isSupportedLayout(ragged_layout_test::raggedLayoutCase("L6")));
 }
 
-// Strides no origins and lengths could make non-aliasing are declined: a head stride below one
-// head's feature span, a negative stride, a zero sequence stride. Layouts whose aliasing depends
-// on the origins (L10, L11) are declined when the tensor is built (the container).
 TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutFalseForAliasingStrides)
 {
-    EXPECT_FALSE(isSupportedLayout({64, 4, 16, 1}, 1)); // [1, 2, 4, 8]: H stride 4 < 8
+    EXPECT_FALSE(isSupportedLayout({64, 4, 16, 1}, 1));
     EXPECT_FALSE(isSupportedLayout({64, 8, -16, 1}, 1));
     EXPECT_FALSE(isSupportedLayout({64, 8, 0, 1}, 1));
 }
 
-// The outer of the head and feature strides must reach past the inner axis's whole span,
-// (extent - 1) * stride + 1: equal is accepted, one short is declined. Both axis orders.
 TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutSpanBoundary)
 {
     const auto supported
@@ -240,15 +227,12 @@ TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutSpanBoundary)
               return isSupportedRaggedSdpaLayout(
                   *flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer()));
           };
-    // [1, 2, 4, 8], head outer over a feature span of 8.
     EXPECT_TRUE(supported({1, 2, 4, 8}, {64, 8, 16, 1}));
     EXPECT_FALSE(supported({1, 2, 4, 8}, {64, 7, 16, 1}));
-    // [1, 8, 4, 2], feature outer over a head span of 8.
     EXPECT_TRUE(supported({1, 8, 4, 2}, {64, 1, 16, 8}));
     EXPECT_FALSE(supported({1, 8, 4, 2}, {64, 1, 16, 7}));
 }
 
-// Every container-valid row of the layout table is accepted.
 TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutTrueForContainerLayouts)
 {
     for(const auto& layout : ragged_layout_test::raggedLayoutCases())
@@ -260,8 +244,6 @@ TEST(TestRaggedSdpaFwdSupport, IsSupportedRaggedSdpaLayoutTrueForContainerLayout
     }
 }
 
-// The gate accepts every container layout for every role (Q, K, V, O, Stats), without and with the
-// seq_len pair.
 TEST(TestRaggedSdpaFwdSupport, GateAcceptsContainerLayoutsForEveryRole)
 {
     for(const char* id : {"L2", "L5", "L6", "L7a", "L7c", "L7d", "L8", "L9"})
@@ -288,8 +270,6 @@ TEST(TestRaggedSdpaFwdSupport, GateAcceptsContainerLayoutsForEveryRole)
     }
 }
 
-// seq_len_q/kv replace the old blanket decline: both (INT32, one per batch) are accepted, with or
-// without padding_mask; one alone, a wrong type or count, or padding_mask without them is not.
 TEST(TestRaggedSdpaFwdSupport, GateAppliesSdpaPaddingRule)
 {
     EXPECT_TRUE(nodeAccepted(makeStatsGraph()));
@@ -313,8 +293,6 @@ TEST(TestRaggedSdpaFwdSupport, GateAppliesSdpaPaddingRule)
     EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) { addSeqLens(g, 2); })));
 }
 
-// The ragged references have no cumulative-length input, so each cu_seq_len side is declined alone
-// and together, with and without the seq_len pair that would otherwise be accepted.
 TEST(TestRaggedSdpaFwdSupport, GateDeclinesCuSeqLenOnEachSide)
 {
     using Edit = std::function<void(SdpaAttributesT&)>;
@@ -350,7 +328,6 @@ TEST(TestRaggedSdpaFwdSupport, GateDeclinesCuSeqLenOnEachSide)
     }
 }
 
-// Native ragged Max and Sum_exp stay declined (the executors serve them through densify).
 TEST(TestRaggedSdpaFwdSupport, GateDeclinesMaxAndSumExp)
 {
     EXPECT_FALSE(nodeAccepted(makeStatsGraph([](GraphT& g) {
@@ -363,7 +340,6 @@ TEST(TestRaggedSdpaFwdSupport, GateDeclinesMaxAndSumExp)
     })));
 }
 
-// RaggedSdpaFwdParams carries the seq_len tensors of the node.
 TEST(TestRaggedSdpaFwdSupport, ParamsCarrySeqLenTensors)
 {
     const auto graph = makeStatsGraph([](GraphT& g) { addSeqLens(g, 1); });

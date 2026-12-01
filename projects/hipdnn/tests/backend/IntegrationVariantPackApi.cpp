@@ -440,7 +440,6 @@ TEST_F(IntegrationVariantPackDescriptorApiFinalized, InvalidGetAttributes)
               HIPDNN_STATUS_BAD_PARAM);
 
     // HIPDNN_STATUS_BAD_PARAM since HIPDNN_ATTR_VARIANT_PACK_WORKSPACE expects HIPDNN_TYPE_VOID_PTR
-    // but elementCount should be 1
     EXPECT_EQ(hipdnnBackendGetAttribute(_varpack,
                                         HIPDNN_ATTR_VARIANT_PACK_WORKSPACE,
                                         HIPDNN_TYPE_VOID_PTR,

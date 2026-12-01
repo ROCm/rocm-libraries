@@ -42,30 +42,24 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
     const float multiplyConstant = 2.0f;
     const unsigned int seed = getGlobalTestSeed();
 
-    // DIRECT TENSOR MANAGEMENT - Expert Architecture
-    // Graph execution tensors
     Tensor<float> xTensor(xDims, TensorLayout::NHWC);
     Tensor<float> wTensor(wDims, TensorLayout::NHWC);
     Tensor<float> addConstantTensor({1}, TensorLayout::NHWC);
     Tensor<float> multiplyConstantTensor({1}, TensorLayout::NHWC);
     Tensor<float> yTensor(yDims, TensorLayout::NHWC);
 
-    // Reference computation tensors (separate copy for validation)
     Tensor<float> refXTensor(xDims, TensorLayout::NHWC);
     Tensor<float> refWTensor(wDims, TensorLayout::NHWC);
     Tensor<float> refYTensor(yDims, TensorLayout::NHWC);
 
-    // Initialize tensors with consistent values
     xTensor.fillWithRandomValues(0.0f, 1.0f, seed);
     wTensor.fillWithRandomValues(0.0f, 1.0f, seed);
     refXTensor.fillWithRandomValues(0.0f, 1.0f, seed);
     refWTensor.fillWithRandomValues(0.0f, 1.0f, seed);
 
-    // Set constant values
     static_cast<float*>(addConstantTensor.memory().hostData())[0] = addConstant;
     static_cast<float*>(multiplyConstantTensor.memory().hostData())[0] = multiplyConstant;
 
-    // BUILD 3-STEP FUSED GRAPH MANUALLY
     const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name("ConvolutionAddMultiplyFusedTest");
     graph->set_io_data_type(hipdnn_frontend::DataType::FLOAT)
@@ -74,7 +68,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
 
     int64_t uid = 1;
 
-    // Create tensor attributes for all tensors
     auto xAttr = hipdnn_frontend::graph::makeTensorAttributes(
         "X", hipdnn_frontend::DataType::FLOAT, xTensor);
     xAttr.set_uid(uid++);
@@ -100,7 +93,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
         = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(
             std::move(multiplyConstantAttr));
 
-    // Step 1: CONVOLUTION OPERATION
     hipdnn_frontend::graph::ConvFpropAttributes convAttrs;
     convAttrs.set_name("Convolution_fwd_inference");
     convAttrs.set_stride(strides);
@@ -119,7 +111,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
     convOutputTensorAttr->set_dim(yDims);
     convOutputTensorAttr->set_stride(generateStrides(yDims, TensorLayout::NHWC.strideOrder));
 
-    // Step 2: POINTWISE ADD OPERATION (conv + 5.0)
     hipdnn_frontend::graph::PointwiseAttributes addAttrs;
     addAttrs.set_name("PointwiseAdd");
     addAttrs.set_mode(hipdnn_frontend::PointwiseMode::ADD);
@@ -135,7 +126,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
     addOutputTensorAttr->set_dim(yDims);
     addOutputTensorAttr->set_stride(generateStrides(yDims, TensorLayout::NHWC.strideOrder));
 
-    // Step 3: POINTWISE MULTIPLY OPERATION ((conv + 5.0) * 2.0)
     hipdnn_frontend::graph::PointwiseAttributes multiplyAttrs;
     multiplyAttrs.set_name("PointwiseMultiply");
     multiplyAttrs.set_mode(hipdnn_frontend::PointwiseMode::MUL);
@@ -151,7 +141,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
     finalOutputTensorAttr->set_dim(yDims);
     finalOutputTensorAttr->set_stride(generateStrides(yDims, TensorLayout::NHWC.strideOrder));
 
-    // Create variant pack for input/output tensors (virtual tensors auto-allocated by executor)
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[xTensorAttr->get_uid()] = xTensor.memory().hostData();
     variantPack[wTensorAttr->get_uid()] = wTensor.memory().hostData();
@@ -162,20 +151,15 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
     const auto validationResult = graph->validate();
     ASSERT_TRUE(validationResult.is_good()) << validationResult.get_message();
 
-    // Execute the graph using CPU graph executor
-    // Serialize the frontend graph to flatbuffer format
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Compute reference result manually: (conv(X, W) + 5.0) * 2.0
-    // Step 1: Perform convolution
     Tensor<float> tempConvOutput(yDims, TensorLayout::NHWC);
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         refXTensor, refWTensor, tempConvOutput, strides, dilation, padding);
 
-    // Step 2: Add constant (5.0) to convolution result
     Tensor<float> tempAddOutput(yDims, TensorLayout::NHWC);
     auto* convOutputData = static_cast<float*>(tempConvOutput.memory().hostData());
     auto* addOutputData = static_cast<float*>(tempAddOutput.memory().hostData());
@@ -189,14 +173,12 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvAddMulFusedGraph)
         addOutputData[i] = convOutputData[i] + addConstant;
     }
 
-    // Step 3: Multiply by constant (2.0)
     auto* finalOutputData = static_cast<float*>(refYTensor.memory().hostData());
     for(size_t i = 0; i < elementCount; ++i)
     {
         finalOutputData[i] = addOutputData[i] * multiplyConstant;
     }
 
-    // Validate results
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
 
     EXPECT_TRUE(cpuRefOutputValidation.allClose(refYTensor, yTensor));
@@ -221,30 +203,24 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
     const float minConstant = 0.75f;
     const unsigned int seed = getGlobalTestSeed();
 
-    // DIRECT TENSOR MANAGEMENT - Expert Architecture
-    // Graph execution tensors
     Tensor<float> xTensor(xDims, TensorLayout::NHWC);
     Tensor<float> wTensor(wDims, TensorLayout::NHWC);
     Tensor<float> maxConstantTensor({1}, TensorLayout::NHWC);
     Tensor<float> minConstantTensor({1}, TensorLayout::NHWC);
     Tensor<float> yTensor(yDims, TensorLayout::NHWC);
 
-    // Reference computation tensors (separate copy for validation)
     Tensor<float> refXTensor(xDims, TensorLayout::NHWC);
     Tensor<float> refWTensor(wDims, TensorLayout::NHWC);
     Tensor<float> refYTensor(yDims, TensorLayout::NHWC);
 
-    // Initialize tensors with consistent values
     xTensor.fillWithRandomValues(0.0f, 1.0f, seed);
     wTensor.fillWithRandomValues(0.0f, 1.0f, seed);
     refXTensor.fillWithRandomValues(0.0f, 1.0f, seed);
     refWTensor.fillWithRandomValues(0.0f, 1.0f, seed);
 
-    // Set constant values
     static_cast<float*>(maxConstantTensor.memory().hostData())[0] = maxConstant;
     static_cast<float*>(minConstantTensor.memory().hostData())[0] = minConstant;
 
-    // BUILD 3-STEP FUSED GRAPH MANUALLY
     const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name("ConvolutionMaxMinFusedTest");
     graph->set_io_data_type(hipdnn_frontend::DataType::FLOAT)
@@ -253,7 +229,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
 
     int64_t uid = 1;
 
-    // Create tensor attributes for all tensors
     auto xAttr = hipdnn_frontend::graph::makeTensorAttributes(
         "X", hipdnn_frontend::DataType::FLOAT, xTensor);
     xAttr.set_uid(uid++);
@@ -278,7 +253,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
     const auto minConstantTensorAttr
         = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(std::move(minConstantAttr));
 
-    // Step 1: CONVOLUTION OPERATION
     hipdnn_frontend::graph::ConvFpropAttributes convAttrs;
     convAttrs.set_name("Convolution_fwd_inference");
     convAttrs.set_stride(strides);
@@ -297,7 +271,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
     convOutputTensorAttr->set_dim(yDims);
     convOutputTensorAttr->set_stride(generateStrides(yDims, TensorLayout::NHWC.strideOrder));
 
-    // Step 2: POINTWISE MAX OPERATION (max(conv, 0.25))
     hipdnn_frontend::graph::PointwiseAttributes maxAttrs;
     maxAttrs.set_name("PointwiseMax");
     maxAttrs.set_mode(hipdnn_frontend::PointwiseMode::MAX);
@@ -313,7 +286,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
     maxOutputTensorAttr->set_dim(yDims);
     maxOutputTensorAttr->set_stride(generateStrides(yDims, TensorLayout::NHWC.strideOrder));
 
-    // Step 3: POINTWISE MIN OPERATION (min(max(conv, 0.25), 0.75))
     hipdnn_frontend::graph::PointwiseAttributes minAttrs;
     minAttrs.set_name("PointwiseMin");
     minAttrs.set_mode(hipdnn_frontend::PointwiseMode::MIN);
@@ -329,7 +301,6 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
     finalOutputTensorAttr->set_dim(yDims);
     finalOutputTensorAttr->set_stride(generateStrides(yDims, TensorLayout::NHWC.strideOrder));
 
-    // Create variant pack for input/output tensors (virtual tensors auto-allocated by executor)
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[xTensorAttr->get_uid()] = xTensor.memory().hostData();
     variantPack[wTensorAttr->get_uid()] = wTensor.memory().hostData();
@@ -340,20 +311,15 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
     const auto validationResult = graph->validate();
     ASSERT_TRUE(validationResult.is_good()) << validationResult.get_message();
 
-    // Execute the graph using CPU graph executor
-    // Serialize the frontend graph to flatbuffer format
     auto [serializedGraph, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     CpuReferenceGraphExecutor{}.execute(
         serializedGraph.data(), serializedGraph.size(), variantPack);
 
-    // Compute reference result manually: min(max(conv(X, W), 0.25), 0.75)
-    // Step 1: Perform convolution
     Tensor<float> tempConvOutput(yDims, TensorLayout::NHWC);
     CpuFpReferenceConvolution::fprop<float, float, float, float>(
         refXTensor, refWTensor, tempConvOutput, strides, dilation, padding);
 
-    // Step 2: Max with constant (0.25) applied to convolution result
     Tensor<float> tempMaxOutput(yDims, TensorLayout::NHWC);
     auto* convOutputData = static_cast<float*>(tempConvOutput.memory().hostData());
     auto* maxOutputData = static_cast<float*>(tempMaxOutput.memory().hostData());
@@ -367,14 +333,12 @@ TEST_F(TestFusedOperationsCpuGraphExecutor, ConvMaxMinFusedGraph)
         maxOutputData[i] = std::max(convOutputData[i], maxConstant);
     }
 
-    // Step 3: Min with constant (0.75)
     auto* finalOutputData = static_cast<float*>(refYTensor.memory().hostData());
     for(size_t i = 0; i < elementCount; ++i)
     {
         finalOutputData[i] = std::min(maxOutputData[i], minConstant);
     }
 
-    // Validate results
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
 
     EXPECT_TRUE(cpuRefOutputValidation.allClose(refYTensor, yTensor));

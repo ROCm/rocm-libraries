@@ -41,7 +41,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Validate required input tensors
         HIPDNN_RETURN_IF_FALSE(attributes.get_dy(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "ResampleBwdNode missing dy (input) for pre-validation");
@@ -51,7 +50,6 @@ public:
                     "ResampleBwdNode missing Index input for MAXPOOL pre-validation"};
         }
 
-        // Validate required output tensors
         HIPDNN_RETURN_IF_FALSE(attributes.get_dx(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "ResampleBwdNode missing dx (output) for pre-validation");
@@ -69,12 +67,10 @@ public:
                                    + std::to_string(static_cast<int>(attributes.get_padding_mode()))
                                    + " is not supported by hipDNN lowering");
 
-        // Validate required tensor dimensions
         HIPDNN_RETURN_IF_TRUE(attributes.get_dy()->get_dim().empty(),
                               ErrorCode::ATTRIBUTE_NOT_SET,
                               "ResampleBwdNode missing dy dimensions for pre-validation");
 
-        // Validate required resample parameters
         HIPDNN_RETURN_IF_TRUE(attributes.get_pre_padding().empty(),
                               ErrorCode::ATTRIBUTE_NOT_SET,
                               "ResampleBwdNode missing pre_padding for pre-validation");
@@ -133,7 +129,6 @@ public:
 
     Error infer_properties_node() override
     {
-        // Validate required tensor pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_dy(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "ResampleBwdNode missing dy for setting properties");
@@ -147,7 +142,6 @@ public:
         const auto dxTensor = attributes.get_dx();
         const auto dyTensor = attributes.get_dy();
 
-        // Infer output dimensions if not set
         auto dxDims = dxTensor->get_dim();
         if(dxDims.empty())
         {
@@ -175,12 +169,9 @@ public:
                                                              postPadding));
 
             dxDims.resize(dyDims.size());
-            dxDims[0] = dyDims[0]; // N (batch)
-            dxDims[1] = dyDims[1]; // C (channels preserved)
+            dxDims[0] = dyDims[0];
+            dxDims[1] = dyDims[1];
 
-            // Calculate spatial dimensions (inverse of forward)
-            // forward: y = (x + pre + post - window) / stride + 1
-            // inverse: x = (y - 1) * stride - pre - post + window
             for(size_t i = 2; i < dyDims.size(); ++i)
             {
                 const size_t spatialIdx = i - 2;
@@ -206,7 +197,6 @@ public:
             dxTensor->set_dim(dxDims);
         }
 
-        // Infer output strides if not set
         if(dxTensor->get_stride().empty())
         {
             auto& dyStrides = dyTensor->get_stride();

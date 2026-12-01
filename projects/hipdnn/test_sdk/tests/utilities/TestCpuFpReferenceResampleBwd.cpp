@@ -19,9 +19,7 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_test_sdk::utilities;
 using hipdnn_test_sdk::detail::safeTestTypeCast;
 
-// ============================================================================
 // Rejection tests
-// ============================================================================
 
 TEST(TestCpuFpReferenceResampleBwd, RejectsUnsupportedRanks)
 {
@@ -163,9 +161,7 @@ TEST(TestCpuFpReferenceResampleBwd, RejectsUnsupportedResampleMode)
                  std::runtime_error);
 }
 
-// ============================================================================
 // Verification tests
-// ============================================================================
 
 namespace
 {
@@ -442,9 +438,7 @@ TEST(TestCpuFpReferenceResampleBwd, MaxPoolHandlesOverlappingStride)
                             4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
 }
 
-// ============================================================================
 // Smoke tests
-// ============================================================================
 
 TEST(TestCpuFpReferenceResampleBwdFp32, MaxPool4DNchw)
 {

@@ -152,7 +152,6 @@ TEST(TestBlockScaleDequantizeAttributes, IsNegativeScale)
 
 TEST(TestBlockScaleDequantizeAttributes, TypeAliasWorks)
 {
-    // Verify the compatibility alias compiles and works
     hipdnn_frontend::graph::Block_scale_dequantize_attributes attrs;
 
     attrs.set_x(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
@@ -213,7 +212,6 @@ TEST(TestBlockScaleDequantizeAttributes, LogicalAndStrictEquality)
     hipdnn_frontend::graph::BlockScaleDequantizeAttributes attrC;
     hipdnn_frontend::graph::BlockScaleDequantizeAttributes attrD;
 
-    // Core shared sub-objects with explicit matching DataType
     const auto xShared = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     xShared->set_uid(100)
         .set_name("input_tensor")
@@ -232,7 +230,6 @@ TEST(TestBlockScaleDequantizeAttributes, LogicalAndStrictEquality)
         .set_dim({1, 256, 16, 16})
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Setup identical base properties
     attrA.set_x(xShared)
         .set_scale(scaleShared)
         .set_y(yShared)
@@ -249,7 +246,6 @@ TEST(TestBlockScaleDequantizeAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(attrA == attrB);
     EXPECT_FALSE(attrA != attrB);
 
-    // Setup structural metadata divergence (Diverging UID and name, but exact same DataType/Dims)
     const auto xMetaDiff = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     xMetaDiff->set_uid(999)
         .set_name("altered_name")
@@ -266,7 +262,6 @@ TEST(TestBlockScaleDequantizeAttributes, LogicalAndStrictEquality)
     EXPECT_FALSE(attrA == attrC);
     EXPECT_TRUE(attrA != attrC);
 
-    // Setup structural property mismatch
     attrD.set_x(xShared)
         .set_scale(scaleShared)
         .set_y(yShared)

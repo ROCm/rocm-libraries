@@ -48,8 +48,6 @@ protected:
     hipdnnHandle_t _handle = nullptr;
 };
 
-// ========== Policy Enumeration Tests ==========
-
 TEST_F(TestHeuristicPolicyFramework, GetHeuristicPolicyCountReturnsNonZero)
 {
     size_t numPolicies = 0;
@@ -66,14 +64,12 @@ TEST_F(TestHeuristicPolicyFramework, GetHeuristicPolicyInfoReturnsValidData)
     ASSERT_EQ(hipdnnGetHeuristicPolicyCount_ext(_handle, &numPolicies), HIPDNN_STATUS_SUCCESS);
     ASSERT_GT(numPolicies, 0u);
 
-    // Query first policy (two-call pattern)
     int64_t policyId = -1;
     size_t policyNameLen = 0;
     size_t pluginNameLen = 0;
     size_t pluginVersionLen = 0;
     size_t apiVersionLen = 0;
 
-    // First call: query sizes
     hipdnnStatus_t status = hipdnnGetHeuristicPolicyInfo_ext(_handle,
                                                              0,
                                                              &policyId,
@@ -93,7 +89,6 @@ TEST_F(TestHeuristicPolicyFramework, GetHeuristicPolicyInfoReturnsValidData)
     EXPECT_GT(pluginVersionLen, 0u);
     EXPECT_GT(apiVersionLen, 0u);
 
-    // Second call: retrieve strings
     std::vector<char> policyName(policyNameLen);
     std::vector<char> pluginName(pluginNameLen);
     std::vector<char> pluginVersion(pluginVersionLen);
@@ -123,7 +118,6 @@ TEST_F(TestHeuristicPolicyFramework, GetHeuristicPolicyInfoOutOfRangeFails)
     size_t numPolicies = 0;
     ASSERT_EQ(hipdnnGetHeuristicPolicyCount_ext(_handle, &numPolicies), HIPDNN_STATUS_SUCCESS);
 
-    // Try to query beyond range
     int64_t policyId = -1;
     size_t policyNameLen = 0;
     size_t pluginNameLen = 0;
@@ -151,8 +145,6 @@ TEST_F(TestHeuristicPolicyFramework, GetHeuristicPolicyInfoOutOfRangeFails)
 // declines" contract is enforced by the built-in's Finalize implementation and
 // exercised in heuristics/TestStaticOrderingBuiltIn.cpp.
 
-// ========== Integration Tests ==========
-
 TEST_F(TestHeuristicPolicyFramework, HeuristicResourceManagerLoadsDefaultPolicies)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
@@ -176,8 +168,6 @@ TEST_F(TestHeuristicPolicyFramework, HeuristicResourceManagerLoadsDefaultPolicie
     EXPECT_TRUE(hasStaticOrdering) << "StaticOrdering policy should be loaded";
 }
 
-// ========== Negative Tests ==========
-
 TEST_F(TestHeuristicPolicyFramework, GetPolicyCountWithNullHandleFails)
 {
     size_t numPolicies = 0;
@@ -197,7 +187,6 @@ TEST_F(TestHeuristicPolicyFramework, GetPolicyInfoWithNullLengthPointersFails)
 {
     int64_t policyId = -1;
 
-    // All length pointers are required (not nullptr)
     const hipdnnStatus_t status = hipdnnGetHeuristicPolicyInfo_ext(_handle,
                                                                    0,
                                                                    &policyId,
@@ -212,5 +201,3 @@ TEST_F(TestHeuristicPolicyFramework, GetPolicyInfoWithNullLengthPointersFails)
 
     EXPECT_NE(status, HIPDNN_STATUS_SUCCESS);
 }
-
-// Note: gtest provides main(), do not define it here

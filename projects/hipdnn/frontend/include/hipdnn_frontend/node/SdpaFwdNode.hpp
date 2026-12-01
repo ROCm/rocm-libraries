@@ -51,7 +51,6 @@ public:
         const auto v = attributes.get_v();
         const auto o = attributes.get_o();
 
-        // Validate required tensors are present
         HIPDNN_RETURN_IF_FALSE(
             q, ErrorCode::ATTRIBUTE_NOT_SET, std::string("SdpaFwdNode missing Q input"));
         HIPDNN_RETURN_IF_FALSE(
@@ -65,7 +64,6 @@ public:
         const auto& kDims = k->get_dim();
         const auto& vDims = v->get_dim();
 
-        // Rule 1: Q, K, V must be exactly rank-4
         const size_t reqRank = 4;
         HIPDNN_RETURN_IF_NE(qDims.size(),
                             reqRank,
@@ -109,7 +107,6 @@ public:
         }
         // Paged K/V tables, extent and padding (cuDNN's rules).
         HIPDNN_CHECK_ERROR(validatePagedKv(qDims[0], kDims, vDims));
-        // Rule 2: head_dim: Q[-1] == K[-1]; V[-1] is independent (may differ)
         const auto headDimQ = qDims[3];
         const auto headDimK = kDims[3];
         HIPDNN_RETURN_IF_NE(headDimQ,
@@ -131,7 +128,6 @@ public:
                                     + std::to_string(seqKvK) + " vs " + std::to_string(seqKvV));
         }
 
-        // Rule 4: num_heads % K_heads == 0; num_heads % V_heads == 0 (GQA/MQA)
         const auto numHeads = qDims[1];
         const auto numHeadsK = kDims[1];
         const auto numHeadsV = vDims[1];
@@ -164,7 +160,6 @@ public:
         // Rule 4c: attention sink (cuDNN): one FLOAT logit per query head, [1, H_q, 1, 1].
         HIPDNN_CHECK_ERROR(validateSinkToken(numHeads));
 
-        // Rule 5: Optional attention mask validation
         const auto attnMask = attributes.get_bias();
         if(attnMask)
         {
@@ -204,14 +199,12 @@ public:
             }
         }
 
-        // Rule 6: attn_scale may be given as a tensor or a baked value, not both
         const auto scale = attributes.get_attn_scale();
         HIPDNN_RETURN_IF_TRUE(
             scale && attributes.attn_scale_value.has_value(),
             ErrorCode::INVALID_VALUE,
             "SdpaFwdNode: attn_scale tensor and attn_scale_value cannot both be set");
 
-        // Rule 6b: Optional scale must be a scalar tensor (volume == 1)
         if(scale)
         {
             HIPDNN_CHECK_ERROR(detail::validateScalarParameter(scale, "SCALE tensor"));
@@ -312,7 +305,6 @@ public:
                               "SdpaFwdNode: padding_mask requires seq_len_q and seq_len_kv (or "
                               "cu_seq_len_q/cu_seq_len_kv; a ragged Q supplies the query lengths)");
 
-        // Rule 7: If O has dims already set, validate them
         const auto& oDims = o->get_dim();
         if(!oDims.empty())
         {
@@ -485,8 +477,6 @@ public:
 
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
-        // Output O shape: [batch, num_heads, seq_q, head_dim_v]
-        // head_dim_v (V's last dim) may differ from head_dim_qk
         if(o->get_dim().empty())
         {
             const auto& qDims = q->get_dim();
@@ -500,7 +490,6 @@ public:
             o->set_stride(oStrides);
         }
 
-        // Stats output: softmax logsumexp values, shape [batch, num_heads, seq_q, 1]
         const auto stats = attributes.get_stats();
         if(stats)
         {

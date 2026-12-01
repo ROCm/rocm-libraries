@@ -18,11 +18,9 @@ TEST(TestGraphResampleBwd, BuildGraph)
         .set_io_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    // Create input tensors
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({1, 3, 16, 16}).set_stride({768, 256, 16, 1}).set_data_type(DataType::FLOAT);
 
-    // Create attributes
     ResampleBwdAttributes attributes;
     attributes.set_name("ResampleBwdNode");
     attributes.set_pre_padding({1, 1});
@@ -32,15 +30,12 @@ TEST(TestGraphResampleBwd, BuildGraph)
     attributes.set_resample_mode(ResampleMode::AVGPOOL_EXCLUDE_PADDING);
     attributes.set_padding_mode(PaddingMode::ZERO_PAD);
 
-    // Call graph method
     const auto dx = graph.resample_bwd(dy, attributes);
 
-    // Verify returned tensor is non-null
     ASSERT_NE(dx, nullptr);
     EXPECT_EQ(dx->get_name(), "ResampleBwdNode::DX");
     EXPECT_TRUE(dx->get_is_virtual());
 
-    // Verify graph validates successfully
     const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }

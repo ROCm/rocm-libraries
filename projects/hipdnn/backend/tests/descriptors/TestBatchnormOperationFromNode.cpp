@@ -26,10 +26,6 @@ using namespace hipdnn_backend;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 
-// =============================================================================
-// BatchnormOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestBatchnormOperationFromNode : public ::testing::Test
 {
 protected:
@@ -196,29 +192,24 @@ protected:
         return node;
     }
 
-    // Verifies that a packed tensor descriptor (retrieved via getAttribute) has the
-    // expected UID, data_type, dimensions, and strides.
     static void verifyTensorDescriptor(hipdnnBackendDescriptor_t tensorDesc,
                                        int64_t expectedUid,
                                        hipdnnDataType_t expectedDataType,
                                        const std::vector<int64_t>& expectedDims,
                                        const std::vector<int64_t>& expectedStrides)
     {
-        // Verify UID
         int64_t uid = 0;
         int64_t uidCount = 0;
         tensorDesc->getAttribute(
             HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &uidCount, &uid);
         EXPECT_EQ(uid, expectedUid);
 
-        // Verify data type
         hipdnnDataType_t dataType = {};
         int64_t dtCount = 0;
         tensorDesc->getAttribute(
             HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &dataType);
         EXPECT_EQ(dataType, expectedDataType);
 
-        // Verify dimensions
         int64_t dimCount = 0;
         tensorDesc->getAttribute(
             HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 0, &dimCount, nullptr);
@@ -232,7 +223,6 @@ protected:
                                  dims.data());
         EXPECT_EQ(dims, expectedDims);
 
-        // Verify strides
         int64_t strideCount = 0;
         tensorDesc->getAttribute(
             HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, 0, &strideCount, nullptr);
@@ -263,12 +253,9 @@ TEST_F(TestBatchnormOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -277,7 +264,6 @@ TEST_F(TestBatchnormOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<BatchnormOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_BATCHNORM_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().scale_tensor_uid, K_BATCHNORM_TENSOR_SCALE_UID);
     EXPECT_EQ(desc->getData().bias_tensor_uid, K_BATCHNORM_TENSOR_BIAS_UID);
@@ -403,13 +389,11 @@ TEST_F(TestBatchnormOperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
     EXPECT_NE(desc->getXDesc(), nullptr);
     EXPECT_NE(desc->getScaleDesc(), nullptr);
     EXPECT_NE(desc->getBiasDesc(), nullptr);
     EXPECT_NE(desc->getEpsilonDesc(), nullptr);
     EXPECT_NE(desc->getYDesc(), nullptr);
-    // Optional tensor getters are null
     EXPECT_EQ(desc->getPrevRunningMeanDesc(), nullptr);
     EXPECT_EQ(desc->getPrevRunningVarianceDesc(), nullptr);
     EXPECT_EQ(desc->getMomentumDesc(), nullptr);
@@ -488,7 +472,6 @@ TEST_F(TestBatchnormOperationFromNode, GetTensorDescriptorsReturnsAllTensors)
     const auto desc = BatchnormOperationDescriptor::fromNode(node, _tensorMap);
 
     auto tensors = desc->getTensorDescriptors();
-    // 5 required + 7 optional + 2 peer_stats = 14 total
     ASSERT_EQ(tensors.size(), 14);
     EXPECT_EQ(tensors[0]->getData().uid, K_BATCHNORM_TENSOR_X_UID);
     EXPECT_EQ(tensors[1]->getData().uid, K_BATCHNORM_TENSOR_SCALE_UID);
@@ -524,7 +507,6 @@ TEST_F(TestBatchnormOperationFromNode, BuildNodeRoundTrip)
     EXPECT_EQ(rebuiltAttrs->next_running_variance_tensor_uid,
               K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID);
 
-    // Verify peer_stats round-trip
     ASSERT_EQ(rebuiltAttrs->peer_stats_tensor_uid.size(), 2);
     EXPECT_EQ(rebuiltAttrs->peer_stats_tensor_uid[0], K_BATCHNORM_TENSOR_PEER_STAT_0_UID);
     EXPECT_EQ(rebuiltAttrs->peer_stats_tensor_uid[1], K_BATCHNORM_TENSOR_PEER_STAT_1_UID);
@@ -552,14 +534,12 @@ TEST_F(TestBatchnormOperationFromNode, BuildNodeRoundTripWithOnlyRequiredTensors
     const auto* rebuiltAttrs = rebuiltNode->attributes.AsBatchnormAttributes();
     ASSERT_NE(rebuiltAttrs, nullptr);
 
-    // Required tensors preserved
     EXPECT_EQ(rebuiltAttrs->x_tensor_uid, K_BATCHNORM_TENSOR_X_UID);
     EXPECT_EQ(rebuiltAttrs->scale_tensor_uid, K_BATCHNORM_TENSOR_SCALE_UID);
     EXPECT_EQ(rebuiltAttrs->bias_tensor_uid, K_BATCHNORM_TENSOR_BIAS_UID);
     EXPECT_EQ(rebuiltAttrs->epsilon_tensor_uid, K_BATCHNORM_TENSOR_EPSILON_UID);
     EXPECT_EQ(rebuiltAttrs->y_tensor_uid, K_BATCHNORM_TENSOR_Y_UID);
 
-    // Optional tensors remain unset
     EXPECT_FALSE(rebuiltAttrs->prev_running_mean_tensor_uid.has_value());
     EXPECT_FALSE(rebuiltAttrs->prev_running_variance_tensor_uid.has_value());
     EXPECT_FALSE(rebuiltAttrs->momentum_tensor_uid.has_value());
@@ -568,7 +548,6 @@ TEST_F(TestBatchnormOperationFromNode, BuildNodeRoundTripWithOnlyRequiredTensors
     EXPECT_FALSE(rebuiltAttrs->next_running_mean_tensor_uid.has_value());
     EXPECT_FALSE(rebuiltAttrs->next_running_variance_tensor_uid.has_value());
 
-    // Peer stats empty
     EXPECT_TRUE(rebuiltAttrs->peer_stats_tensor_uid.empty());
 }
 
@@ -617,7 +596,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = BatchnormOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type via getAttribute
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
@@ -625,7 +603,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(dtCount, 1);
     EXPECT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -633,14 +610,10 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(opTypeCount, 1);
     EXPECT_EQ(opType, HIPDNN_OPERATION_TYPE_BATCHNORM_EXT);
 
-    // Verify name (empty default from fixture, count==1 for null terminator)
     int64_t nameCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &nameCount, nullptr);
     EXPECT_EQ(nameCount, 1);
 
-    // --- Required tensor attributes ---
-
-    // X tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_X_EXT,
@@ -657,7 +630,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_X_DIMS.begin(), K_BATCHNORM_TENSOR_X_DIMS.end()},
         {K_BATCHNORM_TENSOR_X_STRIDES.begin(), K_BATCHNORM_TENSOR_X_STRIDES.end()});
 
-    // Scale tensor
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_SCALE_EXT,
@@ -674,7 +646,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_SCALE_DIMS.begin(), K_BATCHNORM_TENSOR_SCALE_DIMS.end()},
         {K_BATCHNORM_TENSOR_SCALE_STRIDES.begin(), K_BATCHNORM_TENSOR_SCALE_STRIDES.end()});
 
-    // Bias tensor
     hipdnn_backend::ScopedDescriptor biasScoped;
     int64_t biasCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BIAS_EXT,
@@ -691,7 +662,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_BIAS_DIMS.begin(), K_BATCHNORM_TENSOR_BIAS_DIMS.end()},
         {K_BATCHNORM_TENSOR_BIAS_STRIDES.begin(), K_BATCHNORM_TENSOR_BIAS_STRIDES.end()});
 
-    // Epsilon tensor
     hipdnn_backend::ScopedDescriptor epsilonScoped;
     int64_t epsilonCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_EPSILON_EXT,
@@ -708,7 +678,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_EPSILON_DIMS.begin(), K_BATCHNORM_TENSOR_EPSILON_DIMS.end()},
         {K_BATCHNORM_TENSOR_EPSILON_STRIDES.begin(), K_BATCHNORM_TENSOR_EPSILON_STRIDES.end()});
 
-    // Y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_Y_EXT,
@@ -725,9 +694,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_Y_DIMS.begin(), K_BATCHNORM_TENSOR_Y_DIMS.end()},
         {K_BATCHNORM_TENSOR_Y_STRIDES.begin(), K_BATCHNORM_TENSOR_Y_STRIDES.end()});
 
-    // --- Optional tensor attributes (all set in standard fixture) ---
-
-    // PrevRunningMean tensor
     hipdnn_backend::ScopedDescriptor prevRunMeanScoped;
     int64_t prevRunMeanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_PREV_RUNNING_MEAN_EXT,
@@ -745,7 +711,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
                            {K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_STRIDES.begin(),
                             K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_STRIDES.end()});
 
-    // PrevRunningVariance tensor
     hipdnn_backend::ScopedDescriptor prevRunVarScoped;
     int64_t prevRunVarCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_PREV_RUNNING_VARIANCE_EXT,
@@ -763,7 +728,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
                            {K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_STRIDES.begin(),
                             K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_STRIDES.end()});
 
-    // Momentum tensor
     hipdnn_backend::ScopedDescriptor momentumScoped;
     int64_t momentumCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_MOMENTUM_EXT,
@@ -780,7 +744,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_MOMENTUM_DIMS.begin(), K_BATCHNORM_TENSOR_MOMENTUM_DIMS.end()},
         {K_BATCHNORM_TENSOR_MOMENTUM_STRIDES.begin(), K_BATCHNORM_TENSOR_MOMENTUM_STRIDES.end()});
 
-    // Mean tensor
     hipdnn_backend::ScopedDescriptor meanScoped;
     int64_t meanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_MEAN_EXT,
@@ -797,7 +760,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_MEAN_DIMS.begin(), K_BATCHNORM_TENSOR_MEAN_DIMS.end()},
         {K_BATCHNORM_TENSOR_MEAN_STRIDES.begin(), K_BATCHNORM_TENSOR_MEAN_STRIDES.end()});
 
-    // InvVariance tensor
     hipdnn_backend::ScopedDescriptor invVarScoped;
     int64_t invVarCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INV_VARIANCE_EXT,
@@ -815,7 +777,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
         {K_BATCHNORM_TENSOR_INV_VARIANCE_STRIDES.begin(),
          K_BATCHNORM_TENSOR_INV_VARIANCE_STRIDES.end()});
 
-    // NextRunningMean tensor
     hipdnn_backend::ScopedDescriptor nextRunMeanScoped;
     int64_t nextRunMeanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_NEXT_RUNNING_MEAN_EXT,
@@ -833,7 +794,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
                            {K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_STRIDES.begin(),
                             K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_STRIDES.end()});
 
-    // NextRunningVariance tensor
     hipdnn_backend::ScopedDescriptor nextRunVarScoped;
     int64_t nextRunVarCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_NEXT_RUNNING_VARIANCE_EXT,
@@ -851,9 +811,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
                            {K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_STRIDES.begin(),
                             K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_STRIDES.end()});
 
-    // --- Peer stats tensor array ---
-
-    // Query count first
     int64_t peerStatsCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_PEER_STATS_EXT,
                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -862,7 +819,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
                        nullptr);
     ASSERT_EQ(peerStatsCount, 2);
 
-    // Retrieve both peer_stats descriptors
     hipdnn_backend::ScopedDescriptor peerStats0Scoped;
     hipdnn_backend::ScopedDescriptor peerStats1Scoped;
     std::array<hipdnnBackendDescriptor_t, 2> peerStatsArray = {};
@@ -873,7 +829,6 @@ TEST_F(TestBatchnormOperationFromNode, GetAttributeWorksAfterFromNode)
                        &peerStatsRetrievedCount,
                        static_cast<void*>(peerStatsArray.data()));
     ASSERT_EQ(peerStatsRetrievedCount, 2);
-    // Transfer ownership to ScopedDescriptors
     peerStats0Scoped = hipdnn_backend::ScopedDescriptor(peerStatsArray[0]);
     peerStats1Scoped = hipdnn_backend::ScopedDescriptor(peerStatsArray[1]);
     ASSERT_NE(peerStats0Scoped.get(), nullptr);
@@ -928,14 +883,11 @@ TEST_F(TestBatchnormOperationFromNode, PeerStatsTensorReferencesPopulated)
     const auto desc = BatchnormOperationDescriptor::fromNode(node, _tensorMap);
 
     auto tensors = desc->getTensorDescriptors();
-    // 5 required + 2 (mean, inv_var) + 5 (running stats) + 2 peer_stats = 14 total
     ASSERT_EQ(tensors.size(), 14);
 
-    // Last 2 are peer_stats
     EXPECT_EQ(tensors[12]->getData().uid, K_BATCHNORM_TENSOR_PEER_STAT_0_UID);
     EXPECT_EQ(tensors[13]->getData().uid, K_BATCHNORM_TENSOR_PEER_STAT_1_UID);
 
-    // Verify they are the same shared_ptr instances from tensorMap
     EXPECT_EQ(tensors[12], _tensorMap[K_BATCHNORM_TENSOR_PEER_STAT_0_UID]);
     EXPECT_EQ(tensors[13], _tensorMap[K_BATCHNORM_TENSOR_PEER_STAT_1_UID]);
 }
@@ -945,7 +897,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
     const auto node = createStandardNode();
     const auto desc = BatchnormOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Required: X
     ASSERT_NE(desc->getXDesc(), nullptr);
     EXPECT_EQ(desc->getXDesc()->getData().uid, K_BATCHNORM_TENSOR_X_UID);
     EXPECT_EQ(desc->getXDesc()->getData().data_type, DataType::FLOAT);
@@ -956,7 +907,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_X_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_X_STRIDES.end()}));
 
-    // Required: Scale
     ASSERT_NE(desc->getScaleDesc(), nullptr);
     EXPECT_EQ(desc->getScaleDesc()->getData().uid, K_BATCHNORM_TENSOR_SCALE_UID);
     EXPECT_EQ(desc->getScaleDesc()->getData().data_type, DataType::FLOAT);
@@ -967,7 +917,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_SCALE_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_SCALE_STRIDES.end()}));
 
-    // Required: Bias
     ASSERT_NE(desc->getBiasDesc(), nullptr);
     EXPECT_EQ(desc->getBiasDesc()->getData().uid, K_BATCHNORM_TENSOR_BIAS_UID);
     EXPECT_EQ(desc->getBiasDesc()->getData().data_type, DataType::FLOAT);
@@ -978,7 +927,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_BIAS_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_BIAS_STRIDES.end()}));
 
-    // Required: Epsilon
     ASSERT_NE(desc->getEpsilonDesc(), nullptr);
     EXPECT_EQ(desc->getEpsilonDesc()->getData().uid, K_BATCHNORM_TENSOR_EPSILON_UID);
     EXPECT_EQ(desc->getEpsilonDesc()->getData().data_type, DataType::FLOAT);
@@ -989,7 +937,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_EPSILON_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_EPSILON_STRIDES.end()}));
 
-    // Required: Y
     ASSERT_NE(desc->getYDesc(), nullptr);
     EXPECT_EQ(desc->getYDesc()->getData().uid, K_BATCHNORM_TENSOR_Y_UID);
     EXPECT_EQ(desc->getYDesc()->getData().data_type, DataType::FLOAT);
@@ -1000,7 +947,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_Y_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_Y_STRIDES.end()}));
 
-    // Optional: PrevRunningMean
     ASSERT_NE(desc->getPrevRunningMeanDesc(), nullptr);
     EXPECT_EQ(desc->getPrevRunningMeanDesc()->getData().uid,
               K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_UID);
@@ -1012,7 +958,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_STRIDES.end()}));
 
-    // Optional: PrevRunningVariance
     ASSERT_NE(desc->getPrevRunningVarianceDesc(), nullptr);
     EXPECT_EQ(desc->getPrevRunningVarianceDesc()->getData().uid,
               K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_UID);
@@ -1024,7 +969,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_STRIDES.end()}));
 
-    // Optional: Momentum
     ASSERT_NE(desc->getMomentumDesc(), nullptr);
     EXPECT_EQ(desc->getMomentumDesc()->getData().uid, K_BATCHNORM_TENSOR_MOMENTUM_UID);
     EXPECT_EQ(desc->getMomentumDesc()->getData().data_type, DataType::FLOAT);
@@ -1035,7 +979,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_MOMENTUM_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_MOMENTUM_STRIDES.end()}));
 
-    // Optional: Mean
     ASSERT_NE(desc->getMeanDesc(), nullptr);
     EXPECT_EQ(desc->getMeanDesc()->getData().uid, K_BATCHNORM_TENSOR_MEAN_UID);
     EXPECT_EQ(desc->getMeanDesc()->getData().data_type, DataType::FLOAT);
@@ -1046,7 +989,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_MEAN_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_MEAN_STRIDES.end()}));
 
-    // Optional: InvVariance
     ASSERT_NE(desc->getInvVarianceDesc(), nullptr);
     EXPECT_EQ(desc->getInvVarianceDesc()->getData().uid, K_BATCHNORM_TENSOR_INV_VARIANCE_UID);
     EXPECT_EQ(desc->getInvVarianceDesc()->getData().data_type, DataType::FLOAT);
@@ -1057,7 +999,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_INV_VARIANCE_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_INV_VARIANCE_STRIDES.end()}));
 
-    // Optional: NextRunningMean
     ASSERT_NE(desc->getNextRunningMeanDesc(), nullptr);
     EXPECT_EQ(desc->getNextRunningMeanDesc()->getData().uid,
               K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_UID);
@@ -1069,7 +1010,6 @@ TEST_F(TestBatchnormOperationFromNode, SetsTensorReferencesWithFullValues)
               (std::vector<int64_t>{K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_STRIDES.begin(),
                                     K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_STRIDES.end()}));
 
-    // Optional: NextRunningVariance
     ASSERT_NE(desc->getNextRunningVarianceDesc(), nullptr);
     EXPECT_EQ(desc->getNextRunningVarianceDesc()->getData().uid,
               K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID);

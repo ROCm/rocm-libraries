@@ -1,7 +1,6 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-# Function to find the version file path given the component name
 function(hipdnn_version_file_dir COMPONENT_NAME OUTPUT_PATH)
     string(REPLACE "hipdnn_" "" _simple_component_name ${COMPONENT_NAME})
     set(${OUTPUT_PATH} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../${_simple_component_name}/" PARENT_SCOPE)
@@ -13,18 +12,15 @@ endfunction()
 function(hipdnn_setup_version COMPONENT_NAME)
     string(TOUPPER ${COMPONENT_NAME} COMPONENT_NAME_UPPER)
 
-    # Read version from version.json
     hipdnn_version_file_dir(${COMPONENT_NAME} _version_dir)
     file(READ "${_version_dir}/version.json" _version_json)
     string(JSON ${COMPONENT_NAME_UPPER}_VERSION GET ${_version_json} "${COMPONENT_NAME}_version")
 
-    # Parse version components
     string(REPLACE "." ";" _version_list ${${COMPONENT_NAME_UPPER}_VERSION})
     list(GET _version_list 0 ${COMPONENT_NAME_UPPER}_VERSION_MAJOR)
     list(GET _version_list 1 ${COMPONENT_NAME_UPPER}_VERSION_MINOR)
     list(GET _version_list 2 ${COMPONENT_NAME_UPPER}_VERSION_PATCH)
 
-    # Get git commit hash for tweak version
     execute_process(
         COMMAND git rev-parse --short HEAD
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
@@ -42,12 +38,10 @@ function(hipdnn_setup_version COMPONENT_NAME)
             "so on-disk caches keyed by this version string stop distinguishing commits.")
     endif()
 
-    # Full version string
     set(${COMPONENT_NAME_UPPER}_VERSION_STRING "${${COMPONENT_NAME_UPPER}_VERSION}.${${COMPONENT_NAME_UPPER}_VERSION_TWEAK}")
 
     message(STATUS "${COMPONENT_NAME} version: ${${COMPONENT_NAME_UPPER}_VERSION_STRING}")
 
-    # Propagate version variables to parent scope
     set(${COMPONENT_NAME_UPPER}_VERSION_MAJOR ${${COMPONENT_NAME_UPPER}_VERSION_MAJOR} PARENT_SCOPE)
     set(${COMPONENT_NAME_UPPER}_VERSION_MINOR ${${COMPONENT_NAME_UPPER}_VERSION_MINOR} PARENT_SCOPE)
     set(${COMPONENT_NAME_UPPER}_VERSION_PATCH ${${COMPONENT_NAME_UPPER}_VERSION_PATCH} PARENT_SCOPE)
@@ -86,7 +80,6 @@ function(hipdnn_generate_version_header COMPONENT_NAME)
     )
 endfunction()
 
-# Function to read component version for minimum requirement
 function(hipdnn_get_component_version COMPONENT_NAME OUTPUT_VAR)
     # Determine path to data_sdk/version.json relative to this file location
     # This makes it resilient to where the macro is called from

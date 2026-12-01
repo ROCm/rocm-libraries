@@ -24,7 +24,6 @@ namespace hipdnn_backend::plugin
  */
 struct HeuristicPluginFunctionTable
 {
-    // Base plugin metadata (PluginApi.h)
     hipdnnPluginStatus_t (*getName)(const char**) = nullptr;
     hipdnnPluginStatus_t (*getVersion)(const char**) = nullptr;
     hipdnnPluginStatus_t (*getApiVersion)(const char**) = nullptr;
@@ -33,25 +32,21 @@ struct HeuristicPluginFunctionTable
     hipdnnPluginStatus_t (*setLogLevel)(hipdnnSeverity_t) = nullptr; // optional
     void (*getLastErrorString)(const char**) = nullptr;
 
-    // Policy enumeration
     hipdnnPluginStatus_t (*getAllPolicyIds)(int64_t*, uint32_t, uint32_t*) = nullptr;
     hipdnnPluginStatus_t (*getPolicyName)(int64_t, const char**) = nullptr;
 
-    // Handle lifecycle
     hipdnnPluginStatus_t (*handleCreate)(hipdnnHeuristicHandle_t*) = nullptr;
     hipdnnPluginStatus_t (*handleDestroy)(hipdnnHeuristicHandle_t) = nullptr;
     hipdnnPluginStatus_t (*handleSetDeviceProperties)(hipdnnHeuristicHandle_t,
                                                       const hipdnnPluginConstData_t*)
         = nullptr;
 
-    // Policy descriptor lifecycle
     hipdnnPluginStatus_t (*policyDescriptorCreate)(hipdnnHeuristicHandle_t,
                                                    int64_t,
                                                    hipdnnHeuristicPolicyDescriptor_t*)
         = nullptr;
     hipdnnPluginStatus_t (*policyDescriptorDestroy)(hipdnnHeuristicPolicyDescriptor_t) = nullptr;
 
-    // Policy inputs
     hipdnnPluginStatus_t (*policySetEngineIds)(hipdnnHeuristicPolicyDescriptor_t,
                                                const int64_t*,
                                                size_t)
@@ -60,7 +55,6 @@ struct HeuristicPluginFunctionTable
                                                      const hipdnnPluginConstData_t*)
         = nullptr;
 
-    // Selection
     hipdnnPluginStatus_t (*policyFinalize)(hipdnnHeuristicPolicyDescriptor_t, int32_t*) = nullptr;
     hipdnnPluginStatus_t (*policyGetSortedEngineIds)(hipdnnHeuristicPolicyDescriptor_t,
                                                      int64_t*,
@@ -104,16 +98,12 @@ protected:
     HeuristicPlugin();
 
 public:
-    // Virtual destructor for polymorphic class
     ~HeuristicPlugin() override = default;
 
-    // Base plugin metadata (from PluginApi.h)
     std::string_view apiVersion() const override;
-    std::string_view name() const override; // Plugin (library) name (via hipdnnPluginGetName)
-    std::string_view
-        version() const override; // Returns plugin version (via hipdnnPluginGetVersion)
-    hipdnnPluginType_t
-        type() const override; // Returns HIPDNN_PLUGIN_TYPE_HEURISTIC (via hipdnnPluginGetType)
+    std::string_view name() const override;
+    std::string_view version() const override;
+    hipdnnPluginType_t type() const override;
 
     // Heuristic-specific metadata: a single plugin may expose multiple policies.
     // getAllPolicyIds() is cached after first invocation; getPolicyName() is
@@ -121,36 +111,30 @@ public:
     virtual std::vector<int64_t> getAllPolicyIds() const;
     virtual std::string_view getPolicyName(int64_t policyId) const;
 
-    // Plugin type - heuristic plugins return HEURISTIC
     static hipdnnPluginType_t getPluginType()
     {
         return HIPDNN_PLUGIN_TYPE_HEURISTIC;
     }
 
-    // Logging setup (called at module load time)
     hipdnnPluginStatus_t setLoggingCallback(hipdnnCallback_t callback) const;
 
     hipdnnPluginStatus_t setLogLevel(hipdnnSeverity_t level) const;
 
-    // Plugin handle lifecycle (one handle per loaded plugin, shared across policies)
     virtual hipdnnHeuristicHandle_t createHandle() const;
     virtual void destroyHandle(hipdnnHeuristicHandle_t handle) const;
     virtual void setDeviceProperties(hipdnnHeuristicHandle_t handle,
                                      const hipdnnPluginConstData_t* devicePropsSerialized) const;
 
-    // Policy descriptor lifecycle (one descriptor per policy slot)
     virtual hipdnnHeuristicPolicyDescriptor_t
         createPolicyDescriptor(hipdnnHeuristicHandle_t pluginHandle, int64_t policyId) const;
     virtual void destroyPolicyDescriptor(hipdnnHeuristicPolicyDescriptor_t desc) const;
 
-    // Policy inputs
     virtual void setEngineIds(hipdnnHeuristicPolicyDescriptor_t desc,
                               const int64_t* engineIds,
                               size_t engineIdCount) const;
     virtual void setSerializedGraph(hipdnnHeuristicPolicyDescriptor_t desc,
                                     const hipdnnPluginConstData_t* serializedGraph) const;
 
-    // Selection execution
     virtual bool finalize(hipdnnHeuristicPolicyDescriptor_t desc) const;
     virtual std::vector<int64_t> getSortedEngineIds(hipdnnHeuristicPolicyDescriptor_t desc) const;
     virtual bool finalizeWithHost(hipdnnHeuristicPolicyDescriptor_t desc,

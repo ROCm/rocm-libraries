@@ -187,8 +187,6 @@ INSTANTIATE_TEST_SUITE_P(,
                              }
                          });
 
-// ---- the $device.* vocabulary ------------------------------------------------------
-//
 // FeatureExtractor binds these names at scoring time and the benchmark recorder writes them
 // as `device.*` corpus columns; the two must agree name for name.
 

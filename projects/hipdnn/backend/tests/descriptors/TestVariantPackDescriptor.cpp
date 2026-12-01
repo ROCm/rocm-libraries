@@ -165,7 +165,6 @@ TEST_F(TestVariantPackDescriptorWhenInitialized, ValidSetAndGetBeforeFinalAttrib
                              HIPDNN_TYPE_VOID_PTR,
                              1,
                              static_cast<const void*>(&workspace));
-    // getting before finalized
     std::array<void*, 3> retrievedDevPtrs;
     int64_t elementCount = 0;
 
@@ -593,10 +592,6 @@ TEST_F(TestVariantPackDescriptorWhenFinalized, InvalidGetAttributes)
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// ============================================================================
-// Per-execute override tensor attributes 704-707 (RFC 0008)
-// ============================================================================
-
 /// Fixture that finalizes a VariantDescriptor with both base attributes and the
 /// override attributes populated from the RFC 0008 §4.3 worked example:
 ///   - Two override tensors (UID 1 with rank 4, UID 2 with rank 3).
@@ -679,7 +674,6 @@ TEST_F(TestVariantPackDescriptorWithOverrides, OverrideLengthsRejectsNonInt64Ele
 
 TEST_F(TestVariantPackDescriptorWithOverrides, OverrideLengthsAccessorReturnsStoredVector)
 {
-    // Direct C++ accessor mirrors the C-API getAttribute path.
     const auto& lens = _descriptor.getOverrideLengths();
     ASSERT_EQ(lens.size(), 2u);
     EXPECT_EQ(lens[0], 4);
@@ -732,7 +726,6 @@ TEST_F(TestVariantPackDescriptorWithOverrides, WorkspaceAndDataPointersRejectNul
 
 TEST_F(TestVariantPackDescriptorWithOverrides, RfcWorkedExampleSliceReconstructionViaPrefixSum)
 {
-    // Reconstruct each tensor's shape and stride vector from the flat override arrays.
     const auto& uids = _descriptor.getOverrideUniqueIds();
     const auto& shapes = _descriptor.getOverrideShapes();
     const auto& strides = _descriptor.getOverrideStrides();
@@ -769,9 +762,6 @@ TEST_F(TestVariantPackDescriptorWithOverrides, RfcWorkedExampleSliceReconstructi
 
 TEST_F(TestVariantPackDescriptorWhenInitialized, OverrideAttributesEmptyByDefaultBeforeFinalize)
 {
-    // When no OVERRIDE_* attributes are set, finalize() (after providing the required
-    // base attributes) must not require them. Verify the override accessors return
-    // empty vectors after finalize.
     std::array<void*, 1> devPtrs = {reinterpret_cast<void*>(0x1234)};
     std::array<int64_t, 1> uids = {1};
     void* workspace = reinterpret_cast<void*>(0xdeadbeef);

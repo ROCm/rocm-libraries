@@ -280,14 +280,12 @@ TEST_F(TestExecutionPlanDescriptor, SetEngineConfig)
     EXPECT_CALL(*getMockEngineConfigBadType(), isFinalized()).Times(1);
     EXPECT_CALL(*mockEngineConfig, isFinalized()).WillOnce(Return(false)).WillOnce(Return(true));
 
-    // isFinalized()->false
     ASSERT_THROW_HIPDNN_STATUS(plan->setAttribute(HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   1,
                                                   &_mockEngineConfigWrapper),
                                HIPDNN_STATUS_BAD_PARAM_NOT_FINALIZED);
 
-    // isFinalized()->true
     plan->setAttribute(HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                        1,
@@ -1022,7 +1020,7 @@ TEST_F(TestExecutionPlanDescriptor, GetEngineConfigErrors)
 
     ASSERT_THROW_HIPDNN_STATUS(plan->getAttribute(HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
-                                                  0, // Too small (needs to be at least 1)
+                                                  0,
                                                   &count,
                                                   &dummy),
                                HIPDNN_STATUS_BAD_PARAM);

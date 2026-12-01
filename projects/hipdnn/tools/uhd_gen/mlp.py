@@ -203,7 +203,6 @@ def _fit_member(
             for begin in range(0, len(shuffled), BATCH_SIZE):
                 batch = shuffled[begin : begin + BATCH_SIZE]
                 x, y = x_train[batch], y_train[batch]
-                # Forward, keeping the pre-activations and activations.
                 activations = [x]
                 pre = []
                 a = x

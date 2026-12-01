@@ -28,7 +28,6 @@ namespace
 class Plugin : public plugin::PluginBase
 {
 public:
-    // Forward constructor to base class
     explicit Plugin(plugin::SharedLibrary&& lib)
         : PluginBase(std::move(lib))
     {
@@ -112,27 +111,21 @@ const auto FULL_PLUGIN_PATH2
 
 TEST(TestPluginManager, LoadPlugins)
 {
-    // Create a PluginManager instance
     TestPluginManager pluginManager;
 
-    // Create a list of paths to plugins
     const std::set<std::filesystem::path> pluginPaths = {PLUGIN_PATH1, PLUGIN_PATH2};
 
-    // Load the plugins
     pluginManager.loadPlugins(pluginPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto& plugins = pluginManager.getPlugins();
-    ASSERT_EQ(plugins.size(), 2); // Ensure two plugins are loaded
+    ASSERT_EQ(plugins.size(), 2);
 
-    // Check that the plugins have the correct names
     ASSERT_EQ(plugins[0]->name(), "Plugin1");
     ASSERT_EQ(plugins[1]->name(), "Plugin2");
 
-    // Check that the plugins have the correct versions
     ASSERT_EQ(plugins[0]->version(), "1.0");
     ASSERT_EQ(plugins[1]->version(), "2.0");
 
-    // Check that the plugins have the correct types
     ASSERT_EQ(plugins[0]->type(), HIPDNN_PLUGIN_TYPE_UNSPECIFIED);
     ASSERT_EQ(plugins[1]->type(), HIPDNN_PLUGIN_TYPE_UNSPECIFIED);
 }
@@ -223,7 +216,6 @@ TEST(TestPluginManager, LoadPluginsAdditiveWithDefault)
         = hipdnn_backend::platform_utilities::getCurrentModuleDirectory() /= "test_plugins_dir";
     const ScopedDirectory defaultDir(tempPluginDir);
 
-    // Place a plugin in the default directory
     std::filesystem::copy_file(
         FULL_PLUGIN_PATH1, defaultDir.path() / std::filesystem::path(FULL_PLUGIN_PATH1).filename());
 
@@ -233,7 +225,6 @@ TEST(TestPluginManager, LoadPluginsAdditiveWithDefault)
     const auto& plugins = pluginManager.getPlugins();
     ASSERT_EQ(plugins.size(), 2);
 
-    // Verify both plugins (default and custom) were loaded
     std::set<std::string_view> pluginNames;
     for(const auto& p : plugins)
     {

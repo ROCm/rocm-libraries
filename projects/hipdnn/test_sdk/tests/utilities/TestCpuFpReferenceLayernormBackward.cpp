@@ -15,30 +15,17 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_data_sdk::types;
 using hipdnn_test_sdk::detail::safeTestTypeCast;
 
-// ============================================================================
 // Hand-computed golden reference tests
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidation2D)
 {
-    // Input shape: [2, 4] — normalize over last dim (4 features per sample)
-    // dy = [[-1, 2, -3, 4],
-    //       [2, -4, 6, -8]]
-    // x  = [[1, 2, 3, 4],
-    //       [2, 4, 6, 8]]
-    //
-    // Sample 0: mean=2.5, var=1.25, rstd=1/sqrt(1.25+1e-5)=0.894423613312618
     //   a      = 1.7888329159619083
     //   b      = 0.894423613312618
     //   dx     = [-4.7998926705705713e-05, 3.577687297918808, -7.15538175116928, 3.5777159192454633]
     //
-    // Sample 1: mean=5.0, var=5.0, rstd=1/sqrt(5.0+1e-5)=0.4472131482870333
     //   a      = -0.8944245077250512
     //   b      = -0.8944262965740666
     //   dx     = [2.3999731674440028e-05, -3.5777033974472507, 7.155408583743517, -3.577710552843312]
-    //
-    // dscale = [-1.341640786446209, 0.8944271909641394, 1.341640786446209, -5.366563145784836]
-    // dbias  = [1, -2, 3, -4]
 
     Tensor<double> dy({2, 4});
     Tensor<double> x({2, 4});
@@ -72,25 +59,21 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidation2D)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Sample 0 outputs
     EXPECT_NEAR(dx.getHostValue(0, 0), -2.1465994991753945e-05, tolerance);
     EXPECT_NEAR(dx.getHostValue(0, 1), 3.577687297918808, tolerance);
     EXPECT_NEAR(dx.getHostValue(0, 2), -7.15538175116928, tolerance);
     EXPECT_NEAR(dx.getHostValue(0, 3), 3.5777159192454633, tolerance);
 
-    // Sample 1 outputs
     EXPECT_NEAR(dx.getHostValue(1, 0), 5.366547046303793e-06, tolerance);
     EXPECT_NEAR(dx.getHostValue(1, 1), -3.5777033974472507, tolerance);
     EXPECT_NEAR(dx.getHostValue(1, 2), 7.155408583743517, tolerance);
     EXPECT_NEAR(dx.getHostValue(1, 3), -3.577710552843312, tolerance);
 
-    // dscale
     EXPECT_NEAR(dscale.getHostValue(0), -1.3416434697532726, tolerance);
     EXPECT_NEAR(dscale.getHostValue(1), 0.8944289798355152, tolerance);
     EXPECT_NEAR(dscale.getHostValue(2), 1.3416434697532726, tolerance);
     EXPECT_NEAR(dscale.getHostValue(3), -5.366573879013091, tolerance);
 
-    // dbias
     EXPECT_NEAR(dbias.getHostValue(0), 1.0, tolerance);
     EXPECT_NEAR(dbias.getHostValue(1), -2.0, tolerance);
     EXPECT_NEAR(dbias.getHostValue(2), 3.0, tolerance);
@@ -99,24 +82,13 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidation2D)
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationWithOptional2D)
 {
-    // Input shape: [2, 4] — normalize over last dim (4 features per sample)
-    // dy = [[-1, 2, -3, 4],
-    //       [2, -4, 6, -8]]
-    // x  = [[1, 2, 3, 4],
-    //       [2, 4, 6, 8]]
-    //
-    // Sample 0: mean=2.5, var=1.25, rstd=1/sqrt(1.25+1e-5)=0.894423613312618
     //   a      = 1.7888329159619083
     //   b      = 0.894423613312618
     //   dx     = [-4.7998926705705713e-05, 3.577687297918808, -7.15538175116928, 3.5777159192454633]
     //
-    // Sample 1: mean=5.0, var=5.0, rstd=1/sqrt(5.0+1e-5)=0.4472131482870333
     //   a      = -0.8944245077250512
     //   b      = -0.8944262965740666
     //   dx     = [2.3999731674440028e-05, -3.5777033974472507, 7.155408583743517, -3.577710552843312]
-    //
-    // dscale = [-1.341640786446209, 0.8944271909641394, 1.341640786446209, -5.366563145784836]
-    // dbias  = [1, -2, 3, -4]
 
     Tensor<double> dy({2, 4});
     Tensor<double> x({2, 4});
@@ -158,25 +130,21 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationWithOptional2
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Sample 0 outputs
     EXPECT_NEAR(dx.getHostValue(0, 0), -2.1465994991753945e-05, tolerance);
     EXPECT_NEAR(dx.getHostValue(0, 1), 3.577687297918808, tolerance);
     EXPECT_NEAR(dx.getHostValue(0, 2), -7.15538175116928, tolerance);
     EXPECT_NEAR(dx.getHostValue(0, 3), 3.5777159192454633, tolerance);
 
-    // Sample 1 outputs
     EXPECT_NEAR(dx.getHostValue(1, 0), 5.366547046303793e-06, tolerance);
     EXPECT_NEAR(dx.getHostValue(1, 1), -3.5777033974472507, tolerance);
     EXPECT_NEAR(dx.getHostValue(1, 2), 7.155408583743517, tolerance);
     EXPECT_NEAR(dx.getHostValue(1, 3), -3.577710552843312, tolerance);
 
-    // dscale
     EXPECT_NEAR(dscale.getHostValue(0), -1.3416434697532726, tolerance);
     EXPECT_NEAR(dscale.getHostValue(1), 0.8944289798355152, tolerance);
     EXPECT_NEAR(dscale.getHostValue(2), 1.3416434697532726, tolerance);
     EXPECT_NEAR(dscale.getHostValue(3), -5.366573879013091, tolerance);
 
-    // dbias
     EXPECT_NEAR(dbias.getHostValue(0), 1.0, tolerance);
     EXPECT_NEAR(dbias.getHostValue(1), -2.0, tolerance);
     EXPECT_NEAR(dbias.getHostValue(2), 3.0, tolerance);
@@ -185,10 +153,6 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationWithOptional2
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidation3D)
 {
-    // Input shape: [1, 2, 3] — normalize over last 2 dims (2x3 = 6 features)
-    // dy = [[[-1, 2, -3], [4, -5, 6]]]
-    // x  = [[[1, 2, 3], [4, 5, 6]]]
-    //
     // mean = (1+2+3+4+5+6)/6 = 3.5
     // var = ((1-3.5)^2 + (2-3.5)^2 + (3-3.5)^2 + (4-3.5)^2 + (5-3.5)^2 + (6-3.5)^2) / 6
     //     = (6.25 + 2.25 + 0.25 + 0.25 + 2.25 + 6.25) / 6 = 17.5 / 6 = 2.9166666666666665
@@ -254,7 +218,6 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidation3D)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each output element: y = (x - mean) * rstd
     for(int i = 0; i < 2; i++)
     {
         for(int j = 0; j < 3; j++)
@@ -268,10 +231,6 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidation3D)
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationWithOptional3D)
 {
-    // Input shape: [1, 2, 3] — normalize over last 2 dims (2x3 = 6 features)
-    // dy = [[[-1, 2, -3], [4, -5, 6]]]
-    // x  = [[[1, 2, 3], [4, 5, 6]]]
-    //
     // mean = (1+2+3+4+5+6)/6 = 3.5
     // var = ((1-3.5)^2 + (2-3.5)^2 + (3-3.5)^2 + (4-3.5)^2 + (5-3.5)^2 + (6-3.5)^2) / 6
     //     = (6.25 + 2.25 + 0.25 + 0.25 + 2.25 + 6.25) / 6 = 17.5 / 6 = 2.9166666666666665
@@ -342,7 +301,6 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationWithOptional3
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each output element: y = (x - mean) * rstd
     for(int i = 0; i < 2; i++)
     {
         for(int j = 0; j < 3; j++)
@@ -356,10 +314,6 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationWithOptional3
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationEntire3D)
 {
-    // Input shape: [1, 2, 3] — normalize over last 2 dims (2x3 = 6 features)
-    // dy = [[[-1, 2, -3], [4, -5, 6]]]
-    // x  = [[[1, 2, 3], [4, 5, 6]]]
-    //
     // mean = (1+2+3+4+5+6)/6 = 3.5
     // var = ((1-3.5)^2 + (2-3.5)^2 + (3-3.5)^2 + (4-3.5)^2 + (5-3.5)^2 + (6-3.5)^2) / 6
     //     = (6.25 + 2.25 + 0.25 + 0.25 + 2.25 + 6.25) / 6 = 17.5 / 6 = 2.9166666666666665
@@ -425,7 +379,6 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationEntire3D)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each output element: y = (x - mean) * rstd
     for(int i = 0; i < 2; i++)
     {
         for(int j = 0; j < 3; j++)
@@ -437,9 +390,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSanityValidationEntire3D)
     }
 }
 
-// ============================================================================
 // Corner case: all zeros input
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropAllZeros)
 {
@@ -485,9 +436,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropAllZeros)
     }
 }
 
-// ============================================================================
 // Corner case: all ones input
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropAllOnes)
 {
@@ -529,9 +478,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropAllOnes)
     }
 }
 
-// ============================================================================
 // Corner case: constant input (all same non-trivial value)
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropConstantInput)
 {
@@ -573,9 +520,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropConstantInput)
     }
 }
 
-// ============================================================================
 // Corner case: single element per normalized group
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSingleFeature)
 {
@@ -626,15 +571,10 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropSingleFeature)
     EXPECT_NEAR(dbias.getHostValue(0), -2.0, tolerance);
 }
 
-// ============================================================================
 // Corner case: negative values and mixed signs
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropNegativeAndMixedValues)
 {
-    // Test with negative and mixed-sign values to ensure correct handling
-    //   dy     = [-1, -3, 3, 1]
-    //   x      = [-3, 1, -1, 3]
     //   mean   = 0
     //   var    = 5
     //   rstd   = 1/sqrt(5 + 1e-5)
@@ -699,9 +639,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropNegativeAndMixedValues)
     EXPECT_NEAR(dbias.getHostValue(3), 1.0, tolerance);
 }
 
-// ============================================================================
 // Numerical stability: large values with small variance
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropLargeValueNumericalStability)
 {
@@ -770,13 +708,10 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropLargeValueNumericalStability)
     EXPECT_NEAR(dbias.getHostValue(3), -4.0, tolerance);
 }
 
-// ============================================================================
 // Realistic shape: typical transformer hidden dim
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropTypicalTransformerShape)
 {
-    // Batch=2, SeqLen=8, Hidden=64 — normalize over last dim (hidden)
     Tensor<float> dy({2, 8, 64});
     Tensor<float> x({2, 8, 64});
     Tensor<float> scale({64});
@@ -862,9 +797,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropTypicalTransformerShape)
     }
 }
 
-// ============================================================================
 // Type compatibility: various type combinations
-// ============================================================================
 
 template <typename T1, typename T2, typename T3>
 struct TypeTriple
@@ -930,9 +863,7 @@ TYPED_TEST(CpuFpReferenceLayernormBpropTyped, BpropRunsWithoutError)
     }
 }
 
-// ============================================================================
 // Multi-dim normalization: normalize over last 2 dims
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropNormalizeLastTwoDims)
 {
@@ -1031,9 +962,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropNormalizeLastTwoDims)
     }
 }
 
-// ============================================================================
 // Corner case: "diagonal-like" pattern — one hot-per-row
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropOneHotRows)
 {
@@ -1082,16 +1011,8 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropOneHotRows)
     EXPECT_NEAR(dx.getHostValue(0, 1), dx.getHostValue(1, 0), tolerance);
 }
 
-// ============================================================================
-// Verify per-feature scale and bias
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropPerFeatureScale)
 {
-    // Verify that different scale per feature is applied correctly
-    // dy = [[0.1, 0.2, 0.3, 0.4]]
-    // x = [[1, 2, 3, 4]]
-    // scale = [1, 2, 3, 4]
 
     Tensor<double> dy({1, 4});
     Tensor<double> x({1, 4});
@@ -1160,9 +1081,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropPerFeatureScale)
     }
 }
 
-// ============================================================================
 // Error handling: invalid dimensions
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnInvalidDimensions)
 {
@@ -1204,9 +1123,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnInvalidDimensions)
                  std::runtime_error);
 }
 
-// ============================================================================
 // Error handling: invalid normalized dimension count
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnInvalidNormalizedDimCount)
 {
@@ -1230,9 +1147,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnInvalidNormalizedDimC
                  std::runtime_error);
 }
 
-// ============================================================================
 // Error handling: invalid mean or rstd nullptr
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnOnlyOneNullptrMeanOrRstd)
 {
@@ -1257,9 +1172,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnOnlyOneNullptrMeanOrR
         std::runtime_error);
 }
 
-// ============================================================================
 // Error handling: scalar (0D) tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnScalarTensor)
 {
@@ -1277,9 +1190,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropThrowsOnScalarTensor)
                  std::runtime_error);
 }
 
-// ============================================================================
 // Dimensionality coverage: 1D tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, Bprop1D)
 {
@@ -1347,9 +1258,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, Bprop1D)
     }
 }
 
-// ============================================================================
 // Dimensionality coverage: 4D tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, Bprop4DNormalizeLast1)
 {
@@ -1539,9 +1448,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, Bprop4DNormalizeLast3)
     }
 }
 
-// ============================================================================
 // Full-tensor normalization (normalizedDimCount == ndim)
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropFullTensorNormalization)
 {
@@ -1622,9 +1529,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, BpropFullTensorNormalization)
     }
 }
 
-// ============================================================================
 // Dimensionality coverage: 5D tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormBackwardFp64, Bprop5DNormalizeLast2)
 {
@@ -1738,9 +1643,7 @@ TEST(TestCpuFpReferenceLayernormBackwardFp64, Bprop5DNormalizeLast2)
     }
 }
 
-// ============================================================================
 // Whole-tensor normalization with recomputed statistics
-// ============================================================================
 
 // The intersection of two paths that are each covered separately elsewhere: a
 // whole-tensor normalization (every dimension is normalized, so the batch walk is a single

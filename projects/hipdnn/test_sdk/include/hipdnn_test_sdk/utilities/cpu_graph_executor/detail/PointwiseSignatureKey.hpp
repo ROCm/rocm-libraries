@@ -24,9 +24,9 @@ struct PointwiseSignatureKey
     hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType;
     hipdnn_flatbuffers_sdk::data_objects::DataType outputDataType;
     hipdnn_flatbuffers_sdk::data_objects::DataType input1DataType
-        = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET; // For binary and ternary ops
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET;
     hipdnn_flatbuffers_sdk::data_objects::DataType input2DataType
-        = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET; // For ternary ops
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET;
     PointwiseSignatureKey() = default;
     constexpr PointwiseSignatureKey(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode op,
                                     hipdnn_flatbuffers_sdk::data_objects::DataType input,
@@ -59,7 +59,6 @@ struct PointwiseSignatureKey
 
         operation = nodeAttributes->operation();
 
-        // Get input tensor (always present)
         auto input0TensorAttr = tensorMap.at(nodeAttributes->in_0_tensor_uid());
         if(input0TensorAttr == nullptr)
         {
@@ -67,10 +66,8 @@ struct PointwiseSignatureKey
         }
         inputDataType = input0TensorAttr->data_type();
 
-        // Get compute data type from node
         computeDataType = node.compute_data_type();
 
-        // Get output tensor (always present)
         auto outputTensorAttr = tensorMap.at(nodeAttributes->out_0_tensor_uid());
         if(outputTensorAttr == nullptr)
         {
@@ -78,7 +75,6 @@ struct PointwiseSignatureKey
         }
         outputDataType = outputTensorAttr->data_type();
 
-        // Get secondary input tensor for binary and ternary operations.
         if(hipdnn_flatbuffers_sdk::utilities::isBinaryPointwiseMode(operation)
            || hipdnn_flatbuffers_sdk::utilities::isTernaryPointwiseMode(operation))
         {
@@ -151,7 +147,6 @@ struct PointwiseSignatureKey
                            std::unique_ptr<IGraphNodePlanBuilder>,
                            PointwiseSignatureKey>
             map;
-        // Add plan builders for implemented unary operations (input/compute/output)
         addUnaryPlanBuilders<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                              hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                              hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
@@ -187,7 +182,6 @@ struct PointwiseSignatureKey
                              hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                              hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Add plan builders for implemented binary operations (input0/input1/compute/output)
         addBinaryPlanBuilders<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                               hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                               hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -307,7 +301,6 @@ struct PointwiseSignatureKey
                                   hipdnn_flatbuffers_sdk::data_objects::DataType::DOUBLE,
                                   hipdnn_flatbuffers_sdk::data_objects::DataType::DOUBLE>(map);
 
-        // CMP_GT with FP8 and inputs of different floating-point types
         addBinaryPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_GT,
                              hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
                              hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
@@ -359,7 +352,6 @@ struct PointwiseSignatureKey
                              hipdnn_flatbuffers_sdk::data_objects::DataType::DOUBLE,
                              hipdnn_flatbuffers_sdk::data_objects::DataType::BOOLEAN>(map);
 
-        // GEN_INDEX always produces an INT32 index tensor as output
         addUnaryPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX,
                             hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                             hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -446,7 +438,6 @@ private:
                                                         std::unique_ptr<IGraphNodePlanBuilder>,
                                                         PointwiseSignatureKey>& map)
     {
-        // Add all implemented unary operations
         addUnaryPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::IDENTITY,
                             InputDataTypeEnum,
                             ComputeDataTypeEnum,
@@ -546,7 +537,6 @@ private:
                                                          std::unique_ptr<IGraphNodePlanBuilder>,
                                                          PointwiseSignatureKey>& map)
     {
-        // Add all implemented binary operations
         addBinaryPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD,
                              Input0DataTypeEnum,
                              Input1DataTypeEnum,

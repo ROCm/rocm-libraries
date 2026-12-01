@@ -27,30 +27,24 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     std::cout << "Running convolution backward weights graph " << inputType << " [" << layout << "]"
               << (config.cpuValidation ? " (with CPU validation)" : "") << "...\n";
 
-    // Input (x)
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 16; // Batch size
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // Channels
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16; // Height
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16; // Width
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 16;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16;
 
-    // Filter (dw)
-    const int64_t k = !config.filter.empty() ? config.filter[0] : 16; // Output channels
-    const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3; // Filter height
-    const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3; // Filter width
+    const int64_t k = !config.filter.empty() ? config.filter[0] : 16;
+    const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3;
+    const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3;
 
-    // Stride
     const int64_t u = !config.stride.empty() ? config.stride[0] : 1;
     const int64_t v = config.stride.size() > 1 ? config.stride[1] : 1;
 
-    // Padding
     const int64_t padH = !config.padding.empty() ? config.padding[0] : 1;
     const int64_t padW = config.padding.size() > 1 ? config.padding[1] : 1;
 
-    // Dilation
     const int64_t dilH = !config.dilation.empty() ? config.dilation[0] : 1;
     const int64_t dilW = config.dilation.size() > 1 ? config.dilation[1] : 1;
 
-    // Output gradient (dy dimensions)
     const int64_t outH = (h + 2 * padH - dilH * (r - 1) - 1) / u + 1;
     const int64_t outW = (w + 2 * padW - dilW * (s - 1) - 1) / v + 1;
 

@@ -19,10 +19,6 @@ using namespace hipdnn_frontend::graph;
 using namespace hipdnn_frontend::detail;
 using namespace ::testing;
 
-// ---------------------------------------------------------------------------
-// Shared mock helpers
-// ---------------------------------------------------------------------------
-
 namespace
 {
 
@@ -319,17 +315,11 @@ protected:
     }
 };
 
-// ---------------------------------------------------------------------------
-// getDescriptorAttrVec tests
-// ---------------------------------------------------------------------------
-
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecSuccess)
 {
-    // Count query returns 3
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{3}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns {1, 2, 3}
     constexpr std::array<int64_t, 3> K_DATA = {1, 2, 3};
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 3, _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{3}),
@@ -357,7 +347,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecSuccess)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecZeroCount)
 {
-    // Count query returns 0
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -372,7 +361,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecZeroCount)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecNegativeCount)
 {
-    // Count query returns -1 (treated as <= 0 by the guard in production code)
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{-1}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -387,7 +375,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecNegativeCount)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecCountFails)
 {
-    // Count query fails
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 0, _, nullptr))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
@@ -403,11 +390,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecCountFails)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecCountMismatch)
 {
-    // Count query returns 3
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{3}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns actualCount=5 (mismatches count=3)
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT64, 3, _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{5}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -420,17 +405,11 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecCountMismatch)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
-// ---------------------------------------------------------------------------
-// getDescriptorAttrVec (typed overload) tests
-// ---------------------------------------------------------------------------
-
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecInt32Success)
 {
-    // Count query returns 2
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT32, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{2}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns {16, 32}
     constexpr std::array<int32_t, 2> K_DATA = {16, 32};
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT32, 2, _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{2}),
@@ -460,7 +439,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecInt32Success)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecInt32ZeroCount)
 {
-    // Count query returns 0
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT32, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -478,11 +456,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecInt32ZeroCount)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecInt32CountMismatch)
 {
-    // Count query returns 2
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT32, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{2}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns actualCount=3 (mismatches count=2)
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_INT32, 2, _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{3}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -497,10 +473,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrVecInt32CountMismatch)
     EXPECT_TRUE(err.is_bad());
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
-
-// ---------------------------------------------------------------------------
-// getDescriptorAttrScalar tests
-// ---------------------------------------------------------------------------
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrScalarSuccess)
 {
@@ -542,14 +514,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrScalarFails)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
-// ---------------------------------------------------------------------------
-// unpackTensorAttributes tests
-// ---------------------------------------------------------------------------
-
 class TestUnpackTensorAttributes : public TestDescriptorUnpackHelpers
 {
 protected:
-    // Fake descriptor pointer for the tensor
     int _descPlaceholder = 0;
     hipdnnBackendDescriptor_t _fakeDesc
         = reinterpret_cast<hipdnnBackendDescriptor_t>(&_descPlaceholder);
@@ -746,7 +713,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
     static constexpr std::array<int64_t, 4> K_SCALAR_DIMS = {1, 1, 1, 1};
     static constexpr std::array<int64_t, 4> K_SCALAR_STRIDES = {1, 1, 1, 1};
 
-    // UID
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -762,13 +728,11 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Name (empty)
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_NAME_EXT, HIPDNN_TYPE_CHAR, _, _, _))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data type (FLOAT)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, _, _))
@@ -784,7 +748,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Dims: 4D {1, 1, 1, 1}
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, _, _, _))
@@ -800,7 +763,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Strides: 4D {1, 1, 1, 1}
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, _, _, _))
@@ -817,7 +779,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // is_virtual: false
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_IS_VIRTUAL, HIPDNN_TYPE_BOOLEAN, 1, _, _))
@@ -833,7 +794,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // IS_BY_VALUE: true
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_IS_BY_VALUE, HIPDNN_TYPE_BOOLEAN, 1, _, _))
@@ -849,7 +809,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // TENSOR_VALUE: return the raw float bytes
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_VALUE_EXT, HIPDNN_TYPE_CHAR, _, _, _))
@@ -865,7 +824,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // IS_RUNTIME_PASS_BY_VALUE: false (compile-time constant)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeDesc,
                                     HIPDNN_ATTR_TENSOR_IS_RUNTIME_PASS_BY_VALUE_EXT,
@@ -898,7 +856,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
     ASSERT_TRUE(tensor->get_compile_time_constant<float>().has_value());
     EXPECT_FLOAT_EQ(tensor->get_compile_time_constant<float>().value(), K_SCALAR_VALUE);
     EXPECT_FALSE(tensor->get_pass_by_value<float>().has_value());
-    // Verify dims and strides are preserved (not reset to {1} by set_value)
     EXPECT_EQ(tensor->get_dim(),
               (std::vector<int64_t>{K_SCALAR_DIMS.begin(), K_SCALAR_DIMS.end()}));
     EXPECT_EQ(tensor->get_stride(),
@@ -907,7 +864,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesPassByValuePreserves4dD
 
 TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesMissingDimsFails)
 {
-    // UID scalar succeeds
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -923,7 +879,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesMissingDimsFails)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data type scalar succeeds
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, _, _))
@@ -939,7 +894,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesMissingDimsFails)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Dims count query fails
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, _, _, _))
@@ -952,10 +906,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesMissingDimsFails)
     EXPECT_TRUE(err.is_bad());
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
-
-// ---------------------------------------------------------------------------
-// unpackAndRegisterTensor tests
-// ---------------------------------------------------------------------------
 
 class TestUnpackAndRegisterTensor : public TestUnpackTensorAttributes
 {
@@ -986,7 +936,6 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorNewTensor)
     // unpackTensorAttributes — expectFullTensorMocks uses WillRepeatedly for the UID mock.
     expectFullTensorMocks();
 
-    // Destroy for the RAII wrapper
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1202,7 +1151,6 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorLiftsARaggedTensorWit
 
 TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorExistingUid)
 {
-    // Pre-populate the tensor map
     const auto existingTensor = std::make_shared<TensorAttributes>();
     existingTensor->set_uid(K_UID)
         .set_data_type(DataType::FLOAT)
@@ -1212,10 +1160,8 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorExistingUid)
     std::unordered_map<int64_t, std::shared_ptr<TensorAttributes>> tensorMap;
     tensorMap[K_UID] = existingTensor;
 
-    // Mock getting the tensor descriptor from the operation
     expectDescriptorGet(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X);
 
-    // Mock reading UID from the tensor descriptor
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -1231,7 +1177,6 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorExistingUid)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Destroy for the RAII wrapper
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1249,7 +1194,6 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorExistingUid)
 
 TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorNullDescFails)
 {
-    // Mock getting the tensor descriptor from the operation, returning null
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_,
                                     HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
@@ -1284,17 +1228,14 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorNullDescFails)
 
 TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorUIDFails)
 {
-    // Descriptor fetch succeeds
     expectDescriptorGet(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X);
 
-    // UID scalar query fails
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    // Destroy for the RAII wrapper
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1311,10 +1252,8 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorUIDFails)
 
 TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorUnpackFails)
 {
-    // Descriptor fetch succeeds
     expectDescriptorGet(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X);
 
-    // UID scalar succeeds (new UID not in map)
     constexpr int64_t K_NEW_UID = 99;
     EXPECT_CALL(
         *_mockBackend,
@@ -1331,14 +1270,12 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorUnpackFails)
                               }),
                               Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data type query fails during unpackTensorAttributes
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, _, _))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    // Destroy for the RAII wrapper
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
         .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1353,20 +1290,14 @@ TEST_F(TestUnpackAndRegisterTensor, UnpackAndRegisterTensorUnpackFails)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
-// ---------------------------------------------------------------------------
-// getDescriptorAttrString tests
-// ---------------------------------------------------------------------------
-
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringSuccess)
 {
     const std::string kExpected = "test_tensor";
 
-    // Count query returns string length + 1 (for null terminator)
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(static_cast<int64_t>(kExpected.size() + 1)),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns the string
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, Ne(0), _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(static_cast<int64_t>(kExpected.size() + 1)),
                         Invoke([kExpected](hipdnnBackendDescriptor_t,
@@ -1390,7 +1321,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringSuccess)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringNotSupported)
 {
-    // Count query returns NOT_SUPPORTED
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
 
@@ -1405,7 +1335,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringNotSupported)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringEmptyCount)
 {
-    // Count query succeeds but count=0
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -1420,7 +1349,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringEmptyCount)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringCountFails)
 {
-    // Count query returns a non-NOT_SUPPORTED error
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
@@ -1436,11 +1364,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringCountFails)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringDataFails)
 {
-    // Count query succeeds with count > 0
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{10}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query fails
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 10, _, Ne(nullptr)))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
@@ -1454,14 +1380,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrStringDataFails)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
-// ---------------------------------------------------------------------------
-// getDescriptorAttrDescArray tests
-// ---------------------------------------------------------------------------
-
 class TestGetDescriptorAttrDescArray : public TestDescriptorUnpackHelpers
 {
 protected:
-    // Fake descriptor pointers for the source and returned descriptors
     int _sourcePlaceholder = 0;
     hipdnnBackendDescriptor_t _fakeSource
         = reinterpret_cast<hipdnnBackendDescriptor_t>(&_sourcePlaceholder);
@@ -1477,12 +1398,10 @@ protected:
 
 TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArraySuccess)
 {
-    // Count query returns 2
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{2}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns 2 descriptors
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 2, _, Ne(nullptr)))
@@ -1499,7 +1418,6 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArraySuccess)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // RAII destructors call backendDestroyDescriptor for each returned descriptor
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc2))
@@ -1516,7 +1434,6 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArraySuccess)
 
 TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayCountFails)
 {
-    // Count query fails
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, _, nullptr))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
@@ -1532,7 +1449,6 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayCountFails)
 
 TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayZeroCount)
 {
-    // Count query returns 0
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
@@ -1546,12 +1462,10 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayZeroCount)
 
 TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayDataFails)
 {
-    // Count query returns 2
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{2}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query fails, but returns partially-filled descriptors
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 2, _, Ne(nullptr)))
@@ -1568,7 +1482,6 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayDataFails)
                         Return(HIPDNN_STATUS_INTERNAL_ERROR)));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    // The cleanup path destroys both descriptors
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc2))
@@ -1584,12 +1497,10 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayDataFails)
 
 TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayCountMismatch)
 {
-    // Count query returns 2
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{2}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query succeeds but actualCount > count (mismatch)
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeSource, _, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 2, _, Ne(nullptr)))
@@ -1606,7 +1517,6 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayCountMismatch)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // The cleanup path destroys both descriptors
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc2))
@@ -1619,10 +1529,6 @@ TEST_F(TestGetDescriptorAttrDescArray, GetDescriptorAttrDescArrayCountMismatch)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
     EXPECT_TRUE(result.empty());
 }
-
-// ---------------------------------------------------------------------------
-// unpackAndRegisterTensorArray tests
-// ---------------------------------------------------------------------------
 
 class TestUnpackAndRegisterTensorArray : public TestGetDescriptorAttrDescArray
 {
@@ -1663,7 +1569,6 @@ protected:
     {
         const auto count = static_cast<int64_t>(descs.size());
 
-        // Count query
         EXPECT_CALL(*_mockBackend,
                     backendGetAttribute(
                         _fakeSource, attrName, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, _, nullptr))
@@ -1671,7 +1576,6 @@ protected:
 
         if(count > 0)
         {
-            // Data query
             EXPECT_CALL(
                 *_mockBackend,
                 backendGetAttribute(
@@ -1697,14 +1601,11 @@ protected:
 
 TEST_F(TestUnpackAndRegisterTensorArray, SuccessNewTensors)
 {
-    // Set up getDescriptorAttrDescArray to return 2 descriptors
     expectDescArrayQuery(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, {_fakeDesc1, _fakeDesc2});
 
-    // Both descriptors need full tensor mocks since neither UID is in the map
     expectFullTensorMocksForDesc(_fakeDesc1, K_UID1);
     expectFullTensorMocksForDesc(_fakeDesc2, K_UID2);
 
-    // RAII destructors
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc2))
@@ -1727,7 +1628,6 @@ TEST_F(TestUnpackAndRegisterTensorArray, SuccessNewTensors)
 
 TEST_F(TestUnpackAndRegisterTensorArray, SuccessExistingTensorReuse)
 {
-    // Pre-populate the tensor map with UID1
     const auto existingTensor = std::make_shared<TensorAttributes>();
     existingTensor->set_uid(K_UID1)
         .set_data_type(DataType::FLOAT)
@@ -1737,16 +1637,12 @@ TEST_F(TestUnpackAndRegisterTensorArray, SuccessExistingTensorReuse)
     std::unordered_map<int64_t, std::shared_ptr<TensorAttributes>> tensorMap;
     tensorMap[K_UID1] = existingTensor;
 
-    // Return 2 descriptors: _fakeDesc1 has UID1 (in map), _fakeDesc2 has UID2 (new)
     expectDescArrayQuery(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, {_fakeDesc1, _fakeDesc2});
 
-    // _fakeDesc1: only UID is read (already in map, no full unpack)
     expectUidOnlyForDesc(_fakeDesc1, K_UID1);
 
-    // _fakeDesc2: full unpack needed (not in map)
     expectFullTensorMocksForDesc(_fakeDesc2, K_UID2);
 
-    // RAII destructors
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc2))
@@ -1759,10 +1655,8 @@ TEST_F(TestUnpackAndRegisterTensorArray, SuccessExistingTensorReuse)
 
     EXPECT_TRUE(err.is_good()) << err.get_message();
     ASSERT_EQ(outTensors.size(), 2u);
-    // First tensor is the existing one — same shared_ptr identity
     EXPECT_EQ(outTensors[0], existingTensor);
     EXPECT_EQ(outTensors[0]->get_uid(), K_UID1);
-    // Second tensor is newly unpacked
     EXPECT_EQ(outTensors[1]->get_uid(), K_UID2);
     EXPECT_EQ(tensorMap.size(), 2u);
     EXPECT_EQ(tensorMap[K_UID2], outTensors[1]);
@@ -1770,7 +1664,6 @@ TEST_F(TestUnpackAndRegisterTensorArray, SuccessExistingTensorReuse)
 
 TEST_F(TestUnpackAndRegisterTensorArray, SuccessEmptyArray)
 {
-    // Count query returns 0
     expectDescArrayQuery(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, {});
 
     std::unordered_map<int64_t, std::shared_ptr<TensorAttributes>> tensorMap;
@@ -1786,7 +1679,6 @@ TEST_F(TestUnpackAndRegisterTensorArray, SuccessEmptyArray)
 
 TEST_F(TestUnpackAndRegisterTensorArray, CountFails)
 {
-    // Count query fails
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_fakeSource,
                                     HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
@@ -1809,7 +1701,6 @@ TEST_F(TestUnpackAndRegisterTensorArray, CountFails)
 
 TEST_F(TestUnpackAndRegisterTensorArray, NullDescriptorInArray)
 {
-    // Return 2 descriptors, second is nullptr
     const auto count = int64_t{2};
 
     EXPECT_CALL(*_mockBackend,
@@ -1841,10 +1732,8 @@ TEST_F(TestUnpackAndRegisterTensorArray, NullDescriptorInArray)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // _fakeDesc1 has a valid UID and is processed before hitting the nullptr
     expectUidOnlyForDesc(_fakeDesc1, K_UID1);
 
-    // Pre-populate the map so that _fakeDesc1 is found (avoids full unpack)
     const auto existingTensor = std::make_shared<TensorAttributes>();
     existingTensor->set_uid(K_UID1);
 
@@ -1852,7 +1741,6 @@ TEST_F(TestUnpackAndRegisterTensorArray, NullDescriptorInArray)
     tensorMap[K_UID1] = existingTensor;
     std::vector<std::shared_ptr<TensorAttributes>> outTensors;
 
-    // RAII destructors for _fakeDesc1 (nullptr needs no destroy)
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1867,17 +1755,14 @@ TEST_F(TestUnpackAndRegisterTensorArray, NullDescriptorInArray)
 
 TEST_F(TestUnpackAndRegisterTensorArray, UidQueryFails)
 {
-    // Return 1 descriptor
     expectDescArrayQuery(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, {_fakeDesc1});
 
-    // UID query fails on _fakeDesc1
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc1, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
-    // RAII destructor
     EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_fakeDesc1))
         .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
 
@@ -1891,13 +1776,8 @@ TEST_F(TestUnpackAndRegisterTensorArray, UidQueryFails)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
 
-// ---------------------------------------------------------------------------
-// Additional unpackTensorAttributes error-path tests
-// ---------------------------------------------------------------------------
-
 TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesUIDFails)
 {
-    // UID scalar query fails
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -1913,7 +1793,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesUIDFails)
 
 TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesDataTypeFails)
 {
-    // UID scalar succeeds
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -1929,7 +1808,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesDataTypeFails)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data type query fails
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, _, _))
@@ -1945,7 +1823,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesDataTypeFails)
 
 TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesStridesFails)
 {
-    // UID scalar succeeds
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -1961,7 +1838,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesStridesFails)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data type scalar succeeds
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, _, _))
@@ -1977,7 +1853,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesStridesFails)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Dims: count query then data query succeed
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, _, _, _))
@@ -1993,7 +1868,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesStridesFails)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Strides count query fails
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, _, _, _))
@@ -2009,7 +1883,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesStridesFails)
 
 TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
 {
-    // UID scalar succeeds
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, _, _))
@@ -2025,7 +1898,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data type scalar returns an unrecognized value
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _fakeDesc, HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, _, _))
@@ -2041,7 +1913,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Dims: count query then data query succeed
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, _, _, _))
@@ -2057,7 +1928,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Strides: count query then data query succeed
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_STRIDES, HIPDNN_TYPE_INT64, _, _, _))
@@ -2073,7 +1943,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // is_virtual scalar succeeds
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_IS_VIRTUAL, HIPDNN_TYPE_BOOLEAN, 1, _, _))
@@ -2089,7 +1958,6 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Name count query (empty name)
     EXPECT_CALL(
         *_mockBackend,
         backendGetAttribute(_fakeDesc, HIPDNN_ATTR_TENSOR_NAME_EXT, HIPDNN_TYPE_CHAR, _, _, _))
@@ -2098,14 +1966,9 @@ TEST_F(TestUnpackTensorAttributes, UnpackTensorAttributesInvalidDataType)
     std::shared_ptr<TensorAttributes> tensor;
     const auto err = unpackTensorAttributes(_fakeDesc, tensor);
 
-    // fromHipdnnDataType returns an error for unknown data types
     EXPECT_TRUE(err.is_bad());
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
 }
-
-// ---------------------------------------------------------------------------
-// unpackGraphDataType tests
-// ---------------------------------------------------------------------------
 
 TEST_F(TestDescriptorUnpackHelpers, UnpackGraphDataTypeAbsentReturnsNotSet)
 {
@@ -2193,19 +2056,13 @@ TEST_F(TestDescriptorUnpackHelpers, UnpackGraphDataTypeValueFetchFails)
     EXPECT_EQ(dt, DataType::NOT_SET);
 }
 
-// ---------------------------------------------------------------------------
-// getDescriptorAttrByteArray tests
-// ---------------------------------------------------------------------------
-
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArraySuccess)
 {
     constexpr std::array<uint8_t, 5> K_DATA = {0x10, 0x20, 0x30, 0x40, 0x50};
 
-    // Count query returns 5
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{5}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query returns 5 bytes
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 5, _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{5}),
                         Invoke([K_DATA](hipdnnBackendDescriptor_t,
@@ -2234,7 +2091,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArraySuccess)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayNotSupported)
 {
-    // Count query returns NOT_SUPPORTED
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
 
@@ -2249,7 +2105,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayNotSupported)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayZeroCount)
 {
-    // Count query succeeds but count=0
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{0}), Return(HIPDNN_STATUS_SUCCESS)));
 
@@ -2264,7 +2119,6 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayZeroCount)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayCountFails)
 {
-    // Count query returns a non-NOT_SUPPORTED error
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
@@ -2280,11 +2134,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayCountFails)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayDataFails)
 {
-    // Count query succeeds with count > 0
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{3}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query fails
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 3, _, Ne(nullptr)))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
@@ -2300,11 +2152,9 @@ TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayDataFails)
 
 TEST_F(TestDescriptorUnpackHelpers, GetDescriptorAttrByteArrayCountMismatch)
 {
-    // Count query returns 5
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 0, _, nullptr))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{5}), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Data query succeeds but reports actualCount=3 (mismatches count=5)
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, _, HIPDNN_TYPE_CHAR, 5, _, Ne(nullptr)))
         .WillOnce(DoAll(SetArgPointee<4>(int64_t{3}), Return(HIPDNN_STATUS_SUCCESS)));
 

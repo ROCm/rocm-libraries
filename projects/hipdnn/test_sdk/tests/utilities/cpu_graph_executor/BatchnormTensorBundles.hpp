@@ -142,7 +142,6 @@ struct BatchnormTrainTensorBundle
         variantPack[epsilonTensorAttr.get_uid()] = epsilonTensor.memory().hostData();
         variantPack[yTensorAttr.get_uid()] = yTensor.memory().hostData();
 
-        //optionals
         if(momentumTensorAttr != nullptr)
         {
             variantPack[momentumTensorAttr->get_uid()] = momentumTensor.value().memory().hostData();

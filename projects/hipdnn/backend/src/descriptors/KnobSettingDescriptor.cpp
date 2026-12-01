@@ -27,10 +27,6 @@ void KnobSettingDescriptor::finalize()
     HipdnnBackendDescriptorImpl<KnobSettingDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void KnobSettingDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                          hipdnnBackendAttributeType_t attributeType,
                                          int64_t elementCount,
@@ -67,10 +63,6 @@ void KnobSettingDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeN
     }
 }
 
-// ============================================================================
-// getAttribute
-// ============================================================================
-
 void KnobSettingDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                          hipdnnBackendAttributeType_t attributeType,
                                          int64_t requestedElementCount,
@@ -106,10 +98,6 @@ void KnobSettingDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeN
                 + hipdnn_backend::hipdnnGetAttributeNameString(attributeName) + ".");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::KnobSettingT>
     KnobSettingDescriptor::toKnobSettingT() const

@@ -45,14 +45,14 @@ class TestDeviceBufferEdges:
     def test_copy_from_host_too_large_raises(self):
         """copy_from_host() with too many bytes raises RuntimeError."""
         buf = hipdnn.DeviceBuffer(16)
-        data = np.zeros(8, dtype=np.float32)  # 32 bytes
+        data = np.zeros(8, dtype=np.float32)
         with pytest.raises(RuntimeError):
             buf.copy_from_host(data.tobytes())
 
     def test_copy_from_host_too_small_raises(self):
         """copy_from_host() with too few bytes raises RuntimeError."""
         buf = hipdnn.DeviceBuffer(16)
-        data = np.zeros(2, dtype=np.float32)  # 8 bytes
+        data = np.zeros(2, dtype=np.float32)
         with pytest.raises(RuntimeError):
             buf.copy_from_host(data.tobytes())
 

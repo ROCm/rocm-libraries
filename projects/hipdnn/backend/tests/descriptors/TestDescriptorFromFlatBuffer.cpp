@@ -23,14 +23,9 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// TensorDescriptor::fromFlatBuffer() Tests
-// =============================================================================
-
 class TestTensorDescriptorFromFlatBuffer : public ::testing::Test
 {
 protected:
-    // Creates a TensorAttributesT with standard test values
     static TensorAttributesT createStandardTensorAttrs(int64_t uid,
                                                        DataType dataType = DataType::FLOAT)
     {
@@ -97,21 +92,18 @@ TEST_F(TestTensorDescriptorFromFlatBuffer, GetAttributeWorksAfterFromFlatBuffer)
     const auto attrs = createStandardTensorAttrs(K_FPROP_TENSOR_X_UID);
     const auto desc = TensorDescriptor::fromFlatBuffer(attrs);
 
-    // Verify getAttribute returns the correct UID
     int64_t uid = 0;
     int64_t elementCount = 0;
     desc->getAttribute(HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &elementCount, &uid);
     ASSERT_EQ(uid, K_FPROP_TENSOR_X_UID);
     ASSERT_EQ(elementCount, 1);
 
-    // Verify getAttribute returns the correct data type
     hipdnnDataType_t dataType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_TENSOR_DATA_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &dataType);
     ASSERT_EQ(dataType, HIPDNN_DATA_FLOAT);
     ASSERT_EQ(dtCount, 1);
 
-    // Verify getAttribute returns the correct dims
     std::vector<int64_t> dims(4);
     int64_t dimCount = 0;
     desc->getAttribute(HIPDNN_ATTR_TENSOR_DIMENSIONS, HIPDNN_TYPE_INT64, 4, &dimCount, dims.data());
@@ -124,7 +116,6 @@ TEST_F(TestTensorDescriptorFromFlatBuffer, FailsWithMissingDims)
     TensorAttributesT attrs;
     attrs.uid = 1;
     attrs.data_type = DataType::FLOAT;
-    // dims left empty
     attrs.strides = {1};
 
     ASSERT_THROW_HIPDNN_STATUS(TensorDescriptor::fromFlatBuffer(attrs), HIPDNN_STATUS_BAD_PARAM);
@@ -136,7 +127,6 @@ TEST_F(TestTensorDescriptorFromFlatBuffer, FailsWithMissingStrides)
     attrs.uid = 1;
     attrs.data_type = DataType::FLOAT;
     attrs.dims = {1};
-    // strides left empty
 
     ASSERT_THROW_HIPDNN_STATUS(TensorDescriptor::fromFlatBuffer(attrs), HIPDNN_STATUS_BAD_PARAM);
 }
@@ -145,7 +135,6 @@ TEST_F(TestTensorDescriptorFromFlatBuffer, FailsWithUnsetDataType)
 {
     TensorAttributesT attrs;
     attrs.uid = 1;
-    // data_type defaults to UNSET
     attrs.dims = {1};
     attrs.strides = {1};
 
@@ -173,10 +162,6 @@ TEST_F(TestTensorDescriptorFromFlatBuffer, RoundTripWithMultipleDataTypes)
     }
 }
 
-// =============================================================================
-// ConvolutionFwdOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestConvolutionFwdOperationFromNode : public ::testing::Test
 {
 protected:
@@ -184,7 +169,6 @@ protected:
 
     void SetUp() override
     {
-        // Build tensor descriptors using fromFlatBuffer
         TensorAttributesT xAttrs;
         xAttrs.uid = K_FPROP_TENSOR_X_UID;
         xAttrs.data_type = DataType::FLOAT;
@@ -208,7 +192,6 @@ protected:
         _tensorMap[K_FPROP_TENSOR_Y_UID] = TensorDescriptor::fromFlatBuffer(yAttrs);
     }
 
-    // Creates a standard ConvolutionFwdAttributesT
     static ConvolutionFwdAttributesT createStandardConvAttrs()
     {
         ConvolutionFwdAttributesT attrs;
@@ -223,7 +206,6 @@ protected:
         return attrs;
     }
 
-    // Creates a standard NodeT wrapping ConvolutionFwdAttributes
     static NodeT createStandardNode(DataType computeType = DataType::FLOAT)
     {
         NodeT node;
@@ -248,12 +230,9 @@ TEST_F(TestConvolutionFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -262,7 +241,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<ConvolutionFwdOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_FPROP_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().w_tensor_uid, K_FPROP_TENSOR_W_UID);
     EXPECT_EQ(desc->getData().y_tensor_uid, K_FPROP_TENSOR_Y_UID);
@@ -325,7 +303,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, TensorReferencesMatchTensorMap)
     const auto node = createStandardNode();
     const auto desc = ConvolutionFwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify the shared_ptrs point to the same objects in the tensor map
     EXPECT_EQ(desc->getXDesc(), _tensorMap[K_FPROP_TENSOR_X_UID]);
     EXPECT_EQ(desc->getWDesc(), _tensorMap[K_FPROP_TENSOR_W_UID]);
     EXPECT_EQ(desc->getYDesc(), _tensorMap[K_FPROP_TENSOR_Y_UID]);
@@ -375,7 +352,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, BuildNodeRoundTrip)
     const auto node = createStandardNode();
     const auto desc = ConvolutionFwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Build a new node from the descriptor and verify it matches the original
     const auto rebuiltNode = desc->buildNode();
     ASSERT_NE(rebuiltNode, nullptr);
     ASSERT_EQ(rebuiltNode->compute_data_type, DataType::FLOAT);
@@ -398,7 +374,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = ConvolutionFwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify getAttribute returns correct pre_padding
     std::vector<int64_t> prePadding(2);
     int64_t elementCount = 0;
     desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_PRE_PADDINGS,
@@ -409,21 +384,18 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(elementCount, 2);
     EXPECT_EQ(prePadding, toVec(K_FPROP_CONV_PADDING));
 
-    // Verify getAttribute returns correct compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify getAttribute returns correct conv mode
     hipdnnConvolutionMode_t convMode = {};
     int64_t modeCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_CONVOLUTION_CONV_MODE, HIPDNN_TYPE_CONVOLUTION_MODE, 1, &modeCount, &convMode);
     ASSERT_EQ(convMode, HIPDNN_CROSS_CORRELATION);
 
-    // Verify getAttribute returns correct post_padding
     std::vector<int64_t> postPadding(2);
     int64_t postPadCount = 0;
     desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_POST_PADDINGS,
@@ -434,7 +406,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(postPadCount, 2);
     EXPECT_EQ(postPadding, toVec(K_FPROP_CONV_PADDING));
 
-    // Verify getAttribute returns correct filter strides
     std::vector<int64_t> filterStrides(2);
     int64_t filterStrideCount = 0;
     desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_FILTER_STRIDES,
@@ -445,7 +416,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(filterStrideCount, 2);
     EXPECT_EQ(filterStrides, toVec(K_FPROP_CONV_STRIDE));
 
-    // Verify getAttribute returns correct dilations
     std::vector<int64_t> dilations(2);
     int64_t dilationCount = 0;
     desc->getAttribute(
@@ -453,7 +423,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(dilationCount, 2);
     EXPECT_EQ(dilations, toVec(K_FPROP_CONV_DILATION));
 
-    // Verify getAttribute returns correct X tensor descriptor
     HipdnnBackendDescriptor* xTensorDesc = nullptr;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
@@ -470,7 +439,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &xUidCount, &xUid);
     EXPECT_EQ(xUid, K_FPROP_TENSOR_X_UID);
 
-    // Verify getAttribute returns correct W tensor descriptor
     HipdnnBackendDescriptor* wTensorDesc = nullptr;
     int64_t wCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W,
@@ -487,7 +455,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &wUidCount, &wUid);
     EXPECT_EQ(wUid, K_FPROP_TENSOR_W_UID);
 
-    // Verify getAttribute returns correct Y tensor descriptor
     HipdnnBackendDescriptor* yTensorDesc = nullptr;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y,
@@ -504,7 +471,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &yUidCount, &yUid);
     EXPECT_EQ(yUid, K_FPROP_TENSOR_Y_UID);
 
-    // Verify getAttribute returns correct operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -520,12 +486,10 @@ TEST_F(TestConvolutionFwdOperationFromNode, NamePreservedFromNode)
 
     const auto desc = ConvolutionFwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Query the name size
     int64_t count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     ASSERT_EQ(count, static_cast<int64_t>(std::string("conv_fprop_1").size() + 1));
 
-    // Retrieve the name
     std::vector<char> buffer(static_cast<size_t>(count));
     int64_t actualCount = 0;
     desc->getAttribute(
@@ -536,20 +500,18 @@ TEST_F(TestConvolutionFwdOperationFromNode, NamePreservedFromNode)
 TEST_F(TestConvolutionFwdOperationFromNode, EmptyNamePreservedFromNode)
 {
     const auto node = createStandardNode();
-    // node.name is empty by default
 
     const auto desc = ConvolutionFwdOperationDescriptor::fromNode(node, _tensorMap);
 
     int64_t count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
-    EXPECT_EQ(count, 1); // just the null terminator
+    EXPECT_EQ(count, 1);
 }
 
 TEST_F(TestConvolutionFwdOperationFromNode, NameSetViaAttributeRoundTrips)
 {
     const auto desc = std::make_shared<ConvolutionFwdOperationDescriptor>();
 
-    // Wrap tensor descriptors into HipdnnBackendDescriptor for the C API boundary
     const std::unique_ptr<HipdnnBackendDescriptor> xPacked(
         HipdnnBackendDescriptor::packDescriptor(_tensorMap[K_FPROP_TENSOR_X_UID]));
     const std::unique_ptr<HipdnnBackendDescriptor> wPacked(
@@ -557,7 +519,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, NameSetViaAttributeRoundTrips)
     const std::unique_ptr<HipdnnBackendDescriptor> yPacked(
         HipdnnBackendDescriptor::packDescriptor(_tensorMap[K_FPROP_TENSOR_Y_UID]));
 
-    // setAttribute takes void* pointing to a HipdnnBackendDescriptor*, so use raw pointers
     auto* xRaw = xPacked.get();
     auto* wRaw = wPacked.get();
     auto* yRaw = yPacked.get();
@@ -575,7 +536,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, NameSetViaAttributeRoundTrips)
                        1,
                        static_cast<const void*>(&yRaw));
 
-    // Set convolution parameters
     std::vector<int64_t> padding = toVec(K_FPROP_CONV_PADDING);
     desc->setAttribute(HIPDNN_ATTR_CONVOLUTION_PRE_PADDINGS,
                        HIPDNN_TYPE_INT64,
@@ -601,7 +561,6 @@ TEST_F(TestConvolutionFwdOperationFromNode, NameSetViaAttributeRoundTrips)
     auto compType = static_cast<int64_t>(HIPDNN_DATA_FLOAT);
     desc->setAttribute(HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &compType);
 
-    // Set the name
     const std::string name = "my_conv_op";
     desc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                        HIPDNN_TYPE_CHAR,
@@ -610,12 +569,10 @@ TEST_F(TestConvolutionFwdOperationFromNode, NameSetViaAttributeRoundTrips)
 
     desc->finalize();
 
-    // Get name size
     int64_t count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     ASSERT_EQ(count, static_cast<int64_t>(name.size() + 1));
 
-    // Get name value
     std::vector<char> buffer(static_cast<size_t>(count));
     int64_t actualCount = 0;
     desc->getAttribute(

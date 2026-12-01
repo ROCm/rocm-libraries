@@ -50,7 +50,6 @@ inline int64_t engineNameToId(std::string_view engineName)
     return static_cast<int64_t>(fnv1aHash(engineName));
 }
 
-// Internal namespace for mutable access (used only by EngineRegistrar)
 namespace detail
 {
 inline std::set<std::string_view>& getMutableEngineNames()
@@ -66,7 +65,6 @@ inline std::unordered_map<int64_t, std::string_view>& getMutableEngineIdToNameMa
 }
 } // namespace detail
 
-// Public const access functions
 inline const std::set<std::string_view>& getAllEngineNames()
 {
     return detail::getMutableEngineNames();
@@ -77,13 +75,11 @@ inline const std::unordered_map<int64_t, std::string_view>& getEngineIdToNameMap
     return detail::getMutableEngineIdToNameMap();
 }
 
-// Helper function to check if an engine name is registered
 inline bool isEngineNameRegistered(std::string_view name)
 {
     return getAllEngineNames().find(name) != getAllEngineNames().end();
 }
 
-// Helpers for parsing serialized numeric engine IDs.
 namespace detail
 {
 inline bool hasLeadingWhitespace(std::string_view value)
@@ -142,7 +138,6 @@ inline int64_t engineNameOrIdToId(std::string_view engineName)
     return engineNameToId(engineName);
 }
 
-// Helper to format engine ID as hex string
 inline std::string formatEngineIdHex(int64_t id)
 {
     std::ostringstream oss;
@@ -169,7 +164,6 @@ inline std::optional<std::string_view> tryGetEngineNameFromId(int64_t id) noexce
     return found->second;
 }
 
-// Helper function to get engine name from ID (throws std::out_of_range if not found)
 inline std::string_view getEngineNameFromId(int64_t id)
 {
     if(const auto name = tryGetEngineNameFromId(id); name.has_value())
@@ -206,7 +200,6 @@ struct EngineRegistrar
     {
         const auto id = engineNameToId(name);
 
-        // Check for duplicate registration or hash collision BEFORE inserting
         auto& idToNameMap = detail::getMutableEngineIdToNameMap();
         const auto it = idToNameMap.find(id);
         if(it != idToNameMap.end())
@@ -260,11 +253,8 @@ struct EngineRegistrar
         __VA_ARGS__, DETAIL_HIPDNN_REGISTER_ENGINE_2, DETAIL_HIPDNN_REGISTER_ENGINE_1, unused) \
     (__VA_ARGS__)
 
-////////////////////////////////////////////////////////////////////////////////////////////
-// Define all engines using the HIPDNN_REGISTER_ENGINE() macro.
 // Note: Once an engine is named here, it should never be renamed.  Renaming an engine will
 // change the generated uint64_t ID.
-////////////////////////////////////////////////////////////////////////////////////////////
 // NOLINTBEGIN(bugprone-throwing-static-initialization) collision detection requires throw
 
 HIPDNN_REGISTER_ENGINE(HIP_MLOPS_ENGINE)
@@ -276,6 +266,5 @@ HIPDNN_REGISTER_ENGINE(HIP_FLASH2_ENGINE)
 HIPDNN_REGISTER_ENGINE(ROCKE_ENGINE)
 
 // NOLINTEND(bugprone-throwing-static-initialization)
-////////////////////////////////////////////////////////////////////////////////////////////
 
 } // namespace hipdnn_data_sdk::utilities

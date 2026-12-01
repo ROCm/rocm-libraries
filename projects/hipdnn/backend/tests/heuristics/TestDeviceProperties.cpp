@@ -30,7 +30,7 @@ DevicePropertiesT createTestProperties()
     DevicePropertiesT props;
     props.device_id = 0;
     props.multi_processor_count = 120;
-    props.total_global_mem = 16ULL * 1024 * 1024 * 1024; // 16GB
+    props.total_global_mem = 16ULL * 1024 * 1024 * 1024;
     props.architecture_name = "gfx90a";
     return props;
 }
@@ -62,8 +62,6 @@ void expectMatchesProps(const void* buf, const DevicePropertiesT& expected)
 class TestDeviceProperties : public ::testing::Test
 {
 };
-
-// ========== serializeDeviceProperties Tests ==========
 
 TEST_F(TestDeviceProperties, SerializeDevicePropertiesReturnsNonEmpty)
 {
@@ -107,13 +105,12 @@ TEST_F(TestDeviceProperties, SerializeDevicePropertiesCanBeDeserialized)
 TEST_F(TestDeviceProperties, SerializeDevicePropertiesHandlesEmptyArchitecture)
 {
     auto props = createTestProperties();
-    props.architecture_name = ""; // Empty string
+    props.architecture_name = "";
 
     const auto serialized = serializeDeviceProperties(props);
 
     EXPECT_FALSE(serialized.empty());
 
-    // Should be deserializable even with empty architecture
     const auto* deviceProps = flatbuffers::GetRoot<DeviceProperties>(serialized.data());
     ASSERT_NE(deviceProps, nullptr);
     // FlatBuffers may omit empty strings (null pointer) or store them as empty
@@ -127,8 +124,8 @@ TEST_F(TestDeviceProperties, SerializeDevicePropertiesHandlesEmptyArchitecture)
 TEST_F(TestDeviceProperties, SerializeDevicePropertiesHandlesLargeValues)
 {
     auto props = createTestProperties();
-    props.multi_processor_count = 65536; // Large CU count
-    props.total_global_mem = 128ULL * 1024 * 1024 * 1024; // 128GB
+    props.multi_processor_count = 65536;
+    props.total_global_mem = 128ULL * 1024 * 1024 * 1024;
 
     const auto serialized = serializeDeviceProperties(props);
 
@@ -142,12 +139,9 @@ TEST_F(TestDeviceProperties, SerializeDevicePropertiesIsDeterministic)
     const auto serialized1 = serializeDeviceProperties(props);
     const auto serialized2 = serializeDeviceProperties(props);
 
-    // Same input should produce identical output
     EXPECT_EQ(serialized1.size(), serialized2.size());
     EXPECT_EQ(serialized1, serialized2);
 }
-
-// ========== wrapSerializedDeviceProperties Tests ==========
 
 TEST_F(TestDeviceProperties, WrapSerializedDevicePropertiesCreatesValidWrapper)
 {
@@ -168,10 +162,8 @@ TEST_F(TestDeviceProperties, WrapSerializedDevicePropertiesPointsToOriginalBuffe
 
     const auto wrapper = wrapSerializedDeviceProperties(serialized);
 
-    // Wrapper should point to the same memory as the original buffer
     EXPECT_EQ(static_cast<const void*>(wrapper.ptr), static_cast<const void*>(serialized.data()));
 
-    // First bytes should match
     if(!serialized.empty())
     {
         const auto* ptrAsBytes = static_cast<const uint8_t*>(wrapper.ptr);
@@ -196,15 +188,11 @@ TEST_F(TestDeviceProperties, WrapSerializedDevicePropertiesPreservesSize)
 
     const auto wrapper = wrapSerializedDeviceProperties(serialized);
 
-    // Size should exactly match
     EXPECT_EQ(wrapper.size, serialized.size());
 }
 
-// ========== Integration Tests ==========
-
 TEST_F(TestDeviceProperties, CompleteWorkflowWithCustomProperties)
 {
-    // Test with manually created properties
     auto props = createTestProperties();
     props.device_id = 1;
     props.multi_processor_count = 240;
@@ -216,8 +204,6 @@ TEST_F(TestDeviceProperties, CompleteWorkflowWithCustomProperties)
 
     expectMatchesProps(wrapper.ptr, props);
 }
-
-// ========== Edge Case Tests ==========
 
 TEST_F(TestDeviceProperties, SerializeDevicePropertiesWithZeroValues)
 {
@@ -243,15 +229,11 @@ TEST_F(TestDeviceProperties, SerializeDevicePropertiesWithLongArchitectureName)
     expectMatchesProps(serialized.data(), props);
 }
 
-// ========== queryDeviceProperties(handle) null-handle Test ==========
-
 TEST_F(TestDeviceProperties, QueryDevicePropertiesNullHandleThrows)
 {
     EXPECT_THROW(queryDeviceProperties(static_cast<hipdnnHandle_t>(nullptr)),
                  hipdnn_backend::HipdnnException);
 }
-
-// ========== queryDeviceProperties Tests (GPU required) ==========
 
 // queryDeviceProperties(int) goes through hipGetDeviceProperties; SKIP rather
 // than fail on no-device CI runners. The Handle overload is exercised by
@@ -318,7 +300,6 @@ TEST_F(TestGpuDeviceProperties, QueryDevicePropertiesInvalidDeviceIdThrows)
 
 TEST_F(TestGpuDeviceProperties, CompleteWorkflowQuerySerializeWrap)
 {
-    // Complete workflow: query -> serialize -> wrap
     const auto props = queryDeviceProperties(_currentDevice);
     const auto serialized = serializeDeviceProperties(props);
     const auto wrapper = wrapSerializedDeviceProperties(serialized);

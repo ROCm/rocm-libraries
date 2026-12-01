@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// This file is part of the test plugin implementation.
-
 #pragma once
 
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
@@ -13,7 +11,7 @@ void getApplicableEngineIds(hipdnnEnginePluginHandle_t handle,
                             int64_t* engineIds,
                             uint32_t maxEngines,
                             uint32_t* numEngines);
-void checkEngineIdValidity(int64_t engineId); // throw if invalid
+void checkEngineIdValidity(int64_t engineId);
 void getEngineDetails(hipdnnEnginePluginHandle_t handle,
                       int64_t engineId,
                       const hipdnnPluginConstData_t* opGraph,

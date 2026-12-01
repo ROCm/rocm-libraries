@@ -691,13 +691,11 @@ TEST(TestJson, TensorAttributesRaggedOffsetAndAlignmentRoundTrip)
 
     auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
 
-    // Verify fields before JSON round-trip
     ASSERT_TRUE(attr->ragged_offset_tensor_uid().has_value());
     EXPECT_EQ(attr->ragged_offset_tensor_uid().value(), raggedOffsetUid);
     EXPECT_EQ(attr->alignment(), alignment);
     EXPECT_EQ(attr->ragged_offset_multiplier(), raggedOffsetMultiplier);
 
-    // JSON round-trip
     const nlohmann::json attrJson = *attr;
     EXPECT_EQ(attrJson.at("ragged_offset_tensor_uid").get<int64_t>(), raggedOffsetUid);
     EXPECT_EQ(attrJson.at("alignment").get<int64_t>(), alignment);

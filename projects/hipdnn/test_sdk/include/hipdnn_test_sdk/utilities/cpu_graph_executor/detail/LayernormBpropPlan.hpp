@@ -118,7 +118,6 @@ public:
         const auto shallowDbiasTensor = createShallowTensor<ScaleBiasDataType>(
             _params.dbiasTensor, variantPack.at(_params.dbiasTensor.uid));
 
-        // Extract epsilon from pass-by-value tensor (cast to double)
         double epsilon = 1e-5;
         if(_params.epsilonTensor.has_value())
         {
@@ -177,7 +176,6 @@ public:
             return false;
         }
 
-        // Check required tensors
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dy_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
@@ -209,7 +207,6 @@ public:
                 tensorMap, nodeAttributes->inv_variance_tensor_uid(), MeanInvVarianceDataTypeEnum);
         }
 
-        // Optional epsilon tensor
         if(nodeAttributes->epsilon_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());

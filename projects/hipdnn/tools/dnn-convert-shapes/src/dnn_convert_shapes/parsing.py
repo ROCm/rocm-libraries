@@ -27,12 +27,11 @@ def parse_args(tokens: List[str]) -> Dict[str, str]:
     while i < len(tokens):
         tok = tokens[i]
         if is_flag(tok):
-            # Check if next token is a value (not a flag)
             if i + 1 < len(tokens) and not is_flag(tokens[i + 1]):
                 result[tok] = tokens[i + 1]
                 i += 2
             else:
-                result[tok] = "1"  # boolean flag
+                result[tok] = "1"
                 i += 1
         else:
             warnings.warn(f"Stray value ignored: {tok!r}", stacklevel=2)
@@ -64,7 +63,6 @@ def normalize_args(args: Dict[str, str], aliases: Dict[str, str]) -> Dict[str, s
 # ConvParams.from_args() / build_bnorm_json() so that either style works.
 
 CONV_FLAG_ALIASES: Dict[str, str] = {
-    # Long → short (2D parameters)
     "--batchsize": "-n",
     "--in_channels": "-c",
     "--in_h": "-H",
@@ -81,7 +79,6 @@ CONV_FLAG_ALIASES: Dict[str, str] = {
     "--group_count": "-g",
     "--forw": "-F",
     "--mode": "-m",
-    # Short → long (3D / layout parameters)
     "-_": "--spatial_dim",
     "-!": "--in_d",
     "-@": "--fil_d",
@@ -105,7 +102,6 @@ CONV_FLAG_ALIASES: Dict[str, str] = {
 }
 
 BNORM_FLAG_ALIASES: Dict[str, str] = {
-    # Long → short
     "--batchsize": "-n",
     "--in_channels": "-c",
     "--in_h": "-H",
@@ -116,7 +112,6 @@ BNORM_FLAG_ALIASES: Dict[str, str] = {
     "--alpha": "-A",
     "--beta": "-B",
     "--activ_mode": "-f",
-    # Short → long
     "-F": "--forw",
     "-b": "--back",
     "--run": "-r",

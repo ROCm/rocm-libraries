@@ -15,10 +15,6 @@
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_ragged_test;
 
-// ============================================================================
-// Addressing math (parameterized over int32 / int64 aux)
-// ============================================================================
-
 template <typename IndexT>
 class ShallowRaggedTensorTyped : public ::testing::Test
 {
@@ -54,10 +50,6 @@ TYPED_TEST(ShallowRaggedTensorTyped, Reporting)
     checkReporting(tensor, K_OFFSETS.back());
 }
 
-// ============================================================================
-// Borrowed buffer semantics
-// ============================================================================
-
 TEST(TestShallowRaggedTensor, WrapsBorrowedBuffer)
 {
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -66,7 +58,7 @@ TEST(TestShallowRaggedTensor, WrapsBorrowedBuffer)
 
     EXPECT_EQ(tensor.memory().hostData(), backing.data());
 
-    tensor.setHostValue(7.0f, 1, 1, 2, 1); // physical slot 19
+    tensor.setHostValue(7.0f, 1, 1, 2, 1);
     EXPECT_FLOAT_EQ(backing[19], 7.0f);
 }
 
@@ -96,10 +88,6 @@ TEST(TestShallowRaggedTensor, EmptyBatchSkipped)
     EXPECT_EQ(tensor.elementCount(), 8u);
     checkIteration(tensor, offsets);
 }
-
-// ============================================================================
-// Unsupported operations throw (host-only, non-owning)
-// ============================================================================
 
 TEST(TestShallowRaggedTensor, FillWithValuesDeviceGeneratorThrows)
 {
@@ -185,10 +173,6 @@ TEST(TestShallowRaggedTensor, DeviceAccessThrows)
 
     EXPECT_THROW(tensor.memory().deviceData(), std::runtime_error);
 }
-
-// ============================================================================
-// Structural validation (shared with RaggedTensor)
-// ============================================================================
 
 TEST(TestShallowRaggedTensor, ValidationNullAuxThrows)
 {

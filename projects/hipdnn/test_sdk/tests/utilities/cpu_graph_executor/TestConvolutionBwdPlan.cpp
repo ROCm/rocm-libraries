@@ -79,14 +79,8 @@ TEST_F(TestConvolutionBwdPlan, ExecutePlan)
 
     patient.execute(variantPack);
 
-    // Calculate dynamic tolerance for conv dgrad
-    // ConvolutionBwdTensorBundle initializes dy and w with range [-1.0, 1.0]
     const auto tolerance
-        = conv::calculateConvDgradTolerance<float, float, float>(-1.0,
-                                                                 1.0, // dyMin, dyMax
-                                                                 -1.0,
-                                                                 1.0, // wMin, wMax
-                                                                 wDims); // wDims
+        = conv::calculateConvDgradTolerance<float, float, float>(-1.0, 1.0, -1.0, 1.0, wDims);
 
     const CpuFpReferenceValidation<float> cpuRefOutputValidation(tolerance, tolerance);
 

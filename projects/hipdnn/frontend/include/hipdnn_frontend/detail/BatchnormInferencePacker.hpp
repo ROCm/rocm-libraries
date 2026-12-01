@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a batchnorminference operation descriptor from BatchnormInferenceAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createBatchnormInferenceOperation(
     const graph::BatchnormInferenceAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(
         HIPDNN_BACKEND_OPERATION_BATCHNORM_INFERENCE_DESCRIPTOR_EXT);
     if(!opDesc.valid())
@@ -25,7 +22,6 @@ inline Error createBatchnormInferenceOperation(
                 "Failed to create batchnorminference operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_X_EXT,
                                              attributes.get_x(),
@@ -58,14 +54,11 @@ inline Error createBatchnormInferenceOperation(
                                              tensorDescs,
                                              "batchnorminference Y"));
 
-    // Set batchnorminference parameters
-
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_BATCHNORM_INF_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "batchnorminference compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -75,7 +68,6 @@ inline Error createBatchnormInferenceOperation(
                                                    "batchnorminference operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "batchnorminference operation descriptor"));
 
     operations.push_back(std::move(opDesc));

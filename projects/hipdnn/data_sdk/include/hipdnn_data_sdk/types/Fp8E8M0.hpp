@@ -13,7 +13,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// Forward declarations for cross-type conversions
 // NOLINTBEGIN(readability-identifier-naming) - lowercase to match type definitions
 enum class Bfloat16RoundingMode;
 template <Bfloat16RoundingMode>
@@ -24,24 +23,11 @@ struct half;
 namespace detail
 {
 
-// ============================================================================
-// FP8 E8M0 (MX Scale Format) Bit Layout Constants
-// ============================================================================
-// See fp8_e8m0 struct documentation for full format specification.
-//
-// Bit layout: [EEEEEEEE]
-//              7      0
-// ============================================================================
-
 /// Exponent bias for E8M0
 constexpr int FP8_E8M0_EXP_BIAS = 127;
 
 /// Number of exponent bits
 constexpr int FP8_E8M0_EXP_BITS = 8;
-
-// ============================================================================
-// FP8 E8M0 Special Values (bit patterns)
-// ============================================================================
 
 /// NaN: all bits set (0xFF)
 constexpr uint8_t FP8_E8M0_NAN = 0xFF;
@@ -55,13 +41,9 @@ constexpr uint8_t FP8_E8M0_MIN = 0x00;
 /// Value representing 1.0 (2^0, scale = 127)
 constexpr uint8_t FP8_E8M0_ONE = 0x7F;
 
-// Convert float to FP8 E8M0 bits (MX scale format: 8 exponent bits, 0 mantissa)
-// E8M0 is unsigned - negative values and zero are clamped to min (2^-127)
-// Range: 2^-127 to 2^127, plus NaN
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline uint8_t float_to_fp8_e8m0_bits(float f) noexcept
 {
-    // Handle special values first using std library functions
     if(std::isnan(f))
     {
         return FP8_E8M0_NAN;
@@ -75,11 +57,9 @@ inline uint8_t float_to_fp8_e8m0_bits(float f) noexcept
 
     if(std::isinf(f))
     {
-        // E8M0 has no infinity - saturate to max
         return FP8_E8M0_MAX;
     }
 
-    // Extract float bits
     uint32_t bits;
     std::memcpy(&bits, &f, sizeof(float));
 
@@ -91,8 +71,6 @@ inline uint8_t float_to_fp8_e8m0_bits(float f) noexcept
     return exp;
 }
 
-// Convert FP8 E8M0 bits to float
-// Value = 2^(scale - 127) for all values 0-254
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline float fp8_e8m0_bits_to_float(uint8_t bits) noexcept
 {
@@ -102,15 +80,10 @@ inline float fp8_e8m0_bits_to_float(uint8_t bits) noexcept
         return std::numeric_limits<float>::quiet_NaN();
     }
 
-    // Construct float with exponent = bits, mantissa = 0.
-    // All values 0-254 produce 2^(bits-127).
     // Note: bits=0 produces a float denormal (exp=0), which equals 2^-126 * 0 = 0
     // in IEEE 754, but we want 2^-127. Handle this specially.
     if(bits == 0)
     {
-        // 2^-127 cannot be represented exactly as a normal float.
-        // The closest is 2^-126 * 0.5 = 2^-127, which requires mantissa = 0.5.
-        // Float bit pattern: sign=0, exp=0, mantissa=0x400000 (2^22 = 0.5 in denorm)
         return 0x1p-127f;
     }
 
@@ -148,44 +121,36 @@ struct fp8_e8m0
     /// Raw bit representation of the FP8 E8M0 value.
     uint8_t data;
 
-    // Default constructor - value-initialized to min (2^-127) for constexpr support
     constexpr fp8_e8m0() noexcept
         : data(0)
     {
     }
 
-    // Copy/move constructors - implicit
     fp8_e8m0(const fp8_e8m0&) = default;
     fp8_e8m0(fp8_e8m0&&) noexcept = default;
     fp8_e8m0& operator=(const fp8_e8m0&) = default;
     fp8_e8m0& operator=(fp8_e8m0&&) noexcept = default;
 
-    // EXPLICIT constructor from float
     explicit fp8_e8m0(float f) noexcept
         : data(detail::float_to_fp8_e8m0_bits(f))
     {
     }
 
-    // EXPLICIT constructor from double (via float)
     explicit fp8_e8m0(double d) noexcept
         : fp8_e8m0(static_cast<float>(d))
     {
     }
 
-    // EXPLICIT constructor from integral types
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
     explicit fp8_e8m0(T value) noexcept
         : fp8_e8m0(static_cast<float>(value))
     {
     }
 
-    // EXPLICIT constructors from other custom types (via float)
-    // These are defined inline but require forward declarations above
     template <Bfloat16RoundingMode M>
     inline explicit fp8_e8m0(bfloat16_t<M> b) noexcept;
     inline explicit fp8_e8m0(half h) noexcept;
 
-    // Factory for raw bits
     // NOLINTNEXTLINE(readability-identifier-naming)
     static constexpr fp8_e8m0 from_bits(uint8_t bits) noexcept
     {
@@ -194,35 +159,29 @@ struct fp8_e8m0
         return val;
     }
 
-    // EXPLICIT conversion to float
     explicit operator float() const noexcept
     {
         return detail::fp8_e8m0_bits_to_float(data);
     }
 
-    // EXPLICIT conversion to double
     explicit operator double() const noexcept
     {
         return static_cast<double>(detail::fp8_e8m0_bits_to_float(data));
     }
 
-    // Unary plus
     fp8_e8m0 operator+() const noexcept
     {
         return *this;
     }
 
     // Note: Unary negation is not meaningful for E8M0 (unsigned scale type)
-    // E8M0 represents only positive powers of 2
 
-    // Stream output
     friend std::ostream& operator<<(std::ostream& os, fp8_e8m0 val)
     {
         return os << static_cast<float>(val);
     }
 };
 
-// Static assertions for type properties
 static_assert(sizeof(fp8_e8m0) == sizeof(uint8_t), "fp8_e8m0 must be 1 byte");
 static_assert(std::is_trivially_copyable_v<fp8_e8m0>, "fp8_e8m0 must be trivially copyable");
 static_assert(std::is_standard_layout_v<fp8_e8m0>, "fp8_e8m0 must be standard layout");
@@ -230,35 +189,24 @@ static_assert(std::is_default_constructible_v<fp8_e8m0>, "fp8_e8m0 must be defau
 static_assert(std::is_copy_constructible_v<fp8_e8m0>, "fp8_e8m0 must be copy constructible");
 static_assert(std::is_move_constructible_v<fp8_e8m0>, "fp8_e8m0 must be move constructible");
 
-// User-defined literal
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline fp8_e8m0 operator""_e8m0(long double val)
 {
     return fp8_e8m0(static_cast<float>(val));
 }
 
-// ============================================================================
-// Math functions for fp8_e8m0 (in hipdnn_data_sdk::types namespace)
-// ============================================================================
-// These are defined in our namespace to enable ADL (Argument Dependent Lookup).
-// Use unqualified calls like: isnan(x), isinf(x), etc.
-// ============================================================================
-
 inline bool isnan(fp8_e8m0 x)
 {
-    // E8M0 NaN: all bits set (0xFF)
     return x.data == detail::FP8_E8M0_NAN;
 }
 
 inline bool isinf(fp8_e8m0 /*x*/)
 {
-    // E8M0 has no infinity representation
     return false;
 }
 
 inline bool signbit(fp8_e8m0 /*x*/)
 {
-    // E8M0 is unsigned (no sign bit)
     return false;
 }
 
@@ -269,7 +217,6 @@ inline bool isfinite(fp8_e8m0 x)
 
 } // namespace hipdnn_data_sdk::types
 
-// std::numeric_limits specialization
 // NOLINTBEGIN(readability-identifier-naming) - standard library names must match exactly
 template <>
 class std::numeric_limits<hipdnn_data_sdk::types::fp8_e8m0>
@@ -301,7 +248,6 @@ public:
 
     static constexpr hipdnn_data_sdk::types::fp8_e8m0 min() noexcept
     {
-        // Minimum positive value: 2^-127 (scale = 0)
         return hipdnn_data_sdk::types::fp8_e8m0::from_bits(
             hipdnn_data_sdk::types::detail::FP8_E8M0_MIN);
     }

@@ -116,10 +116,7 @@ except PackageNotFoundError:
     __version__ = "0+unknown"
 __author__ = "Advanced Micro Devices, Inc."
 
-# Define what should be available when using "from hipdnn_frontend import *"
-# This will be populated by the compiled extension's exports
 __all__ = [
-    # These will be defined by the C++ bindings
     "Graph",
     "Tensor",
     "TensorAttributes",

@@ -57,7 +57,6 @@ TEST_F(TestBatchnormTrainPlan, ExecutePlan)
     params.epsilonTensor.value.Set(hipdnn_flatbuffers_sdk::data_objects::Float64Value(epsilon));
     initTensorValues(params.yTensor, DataType::FLOAT, planTensorBundle.yTensor, 5);
 
-    // Initialize optional mean and invVariance tensors
     params.meanTensor = TensorAttributesT();
     initTensorValues(params.meanTensor.value(), DataType::FLOAT, planTensorBundle.meanTensor, 6);
 

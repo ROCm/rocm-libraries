@@ -47,11 +47,6 @@ CPP_TEST = (
 )
 
 
-# --------------------------------------------------------------------------------------
-# The shared fixture: TestMlpDataAdapter.cpp embeds these bytes and these scores
-# --------------------------------------------------------------------------------------
-
-
 def _weights(rows: int, columns: int, salt: int) -> np.ndarray:
     """Exact binary fractions in [-1, 1], a function of position only."""
     return np.array(
@@ -190,11 +185,6 @@ def test_the_cpp_test_embeds_this_fixture_and_these_scores():
     np.testing.assert_allclose(
         recorded, fixture_ensemble().predict(FIXTURE_ROWS), rtol=1e-6, atol=0
     )
-
-
-# --------------------------------------------------------------------------------------
-# Writer and verifier
-# --------------------------------------------------------------------------------------
 
 
 def test_the_artifact_round_trips_and_scores_identically(tmp_path):
@@ -475,11 +465,6 @@ def test_a_buffer_the_runtime_would_not_open_is_refused_in_its_order(tmp_path):
         load_mlp_artifact(path, None)
 
 
-# --------------------------------------------------------------------------------------
-# The fit
-# --------------------------------------------------------------------------------------
-
-
 def _curve(rows=600, seed=1):
     """Two log-uniform inputs, one with 10% missing, and a smooth target in them."""
     rng = np.random.default_rng(seed)
@@ -687,11 +672,6 @@ def test_data_the_runtime_could_not_score_is_refused():
         fit_mlp(wide, np.zeros(20), epochs=1)
 
 
-# --------------------------------------------------------------------------------------
-# The offline scorer
-# --------------------------------------------------------------------------------------
-
-
 def test_the_offline_scorer_is_the_direct_evaluation_in_the_metrics_units(tmp_path):
     ensemble = fixture_ensemble()
     path = tmp_path / "model.bin"
@@ -718,10 +698,6 @@ def test_the_offline_scorer_is_the_direct_evaluation_in_the_metrics_units(tmp_pa
     with pytest.raises(ValueError, match="does not match the shipped model"):
         _mlp_scorer(path, features, expected_hash="sha256:ffffffffffffffff")
 
-
-# --------------------------------------------------------------------------------------
-# train, evaluate and promote
-# --------------------------------------------------------------------------------------
 
 #: Mixed into the L1 corpus a UED-backed engine is measured on (test_immediate.measurement).
 TRAIN_OPTIONS = ["--mlp-epochs", "150", "--mlp-members", "2", "--mlp-hidden", "16,16"]

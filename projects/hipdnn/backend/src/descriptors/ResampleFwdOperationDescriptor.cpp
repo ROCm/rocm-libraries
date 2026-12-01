@@ -47,10 +47,6 @@ void ResampleFwdOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<ResampleFwdOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void ResampleFwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                   hipdnnBackendAttributeType_t attributeType,
                                                   int64_t elementCount,
@@ -159,10 +155,6 @@ void ResampleFwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t a
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void ResampleFwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                   hipdnnBackendAttributeType_t attributeType,
@@ -290,10 +282,6 @@ void ResampleFwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t a
                               "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     ResampleFwdOperationDescriptor::getTensorDescriptors() const

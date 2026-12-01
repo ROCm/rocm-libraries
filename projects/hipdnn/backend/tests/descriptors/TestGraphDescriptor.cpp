@@ -95,7 +95,6 @@ TEST_F(TestGraphDescriptor, DeserializeGraphExtractsAttributes)
     GraphDescriptor descriptor;
     descriptor.deserializeGraph(serializedGraph.data(), serializedGraph.size());
 
-    // Verify graph-level attributes were correctly extracted from the FlatBuffer
     hipdnnDataType_t computeType{};
     int64_t count = 0;
     ASSERT_NO_THROW(descriptor.getAttribute(HIPDNN_ATTR_OPERATIONGRAPH_COMPUTE_DATA_TYPE_EXT,
@@ -143,7 +142,6 @@ TEST_F(TestGraphDescriptor, WillCorrectlySetGraph)
     GraphDescriptor descriptor;
     ASSERT_NO_THROW(descriptor.deserializeGraph(serializedGraph.data(), serializedGraph.size()));
 
-    // Finalize requires a handle
     ASSERT_THROW_HIPDNN_STATUS(descriptor.finalize(), HIPDNN_STATUS_BAD_PARAM);
 
     auto handle = reinterpret_cast<hipdnnHandle_t>(0x12345678);
@@ -270,7 +268,6 @@ TEST_F(TestGraphDescriptor, EmptyGraphDeserializesButFailsToFinalize)
                                             1,
                                             static_cast<const void*>(&handle)));
 
-    // Finalize fails because the empty graph has no operations
     ASSERT_THROW_HIPDNN_STATUS(descriptor.finalize(), HIPDNN_STATUS_BAD_PARAM);
 
     // Serialization still works (not gated by finalize)
@@ -308,12 +305,10 @@ TEST_F(TestGraphDescriptor, JsonRoundTripViaDescriptorApi)
     GraphDescriptor descriptor1;
     descriptor1.deserializeGraph(serializedGraph.data(), serializedGraph.size());
 
-    // Build the serialized buffer and get JSON
     descriptor1.buildSerializedGraph();
     const auto jsonStr = descriptor1.getSerializedJsonGraph();
     ASSERT_FALSE(jsonStr.empty());
 
-    // Verify JSON is valid
     const auto parsed = nlohmann::json::parse(jsonStr);
     EXPECT_TRUE(parsed.contains("name"));
     EXPECT_TRUE(parsed.contains("compute_data_type"));
@@ -463,10 +458,6 @@ TEST_F(TestGraphDescriptor, JsonMissingOverrideShapeFieldDefaultsFalse)
     EXPECT_FALSE(output);
 }
 
-// ============================================================================
-// JSON C API error-path tests
-// ============================================================================
-
 TEST_F(TestGraphDescriptor, JsonSerializeNullDescriptor)
 {
     size_t size = 0;
@@ -476,7 +467,6 @@ TEST_F(TestGraphDescriptor, JsonSerializeNullDescriptor)
 
 TEST_F(TestGraphDescriptor, JsonSerializeNullSize)
 {
-    // Create a valid descriptor through the binary C API
     auto builder = createValidGraph();
     auto serializedGraph = builder.Release();
 
@@ -543,7 +533,6 @@ TEST_F(TestGraphDescriptor, JsonSerializeOversizedBuffer)
     EXPECT_EQ(status, HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(returnedSize, requiredSize);
 
-    // Verify the JSON content is valid
     const auto parsed = nlohmann::json::parse(buffer.data());
     EXPECT_TRUE(parsed.contains("name"));
 }
@@ -580,7 +569,6 @@ TEST_F(TestGraphDescriptor, JsonDeserializeNonGraphJson)
 
 TEST_F(TestGraphDescriptor, JsonRoundTripViaApi)
 {
-    // Create a valid graph descriptor via the binary C API
     auto builder = createValidGraph();
     auto serializedGraph = builder.Release();
 
@@ -612,7 +600,6 @@ TEST_F(TestGraphDescriptor, JsonRoundTripViaApi)
     ASSERT_NE(rawDesc2, nullptr);
     const ScopedBackendDescriptor scopedDesc2(rawDesc2);
 
-    // Verify the round-tripped graph matches by extracting binary from both
     const auto graphDesc1 = scopedDesc1.get()->asDescriptor<GraphDescriptor>();
     const auto graphDesc2 = scopedDesc2.get()->asDescriptor<GraphDescriptor>();
 
@@ -633,7 +620,6 @@ TEST_F(TestGraphDescriptor, JsonRoundTripViaApi)
 
 TEST_F(TestGraphDescriptor, DeserializeInvalidatesSerializedBuffer)
 {
-    // Build graph A with name "graphA"
     flatbuffers::FlatBufferBuilder builderA;
     const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
         emptyTensorsA;
@@ -653,7 +639,6 @@ TEST_F(TestGraphDescriptor, DeserializeInvalidatesSerializedBuffer)
     GraphDescriptor descriptor;
     descriptor.deserializeGraph(serializedA.data(), serializedA.size());
 
-    // Verify graph A name via getAttribute
     std::array<char, 64> nameBuffer{};
     int64_t count = 0;
     ASSERT_NO_THROW(descriptor.getAttribute(HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT,
@@ -663,7 +648,6 @@ TEST_F(TestGraphDescriptor, DeserializeInvalidatesSerializedBuffer)
                                             nameBuffer.data()));
     EXPECT_EQ(std::string(nameBuffer.data()), "graphA");
 
-    // Build graph B with name "graphB"
     flatbuffers::FlatBufferBuilder builderB;
     const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
         emptyTensorsB;
@@ -682,7 +666,6 @@ TEST_F(TestGraphDescriptor, DeserializeInvalidatesSerializedBuffer)
     // Deserialize graph B (should replace graph A's data)
     descriptor.deserializeGraph(serializedB.data(), serializedB.size());
 
-    // Verify the name reflects graph B, not stale graph A
     nameBuffer.fill(0);
     count = 0;
     ASSERT_NO_THROW(descriptor.getAttribute(HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT,
@@ -714,10 +697,6 @@ TEST_F(TestGraphDescriptor, DeserializeFailsAfterFinalizeAndPreservesIdentity)
     EXPECT_EQ(hipdnn_flatbuffers_sdk::utilities::toUuidBytes(*preserved->id), originalId);
 }
 
-// ============================================================================
-// Binary/JSON serialization error-path tests
-// ============================================================================
-
 TEST_F(TestGraphDescriptor, BinarySerializeNullDescriptor)
 {
     size_t size = 0;
@@ -743,7 +722,6 @@ TEST_F(TestGraphDescriptor, BinarySerializeNullSize)
 
 TEST_F(TestGraphDescriptor, BinarySerializeEmptyGraph)
 {
-    // Create a graph descriptor with no operations via the C API
     hipdnnBackendDescriptor_t rawDesc = nullptr;
     auto status = hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR, &rawDesc);
     ASSERT_EQ(status, HIPDNN_STATUS_SUCCESS);
@@ -760,7 +738,6 @@ TEST_F(TestGraphDescriptor, BinarySerializeEmptyGraph)
 
 TEST_F(TestGraphDescriptor, JsonSerializeEmptyGraph)
 {
-    // Create a graph descriptor with no operations via the C API
     hipdnnBackendDescriptor_t rawDesc = nullptr;
     auto status = hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR, &rawDesc);
     ASSERT_EQ(status, HIPDNN_STATUS_SUCCESS);
@@ -773,10 +750,6 @@ TEST_F(TestGraphDescriptor, JsonSerializeEmptyGraph)
     EXPECT_EQ(status, HIPDNN_STATUS_SUCCESS);
     EXPECT_GT(size, 0u);
 }
-
-// ============================================================================
-// Malformed JSON tests
-// ============================================================================
 
 TEST_F(TestGraphDescriptor, MalformedJsonReturnsBadParam)
 {
@@ -824,10 +797,6 @@ TEST_F(TestGraphDescriptor, BinaryDeserializeRejectsConvBwdStrideInconsistentWit
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
     EXPECT_EQ(rawDesc, nullptr);
 }
-
-// ============================================================================
-// Binary C API error-path tests
-// ============================================================================
 
 TEST_F(TestGraphDescriptor, BinarySerializeInsufficientBuffer)
 {
@@ -881,14 +850,12 @@ TEST_F(TestGraphDescriptor, BinarySerializeOversizedBuffer)
     EXPECT_EQ(status, HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(returnedSize, requiredSize);
 
-    // Verify the binary content is valid
     flatbuffers::Verifier verifier(buffer.data(), returnedSize);
     ASSERT_TRUE(verifier.VerifyBuffer<hipdnn_flatbuffers_sdk::data_objects::Graph>());
 }
 
 TEST_F(TestGraphDescriptor, BinaryRoundTripViaApi)
 {
-    // Create a valid graph descriptor via the binary C API
     auto builder = createValidGraph();
     auto serializedGraph = builder.Release();
 
@@ -920,7 +887,6 @@ TEST_F(TestGraphDescriptor, BinaryRoundTripViaApi)
     ASSERT_NE(rawDesc2, nullptr);
     const ScopedBackendDescriptor scopedDesc2(rawDesc2);
 
-    // Verify the round-tripped graph matches
     const auto graphDesc1 = scopedDesc1.get()->asDescriptor<GraphDescriptor>();
     const auto graphDesc2 = scopedDesc2.get()->asDescriptor<GraphDescriptor>();
 
@@ -1096,10 +1062,6 @@ TEST_F(TestGraphDescriptor, ToStringReportsGraphId)
     EXPECT_NE(descriptor.toString().find("id=" + id), std::string::npos);
 }
 
-// ============================================================================
-// HIPDNN_ATTR_OPERATIONGRAPH_IS_OVERRIDE_SHAPE_ENABLED_EXT (RFC 0008)
-// ============================================================================
-
 TEST_F(TestGraphDescriptor, IsOverrideShapeEnabledDefaultsToFalseWhenUnset)
 {
     // A freshly-created descriptor that never had IS_OVERRIDE_SHAPE_ENABLED set
@@ -1138,7 +1100,6 @@ TEST_F(TestGraphDescriptor, IsOverrideShapeEnabledSetGetTrueRoundTrip)
 
 TEST_F(TestGraphDescriptor, IsOverrideShapeEnabledTrueSurvivesSerializationRoundTrip)
 {
-    // Build a valid graph, set the opt-in flag, serialize, deserialize, verify
     // the flag is preserved as true through the flatbuffer round-trip.
     auto builder = createValidGraph();
     auto serializedGraph = builder.Release();
@@ -1193,10 +1154,6 @@ TEST_F(TestGraphDescriptor, LegacyGraphWithoutOverrideShapeFieldRoundTripsToFals
                                 &value));
     EXPECT_FALSE(value);
 }
-
-// ============================================================================
-// GraphDescriptor::hasRaggedTensors() (RFC 0014)
-// ============================================================================
 
 TEST_F(TestGraphDescriptor, HasRaggedTensorsFalseForNonRaggedGraph)
 {
@@ -1266,10 +1223,6 @@ TEST_F(TestGraphDescriptor, HasRaggedTensorsSurvivesJsonRoundTrip)
 
     EXPECT_TRUE(fromJson.hasRaggedTensors());
 }
-
-// ============================================================================
-// GraphDescriptor::hasCuSeqLen() (SDPA cumulative sequence lengths)
-// ============================================================================
 
 namespace
 {

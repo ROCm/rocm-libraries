@@ -252,10 +252,6 @@ std::unique_ptr<Manager> managerOverShardWith(const TestSlottedWinnerRecordsInMe
     return reader;
 }
 
-// ---------------------------------------------------------------------------
-// The codec: v2 stays byte-identical, v3 carries the slot and program lines
-// ---------------------------------------------------------------------------
-
 TEST(TestSlottedWinnerRecordCodec, ASlotRecordIsAV3LineWithASlotField)
 {
     const auto graph = makeGraph();
@@ -377,10 +373,6 @@ TEST(TestSlottedWinnerRecordCodec, AMalformedProgramLineIsSkipped)
         EXPECT_FALSE(decodeWinnerLine(text.substr(0, length)).has_value()) << length;
     }
 }
-
-// ---------------------------------------------------------------------------
-// recordSlotted: one locked append, program line only behind valid slot records
-// ---------------------------------------------------------------------------
 
 TEST_F(TestSlottedWinnerRecords, SlotRecordsThenTheProgramLineLandInOneAppend)
 {
@@ -633,10 +625,6 @@ TEST_F(TestSlottedWinnerRecords, EachPartFollowsItsOwnWriteCause)
     EXPECT_EQ(shardLines(shardPath(properties)).size(), 9U);
 }
 
-// ---------------------------------------------------------------------------
-// Slot-keyed adoption and coverage
-// ---------------------------------------------------------------------------
-
 TEST_F(TestSlottedWinnerRecordsInMemory, ACoveringSlotRecordOrdersThatSlotsCatalog)
 {
     const MatchContext context{graph, 0, properties};
@@ -674,10 +662,6 @@ TEST_F(TestSlottedWinnerRecordsInMemory, APartialSlotRecordLeavesTheRankerOrderI
     EXPECT_EQ(catalog.measuredRecord, nullptr);
     EXPECT_EQ(kernelOrder(catalog), (std::vector<std::string>{"dkdv_33", "dkdv_34", "dkdv_35"}));
 }
-
-// ---------------------------------------------------------------------------
-// Guards, in-memory operation and LRU accounting
-// ---------------------------------------------------------------------------
 
 TEST_F(TestSlottedWinnerRecordsInMemory, SlottedAndUnslottedEntryPointsRefuseTheOtherKind)
 {

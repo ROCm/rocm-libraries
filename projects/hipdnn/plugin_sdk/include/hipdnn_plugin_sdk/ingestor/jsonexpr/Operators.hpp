@@ -20,7 +20,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr::detail
 {
-// ---- operator implementations ---------------------------------------------
 // An operator *declines* when it returns null, meaning it could not answer.
 // Null is the language's unresolved marker, not a value of its own, so reading
 // an absent optional field must neither pass nor fail a predicate.
@@ -315,7 +314,7 @@ inline Value log2Of(const std::vector<Value>& v)
     // for NaN and would let a NaN operand reach log2.
     if(!(n > 0.0))
     {
-        return {}; // non-positive or unresolvable argument
+        return {};
     }
     return finiteOrNull(std::log2(n));
 }
@@ -326,7 +325,7 @@ inline Value reciprocalSqrt(const std::vector<Value>& v)
     // Negated form for the same reason as log2Of: NaN fails `n > 0.0`.
     if(!(n > 0.0))
     {
-        return {}; // non-positive or unresolvable argument
+        return {};
     }
     return finiteOrNull(1.0 / std::sqrt(n));
 }
@@ -340,7 +339,7 @@ inline Value conditional(const std::vector<NodePtr>& args, const IDataSource& d)
         const Value cond = args[i]->eval(d);
         if(cond.containsUnresolved())
         {
-            return {}; // an unresolved condition picks no branch
+            return {};
         }
         if(cond.truthy())
         {
@@ -368,7 +367,7 @@ inline Value conjunction(const std::vector<NodePtr>& args, const IDataSource& d)
         }
         if(!cur.truthy())
         {
-            return cur; // definite false
+            return cur;
         }
     }
     return sawNull ? Value() : cur;
@@ -392,7 +391,7 @@ inline Value disjunction(const std::vector<NodePtr>& args, const IDataSource& d)
         }
         if(cur.truthy())
         {
-            return cur; // definite true
+            return cur;
         }
     }
     return sawNull ? Value() : cur;

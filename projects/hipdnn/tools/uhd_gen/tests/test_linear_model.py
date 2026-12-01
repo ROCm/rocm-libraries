@@ -44,11 +44,6 @@ CPP_TEST = (
 )
 
 
-# --------------------------------------------------------------------------------------
-# The shared fixture: TestLinearDataAdapter.cpp embeds these bytes and these scores
-# --------------------------------------------------------------------------------------
-
-
 def fixture_ranker() -> LinearRanker:
     """4 features: key (0, 1), family (0), a log1p term over 2 and an identity term over 3."""
     return LinearRanker(
@@ -180,11 +175,6 @@ def test_the_cpp_test_embeds_this_fixture_and_these_scores():
     np.testing.assert_allclose(
         recorded, fixture_ranker().predict(FIXTURE_ROWS), rtol=0, atol=1e-15
     )
-
-
-# --------------------------------------------------------------------------------------
-# Writer and verifier
-# --------------------------------------------------------------------------------------
 
 
 def test_the_artifact_round_trips_and_scores_identically(tmp_path):
@@ -376,11 +366,6 @@ def test_a_buffer_the_runtime_would_not_open_is_refused_in_its_order(tmp_path):
     path.write_bytes(bytes(corrupt))
     with pytest.raises(ValueError, match="verifier refuses"):
         load_linear_artifact(path, None)
-
-
-# --------------------------------------------------------------------------------------
-# The fit
-# --------------------------------------------------------------------------------------
 
 
 def test_the_target_is_the_log_slowdown_in_the_objectives_direction():
@@ -577,11 +562,6 @@ def test_a_family_serves_a_config_the_corpus_never_measured():
     )
 
 
-# --------------------------------------------------------------------------------------
-# The offline scorer
-# --------------------------------------------------------------------------------------
-
-
 def test_the_offline_scorer_is_the_direct_evaluation_in_the_corpus_direction(tmp_path):
     ranker = fixture_ranker()
     path = tmp_path / "model.bin"
@@ -606,10 +586,6 @@ def test_the_offline_scorer_is_the_direct_evaluation_in_the_corpus_direction(tmp
             path, features, expected_hash="sha256:ffffffffffffffff", objective="min"
         )
 
-
-# --------------------------------------------------------------------------------------
-# train, evaluate and promote
-# --------------------------------------------------------------------------------------
 
 PROVENANCE = {
     "ued": {"id": "13ab344f-4818-4772-bb8e-8e1441fec82c", "revision": "1.0"},

@@ -28,10 +28,6 @@ using namespace hipdnn_tests::constants;
 using hipdnn_backend::test_utilities::verifyTensorDescriptor;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// MoeGroupedMatmulOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestMoeGroupedMatmulOperationFromNode : public ::testing::Test
 {
 protected:
@@ -129,12 +125,9 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -143,7 +136,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<MoeGroupedMatmulOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().token_tensor_uid, K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID);
     EXPECT_EQ(desc->getData().weight_tensor_uid, K_MOE_GROUPED_MATMUL_TENSOR_WEIGHT_UID);
     EXPECT_EQ(desc->getData().first_token_offset_tensor_uid,
@@ -493,12 +485,10 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
     EXPECT_NE(desc->getTokenDesc(), nullptr);
     EXPECT_NE(desc->getWeightDesc(), nullptr);
     EXPECT_NE(desc->getFirstTokenOffsetDesc(), nullptr);
     EXPECT_NE(desc->getOutputDesc(), nullptr);
-    // Optional tensor getters are null
     EXPECT_EQ(desc->getTokenIndexDesc(), nullptr);
     EXPECT_EQ(desc->getTokenKsDesc(), nullptr);
 
@@ -570,7 +560,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = MoeGroupedMatmulOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MATH_PREC,
@@ -580,7 +569,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                        &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify mode
     hipdnnMoeGroupedMatmulMode_t mode = {};
     int64_t modeCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MODE,
@@ -590,7 +578,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                        &mode);
     ASSERT_EQ(mode, HIPDNN_MOE_GROUPED_MATMUL_MODE_SCATTER);
 
-    // Verify token tensor
     hipdnn_backend::ScopedDescriptor tokenScoped;
     int64_t tokenCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_TOKEN_DESC,
@@ -606,7 +593,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 8, 16},
                            {128, 16, 1});
 
-    // Verify weight tensor
     hipdnn_backend::ScopedDescriptor weightScoped;
     int64_t weightCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_WEIGHT_DESC,
@@ -622,7 +608,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                            {2, 16, 32},
                            {512, 32, 1});
 
-    // Verify first_token_offset tensor
     hipdnn_backend::ScopedDescriptor firstTokenOffsetScoped;
     int64_t firstTokenOffsetCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_FIRST_TOKEN_OFFSET_DESC,
@@ -638,7 +623,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                            {2, 1, 1},
                            {1, 1, 1});
 
-    // Verify output tensor
     hipdnn_backend::ScopedDescriptor outputScoped;
     int64_t outputCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_OUTPUT_DESC,
@@ -654,7 +638,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 8, 32},
                            {256, 32, 1});
 
-    // Verify token_index tensor (optional)
     hipdnn_backend::ScopedDescriptor tokenIndexScoped;
     int64_t tokenIndexCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_TOKEN_INDEX_DESC,
@@ -670,7 +653,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 8, 1},
                            {8, 1, 1});
 
-    // Verify token_ks tensor (optional)
     hipdnn_backend::ScopedDescriptor tokenKsScoped;
     int64_t tokenKsCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_TOKEN_KS_DESC,
@@ -686,7 +668,6 @@ TEST_F(TestMoeGroupedMatmulOperationFromNode, GetAttributeWorksAfterFromNode)
                            {1, 8, 1},
                            {8, 1, 1});
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

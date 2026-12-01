@@ -37,8 +37,6 @@ flatbuffers::FlatBufferBuilder pack(const GraphT& graph)
     return builder;
 }
 
-// virtual, pass-by-value, constant, device, device: one tensor of each kind the mutators skip,
-// followed by two device tensors so "first eligible" is distinguishable from "any eligible".
 GraphT makeMixedTensorGraph()
 {
     GraphT graph;
@@ -127,7 +125,6 @@ TEST(TestFlatbufferGraphMutators, RaggedTensorMarksFirstNonVirtualTensor)
 
     ASSERT_EQ(graph->tensors.size(), mixed.tensors.size());
     EXPECT_FALSE(findTensor(*graph, "virtual").ragged_offset_tensor_uid.has_value());
-    // Pass-by-value is still non-virtual, so it is the first eligible tensor.
     EXPECT_EQ(findTensor(*graph, "pass_by_value").ragged_offset_tensor_uid, 14);
     EXPECT_FALSE(findTensor(*graph, "constant").ragged_offset_tensor_uid.has_value());
     EXPECT_FALSE(findTensor(*graph, "first_device").ragged_offset_tensor_uid.has_value());
@@ -173,7 +170,7 @@ TEST(TestFlatbufferGraphMutators, TensorAlignmentAppliesToBuiltGraph)
 TEST(TestFlatbufferGraphMutators, TensorAlignmentThrowsWithoutDeviceTensor)
 {
     auto mixed = makeMixedTensorGraph();
-    mixed.tensors.resize(3); // keep only the virtual, pass-by-value and constant tensors
+    mixed.tensors.resize(3);
 
     EXPECT_THROW(makeGraphWithTensorAlignment(pack(mixed), 8), std::runtime_error);
     EXPECT_THROW(makeGraphWithTensorAlignment(createEmptyValidGraph(), 8), std::runtime_error);

@@ -46,7 +46,6 @@ public:
         compile(const std::string& kernelFileName,
                 const std::vector<std::string>& options) const override
     {
-        // Prepend the --offload-arch option to the caller-provided options
         std::vector<std::string> allOptions;
         allOptions.reserve(options.size() + 1);
         allOptions.push_back(_offloadArchOption);

@@ -1119,14 +1119,12 @@ TEST_F(TestEngineDescriptor, ToStringReportsEngineName)
               std::string::npos);
 }
 
-// Test fixture for EngineDescriptor with knobs
 class TestEngineDescriptorWithKnobs : public TestEngineDescriptor
 {
 protected:
     void SetUp() override
     {
         TestEngineDescriptor::SetUp();
-        // Serialize engine details with knobs for knob tests
         serializeEngineDetailsWithKnobs(0, 2);
     }
 
@@ -1141,7 +1139,6 @@ protected:
             const auto description
                 = builder.CreateString("Test knob description " + std::to_string(i));
 
-            // Create a default int value
             const auto defaultValue = hipdnn_flatbuffers_sdk::data_objects::CreateIntValue(
                 builder, static_cast<int64_t>(i * 10));
 
@@ -1234,7 +1231,6 @@ TEST_F(TestEngineDescriptorWithKnobs, GetKnobInfoReturnsSerializedKnobs)
     const auto engine = getEngineDescriptor();
     makeEngineFinalizedWithKnobs();
 
-    // First, get the count
     int64_t knobCount = 0;
     ASSERT_NO_THROW(engine->getAttribute(HIPDNN_ATTR_KNOB_INFO_SERIALIZED_VALUE,
                                          HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
@@ -1243,7 +1239,6 @@ TEST_F(TestEngineDescriptorWithKnobs, GetKnobInfoReturnsSerializedKnobs)
                                          nullptr));
     ASSERT_EQ(knobCount, 2);
 
-    // Now get the actual knob data
     std::vector<hipdnnBackendFlatbufferData_t> knobData(static_cast<size_t>(knobCount));
     int64_t returnedCount = 0;
     ASSERT_NO_THROW(engine->getAttribute(HIPDNN_ATTR_KNOB_INFO_SERIALIZED_VALUE,
@@ -1253,13 +1248,11 @@ TEST_F(TestEngineDescriptorWithKnobs, GetKnobInfoReturnsSerializedKnobs)
                                          knobData.data()));
     ASSERT_EQ(returnedCount, 2);
 
-    // Verify the returned data is valid
     for(size_t i = 0; i < static_cast<size_t>(returnedCount); ++i)
     {
         ASSERT_NE(knobData[i].ptr, nullptr);
         ASSERT_GT(knobData[i].size, 0UL);
 
-        // Verify we can parse the flatbuffer
         flatbuffers::Verifier verifier(static_cast<const uint8_t*>(knobData[i].ptr),
                                        knobData[i].size);
         ASSERT_TRUE(verifier.VerifyBuffer<hipdnn_flatbuffers_sdk::data_objects::Knob>());

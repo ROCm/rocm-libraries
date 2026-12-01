@@ -32,8 +32,6 @@ using namespace hipdnn_frontend::autotune;
 using namespace hipdnn_frontend::autotune::detail;
 using namespace hipdnn_data_sdk::utilities;
 
-// --- Test helpers ---
-
 namespace
 {
 namespace config_criterion = hipdnn_data_sdk::detail::autotune_config::criterion;
@@ -199,8 +197,6 @@ void expectReplacementRejectedAndUnchanged(const nlohmann::json& root,
 
 } // namespace
 
-// --- KnobSetting to_json Tests ---
-
 TEST(TestAutotuneFileWriter, KnobSettingToJsonInt)
 {
     const KnobSetting setting("TILE_SIZE", int64_t{128});
@@ -243,8 +239,6 @@ TEST(TestAutotuneFileWriter, KnobSettingToJsonYieldsExactKeys)
     EXPECT_TRUE(json.contains("value"));
 }
 
-// --- buildOverrideEntry Tests ---
-
 TEST(TestAutotuneFileWriter, BuildOverrideEntryBasic)
 {
     const auto result = makeResult("MIOPEN_ENGINE");
@@ -266,7 +260,7 @@ TEST(TestAutotuneFileWriter, BuildOverrideEntryBasic)
     EXPECT_EQ(entry[config_json::TENSORS][1][config_json::STRIDE],
               std::vector<int64_t>({147, 49, 7, 1}));
     ASSERT_TRUE(entry.contains("autotune_metadata"));
-    EXPECT_FALSE(entry["autotune_metadata"].contains("knobs")); // No knobs -> field absent
+    EXPECT_FALSE(entry["autotune_metadata"].contains("knobs"));
 }
 
 TEST(TestAutotuneFileWriter, BuildOverrideEntryWritesTensorIds)
@@ -479,7 +473,6 @@ TEST(TestAutotuneFileWriter, BuildOverrideEntryWithMetadata)
     EXPECT_FLOAT_EQ(meta["stddev_ms"].get<float>(), 0.1f);
     EXPECT_EQ(meta["workspace_size"], 1024);
     EXPECT_TRUE(meta.contains("timestamp"));
-    // Timestamp should be ISO 8601 format (basic check for 'T' and 'Z')
     const auto ts = meta["timestamp"].get<std::string>();
     EXPECT_NE(ts.find('T'), std::string::npos);
     EXPECT_NE(ts.find('Z'), std::string::npos);
@@ -577,8 +570,6 @@ TEST(TestAutotuneFileWriter, BuildOverrideEntryEngineNameRoundTripsToEngineId)
     }
 }
 
-// --- writeAutotuneResults Tests ---
-
 TEST(TestAutotuneFileWriter, WriteToNewFile)
 {
     const TempFile tmpFile;
@@ -592,7 +583,6 @@ TEST(TestAutotuneFileWriter, WriteToNewFile)
         tmpFile.path, config_op::CONV_FPROP, results, false, tensorDims, {});
     ASSERT_TRUE(err.is_good()) << err.get_message();
 
-    // Verify file exists and is valid JSON
     ASSERT_TRUE(std::filesystem::exists(tmpFile.path));
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
@@ -642,7 +632,6 @@ TEST(TestAutotuneFileWriter, WriteSkipsFailedResults)
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
-    // Only the rank-0 winner (first succeeded result) should be written
     EXPECT_EQ(json["engine_overrides"].size(), 1u);
     EXPECT_EQ(json["engine_overrides"][0]["engine_name"], "MIOPEN_ENGINE");
 }
@@ -651,7 +640,6 @@ TEST(TestAutotuneFileWriter, AppendToExistingFile)
 {
     const TempFile tmpFile;
 
-    // Write initial results for conv_fprop
     std::vector<AutotuneResult> results1;
     results1.push_back(makeResult("MIOPEN_ENGINE", 1.0f, true, 0));
 
@@ -660,7 +648,6 @@ TEST(TestAutotuneFileWriter, AppendToExistingFile)
         tmpFile.path, config_op::CONV_FPROP, results1, false, dims1, {});
     ASSERT_TRUE(err1.is_good());
 
-    // Write new results for conv_dgrad (different op)
     std::vector<AutotuneResult> results2;
     results2.push_back(makeResult("HIPBLASLT_ENGINE", 2.0f, true, 0));
 
@@ -669,7 +656,6 @@ TEST(TestAutotuneFileWriter, AppendToExistingFile)
         tmpFile.path, config_op::CONV_DGRAD, results2, false, dims2, {});
     ASSERT_TRUE(err2.is_good());
 
-    // Both entries should be in the file
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
@@ -682,7 +668,6 @@ TEST(TestAutotuneFileWriter, ReplaceMatchingEntryWithSameKnobs)
 {
     const TempFile tmpFile;
 
-    // Write initial result with no knobs
     std::vector<AutotuneResult> results1;
     results1.push_back(makeResult("MIOPEN_ENGINE", 5.0f, true, 0));
 
@@ -691,7 +676,6 @@ TEST(TestAutotuneFileWriter, ReplaceMatchingEntryWithSameKnobs)
         tmpFile.path, config_op::CONV_FPROP, results1, false, dims, {});
     ASSERT_TRUE(err1.is_good());
 
-    // Write updated result for same op + tensors + same (empty) knobs
     std::vector<AutotuneResult> results2;
     results2.push_back(makeResult("HIPBLASLT_ENGINE", 1.0f, true, 0));
 
@@ -699,7 +683,6 @@ TEST(TestAutotuneFileWriter, ReplaceMatchingEntryWithSameKnobs)
         tmpFile.path, config_op::CONV_FPROP, results2, false, dims, {});
     ASSERT_TRUE(err2.is_good());
 
-    // Should have replaced the matching entry (same op + same tensors + same knobs)
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
@@ -711,7 +694,6 @@ TEST(TestAutotuneFileWriter, ReplaceEntriesWithDifferentKnobs)
 {
     const TempFile tmpFile;
 
-    // Write initial result with SPLIT_K=2
     std::vector<AutotuneResult> results1;
     auto r1 = makeResult("MIOPEN_ENGINE", 5.0f, true, 0);
     r1.knobSettings.emplace_back("SPLIT_K", int64_t{2});
@@ -722,7 +704,6 @@ TEST(TestAutotuneFileWriter, ReplaceEntriesWithDifferentKnobs)
         tmpFile.path, config_op::CONV_FPROP, results1, false, dims, {});
     ASSERT_TRUE(err1.is_good());
 
-    // Write new result for same op + tensors but DIFFERENT knobs (SPLIT_K=4)
     std::vector<AutotuneResult> results2;
     auto r2 = makeResult("HIPBLASLT_ENGINE", 1.0f, true, 0);
     r2.knobSettings.emplace_back("SPLIT_K", int64_t{4});
@@ -732,7 +713,6 @@ TEST(TestAutotuneFileWriter, ReplaceEntriesWithDifferentKnobs)
         tmpFile.path, config_op::CONV_FPROP, results2, false, dims, {});
     ASSERT_TRUE(err2.is_good());
 
-    // The old entry should be replaced (matching by op + tensors only)
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
@@ -822,7 +802,6 @@ TEST(TestAutotuneFileWriter, DeleteAllExistingContent)
 {
     const TempFile tmpFile;
 
-    // Write initial results
     std::vector<AutotuneResult> results1;
     results1.push_back(makeResult("MIOPEN_ENGINE", 1.0f, true, 0));
     const std::vector<std::vector<int64_t>> dims1 = {{1, 3, 224, 224}};
@@ -830,7 +809,6 @@ TEST(TestAutotuneFileWriter, DeleteAllExistingContent)
         tmpFile.path, config_op::CONV_FPROP, results1, false, dims1, {});
     ASSERT_TRUE(err1.is_good());
 
-    // Write new results with deleteAllExisting=true
     std::vector<AutotuneResult> results2;
     results2.push_back(makeResult("HIPBLASLT_ENGINE", 2.0f, true, 0));
     const std::vector<std::vector<int64_t>> dims2 = {{8, 64, 56, 56}};
@@ -838,7 +816,6 @@ TEST(TestAutotuneFileWriter, DeleteAllExistingContent)
         tmpFile.path, config_op::CONV_DGRAD, results2, true, dims2, {});
     ASSERT_TRUE(err2.is_good());
 
-    // Only the new results should be in the file
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
@@ -846,13 +823,10 @@ TEST(TestAutotuneFileWriter, DeleteAllExistingContent)
     EXPECT_EQ(json["engine_overrides"][0]["op"], "conv_dgrad");
 }
 
-// --- Round-trip Tests ---
-
 TEST(TestAutotuneFileWriter, RoundTripWriteThenLoad)
 {
     const TempFile tmpFile;
 
-    // Write results with knobs
     std::vector<AutotuneResult> results;
     auto result = makeResult("MIOPEN_ENGINE", 1.0f, true, 0);
     result.knobSettings.emplace_back("TILE_SIZE", int64_t{128});
@@ -864,7 +838,6 @@ TEST(TestAutotuneFileWriter, RoundTripWriteThenLoad)
         tmpFile.path, config_op::CONV_FPROP, results, true, dims, {});
     ASSERT_TRUE(err.is_good());
 
-    // Verify by parsing the JSON directly
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
@@ -875,12 +848,10 @@ TEST(TestAutotuneFileWriter, RoundTripWriteThenLoad)
     EXPECT_EQ(entry["op"], "conv_fprop");
     EXPECT_EQ(entry["engine_name"], "MIOPEN_ENGINE");
 
-    // Verify tensors
     ASSERT_EQ(entry["tensors"].size(), 2u);
     EXPECT_EQ(entry["tensors"][0]["dim"], std::vector<int64_t>({1, 3, 224, 224}));
     EXPECT_EQ(entry["tensors"][1]["dim"], std::vector<int64_t>({64, 3, 7, 7}));
 
-    // Verify knobs round-tripped correctly
     ASSERT_TRUE(entry.contains("autotune_metadata"));
     ASSERT_TRUE(entry["autotune_metadata"].contains("knobs"));
     ASSERT_EQ(entry["autotune_metadata"]["knobs"].size(), 2u);
@@ -909,7 +880,6 @@ TEST(TestAutotuneFileWriter, RoundTripNoKnobs)
 {
     const TempFile tmpFile;
 
-    // Write results without knobs
     std::vector<AutotuneResult> results;
     results.push_back(makeResult("MIOPEN_ENGINE", 1.0f, true, 0));
 
@@ -918,7 +888,6 @@ TEST(TestAutotuneFileWriter, RoundTripNoKnobs)
         tmpFile.path, config_op::CONV_FPROP, results, true, dims, {});
     ASSERT_TRUE(err.is_good());
 
-    // Verify by parsing the JSON directly
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
@@ -933,8 +902,6 @@ TEST(TestAutotuneFileWriter, RoundTripNoKnobs)
     ASSERT_TRUE(entry.contains("autotune_metadata"));
     EXPECT_FALSE(entry["autotune_metadata"].contains("knobs"));
 }
-
-// --- Error handling Tests ---
 
 TEST(TestAutotuneFileWriter, WriteToInvalidPathFails)
 {
@@ -958,7 +925,6 @@ TEST(TestAutotuneFileWriter, WriteNoSucceededResultsIsOk)
 {
     const TempFile tmpFile;
 
-    // All results failed
     std::vector<AutotuneResult> results;
     results.push_back(makeResult("MIOPEN_ENGINE", 0.0f, false, -1));
     const std::vector<std::vector<int64_t>> dims = {{1, 3, 224, 224}};
@@ -966,7 +932,6 @@ TEST(TestAutotuneFileWriter, WriteNoSucceededResultsIsOk)
     const auto err = writeVersionedAutotuneResults(
         tmpFile.path, config_op::CONV_FPROP, results, true, dims, {});
 
-    // Should succeed (no error) but write nothing
     EXPECT_TRUE(err.is_good());
 }
 
@@ -974,7 +939,6 @@ TEST(TestAutotuneFileWriter, HandleCorruptExistingFile)
 {
     const TempFile tmpFile;
 
-    // Write corrupt JSON to the file
     {
         std::ofstream outFile(tmpFile.path);
         outFile << "{ this is not valid json ]}}";
@@ -984,7 +948,6 @@ TEST(TestAutotuneFileWriter, HandleCorruptExistingFile)
     results.push_back(makeResult("MIOPEN_ENGINE"));
     const std::vector<std::vector<int64_t>> dims = {{1, 3, 224, 224}};
 
-    // During write, corrupt file is moved aside; writer starts fresh and returns OK.
     Error err;
     ASSERT_NO_THROW(err = writeVersionedAutotuneResults(
                         tmpFile.path, config_op::CONV_FPROP, results, false, dims, {}));
@@ -1001,13 +964,10 @@ TEST(TestAutotuneFileWriter, HandleCorruptExistingFile)
     EXPECT_EQ(json[config_json::ENGINE_OVERRIDES].size(), 1u);
 }
 
-// --- Non-object existing-file hardening tests ---
-
 TEST(TestAutotuneFileWriter, HandleExistingTopLevelArray)
 {
     const TempFile tmpFile;
 
-    // A valid JSON file whose root is an array, not an object.
     {
         std::ofstream outFile(tmpFile.path);
         outFile << "[]";
@@ -1029,7 +989,6 @@ TEST(TestAutotuneFileWriter, HandleExistingBareScalar)
 {
     const TempFile tmpFile;
 
-    // A valid JSON file whose root is a bare scalar, not an object.
     {
         std::ofstream outFile(tmpFile.path);
         outFile << "42";
@@ -1051,7 +1010,6 @@ TEST(TestAutotuneFileWriter, HandleInvalidJsonDoesNotThrow)
 {
     const TempFile tmpFile;
 
-    // Unparseable content.
     {
         std::ofstream outFile(tmpFile.path);
         outFile << "}{ not json at all";
@@ -1061,7 +1019,6 @@ TEST(TestAutotuneFileWriter, HandleInvalidJsonDoesNotThrow)
     results.push_back(makeResult("MIOPEN_ENGINE"));
     const std::vector<std::vector<int64_t>> dims = {{1, 3, 224, 224}};
 
-    // Must not throw; corrupt file is moved aside; a fresh file is written; OK returned.
     Error err;
     ASSERT_NO_THROW(err = writeVersionedAutotuneResults(
                         tmpFile.path, config_op::CONV_FPROP, results, false, dims, {}));
@@ -1082,7 +1039,6 @@ TEST(TestAutotuneFileWriter, HandleWellFormedObjectPreservesOtherKeys)
 {
     const TempFile tmpFile;
 
-    // A well-formed object with no engine_overrides and an unrelated key.
     {
         std::ofstream outFile(tmpFile.path);
         outFile << R"({"unrelated":true})";
@@ -1101,14 +1057,11 @@ TEST(TestAutotuneFileWriter, HandleWellFormedObjectPreservesOtherKeys)
         << err.get_message();
 }
 
-// --- ran_exhaustive / converged metadata tests ---
-
 TEST(TestAutotuneFileWriter, RanExhaustiveAlwaysWritten)
 {
     const std::vector<std::vector<int64_t>> tensorDims = {{1, 3, 224, 224}};
     const std::vector<std::vector<int64_t>> tensorStrides = {};
 
-    // ranExhaustive = false should be written
     {
         auto result = makeResult("MIOPEN_ENGINE");
         result.ranExhaustive = false;
@@ -1118,7 +1071,6 @@ TEST(TestAutotuneFileWriter, RanExhaustiveAlwaysWritten)
         EXPECT_FALSE(meta["ran_exhaustive"].get<bool>());
     }
 
-    // ranExhaustive = true should be written
     {
         auto result = makeResult("MIOPEN_ENGINE");
         result.ranExhaustive = true;
@@ -1134,7 +1086,6 @@ TEST(TestAutotuneFileWriter, ConvergedOnlyForRunUntilStable)
     const std::vector<std::vector<int64_t>> tensorDims = {{1, 3, 224, 224}};
     const std::vector<std::vector<int64_t>> tensorStrides = {};
 
-    // FIXED_AVERAGE: converged should NOT be present
     {
         auto result = makeResult("MIOPEN_ENGINE");
         result.strategyUsed = AutotuneStrategy::FIXED_AVERAGE;
@@ -1144,7 +1095,6 @@ TEST(TestAutotuneFileWriter, ConvergedOnlyForRunUntilStable)
         EXPECT_FALSE(meta.contains("converged"));
     }
 
-    // RUN_UNTIL_STABLE with converged=true: converged should be present
     {
         auto result = makeResult("MIOPEN_ENGINE");
         result.strategyUsed = AutotuneStrategy::RUN_UNTIL_STABLE;
@@ -1155,7 +1105,6 @@ TEST(TestAutotuneFileWriter, ConvergedOnlyForRunUntilStable)
         EXPECT_TRUE(meta["converged"].get<bool>());
     }
 
-    // RUN_UNTIL_STABLE with converged=false: converged should be present
     {
         auto result = makeResult("MIOPEN_ENGINE");
         result.strategyUsed = AutotuneStrategy::RUN_UNTIL_STABLE;
@@ -1171,22 +1120,19 @@ TEST(TestAutotuneFileWriter, BuildOverrideEntryWithEmptyStrides)
 {
     const auto result = makeResult("MIOPEN_ENGINE");
     const std::vector<std::vector<int64_t>> tensorDims = {{1, 3, 224, 224}};
-    const std::vector<std::vector<int64_t>> tensorStrides = {}; // No strides
+    const std::vector<std::vector<int64_t>> tensorStrides = {};
 
     auto entry = buildOverrideEntry(result, "conv_fprop", tensorDims, tensorStrides);
 
     ASSERT_EQ(entry["tensors"].size(), 1u);
     EXPECT_EQ(entry["tensors"][0]["dim"], std::vector<int64_t>({1, 3, 224, 224}));
-    EXPECT_FALSE(entry["tensors"][0].contains("stride")); // No strides provided
+    EXPECT_FALSE(entry["tensors"][0].contains("stride"));
 }
-
-// --- Rank-0-only write behavior tests ---
 
 TEST(TestAutotuneFileWriter, WritesOnlyRank0Winner)
 {
     const TempFile tmpFile;
 
-    // Create 3 succeeded results with different ranks (pre-sorted by rank)
     std::vector<AutotuneResult> results;
     results.push_back(makeResult("FAST_ENGINE", 0.5f, true, 0));
     results.push_back(makeResult("MEDIUM_ENGINE", 1.5f, true, 1));
@@ -1202,7 +1148,6 @@ TEST(TestAutotuneFileWriter, WritesOnlyRank0Winner)
     auto json = nlohmann::json::parse(file);
 
     ASSERT_TRUE(json.contains("engine_overrides"));
-    // Only the rank-0 winner should be written
     ASSERT_EQ(json["engine_overrides"].size(), 1u);
     EXPECT_EQ(json["engine_overrides"][0]["engine_name"], "FAST_ENGINE");
     EXPECT_EQ(json["engine_overrides"][0]["autotune_metadata"]["rank"], 0);
@@ -1212,7 +1157,6 @@ TEST(TestAutotuneFileWriter, WritesRank0WinnerSkippingLeadingFailures)
 {
     const TempFile tmpFile;
 
-    // Failed results appear first, then succeeded results
     std::vector<AutotuneResult> results;
     results.push_back(makeResult("BROKEN_ENGINE_A", 0.0f, false, -1));
     results.push_back(makeResult("BROKEN_ENGINE_B", 0.0f, false, -1));
@@ -1229,7 +1173,6 @@ TEST(TestAutotuneFileWriter, WritesRank0WinnerSkippingLeadingFailures)
     auto json = nlohmann::json::parse(file);
 
     ASSERT_TRUE(json.contains("engine_overrides"));
-    // Only the rank-0 winner should be written (failed results skipped)
     ASSERT_EQ(json["engine_overrides"].size(), 1u);
     EXPECT_EQ(json["engine_overrides"][0]["engine_name"], "WINNER_ENGINE");
     EXPECT_EQ(json["engine_overrides"][0]["autotune_metadata"]["rank"], 0);
@@ -1241,7 +1184,6 @@ TEST(TestAutotuneFileWriter, Rank0WinnerReplacesExistingEntry)
 
     const std::vector<std::vector<int64_t>> dims = {{1, 3, 224, 224}, {64, 3, 7, 7}};
 
-    // Write initial rank-0 winner
     {
         std::vector<AutotuneResult> results;
         results.push_back(makeResult("OLD_WINNER", 2.0f, true, 0));
@@ -1250,7 +1192,6 @@ TEST(TestAutotuneFileWriter, Rank0WinnerReplacesExistingEntry)
         ASSERT_TRUE(err.is_good());
     }
 
-    // Re-autotune with multiple results; rank-0 winner should replace old entry
     {
         std::vector<AutotuneResult> results;
         results.push_back(makeResult("NEW_WINNER", 0.8f, true, 0));
@@ -1263,7 +1204,6 @@ TEST(TestAutotuneFileWriter, Rank0WinnerReplacesExistingEntry)
     std::ifstream file(tmpFile.path);
     auto json = nlohmann::json::parse(file);
 
-    // Only 1 entry: the new rank-0 winner replaced the old one
     ASSERT_EQ(json["engine_overrides"].size(), 1u);
     EXPECT_EQ(json["engine_overrides"][0]["engine_name"], "NEW_WINNER");
     EXPECT_EQ(json["engine_overrides"][0]["autotune_metadata"]["rank"], 0);

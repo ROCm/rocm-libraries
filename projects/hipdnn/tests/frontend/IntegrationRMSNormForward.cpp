@@ -25,10 +25,10 @@ namespace
 
 enum class FailurePoint
 {
-    NONE, // No failure expected
-    VALIDATE, // Expect failure at validate
-    CREATE_EXECUTION_PLAN, // Expect failure at create execution plan
-    EXECUTE // Expect failure at execute
+    NONE,
+    VALIDATE,
+    CREATE_EXECUTION_PLAN,
+    EXECUTE
 };
 
 struct IntegrationTestCase
@@ -74,12 +74,6 @@ struct IntegrationTestCase
     }
 };
 
-// Test class for RMSNorm frontend integration tests.
-// This class runs end-to-end tests to ensure the RMSNorm frontend API works as expected.
-// Notes:
-//        - We are using fake test plugins to simulate different scenarios.
-//        - The tests will validate the graph creation, execution plan building, and execution through the full flow.
-//        - We test both bias and no-bias code paths.
 class IntegrationRMSNormForwardFp32 : public ::testing::TestWithParam<IntegrationTestCase>
 {
 protected:
@@ -99,7 +93,6 @@ protected:
             , biasTensor(Tensor<Intermediate_type>(scaleBiasDims))
             , invRmsTensor(Tensor<Intermediate_type>(invRmsDims))
         {
-            // Initialize with simple constant values
             xTensor.fillWithValue(static_cast<Input_type>(1.0f));
             yTensor.fillWithValue(static_cast<Input_type>(0.0f));
             scaleTensor.fillWithValue(static_cast<Intermediate_type>(1.0f));
@@ -134,7 +127,7 @@ protected:
     {
         std::shared_ptr<TensorAttributes> x;
         std::shared_ptr<TensorAttributes> scale;
-        std::shared_ptr<TensorAttributes> bias; // nullptr when hasBias=false
+        std::shared_ptr<TensorAttributes> bias;
         std::shared_ptr<TensorAttributes> epsilon;
         std::shared_ptr<TensorAttributes> y;
         std::shared_ptr<TensorAttributes> invRms;
@@ -159,13 +152,11 @@ protected:
         int deviceId = 0;
         EXPECT_EQ(hipGetDevice(&deviceId), hipSuccess);
 
-        // Set up plugin path - load specific plugin by absolute path
         const std::array<const char*, 1> paths = {pluginPath.c_str()};
         EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(
                       paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
                   HIPDNN_STATUS_SUCCESS);
 
-        // Create handle
         hipdnnHandle_t handle = nullptr;
         EXPECT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
 
@@ -326,21 +317,17 @@ protected:
     {
         const auto& testCase = GetParam();
 
-        // Setup environment with specified plugin
         _handle = setupEnvironmentWithPlugin(testCase.pluginPath);
 
-        // Create tensor bundle
-        const std::vector<int64_t> dims = {2, 3, 14, 14}; // n=2, c=3, h=14, w=14
+        const std::vector<int64_t> dims = {2, 3, 14, 14};
         SimpleRMSNorm2DTensorBundle<float, float> tensorBundle(dims);
 
-        // Create graph and tensors using the unified function
         auto [graph, tensors] = createRMSNormTestGraphWithUids(testCase.graphName,
                                                                tensorBundle,
                                                                testCase.useManualUids,
                                                                testCase.hasBias,
                                                                testCase.forwardPhase);
 
-        // Verify INFERENCE mode produces nullptr for invRms
         if(testCase.forwardPhase == NormFwdPhase::INFERENCE)
         {
             ASSERT_EQ(tensors.invRms, nullptr) << "INFERENCE mode should not create invRms tensor";
@@ -415,7 +402,6 @@ INSTANTIATE_TEST_SUITE_P(
                             true,
                             false,
                             NormFwdPhase::TRAINING}),
-    // Provide a custom name for each test instance
     [](const ::testing::TestParamInfo<IntegrationTestCase>& info) {
         std::string name = info.param.description;
         std::transform(name.cbegin(), name.cend(), name.begin(), [](char c) {

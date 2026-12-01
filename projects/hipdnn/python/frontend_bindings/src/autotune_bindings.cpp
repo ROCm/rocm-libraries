@@ -23,22 +23,18 @@ using namespace hipdnn_frontend;
 
 void autotuneBindings(nb::module_& m)
 {
-    // Bind TuneMode enum
     nb::enum_<TuneMode>(m, "TuneMode")
         .value("STANDARD", TuneMode::STANDARD)
         .value("EXHAUSTIVE", TuneMode::EXHAUSTIVE);
 
-    // Bind AutotuneStrategy enum
     nb::enum_<AutotuneStrategy>(m, "AutotuneStrategy")
         .value("FIXED_AVERAGE", AutotuneStrategy::FIXED_AVERAGE)
         .value("RUN_UNTIL_STABLE", AutotuneStrategy::RUN_UNTIL_STABLE);
 
-    // Bind PrimingFailurePolicy enum
     nb::enum_<PrimingFailurePolicy>(m, "PrimingFailurePolicy")
         .value("ABORT_ON_PRIMING_FAILURE", PrimingFailurePolicy::ABORT_ON_PRIMING_FAILURE)
         .value("BENCHMARK_UNPRIMED", PrimingFailurePolicy::BENCHMARK_UNPRIMED);
 
-    // Bind AutotuneCacheWriteOutcome enum
     nb::enum_<AutotuneCacheWriteOutcome>(m, "AutotuneCacheWriteOutcome")
         .value("NOT_ATTEMPTED_NO_SUCCESSFUL_ENGINE",
                AutotuneCacheWriteOutcome::NOT_ATTEMPTED_NO_SUCCESSFUL_ENGINE)
@@ -69,7 +65,6 @@ void autotuneBindings(nb::module_& m)
         .def_prop_ro("valid_values", &StringConstraint::getValidValues)
         .def("__repr__", &StringConstraint::toString);
 
-    // Bind KnobSetting: (knob id, value) pair accepted by add_engine()
     nb::class_<KnobSetting>(m, "KnobSetting")
         .def(nb::init<std::string, KnobValueVariant>(), nb::arg("knob_id"), nb::arg("value"))
         .def_prop_ro("knob_id", &KnobSetting::knobId)
@@ -80,7 +75,6 @@ void autotuneBindings(nb::module_& m)
             nb::is_operator())
         .def("__repr__", &KnobSetting::toString);
 
-    // Bind Knob: read-only engine knob description; instances come from the library only
     nb::class_<Knob>(m, "Knob")
         .def_prop_ro("knob_id", &Knob::knobId)
         .def_prop_ro("description", &Knob::description)
@@ -117,7 +111,6 @@ void autotuneBindings(nb::module_& m)
             "knob is unconstrained.")
         .def("__repr__", &Knob::toString);
 
-    // Bind EngineConfigInfo: engine metadata returned by Graph.get_engine_configs()
     nb::class_<EngineConfigInfo>(m, "EngineConfigInfo")
         .def(nb::init<>())
         .def_rw("engine_id", &EngineConfigInfo::engineId)
@@ -126,26 +119,22 @@ void autotuneBindings(nb::module_& m)
         .def_rw("supports_exhaustive", &EngineConfigInfo::supportsExhaustive)
         .def_rw("estimated_workspace_size", &EngineConfigInfo::estimatedWorkspaceSize);
 
-    // Bind EngineVariant: explicit (engine id, knob settings) pair for add_engine_variants()
     nb::class_<EngineVariant>(m, "EngineVariant")
         .def(nb::init<>())
         .def_rw("engine_id", &EngineVariant::engineId)
         .def_rw("knob_settings", &EngineVariant::knobSettings);
 
-    // Bind KnobSweepAxis: one knob axis of an add_engine_sweep() Cartesian product
     nb::class_<KnobSweepAxis>(m, "KnobSweepAxis")
         .def(nb::init<>())
         .def_rw("knob_id", &KnobSweepAxis::knobId)
         .def_rw("values", &KnobSweepAxis::values);
 
-    // Bind EngineSweepSpec: per-engine sweep specification for add_engine_sweep()
     nb::class_<EngineSweepSpec>(m, "EngineSweepSpec")
         .def(nb::init<>())
         .def_rw("engine_id", &EngineSweepSpec::engineId)
         .def_rw("axes", &EngineSweepSpec::axes)
         .def_rw("fixed_settings", &EngineSweepSpec::fixedSettings);
 
-    // Bind AutotuneConfig: tuning knobs for Graph.autotune()
     nb::class_<AutotuneConfig>(
         m,
         "AutotuneConfig",
@@ -165,7 +154,6 @@ void autotuneBindings(nb::module_& m)
         .def_rw("engine_id_filter", &AutotuneConfig::engineIdFilter)
         .def_rw("priming_failure_policy", &AutotuneConfig::primingFailurePolicy);
 
-    // Bind AutotuneResult: per-candidate benchmarking result produced by Graph.autotune()
     nb::class_<AutotuneResult>(m, "AutotuneResult")
         .def(nb::init<>())
         .def_ro("engine_id", &AutotuneResult::engineId)
@@ -197,7 +185,6 @@ void autotuneBindings(nb::module_& m)
         // different event-submission methods, so callers must not compare them.
         .def_ro("timing_quality", &AutotuneResult::timingQuality);
 
-    // Bind AutotuneStorageConfig: optional JSON heuristic-config output for Graph.autotune()
     nb::class_<AutotuneStorageConfig>(m, "AutotuneStorageConfig")
         .def(nb::init<>())
         .def_rw("file_path", &AutotuneStorageConfig::filePath)

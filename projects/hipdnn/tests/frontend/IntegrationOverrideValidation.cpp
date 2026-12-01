@@ -50,8 +50,6 @@ std::shared_ptr<Graph> createOverridableGraph(const std::string& graphName,
         graphName, declaredDims, declaredStrides, /*overrideShapeEnabled=*/true);
 }
 
-// Bring the shared `compileGraph(graph, handle)` helper into the file's
-// anonymous namespace so existing call sites resolve unqualified.
 using hipdnn_tests::override_test_utils::compileGraph;
 
 /// Common fixture: load the override-implementing fake (so plan creation
@@ -152,11 +150,6 @@ void expectMapRejected(std::shared_ptr<Graph>& graph,
 
 } // namespace
 
-// ============================================================================
-// Override validation integration smoke tests. Detailed rule coverage lives in
-// frontend unit tests for detail/GraphOverrideValidation.hpp.
-// ============================================================================
-
 class IntegrationOverrideValidation : public IntegrationOverrideValidationBase
 {
 };
@@ -239,10 +232,6 @@ TEST_F(IntegrationOverrideValidation, OverrideUidMissingFromVariantPackRejectedB
     EXPECT_EQ(record->whichEntry, TestPluginExecuteEntry::NONE);
 }
 
-// ============================================================================
-// Reject overrides when the graph did not opt in.
-// ============================================================================
-
 class IntegrationOverrideValidationFlagAbsent : public ::testing::Test
 {
 protected:
@@ -286,7 +275,6 @@ TEST_F(IntegrationOverrideValidationFlagAbsent, ArrayFormRejectedWhenFlagAbsent)
 {
     const std::vector<int64_t> dims = {1, 3, 4, 4};
 
-    // Build a graph WITHOUT set_override_shape_enabled.
     auto graph = hipdnn_tests::override_test_utils::buildPointwiseReluGraph(
         "FlagAbsent_Array", dims, /*strides=*/{}, /*overrideShapeEnabled=*/false);
     compileGraph(graph, _handle);
@@ -363,10 +351,6 @@ TEST_F(IntegrationOverrideValidationFlagAbsent, MapFormRejectedWhenFlagAbsent)
     ASSERT_NE(record, nullptr);
     EXPECT_EQ(record->whichEntry, TestPluginExecuteEntry::NONE);
 }
-
-// ============================================================================
-// Frontend pack/unpack round-trip of `is_override_shape_enabled`.
-// ============================================================================
 
 /// Build a graph with `set_override_shape_enabled(true)`, serialize,
 /// deserialize, and assert the flag survived.

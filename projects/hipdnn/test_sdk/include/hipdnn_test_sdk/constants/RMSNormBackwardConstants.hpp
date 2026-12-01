@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard RMSNormBackward constants for testing get/set of valid operations.
-// These represent "any valid rmsnormbackward" — specific values are not significant.
-
 constexpr int64_t K_RMSNORMBACKWARD_TENSOR_DY_UID = 70;
 constexpr std::array<int64_t, 4> K_RMSNORMBACKWARD_TENSOR_DY_DIMS = {1, 64, 32, 32};
 constexpr std::array<int64_t, 4> K_RMSNORMBACKWARD_TENSOR_DY_STRIDES = {65536, 1024, 32, 1};

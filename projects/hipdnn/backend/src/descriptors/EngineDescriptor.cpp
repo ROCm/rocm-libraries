@@ -398,7 +398,6 @@ void EngineDescriptor::getKnobInfo(hipdnnBackendAttributeType_t attributeType,
 
     const auto knobCount = static_cast<int64_t>(_knobSerializedBuffers.size());
 
-    // If requestedElementCount is 0, just return the count
     if(requestedElementCount == 0)
     {
         if(elementCount != nullptr)
@@ -412,7 +411,6 @@ void EngineDescriptor::getKnobInfo(hipdnnBackendAttributeType_t attributeType,
                   HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
                   "EngineDescriptor failed to get knob info: Null pointer.");
 
-    // Fill the output array with hipdnnBackendFlatbufferData_t structs
     auto* outputArray = static_cast<hipdnnBackendFlatbufferData_t*>(arrayOfElements);
     const auto elementsToReturn = std::min(requestedElementCount, knobCount);
 

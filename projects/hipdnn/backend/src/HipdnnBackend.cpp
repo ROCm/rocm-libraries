@@ -590,7 +590,6 @@ HIPDNN_BACKEND_EXPORT void hipdnnGetLastErrorString(char* message, size_t maxSiz
         hipdnn_data_sdk::utilities::copyMaxSizeWithNullTerminator(
             message, hipdnn_backend::LastErrorManager::getLastError(), maxSize);
 
-        // Clear the error after retrieval
         hipdnn_backend::LastErrorManager::clearLastError();
 
         LOG_API_SUCCESS(apiName, "set_error_message={:p}", static_cast<void*>(message));
@@ -738,7 +737,6 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
 
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendSetGlobalLogLevel_ext(hipdnnSeverity_t level)
 {
-    // Validate log level
     if(level != HIPDNN_SEV_INFO && level != HIPDNN_SEV_WARN && level != HIPDNN_SEV_ERROR
        && level != HIPDNN_SEV_FATAL && level != HIPDNN_SEV_OFF)
     {
@@ -1006,7 +1004,6 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetHeuristicPolicyInfo_ext(hipdnnHand
         const size_t requiredPluginVersionLen = info.pluginVersion.size() + 1;
         const size_t requiredApiVersionLen = info.apiVersion.size() + 1;
 
-        // Query mode: return required sizes
         if(policyName == nullptr || pluginName == nullptr || pluginVersion == nullptr
            || apiVersion == nullptr)
         {
@@ -1017,7 +1014,6 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetHeuristicPolicyInfo_ext(hipdnnHand
             return;
         }
 
-        // Retrieve mode: check buffer sizes
         if(*policyNameLen < requiredPolicyNameLen || *pluginNameLen < requiredPluginNameLen
            || *pluginVersionLen < requiredPluginVersionLen
            || *apiVersionLen < requiredApiVersionLen)

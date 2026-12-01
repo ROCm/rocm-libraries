@@ -106,7 +106,6 @@ public:
             {
             }
 
-            // Track maximum magnitudes
             double currentMaxRef = maxRefMagnitude.load(std::memory_order_relaxed);
             const double absRefValue = fabs(refValue);
             while(absRefValue > currentMaxRef
@@ -157,7 +156,6 @@ private:
     {
         using hipdnn_data_sdk::types::max;
         using hipdnn_data_sdk::types::sqrt;
-        // Find the maximum magnitude between reference and implementation
         const double maxMagnitude
             = max(max(maxRefMagnitude, maxImplMagnitude), std::numeric_limits<double>::min());
 
@@ -174,7 +172,6 @@ private:
         return relativeRmsError <= _relativeTolerance;
     }
 
-    // Tolerance for comparison
     double _relativeTolerance;
 };
 

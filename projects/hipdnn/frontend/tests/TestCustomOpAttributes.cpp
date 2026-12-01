@@ -106,7 +106,6 @@ TEST(TestCustomOpAttributes, FillFromContext)
     EXPECT_EQ(err.code, ErrorCode::OK);
     EXPECT_EQ(attr.get_compute_data_type(), DataType::FLOAT);
 
-    // Tensors should have their data_type filled from graph context
     EXPECT_EQ(inputA->get_data_type(), DataType::HALF);
     EXPECT_EQ(output->get_data_type(), DataType::HALF);
 }

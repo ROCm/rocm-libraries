@@ -84,13 +84,12 @@ class OpOverride:
         # is never evicted. Fine for a bring-up tool whose shape set is bounded,
         # but a very-many-shapes, long-running process would accumulate memory.
         self._graph_cache = {}
-        self._nope_cache = {}  # graph-key -> reason, for shapes the engine rejects
-        self._census = {}  # census-key -> {"aot": int, "native": int, **extras}
-        self._fallbacks = {}  # reason -> count (the "gaps" tally)
-        self._last_engine = None  # winning engine name from the last _cached_graph
-        self.state = None  # bootstrap.State, set on install()
+        self._nope_cache = {}
+        self._census = {}
+        self._fallbacks = {}
+        self._last_engine = None
+        self.state = None
 
-    # -- convenience --------------------------------------------------------
     @property
     def installed(self) -> bool:
         return self._installed
@@ -103,11 +102,9 @@ class OpOverride:
         name = getattr(dtype, "__name__", None) or str(dtype)
         if name.startswith("torch."):
             name = name[len("torch.") :]
-        # float32->f32, float16->f16, bfloat16->bf16, float8_e4m3fn->f8_e4m3fn
         name = name.replace("bfloat", "bf").replace("float", "f")
         return name
 
-    # -- graph build / execute (shared across every op) ---------------------
     def _cached_graph(self, key, build, describe):
         """Return a cached ``{"graph", "ws"}`` for ``key``; on a miss, call
         ``build()`` (subclass returns a wired-but-unbuilt ``Graph``), run the
@@ -160,14 +157,10 @@ class OpOverride:
                 raise NotApplicable(f"no engine applicable for {describe}")
 
             if st.select_mode == "default":
-                # Hand the graph to hipDNN and let it select across every loaded
-                # engine. The backend Config policy (HIPDNN_HEUR_CONFIG_PATH)
-                # participates here, so a rule file can decide the engine per
-                # graph/shape without any code change.
                 err = g.create_execution_plans([st.hipdnn.HeuristicMode.FALLBACK])
                 if err.is_bad():
                     raise NotApplicable(f"create_execution_plans: {err.get_message()}")
-            else:  # force: pin the configured engine, bypassing ranking
+            else:
                 if st.engine_id not in ranked:
                     raise NotApplicable(
                         f"{st.engine_name} not applicable for {describe}"
@@ -185,7 +178,6 @@ class OpOverride:
             if err.is_bad():
                 raise NotApplicable(f"build_plans: {err.get_message()}")
 
-            # Ground-truth winner of the (built) plan -- the engine that will run.
             try:
                 engine = _engine_name(st.hipdnn, g.get_execution_plan_engine_id())
             except Exception:  # noqa: BLE001 -- fall back to the pinned name
@@ -212,7 +204,6 @@ class OpOverride:
         if err.is_bad():
             raise NotApplicable(f"execute: {err.get_message()}")
 
-    # -- census + fallback logging ------------------------------------------
     def _row(self, key) -> dict:
         return self._census.setdefault(key, {"aot": 0, "native": 0})
 
@@ -237,7 +228,6 @@ class OpOverride:
         self._fallbacks[reason] = self._fallbacks.get(reason, 0) + 1
         log.log(level, "%s -> native fallback [%s]: %s", self.op_name, key, reason)
 
-    # -- install / uninstall ------------------------------------------------
     def install(self) -> None:
         if self._installed:
             return
@@ -261,7 +251,6 @@ class OpOverride:
     def _call(self, real, *args, **kwargs):
         raise NotImplementedError
 
-    # -- reporting ----------------------------------------------------------
     def reset(self) -> None:
         self._census.clear()
         self._fallbacks.clear()

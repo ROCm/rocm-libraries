@@ -45,7 +45,6 @@ inline std::vector<size_t> performTopologicalSort(const GraphStructure& structur
     std::vector<size_t> topologicalOrder;
     std::vector<int> inDegrees = computeInDegrees(structure);
 
-    // Find all source nodes (in-degree 0)
     for(size_t i = 0; i < nodeCount; ++i)
     {
         if(inDegrees[i] == 0)
@@ -54,7 +53,6 @@ inline std::vector<size_t> performTopologicalSort(const GraphStructure& structur
         }
     }
 
-    // Process nodes in topological order
     while(!zeroInDegree.empty())
     {
         const size_t current = zeroInDegree.front();
@@ -83,7 +81,6 @@ inline int countConnectedComponents(const GraphStructure& structure)
         return 0;
     }
 
-    // Build undirected version of the graph for connectivity checking
     std::vector<std::vector<size_t>> undirectedGraph(nodeCount);
     for(size_t i = 0; i < nodeCount; ++i)
     {
@@ -94,7 +91,6 @@ inline int countConnectedComponents(const GraphStructure& structure)
         }
     }
 
-    // DFS to find connected components
     std::unordered_set<size_t> visited;
     int componentCount = 0;
 
@@ -141,18 +137,15 @@ inline bool detectCycle(const std::vector<size_t>& topologicalOrder,
 
     if(topologicalOrder.size() == nodeCount)
     {
-        //No cycle detected
         return false;
     }
 
     HIPDNN_FE_LOG_ERROR("Graph contains a cycle - not a DAG. Processed "
                         << topologicalOrder.size() << "/" << nodeCount << " nodes");
 
-    // Log which nodes are part of the cycle
     std::vector<size_t> cycleNodes;
     std::vector<int> inDegrees = computeInDegrees(structure);
 
-    // Recalculate which nodes weren't processed
     for(const auto processed : topologicalOrder)
     {
         for(const auto neighbor : structure.adjacencyList[processed])

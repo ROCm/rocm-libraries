@@ -42,7 +42,6 @@ public:
         return 1;
     }
 
-    // Override executeGraph to simulate execution failure
     void executeGraph() const override
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
@@ -50,7 +49,6 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<ExecuteFailsPlugin>());

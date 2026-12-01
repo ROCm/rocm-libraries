@@ -38,8 +38,6 @@ class _ActivationOverride(OpOverride):
         raise NotImplementedError
 
     def _gate(self, input):
-        # Structural preconditions only: a device pointer to execute against and a
-        # dtype the graph builder can map. No shape/size gating -- build and submit.
         if not input.is_cuda:
             return False, "input not on cuda"
         if input.dtype not in self.state.dtype_map:
@@ -87,12 +85,11 @@ class _ActivationOverride(OpOverride):
             return native()
 
         mode = self._mode(**mode_kwargs)
-        if isinstance(mode, str):  # unsupported variant -> native, with a reason
+        if isinstance(mode, str):
             self.note_native(key, mode)
             return native()
 
         try:
-            # Build at the input's actual dims/strides; output mirrors its layout.
             y = torch.empty_like(input)
             entry = self._cached_graph(
                 # str(mode), not int(mode): the bound PointwiseMode enum isn't
@@ -110,7 +107,7 @@ class _ActivationOverride(OpOverride):
             )
             self.note_aot(key)
             return y
-        except NotApplicable as na:  # engine can't serve this shape -> native
+        except NotApplicable as na:
             self.note_native(key, str(na))
             return native()
         except (
@@ -137,10 +134,9 @@ class GeluOverride(_ActivationOverride):
 
     def _mode(self, approximate="none"):
         pm = self.state.hipdnn.PointwiseMode
-        # Both flavours are representable; hipDNN decides if an engine serves them.
         if approximate == "tanh":
             return pm.GELU_APPROX_TANH_FWD
-        return pm.GELU_FWD  # exact erf GELU
+        return pm.GELU_FWD
 
     def _call(self, real, input, approximate="none"):
         return self._run(

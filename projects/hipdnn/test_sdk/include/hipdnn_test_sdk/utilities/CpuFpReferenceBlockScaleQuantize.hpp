@@ -13,7 +13,6 @@ namespace hipdnn_test_sdk::utilities
 class CpuFpReferenceBlockScaleQuantize
 {
 public:
-    // ============================================================================
     //  Supported data types for block scale quantization:
     //
     //  Input (X) / Output (Y) types:
@@ -27,7 +26,6 @@ public:
     //
     //  Compute type:
     //      FP32, FP64
-    // ============================================================================
     template <typename T>
     static constexpr auto IS_VALID_IO_TYPE_V
         = std::disjunction_v<std::is_same<T, float>,
@@ -71,7 +69,6 @@ public:
                          int32_t blockSize,
                          std::optional<int64_t> axis = std::nullopt)
     {
-        // Validate allowed data types
         static_assert(IS_VALID_IO_TYPE_V<XDataType>,
                       "BlockScaleQuantize does not support this input data type.");
         static_assert(IS_VALID_IO_TYPE_V<YDataType>,
@@ -101,7 +98,6 @@ public:
             throw std::invalid_argument("BlockScaleQuantize requires a positive block size.");
         }
 
-        // Determine the target axis for block scaling (default to the last dimension)
         const auto targetAxisImpl = axis.value_or(static_cast<int64_t>(xDims.size()) - 1);
         if(targetAxisImpl < 0 || targetAxisImpl >= static_cast<int64_t>(xDims.size()))
         {
@@ -111,8 +107,6 @@ public:
         }
         const auto targetAxis = static_cast<size_t>(targetAxisImpl);
 
-        // Scale dimensions should match the input dimensions, except for the target axis
-        // which should be reduced by blockSize
         std::vector<int64_t> expectedScaleDims = xDims;
         expectedScaleDims[targetAxis] = (xDims[targetAxis] + blockSize - 1) / blockSize;
         if(scaleDims != expectedScaleDims)
@@ -126,13 +120,11 @@ public:
                                         + " and block size " + std::to_string(blockSize) + ".");
         }
 
-        // Limit values for output data type
         const auto maxOutVal = static_cast<double>(std::numeric_limits<YDataType>::max());
         const auto minOutValCompute
             = static_cast<ComputeDataType>(std::numeric_limits<YDataType>::lowest());
         const auto maxOutValCompute = static_cast<ComputeDataType>(maxOutVal);
 
-        // Check for Infs and NaNs in input tensor
         hipdnn_data_sdk::utilities::iterateAlongDimensions(
             xDims, [&](const std::vector<int64_t>& idx) {
                 const auto xVal = static_cast<ComputeDataType>(x.getHostValue(idx));
@@ -147,7 +139,6 @@ public:
             const auto blockStart = scaleIndices[targetAxis] * blockSize;
             const auto blockEnd = std::min(blockStart + blockSize, xDims[targetAxis]);
 
-            // Find maximum absolute value in the block
             auto maxAbsVal = static_cast<ComputeDataType>(0.0);
             auto elementIndices = scaleIndices;
             for(int64_t i = blockStart; i < blockEnd; ++i)
@@ -162,7 +153,6 @@ public:
                 = quantizeRoundUp<ScaleDataType>(static_cast<double>(maxAbsVal) / maxOutVal);
             scale.setHostValue(scaleVal, scaleIndices);
 
-            // Quantize each element in the block
             const auto scaleValCompute = static_cast<ComputeDataType>(scaleVal);
             for(int64_t i = blockStart; i < blockEnd; ++i)
             {
@@ -245,7 +235,6 @@ private:
 
         if(static_cast<double>(rounded) < val)
         {
-            // Increment the value by one ULP to round up
             if(rounded.data < std::numeric_limits<T>::max().data)
             {
                 rounded = T::from_bits(static_cast<decltype(rounded.data)>(rounded.data + 1));

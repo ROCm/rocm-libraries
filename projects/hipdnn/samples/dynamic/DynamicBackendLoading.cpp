@@ -28,13 +28,13 @@ int main()
     {
         RETURN_SUCCESS_IF_NO_DEVICE();
 
-        constexpr int64_t N = 2; // Batch size
-        constexpr int64_t C = 4; // Input channels
-        constexpr int64_t H = 8; // Height
-        constexpr int64_t W = 8; // Width
-        constexpr int64_t K = 3; // Output channels
-        constexpr int64_t R = 1; // Filter height
-        constexpr int64_t S = 1; // Filter width
+        constexpr int64_t N = 2;
+        constexpr int64_t C = 4;
+        constexpr int64_t H = 8;
+        constexpr int64_t W = 8;
+        constexpr int64_t K = 3;
+        constexpr int64_t R = 1;
+        constexpr int64_t S = 1;
 
         // Creating the handle instantiates HipdnnDynamicBackendWrapper and
         // opens libhipdnn_backend at runtime.

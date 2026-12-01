@@ -30,7 +30,6 @@ std::optional<std::filesystem::path> decoratedLibraryPath(const std::filesystem:
 SharedLibrary::SharedLibrary()
     : _libraryHandle(nullptr)
 {
-    // Default constructor does nothing
 }
 
 SharedLibrary::SharedLibrary(const std::filesystem::path& libraryPath)
@@ -56,10 +55,8 @@ SharedLibrary& SharedLibrary::operator=(SharedLibrary&& other) noexcept
 {
     if(this != &other)
     {
-        // Release current resources
         unload();
 
-        // Transfer ownership
         _libraryHandle = other._libraryHandle;
         _libraryPath = std::move(other._libraryPath);
         other._libraryHandle = nullptr;
@@ -80,7 +77,6 @@ void SharedLibrary::load(const std::filesystem::path& libraryPath)
 
     auto modifiedLibraryPath = libraryPath;
 
-    // Check file extension and add prefix/suffix if needed
     if(const auto decoratedPath = detail::decoratedLibraryPath(modifiedLibraryPath))
     {
         modifiedLibraryPath = *decoratedPath;

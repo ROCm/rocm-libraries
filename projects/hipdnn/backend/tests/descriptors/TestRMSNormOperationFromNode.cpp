@@ -26,10 +26,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// RMSNormOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestRMSNormOperationFromNode : public ::testing::Test
 {
 protected:
@@ -102,8 +98,6 @@ protected:
         return node;
     }
 
-    // Verifies that a packed tensor descriptor (retrieved via getAttribute) has the
-    // expected UID, data_type, dimensions, and strides.
     static void verifyTensorDescriptor(hipdnnBackendDescriptor_t tensorDesc,
                                        int64_t expectedUid,
                                        hipdnnDataType_t expectedDataType,
@@ -165,12 +159,9 @@ TEST_F(TestRMSNormOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -179,7 +170,6 @@ TEST_F(TestRMSNormOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<RMSNormOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_RMSNORM_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().scale_tensor_uid, K_RMSNORM_TENSOR_SCALE_UID);
     EXPECT_EQ(desc->getData().epsilon_tensor_uid, K_RMSNORM_TENSOR_EPSILON_UID);
@@ -339,12 +329,10 @@ TEST_F(TestRMSNormOperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
     EXPECT_NE(desc->getXDesc(), nullptr);
     EXPECT_NE(desc->getScaleDesc(), nullptr);
     EXPECT_NE(desc->getEpsilonDesc(), nullptr);
     EXPECT_NE(desc->getYDesc(), nullptr);
-    // Optional tensor getters are null
     EXPECT_EQ(desc->getBiasDesc(), nullptr);
     EXPECT_EQ(desc->getInvRmsDesc(), nullptr);
 }
@@ -408,14 +396,12 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = RMSNormOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_RMSNORM_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify forward_phase
     hipdnnNormFwdPhase_t forwardPhase = {};
     int64_t forwardPhaseCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_FWD_PHASE_EXT,
@@ -425,7 +411,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                        &forwardPhase);
     ASSERT_EQ(forwardPhase, HIPDNN_NORM_FWD_TRAINING);
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_X_EXT,
@@ -441,7 +426,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_RMSNORM_TENSOR_X_DIMS),
                            toVec(K_RMSNORM_TENSOR_X_STRIDES));
 
-    // Verify scale tensor
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_SCALE_EXT,
@@ -457,7 +441,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_RMSNORM_TENSOR_SCALE_DIMS),
                            toVec(K_RMSNORM_TENSOR_SCALE_STRIDES));
 
-    // Verify epsilon tensor
     hipdnn_backend::ScopedDescriptor epsilonScoped;
     int64_t epsilonCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_EPSILON_EXT,
@@ -473,7 +456,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_RMSNORM_TENSOR_EPSILON_DIMS),
                            toVec(K_RMSNORM_TENSOR_EPSILON_STRIDES));
 
-    // Verify y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_Y_EXT,
@@ -489,7 +471,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_RMSNORM_TENSOR_Y_DIMS),
                            toVec(K_RMSNORM_TENSOR_Y_STRIDES));
 
-    // Verify bias tensor (optional)
     hipdnn_backend::ScopedDescriptor biasScoped;
     int64_t biasCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_BIAS_EXT,
@@ -505,7 +486,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_RMSNORM_TENSOR_BIAS_DIMS),
                            toVec(K_RMSNORM_TENSOR_BIAS_STRIDES));
 
-    // Verify inv_rms tensor (optional)
     hipdnn_backend::ScopedDescriptor invRmsScoped;
     int64_t invRmsCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_RMSNORM_INV_RMS_EXT,
@@ -521,7 +501,6 @@ TEST_F(TestRMSNormOperationFromNode, GetAttributeWorksAfterFromNode)
                            toVec(K_RMSNORM_TENSOR_INV_RMS_DIMS),
                            toVec(K_RMSNORM_TENSOR_INV_RMS_STRIDES));
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

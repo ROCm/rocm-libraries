@@ -38,10 +38,6 @@ from tests.helpers import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Task 2B.1: Happy path -- load all 10 configs without error
-# ---------------------------------------------------------------------------
-
 from tests.helpers import ALL_CONFIG_NAMES
 
 
@@ -186,11 +182,6 @@ class TestLoadBatchnorm:
 
     def test_has_tensor_array_fields(self, batchnorm_config):
         assert batchnorm_config.has_tensor_array_fields is True
-
-
-# ---------------------------------------------------------------------------
-# Task 2B.2: Field parsing verification
-# ---------------------------------------------------------------------------
 
 
 class TestTensorFieldParsing:
@@ -480,11 +471,6 @@ class TestTestDataParsing:
             _validate_config(config)
 
 
-# ---------------------------------------------------------------------------
-# Task 2B.3: _parse_frontend_config() and _parse_frontend_tensors()
-# ---------------------------------------------------------------------------
-
-
 class TestParseFrontendConfig:
     """Test _parse_frontend_config() edge cases."""
 
@@ -593,11 +579,6 @@ class TestParseFrontendTensors:
         assert result == []
 
 
-# ---------------------------------------------------------------------------
-# Task 2B.4: _parse_enum_def()
-# ---------------------------------------------------------------------------
-
-
 class TestParseEnumDef:
     """Test _parse_enum_def() behavior."""
 
@@ -661,11 +642,6 @@ class TestParseEnumDef:
         assert result.values[0].sdk_name == ""
         assert result.values[0].frontend_name == ""
         assert result.values[0].frontend_value is None
-
-
-# ---------------------------------------------------------------------------
-# Task 2B.5: _parse_infer_properties() and _parse_validation()
-# ---------------------------------------------------------------------------
 
 
 class TestParseInferProperties:
@@ -765,11 +741,6 @@ class TestParseValidation:
         assert "dim_consistency_checks" in msg
         assert "custom_checks" in msg
         assert "TestOp" in msg
-
-
-# ---------------------------------------------------------------------------
-# Task 2B.6: _validate_config() error paths (6 rules)
-# ---------------------------------------------------------------------------
 
 
 class TestValidateConfigErrors:
@@ -940,8 +911,6 @@ class TestValidateConfigWarnings:
         # Should not raise.
         _reject_deprecated_keys(op)
 
-    # --- Phase 0.3: mode_sentinel auto-detect warning ---
-
     def test_mode_field_no_sentinel_emits_auto_default_warning(self, capsys):
         """A mode field whose enum_def has no sentinel and no mode_sentinel set
         triggers a one-line auto-default warning so the author can opt into
@@ -1000,8 +969,6 @@ class TestValidateConfigWarnings:
         _validate_config(config)
         captured = capsys.readouterr()
         assert "auto-defaulted to mode_sentinel" not in captured.err
-
-    # --- C5 restoration: tensor_fields[].frontend_getter is honored again ---
 
     @pytest.mark.parametrize(
         "raw,expected",
@@ -1077,8 +1044,6 @@ operation:
         # and validation.dim_consistency_checks remain hard-rejected.
         _reject_deprecated_keys(op)
 
-    # --- C5: tensor_field → frontend resolution hard-rejection ---
-
     def test_unresolved_tensor_field_raises(self):
         """A tensor_field that doesn't match any frontend input/output and
         carries no ``frontend_getter`` override raises a ``ConfigError``
@@ -1145,11 +1110,6 @@ operation:
         _validate_config(config)
         err = capsys.readouterr().err
         assert "no matching frontend input/output" not in err
-
-
-# ---------------------------------------------------------------------------
-# Task 2B.7: validate_for_mode()
-# ---------------------------------------------------------------------------
 
 
 class TestValidateForMode:
@@ -1255,11 +1215,6 @@ class TestValidateForMode:
         validate_for_mode(config, "frontend")
 
 
-# ---------------------------------------------------------------------------
-# Task 2B.8: Error paths -- load_config()
-# ---------------------------------------------------------------------------
-
-
 class TestLoadConfigErrors:
     """Test load_config() error handling."""
 
@@ -1286,7 +1241,6 @@ class TestLoadConfigErrors:
         yaml_content = "operation:\n"
         for k, v in fields.items():
             yaml_content += f'  {k}: "{v}"\n'
-        # Add minimal required data to avoid other errors
         yaml_content += "  has_compute_data_type: false\n"
         config_file = tmp_path / "bad.yaml"
         config_file.write_text(yaml_content)

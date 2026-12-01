@@ -137,13 +137,11 @@ fi
 
 git_c() { git -C "$REPO" "$@"; }
 
-# Validate that the repo path is a git repository.
 if ! git_c rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "ERROR: not a git repository: $REPO" >&2
   exit 1
 fi
 
-# --- Resolve release ref -----------------------------------------------------
 if [[ -z "$RELEASE_REF" ]]; then
   RELEASE_REF=$(git_c for-each-ref --format='%(refname:short)' \
       'refs/remotes/origin/release/therock-*' \
@@ -154,7 +152,6 @@ if [[ -z "$RELEASE_REF" ]]; then
   fi
 fi
 
-# Validate refs exist.
 for ref in "$RELEASE_REF" "$TARGET_REF"; do
   if ! git_c rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then
     echo "ERROR: ref not found: $ref" >&2
@@ -167,7 +164,6 @@ echo "Release: $RELEASE_REF ($(git_c rev-parse --short "$RELEASE_REF"))"
 echo "Target:  $TARGET_REF ($(git_c rev-parse --short "$TARGET_REF"))"
 echo
 
-# --- Discover component version.json files -----------------------------------
 mapfile -t VERSION_FILES < <(
   git_c ls-files 'projects/hipdnn/**/version.json' 'dnn-providers/**/version.json' \
     | sort
@@ -265,7 +261,6 @@ resolve_level() {
   echo "$DEFAULT_LEVEL"
 }
 
-# --- --diff: show the drift diff for one component, then exit ----------------
 if [[ -n "$DIFF_COMPONENT" ]]; then
   want="${DIFF_COMPONENT%/}"
   match_vf=""
@@ -286,7 +281,6 @@ if [[ -n "$DIFF_COMPONENT" ]]; then
   exit 0
 fi
 
-# --- Per-component drift analysis -------------------------------------------
 # Populates the global arrays BUMP_FILES / BUMP_LEVELS (NEEDS BUMP components)
 # and sets NEEDS_BUMP_COUNT. Reads current versions from the working tree so a
 # re-run after --apply reflects the just-written bumps.
@@ -375,7 +369,6 @@ fi
 
 echo "$NEEDS_BUMP_COUNT component(s) NEED a version bump."
 
-# --- Apply bumps (opt-in) ----------------------------------------------------
 if ! $APPLY; then
   echo "(dry run - pass --apply, or --major/--minor/--patch, to write these bumps)"
   $CHECK && exit 1

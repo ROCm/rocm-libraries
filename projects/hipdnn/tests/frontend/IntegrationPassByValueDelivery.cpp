@@ -255,7 +255,6 @@ TEST_F(IntegrationPassByValueDelivery, MissingRuntimeScalarFailsExecute)
         << "No scalar should have been recorded once resolution failed";
 }
 
-// ============================================================================
 // Frontend lift round-trip: proves a runtime pass-by-value tensor's
 // classification survives the REAL serialize/deserialize path through the
 // frontend's own reconstruction API, not just the backend C-API descriptor
@@ -267,7 +266,6 @@ TEST_F(IntegrationPassByValueDelivery, MissingRuntimeScalarFailsExecute)
 // reconstructs a new frontend Graph via fromBackendDescriptor() -- the same
 // path a caller exercises with from_compiled_plan_binary(). No handle,
 // plugin, or device is needed since this never executes.
-// ============================================================================
 
 namespace
 {
@@ -279,8 +277,6 @@ class IntegrationPassByValueLiftRoundTrip : public hipdnn_tests::IntegrationTest
 {
 };
 
-// Builds an RMSNorm graph whose epsilon is a pure runtime-user-supplied
-// pass-by-value tensor (set_as_runtime_parameter(): no baked value).
 std::shared_ptr<hipdnn_tests::TestableGraphLifting> buildRuntimeEpsilonGraph()
 {
     const std::vector<int64_t> dims = {2, 3, 8, 8};
@@ -357,7 +353,6 @@ TEST_F(IntegrationPassByValueLiftRoundTrip, PreservesRuntimeClassification)
 TEST_F(IntegrationPassByValueLiftRoundTrip, PreservesCompileTimeConstant)
 {
     const auto graph = buildRuntimeEpsilonGraph();
-    // Overwrite epsilon with a baked compile-time constant instead.
     auto tensorMap = graph->getTensorsByUid();
     ASSERT_NE(tensorMap.count(3), 0u);
     tensorMap[3]->set_value(1e-5f);

@@ -53,14 +53,12 @@ public:
                                         "have the same dimensions.");
         }
 
-        // blockSize entries map to the trailing dimensions of the tensor.
         std::vector<int64_t> effectiveBlockSize(xDims.size(), 1);
         for(size_t i = 0; i < blockSize.size() && i < xDims.size(); ++i)
         {
             effectiveBlockSize[xDims.size() - blockSize.size() + i] = blockSize[i];
         }
 
-        // Validate scale dimensions are consistent with data dims and block size.
         // Scale must have the same rank as x — there is no dim-mapping for broadcast.
         if(scaleDims.size() != xDims.size())
         {
@@ -84,7 +82,6 @@ public:
         }
 
         const auto dequantizeFunc = [&](const std::vector<int64_t>& xIndices) {
-            // Compute scale indices by dividing by block size for blocked dims.
             // Size to scale rank — getIndex() throws if indices.size() > strides().size().
             std::vector<int64_t> scaleIndices(scaleDims.size());
             for(size_t d = 0; d < scaleDims.size(); ++d)
@@ -98,12 +95,10 @@ public:
             ComputeDataType yVal;
             if(isNegativeScale)
             {
-                // Negative scale: Y = X * 2^(-scale_value)
                 yVal = xVal * std::pow(static_cast<ComputeDataType>(2.0), -scaleVal);
             }
             else
             {
-                // Normal scale: Y = X * scale
                 yVal = xVal * scaleVal;
             }
 

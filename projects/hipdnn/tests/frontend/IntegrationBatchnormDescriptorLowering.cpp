@@ -34,15 +34,12 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationBatchnormDescriptorLowering : public IntegrationTestFixture
 {
 };
 
 TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptionals)
 {
-    // Full round-trip with all optional tensors including running stats.
     const auto graph = std::make_shared<TestableGraphLowering>();
     graph->set_name("TestBnFwdGraphAllOptionals")
         .set_io_data_type(DataType::FLOAT)
@@ -104,19 +101,14 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
-    // x, scale, bias, epsilon, y, mean, invVariance,
-    // prevRunMean, prevRunVar, momentum, nextRunMean, nextRunVar = 12 tensors
     ASSERT_EQ(graphT.tensors.size(), 12u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_BATCHNORM_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -124,7 +116,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(xT->dims, toVec(K_BATCHNORM_TENSOR_X_DIMS));
     EXPECT_EQ(xT->strides, toVec(K_BATCHNORM_TENSOR_X_STRIDES));
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_BATCHNORM_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
@@ -132,7 +123,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(scaleT->dims, toVec(K_BATCHNORM_TENSOR_SCALE_DIMS));
     EXPECT_EQ(scaleT->strides, toVec(K_BATCHNORM_TENSOR_SCALE_STRIDES));
 
-    // Verify Bias tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_BIAS_UID), 0u);
     auto* biasT = tensorMap[K_BATCHNORM_TENSOR_BIAS_UID];
     EXPECT_EQ(biasT->name, "Bias");
@@ -140,7 +130,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(biasT->dims, toVec(K_BATCHNORM_TENSOR_SCALE_DIMS));
     EXPECT_EQ(biasT->strides, toVec(K_BATCHNORM_TENSOR_SCALE_STRIDES));
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_BATCHNORM_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
@@ -148,7 +137,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(yT->dims, toVec(K_BATCHNORM_TENSOR_X_DIMS));
     EXPECT_EQ(yT->strides, toVec(K_BATCHNORM_TENSOR_X_STRIDES));
 
-    // Verify Mean tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_MEAN_UID), 0u);
     auto* meanT = tensorMap[K_BATCHNORM_TENSOR_MEAN_UID];
     EXPECT_EQ(meanT->name, "Mean");
@@ -156,7 +144,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_FALSE(meanT->dims.empty());
     EXPECT_FALSE(meanT->strides.empty());
 
-    // Verify InvVariance tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_INV_VARIANCE_UID), 0u);
     auto* invVarT = tensorMap[K_BATCHNORM_TENSOR_INV_VARIANCE_UID];
     EXPECT_EQ(invVarT->name, "InvVariance");
@@ -164,7 +151,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_FALSE(invVarT->dims.empty());
     EXPECT_FALSE(invVarT->strides.empty());
 
-    // Verify PrevRunMean tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_UID), 0u);
     auto* prevRunMeanT = tensorMap[K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_UID];
     EXPECT_EQ(prevRunMeanT->name, "PrevRunMean");
@@ -172,7 +158,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(prevRunMeanT->dims, toVec(K_BATCHNORM_TENSOR_SCALE_DIMS));
     EXPECT_EQ(prevRunMeanT->strides, toVec(K_BATCHNORM_TENSOR_SCALE_STRIDES));
 
-    // Verify PrevRunVar tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_UID), 0u);
     auto* prevRunVarT = tensorMap[K_BATCHNORM_TENSOR_PREV_RUNNING_VARIANCE_UID];
     EXPECT_EQ(prevRunVarT->name, "PrevRunVar");
@@ -180,7 +165,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(prevRunVarT->dims, toVec(K_BATCHNORM_TENSOR_SCALE_DIMS));
     EXPECT_EQ(prevRunVarT->strides, toVec(K_BATCHNORM_TENSOR_SCALE_STRIDES));
 
-    // Verify NextRunMean tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_UID), 0u);
     auto* nextRunMeanT = tensorMap[K_BATCHNORM_TENSOR_NEXT_RUNNING_MEAN_UID];
     EXPECT_EQ(nextRunMeanT->name, "NextRunMean");
@@ -188,7 +172,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_FALSE(nextRunMeanT->dims.empty());
     EXPECT_FALSE(nextRunMeanT->strides.empty());
 
-    // Verify NextRunVar tensor
     ASSERT_NE(tensorMap.count(K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID), 0u);
     auto* nextRunVarT = tensorMap[K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID];
     EXPECT_EQ(nextRunVarT->name, "NextRunVar");
@@ -196,7 +179,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_FALSE(nextRunVarT->dims.empty());
     EXPECT_FALSE(nextRunVarT->strides.empty());
 
-    // -- Verify batchnorm forward operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -211,13 +193,11 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(bnFwd->epsilon_tensor_uid, K_BATCHNORM_TENSOR_EPSILON_UID);
     EXPECT_EQ(bnFwd->y_tensor_uid, K_BATCHNORM_TENSOR_Y_UID);
 
-    // Verify mean and inv_variance are set
     ASSERT_TRUE(bnFwd->mean_tensor_uid.has_value());
     EXPECT_EQ(bnFwd->mean_tensor_uid.value(), K_BATCHNORM_TENSOR_MEAN_UID);
     ASSERT_TRUE(bnFwd->inv_variance_tensor_uid.has_value());
     EXPECT_EQ(bnFwd->inv_variance_tensor_uid.value(), K_BATCHNORM_TENSOR_INV_VARIANCE_UID);
 
-    // Verify running stats are set
     ASSERT_TRUE(bnFwd->prev_running_mean_tensor_uid.has_value());
     EXPECT_EQ(bnFwd->prev_running_mean_tensor_uid.value(),
               K_BATCHNORM_TENSOR_PREV_RUNNING_MEAN_UID);
@@ -233,7 +213,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, BatchnormGraphRoundTripAllOptiona
     EXPECT_EQ(bnFwd->next_running_variance_tensor_uid.value(),
               K_BATCHNORM_TENSOR_NEXT_RUNNING_VARIANCE_UID);
 
-    // No peer stats
     EXPECT_EQ(bnFwd->peer_stats_tensor_uid.size(), 0u);
 }
 
@@ -273,7 +252,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // x, scale, bias, epsilon, y, mean, invVariance = 7 tensors
     ASSERT_EQ(graphT.tensors.size(), 7u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -283,12 +261,10 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
     EXPECT_EQ(uids.size(), 7u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The batchnorm forward operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* bnFwd = graphT.nodes[0]->attributes.AsBatchnormAttributes();
     ASSERT_NE(bnFwd, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(bnFwd->x_tensor_uid) > 0)
         << "X tensor UID " << bnFwd->x_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -305,7 +281,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
         << "Y tensor UID " << bnFwd->y_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Mean and inv_variance should be set with valid UIDs
     ASSERT_TRUE(bnFwd->mean_tensor_uid.has_value());
     EXPECT_TRUE(uids.count(bnFwd->mean_tensor_uid.value()) > 0)
         << "Mean tensor UID " << bnFwd->mean_tensor_uid.value()
@@ -316,7 +291,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
         << bnFwd->inv_variance_tensor_uid.value() // NOLINT(readability-implicit-bool-conversion)
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All seven tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids = {bnFwd->x_tensor_uid,
                                                   bnFwd->scale_tensor_uid,
                                                   bnFwd->bias_tensor_uid,
@@ -330,8 +304,6 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AutoAssignedUidsPreservedInRoundT
 
 TEST_F(IntegrationBatchnormDescriptorLowering, MinimalRequiredOnlyRoundTrip)
 {
-    // Tests the absolute minimum: x, scale, bias, epsilon as inputs -> y, mean, invVar as outputs
-    // No running stats, no peer stats
     const auto graph = std::make_shared<TestableGraphLowering>();
     graph->set_name("MinimalBnFwdGraph")
         .set_io_data_type(DataType::FLOAT)
@@ -376,32 +348,26 @@ TEST_F(IntegrationBatchnormDescriptorLowering, MinimalRequiredOnlyRoundTrip)
     auto* bnFwd = graphT.nodes[0]->attributes.AsBatchnormAttributes();
     ASSERT_NE(bnFwd, nullptr);
 
-    // Required tensors
     EXPECT_EQ(bnFwd->x_tensor_uid, K_BATCHNORM_MINIMAL_TENSOR_X_UID);
     EXPECT_EQ(bnFwd->scale_tensor_uid, K_BATCHNORM_MINIMAL_TENSOR_SCALE_UID);
     EXPECT_EQ(bnFwd->bias_tensor_uid, K_BATCHNORM_MINIMAL_TENSOR_BIAS_UID);
     EXPECT_EQ(bnFwd->epsilon_tensor_uid, K_BATCHNORM_MINIMAL_TENSOR_EPSILON_UID);
     EXPECT_EQ(bnFwd->y_tensor_uid, K_BATCHNORM_MINIMAL_TENSOR_Y_UID);
 
-    // Optional outputs set by the graph's batchnorm() method
     ASSERT_TRUE(bnFwd->mean_tensor_uid.has_value());
     EXPECT_EQ(bnFwd->mean_tensor_uid.value(), K_BATCHNORM_MINIMAL_TENSOR_MEAN_UID);
     ASSERT_TRUE(bnFwd->inv_variance_tensor_uid.has_value());
     EXPECT_EQ(bnFwd->inv_variance_tensor_uid.value(), K_BATCHNORM_MINIMAL_TENSOR_INV_VARIANCE_UID);
 
-    // No running stats
     EXPECT_FALSE(bnFwd->prev_running_mean_tensor_uid.has_value());
     EXPECT_FALSE(bnFwd->prev_running_variance_tensor_uid.has_value());
     EXPECT_FALSE(bnFwd->momentum_tensor_uid.has_value());
     EXPECT_FALSE(bnFwd->next_running_mean_tensor_uid.has_value());
     EXPECT_FALSE(bnFwd->next_running_variance_tensor_uid.has_value());
 
-    // No peer stats
     EXPECT_EQ(bnFwd->peer_stats_tensor_uid.size(), 0u);
 }
 
-// Verifies that broadcastable and relaxed scale/bias shapes accepted by the frontend are
-// successfully lowered and packed into backend descriptors during integration.
 TEST_F(IntegrationBatchnormDescriptorLowering, AcceptsBroadcastableScaleBiasShapesDuringLowering)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -416,11 +382,9 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AcceptsBroadcastableScaleBiasShap
         .set_stride({65536, 1024, 32, 1})
         .set_data_type(DataType::FLOAT);
 
-    // Broadcastable (not full {1,C,1,1})
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_uid(2).set_dim({64}).set_stride({1}).set_data_type(DataType::FLOAT);
 
-    // Must match scale shape
     const auto bias = std::make_shared<TensorAttributes>();
     bias->set_uid(3).set_dim({64}).set_stride({1}).set_data_type(DataType::FLOAT);
 
@@ -434,12 +398,10 @@ TEST_F(IntegrationBatchnormDescriptorLowering, AcceptsBroadcastableScaleBiasShap
 
     y->set_uid(5).set_output(true);
 
-    // Verify lowering succeeds
     auto result = lowerAndDeserialize(*graph, _handle);
 
     ASSERT_EQ(result.nodes.size(), 1u);
 
-    // Verify node type is correct
     auto* bnFwd = result.nodes[0]->attributes.AsBatchnormAttributes();
     ASSERT_NE(bnFwd, nullptr);
 

@@ -28,10 +28,6 @@ void MatmulOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<MatmulOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void MatmulOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                              hipdnnBackendAttributeType_t attributeType,
                                              int64_t elementCount,
@@ -87,10 +83,6 @@ void MatmulOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attrib
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void MatmulOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                              hipdnnBackendAttributeType_t attributeType,
@@ -158,10 +150,6 @@ void MatmulOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attrib
                               "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     MatmulOperationDescriptor::getTensorDescriptors() const

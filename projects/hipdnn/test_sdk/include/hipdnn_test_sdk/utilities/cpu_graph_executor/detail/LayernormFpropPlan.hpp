@@ -91,20 +91,16 @@ public:
         const auto shallowYTensor = createShallowTensor<OutputDataType>(
             _params.yTensor, variantPack.at(_params.yTensor.uid));
 
-        // Extract epsilon from pass-by-value tensor (cast to double)
         const double epsilon
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
 
-        // Scale tensor (required)
         const auto scaleTensor = createShallowTensor<ScaleBiasDataType>(
             _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
 
-        // Bias tensor (required)
         const auto biasTensor = createShallowTensor<ScaleBiasDataType>(
             _params.biasTensor, variantPack.at(_params.biasTensor.uid));
 
-        // Optional mean output tensor
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanInvVarianceDataType>> meanTensor;
         hipdnn_data_sdk::utilities::TensorBase<MeanInvVarianceDataType>* meanPtr = nullptr;
         if(_params.meanTensor.has_value())
@@ -114,7 +110,6 @@ public:
             meanPtr = meanTensor.get();
         }
 
-        // Optional inv_variance output tensor
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanInvVarianceDataType>>
             invVarianceTensor;
         hipdnn_data_sdk::utilities::TensorBase<MeanInvVarianceDataType>* invVariancePtr = nullptr;
@@ -171,7 +166,6 @@ public:
             return false;
         }
 
-        // Check required tensors
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
@@ -183,7 +177,6 @@ public:
         CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleBiasDataTypeEnum);
         CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->bias_tensor_uid(), ScaleBiasDataTypeEnum);
 
-        // Optional mean tensor
         if(nodeAttributes->mean_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid());
@@ -191,7 +184,6 @@ public:
                 tensorMap, nodeAttributes->mean_tensor_uid(), MeanInvVarianceDataTypeEnum);
         }
 
-        // Optional inv_variance tensor
         if(nodeAttributes->inv_variance_tensor_uid().has_value())
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid());

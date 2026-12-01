@@ -101,7 +101,6 @@ public:
         return _sizeBytes;
     }
 
-    // Fill with zeros
     void zeros()
     {
         if(_devicePtr != nullptr)

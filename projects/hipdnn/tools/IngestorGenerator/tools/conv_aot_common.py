@@ -47,11 +47,6 @@ def bind_rocke(rocke_root: Path) -> None:
             sys.path.insert(0, path)
 
 
-# ---------------------------------------------------------------------------
-# Instance lists
-# ---------------------------------------------------------------------------
-
-
 def read_rocke_catalog(direction: str, arch: str = ARCH) -> list:
     """rocKE's own registered instances of ``(arch, direction)``, as dicts, in
     rocKE's on-disk order (a set sorted by label for dgrad, the priority order for
@@ -153,11 +148,6 @@ def write_instances(path: Path, identities: list) -> None:
     path.write_text(f"[\n{body}\n]\n", newline="")
 
 
-# ---------------------------------------------------------------------------
-# Generator config
-# ---------------------------------------------------------------------------
-
-
 def variant(name: str, order: tuple, specs: list) -> dict:
     """One config variant: a shape per spec, each field of ``order`` its metadata."""
     shapes = []
@@ -218,11 +208,6 @@ def dump_config(config: dict, dumper=None) -> str:
     return yaml.dump(
         dict(config, packs=packs), Dumper=_Dumper, sort_keys=False, width=1000
     )
-
-
-# ---------------------------------------------------------------------------
-# Kernel ids
-# ---------------------------------------------------------------------------
 
 
 def kernel_uuid(instance_id: str, engine_name: str, product_engine: str) -> str:

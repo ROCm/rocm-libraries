@@ -14,32 +14,17 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_data_sdk::types;
 using hipdnn_test_sdk::detail::safeTestTypeCast;
 
-// ============================================================================
-// Type Definitions
-// ============================================================================
-
 using DataTypes = ::testing::Types<float, half, bfloat16, double>;
-
-// ============================================================================
-// Test Fixture
-// ============================================================================
 
 template <typename T>
 class CpuFpReferenceBatchnormWithVariance : public ::testing::Test
 {
 protected:
-    // Helper to get parameter type for mixed precision
     using ParamType
         = std::conditional_t<std::is_same_v<T, half> || std::is_same_v<T, bfloat16>, float, T>;
 };
 
 TYPED_TEST_SUITE(CpuFpReferenceBatchnormWithVariance, DataTypes, );
-
-// ============================================================================
-// Section 1: Basic Functionality Tests
-// ============================================================================
-// Tests that batchnorm inference with variance works correctly across
-// different tensor shapes, layouts, and data types.
 
 TYPED_TEST(CpuFpReferenceBatchnormWithVariance, BatchnormFwdInferenceWithVarianceNchw)
 {
@@ -161,7 +146,6 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, ZeroVarianceHandling)
     Tensor<ParamType> meanTensor({1, 1});
     Tensor<ParamType> varianceTensor({1, 1});
 
-    // All input values identical
     inputTensor.setHostValue(safeTestTypeCast<DataType>(3.0), 0, 0, 0, 0);
     inputTensor.setHostValue(safeTestTypeCast<DataType>(3.0), 0, 0, 0, 1);
     inputTensor.setHostValue(safeTestTypeCast<DataType>(3.0), 0, 0, 1, 0);
@@ -170,7 +154,7 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, ZeroVarianceHandling)
     scaleTensor.setHostValue(safeTestTypeCast<ParamType>(2.0), 0, 0);
     biasTensor.setHostValue(safeTestTypeCast<ParamType>(0.5), 0, 0);
     meanTensor.setHostValue(safeTestTypeCast<ParamType>(3.0), 0, 0);
-    varianceTensor.setHostValue(safeTestTypeCast<ParamType>(0.0), 0, 0); // Zero variance
+    varianceTensor.setHostValue(safeTestTypeCast<ParamType>(0.0), 0, 0);
 
     CpuFpReferenceBatchnorm::fwdInferenceWithVariance(
         inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputTensor);
@@ -197,13 +181,11 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp16, ComputeUpscale)
     Tensor<half> meanTensor({1, 1});
     Tensor<half> varianceTensor({1, 1});
 
-    // x = [1, 2, 3, 4]
     inputTensor.setHostValue(half{1.0}, 0, 0, 0, 0);
     inputTensor.setHostValue(half{2.0}, 0, 0, 0, 1);
     inputTensor.setHostValue(half{3.0}, 0, 0, 1, 0);
     inputTensor.setHostValue(half{4.0}, 0, 0, 1, 1);
 
-    // fixed scale and bias parameters (one channel)
     scaleTensor.setHostValue(half{2.0}, 0, 0);
     biasTensor.setHostValue(half{0.5}, 0, 0);
 
@@ -211,12 +193,9 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp16, ComputeUpscale)
     // mean = (1+2+3+4)/4 = 2.5
     // variance = [(-1.5)^2 + (-0.5)^2 + (0.5)^2 + (1.5)^2] / 4 = 5.0 / 4 = 1.25
     // inv_variance = 1 / sqrt(1.25 + 1e-5) = 0.894423613312618
-    //
-    // With variance input, we compute inv_variance from variance internally
     meanTensor.setHostValue(half{2.5}, 0, 0);
     varianceTensor.setHostValue(half{1.25}, 0, 0);
 
-    // output is calculated via a pointwise linear transform on x:
     // y = scale * (x - mean) * inv_variance + bias = 2 * (x - 2.5) * inv_variance + 0.5
     const std::vector<float> expectedOutput
         = {-2.18327084f, -0.39442361f, 1.39442361f, 3.18327084f};
@@ -247,13 +226,11 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceBfp16, ComputeUpscale)
     Tensor<bfloat16> meanTensor({1, 1});
     Tensor<bfloat16> varianceTensor({1, 1});
 
-    // x = [1, 2, 3, 4]
     inputTensor.setHostValue(bfloat16{1.0}, 0, 0, 0, 0);
     inputTensor.setHostValue(bfloat16{2.0}, 0, 0, 0, 1);
     inputTensor.setHostValue(bfloat16{3.0}, 0, 0, 1, 0);
     inputTensor.setHostValue(bfloat16{4.0}, 0, 0, 1, 1);
 
-    // fixed scale and bias parameters (one channel)
     scaleTensor.setHostValue(bfloat16{2.0}, 0, 0);
     biasTensor.setHostValue(bfloat16{0.5}, 0, 0);
 
@@ -261,12 +238,9 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceBfp16, ComputeUpscale)
     // mean = (1+2+3+4)/4 = 2.5
     // variance = [(-1.5)^2 + (-0.5)^2 + (0.5)^2 + (1.5)^2] / 4 = 5.0 / 4 = 1.25
     // inv_variance = 1 / sqrt(1.25 + 1e-5) = 0.894423613312618
-    //
-    // With variance input, we compute inv_variance from variance internally
     meanTensor.setHostValue(bfloat16{2.5}, 0, 0);
     varianceTensor.setHostValue(bfloat16{1.25}, 0, 0);
 
-    // output is calculated via a pointwise linear transform on x:
     // y = scale * (x - mean) * inv_variance + bias = 2 * (x - 2.5) * inv_variance + 0.5
     const std::vector<float> expectedOutput
         = {-2.18327084f, -0.39442361f, 1.39442361f, 3.18327084f};
@@ -287,12 +261,6 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceBfp16, ComputeUpscale)
         static_cast<float>(outputTensor.getHostValue(0, 0, 1, 1)), expectedOutput[3], tolerance);
 }
 
-// ============================================================================
-// Section 2: Epsilon Variation Tests
-// ============================================================================
-// Tests that verify epsilon parameter is handled correctly across all data types.
-// Ensures numerical stability with different epsilon values.
-
 TYPED_TEST(CpuFpReferenceBatchnormWithVariance, CustomEpsilonSmall)
 {
     using DataType = TypeParam;
@@ -306,7 +274,6 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, CustomEpsilonSmall)
     Tensor<ParamType> meanTensor({1, 1});
     Tensor<ParamType> varianceTensor({1, 1});
 
-    // x = [1, 2, 3, 4]
     inputTensor.setHostValue(safeTestTypeCast<DataType>(1.0), 0, 0, 0, 0);
     inputTensor.setHostValue(safeTestTypeCast<DataType>(2.0), 0, 0, 0, 1);
     inputTensor.setHostValue(safeTestTypeCast<DataType>(3.0), 0, 0, 1, 0);
@@ -434,7 +401,6 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, EpsilonProducesDifferentResults)
     CpuFpReferenceBatchnorm::fwdInferenceWithVariance(
         inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputLargeEps, 0.1);
 
-    // Verify that different epsilon values produce measurably different outputs
     bool foundDifference = false;
 
     for(int b = 0; b < 2 && !foundDifference; b++)
@@ -484,11 +450,9 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, NoNaNOrInfProduced)
     meanTensor.setHostValue(safeTestTypeCast<ParamType>(2.5), 0, 0);
     varianceTensor.setHostValue(safeTestTypeCast<ParamType>(1.25), 0, 0);
 
-    // Test with very small epsilon to verify no numerical instability
     CpuFpReferenceBatchnorm::fwdInferenceWithVariance(
         inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputTensor, 1e-10);
 
-    // Verify all outputs are finite (no NaN or Inf)
     for(int i = 0; i < 2; i++)
     {
         for(int j = 0; j < 2; j++)
@@ -499,14 +463,6 @@ TYPED_TEST(CpuFpReferenceBatchnormWithVariance, NoNaNOrInfProduced)
         }
     }
 }
-
-// ============================================================================
-// Section 3: Specialized Validation Tests
-// ============================================================================
-// These tests validate specific scenarios with exact numerical expectations
-// and are NOT parameterized by data type because:
-// - SanityNchw: Uses FP64 golden reference with hardcoded expected values
-// - CompareVarianceVsInvVariance: Validates API equivalence (focused on FP32)
 
 TEST(TestCpuFpReferenceBatchnormWithVarianceFp64, BatchnormFwdInferenceWithVarianceSanityNchw)
 {
@@ -519,13 +475,11 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp64, BatchnormFwdInferenceWithVaria
     Tensor<double> meanTensor({1, 1});
     Tensor<double> varianceTensor({1, 1});
 
-    // x = [1, 2, 3, 4]
     inputTensor.setHostValue(1.0, 0, 0, 0, 0);
     inputTensor.setHostValue(2.0, 0, 0, 0, 1);
     inputTensor.setHostValue(3.0, 0, 0, 1, 0);
     inputTensor.setHostValue(4.0, 0, 0, 1, 1);
 
-    // fixed scale and bias parameters (one channel)
     scaleTensor.setHostValue(2.0, 0, 0);
     biasTensor.setHostValue(0.5, 0, 0);
 
@@ -533,12 +487,9 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp64, BatchnormFwdInferenceWithVaria
     // mean = (1+2+3+4)/4 = 2.5
     // variance = [(-1.5)^2 + (-0.5)^2 + (0.5)^2 + (1.5)^2] / 4 = 5.0 / 4 = 1.25
     // inv_variance = 1 / sqrt(1.25 + 1e-5) = 0.894423613312618
-    //
-    // With variance input, we compute inv_variance from variance internally
     meanTensor.setHostValue(2.5, 0, 0);
     varianceTensor.setHostValue(1.25, 0, 0);
 
-    // output is calculated via a pointwise linear transform on x:
     // y = scale * (x - mean) * inv_variance + bias = 2 * (x - 2.5) * inv_variance + 0.5
     const std::vector<double> expectedOutput = {-2.18327084, -0.39442361, 1.39442361, 3.18327084};
 
@@ -555,8 +506,6 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp64, BatchnormFwdInferenceWithVaria
 
 TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceImplementationsNchw)
 {
-    // This test verifies that fwdInferenceWithVariance produces the same results
-    // as fwdInference when given variance vs inv_variance inputs
     const std::vector<int64_t> dims = {2, 3, 4, 4};
 
     Tensor<float> inputTensor(dims);
@@ -568,7 +517,6 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceIm
     Tensor<float> varianceTensor({1, 3});
     Tensor<float> invVarianceTensor({1, 3});
 
-    // Initialize with random values
     inputTensor.fillWithRandomValues(-5.0f, 5.0f, 42);
 
     for(int i = 0; i < 3; i++)
@@ -577,7 +525,6 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceIm
         biasTensor.setHostValue(0.5f - (static_cast<float>(i) * 0.2f), 0, i);
         meanTensor.setHostValue(1.0f + (static_cast<float>(i) * 0.3f), 0, i);
 
-        // Set variance and compute corresponding inv_variance
         const auto var = 2.0f + (static_cast<float>(i) * 0.5f);
         varianceTensor.setHostValue(var, 0, i);
         const auto invVar
@@ -586,14 +533,12 @@ TEST(TestCpuFpReferenceBatchnormWithVarianceFp32, CompareVarianceVsInvVarianceIm
         invVarianceTensor.setHostValue(invVar, 0, i);
     }
 
-    // Call both implementations
     CpuFpReferenceBatchnorm::fwdInferenceWithVariance(
         inputTensor, scaleTensor, biasTensor, meanTensor, varianceTensor, outputFromVariance);
 
     CpuFpReferenceBatchnorm::fwdInference(
         inputTensor, scaleTensor, biasTensor, meanTensor, invVarianceTensor, outputFromInvVariance);
 
-    // Compare results
     const auto tolerance = 1e-5f;
     for(int b = 0; b < 2; b++)
     {

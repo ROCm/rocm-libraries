@@ -3,9 +3,8 @@
 
 set(GIT_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
-# Search upward to find .git folder
 while(NOT EXISTS "${GIT_ROOT_DIR}/.git" AND NOT "${GIT_ROOT_DIR}" STREQUAL "/")
-    get_filename_component(GIT_ROOT_DIR "${GIT_ROOT_DIR}" DIRECTORY) # Update to parent dir
+    get_filename_component(GIT_ROOT_DIR "${GIT_ROOT_DIR}" DIRECTORY)
 endwhile()
 
 if(EXISTS "${GIT_ROOT_DIR}/.git")
@@ -15,7 +14,6 @@ if(EXISTS "${GIT_ROOT_DIR}/.git")
         # .git is a file (ie. submodule or worktree), read the actual git dir path
         file(READ "${GIT_DIR}" GIT_DIR_CONTENT)
 
-        # Capture the gitdir value
         string(REGEX MATCH "gitdir: ([^\n\r]+/\.git)" _ "${GIT_DIR_CONTENT}")
         if(CMAKE_MATCH_1)
             set(GIT_DIR "${CMAKE_MATCH_1}")

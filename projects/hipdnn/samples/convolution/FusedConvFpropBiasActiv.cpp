@@ -30,26 +30,21 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     std::cout << "Running fused convolution fprop + bias + activ graph " << inputType << " ["
               << layout << "]" << (config.cpuValidation ? " (with CPU validation)" : "") << "...\n";
 
-    // Input
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 16; // Batch size
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // Channels
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16; // Height
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16; // Width
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 16;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16;
 
-    // Filter
-    const int64_t k = !config.filter.empty() ? config.filter[0] : 16; // Output channels
-    const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3; // Filter height
-    const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3; // Filter width
+    const int64_t k = !config.filter.empty() ? config.filter[0] : 16;
+    const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3;
+    const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3;
 
-    // Stride
     const int64_t u = !config.stride.empty() ? config.stride[0] : 1;
     const int64_t v = config.stride.size() > 1 ? config.stride[1] : 1;
 
-    // Padding
     const int64_t padH = !config.padding.empty() ? config.padding[0] : 1;
     const int64_t padW = config.padding.size() > 1 ? config.padding[1] : 1;
 
-    // Dilation
     const int64_t dilH = !config.dilation.empty() ? config.dilation[0] : 1;
     const int64_t dilW = config.dilation.size() > 1 ? config.dilation[1] : 1;
 
@@ -80,11 +75,9 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     convOutAttr->set_dim({n, k, outH, outW});
     convOutAttr->set_stride(utilities::generateStrides({n, k, outH, outW}, layout.strideOrder));
 
-    // Create bias tensor with per-channel shape (1, k, 1, 1) derived from output dims
     const auto biasDims = utilities::getDerivedShape(convOutAttr->get_dim());
     const auto biasAttr = createTensor(biasDims, inputType, layout);
 
-    // Add bias using pointwise ADD operation
     graph::PointwiseAttributes biasAddAttributes;
     biasAddAttributes.set_name("bias_add_node");
     biasAddAttributes.set_mode(hipdnn_frontend::PointwiseMode::ADD);
@@ -92,7 +85,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     const auto biasOutAttr = graph->pointwise(convOutAttr, biasAttr, biasAddAttributes);
 
-    // Apply ReLU activation
     graph::PointwiseAttributes activationAttributes;
     activationAttributes.set_name("activation_node");
     activationAttributes.set_mode(hipdnn_frontend::PointwiseMode::RELU_FWD);
@@ -143,12 +135,10 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     {
         std::cout << "Running CPU reference validation...\n";
 
-        // Step 1: Compute convolution output
         utilities::Tensor<InputType> convRefTensor(convOutAttr->get_dim(), layout);
         hipdnn_test_sdk::utilities::CpuFpReferenceConvolution::fprop(
             xTensor, wTensor, convRefTensor, {u, v}, {dilH, dilW}, {padH, padW});
 
-        // Step 2: Add bias using pointwise ADD with broadcasting
         utilities::Tensor<InputType> biasRefTensor(convOutAttr->get_dim(), layout);
         hipdnn_test_sdk::utilities::CpuReferencePointwiseImpl<InputType, double>::pointwiseCompute(
             hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD,
@@ -156,7 +146,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
             convRefTensor,
             biasTensor);
 
-        // Step 3: Apply ReLU activation
         utilities::Tensor<InputType> yRefTensor(yAttr->get_dim(), layout);
         hipdnn_test_sdk::utilities::CpuReferencePointwiseImpl<InputType, double>::pointwiseCompute(
             hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD,

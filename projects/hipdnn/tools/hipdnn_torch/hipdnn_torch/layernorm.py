@@ -60,11 +60,8 @@ class LayerNormOverride(OpOverride):
         return b
 
     def _gate(self, input):
-        # The only two legitimate stops: a device pointer to execute against and a
-        # dtype the graph builder can express. Rank, axis, multi-axis, mixed dtype
-        # -- all built and left to hipDNN.
         if not input.is_cuda:
-            return False, "input not on cuda"  # execute() needs a device pointer
+            return False, "input not on cuda"
         if input.dtype not in self.state.dtype_map:
             return False, f"dtype {self._tok(input.dtype)} not graph-mappable"
         return True, ""
@@ -213,7 +210,7 @@ class LayerNormOverride(OpOverride):
                 key, weightless=1 if weightless else 0, biasless=1 if biasless else 0
             )
             return y
-        except NotApplicable as na:  # engine can't serve this call -> native
+        except NotApplicable as na:
             self.note_native(key, str(na))
             return _native()
         except (

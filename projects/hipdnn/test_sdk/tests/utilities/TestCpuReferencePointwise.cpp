@@ -23,16 +23,14 @@ using hipdnn_test_sdk::detail::safeTestTypeCast;
 namespace
 {
 
-// Mathematical constants
 constexpr float PI = 3.14159265f;
 constexpr float E = 2.71828183f;
 constexpr float SQRT_2 = 1.41421356f;
 constexpr float SQRT_3 = 1.73205081f;
 constexpr float SQRT_5 = 2.23606798f;
-constexpr float GOLDEN_RATIO = 1.61803399f; // φ
+constexpr float GOLDEN_RATIO = 1.61803399f;
 constexpr float LN_2 = 0.69314718f;
 
-// Common test values
 constexpr float TEST_VALUE_1 = 1.0f;
 constexpr float TEST_VALUE_2 = 2.0f;
 constexpr float TEST_VALUE_3 = 3.0f;
@@ -41,11 +39,9 @@ constexpr float TEST_VALUE_2_5 = 2.5f;
 constexpr float TEST_VALUE_1_5 = 1.5f;
 constexpr float TEST_VALUE_4 = 4.0f;
 
-// Precision test values
 constexpr float PRECISION_TEST_A = 0.123456789f;
 constexpr float PRECISION_TEST_B = 0.987654321f;
 
-// Broadcasting test values
 constexpr float BROADCAST_MULTIPLIER_10 = 10.0f;
 
 } // namespace
@@ -74,8 +70,6 @@ protected:
                                                                                     errorClass);
         return std::max(tolerance, floatFloor);
     }
-
-    // ======================= BINARY OPERATIONS =======================
 
     void testBinaryAddOperation()
     {
@@ -189,7 +183,6 @@ protected:
         Tensor<Input2Type> input2({1, 1, 2, 2});
         Tensor<OutputType> output({1, 1, 2, 2});
 
-        // Create expected tensor with computed results
         Tensor<OutputType> expected({1, 1, 2, 2});
 
         if constexpr(std::is_integral_v<Input1Type> || std::is_integral_v<Input2Type>)
@@ -215,13 +208,12 @@ protected:
         }
         else
         {
-            input1.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 0, 0, 0); // π
-            input1.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 0, 0, 1); // e
-            input1.setHostValue(safeTestTypeCast<Input1Type>(SQRT_2), 0, 0, 1, 0); // √2
-            input1.setHostValue(
-                safeTestTypeCast<Input1Type>(GOLDEN_RATIO), 0, 0, 1, 1); // φ (golden ratio)
+            input1.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 0, 0, 0);
+            input1.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 0, 0, 1);
+            input1.setHostValue(safeTestTypeCast<Input1Type>(SQRT_2), 0, 0, 1, 0);
+            input1.setHostValue(safeTestTypeCast<Input1Type>(GOLDEN_RATIO), 0, 0, 1, 1);
 
-            input2.setHostValue(safeTestTypeCast<Input2Type>(LN_2), 0, 0, 0, 0); // ln(2)
+            input2.setHostValue(safeTestTypeCast<Input2Type>(LN_2), 0, 0, 0, 0);
             input2.setHostValue(
                 safeTestTypeCast<Input2Type>(hipdnn_data_sdk::types::sin(1.0f)), 0, 0, 0, 1);
             input2.setHostValue(
@@ -264,7 +256,6 @@ protected:
         Tensor<Input2Type> input2({1, 1, 2, 2});
         Tensor<OutputType> output({1, 1, 2, 2});
 
-        // Create expected tensor with computed results
         Tensor<OutputType> expected({1, 1, 2, 2});
 
         if constexpr(std::is_integral_v<Input1Type> || std::is_integral_v<Input2Type>)
@@ -290,17 +281,15 @@ protected:
         }
         else
         {
-            input1.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2 * PI), 0, 0, 0, 0); // 2π
-            input1.setHostValue(safeTestTypeCast<Input1Type>(E * E), 0, 0, 0, 1); // e²
-            input1.setHostValue(safeTestTypeCast<Input1Type>(SQRT_5), 0, 0, 1, 0); // √5
-            input1.setHostValue(
-                safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // Simple test value
+            input1.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2 * PI), 0, 0, 0, 0);
+            input1.setHostValue(safeTestTypeCast<Input1Type>(E * E), 0, 0, 0, 1);
+            input1.setHostValue(safeTestTypeCast<Input1Type>(SQRT_5), 0, 0, 1, 0);
+            input1.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
 
-            input2.setHostValue(safeTestTypeCast<Input2Type>(PI / TEST_VALUE_2), 0, 0, 0, 0); // π/2
-            input2.setHostValue(safeTestTypeCast<Input2Type>(E), 0, 0, 0, 1); // e
-            input2.setHostValue(safeTestTypeCast<Input2Type>(SQRT_3), 0, 0, 1, 0); // √3
-            input2.setHostValue(
-                safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1); // Simple test value
+            input2.setHostValue(safeTestTypeCast<Input2Type>(PI / TEST_VALUE_2), 0, 0, 0, 0);
+            input2.setHostValue(safeTestTypeCast<Input2Type>(E), 0, 0, 0, 1);
+            input2.setHostValue(safeTestTypeCast<Input2Type>(SQRT_3), 0, 0, 1, 0);
+            input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1);
 
             expected.setHostValue(
                 safeTestTypeCast<OutputType>((TEST_VALUE_2 * PI) - (PI / TEST_VALUE_2)),
@@ -362,8 +351,8 @@ protected:
         }
         else
         {
-            input1.setHostValue(safeTestTypeCast<Input1Type>(E * E), 0, 0, 0, 0); // e²
-            input2.setHostValue(safeTestTypeCast<Input2Type>(E), 0, 0, 0, 0); // e
+            input1.setHostValue(safeTestTypeCast<Input1Type>(E * E), 0, 0, 0, 0);
+            input2.setHostValue(safeTestTypeCast<Input2Type>(E), 0, 0, 0, 0);
 
             expected.setHostValue(safeTestTypeCast<OutputType>((E * E) - E), 0, 0, 0,
                                   0); // e² - e
@@ -413,7 +402,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
-        // Create expected tensor: [1,2,3,4,5] + [0,2,4,6,8] = [1,4,7,10,13]
         Tensor<OutputType> expected({5});
         expected.setHostValue(safeTestTypeCast<OutputType>(static_cast<float>(1)), 0);
         expected.setHostValue(safeTestTypeCast<OutputType>(static_cast<float>(4)), 1);
@@ -428,11 +416,10 @@ protected:
 
     void testBroadcast2Dx1D()
     {
-        Tensor<Input1Type> input1({3, 4}); // [M,N] = [3,4]
+        Tensor<Input1Type> input1({3, 4});
         Tensor<Input2Type> input2({4}); // [N] = [4]
-        Tensor<OutputType> output({3, 4}); // Output: [3,4]
+        Tensor<OutputType> output({3, 4});
 
-        // Fill input1 with pattern: row*10 + col
         for(int m = 0; m < 3; ++m)
         {
             for(int n = 0; n < 4; ++n)
@@ -442,7 +429,6 @@ protected:
             }
         }
 
-        // Fill input2 with pattern: [10, 20, 30, 40]
         for(int n = 0; n < 4; ++n)
         {
             input2.setHostValue(safeTestTypeCast<Input2Type>(static_cast<float>((n + 1) * 10)), n);
@@ -451,7 +437,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
-        // Create expected tensor: broadcasting input2[n] to all input1[m,n]
         Tensor<OutputType> expected({3, 4});
         for(int m = 0; m < 3; ++m)
         {
@@ -472,18 +457,17 @@ protected:
     {
         Tensor<Input1Type> input1({2, 3, 4}); // [2,3,4]
         Tensor<Input2Type> input2({1, 3, 1}); // [1,3,1] - broadcasts to [2,3,4]
-        Tensor<OutputType> output({2, 3, 4}); // Output: [2,3,4]
+        Tensor<OutputType> output({2, 3, 4});
 
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5));
 
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0); // Channel 0
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 1, 0); // Channel 1
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 2, 0); // Channel 2
+        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 0);
+        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 1, 0);
+        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 2, 0);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
-        // Create expected tensor: broadcasting subtraction
         Tensor<OutputType> expected({2, 3, 4});
         for(int n = 0; n < 2; ++n)
         {
@@ -492,8 +476,7 @@ protected:
                 for(int h = 0; h < 4; ++h)
                 {
                     const float input1Val = TEST_VALUE_5;
-                    const auto input2Val
-                        = static_cast<float>(c + 1); // Channel values: 1.0, 2.0, 3.0
+                    const auto input2Val = static_cast<float>(c + 1);
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(input1Val - input2Val), n, c, h);
                 }
@@ -510,18 +493,17 @@ protected:
         Tensor<Input1Type> input1({2, 3, 4}); // [2,3,4]
         Tensor<Input2Type> input2(
             {3, 1}); // [3,1] - broadcasts to [2,3,4] (implicit leading dimension)
-        Tensor<OutputType> output({2, 3, 4}); // Output: [2,3,4]
+        Tensor<OutputType> output({2, 3, 4});
 
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5));
 
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0); // Channel 0
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 1, 0); // Channel 1
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 2, 0); // Channel 2
+        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0);
+        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 1, 0);
+        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 2, 0);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::SUB, output, input1, input2);
 
-        // Create expected tensor: broadcasting subtraction with implicit leading dimension
         Tensor<OutputType> expected({2, 3, 4});
         for(int n = 0; n < 2; ++n)
         {
@@ -530,8 +512,7 @@ protected:
                 for(int h = 0; h < 4; ++h)
                 {
                     const float input1Val = TEST_VALUE_5;
-                    const auto input2Val
-                        = static_cast<float>(c + 1); // Channel values: 1.0, 2.0, 3.0
+                    const auto input2Val = static_cast<float>(c + 1);
                     expected.setHostValue(
                         safeTestTypeCast<OutputType>(input1Val - input2Val), n, c, h);
                 }
@@ -548,27 +529,19 @@ protected:
     {
         Tensor<Input1Type> input1({2, 3, 2, 2}); // [N,C,H,W] = [2,3,2,2]
         Tensor<Input2Type> input2({1, 3, 1, 1}); // [1,C,1,1] = [1,3,1,1]
-        Tensor<OutputType> output({2, 3, 2, 2}); // Output: [2,3,2,2]
+        Tensor<OutputType> output({2, 3, 2, 2});
 
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1));
 
+        input2.setHostValue(safeTestTypeCast<Input2Type>(BROADCAST_MULTIPLIER_10), 0, 0, 0, 0);
         input2.setHostValue(
-            safeTestTypeCast<Input2Type>(BROADCAST_MULTIPLIER_10), 0, 0, 0, 0); // Channel 0
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2 * BROADCAST_MULTIPLIER_10),
-                            0,
-                            1,
-                            0,
-                            0); // Channel 1
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3 * BROADCAST_MULTIPLIER_10),
-                            0,
-                            2,
-                            0,
-                            0); // Channel 2
+            safeTestTypeCast<Input2Type>(TEST_VALUE_2 * BROADCAST_MULTIPLIER_10), 0, 1, 0, 0);
+        input2.setHostValue(
+            safeTestTypeCast<Input2Type>(TEST_VALUE_3 * BROADCAST_MULTIPLIER_10), 0, 2, 0, 0);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
-        // Create expected tensor: broadcasting addition
         Tensor<OutputType> expected({2, 3, 2, 2});
         for(int n = 0; n < 2; ++n)
         {
@@ -580,8 +553,7 @@ protected:
                     {
                         const float input1Val = TEST_VALUE_1;
                         const auto input2Val
-                            = ((static_cast<float>(c) + 1.0f)
-                               * BROADCAST_MULTIPLIER_10); // Channel values: 10.0, 20.0, 30.0
+                            = ((static_cast<float>(c) + 1.0f) * BROADCAST_MULTIPLIER_10);
                         expected.setHostValue(
                             safeTestTypeCast<OutputType>(input1Val + input2Val), n, c, h, w);
                     }
@@ -622,7 +594,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
-        // Create expected tensor: broadcasting addition
         Tensor<OutputType> expected({2, 2, 3, 4});
         for(int n = 0; n < 2; ++n)
         {
@@ -650,9 +621,9 @@ protected:
 
     void testBroadcast2Dx1DMax()
     {
-        Tensor<Input1Type> input1({3, 4}); // [M,N] = [3,4]
+        Tensor<Input1Type> input1({3, 4});
         Tensor<Input2Type> input2({4}); // [N] = [4]
-        Tensor<OutputType> output({3, 4}); // Output: [3,4]
+        Tensor<OutputType> output({3, 4});
 
         for(int m = 0; m < 3; ++m)
         {
@@ -689,9 +660,9 @@ protected:
 
     void testBroadcast2Dx1DMin()
     {
-        Tensor<Input1Type> input1({3, 4}); // [M,N] = [3,4]
+        Tensor<Input1Type> input1({3, 4});
         Tensor<Input2Type> input2({4}); // [N] = [4]
-        Tensor<OutputType> output({3, 4}); // Output: [3,4]
+        Tensor<OutputType> output({3, 4});
 
         for(int m = 0; m < 3; ++m)
         {
@@ -736,33 +707,22 @@ protected:
         const std::vector<int64_t> strides2 = {3, 1, 1, 1, 1}; // Row-major strides for [1,3,1,1,1]
         Tensor<Input2Type> input2(dims2, strides2);
 
-        const std::vector<int64_t> outputDims = {2, 3, 2, 2, 2}; // Output: [2,3,2,2,2]
+        const std::vector<int64_t> outputDims = {2, 3, 2, 2, 2};
         const std::vector<int64_t> outputStrides
             = {24, 8, 4, 2, 1}; // Row-major strides for [2,3,2,2,2]
         Tensor<OutputType> output(outputDims, outputStrides);
 
         input1.fillWithValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2));
 
-        // Set channel-specific values in input2
+        input2.setHostValue(safeTestTypeCast<Input2Type>(BROADCAST_MULTIPLIER_10), 0, 0, 0, 0, 0);
         input2.setHostValue(
-            safeTestTypeCast<Input2Type>(BROADCAST_MULTIPLIER_10), 0, 0, 0, 0, 0); // Channel 0
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2 * BROADCAST_MULTIPLIER_10),
-                            0,
-                            1,
-                            0,
-                            0,
-                            0); // Channel 1
-        input2.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3 * BROADCAST_MULTIPLIER_10),
-                            0,
-                            2,
-                            0,
-                            0,
-                            0); // Channel 2
+            safeTestTypeCast<Input2Type>(TEST_VALUE_2 * BROADCAST_MULTIPLIER_10), 0, 1, 0, 0, 0);
+        input2.setHostValue(
+            safeTestTypeCast<Input2Type>(TEST_VALUE_3 * BROADCAST_MULTIPLIER_10), 0, 2, 0, 0, 0);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::ADD, output, input1, input2);
 
-        // Create expected tensor: broadcasting addition
         Tensor<OutputType> expected(outputDims, outputStrides);
         for(int n = 0; n < 2; ++n)
         {
@@ -776,8 +736,7 @@ protected:
                         {
                             const auto input1Val = TEST_VALUE_2;
                             const auto input2Val
-                                = ((static_cast<float>(c) + 1.0f)
-                                   * BROADCAST_MULTIPLIER_10); // Channel values: 10.0, 20.0, 30.0
+                                = ((static_cast<float>(c) + 1.0f) * BROADCAST_MULTIPLIER_10);
                             expected.setHostValue(
                                 safeTestTypeCast<OutputType>(input1Val + input2Val), n, c, d, h, w);
                         }
@@ -790,8 +749,6 @@ protected:
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
-
-    // ----- DIV, ADD_SQUARE and CMP_* -----
 
     void testBinaryDivideOperation()
     {
@@ -862,7 +819,6 @@ protected:
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
-    // Comparison operations produce a BOOLEAN output
     void testBinaryCompareLessOperation()
     {
         Tensor<Input1Type> input1({1, 1, 1, 4});
@@ -882,10 +838,10 @@ protected:
         CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_LT, output, input1, input2);
 
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 < 2
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 1)); // 2 < 2
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 2)); // 3 < 1
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 3)); // -1 < 1
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 1));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 2));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 3));
     }
 
     void testBinaryCompareEqualOperation()
@@ -907,18 +863,17 @@ protected:
         CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_EQ, output, input1, input2);
 
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 == 1
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 1)); // 2 == 3
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 2)); // -3 == -3
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 3)); // 0 == 1
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 1));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 2));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 3));
     }
 
-    // Test case: Broadcasting division [3,4] / [4] → [3,4]
     void testBroadcast2Dx1DDivide()
     {
-        Tensor<Input1Type> input1({3, 4}); // [M,N]
+        Tensor<Input1Type> input1({3, 4});
         Tensor<Input2Type> input2({4}); // [N]
-        Tensor<OutputType> output({3, 4}); // Output: [3,4]
+        Tensor<OutputType> output({3, 4});
 
         for(int m = 0; m < 3; ++m)
         {
@@ -1022,50 +977,40 @@ protected:
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
-    // ======================= UNARY OPERATIONS =======================
-
     void testReluForwardOperation()
     {
         Tensor<Input1Type> input({1, 3, 2, 2});
         Tensor<OutputType> output({1, 3, 2, 2});
 
-        // Fill with mix of positive and negative values
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 0, 1, 0); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 1); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 1); // 5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0); // -5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 1); // 2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 2, 0, 0); // -1.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_4), 0, 2, 0, 1); // 4.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 2, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 2, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 2, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_4), 0, 2, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 2, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 2, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_FWD, output, input);
 
-        // Create expected tensor: ReLU(x) = max(0, x)
         Tensor<OutputType> expected({1, 3, 2, 2});
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 0, 0, 0); // max(0, 1) = 1
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 0, 0, 1); // max(0, -2) = 0
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_3), 0, 0, 1, 0); // max(0, 3) = 3
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 0, 1, 1); // max(0, -1) = 0
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 1, 0, 0); // max(0, 0) = 0
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_5), 0, 1, 0, 1); // max(0, 5) = 5
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 1, 1, 0); // max(0, -5) = 0
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_2_5), 0, 1, 1, 1); // max(0, 2.5) = 2.5
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 2, 0, 0); // max(0, -1.5) = 0
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_4), 0, 2, 0, 1); // max(0, 4) = 4
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 2, 1, 0); // max(0, -3) = 0
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_1_5), 0, 2, 1, 1); // max(0, 1.5) = 1.5
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 0, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_5), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5), 0, 1, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 2, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_4), 0, 2, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 2, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1_5), 0, 2, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1074,76 +1019,41 @@ protected:
 
     void testReluBackwardOperation()
     {
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill input with mix of positive and negative values
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 0, 1, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 1, 0, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 0, 1); // 2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0); // -5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        // Fill upstream gradient with test values
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0); // 2.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0); // 3.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1); // 1.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0); // 2.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1); // 4.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // ReLU backward expects dy first, then x.
         CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_BWD, output, upstreamGrad, input);
 
-        // Create expected tensor: dx = dy * (x > 0 ? 1 : 0)
         Tensor<OutputType> expected({1, 2, 2, 2});
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2 * 1.0f),
-                              0,
-                              0,
-                              0,
-                              0); // dy=2.0, x=1.0>0: dx=2.0*1=2.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1_5 * 0.0f),
-                              0,
-                              0,
-                              0,
-                              1); // dy=1.5, x=-2.0<0: dx=1.5*0=0.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3 * 0.0f),
-                              0,
-                              0,
-                              1,
-                              0); // dy=3.0, x=0.0<=0: dx=3.0*0=0.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1 * 1.0f),
-                              0,
-                              0,
-                              1,
-                              1); // dy=1.0, x=3.0>0: dx=1.0*1=1.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5 * 0.0f),
-                              0,
-                              1,
-                              0,
-                              0); // dy=2.5, x=-1.0<0: dx=2.5*0=0.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_4 * 1.0f),
-                              0,
-                              1,
-                              0,
-                              1); // dy=4.0, x=2.5>0: dx=4.0*1=4.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1_5 * 0.0f),
-                              0,
-                              1,
-                              1,
-                              0); // dy=1.5, x=-5.0<0: dx=1.5*0=0.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3 * 1.0f),
-                              0,
-                              1,
-                              1,
-                              1); // dy=3.0, x=1.5>0: dx=3.0*1=3.0
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2 * 1.0f), 0, 0, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1_5 * 0.0f), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3 * 0.0f), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1 * 1.0f), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5 * 0.0f), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_4 * 1.0f), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1_5 * 0.0f), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3 * 1.0f), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_BWD, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1155,32 +1065,23 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with values that will test all three regions: below lower_clip, between clips, above upper_clip
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 0, 0, 0); // -5.0 (below lower_clip)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 0, 1); // -1.0 (between clips)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 0); // 2.0 (between clips)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 0, 1, 1); // 5.0 (above upper_clip)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0 (at lower_clip)
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 0, 1); // 0.0 (between clips)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_4), 0, 1, 1, 0); // 4.0 (at upper_clip)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1); // 1.0 (between clips)
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_4), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1);
 
         // Parameters: lower_clip = -2.0, upper_clip = 4.0, lower_slope = 0.1
-        const float lowerClip = -TEST_VALUE_2; // -2.0
-        const float upperClip = TEST_VALUE_4; // 4.0
+        const float lowerClip = -TEST_VALUE_2;
+        const float upperClip = TEST_VALUE_4;
         const auto lowerSlope = static_cast<float>(0.1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_FWD, output, input, lowerClip, upperClip, lowerSlope);
 
-        // Create expected tensor: Generalized ReLU with parameters
         Tensor<OutputType> expected({1, 2, 2, 2});
         // For x < lower_clip: output = lower_clip + lower_slope * (x - lower_clip)
         // For lower_clip <= x <= upper_clip: output = x
@@ -1191,18 +1092,13 @@ protected:
             0,
             0,
             0); // -2 + 0.1*(-5-(-2)) = -2.3
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(-TEST_VALUE_1), 0, 0, 0, 1); // -1.0 (in range)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_2), 0, 0, 1, 0); // 2.0 (in range)
-        expected.setHostValue(safeTestTypeCast<OutputType>(upperClip), 0, 0, 1, 1); // 4.0 (clamped)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(lowerClip), 0, 1, 0, 0); // -2.0 (at boundary)
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 1, 0, 1); // 0.0 (in range)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(upperClip), 0, 1, 1, 0); // 4.0 (at boundary)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 1, 1, 1); // 1.0 (in range)
+        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_1), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(upperClip), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(lowerClip), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(upperClip), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1211,47 +1107,37 @@ protected:
 
     void testParameterizedReluBackwardOperation()
     {
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill forward input with values that will test all three regions: below lower_clip, between clips, above upper_clip
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 0, 0, 0); // -5.0 (below lower_clip)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 0, 1); // -1.0 (between clips)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 0); // 2.0 (between clips)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 0, 1, 1); // 5.0 (above upper_clip)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0 (at lower_clip)
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 0, 1); // 0.0 (between clips)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_4), 0, 1, 1, 0); // 4.0 (at upper_clip)
-        input.setHostValue(
-            safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1); // 1.0 (between clips)
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_4), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 1, 1, 1);
 
-        // Fill upstream gradient with test values
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0); // 2.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0); // 3.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1); // 1.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0); // 2.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1); // 4.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Parameters: lower_clip = -2.0, upper_clip = 4.0, lower_slope = 0.1
-        const float lowerClip = -TEST_VALUE_2; // -2.0
-        const float upperClip = TEST_VALUE_4; // 4.0
+        const float lowerClip = -TEST_VALUE_2;
+        const float upperClip = TEST_VALUE_4;
         const auto lowerSlope = static_cast<float>(0.1);
 
         // ReLU backward expects dy first, then x.
         CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_BWD, output, upstreamGrad, input, lowerClip, upperClip, lowerSlope);
 
-        // Create expected tensor: dx = dy * local_gradient
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int n = 0; n < 1; ++n)
         {
@@ -1300,69 +1186,67 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with values that will test sigmoid function
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 1); // 5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0); // -5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SIGMOID_FWD, output, input);
 
-        // Create expected tensor: sigmoid(x) = 1 / (1 + exp(-x))
         Tensor<OutputType> expected({1, 2, 2, 2});
         expected.setHostValue(
             safeTestTypeCast<OutputType>(1.0f / (1.0f + hipdnn_data_sdk::types::exp(-0.0f))),
             0,
             0,
             0,
-            0); // sigmoid(0) = 0.5
+            0);
         expected.setHostValue(safeTestTypeCast<OutputType>(
                                   1.0f / (1.0f + hipdnn_data_sdk::types::exp(-TEST_VALUE_1))),
                               0,
                               0,
                               0,
-                              1); // sigmoid(1)
+                              1);
         expected.setHostValue(
             safeTestTypeCast<OutputType>(1.0f / (1.0f + hipdnn_data_sdk::types::exp(TEST_VALUE_1))),
             0,
             0,
             1,
-            0); // sigmoid(-1)
+            0);
         expected.setHostValue(safeTestTypeCast<OutputType>(
                                   1.0f / (1.0f + hipdnn_data_sdk::types::exp(-TEST_VALUE_2))),
                               0,
                               0,
                               1,
-                              1); // sigmoid(2)
+                              1);
         expected.setHostValue(
             safeTestTypeCast<OutputType>(1.0f / (1.0f + hipdnn_data_sdk::types::exp(TEST_VALUE_2))),
             0,
             1,
             0,
-            0); // sigmoid(-2)
+            0);
         expected.setHostValue(safeTestTypeCast<OutputType>(
                                   1.0f / (1.0f + hipdnn_data_sdk::types::exp(-TEST_VALUE_5))),
                               0,
                               1,
                               0,
-                              1); // sigmoid(5)
+                              1);
         expected.setHostValue(
             safeTestTypeCast<OutputType>(1.0f / (1.0f + hipdnn_data_sdk::types::exp(TEST_VALUE_5))),
             0,
             1,
             1,
-            0); // sigmoid(-5)
+            0);
         expected.setHostValue(safeTestTypeCast<OutputType>(
                                   1.0f / (1.0f + hipdnn_data_sdk::types::exp(-TEST_VALUE_1_5))),
                               0,
                               1,
                               1,
-                              1); // sigmoid(1.5)
+                              1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::SIGMOID_FWD, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1371,35 +1255,32 @@ protected:
 
     void testSigmoidBackwardOperation()
     {
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill forward input with values that will test sigmoid backward function
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        // Fill upstream gradient with test values
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0); // 2.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0); // 3.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1); // 1.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0); // 2.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1); // 4.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Backward activations expect dy first, then x.
         CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::SIGMOID_BWD, output, upstreamGrad, input);
 
-        // Create expected tensor: dx = dy * sigmoid(x) * (1 - sigmoid(x))
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int n = 0; n < 1; ++n)
         {
@@ -1411,7 +1292,6 @@ protected:
                     {
                         const auto inputVal = input.getHostValue(n, c, h, w);
                         const auto upstreamGradVal = upstreamGrad.getHostValue(n, c, h, w);
-                        // Compute using the template ComputeType
                         const auto xCompute = static_cast<ComputeType>(inputVal);
                         const auto dyCompute = static_cast<ComputeType>(upstreamGradVal);
                         const auto sigmoid = static_cast<ComputeType>(1)
@@ -1437,37 +1317,27 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with values that will test tanh function
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::TANH_FWD, output, input);
 
-        // Create expected tensor: tanh(x)
         Tensor<OutputType> expected({1, 2, 2, 2});
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(0.0f)), 0, 0, 0, 0); // tanh(0) = 0
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_1)), 0, 0, 0, 1); // tanh(1)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(-TEST_VALUE_1)), 0, 0, 1, 0); // tanh(-1)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_2)), 0, 0, 1, 1); // tanh(2)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(-TEST_VALUE_2)), 0, 1, 0, 0); // tanh(-2)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_3)), 0, 1, 0, 1); // tanh(3)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(-TEST_VALUE_3)), 0, 1, 1, 0); // tanh(-3)
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_1_5)), 0, 1, 1, 1); // tanh(1.5)
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(0.0f)), 0, 0, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_1)), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(-TEST_VALUE_1)), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_2)), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(-TEST_VALUE_2)), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_3)), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(-TEST_VALUE_3)), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(TEST_VALUE_1_5)), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::TANH_FWD, TEST_VALUE_3);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1476,35 +1346,32 @@ protected:
 
     void testTanhBackwardOperation()
     {
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill forward input with values that will test tanh backward function
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        // Fill upstream gradient with test values
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0); // 2.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0); // 3.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1); // 1.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0); // 2.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1); // 4.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Backward activations expect dy first, then x.
         CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
             PointwiseMode::TANH_BWD, output, upstreamGrad, input);
 
-        // Create expected tensor: dx = dy * (1 - tanh²(x))
         // The functor computes in double (default ComputeType), so we must match that
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int n = 0; n < 1; ++n)
@@ -1517,7 +1384,6 @@ protected:
                     {
                         const auto inputVal = input.getHostValue(n, c, h, w);
                         const auto upstreamGradVal = upstreamGrad.getHostValue(n, c, h, w);
-                        // Compute using the template ComputeType
                         const auto xCompute = static_cast<ComputeType>(inputVal);
                         const auto dyCompute = static_cast<ComputeType>(upstreamGradVal);
                         const auto tanhVal = std::tanh(xCompute);
@@ -1541,65 +1407,35 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with mix of positive, negative, and zero values
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 0, 1, 1); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 0); // 5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 1, 0, 1); // -1.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_4), 0, 1, 1, 1); // -4.0
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_4), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ABS, output, input);
 
-        // Create expected tensor: abs(x)
         Tensor<OutputType> expected({1, 2, 2, 2});
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(TEST_VALUE_1)),
-            0,
-            0,
-            0,
-            0); // |1| = 1
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(TEST_VALUE_1)), 0, 0, 0, 0);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_2)),
-            0,
-            0,
-            0,
-            1); // |-2| = 2
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_2)), 0, 0, 0, 1);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(0.0f)), 0, 0, 1, 0); // |0| = 0
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(0.0f)), 0, 0, 1, 0);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_3)),
-            0,
-            0,
-            1,
-            1); // |-3| = 3
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_3)), 0, 0, 1, 1);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(TEST_VALUE_5)),
-            0,
-            1,
-            0,
-            0); // |5| = 5
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(TEST_VALUE_5)), 0, 1, 0, 0);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_1_5)),
-            0,
-            1,
-            0,
-            1); // |-1.5| = 1.5
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_1_5)), 0, 1, 0, 1);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(TEST_VALUE_2_5)),
-            0,
-            1,
-            1,
-            0); // |2.5| = 2.5
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(TEST_VALUE_2_5)), 0, 1, 1, 0);
         expected.setHostValue(
-            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_4)),
-            0,
-            1,
-            1,
-            1); // |-4| = 4
+            safeTestTypeCast<OutputType>(hipdnn_data_sdk::types::abs(-TEST_VALUE_4)), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::ABS, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1611,30 +1447,27 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with mix of positive, negative, and zero values
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 0, 1, 1); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 0); // 5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 1, 0, 1); // -1.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_4), 0, 1, 1, 1); // -4.0
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_4), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::NEG, output, input);
 
-        // Create expected tensor: -x
         Tensor<OutputType> expected({1, 2, 2, 2});
-        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_1), 0, 0, 0, 0); // -1
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2), 0, 0, 0, 1); // -(-2) = 2
-        expected.setHostValue(safeTestTypeCast<OutputType>(-0.0f), 0, 0, 1, 0); // -0 = 0
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3), 0, 0, 1, 1); // -(-3) = 3
-        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_5), 0, 1, 0, 0); // -5
-        expected.setHostValue(
-            safeTestTypeCast<OutputType>(TEST_VALUE_1_5), 0, 1, 0, 1); // -(-1.5) = 1.5
-        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_2_5), 0, 1, 1, 0); // -2.5
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_4), 0, 1, 1, 1); // -(-4) = 4
+        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_1), 0, 0, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(-0.0f), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_3), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_5), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1_5), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_2_5), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_4), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::NEG, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1646,20 +1479,18 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with values that will test gelu function
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 1); // 5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0); // -5.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::GELU_FWD, output, input);
 
-        // Create expected tensor: gelu_erf(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
         const auto geluErf = [](float x) {
             const auto xCompute = static_cast<ComputeType>(safeTestTypeCast<Input1Type>(x));
             ComputeType sqrt2 = hipdnn_data_sdk::types::sqrt(static_cast<ComputeType>(2));
@@ -1668,46 +1499,14 @@ protected:
                       + hipdnn_data_sdk::types::erf(xCompute / sqrt2));
         };
         Tensor<OutputType> expected({1, 2, 2, 2});
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(0.0f)),
-                              0,
-                              0,
-                              0,
-                              0); // gelu_erf(0) = 0.5
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_1)),
-                              0,
-                              0,
-                              0,
-                              1); // gelu_erf(1)
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(-TEST_VALUE_1)),
-                              0,
-                              0,
-                              1,
-                              0); // gelu_erf(-1)
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_2)),
-                              0,
-                              0,
-                              1,
-                              1); // gelu_erf(2)
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(-TEST_VALUE_2)),
-                              0,
-                              1,
-                              0,
-                              0); // gelu_erf(-2)
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_5)),
-                              0,
-                              1,
-                              0,
-                              1); // gelu_erf(5)
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(-TEST_VALUE_5)),
-                              0,
-                              1,
-                              1,
-                              0); // gelu_erf(-5)
-        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_1_5)),
-                              0,
-                              1,
-                              1,
-                              1); // gelu_erf(1.5)
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(0.0f)), 0, 0, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_1)), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(-TEST_VALUE_1)), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_2)), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(-TEST_VALUE_2)), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_5)), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(-TEST_VALUE_5)), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(geluErf(TEST_VALUE_1_5)), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::GELU_FWD, TEST_VALUE_5);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1800,7 +1599,6 @@ protected:
         Tensor<Input1Type> input({5});
         Tensor<OutputType> output({5});
 
-        // Fill with simple values for 1D testing
         for(int i = 0; i < 5; ++i)
         {
             input.setHostValue(safeTestTypeCast<Input1Type>(static_cast<float>(i - 2)),
@@ -1810,13 +1608,12 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RELU_FWD, output, input);
 
-        // Create expected tensor: ReLU applied to [-2, -1, 0, 1, 2] = [0, 0, 0, 1, 2]
         Tensor<OutputType> expected({5});
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0); // max(0, -2) = 0
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 1); // max(0, -1) = 0
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 2); // max(0, 0) = 0
-        expected.setHostValue(safeTestTypeCast<OutputType>(1.0f), 3); // max(0, 1) = 1
-        expected.setHostValue(safeTestTypeCast<OutputType>(2.0f), 4); // max(0, 2) = 2
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 2);
+        expected.setHostValue(safeTestTypeCast<OutputType>(1.0f), 3);
+        expected.setHostValue(safeTestTypeCast<OutputType>(2.0f), 4);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::RELU_FWD, 2.0f);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
@@ -1828,7 +1625,6 @@ protected:
         Tensor<Input1Type> input({3, 4});
         Tensor<OutputType> output({3, 4});
 
-        // Fill with pattern for 2D testing
         for(int m = 0; m < 3; ++m)
         {
             for(int n = 0; n < 4; ++n)
@@ -1841,7 +1637,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ABS, output, input);
 
-        // Create expected tensor: abs applied to the pattern
         Tensor<OutputType> expected({3, 4});
         for(int m = 0; m < 3; ++m)
         {
@@ -1868,7 +1663,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::NEG, output, input);
 
-        // Create expected tensor: negation of -2.5 = 2.5
         Tensor<OutputType> expected({2, 3, 4});
         expected.fillWithValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5));
 
@@ -1882,12 +1676,11 @@ protected:
         Tensor<Input1Type> input({1, 1, 1, 1});
         Tensor<OutputType> output({1, 1, 1, 1});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 0, 0, 0); // e
+        input.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 0, 0, 0);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::TANH_FWD, output, input);
 
-        // Create expected tensor: tanh(e)
         Tensor<OutputType> expected({1, 1, 1, 1});
         expected.setHostValue(safeTestTypeCast<OutputType>(std::tanh(E)), 0, 0, 0, 0);
 
@@ -1901,55 +1694,50 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        // Fill with mix of positive, negative, and zero values
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 0, 1, 1); // π
-        input.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 1, 0, 0); // e
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 1, 0, 1); // -1.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(SQRT_2), 0, 1, 1, 1); // √2
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(E), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(SQRT_2), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::IDENTITY, output, input);
 
-        // Create expected tensor: identity(x) = x
         Tensor<OutputType> expected({1, 2, 2, 2});
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 0, 0, 0); // 1.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_2), 0, 0, 0, 1); // -2.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 0, 1, 0); // 0.0
-        expected.setHostValue(safeTestTypeCast<OutputType>(PI), 0, 0, 1, 1); // π
-        expected.setHostValue(safeTestTypeCast<OutputType>(E), 0, 1, 0, 0); // e
-        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_1_5), 0, 1, 0, 1); // -1.5
-        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5), 0, 1, 1, 0); // 2.5
-        expected.setHostValue(safeTestTypeCast<OutputType>(SQRT_2), 0, 1, 1, 1); // √2
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_1), 0, 0, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_2), 0, 0, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(0.0f), 0, 0, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(PI), 0, 0, 1, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(E), 0, 1, 0, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(-TEST_VALUE_1_5), 0, 1, 0, 1);
+        expected.setHostValue(safeTestTypeCast<OutputType>(TEST_VALUE_2_5), 0, 1, 1, 0);
+        expected.setHostValue(safeTestTypeCast<OutputType>(SQRT_2), 0, 1, 1, 1);
 
         const auto tolerance = getDynamicTolerance(PointwiseMode::IDENTITY, PI);
         const auto validator = createAllCloseValidator<OutputType>(tolerance, tolerance);
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
-    // ----- Newly implemented unary math, backward and GEN_INDEX operations -----
-
     void testExpOperation()
     {
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::EXP, output, input);
 
-        // Create expected tensor: exp(x), computed from the (quantized) input values
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -1974,14 +1762,14 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 0, 0, 0); // 1.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 0, 0, 1); // -1.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 0, 1, 0); // 2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2_5), 0, 0, 1, 1); // -2.5
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 0); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 0, 1); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 1, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 1, 1, 1); // π
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1_5), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2_5), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2_5), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(PI), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::FLOOR, output, input);
@@ -2011,14 +1799,14 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ELU_FWD,
@@ -2056,27 +1844,27 @@ protected:
 
     void testGeluBackwardOperation()
     {
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0); // 2.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0); // 3.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1); // 1.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0); // 2.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1); // 4.0
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0); // 1.5
-        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1); // 3.0
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2), 0, 0, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 0, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 0, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1), 0, 0, 1, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2_5), 0, 1, 0, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_4), 0, 1, 0, 1);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_1_5), 0, 1, 1, 0);
+        upstreamGrad.setHostValue(safeTestTypeCast<Input2Type>(TEST_VALUE_3), 0, 1, 1, 1);
 
         // Backward activations expect dy first, then x.
         CpuReferencePointwiseImpl<OutputType, double, Input2Type, Input1Type>::pointwiseCompute(
@@ -2118,18 +1906,18 @@ protected:
     void testSwishBackwardWithBetaOperation()
     {
         constexpr float BETA = 0.5f;
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         upstreamGrad.fillWithValue(safeTestTypeCast<Input2Type>(TEST_VALUE_2));
 
@@ -2190,7 +1978,6 @@ protected:
             EXPECT_EQ(static_cast<int64_t>(static_cast<float>(output.getHostValue(coordinates))),
                       coordinates[static_cast<size_t>(axis)]);
 
-            // Advance to the next coordinate in row-major order
             size_t dim = dims.size();
             done = true;
             while(dim > 0)
@@ -2239,7 +2026,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::LOG, output, input);
 
-        // log(x) for positive x
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2309,9 +2095,9 @@ protected:
 
     void testGeluApproxTanhBackwardOperation()
     {
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
         input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
@@ -2377,9 +2163,9 @@ protected:
     void testEluBackwardWithAlphaOperation()
     {
         constexpr float ALPHA = 0.5f;
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
         input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
@@ -2455,7 +2241,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SQRT, output, input);
 
-        // sqrt(x) for positive x
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2492,7 +2277,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RSQRT, output, input);
 
-        // rsqrt(x) = 1 / sqrt(x) for positive x
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2529,7 +2313,6 @@ protected:
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::RECIPROCAL, output, input);
 
-        // reciprocal(x) = 1 / x for positive x
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2554,19 +2337,18 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::SIN, output, input);
 
-        // Create expected tensor: sin(x), computed from the (quantized) input values
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2591,19 +2373,18 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::TAN, output, input);
 
-        // Create expected tensor: tan(x), computed from the (quantized) input values
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2628,19 +2409,18 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::ERF, output, input);
 
-        // Create expected tensor: erf(x), computed from the (quantized) input values
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2665,19 +2445,18 @@ protected:
         Tensor<Input1Type> input({1, 2, 2, 2});
         Tensor<OutputType> output({1, 2, 2, 2});
 
-        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0); // 0.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1); // 1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0); // -1.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1); // 2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0); // -2.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1); // 3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0); // -3.0
-        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1); // 1.5
+        input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_1), 0, 0, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_2), 0, 0, 1, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_2), 0, 1, 0, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_3), 0, 1, 0, 1);
+        input.setHostValue(safeTestTypeCast<Input1Type>(-TEST_VALUE_3), 0, 1, 1, 0);
+        input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1_5), 0, 1, 1, 1);
 
         CpuReferencePointwiseImpl<OutputType, double, Input1Type>::pointwiseCompute(
             PointwiseMode::CEIL, output, input);
 
-        // Create expected tensor: ceil(x), computed from the (quantized) input values
         Tensor<OutputType> expected({1, 2, 2, 2});
         for(int c = 0; c < 2; ++c)
         {
@@ -2716,10 +2495,10 @@ protected:
         CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_NEQ, output, input1, input2);
 
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 0)); // 1 != 1
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 1)); // 2 != 3
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 2)); // -3 != -3
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 3)); // 0 != 1
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 0));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 1));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 2));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 3));
     }
 
     void testBinaryCompareGreaterEqualOperation()
@@ -2741,10 +2520,10 @@ protected:
         CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_GE, output, input1, input2);
 
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 >= 1
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 1)); // 2 >= 3
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 2)); // -3 >= -3
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 3)); // 0 >= 1
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 1));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 2));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 3));
     }
 
     void testBinaryCompareLessEqualOperation()
@@ -2766,18 +2545,18 @@ protected:
         CpuReferencePointwiseImpl<bool, double, Input1Type, Input2Type>::pointwiseCompute(
             PointwiseMode::CMP_LE, output, input1, input2);
 
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0)); // 1 <= 1
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 1)); // 2 <= 3
-        EXPECT_TRUE(output.getHostValue(0, 0, 0, 2)); // -3 <= -3
-        EXPECT_FALSE(output.getHostValue(0, 0, 0, 3)); // 0 <= -1
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 0));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 1));
+        EXPECT_TRUE(output.getHostValue(0, 0, 0, 2));
+        EXPECT_FALSE(output.getHostValue(0, 0, 0, 3));
     }
 
     void testSoftplusBackwardWithBetaOperation()
     {
         constexpr float BETA = 2.0f;
-        Tensor<Input1Type> input({1, 2, 2, 2}); // Forward input (x)
-        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2}); // Upstream gradient (dy)
-        Tensor<OutputType> output({1, 2, 2, 2}); // Downstream gradient (dx)
+        Tensor<Input1Type> input({1, 2, 2, 2});
+        Tensor<Input2Type> upstreamGrad({1, 2, 2, 2});
+        Tensor<OutputType> output({1, 2, 2, 2});
 
         input.setHostValue(safeTestTypeCast<Input1Type>(0.0f), 0, 0, 0, 0);
         input.setHostValue(safeTestTypeCast<Input1Type>(TEST_VALUE_1), 0, 0, 0, 1);
@@ -2836,7 +2615,6 @@ protected:
         EXPECT_TRUE(validator->allClose(expected, output));
     }
 
-    // Test case: the input uses channel-last strides
     void testExpStridedInputOperation()
     {
         const std::vector<int64_t> inputStrides = {8, 1, 4, 2}; // Channel-last for [1,2,2,2]
@@ -2873,7 +2651,6 @@ using TestTypes = ::testing::Types<float, half, bfloat16, double, int8_t>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
 TYPED_TEST_SUITE(CpuReferencePointwiseFixture, TestTypes, );
 
-// Binary operation tests
 TYPED_TEST(CpuReferencePointwiseFixture, BinaryAddOperation)
 {
     this->testBinaryAddOperation();
@@ -3015,7 +2792,6 @@ TYPED_TEST(CpuReferencePointwiseFixture, BinaryAddMixedLayouts)
     this->testBinaryAddMixedLayouts();
 }
 
-// Unary operation tests
 TYPED_TEST(CpuReferencePointwiseFixture, UnaryReluForward)
 {
     this->testReluForwardOperation();
@@ -3211,7 +2987,6 @@ TYPED_TEST(CpuReferencePointwiseFixture, GenIndexStridedOutput)
     this->testGenIndexStridedOutput();
 }
 
-// Mixed-type binary test instantiations
 using TestCpuReferencePointwiseBinaryMixed1Bfp16
     = CpuReferencePointwiseFixture<float, half, bfloat16>;
 using TestCpuReferencePointwiseBinaryMixed2Bfp16
@@ -3226,7 +3001,6 @@ using TestCpuReferencePointwiseBinaryMixed3Fp16
 using TestCpuReferencePointwiseBinaryMixed2Fp32
     = CpuReferencePointwiseFixture<half, bfloat16, float>;
 
-// Test a sample of mixed-type binary operations
 TEST_F(TestCpuReferencePointwiseBinaryMixed1Bfp16, BinaryMixedTypeAddOperation)
 {
     this->testBinaryAddOperation();
@@ -3307,7 +3081,6 @@ TEST_F(TestCpuReferencePointwiseBinaryMixed1Fp32, BinaryMixedTypeCompareLessOper
     this->testBinaryCompareLessOperation();
 }
 
-// Mixed-type unary test instantiations
 using TestCpuReferencePointwiseUnaryMixedFp16 = CpuReferencePointwiseFixture<float, float, half>;
 using TestCpuReferencePointwiseUnaryMixed1Fp32 = CpuReferencePointwiseFixture<half, half, float>;
 using TestCpuReferencePointwiseUnaryMixed1Bfp16
@@ -3319,7 +3092,6 @@ using TestCpuReferencePointwiseUnaryMixed2Bfp16
 using TestCpuReferencePointwiseUnaryMixed2Fp16
     = CpuReferencePointwiseFixture<bfloat16, bfloat16, half>;
 
-// Test a sample of mixed-type unary operations
 TEST_F(TestCpuReferencePointwiseUnaryMixedFp16, UnaryMixedTypeReluForward)
 {
     this->testReluForwardOperation();
@@ -3440,8 +3212,6 @@ TEST_F(TestCpuReferencePointwiseUnaryMixed1Bfp16, UnaryMixedTypeGeluBackward)
     this->testGeluBackwardOperation();
 }
 
-// --- Regression tests ---
-
 TEST(TestCpuReferencePointwiseRegressions, ParameterizedReluBwdBfloat16LowerClipEdgeCase)
 {
     // In bfloat16, a value higher than lowerClip can be equal to lowerClip if lowerClip itself is cast to bfloat16. However, this value should still register as higher than lowerClip.
@@ -3470,7 +3240,6 @@ TEST(TestCpuReferencePointwiseRegressions, ParameterizedReluBwdBfloat16LowerClip
     EXPECT_EQ(output.getHostValue(0, 0, 0, 0), dy.getHostValue(0, 0, 0, 0));
 }
 
-// --- Compute type tests ---
 // 2049 is not representable in half (11-bit significand) but is in float.
 
 TEST(TestCpuReferencePointwiseComputeType, BinaryAddUsesComputeType)
@@ -3550,8 +3319,6 @@ TEST(TestCpuReferencePointwiseComputeType, BinaryAddUsesDoubleCompute)
     EXPECT_EQ(output.getHostValue(0, 0, 0, 0), 1.0);
 }
 
-// --- Ternary operation tests ---
-
 TEST(TestCpuReferencePointwiseTernary, BinarySelectInput0BroadcastMismatchThrows)
 {
     const Tensor<float> in0({1, 2, 1, 1});
@@ -3603,7 +3370,7 @@ TEST(TestCpuReferencePointwiseTernary, UnsupportedTernaryModeThrows)
                  std::runtime_error);
 }
 
-// --- Binary MAX/MIN NaN behavior ---
+// Binary MAX/MIN NaN behavior
 //
 // Max/Min use std::max/std::min, whose NaN handling is order-dependent
 // ((a < b) ? b : a): a NaN first operand propagates, but a NaN second
@@ -3761,8 +3528,6 @@ TYPED_TEST(CpuReferencePointwiseNaNFixture, ComparisonsWithInfinityFollowIeeeSem
     EXPECT_FALSE(compare(PointwiseMode::CMP_GT));
 }
 
-// --- Logical operation tests (BOOLEAN in / BOOLEAN out) ---
-
 TEST(TestCpuReferencePointwiseLogical, LogicalAndAndOrOperations)
 {
     Tensor<bool> input1({1, 1, 1, 4});
@@ -3834,8 +3599,6 @@ TEST(TestCpuReferencePointwiseLogical, NumericInputsAreTrueWhenNonZero)
     EXPECT_FALSE(notOutput.getHostValue(0, 0, 0, 2));
 }
 
-// --- GEN_INDEX error cases ---
-
 TEST(TestCpuReferencePointwiseGenIndex, Int32OutputAndAxisValidation)
 {
     Tensor<int32_t> output({2, 3, 4});
@@ -3864,7 +3627,7 @@ TEST(TestCpuReferencePointwiseGenIndex, Int32OutputAndAxisValidation)
                  std::runtime_error);
 }
 
-// --- Scalar attribute omitted: ELU/Softplus/Swish default to 1 (hard-coded expected values) ---
+// Scalar attribute omitted: ELU/Softplus/Swish default to 1 (hard-coded expected values)
 
 TEST(TestCpuReferencePointwiseScalarDefaults, OmittedScalarAttributesDefaultToOne)
 {
@@ -3896,7 +3659,7 @@ TEST(TestCpuReferencePointwiseScalarDefaults, OmittedScalarAttributesDefaultToOn
     EXPECT_NEAR(output.getHostValue(0, 0, 0, 0), 1.4621171573f, 1e-7f); // 2 * sigmoid(1)
 }
 
-// --- Softplus switches to the linear branch once beta * x exceeds 20 ---
+// Softplus switches to the linear branch once beta * x exceeds 20
 
 TEST(TestCpuReferencePointwiseSoftplusLinearBranch, MatchesFormulaAroundTheCutoff)
 {
@@ -3938,7 +3701,7 @@ TEST(TestCpuReferencePointwiseSoftplusLinearBranch, MatchesFormulaAroundTheCutof
     }
 }
 
-// --- ELU and Softplus must not lose small values to cancellation ---
+// ELU and Softplus must not lose small values to cancellation
 
 TEST(TestCpuReferencePointwiseCancellation, EluKeepsTheNegativeBranchNearZero)
 {

@@ -12,7 +12,6 @@
 using hipdnn_test_sdk::detail::gatherStridedAux;
 using hipdnn_test_sdk::detail::stridedAuxSpan;
 
-// A stride below 1 with several values would read before or repeatedly at the buffer base.
 TEST(TestRaggedTokenBoundaries, StridedAuxSpanRejectsStrideBelowOneForSeveralValues)
 {
     EXPECT_THROW(stridedAuxSpan(2, 0, "aux"), std::invalid_argument);
@@ -20,7 +19,6 @@ TEST(TestRaggedTokenBoundaries, StridedAuxSpanRejectsStrideBelowOneForSeveralVal
     EXPECT_EQ(stridedAuxSpan(3, 2, "aux"), 5u);
 }
 
-// A stride only matters between values: no value or one value accepts any stride.
 TEST(TestRaggedTokenBoundaries, StridedAuxSpanAcceptsAnyStrideForZeroOrOneValue)
 {
     EXPECT_EQ(stridedAuxSpan(0, 0, "aux"), 0u);

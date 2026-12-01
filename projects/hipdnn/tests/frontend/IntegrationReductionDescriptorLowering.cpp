@@ -34,8 +34,6 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationReductionDescriptorLowering : public IntegrationTestFixture
 {
 protected:
@@ -64,8 +62,6 @@ protected:
     }
 };
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationReductionDescriptorLowering, ReductionLoweringRoundTrip)
 {
     ReductionAttributes attrs;
@@ -74,10 +70,8 @@ TEST_F(IntegrationReductionDescriptorLowering, ReductionLoweringRoundTrip)
 
     auto graphT = buildAndDeserialize(attrs);
 
-    // Verify tensors
     ASSERT_EQ(graphT.tensors.size(), 2u);
 
-    // Verify tensor attributes
     auto tensorMap = buildTensorMap(graphT);
     ASSERT_NE(tensorMap.count(K_REDUCTION_TENSOR_X_UID), 0u);
     EXPECT_EQ(tensorMap[K_REDUCTION_TENSOR_X_UID]->dims, toVec(K_REDUCTION_TENSOR_X_DIMS));
@@ -90,7 +84,6 @@ TEST_F(IntegrationReductionDescriptorLowering, ReductionLoweringRoundTrip)
     EXPECT_EQ(tensorMap[K_REDUCTION_TENSOR_Y_UID]->data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(tensorMap[K_REDUCTION_TENSOR_Y_UID]->name, "y");
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -99,18 +92,14 @@ TEST_F(IntegrationReductionDescriptorLowering, ReductionLoweringRoundTrip)
     auto* opNode = node->attributes.AsReductionAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->in_tensor_uid, K_REDUCTION_TENSOR_X_UID);
     EXPECT_EQ(opNode->out_tensor_uid, K_REDUCTION_TENSOR_Y_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 
-    // Verify mode
     EXPECT_EQ(opNode->mode, ReductionModeSdk::ADD);
 }
 
-// Verifies that the optional is_deterministic attribute survives lowering round-trip.
 TEST_F(IntegrationReductionDescriptorLowering, IsDeterministicPreservedInRoundTrip)
 {
     ReductionAttributes attrs;
@@ -126,10 +115,6 @@ TEST_F(IntegrationReductionDescriptorLowering, IsDeterministicPreservedInRoundTr
 
     EXPECT_TRUE(opNode->is_deterministic);
 }
-
-// =============================================================================
-// Parameterized mode test — verifies all 9 reduction modes survive lowering
-// =============================================================================
 
 struct ReductionModeParam
 {

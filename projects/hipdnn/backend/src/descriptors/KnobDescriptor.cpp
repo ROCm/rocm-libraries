@@ -13,10 +13,6 @@
 namespace hipdnn_backend
 {
 
-// ============================================================================
-// finalize
-// ============================================================================
-
 void KnobDescriptor::finalize()
 {
     THROW_IF_TRUE(isFinalized(),
@@ -208,22 +204,16 @@ void KnobDescriptor::finalize()
     HipdnnBackendDescriptorImpl<KnobDescriptor>::finalize();
 }
 
-// ============================================================================
-// fromKnobT
-// ============================================================================
-
 std::shared_ptr<KnobDescriptor>
     KnobDescriptor::fromKnobT(const hipdnn_flatbuffers_sdk::data_objects::KnobT& knobNative)
 {
     auto knobDesc = std::make_shared<KnobDescriptor>();
 
-    // Set knob ID
     knobDesc->setAttribute(HIPDNN_ATTR_KNOB_INFO_TYPE,
                            HIPDNN_TYPE_CHAR,
                            static_cast<int64_t>(knobNative.knob_id.size()),
                            knobNative.knob_id.c_str());
 
-    // Set description
     if(!knobNative.description.empty())
     {
         knobDesc->setAttribute(HIPDNN_ATTR_KNOB_INFO_DESCRIPTION,
@@ -232,11 +222,9 @@ std::shared_ptr<KnobDescriptor>
                                knobNative.description.c_str());
     }
 
-    // Set deprecated flag
     knobDesc->setAttribute(
         HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_BOOLEAN, 1, &knobNative.deprecated);
 
-    // Set default value and matching constraint fields based on type
     switch(knobNative.default_value.type)
     {
     case hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue:
@@ -313,7 +301,6 @@ std::shared_ptr<KnobDescriptor>
             }
             if(!c->valid_values.empty())
             {
-                // Build null-separated buffer: "str1\0str2\0str3\0"
                 std::string buf;
                 for(const auto& s : c->valid_values)
                 {
@@ -407,10 +394,6 @@ void getBoundValue(const std::optional<int64_t>& intVal,
 }
 
 } // anonymous namespace
-
-// ============================================================================
-// setAttribute
-// ============================================================================
 
 void KnobDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                   hipdnnBackendAttributeType_t attributeType,
@@ -545,10 +528,6 @@ void KnobDescriptor::setValidValuesString(hipdnnBackendAttributeType_t attribute
     }
 }
 
-// ============================================================================
-// getAttribute
-// ============================================================================
-
 void KnobDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                   hipdnnBackendAttributeType_t attributeType,
                                   int64_t requestedElementCount,
@@ -674,7 +653,6 @@ void KnobDescriptor::getValidValuesString(hipdnnBackendAttributeType_t attribute
         totalBytes += static_cast<int64_t>(s.size()) + 1;
     }
 
-    // Size query
     if(arrayOfElements == nullptr || requestedElementCount == 0)
     {
         THROW_IF_NULL(elementCount,
@@ -689,7 +667,6 @@ void KnobDescriptor::getValidValuesString(hipdnnBackendAttributeType_t attribute
                 HIPDNN_STATUS_BAD_PARAM,
                 "KnobDescriptor::getAttribute(): requestedElementCount is negative");
 
-    // Copy "str1\0str2\0str3\0" into caller's buffer.
     auto* out = static_cast<char*>(arrayOfElements);
     int64_t remaining = requestedElementCount;
     int64_t written = 0;
@@ -746,10 +723,6 @@ void KnobDescriptor::getDefaultValueType(hipdnnBackendAttributeType_t attributeT
               "KnobDescriptor::getAttribute()");
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::KnobT> KnobDescriptor::toKnobT() const
 {
     THROW_IF_FALSE(isFinalized(),
@@ -763,7 +736,6 @@ std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::KnobT> KnobDescriptor::toK
 
     copyKnobValueUnion(_defaultValue, knob->default_value, "KnobDescriptor::toKnobT()");
 
-    // Build constraint based on default value type and set constraint fields
     switch(_defaultValue.type)
     {
     case hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue:

@@ -15,7 +15,6 @@
 #include <hipdnn_frontend/node/BatchnormNode.hpp>
 #include <hipdnn_frontend/node/BlockScaleDequantizeNode.hpp>
 #include <hipdnn_frontend/node/BlockScaleQuantizeNode.hpp>
-// #include <hipdnn_frontend/node/ConvolutionDgradNode.hpp>
 #include <hipdnn_frontend/node/ConvolutionFpropNode.hpp>
 #include <hipdnn_frontend/node/ConvolutionWgradNode.hpp>
 #include <hipdnn_frontend/node/CustomOpNode.hpp>
@@ -45,8 +44,6 @@ using namespace ::testing;
 namespace
 {
 
-// Concrete INode subclass that does NOT override unpack_from_descriptor.
-// Used to verify the default implementation returns an error.
 class FakeNodeNoUnpack : public INode
 {
 public:
@@ -69,10 +66,6 @@ public:
 };
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-// INode::unpack_from_descriptor default implementation tests
-// ---------------------------------------------------------------------------
 
 TEST(TestOperationUnpacker, DefaultUnpackFromDescriptorReturnsError)
 {
@@ -97,10 +90,6 @@ TEST(TestOperationUnpacker, DefaultUnpackFromDescriptorIncludesNodeName)
     EXPECT_TRUE(err.get_message().find("FakeNodeNoUnpack") != std::string::npos);
 }
 
-// ---------------------------------------------------------------------------
-// queryOperationType tests
-// ---------------------------------------------------------------------------
-
 class TestQueryOperationType : public ::testing::Test
 {
 protected:
@@ -124,7 +113,6 @@ TEST_F(TestQueryOperationType, ReturnsErrorWhenQueryFails)
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, HIPDNN_ATTR_OPERATION_TYPE_EXT, _, _, _, _))
         .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
 
-    // Need to also expect getLastErrorString to be called
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
 
     hipdnnBackendDescriptor_t desc = nullptr;
@@ -160,10 +148,6 @@ TEST_F(TestQueryOperationType, PassesThroughUnknownOperationType)
     EXPECT_EQ(result, unknownType);
 }
 
-// ---------------------------------------------------------------------------
-// unpackOperation tests
-// ---------------------------------------------------------------------------
-
 class TestUnpackOperation : public ::testing::Test
 {
 protected:
@@ -184,7 +168,6 @@ protected:
 
 TEST_F(TestUnpackOperation, FailsWhenTypeCannotBeDetermined)
 {
-    // Query fails
     EXPECT_CALL(*_mockBackend, backendGetAttribute(_, HIPDNN_ATTR_OPERATION_TYPE_EXT, _, _, _, _))
         .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
     EXPECT_CALL(*_mockBackend, getLastErrorString(_, _)).Times(AnyNumber());
@@ -234,7 +217,6 @@ TEST_F(TestUnpackOperation, FailsForUnsupportedOperationType)
 
 TEST_F(TestUnpackOperation, FailsImmediatelyOnUnpackError)
 {
-    // Type query succeeds with CONV_FORWARD
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(
                     _, HIPDNN_ATTR_OPERATION_TYPE_EXT, HIPDNN_TYPE_OPERATION_TYPE_EXT, 1, _, _))
@@ -250,7 +232,6 @@ TEST_F(TestUnpackOperation, FailsImmediatelyOnUnpackError)
                         }),
                         Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Unpacking the ConvFwd operation fails (getDescriptorAttrDesc for X tensor fails)
     EXPECT_CALL(*_mockBackend,
                 backendGetAttribute(_,
                                     HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
@@ -271,10 +252,6 @@ TEST_F(TestUnpackOperation, FailsImmediatelyOnUnpackError)
     EXPECT_EQ(err.code, ErrorCode::HIPDNN_BACKEND_ERROR);
     EXPECT_FALSE(err.get_message().empty());
 }
-
-// ---------------------------------------------------------------------------
-// createNodeForType tests
-// ---------------------------------------------------------------------------
 
 TEST(TestCreateNodeForType, CreatesBatchnormNode)
 {
@@ -316,39 +293,6 @@ TEST(TestCreateNodeForType, CreatesBatchnormInferenceNodeVarianceExt)
     const auto typedNode = std::dynamic_pointer_cast<BatchnormInferenceNodeVarianceExt>(node);
     EXPECT_NE(typedNode, nullptr);
 }
-
-// TEST(TestCreateNodeForType, CreatesBlockScaleDequantizeNode)
-// {
-//     const GraphAttributes graphAttrs;
-//     auto [node, err]
-//         = createNodeForType(HIPDNN_OPERATION_TYPE_BLOCK_SCALE_DEQUANTIZE_EXT, graphAttrs);
-//     EXPECT_EQ(err.code, ErrorCode::OK);
-//     ASSERT_NE(node, nullptr);
-//     auto typedNode = std::dynamic_pointer_cast<BlockScaleDequantizeNode>(node);
-//     EXPECT_NE(typedNode, nullptr);
-// }
-
-// TEST(TestCreateNodeForType, CreatesBlockScaleQuantizeNode)
-// {
-//     const GraphAttributes graphAttrs;
-//     auto [node, err]
-//         = createNodeForType(HIPDNN_OPERATION_TYPE_BLOCK_SCALE_QUANTIZE_EXT, graphAttrs);
-//     EXPECT_EQ(err.code, ErrorCode::OK);
-//     ASSERT_NE(node, nullptr);
-//     auto typedNode = std::dynamic_pointer_cast<BlockScaleQuantizeNode>(node);
-//     EXPECT_NE(typedNode, nullptr);
-// }
-
-// TEST(TestCreateNodeForType, CreatesConvolutionDgradNode)
-// {
-//     const GraphAttributes graphAttrs;
-//     auto [node, err]
-//         = createNodeForType(HIPDNN_OPERATION_TYPE_CONVOLUTION_BACKWARD_DATA_EXT, graphAttrs);
-//     EXPECT_EQ(err.code, ErrorCode::OK);
-//     ASSERT_NE(node, nullptr);
-//     auto typedNode = std::dynamic_pointer_cast<ConvolutionDgradNode>(node);
-//     EXPECT_NE(typedNode, nullptr);
-// }
 
 TEST(TestCreateNodeForType, CreatesConvFpropNode)
 {

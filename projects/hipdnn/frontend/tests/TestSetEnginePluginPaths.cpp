@@ -20,7 +20,6 @@ using namespace ::testing;
 
 namespace
 {
-// GMock matcher: verifies that a const char* const* array contains the expected strings
 MATCHER_P2(pathArrayMatches, expectedPaths, count, "")
 {
     if(arg == nullptr)
@@ -70,7 +69,6 @@ TEST_F(TestSetEnginePluginPaths, SetEnginePluginPathsAbsoluteSuccess)
     const std::vector<std::filesystem::path> paths
         = {"/path/to/plugin_a", "/path/to/plugin_b", "/path/to/plugins"};
 
-    // Expected strings after std::filesystem::path conversion
     std::vector<std::string> expectedStrings;
     expectedStrings.reserve(paths.size());
     for(const auto& p : paths)
@@ -93,7 +91,6 @@ TEST_F(TestSetEnginePluginPaths, SetEnginePluginPathsAdditiveSuccess)
     const std::vector<std::filesystem::path> paths
         = {"/path/to/plugin_a", "/path/to/plugin_b", "/path/to/plugins"};
 
-    // Expected strings after std::filesystem::path conversion
     std::vector<std::string> expectedStrings;
     expectedStrings.reserve(paths.size());
     for(const auto& p : paths)
@@ -143,7 +140,6 @@ TEST_F(TestSetEnginePluginPaths, SetEnginePluginPathsInvalidMode)
 {
     const std::vector<std::filesystem::path> paths = {"/path/to/plugin"};
 
-    // Cast an invalid integer to PluginLoadingMode to simulate an unrecognized value
     const auto invalidMode = static_cast<PluginLoadingMode>(99);
 
     const auto error = setEnginePluginPaths(paths, invalidMode);
@@ -218,19 +214,16 @@ TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsSuccess)
         = {"/opt/plugins/engine_a.so", "/opt/plugins/engine_b.so"};
     const size_t numPlugins = expectedPaths.size();
 
-    // Determine the max string length (including null terminator)
     size_t maxLen = 0;
     for(const auto& p : expectedPaths)
     {
         maxLen = std::max(maxLen, p.size() + 1);
     }
 
-    // Query call: pluginPaths is nullptr, set numPluginPaths and maxStringLen
     EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, nullptr, _))
         .WillOnce(DoAll(
             SetArgPointee<1>(numPlugins), SetArgPointee<3>(maxLen), Return(HIPDNN_STATUS_SUCCESS)));
 
-    // Retrieve call: pluginPaths is non-null, populate buffers with path strings
     EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, Ne(nullptr), _))
         .WillOnce(Invoke([&](hipdnnHandle_t /*handle*/,
                              size_t* /*numPluginPaths*/,
@@ -258,7 +251,6 @@ TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsBackendFailure)
 {
     auto handle = reinterpret_cast<hipdnnHandle_t>(1);
 
-    // Query call fails with HIPDNN_STATUS_INTERNAL_ERROR
     EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, nullptr, _))
         .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
 
@@ -272,7 +264,6 @@ TEST_F(TestSetEnginePluginPaths, GetLoadedEnginePluginPathsEmptyPlugins)
 {
     auto handle = reinterpret_cast<hipdnnHandle_t>(1);
 
-    // Query call returns zero plugins
     EXPECT_CALL(*_mockBackend, getLoadedEnginePluginPathsExt(handle, _, nullptr, _))
         .WillOnce(DoAll(SetArgPointee<1>(size_t{0}),
                         SetArgPointee<3>(size_t{0}),

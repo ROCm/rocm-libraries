@@ -25,22 +25,18 @@
 namespace hipdnn_backend::plugin
 {
 
-// The PluginBase is the base class for all plugins.
 class PluginBase
 {
 protected:
-    // The constructor is protected to prevent direct instantiation of the class.
     PluginBase(SharedLibrary&& lib);
 
     // This constructor is used for mocking purposes in tests.
     PluginBase();
 
 public:
-    // Prevent copying
     PluginBase(const PluginBase&) = delete;
     PluginBase& operator=(const PluginBase&) = delete;
 
-    // Allow moving
     PluginBase(PluginBase&& other) = default;
     PluginBase& operator=(PluginBase&& other) = default;
 
@@ -124,7 +120,6 @@ private:
     std::string _name = "uninitialized_plugin";
 };
 
-// The PluginManagerBase is responsible for loading and unloading plugins. This class is the base class for all plugin managers.
 template <class Plugin>
 class PluginManagerBase
 {
@@ -229,7 +224,6 @@ public:
             }
         }
 
-        // Track failed plugin loads for summary reporting
         size_t failedCount = 0;
 
         for(const auto& filePath : filesToLoad)
@@ -237,11 +231,9 @@ public:
             if(!loadPluginFromFile(filePath))
             {
                 failedCount++;
-                // Error already logged in loadPluginFromFile
             }
         }
 
-        // Emit summary if any plugins failed to load
         if(failedCount > 0)
         {
             HIPDNN_BACKEND_LOG_WARN(
@@ -375,7 +367,6 @@ protected:
 
                 plugin->setLoggingCallback(logging::backendLoggingCallback);
 
-                // Synchronize plugin log level with backend's global log level
                 hipdnnSeverity_t currentLogLevel{};
                 logging::getGlobalLogLevel(currentLogLevel);
                 plugin->setLogLevel(currentLogLevel);

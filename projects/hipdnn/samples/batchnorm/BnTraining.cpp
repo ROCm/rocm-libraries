@@ -38,11 +38,10 @@ bool SampleRunner::operator()(const TensorLayout& layout)
         std::cout << " [BATCH_STATS_ONLY mode]...\n";
     }
 
-    // Input dimensions
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 16; // BATCH SIZE
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // CHANNELS (FEATURES)
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16; // HEIGHT (SPATIAL DIMENSION)
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16; // WIDTH (SPATIAL DIMENSION)
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 16;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16;
 
     const auto graph = std::make_shared<graph::Graph>();
     graph->set_io_data_type(inputType)
@@ -65,8 +64,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     epsilon->set_dim({1}).set_stride({1}).set_data_type(getDataTypeEnumFromType<double>());
     if(config.useRuntimePassByValue)
     {
-        // No baked value; the value is supplied as a host pointer in the variant pack at
-        // execute() instead.
         epsilon->set_as_runtime_parameter();
     }
     else
@@ -84,7 +81,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     constexpr double MOMENTUM = 0.1;
 
-    // Conditionally setup running statistics inputs
     if(config.useRunningStats)
     {
         prevRunningMean = createTensor({1, c, 1, 1}, intermediateType);
@@ -107,7 +103,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     // API always returns 5 values regardless of whether running stats are used
     auto [y, savedMean, savedInvVariance, nextRunningMean, nextRunningVariance]
         = graph->batchnorm(x, scale, bias, bnAttributes);
-    // Configure output tensors (always needed for BATCH_STATS_ONLY mode)
     y->set_output(true);
     savedMean->set_output(true).set_data_type(intermediateType);
     savedInvVariance->set_output(true).set_data_type(intermediateType);
@@ -122,7 +117,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     std::cout << "Graph build successful.\n";
 
-    // Allocate tensors for BATCH_STATS_ONLY mode
     // Note: epsilon is pass-by-value, no buffer allocation needed
     utilities::Tensor<InputType> xTensor(x->get_dim(), layout);
     utilities::Tensor<IntermediateType> scaleTensor(scale->get_dim());
@@ -131,7 +125,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     utilities::Tensor<IntermediateType> savedMeanTensor(savedMean->get_dim());
     utilities::Tensor<IntermediateType> savedInvVarTensor(savedInvVariance->get_dim());
 
-    // Declare running statistics tensors at broader scope (conditionally initialized)
     utilities::Tensor<IntermediateType> prevMeanTensor(
         config.useRunningStats ? prevRunningMean->get_dim() : std::vector<int64_t>{1});
     utilities::Tensor<IntermediateType> prevVarTensor(
@@ -141,7 +134,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     utilities::Tensor<IntermediateType> nextVarTensor(
         config.useRunningStats ? nextRunningVariance->get_dim() : std::vector<int64_t>{1});
 
-    // Initialize tensors
     xTensor.fillWithRandomValues(static_cast<InputType>(-1.0f), static_cast<InputType>(1.0f));
     scaleTensor.fillWithRandomValues(static_cast<IntermediateType>(-2.0f),
                                      static_cast<IntermediateType>(2.0f));
@@ -156,7 +148,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
                                            static_cast<IntermediateType>(2.0f));
     }
 
-    // Build variant pack with batch statistics.
     // Runtime pass-by-value tensors are supplied as host pointers in the variant pack.
     // Compile-time constants are baked at build() and must NOT appear here.
     std::unordered_map<int64_t, void*> variantPack;
@@ -222,7 +213,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
         if(config.useRunningStats)
         {
-            // FULL_TRAINING mode validation
             utilities::Tensor<IntermediateType> nextMeanRefTensor(nextRunningMean->get_dim());
             utilities::Tensor<IntermediateType> nextVarRefTensor(nextRunningVariance->get_dim());
 
@@ -298,7 +288,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
             return yValid && meanValid && invVarValid && nextMeanValid && nextVarValid;
         }
-        // BATCH_STATS_ONLY mode validation
         hipdnn_test_sdk::utilities::CpuFpReferenceBatchnorm::fwdTraining<
             InputType, // XDataType
             IntermediateType, // ScaleBiasDataType

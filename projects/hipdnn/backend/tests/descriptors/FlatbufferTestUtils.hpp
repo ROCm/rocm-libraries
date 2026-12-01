@@ -41,7 +41,6 @@ inline flatbuffers::FlatBufferBuilder createValidGraph()
 
     using namespace hipdnn_tests::constants;
 
-    // Build tensors from shared test constants
     TensorAttributesT xTensor;
     xTensor.uid = K_FPROP_TENSOR_X_UID;
     xTensor.data_type = DataType::FLOAT;
@@ -65,7 +64,6 @@ inline flatbuffers::FlatBufferBuilder createValidGraph()
     tensorOffsets.push_back(TensorAttributes::Pack(builder, &wTensor));
     tensorOffsets.push_back(TensorAttributes::Pack(builder, &yTensor));
 
-    // Build node with conv attributes
     ConvolutionFwdAttributesT convAttrs;
     convAttrs.x_tensor_uid = K_FPROP_TENSOR_X_UID;
     convAttrs.w_tensor_uid = K_FPROP_TENSOR_W_UID;
@@ -83,7 +81,6 @@ inline flatbuffers::FlatBufferBuilder createValidGraph()
     std::vector<flatbuffers::Offset<Node>> nodeOffsets;
     nodeOffsets.push_back(Node::Pack(builder, &nodeT));
 
-    // Build graph
     const auto graphOffset = CreateGraphDirect(builder,
                                                "test",
                                                DataType::FLOAT,
@@ -138,7 +135,6 @@ inline flatbuffers::FlatBufferBuilder createValidGraphWithRaggedTensor(bool incl
 
     if(includeAux)
     {
-        // Auxiliary ragged-offset tensor referenced by xTensor.
         TensorAttributesT raggedOffsetTensor;
         raggedOffsetTensor.uid = K_FPROP_TENSOR_RAGGED_OFFSET_UID;
         raggedOffsetTensor.data_type = DataType::INT64;

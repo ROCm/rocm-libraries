@@ -195,10 +195,6 @@ class TestPackedSdpaGraph:
         assert restored.to_binary() == graph.to_binary()
 
 
-# ---------------------------------------------------------------------------
-# The CPU reference graph executor, through dnn-benchmarking's C interface
-# ---------------------------------------------------------------------------
-
 _KIND_CPU = 1
 _MSG_LEN = 4096
 

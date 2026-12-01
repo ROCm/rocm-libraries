@@ -72,9 +72,6 @@ def test_unslotted_output_is_byte_identical_to_the_pre_slot_generator(
         assert _render_hashes(generator, config, out, monkeypatch) == golden[name], name
 
 
-# --- the slotted config and its descriptors ------------------------------------------
-
-
 def _raw():
     return yaml.safe_load(SLOTTED.read_text(encoding="utf-8"))
 
@@ -536,9 +533,6 @@ def test_one_tuple_may_repeat_across_slots_but_not_within_one(generator, tmp_pat
         generator.render(_load(tmp_path, clash), tmp_path / "clash")
 
 
-# --- stable ids across regeneration (#14109 composed with slots) ------------------------
-
-
 def _doc_ids(ddir):
     """``{file name: id}`` of every descriptor, and ``{kernel name: id}``."""
     files, kernels = {}, {}
@@ -711,9 +705,6 @@ def test_sibling_ids_are_refused_for_a_slotted_engine(generator, tmp_path):
         )
 
 
-# --- what the tooling downstream makes of the output ----------------------------------
-
-
 def test_uhd_gen_resolves_the_generated_bundle_per_slot(bundle):
     """The generator's output feeds `uhd_gen`'s provenance: each slot snapshots its own
     KMD and packs, and the engine-level snapshot names every slot."""
@@ -737,9 +728,6 @@ def test_uhd_gen_resolves_the_generated_bundle_per_slot(bundle):
     assert len(dkdv["umd"]) == 1 and len(dq["umd"]) == 3
     engine = snapshot_provenance(ddir, None, "gfx950")
     assert [entry["slot"] for entry in engine["kmds"]] == ["prep", "dkdv", "dq"]
-
-
-# --- refusals --------------------------------------------------------------------------
 
 
 def _expect(tmp_path, mutate, message):
@@ -986,9 +974,6 @@ def test_an_unslotted_config_refuses_a_pack_slot_and_a_shared_workspace(
         load_config(path)
 
 
-# --- sdk_version and behavior_notes reach the slotted UED -------------------------------
-
-
 def non_default_engine(raw):
     """The slotted fixture with the two engine members it leaves at their defaults."""
     raw["engine"]["sdk_version"] = "2.0.0"
@@ -1006,8 +991,6 @@ def test_a_slotted_ued_carries_the_engines_sdk_version_and_behavior_notes(
     assert ued["sdk_version"] == "2.0.0"
     assert ued["behavior_notes"] == ["runtime_compilation"]
 
-
-# --- the command line over a slotted config ---------------------------------------------
 
 _GENERATE = Path(__file__).resolve().parents[1] / "generate.py"
 

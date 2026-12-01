@@ -65,11 +65,6 @@ def _with_rankers(raw: dict, ids, sha256) -> dict:
     return out
 
 
-# ---------------------------------------------------------------------------
-# config -> UED
-# ---------------------------------------------------------------------------
-
-
 def test_the_ued_binds_trained_rankers_beside_the_native_default(
     scale_add_raw, tmp_path
 ):
@@ -137,11 +132,6 @@ def test_trained_rankers_need_the_native_default(scale_add_raw, tmp_path):
         load_config(_write(tmp_path, raw))
 
 
-# ---------------------------------------------------------------------------
-# catalog fingerprint
-# ---------------------------------------------------------------------------
-
-
 def _kdp(*kernels) -> dict:
     return {"id": "kdp-id", "kernelDescriptors": list(kernels)}
 
@@ -184,15 +174,15 @@ def test_the_fingerprint_ignores_ids_and_kernel_order():
 @pytest.mark.parametrize(
     "edited",
     [
-        _kdp(_kernel("a"), _kernel("b"), _kernel("c")),  # added
-        _kdp(_kernel("a")),  # removed
-        _kdp(_kernel("a"), _kernel("b2")),  # renamed
-        _kdp(_kernel("a"), _kernel("b", tile=32)),  # metadata
-        _kdp(_kernel("a"), _kernel("b", spec_tile=32)),  # spec
-        _kdp(_kernel("a"), _kernel("b", kind="cktile")),  # builder
-        _kdp(_kernel("a"), _kernel("b", target="gfx942")),  # target
-        _kdp(_kernel("a"), _kernel("b", arch=["gfx950"])),  # arch
-        _kdp(_kernel("a"), _kernel("b", priority=1)),  # priority
+        _kdp(_kernel("a"), _kernel("b"), _kernel("c")),
+        _kdp(_kernel("a")),
+        _kdp(_kernel("a"), _kernel("b2")),
+        _kdp(_kernel("a"), _kernel("b", tile=32)),
+        _kdp(_kernel("a"), _kernel("b", spec_tile=32)),
+        _kdp(_kernel("a"), _kernel("b", kind="cktile")),
+        _kdp(_kernel("a"), _kernel("b", target="gfx942")),
+        _kdp(_kernel("a"), _kernel("b", arch=["gfx950"])),
+        _kdp(_kernel("a"), _kernel("b", priority=1)),
     ],
     ids=[
         "added",
@@ -231,11 +221,6 @@ def test_the_fingerprint_covers_multi_launch_specs():
     assert catalog_fingerprint(_kdp(launches(1))) != catalog_fingerprint(
         _kdp(launches(2))
     )
-
-
-# ---------------------------------------------------------------------------
-# the shipped rankers: trained on the shipped catalog, bound as configured
-# ---------------------------------------------------------------------------
 
 
 def _binds_a_ranker(path: Path) -> bool:

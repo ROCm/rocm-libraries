@@ -733,8 +733,6 @@ def test_the_graph_id_slot_is_graph_fbs_field_order():
     assert "[ubyte:16]" in uuid_struct and variant_reduce._GRAPH_ID_BYTES == 16
 
 
-# --- slotted engines: one reduction per slot, one selection out ------------------------
-
 SLOTTED = Path(__file__).parent / "fixtures" / "slotted_three_slot.yaml"
 
 

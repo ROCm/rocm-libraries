@@ -5,11 +5,9 @@
 # three-target structure (OBJECT -> STATIC for tests + SHARED for plugin) should be kept as-is as it
 # allows unit tests to link against plugin internals without loading the plugin as a shared library.
 
-# =============================================================================
 # OBJECT library: contains all plugin implementation source files.
 # Both the shared library (actual plugin) and static library (for unit tests)
 # are built from these same object files.
-# =============================================================================
 add_library(
     example_provider_impl_kernel_sources OBJECT
     ${KERNEL_GENERATED_SOURCES}
@@ -54,10 +52,8 @@ set_target_properties(example_provider_impl PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-# =============================================================================
 # Static library: exposes plugin internals for unit tests to link against.
 # This is not installed or distributed. It exists only for testability.
-# =============================================================================
 add_library(example_provider_private STATIC
     $<TARGET_OBJECTS:example_provider_impl>
     $<TARGET_OBJECTS:example_provider_impl_kernel_sources>
@@ -65,10 +61,8 @@ add_library(example_provider_private STATIC
 target_include_directories(example_provider_private PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(example_provider_private PUBLIC hipdnn_plugin_sdk hipdnn_data_sdk example_provider_impl)
 
-# =============================================================================
 # Shared library: the actual plugin loaded at runtime by hipDNN.
 # Visibility is set to hidden so only the C entry points are exported.
-# =============================================================================
 add_library(example_provider_plugin SHARED
     $<TARGET_OBJECTS:example_provider_impl>
     $<TARGET_OBJECTS:example_provider_impl_kernel_sources>

@@ -18,14 +18,12 @@
 
 namespace
 {
-// Simple handle implementation for test plugins
 struct HeuristicHandleImpl
 {
     int handleId;
     bool devicePropsSet{false};
 };
 
-// Simple policy descriptor implementation for test plugins
 struct PolicyDescriptorImpl
 {
     std::vector<int64_t> inputEngineIds;
@@ -34,7 +32,6 @@ struct PolicyDescriptorImpl
     bool finalized{false};
 };
 
-// Callback state
 // NOLINTBEGIN(readability-identifier-naming)
 std::atomic<hipdnnCallback_t> g_loggingCallback{nullptr};
 std::atomic<hipdnnSeverity_t> g_logLevel{HIPDNN_SEV_INFO};
@@ -108,8 +105,6 @@ public:
         return getInstanceStorage().get();
     }
 
-    // ========== Common API Implementations ==========
-
     static hipdnnPluginStatus_t getName(const char** name)
     {
         if(name == nullptr)
@@ -127,8 +122,6 @@ public:
         *name = getInstance()->getPluginName();
         return HIPDNN_PLUGIN_STATUS_SUCCESS;
     }
-
-    // ========== Policy Enumeration ==========
 
     // Cached policy names so the const char* returned to the C ABI remains valid for the
     // lifetime of the loaded library.
@@ -441,12 +434,11 @@ public:
 
         auto* impl = reinterpret_cast<PolicyDescriptorImpl*>(descriptor);
 
-        // Simple policy: reverse the input order
         impl->sortedEngineIds = impl->inputEngineIds;
         std::reverse(impl->sortedEngineIds.begin(), impl->sortedEngineIds.end());
 
         impl->finalized = true;
-        *applied = 1; // Policy applied
+        *applied = 1;
         return HIPDNN_PLUGIN_STATUS_SUCCESS;
     }
 
@@ -470,12 +462,10 @@ public:
 
         if(engineIds == nullptr)
         {
-            // Query mode: return count only
             *count = impl->sortedEngineIds.size();
             return HIPDNN_PLUGIN_STATUS_SUCCESS;
         }
 
-        // Retrieve mode: copy IDs
         const size_t numToCopy = std::min(*count, impl->sortedEngineIds.size());
         std::memcpy(engineIds, impl->sortedEngineIds.data(), numToCopy * sizeof(int64_t));
         *count = numToCopy;
@@ -483,7 +473,6 @@ public:
     }
 };
 
-// Macro to register all heuristic plugin API functions
 // NOLINTBEGIN(readability-identifier-naming,cppcoreguidelines-macro-usage)
 #define REGISTER_HEURISTIC_PLUGIN_API()                                                           \
     extern "C" {                                                                                  \

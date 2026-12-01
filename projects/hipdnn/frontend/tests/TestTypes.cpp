@@ -432,7 +432,6 @@ TEST(TestTypes, PointwiseModeToString)
     EXPECT_STREQ(to_string(PointwiseMode::COS), "COS");
     EXPECT_STREQ(to_string(PointwiseMode::COUNT), "UNKNOWN");
 
-    // Verify all valid modes produce a non-UNKNOWN string
     for(const auto mode : {PointwiseMode::NOT_SET,
                            PointwiseMode::ABS,
                            PointwiseMode::ADD,

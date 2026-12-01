@@ -1,7 +1,6 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-# Helper function to verify a compiler is AMD/ROCm clang
 function(verifyAmdRocmCompiler COMPILER_PATH COMPILER_NAME)
     execute_process(
         COMMAND ${COMPILER_PATH} --version OUTPUT_VARIABLE VERSION_OUTPUT
@@ -24,7 +23,6 @@ function(verifyAmdRocmCompiler COMPILER_PATH COMPILER_NAME)
     endif()
 endfunction()
 
-# Verify that we're using AMD/ROCm compiler.
 verifyamdrocmcompiler(${CMAKE_CXX_COMPILER} "C++")
 
 if(ENABLE_CLANG_FORMAT)
@@ -47,7 +45,6 @@ if(ENABLE_CLANG_FORMAT)
     endif()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-    # Adds a format and check-format target
     function(add_clang_format_target TARGET_NAME FORMAT_MODE)
         if(NOT FORMAT_MODE STREQUAL "check" AND NOT FORMAT_MODE STREQUAL "format")
             message(FATAL_ERROR "FORMAT_MODE must be 'check' or 'format'")
@@ -67,7 +64,6 @@ if(ENABLE_CLANG_FORMAT)
         )
     endfunction()
 
-    # Find and check clang-format version using unified function
     findandcheckclangformat()
 
     # Use prefixed target names in superbuild to avoid collisions
@@ -82,7 +78,6 @@ if(ENABLE_CLANG_FORMAT)
     add_clang_format_target(${_CHECK_FORMAT_TARGET} check)
     add_clang_format_target(${_FORMAT_TARGET} format)
 
-    # Alias targets with consistent hyphenated naming
     add_custom_target(
         ${PROJECT_NAME}-check-format
         DEPENDS ${_CHECK_FORMAT_TARGET}

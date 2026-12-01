@@ -260,7 +260,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceG
         &derivedStrides,
         &derivedDims));
 
-    // Epsilon (pass-by-value)
     const std::vector<int64_t> passByValueDims = {1};
     const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -372,7 +371,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormWithVarianceInferenceA
         &derivedStrides,
         &derivedDims));
 
-    // Epsilon (pass-by-value)
     const std::vector<int64_t> passByValueDims = {1};
     const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
     const auto epsUid = uid++;
@@ -584,7 +582,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdInferActGraph(
     const std::vector<int64_t> derivedStrides = hipdnn_data_sdk::utilities::generateStrides(
         derivedDims, hipdnn_data_sdk::utilities::extractStrideOrder(strides));
 
-    // inputs
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "x", inputDataType, &strides, &dims));
 
@@ -604,11 +601,10 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdInferActGraph(
         builder, 6, "y", inputDataType, &strides, &dims, true));
 
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder, 7, "Dy", inputDataType, &strides, &dims, false)); // is_virtual = true
+        builder, 7, "Dy", inputDataType, &strides, &dims, false));
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    // Node 0: Batchnorm Inference
     const auto bnInfAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
             builder,
@@ -627,7 +623,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdInferActGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormInferenceAttributes,
         bnInfAttributes.Union()));
 
-    // Node 1: Pointwise (RELU_FWD)
     const auto pointwiseAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
             builder,
@@ -678,7 +673,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
     const std::vector<int64_t> derivedStrides = hipdnn_data_sdk::utilities::generateStrides(
         derivedDims, hipdnn_data_sdk::utilities::extractStrideOrder(strides));
 
-    // inputs
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "x", inputDataType, &strides, &dims));
 
@@ -702,7 +696,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 6, "dy", inputDataType, &strides, &dims));
 
-    // output tensors
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 7, "dx", inputDataType, &strides, &dims));
 
@@ -712,7 +705,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 9, "dbias", intermediateDataType, &derivedStrides, &derivedDims));
 
-    // virtual tensors
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 10, "BN_Y", inputDataType, &strides, &dims, true)); // is_virtual = true
 
@@ -721,7 +713,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    // Node 0: Batchnorm Inference
     const auto bnInfAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormInferenceAttributes(
             builder,
@@ -740,7 +731,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormInferenceAttributes,
         bnInfAttributes.Union()));
 
-    // Node 1: Pointwise (RELU_BWD)
     const auto pointwiseAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
             builder,
@@ -762,7 +752,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormInferActBwdGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::PointwiseAttributes,
         pointwiseAttributes.Union()));
 
-    // Node 2: Batchnorm Backward
     const auto bnBwdAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormBackwardAttributes(
             builder,
@@ -815,7 +804,6 @@ inline flatbuffers::FlatBufferBuilder
     const std::vector<int64_t> derivedStrides = hipdnn_data_sdk::utilities::generateStrides(
         derivedDims, hipdnn_data_sdk::utilities::extractStrideOrder(strides));
 
-    // Required tensors
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "x", hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, &strides, &dims));
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -874,7 +862,6 @@ inline flatbuffers::FlatBufferBuilder
 
     if(withMeanVariance)
     {
-        // Optional mean/variance output tensors
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
                 builder,
@@ -1015,7 +1002,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
 
     int64_t uid = 1;
 
-    // Required tensors
     const auto xTensorUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
@@ -1043,7 +1029,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
         &derivedStrides,
         &derivedDims));
 
-    // Epsilon (pass-by-value)
     const auto epsilonTensorUid = uid++;
     const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributes(
@@ -1057,7 +1042,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
         hipdnn_flatbuffers_sdk::data_objects::TensorValue::Float32Value,
         builder.CreateStruct(epsilonVal).Union()));
 
-    // BN output (virtual - intermediate between BN and activation)
     const auto yBnTensorUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
@@ -1068,7 +1052,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
         &dims,
         true)); // virtual
 
-    // Final activation output (non-virtual)
     const auto yTensorUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
@@ -1175,7 +1158,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    // Node 0: Batchnorm forward training
     const auto bnormAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateBatchnormAttributes(
         builder,
         xTensorUid,
@@ -1199,7 +1181,6 @@ inline flatbuffers::FlatBufferBuilder createValidBatchnormFwdTrainingActivGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BatchnormAttributes,
         bnormAttributes.Union()));
 
-    // Node 1: Activation
     const auto activAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
         builder,
         activMode,
@@ -1690,7 +1671,6 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, wTensorUid, "w", dataType, &wStrides, &wDims));
 
-    // Virtual y_conv tensor
     const auto yConvTensorUid = tensorUid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, yConvTensorUid, "y_conv", dataType, &yStrides, &yDims, true));
@@ -1707,7 +1687,6 @@ inline flatbuffers::FlatBufferBuilder
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
                 builder, biasTensorUid, "bias", dataType, &biasStrides, &biasDims));
-        // Virtual y_bias tensor
         yBiasTensorUid = tensorUid++;
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -1985,19 +1964,16 @@ inline flatbuffers::FlatBufferBuilder
 
     int64_t uid = 1;
 
-    // A input (non-virtual)
     const int64_t xAUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, xAUid, "x_a", xType, &xAStrides, &xADims));
 
-    // A scale (non-virtual)
     const std::vector<int64_t> scaleAStrides
         = scaleAStridesIn.empty() ? rowMajorStrides(scaleADims) : scaleAStridesIn;
     const int64_t scaleAUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, scaleAUid, "scale_a", scaleAType, &scaleAStrides, &scaleADims));
 
-    // A dequant output (virtual fused intermediate); logical shape mirrors A.
     const std::vector<int64_t> yAStrides = rowMajorStrides(xADims);
     const int64_t yAUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -2009,19 +1985,16 @@ inline flatbuffers::FlatBufferBuilder
         &xADims,
         true));
 
-    // B input (non-virtual)
     const int64_t xBUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, xBUid, "x_b", effectiveXTypeB, &xBStrides, &xBDims));
 
-    // B scale (non-virtual)
     const std::vector<int64_t> scaleBStrides
         = scaleBStridesIn.empty() ? rowMajorStrides(scaleBDims) : scaleBStridesIn;
     const int64_t scaleBUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, scaleBUid, "scale_b", scaleBType, &scaleBStrides, &scaleBDims));
 
-    // B dequant output (virtual fused intermediate); logical shape mirrors B.
     const std::vector<int64_t> yBStrides = rowMajorStrides(xBDims);
     const int64_t yBUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -2033,7 +2006,6 @@ inline flatbuffers::FlatBufferBuilder
         &xBDims,
         true));
 
-    // Output C. Virtual only when an epilogue node consumes it.
     const int64_t cUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, cUid, "c", cType, &cStrides, &cDims, withEpilogue));
@@ -2144,7 +2116,6 @@ inline flatbuffers::FlatBufferBuilder
     const std::vector<int64_t> normalizedStrides
         = hipdnn_data_sdk::utilities::generateStrides(normalizedDims);
 
-    // Required tensors
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "x", inputDataType, &strides, &dims));
 
@@ -2157,7 +2128,6 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 4, "bias", inputDataType, &normalizedStrides, &normalizedDims));
 
-    // Epsilon (pass-by-value)
     const std::vector<int64_t> passByValueDims = {1};
     const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -2223,7 +2193,6 @@ inline flatbuffers::FlatBufferBuilder
     const std::vector<int64_t> statDims(dims.begin(), dims.begin() + 1);
     const std::vector<int64_t> statStrides = hipdnn_data_sdk::utilities::generateStrides(statDims);
 
-    // Required tensors
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "dy", inputDataType, &strides, &dims));
 
@@ -2252,7 +2221,6 @@ inline flatbuffers::FlatBufferBuilder
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
                 builder, 6, "inv_variance", inputDataType, &statStrides, &statDims));
 
-        // Epsilon (pass-by-value)
         const std::vector<int64_t> passByValueDims = {1};
         const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
         tensorAttributes.push_back(
@@ -2340,7 +2308,6 @@ inline flatbuffers::FlatBufferBuilder
         &derivedStrides,
         &derivedDims));
 
-    // Epsilon (pass-by-value)
     const std::vector<int64_t> passByValueDims = {1};
     const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -2418,7 +2385,6 @@ inline flatbuffers::FlatBufferBuilder
         &derivedStrides,
         &derivedDims));
 
-    // Epsilon (pass-by-value)
     const std::vector<int64_t> passByValueDims = {1};
     const hipdnn_flatbuffers_sdk::data_objects::Float32Value epsilonVal(1e-5f);
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
@@ -2514,15 +2480,12 @@ inline flatbuffers::FlatBufferBuilder
     const std::vector<int64_t> statStrides = hipdnn_data_sdk::utilities::generateStrides(
         statDims, hipdnn_data_sdk::utilities::extractStrideOrder(strides));
 
-    // dy (gradient of output)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "dy", inputDataType, &strides, &dims));
 
-    // x (original input)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 2, "x", inputDataType, &strides, &dims));
 
-    // scale
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
         3,
@@ -2531,11 +2494,9 @@ inline flatbuffers::FlatBufferBuilder
         &derivedStrides,
         &derivedDims));
 
-    // dx (gradient of input)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 4, "dx", inputDataType, &strides, &dims));
 
-    // dscale (gradient of scale)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
         5,
@@ -2544,7 +2505,6 @@ inline flatbuffers::FlatBufferBuilder
         &derivedStrides,
         &derivedDims));
 
-    // inv_rms (inverse RMS from forward pass)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
         6,
@@ -2555,7 +2515,6 @@ inline flatbuffers::FlatBufferBuilder
 
     if(hasOptionalAttributes)
     {
-        // dbias (gradient of bias)
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
                 builder,
@@ -2627,18 +2586,15 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
     const std::vector<int64_t> statStrides = hipdnn_data_sdk::utilities::generateStrides(
         statDims, hipdnn_data_sdk::utilities::extractStrideOrder(strides));
 
-    // dy (gradient of output)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 1, "dy", inputDataType, &strides, &dims));
 
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 2, "y", inputDataType, &strides, &dims));
 
-    // x (original input)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 3, "x", inputDataType, &strides, &dims));
 
-    // scale
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
         4,
@@ -2647,11 +2603,9 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
         &derivedStrides,
         &derivedDims));
 
-    // dx (gradient of input)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, 5, "dx", inputDataType, &strides, &dims));
 
-    // dscale (gradient of scale)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
         6,
@@ -2660,7 +2614,6 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
         &derivedStrides,
         &derivedDims));
 
-    // inv_rms (inverse RMS from forward pass)
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder,
         7,
@@ -2671,7 +2624,6 @@ inline flatbuffers::FlatBufferBuilder createValidRMSNormBwdActivationGraph(
 
     if(hasOptionalAttributes)
     {
-        // dbias (gradient of bias)
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
                 builder,
@@ -2804,7 +2756,6 @@ inline flatbuffers::FlatBufferBuilder
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
 
-    // Node 0: MatMul
     const auto matmulAttributes = hipdnn_flatbuffers_sdk::data_objects::CreateMatmulAttributes(
         builder, aTensorUid, bTensorUid, cMatmulTensorUid);
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -2814,7 +2765,6 @@ inline flatbuffers::FlatBufferBuilder
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MatmulAttributes,
         matmulAttributes.Union()));
 
-    // Node 1: Bias (optional)
     if(doBias)
     {
         const auto biasAttributes = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(
@@ -2836,7 +2786,6 @@ inline flatbuffers::FlatBufferBuilder
             biasAttributes.Union()));
     }
 
-    // Node 2: Activation (supports RELU_FWD, GELU_FWD, SWISH_FWD, etc.)
     if(activMode != hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::UNSET)
     {
         const auto activAttributes
@@ -3340,12 +3289,10 @@ inline flatbuffers::FlatBufferBuilder
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, oUid, "o", dataType, &oStrides, &oDims));
 
-    // dO has same shape as O
     const auto doUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, doUid, "do", dataType, &oStrides, &oDims));
 
-    // Stats: [batch, num_heads, seq_q, 1]
     const std::vector<int64_t> statsDims = {qDims[0], qDims[1], qDims[2], 1};
     const std::vector<int64_t> statsStrides = {qDims[1] * qDims[2], qDims[2], 1, 1};
     const auto statsUid = uid++;
@@ -3357,7 +3304,6 @@ inline flatbuffers::FlatBufferBuilder
         &statsStrides,
         &statsDims));
 
-    // Output gradient tensors (same shapes as Q, K, V)
     const auto dqUid = uid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
         builder, dqUid, "dq", dataType, &qStrides, &qDims));

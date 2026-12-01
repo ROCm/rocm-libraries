@@ -18,7 +18,6 @@ public:
     using reference = std::conditional_t<IsConst, const T&, T&>;
     using pointer = std::conditional_t<IsConst, const T*, T*>;
 
-    // Constructor
     explicit TensorViewIterator(ITensorIterator<IsConst> iter)
         : _iter(std::move(iter))
     {

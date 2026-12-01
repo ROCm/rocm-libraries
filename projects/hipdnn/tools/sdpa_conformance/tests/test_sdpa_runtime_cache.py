@@ -147,9 +147,6 @@ def test_pinned_plan_that_is_honored_builds(fake_graph):
     assert (plan.engine, plan.ranked) == ("plan", ())
     assert graph.pinned == 1
 
-
-# ----------------------------------------------------------------- run(): marker, hooks, LRU
-
 KERNEL = "0b1c2d3e-0000-4000-8000-00000000000a"
 ENGINE = "hipkernel:flydsl_sdpa_cdna"
 SELECTED_LINE = f"ingestor: engine 'flydsl_sdpa_cdna' selected kernel {KERNEL} at rank 0 from 1 candidate(s)"
@@ -440,9 +437,6 @@ def test_last_call_is_none_before_any_call(rt):
     assert hipdnn_sdpa.last_call("bwd") is None
 
 
-# ------------------------------------------------------------------------- repro capture
-
-
 @pytest.fixture
 def capture_root(rt, monkeypatch):
     root = rt.tmp / "repro"
@@ -508,8 +502,6 @@ def test_a_cache_hit_is_captured_too(rt, capture_root):
     assert rt.builds == 1
     assert (capture_root / "fwd.graph.json").read_text() == '{"graph": "fake"}'
 
-
-# ----------------------------------------------------------------- candidate pins (exhaustive)
 
 NOT_SUPPORTED = "Engine does not support matched-catalog enumeration"
 
@@ -670,9 +662,6 @@ def test_a_capture_names_the_pinned_candidate_index(rt, capture_root, monkeypatc
     assert meta["calls"]["fwd"]["candidate"] == {"index": 2}
 
 
-# ------------------------------------------------- failures other than a decline carry the call
-
-
 def failing_call(error):
     return getattr(error.value, contract.CALL_ERROR_ATTR)
 
@@ -730,9 +719,6 @@ def test_a_decline_carries_no_call(rt):
     with pytest.raises(EngineDeclined) as declined:
         _runtime.run(fwd_problem(), None)
     assert not hasattr(declined.value, contract.CALL_ERROR_ATTR)
-
-
-# ------------------------------------------------- errors surface instead of an empty value
 
 
 def test_a_ranking_failure_declines_with_its_message_not_an_empty_ranking(

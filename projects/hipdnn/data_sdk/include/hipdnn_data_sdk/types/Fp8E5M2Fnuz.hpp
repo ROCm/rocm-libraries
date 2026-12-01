@@ -14,7 +14,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// Forward declarations for cross-type conversions
 // NOLINTBEGIN(readability-identifier-naming) - lowercase to match type definitions
 enum class Bfloat16RoundingMode;
 template <Bfloat16RoundingMode>
@@ -25,15 +24,6 @@ struct fp8_e4m3_fnuz;
 
 namespace detail
 {
-
-// ============================================================================
-// FP8 E5M2 FNUZ Bit Layout Constants
-// ============================================================================
-// See fp8_e5m2_fnuz struct documentation for full format specification.
-//
-// Bit layout: [S|EEEEE|MM]
-//              7 6   2 1 0
-// ============================================================================
 
 /// Sign bit mask (bit 7)
 constexpr uint8_t FP8_E5M2_FNUZ_SIGN_MASK = 0x80;
@@ -58,10 +48,6 @@ constexpr int FP8_E5M2_FNUZ_EXP_BITS = 5;
 
 /// Maximum biased exponent representable in EXP_BITS bits
 constexpr int FP8_E5M2_FNUZ_MAX_BIASED_EXP = (1 << FP8_E5M2_FNUZ_EXP_BITS) - 1;
-
-// ============================================================================
-// FP8 E5M2 FNUZ Special Values (bit patterns)
-// ============================================================================
 
 /// Single NaN encoding: sign=1, exp=0, mant=0 (0x80)
 constexpr uint8_t FP8_E5M2_FNUZ_NAN = 0x80;
@@ -90,17 +76,14 @@ constexpr uint8_t FP8_E5M2_FNUZ_ROUND_ERROR = 0x3C;
 /// Rounding threshold for round-to-nearest-even (midpoint of 21-bit remainder)
 constexpr uint32_t FP8_E5M2_FNUZ_ROUND_THRESHOLD = 0x100000;
 
-// Convert float to FP8 E5M2 FNUZ bits
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline uint8_t float_to_fp8_e5m2_fnuz_bits(float f) noexcept
 {
-    // Handle NaN: map to single FNUZ NaN encoding 0x80
     if(std::isnan(f))
     {
         return FP8_E5M2_FNUZ_NAN;
     }
 
-    // Handle infinity: FNUZ has no infinity, saturate to MAX/LOWEST
     if(std::isinf(f))
     {
         return std::signbit(f) ? FP8_E5M2_FNUZ_LOWEST : FP8_E5M2_FNUZ_MAX;
@@ -109,13 +92,11 @@ inline uint8_t float_to_fp8_e5m2_fnuz_bits(float f) noexcept
     uint32_t bits;
     std::memcpy(&bits, &f, sizeof(float));
 
-    const uint32_t sign = (bits >> 24) & 0x80; // Extract sign to bit 7
+    const uint32_t sign = (bits >> 24) & 0x80;
     const uint32_t fp32Exp = (bits >> 23) & 0xFF;
-    // Rebias from float (127) to FNUZ E5M2 (16)
     int32_t exp = static_cast<int32_t>(fp32Exp) - 127 + FP8_E5M2_FNUZ_EXP_BIAS;
     const uint32_t mant = bits & 0x007FFFFF;
 
-    // Handle +0.0 / -0.0 and fp32 subnormal inputs:
     // - FNUZ has no -0, both +0 and -0 map to 0x00
     // - fp32 subnormals (fp32Exp==0, mant!=0) are far smaller than any
     //   representable FNUZ value; flush to zero explicitly.
@@ -124,23 +105,17 @@ inline uint8_t float_to_fp8_e5m2_fnuz_bits(float f) noexcept
         return FP8_E5M2_FNUZ_POS_ZERO;
     }
 
-    // Handle overflow: saturate to MAX or LOWEST
     if(exp > FP8_E5M2_FNUZ_MAX_BIASED_EXP)
     {
         return static_cast<uint8_t>(sign | FP8_E5M2_FNUZ_ABS_MASK);
     }
 
-    // Handle subnormal / underflow range
     if(exp <= 0)
     {
-        // Add implicit leading 1 to the fp32 mantissa
         const uint32_t fullMant = mant | 0x00800000u;
-        // Shift needed: normal encodes by shifting 23-2=21 bits; each step below exp=1
-        // needs one more shift
         const auto shift = static_cast<uint32_t>(1 - exp + 21);
         if(shift > 24)
         {
-            // Value is smaller than half the minimum subnormal: underflow to zero.
             // FNUZ has no -0, so both positive and negative underflows return 0x00.
             return FP8_E5M2_FNUZ_POS_ZERO;
         }
@@ -148,13 +123,11 @@ inline uint8_t float_to_fp8_e5m2_fnuz_bits(float f) noexcept
         const uint32_t remainder = fullMant & ((1u << shift) - 1u);
         uint32_t fp8Mant = fullMant >> shift;
 
-        // Round to nearest even
         if(remainder > halfPoint || (remainder == halfPoint && ((fp8Mant & 1u) != 0u)))
         {
             fp8Mant++;
             if(fp8Mant > FP8_E5M2_FNUZ_MANT_MASK)
             {
-                // Rounded up into the smallest normal (exp=1, mant=0)
                 return static_cast<uint8_t>(sign | FP8_E5M2_FNUZ_MIN_NORMAL);
             }
         }
@@ -166,11 +139,9 @@ inline uint8_t float_to_fp8_e5m2_fnuz_bits(float f) noexcept
         return static_cast<uint8_t>(sign | (fp8Mant & FP8_E5M2_FNUZ_MANT_MASK));
     }
 
-    // Normal case: shift mantissa from 23 bits to 2 bits with round-to-nearest-even
     uint32_t fp8Mant = (mant >> 21) & FP8_E5M2_FNUZ_MANT_MASK;
     const uint32_t remainder = mant & 0x001FFFFF;
 
-    // Round to nearest even
     if(remainder > FP8_E5M2_FNUZ_ROUND_THRESHOLD
        || (remainder == FP8_E5M2_FNUZ_ROUND_THRESHOLD && ((fp8Mant & 1) != 0)))
     {
@@ -189,11 +160,6 @@ inline uint8_t float_to_fp8_e5m2_fnuz_bits(float f) noexcept
     return static_cast<uint8_t>(sign | (static_cast<uint32_t>(exp) << 2) | fp8Mant);
 }
 
-// Convert FP8 E5M2 FNUZ bits to float using a half-size lookup table.
-// Only positive values (0x00..0x7F) are stored. For bits == 0x80 the function
-// returns the single NaN value; for bits in 0x81..0xFF it negates the
-// positive entry at (bits & 0x7F). This halves the table size from 1024 to
-// 512 bytes.
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline float fp8_e5m2_fnuz_bits_to_float(uint8_t bits) noexcept
 {
@@ -269,45 +235,37 @@ struct fp8_e5m2_fnuz
     /// Raw bit representation of the FP8 E5M2 FNUZ value.
     uint8_t data;
 
-    // Default constructor - value-initialized to zero for constexpr support
     constexpr fp8_e5m2_fnuz() noexcept
         : data(0)
     {
     }
 
-    // Copy/move constructors - implicit
     fp8_e5m2_fnuz(const fp8_e5m2_fnuz&) = default;
     fp8_e5m2_fnuz(fp8_e5m2_fnuz&&) noexcept = default;
     fp8_e5m2_fnuz& operator=(const fp8_e5m2_fnuz&) = default;
     fp8_e5m2_fnuz& operator=(fp8_e5m2_fnuz&&) noexcept = default;
 
-    // EXPLICIT constructor from float
     explicit fp8_e5m2_fnuz(float f) noexcept
         : data(detail::float_to_fp8_e5m2_fnuz_bits(f))
     {
     }
 
-    // EXPLICIT constructor from double (via float)
     explicit fp8_e5m2_fnuz(double d) noexcept
         : fp8_e5m2_fnuz(static_cast<float>(d))
     {
     }
 
-    // EXPLICIT constructor from integral types
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
     explicit fp8_e5m2_fnuz(T value) noexcept
         : fp8_e5m2_fnuz(static_cast<float>(value))
     {
     }
 
-    // EXPLICIT constructors from other custom types (via float)
-    // These are defined out-of-line in cross_types.hpp
     template <Bfloat16RoundingMode M>
     inline explicit fp8_e5m2_fnuz(bfloat16_t<M> b) noexcept;
     inline explicit fp8_e5m2_fnuz(half h) noexcept;
     inline explicit fp8_e5m2_fnuz(fp8_e4m3_fnuz f) noexcept;
 
-    // Factory for raw bits
     // NOLINTNEXTLINE(readability-identifier-naming)
     static constexpr fp8_e5m2_fnuz from_bits(uint8_t bits) noexcept
     {
@@ -316,39 +274,33 @@ struct fp8_e5m2_fnuz
         return val;
     }
 
-    // EXPLICIT conversion to float
     explicit operator float() const noexcept
     {
         return detail::fp8_e5m2_fnuz_bits_to_float(data);
     }
 
-    // EXPLICIT conversion to double
     explicit operator double() const noexcept
     {
         return static_cast<double>(detail::fp8_e5m2_fnuz_bits_to_float(data));
     }
 
-    // Unary negation - XOR sign bit
     // Note: applying to NaN (0x80) gives 0x00 (zero); operations on NaN are undefined.
     fp8_e5m2_fnuz operator-() const noexcept
     {
         return from_bits(data ^ detail::FP8_E5M2_FNUZ_SIGN_MASK);
     }
 
-    // Unary plus
     fp8_e5m2_fnuz operator+() const noexcept
     {
         return *this;
     }
 
-    // Stream output
     friend std::ostream& operator<<(std::ostream& os, fp8_e5m2_fnuz val)
     {
         return os << static_cast<float>(val);
     }
 };
 
-// Static assertions for binary compatibility
 static_assert(sizeof(fp8_e5m2_fnuz) == sizeof(uint8_t), "fp8_e5m2_fnuz must be 1 byte");
 static_assert(std::is_trivially_copyable_v<fp8_e5m2_fnuz>,
               "fp8_e5m2_fnuz must be trivially copyable");
@@ -360,29 +312,19 @@ static_assert(std::is_copy_constructible_v<fp8_e5m2_fnuz>,
 static_assert(std::is_move_constructible_v<fp8_e5m2_fnuz>,
               "fp8_e5m2_fnuz must be move constructible");
 
-// User-defined literal
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline fp8_e5m2_fnuz operator""_e5m2_fnuz(long double val)
 {
     return fp8_e5m2_fnuz(static_cast<float>(val));
 }
 
-// ============================================================================
-// Math functions for fp8_e5m2_fnuz (in hipdnn_data_sdk::types namespace)
-// ============================================================================
-// These are defined in our namespace to enable ADL (Argument Dependent Lookup).
-// Use unqualified calls like: isnan(x), isinf(x), etc.
-// ============================================================================
-
 inline bool isnan(fp8_e5m2_fnuz x)
 {
-    // FNUZ E5M2 has a single NaN encoding: 0x80
     return x.data == detail::FP8_E5M2_FNUZ_NAN;
 }
 
 inline bool isinf(fp8_e5m2_fnuz /*x*/)
 {
-    // FNUZ E5M2 has no infinity representation
     return false;
 }
 
@@ -398,7 +340,6 @@ inline bool isfinite(fp8_e5m2_fnuz x)
 
 } // namespace hipdnn_data_sdk::types
 
-// std::numeric_limits specialization
 // NOLINTBEGIN(readability-identifier-naming) - standard library names must match exactly
 template <>
 class std::numeric_limits<hipdnn_data_sdk::types::fp8_e5m2_fnuz>

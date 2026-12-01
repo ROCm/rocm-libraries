@@ -1868,12 +1868,6 @@ def _reject_deprecated_keys(raw: dict) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# The five config-loader pre-mint checks (run in order below, all before any
-# UUID exists anywhere in this program).
-# ---------------------------------------------------------------------------
-
-
 def _check_engine_name_scoped(config: IngestorConfig) -> None:
     """Pre-mint check #1: engine.name matches the scoped namespace:local regex."""
     if not ENGINE_NAME_PATTERN.match(config.engine.name):
@@ -2982,27 +2976,27 @@ def _validate_config(config: IngestorConfig) -> list[str]:
     # every kind diagnostic below names it.
     _check_dialect(config)
 
-    _check_engine_name_scoped(config)  # #1
+    _check_engine_name_scoped(config)
     # After the name, before the knobs: both read the engine block, and a name
     # defect is the one an author fixes first.
     _check_engine_declaration(config)
     if config.is_slotted:
-        _check_slot_declarations(config)  # #2, per slot
+        _check_slot_declarations(config)
     else:
         if config.engine.shared_workspace != "":
             raise ConfigError(
                 "key 'shared_workspace' requires 'slots': only a slotted engine "
                 "has a shared workspace region (RFC 0021 §6)."
             )
-        _check_knobs_addressable(config)  # #2
-    _for_each_kmd_scope(config, _check_kernel_metadata_against_kmd)  # #3
+        _check_knobs_addressable(config)
+    _for_each_kmd_scope(config, _check_kernel_metadata_against_kmd)
     # After #3, which establishes that every declared type is one of
     # KMD_FIELD_TYPES; the default_value check indexes _METADATA_TYPE_CHECKS by it.
     _for_each_kmd_scope(config, _check_kmd_default_values)
     _check_kernel_priority(config)
     _check_generic_arch(config)
-    _check_kernel_arch_subset_of_pack(config)  # #4
-    warnings_out = _check_arch_shape(config)  # #5
+    _check_kernel_arch_subset_of_pack(config)
+    warnings_out = _check_arch_shape(config)
 
     # Additional structural checks needed for a config to generate at all;
     # not among the five loader-mirroring checks, but still pre-mint.

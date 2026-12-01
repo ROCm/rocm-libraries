@@ -12,7 +12,6 @@ engines = {
     c.engine_id: [k.knob_id for k in graph.get_knobs_for_engine(c.engine_id)]
     for c in graph.get_engine_configs()
 }
-# Pick an engine with an integer knob that publishes an explicit value list.
 target = None
 for engine_id in sorted(engines):
     for knob in graph.get_knobs_for_engine(engine_id):
@@ -73,7 +72,6 @@ report["variant_results"] = [
     for r in results
 ]
 
-# The same settings drive a hard-selected plan end to end.
 planned, planned_handle, planned_tensors = build()
 created = planned.create_execution_plan_ext(
     engine_id, [hipdnn.KnobSetting(knob_id, other)]

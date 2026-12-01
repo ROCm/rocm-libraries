@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard 3D batched matmul constants for testing get/set of valid matmul operations.
-// Represents: A(2,3,4) x B(2,4,5) -> C(2,3,5) with batch=2, M=3, K=4, N=5.
-
 constexpr int64_t K_MATMUL_TENSOR_A_UID = 1500;
 constexpr std::array<int64_t, 3> K_MATMUL_TENSOR_A_DIMS = {2, 3, 4};
 constexpr std::array<int64_t, 3> K_MATMUL_TENSOR_A_STRIDES = {12, 4, 1};

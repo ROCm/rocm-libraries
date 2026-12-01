@@ -22,7 +22,6 @@ public:
     /// @param testInfo Information about the test that just completed
     void OnTestEnd(const testing::TestInfo& testInfo) override
     {
-        // Check and clear standard HIP error state
         const auto hipError = hipGetLastError();
 
         // Special case: hipErrorNoDevice cannot be cleared and persists even after
@@ -33,10 +32,8 @@ public:
             return;
         }
 
-        // Check and clear extended HIP error state
         const auto hipExtError = hipExtGetLastError();
 
-        // If there were any errors, fail the test that generated them
         EXPECT_EQ(hipError, hipSuccess)
             << " hipGetLastError returned error code " << hipError << " after test "
             << testInfo.test_suite_name() << "." << testInfo.name()

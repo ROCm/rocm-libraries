@@ -181,10 +181,10 @@ int main(int argc, char* argv[])
             .set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
             .set_compute_data_type(hipdnn_frontend::DataType::FLOAT);
 
-        const int64_t n = 16; // BATCH SIZE
-        const int64_t c = 16; // CHANNELS (FEATURES)
-        const int64_t h = 16; // HEIGHT (SPATIAL DIMENSION)
-        const int64_t w = 16; // WIDTH (SPATIAL DIMENSION)
+        const int64_t n = 16;
+        const int64_t c = 16;
+        const int64_t h = 16;
+        const int64_t w = 16;
 
         const auto inputType = hipdnn_frontend::DataType::FLOAT;
         const auto intermediateType = hipdnn_frontend::DataType::FLOAT;

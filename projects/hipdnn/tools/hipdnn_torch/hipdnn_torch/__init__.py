@@ -33,9 +33,8 @@ from .rmsnorm import RmsNormOverride
 from .sdpa import SdpaOverride
 
 log = logging.getLogger("hipdnn_torch")
-log.addHandler(logging.NullHandler())  # library default: no output unless asked
+log.addHandler(logging.NullHandler())
 
-# One override instance per op, keyed by the name used in install(ops=...).
 _OVERRIDES = {
     "linear": LinearOverride(),
     "rmsnorm": RmsNormOverride(),

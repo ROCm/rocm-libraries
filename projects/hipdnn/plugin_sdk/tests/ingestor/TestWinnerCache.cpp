@@ -346,11 +346,6 @@ TEST(TestIngestorWinnerCache, EqualGraphAndDeviceProduceEqualKeys)
     EXPECT_EQ(WinnerKeyHash{}(firstKey), WinnerKeyHash{}(secondKey));
 }
 
-// ---------------------------------------------------------------------------
-// The cache inside KernelIngestorStateManager: no eviction, the soft growth-warning
-// threshold, ordering a covering record, and thread safety
-// ---------------------------------------------------------------------------
-
 /// Builds a distinct key per index without needing a distinct graph: the device half is
 /// enough to separate them, and it keeps the loop cheap.
 WinnerKey keyForIndex(const ContentCarryingTestGraph& graph, int index)

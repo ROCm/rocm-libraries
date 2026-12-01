@@ -434,7 +434,6 @@ protected:
                               const std::vector<KnobSetting>& knobSettings,
                               CompiledPlan& plan)
     {
-        // Create engine descriptor and engine config descriptor
         detail::ScopedHipdnnBackendDescriptor engineDesc;
         HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::createEngineDescriptorForGraph(
             engineDesc, _graphDesc->get(), engineId));
@@ -451,7 +450,6 @@ protected:
                                          "Failed to set engine on the engine config descriptor.");
         HIPDNN_CHECK_ERROR(applyRankingMetric(engineConfigDesc->get()));
 
-        // Validate and apply knob settings
         std::unordered_map<KnobType_t, Knob> existingKnobs;
         HIPDNN_CHECK_ERROR(knobLookupFromEngineDescriptor(engineDesc.get(), existingKnobs));
 
@@ -465,12 +463,10 @@ protected:
                                                                        validatedSettings));
         }
 
-        // Finalize engine config
         HIPDNN_RETURN_ON_BACKEND_FAILURE(
             detail::hipdnnBackend()->backendFinalize(engineConfigDesc->get()),
             "Failed to finalize engine config descriptor");
 
-        // Create execution plan descriptor
         auto executionPlanDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
             HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
 
@@ -565,7 +561,6 @@ protected:
         return {ErrorCode::OK, ""};
     }
 
-    // ── Engine filters ───────────────────────────────────────────────────
     // evaluatePlanFilters() is the one place that decides whether a filter removes a plan.
     // check_support(), build_plans(), build_plan_at_index() and autotune() all call it, so
     // they agree. Skip reasons are one vocabulary for logs and failure messages.
@@ -1511,7 +1506,6 @@ private:
                        [[maybe_unused]] const AutotuneStorageConfig& storageConfig,
                        std::vector<AutotuneResult>* results)
     {
-        // --- Config validation ---
         if(config.warmupIterations < 0)
         {
             return {ErrorCode::INVALID_VALUE, "warmupIterations must be >= 0"};
@@ -1545,7 +1539,6 @@ private:
             }
         }
 
-        // --- Parameter validation ---
         if(handle == nullptr)
         {
             return {ErrorCode::INVALID_VALUE, "handle must not be null"};
@@ -1562,7 +1555,6 @@ private:
                     "Graph has not been built. Call build_operation_graph() first."};
         }
 
-        // --- Validate variantPack contains all required tensor UIDs ---
         {
             detail::OrderedTensorSet allTensors;
             gatherHipdnnTensorsSubtree(allTensors);
@@ -1704,7 +1696,6 @@ private:
             size_t failedCompileCount = 0;
             size_t failedFinalizeCount = 0;
 
-            // --- Filter the plan specs ---
             filteredSpecs.reserve(_planSpecs.size());
             // Compiled during filter evaluation, aligned with filteredSpecs; an entry without
             // an engine config was not compiled yet.
@@ -1793,7 +1784,6 @@ private:
 
             primingOutcomes.resize(filteredSpecs.size());
 
-            // --- EXHAUSTIVE priming phase: compile and execute ---
             if(config.mode == TuneMode::EXHAUSTIVE)
             {
                 HIPDNN_FE_LOG_INFO("autotune: EXHAUSTIVE priming - " << filteredSpecs.size()
@@ -1812,7 +1802,6 @@ private:
                     }
                     ++primingSupportedCount;
 
-                    // Build priming plan with global.benchmarking=1
                     auto primingKnobs = spec.knobSettings;
                     primingKnobs.emplace_back(autotune::detail::BENCHMARKING_KNOB_NAME, int64_t{1});
 
@@ -1892,7 +1881,6 @@ private:
                         continue;
                     }
 
-                    // Execute priming plan once
                     const auto execErr = detail::executeWithPlan(
                         handle, *primingPlan.executionPlanDesc, variantPackDesc);
                     if(execErr.is_bad())
@@ -1914,7 +1902,6 @@ private:
                         continue;
                     }
 
-                    // Priming succeeded for this spec
                     primingOutcomes[specIdx].ranExhaustive = true;
                 }
 
@@ -1934,7 +1921,6 @@ private:
                                    << " succeeded, " << primingFailedCount << " failed");
             }
 
-            // --- Priming complete, compile real plans from the plan-specs ---
             std::vector<CompiledPlan> compiledPlans;
 
             for(size_t specIdx = 0; specIdx < filteredSpecs.size(); ++specIdx)
@@ -1983,7 +1969,6 @@ private:
                     continue;
                 }
 
-                // --- Safety net: the finalized plan must fit the deselect limit ---
                 if(_maxWorkspaceAllowed >= 0 && plan.workspaceSize > _maxWorkspaceAllowed)
                 {
                     const auto reason = finalizedWorkspaceReason(plan);
@@ -2006,7 +1991,6 @@ private:
 
                 warnIfWorkspaceExceedsEngineConfig(plan);
 
-                // --- Recheck workspace size guard using real compiled plan workspace size ---
                 if(maxWorkspaceSize >= 0 && plan.workspaceSize > maxWorkspaceSize)
                 {
                     if(spec.workspaceSize <= maxWorkspaceSize)
@@ -2111,7 +2095,6 @@ private:
                 }
             }
 
-            // Filter the compiled plans and build the benchmark detail entries
             for(size_t i = 0; i < _compiledPlans.size(); ++i)
             {
                 auto& plan = _compiledPlans[i];
@@ -2240,7 +2223,6 @@ private:
             }
         }
 
-        // --- Workspace null check (after plan map is built) ---
         if(workspace == nullptr)
         {
             const bool anyNeedsWorkspace = std::any_of(
@@ -2255,7 +2237,6 @@ private:
             }
         }
 
-        // --- Benchmark each plan ---
         std::vector<AutotuneResult> allResults;
         allResults.reserve(planBenchmarkDetails.size() + nonBenchmarkedResults.size());
 
@@ -2311,7 +2292,6 @@ private:
                 result.ranExhaustive = info.ranExhaustive;
                 result.exhaustiveNotRunReason = info.exhaustiveNotRunReason;
 
-                // --- Warmup iterations ---
                 // A candidate that failed or restarted the previous measurement always
                 // leaves the profiling context reset (drained, gate released) before
                 // returning, so this raw-stream warmup can never block on a stall left
@@ -2334,7 +2314,6 @@ private:
                     continue;
                 }
 
-                // --- Device sync before timed iterations ---
                 const auto syncErr = autotune::detail::syncDevice();
                 if(syncErr.is_bad())
                 {
@@ -2353,7 +2332,6 @@ private:
                     continue;
                 }
 
-                // --- Timed iterations ---
                 std::vector<float> timings;
                 bool benchmarkFailed = false;
                 bool restartUnstalled = false;
@@ -2454,7 +2432,6 @@ private:
                                           "(ROCm/rocm-systems#12925).");
                 }
 
-                // --- Compute statistics ---
                 result.succeeded = true;
                 result.timingQuality = candidateQuality;
                 result.compiledPlanIndex = static_cast<int>(info.planIndex);
@@ -2466,7 +2443,6 @@ private:
                     result.stddevMs = hipdnn_data_sdk::utilities::detail::stddev(timings);
                 }
 
-                // --- Log per-engine result ---
                 if(config.strategy == AutotuneStrategy::FIXED_AVERAGE)
                 {
                     HIPDNN_FE_LOG_INFO("autotune: engine "
@@ -2494,13 +2470,11 @@ private:
             sweepStalled = false;
         }
 
-        // Append workspace-skipped results
         for(auto& r : nonBenchmarkedResults)
         {
             allResults.push_back(std::move(r));
         }
 
-        // --- Ranking and winner selection ---
         size_t winnerPlanIndex = _activePlanIndex;
         auto rankErr = autotune::detail::rankAndSelectWinner(allResults, config, winnerPlanIndex);
         if(rankErr.is_bad())
@@ -2509,7 +2483,6 @@ private:
         }
         setActivePlanState(winnerPlanIndex, detail::ActivePlanFinalization::FINALIZED);
 
-        // --- Run the winner last ---
         // The timed sweep leaves the last timed plan's output in the caller's buffers.
         // Executing the winner after the sweep (and after any stalled restart) makes those
         // buffers hold the winner's output on success. The sync makes that output complete
@@ -2527,7 +2500,6 @@ private:
             return winnerSyncErr;
         }
 
-        // --- Persist results ---
 #ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
         if(!storageConfig.filePath.empty())
         {
@@ -2570,7 +2542,6 @@ private:
         }
 #endif
 
-        // --- Output results ---
         if(results != nullptr)
         {
             *results = std::move(allResults);
@@ -3392,8 +3363,6 @@ public:
         return {ErrorCode::OK, ""};
     }
 
-    // ── Binary serialization (always available) ─────────────────────────
-
     /** @brief Serialize a graph to a binary byte vector, auto-lowering if needed.
      *
      * If the graph has not been lowered to a backend descriptor, it will be
@@ -3685,8 +3654,6 @@ public:
         return deserialize_compiled_plan(handle, data);
     }
 
-    // ── JSON string serialization (always available) ────────────────────
-
     /** @brief Serialize a previously built graph to a JSON string.
      *
      * Requires a valid backend descriptor (call build_operation_graph() first).
@@ -3839,8 +3806,6 @@ public:
     {
         return deserialize(nullptr, jsonData);
     }
-
-    // ── nlohmann::json serialization (requires JSON library) ────────────
 
 #ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
     /// Serialize a previously built graph to a nlohmann::json object.
@@ -4232,8 +4197,6 @@ public:
         return {ErrorCode::OK, ""};
     }
 
-    // --- Autotune: Engine Discovery ---
-
     /**
      * @brief Query available engine configurations for this graph
      *
@@ -4280,7 +4243,6 @@ public:
             EngineConfigInfo info;
             info.engineId = engineIds[i];
 
-            // Resolve engine name with hex fallback for unknown engines
             info.engineName = engineNameFor(handle, engineIds[i]);
 
             // Get knobs for this engine (failure is non-fatal; info.knobs stays empty)
@@ -4290,10 +4252,8 @@ public:
                 HIPDNN_FE_LOG_WARN("Failed to get knobs for engine " << engineIds[i]);
             }
 
-            // Check for benchmarking knob (supportsExhaustive)
             info.supportsExhaustive = autotune::detail::knobsSupportExhaustive(info.knobs);
 
-            // Query workspace size from finalized engine config descriptor
             int64_t wsSize = 0;
             const auto wsStatus
                 = detail::hipdnnBackend()->backendGetAttribute(engineConfigDescs[i]->get(),
@@ -4337,8 +4297,6 @@ public:
     {
         return get_engine_configs(nullptr, configs, modes);
     }
-
-    // --- Autotune: Plan Spec Collection ---
 
     /**
      * @brief Add multiple engine configs as plan specs for autotuning
@@ -4389,7 +4347,6 @@ public:
     {
         HIPDNN_CHECK_ERROR(checkAddEnginePreConditions("add_engine()"));
 
-        // Validate engine exists for this graph by querying knobs
         std::vector<Knob> knobs;
         const auto engineErr = get_knobs_for_engine(engineId, knobs);
         if(engineErr.is_bad())
@@ -4403,13 +4360,10 @@ public:
         spec.engineId = engineId;
         spec.supportsExhaustive = autotune::detail::knobsSupportExhaustive(knobs);
 
-        // Strip global.benchmarking knob, copy remaining settings
         spec.knobSettings = autotune::detail::stripBenchmarkingKnob(knobSettings, "add_engine()");
 
-        // Validate knob settings against engine's available knobs
         HIPDNN_CHECK_ERROR(validateKnobSettingsStrict(spec.knobSettings, engineId));
 
-        // Query workspace size
         spec.workspaceSize = estimateEngineWorkspaceSize(engineId, spec.supportsExhaustive);
 
         addPlanSpecIfUnique(spec);
@@ -4493,7 +4447,6 @@ public:
             spec.engineId = variant.engineId;
             spec.supportsExhaustive = autotune::detail::knobsSupportExhaustive(knobs);
 
-            // Convert map-based knob settings to vector, stripping benchmarking knob
             std::vector<KnobSetting> variantSettings;
             variantSettings.reserve(variant.knobSettings.size());
             for(const auto& [knobId, value] : variant.knobSettings)
@@ -4503,7 +4456,6 @@ public:
             spec.knobSettings
                 = autotune::detail::stripBenchmarkingKnob(variantSettings, "add_engine_variants()");
 
-            // Validate knob settings - return hard error for invalid knobs
             const auto knobErr = validateKnobSettingsStrict(spec.knobSettings, variant.engineId);
             if(knobErr.is_bad())
             {
@@ -4542,7 +4494,6 @@ public:
 
         for(const auto& sweepSpec : specs)
         {
-            // Validate engine
             std::vector<Knob> knobs;
             const auto validateErr = get_knobs_for_engine(sweepSpec.engineId, knobs);
             if(validateErr.is_bad())
@@ -4553,7 +4504,6 @@ public:
                 continue;
             }
 
-            // Validate sweep axes and fixed settings against engine's available knobs
             std::unordered_map<KnobType_t, Knob> knobLookup;
             HIPDNN_CHECK_ERROR(get_knob_lookup_for_engine(sweepSpec.engineId, knobLookup));
             HIPDNN_CHECK_ERROR(autotune::detail::validateSweepSpec(sweepSpec, knobLookup));
@@ -4589,7 +4539,6 @@ public:
                 filteredFixedSettings.emplace_back(knobId, value);
             }
 
-            // Compute Cartesian product from filtered axes (benchmarking axis excluded)
             std::vector<std::vector<KnobSetting>> combinations;
             HIPDNN_CHECK_ERROR(
                 autotune::detail::computeCartesianProduct(filteredAxes, combinations));
@@ -4600,7 +4549,6 @@ public:
             const int64_t engineWsSize
                 = estimateEngineWorkspaceSize(sweepSpec.engineId, engineSupportsExhaustive);
 
-            // For each combination, merge with fixed settings and add as a plan spec
             for(auto& combo : combinations)
             {
                 autotune::detail::PlanSpec spec;
@@ -4608,10 +4556,8 @@ public:
                 spec.workspaceSize = engineWsSize;
                 spec.supportsExhaustive = engineSupportsExhaustive;
 
-                // Seed with pre-filtered fixed settings (swept settings appended below)
                 spec.knobSettings = filteredFixedSettings;
 
-                // Add swept settings from pre-filtered axes
                 for(auto& setting : combo)
                 {
                     spec.knobSettings.push_back(std::move(setting));
@@ -4648,8 +4594,6 @@ public:
         HIPDNN_CHECK_ERROR(get_engine_configs(nullptr, configs, modes));
         return add_engine_configs(configs);
     }
-
-    // --- Autotune: Workspace Query ---
 
     /**
      * @brief Get the estimated maximum workspace size across all collected plan specs
@@ -4762,7 +4706,6 @@ public:
         return autotune(handle, variantPack, workspace, config, storageConfig, results);
     }
 
-    // --- Autotune: General overloads (workspace-limited) ---
     // These overloads accept an explicit workspaceSize parameter that acts
     // as a runtime ceiling on plan benchmarking. Plans whose compiled
     // workspace exceeds this limit are skipped and reported as failed in
@@ -4854,8 +4797,6 @@ public:
         return autotune(
             handle, variantPack, workspace, workspaceSize, config, storageConfig, results);
     }
-
-    // --- Autotune: exhaustive-sweep entry point ---
 
     /**
      * @brief Benchmarks every candidate engine for this graph and caches the measured
@@ -5042,8 +4983,6 @@ public:
 
         return {ErrorCode::OK, ""};
     }
-
-    // --- Autotune: cuDNN-compatibility overloads ---
 
     /**
      * @brief cuDNN-compatible autotune overload (UID-based variant pack)

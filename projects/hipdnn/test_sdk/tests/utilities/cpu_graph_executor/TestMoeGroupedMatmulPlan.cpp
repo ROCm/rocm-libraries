@@ -323,7 +323,6 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
                                       DataType::FLOAT>
         floatPatient;
 
-    // Wrong compute type.
     {
         const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::NONE);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
@@ -336,7 +335,6 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
             wrongComputePatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // Wrong token/weight/output dtype tuple.
     {
         const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::NONE);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
@@ -349,7 +347,6 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
             mismatchedPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // Erased tensor UID.
     {
         const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::NONE);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
@@ -358,7 +355,6 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
     }
 
-    // Incompatible node type.
     {
         const std::vector<int64_t> dims = {1, 3, 4, 4};
         auto graphTuple = buildPointwiseUnaryGraph(dims,
@@ -375,42 +371,36 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // NONE mode carrying a token_index UID.
     {
         const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::NONE, 0, true, false);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // GATHER mode missing token_index.
     {
         const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::GATHER, 0, false, false);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // GATHER mode with top_k != 0.
     {
         const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::GATHER, 1, true, false);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // SCATTER mode missing token_ks.
     {
         const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::SCATTER, 2, true, false);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // SCATTER with top_k == 0.
     {
         const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::SCATTER, 0, true, true);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // Non-INT32 first_token_offset.
     {
         const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::NONE,
                                               0,
@@ -433,14 +423,12 @@ TEST(TestMoeGroupedMatmulPlanBuilder, BuildNodePlan)
                                       DataType::FLOAT>
         patient;
 
-    // Correct case.
     {
         const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::SCATTER);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_NO_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)));
     }
 
-    // Incompatible node type.
     {
         const std::vector<int64_t> dims = {1, 3, 4, 4};
         auto graphTuple = buildPointwiseUnaryGraph(dims,

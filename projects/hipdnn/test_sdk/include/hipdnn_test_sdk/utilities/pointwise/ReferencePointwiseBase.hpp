@@ -41,7 +41,6 @@ public:
         return true;
     }
 
-    // Unary operations
     template <typename InputType>
     static void pointwiseCompute(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
                                  hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
@@ -89,7 +88,6 @@ public:
         policy.markOutputModified(output);
     }
 
-    // Binary operations
     template <typename Input1Type, typename Input2Type>
     static void pointwiseCompute(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
                                  hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
@@ -110,7 +108,6 @@ public:
             operation, output, input0, input1, input2);
     }
 
-    // Parameterized binary operations
     template <typename Input1Type, typename Input2Type, typename ParamType>
     static void pointwiseCompute(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
                                  hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
@@ -459,31 +456,24 @@ private:
     static bool canExecuteUnaryOperation(
         const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes* attrs)
     {
-        return attrs->in_0_tensor_uid() != 0 && // Required: first input
-               !attrs->in_1_tensor_uid() && // Must NOT be set
-               !attrs->in_2_tensor_uid() && // Must NOT be set
-               attrs->out_0_tensor_uid() != 0; // Required: output
+        return attrs->in_0_tensor_uid() != 0 && !attrs->in_1_tensor_uid()
+               && !attrs->in_2_tensor_uid() && attrs->out_0_tensor_uid() != 0;
     }
 
     static bool canExecuteBinaryOperation(
         const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes* attrs)
     {
-        return attrs->in_0_tensor_uid() != 0 && // Required: first input
-               attrs->in_1_tensor_uid() && // Must be set
-               *attrs->in_1_tensor_uid() != 0 && // Must be non-zero
-               !attrs->in_2_tensor_uid() && // Must NOT be set
-               attrs->out_0_tensor_uid() != 0; // Required: output
+        return attrs->in_0_tensor_uid() != 0 && attrs->in_1_tensor_uid()
+               && *attrs->in_1_tensor_uid() != 0 && !attrs->in_2_tensor_uid()
+               && attrs->out_0_tensor_uid() != 0;
     }
 
     static bool canExecuteTernaryOperation(
         const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes* attrs)
     {
-        return attrs->in_0_tensor_uid() != 0 && // Required: first input
-               attrs->in_1_tensor_uid() && // Must be set
-               *attrs->in_1_tensor_uid() != 0 && // Must be non-zero
-               attrs->in_2_tensor_uid() && // Must be set
-               *attrs->in_2_tensor_uid() != 0 && // Must be non-zero
-               attrs->out_0_tensor_uid() != 0; // Required: output
+        return attrs->in_0_tensor_uid() != 0 && attrs->in_1_tensor_uid()
+               && *attrs->in_1_tensor_uid() != 0 && attrs->in_2_tensor_uid()
+               && *attrs->in_2_tensor_uid() != 0 && attrs->out_0_tensor_uid() != 0;
     }
 
     static bool

@@ -29,10 +29,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// BatchnormBackwardOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestBatchnormBackwardOperationFromNode : public ::testing::Test
 {
 protected:
@@ -145,56 +141,48 @@ TEST_F(TestBatchnormBackwardOperationFromNode, SetsTensorReferencesWithFullValue
     const auto node = createStandardNode();
     const auto desc = BatchnormBackwardOperationDescriptor::fromNode(node, _tensorMap);
 
-    // DY tensor
     ASSERT_NE(desc->getDyDesc(), nullptr);
     EXPECT_EQ(desc->getDyDesc()->getData().uid, K_BN_BWD_TENSOR_DY_UID);
     EXPECT_EQ(desc->getDyDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getDyDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_DY_DIMS));
     EXPECT_EQ(desc->getDyDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_DY_STRIDES));
 
-    // X tensor
     ASSERT_NE(desc->getXDesc(), nullptr);
     EXPECT_EQ(desc->getXDesc()->getData().uid, K_BN_BWD_TENSOR_X_UID);
     EXPECT_EQ(desc->getXDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getXDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_X_DIMS));
     EXPECT_EQ(desc->getXDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_X_STRIDES));
 
-    // Scale tensor
     ASSERT_NE(desc->getScaleDesc(), nullptr);
     EXPECT_EQ(desc->getScaleDesc()->getData().uid, K_BN_BWD_TENSOR_SCALE_UID);
     EXPECT_EQ(desc->getScaleDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getScaleDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_SCALE_DIMS));
     EXPECT_EQ(desc->getScaleDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_SCALE_STRIDES));
 
-    // DX tensor
     ASSERT_NE(desc->getDxDesc(), nullptr);
     EXPECT_EQ(desc->getDxDesc()->getData().uid, K_BN_BWD_TENSOR_DX_UID);
     EXPECT_EQ(desc->getDxDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getDxDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_DX_DIMS));
     EXPECT_EQ(desc->getDxDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_DX_STRIDES));
 
-    // DScale tensor
     ASSERT_NE(desc->getDscaleDesc(), nullptr);
     EXPECT_EQ(desc->getDscaleDesc()->getData().uid, K_BN_BWD_TENSOR_DSCALE_UID);
     EXPECT_EQ(desc->getDscaleDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getDscaleDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_DSCALE_DIMS));
     EXPECT_EQ(desc->getDscaleDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_DSCALE_STRIDES));
 
-    // DBias tensor
     ASSERT_NE(desc->getDbiasDesc(), nullptr);
     EXPECT_EQ(desc->getDbiasDesc()->getData().uid, K_BN_BWD_TENSOR_DBIAS_UID);
     EXPECT_EQ(desc->getDbiasDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getDbiasDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_DBIAS_DIMS));
     EXPECT_EQ(desc->getDbiasDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_DBIAS_STRIDES));
 
-    // Mean tensor (optional)
     ASSERT_NE(desc->getMeanDesc(), nullptr);
     EXPECT_EQ(desc->getMeanDesc()->getData().uid, K_BN_BWD_TENSOR_MEAN_UID);
     EXPECT_EQ(desc->getMeanDesc()->getData().data_type, DataType::FLOAT);
     EXPECT_EQ(desc->getMeanDesc()->getData().dims, toVec(K_BN_BWD_TENSOR_MEAN_DIMS));
     EXPECT_EQ(desc->getMeanDesc()->getData().strides, toVec(K_BN_BWD_TENSOR_MEAN_STRIDES));
 
-    // InvVariance tensor (optional)
     ASSERT_NE(desc->getInvVarianceDesc(), nullptr);
     EXPECT_EQ(desc->getInvVarianceDesc()->getData().uid, K_BN_BWD_TENSOR_INV_VARIANCE_UID);
     EXPECT_EQ(desc->getInvVarianceDesc()->getData().data_type, DataType::FLOAT);
@@ -419,7 +407,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
     node.name = "bn_bwd_getattr";
     const auto desc = BatchnormBackwardOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type via getAttribute
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_BATCHNORM_BACKWARD_COMP_TYPE_EXT,
@@ -430,7 +417,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(dtCount, 1);
     EXPECT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -438,7 +424,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(opTypeCount, 1);
     EXPECT_EQ(opType, HIPDNN_OPERATION_TYPE_BATCHNORM_BACKWARD_EXT);
 
-    // Verify name
     int64_t nameCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &nameCount, nullptr);
     ASSERT_EQ(nameCount, static_cast<int64_t>(std::string("bn_bwd_getattr").size() + 1));
@@ -451,7 +436,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                        nameBuffer.data());
     EXPECT_STREQ(nameBuffer.data(), "bn_bwd_getattr");
 
-    // DY tensor - full verification
     hipdnn_backend::ScopedDescriptor dyScoped;
     int64_t dyCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_DY_EXT,
@@ -467,7 +451,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_DY_DIMS),
                                            toVec(K_BN_BWD_TENSOR_DY_STRIDES));
 
-    // X tensor - full verification
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_X_EXT,
@@ -483,7 +466,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_X_DIMS),
                                            toVec(K_BN_BWD_TENSOR_X_STRIDES));
 
-    // Scale tensor - full verification
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_SCALE_EXT,
@@ -499,7 +481,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_SCALE_DIMS),
                                            toVec(K_BN_BWD_TENSOR_SCALE_STRIDES));
 
-    // DX tensor - full verification
     hipdnn_backend::ScopedDescriptor dxScoped;
     int64_t dxCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_DX_EXT,
@@ -515,7 +496,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_DX_DIMS),
                                            toVec(K_BN_BWD_TENSOR_DX_STRIDES));
 
-    // DScale tensor - full verification
     hipdnn_backend::ScopedDescriptor dscaleScoped;
     int64_t dscaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_DSCALE_EXT,
@@ -531,7 +511,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_DSCALE_DIMS),
                                            toVec(K_BN_BWD_TENSOR_DSCALE_STRIDES));
 
-    // DBias tensor - full verification
     hipdnn_backend::ScopedDescriptor dbiasScoped;
     int64_t dbiasCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_DBIAS_EXT,
@@ -547,7 +526,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_DBIAS_DIMS),
                                            toVec(K_BN_BWD_TENSOR_DBIAS_STRIDES));
 
-    // Mean tensor - full verification (optional, set in standard node)
     hipdnn_backend::ScopedDescriptor meanScoped;
     int64_t meanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_MEAN_EXT,
@@ -563,7 +541,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_MEAN_DIMS),
                                            toVec(K_BN_BWD_TENSOR_MEAN_STRIDES));
 
-    // InvVariance tensor - full verification (optional, set in standard node)
     hipdnn_backend::ScopedDescriptor invVarScoped;
     int64_t invVarCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_INV_VARIANCE_EXT,
@@ -579,9 +556,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                                            toVec(K_BN_BWD_TENSOR_INV_VARIANCE_DIMS),
                                            toVec(K_BN_BWD_TENSOR_INV_VARIANCE_STRIDES));
 
-    // --- Peer stats tensor array ---
-
-    // Query count first
     int64_t peerStatsCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_PEER_STATS_EXT,
                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -590,7 +564,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                        nullptr);
     ASSERT_EQ(peerStatsCount, 2);
 
-    // Retrieve both peer_stats descriptors
     hipdnn_backend::ScopedDescriptor peerStats0Scoped;
     hipdnn_backend::ScopedDescriptor peerStats1Scoped;
     std::array<hipdnnBackendDescriptor_t, 2> peerStatsArray = {};
@@ -601,7 +574,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetAttributeWorksAfterFromNode)
                        &peerStatsRetrievedCount,
                        static_cast<void*>(peerStatsArray.data()));
     ASSERT_EQ(peerStatsRetrievedCount, 2);
-    // Transfer ownership to ScopedDescriptors
     peerStats0Scoped = hipdnn_backend::ScopedDescriptor(peerStatsArray[0]);
     peerStats1Scoped = hipdnn_backend::ScopedDescriptor(peerStatsArray[1]);
     ASSERT_NE(peerStats0Scoped.get(), nullptr);
@@ -627,7 +599,6 @@ TEST_F(TestBatchnormBackwardOperationFromNode, GetTensorDescriptorsReturnsAllTen
     const auto desc = BatchnormBackwardOperationDescriptor::fromNode(node, _tensorMap);
 
     auto tensors = desc->getTensorDescriptors();
-    // 6 required + 2 optional (mean, inv_variance) + 2 peer_stats = 10
     ASSERT_EQ(tensors.size(), 10);
     EXPECT_EQ(tensors[0]->getData().uid, K_BN_BWD_TENSOR_DY_UID);
     EXPECT_EQ(tensors[1]->getData().uid, K_BN_BWD_TENSOR_X_UID);

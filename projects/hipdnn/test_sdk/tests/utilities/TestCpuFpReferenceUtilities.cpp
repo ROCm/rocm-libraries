@@ -17,20 +17,13 @@ using namespace hipdnn_test_sdk::detail;
 class TestCpuFpReferenceUtilities : public ::testing::Test
 {
 protected:
-    void SetUp() override
-    {
-        // Setup code if needed
-    }
+    void SetUp() override {}
 
-    void TearDown() override
-    {
-        // Cleanup code if needed
-    }
+    void TearDown() override {}
 };
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic1DIndexCalculation)
 {
-    // Test 1D tensor index calculation
     const auto functor = makeParallelTensorFunctor(
         [](const std::vector<int64_t>& indices) { (void)indices; }, std::vector<int64_t>{10});
 
@@ -56,28 +49,28 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic2DIndexCalculati
         [](const std::vector<int64_t>& indices) { (void)indices; }, std::vector<int64_t>{3, 4});
 
     std::vector<int64_t> indices0;
-    functor.fillNdIndices(0, indices0); // Should be (0, 0)
+    functor.fillNdIndices(0, indices0);
     EXPECT_EQ(indices0.size(), 2);
     EXPECT_EQ(indices0[0], 0);
     EXPECT_EQ(indices0[1], 0);
 
     std::vector<int64_t> indices3;
-    functor.fillNdIndices(3, indices3); // Should be (0, 3)
+    functor.fillNdIndices(3, indices3);
     EXPECT_EQ(indices3[0], 0);
     EXPECT_EQ(indices3[1], 3);
 
     std::vector<int64_t> indices4;
-    functor.fillNdIndices(4, indices4); // Should be (1, 0)
+    functor.fillNdIndices(4, indices4);
     EXPECT_EQ(indices4[0], 1);
     EXPECT_EQ(indices4[1], 0);
 
     std::vector<int64_t> indices7;
-    functor.fillNdIndices(7, indices7); // Should be (1, 3)
+    functor.fillNdIndices(7, indices7);
     EXPECT_EQ(indices7[0], 1);
     EXPECT_EQ(indices7[1], 3);
 
     std::vector<int64_t> indices11;
-    functor.fillNdIndices(11, indices11); // Should be (2, 3)
+    functor.fillNdIndices(11, indices11);
     EXPECT_EQ(indices11[0], 2);
     EXPECT_EQ(indices11[1], 3);
 }
@@ -88,20 +81,20 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic3DIndexCalculati
         [](const std::vector<int64_t>& indices) { (void)indices; }, std::vector<int64_t>{2, 3, 4});
 
     std::vector<int64_t> indices0;
-    functor.fillNdIndices(0, indices0); // Should be (0, 0, 0)
+    functor.fillNdIndices(0, indices0);
     EXPECT_EQ(indices0.size(), 3);
     EXPECT_EQ(indices0[0], 0);
     EXPECT_EQ(indices0[1], 0);
     EXPECT_EQ(indices0[2], 0);
 
     std::vector<int64_t> indices12;
-    functor.fillNdIndices(12, indices12); // Should be (1, 0, 0)
+    functor.fillNdIndices(12, indices12);
     EXPECT_EQ(indices12[0], 1);
     EXPECT_EQ(indices12[1], 0);
     EXPECT_EQ(indices12[2], 0);
 
     std::vector<int64_t> indices23;
-    functor.fillNdIndices(23, indices23); // Should be (1, 2, 3)
+    functor.fillNdIndices(23, indices23);
     EXPECT_EQ(indices23[0], 1);
     EXPECT_EQ(indices23[1], 2);
     EXPECT_EQ(indices23[2], 3);
@@ -114,7 +107,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic4DIndexCalculati
                                     std::vector<int64_t>{2, 2, 2, 2});
 
     std::vector<int64_t> indices0;
-    functor.fillNdIndices(0, indices0); // Should be (0, 0, 0, 0)
+    functor.fillNdIndices(0, indices0);
     EXPECT_EQ(indices0.size(), 4);
     EXPECT_EQ(indices0[0], 0);
     EXPECT_EQ(indices0[1], 0);
@@ -122,14 +115,14 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic4DIndexCalculati
     EXPECT_EQ(indices0[3], 0);
 
     std::vector<int64_t> indices8;
-    functor.fillNdIndices(8, indices8); // Should be (1, 0, 0, 0)
+    functor.fillNdIndices(8, indices8);
     EXPECT_EQ(indices8[0], 1);
     EXPECT_EQ(indices8[1], 0);
     EXPECT_EQ(indices8[2], 0);
     EXPECT_EQ(indices8[3], 0);
 
     std::vector<int64_t> indices15;
-    functor.fillNdIndices(15, indices15); // Should be (1, 1, 1, 1)
+    functor.fillNdIndices(15, indices15);
     EXPECT_EQ(indices15[0], 1);
     EXPECT_EQ(indices15[1], 1);
     EXPECT_EQ(indices15[2], 1);
@@ -158,7 +151,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicSingleThreadExec
         = [&sum](const std::vector<int64_t>& indices) { sum += static_cast<int>(indices[0]); };
 
     const auto functor = makeParallelTensorFunctor(sumFunction, std::vector<int64_t>{10});
-    functor(1); // Single thread
+    functor(1);
 
     EXPECT_EQ(sum.load(), 45);
 }
@@ -171,9 +164,8 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicMultiThreadExecu
         = [&sum](const std::vector<int64_t>& indices) { sum += static_cast<int>(indices[0]); };
 
     const auto functor = makeParallelTensorFunctor(sumFunction, std::vector<int64_t>{100});
-    functor(4); // Four threads
+    functor(4);
 
-    // Sum should be 0+1+2+...+99 = 4950
     EXPECT_EQ(sum.load(), 4950);
 }
 
@@ -216,7 +208,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic2DElementCoverag
 
     const auto functor
         = makeParallelTensorFunctor(recordFunction, std::vector<int64_t>{HEIGHT, WIDTH});
-    functor(2); // Two threads
+    functor(2);
 
     EXPECT_EQ(processedElements.size(), HEIGHT * WIDTH);
 
@@ -232,30 +224,27 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic2DElementCoverag
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicStrideSizesValidation)
 {
-    // 2D tensor (3x4)
     auto functor2D = makeParallelTensorFunctor(
         [](const std::vector<int64_t>& indices) { (void)indices; }, std::vector<int64_t>{3, 4});
     EXPECT_EQ(functor2D.totalElements, 12);
-    EXPECT_EQ(functor2D.strides[0], 4); // stride for first dimension
-    EXPECT_EQ(functor2D.strides[1], 1); // stride for second dimension
+    EXPECT_EQ(functor2D.strides[0], 4);
+    EXPECT_EQ(functor2D.strides[1], 1);
 
-    // 3D tensor (2x3x4)
     auto functor3D = makeParallelTensorFunctor(
         [](const std::vector<int64_t>& indices) { (void)indices; }, std::vector<int64_t>{2, 3, 4});
     EXPECT_EQ(functor3D.totalElements, 24);
-    EXPECT_EQ(functor3D.strides[0], 12); // stride for first dimension
-    EXPECT_EQ(functor3D.strides[1], 4); // stride for second dimension
-    EXPECT_EQ(functor3D.strides[2], 1); // stride for third dimension
+    EXPECT_EQ(functor3D.strides[0], 12);
+    EXPECT_EQ(functor3D.strides[1], 4);
+    EXPECT_EQ(functor3D.strides[2], 1);
 
-    // 4D tensor (2x2x3x4)
     auto functor4D
         = makeParallelTensorFunctor([](const std::vector<int64_t>& indices) { (void)indices; },
                                     std::vector<int64_t>{2, 2, 3, 4});
     EXPECT_EQ(functor4D.totalElements, 48);
-    EXPECT_EQ(functor4D.strides[0], 24); // stride for first dimension
-    EXPECT_EQ(functor4D.strides[1], 12); // stride for second dimension
-    EXPECT_EQ(functor4D.strides[2], 4); // stride for third dimension
-    EXPECT_EQ(functor4D.strides[3], 1); // stride for fourth dimension
+    EXPECT_EQ(functor4D.strides[0], 24);
+    EXPECT_EQ(functor4D.strides[1], 12);
+    EXPECT_EQ(functor4D.strides[2], 4);
+    EXPECT_EQ(functor4D.strides[3], 1);
 }
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicEdgeCases)
@@ -287,7 +276,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicEdgeCases)
             count++;
         },
         std::vector<int64_t>{3});
-    functorSmall(10); // 10 threads for 3 elements
+    functorSmall(10);
     EXPECT_EQ(count.load(), 3);
 }
 
@@ -319,7 +308,6 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicLargerTensorPerf
     functor(std::thread::hardware_concurrency());
     const auto end = std::chrono::high_resolution_clock::now();
 
-    // Verify correctness: sum of 0 to 9999 = 49995000
     EXPECT_EQ(sum.load(), 49995000);
 
     const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
@@ -329,7 +317,6 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicLargerTensorPerf
     }
 }
 
-// Additional edge case tests for ParallelTensorFunctorDynamic
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicEmptyTensor)
 {
     std::atomic<int> count{0};
@@ -338,27 +325,24 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicEmptyTensor)
         count++;
     };
 
-    // Test with empty dimensions vector
     const auto functorEmpty = makeParallelTensorFunctor(countFunction, std::vector<int64_t>{});
     functorEmpty(2);
-    EXPECT_EQ(count.load(), 0); // No elements to process
+    EXPECT_EQ(count.load(), 0);
 
     count = 0;
-    // Test with zero-sized dimension
     const auto functorZero = makeParallelTensorFunctor(countFunction, std::vector<int64_t>{0});
     functorZero(2);
-    EXPECT_EQ(count.load(), 0); // No elements to process
+    EXPECT_EQ(count.load(), 0);
 }
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic5DIndexCalculation)
 {
-    // Test 5D tensor to ensure we support higher dimensions
     const auto functor
         = makeParallelTensorFunctor([](const std::vector<int64_t>& indices) { (void)indices; },
                                     std::vector<int64_t>{2, 2, 2, 2, 2});
 
     std::vector<int64_t> indices0;
-    functor.fillNdIndices(0, indices0); // Should be (0, 0, 0, 0, 0)
+    functor.fillNdIndices(0, indices0);
     EXPECT_EQ(indices0.size(), 5);
     EXPECT_EQ(indices0[0], 0);
     EXPECT_EQ(indices0[1], 0);
@@ -367,7 +351,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic5DIndexCalculati
     EXPECT_EQ(indices0[4], 0);
 
     std::vector<int64_t> indices16;
-    functor.fillNdIndices(16, indices16); // Should be (1, 0, 0, 0, 0)
+    functor.fillNdIndices(16, indices16);
     EXPECT_EQ(indices16[0], 1);
     EXPECT_EQ(indices16[1], 0);
     EXPECT_EQ(indices16[2], 0);
@@ -375,7 +359,7 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic5DIndexCalculati
     EXPECT_EQ(indices16[4], 0);
 
     std::vector<int64_t> indices31;
-    functor.fillNdIndices(31, indices31); // Should be (1, 1, 1, 1, 1)
+    functor.fillNdIndices(31, indices31);
     EXPECT_EQ(indices31[0], 1);
     EXPECT_EQ(indices31[1], 1);
     EXPECT_EQ(indices31[2], 1);
@@ -385,20 +369,17 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamic5DIndexCalculati
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicLargeDimensions)
 {
-    // Test with large dimension sizes
     std::atomic<int> count{0};
     const auto countFunction = [&count](const std::vector<int64_t>& indices) {
         (void)indices;
         count++;
     };
 
-    // Test with large single dimension
     const auto functorLarge = makeParallelTensorFunctor(countFunction, std::vector<int64_t>{1000});
     functorLarge(4);
     EXPECT_EQ(count.load(), 1000);
 
     count = 0;
-    // Test with multiple large dimensions
     const auto functorMultiLarge
         = makeParallelTensorFunctor(countFunction, std::vector<int64_t>{10, 100});
     functorMultiLarge(2);
@@ -407,7 +388,6 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicLargeDimensions)
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicIrregularShapes)
 {
-    // Test with irregular tensor shapes (different dimension sizes)
     std::set<std::tuple<size_t, size_t, size_t>> processedElements;
     std::mutex elementsMutex;
 
@@ -417,13 +397,11 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicIrregularShapes)
               processedElements.insert({indices[0], indices[1], indices[2]});
           };
 
-    // Irregular 3D tensor: 7x3x5
     const auto functor = makeParallelTensorFunctor(recordFunction, std::vector<int64_t>{7, 3, 5});
     functor(3);
 
     EXPECT_EQ(processedElements.size(), 7 * 3 * 5);
 
-    // Verify all elements were processed
     for(size_t i = 0; i < 7; ++i)
     {
         for(size_t j = 0; j < 3; ++j)
@@ -439,28 +417,25 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicIrregularShapes)
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicSingleElementDimensions)
 {
-    // Test with dimensions that have size 1 (broadcasting-like scenarios)
     std::atomic<int> count{0};
     const auto countFunction = [&count](const std::vector<int64_t>& indices) {
         (void)indices;
         count++;
     };
 
-    // Test 4D tensor with some dimensions of size 1: [1, 5, 1, 3]
     const auto functor = makeParallelTensorFunctor(countFunction, std::vector<int64_t>{1, 5, 1, 3});
     functor(2);
-    EXPECT_EQ(count.load(), 15); // 1 * 5 * 1 * 3 = 15
+    EXPECT_EQ(count.load(), 15);
 
-    // Verify index calculation for this shape
     std::vector<int64_t> indices0;
-    functor.fillNdIndices(0, indices0); // Should be (0, 0, 0, 0)
+    functor.fillNdIndices(0, indices0);
     EXPECT_EQ(indices0[0], 0);
     EXPECT_EQ(indices0[1], 0);
     EXPECT_EQ(indices0[2], 0);
     EXPECT_EQ(indices0[3], 0);
 
     std::vector<int64_t> indices7;
-    functor.fillNdIndices(7, indices7); // Should be (0, 2, 0, 1)
+    functor.fillNdIndices(7, indices7);
     EXPECT_EQ(indices7[0], 0);
     EXPECT_EQ(indices7[1], 2);
     EXPECT_EQ(indices7[2], 0);
@@ -469,7 +444,6 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicSingleElementDim
 
 TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicThreadSafety)
 {
-    // Test thread safety with concurrent access to shared data
     constexpr size_t TENSOR_SIZE = 1000;
     std::vector<std::atomic<int>> elementCounts(TENSOR_SIZE);
 
@@ -479,25 +453,19 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicThreadSafety)
     }
 
     const auto threadSafeFunction = [&elementCounts](const std::vector<int64_t>& indices) {
-        // Each element should be processed exactly once across all threads
         elementCounts[static_cast<size_t>(indices[0])]++;
     };
 
     const auto functor
         = makeParallelTensorFunctor(threadSafeFunction, std::vector<int64_t>{TENSOR_SIZE});
-    functor(8); // Use many threads to stress test
+    functor(8);
 
-    // Verify each element was processed exactly once
     for(size_t i = 0; i < TENSOR_SIZE; ++i)
     {
         EXPECT_EQ(elementCounts[i].load(), 1) << "Element " << i << " was processed "
                                               << elementCounts[i].load() << " times instead of 1";
     }
 }
-
-// ============================================================================
-// buildDenseOffsets / flatOffset
-// ============================================================================
 
 TEST_F(TestCpuFpReferenceUtilities, BuildDenseOffsetsIsRowMajor)
 {
@@ -551,10 +519,6 @@ TEST_F(TestCpuFpReferenceUtilities, FlatOffsetReducesOnlyTheLeadingIndices)
     EXPECT_EQ(flatOffset(indices.data(), strides.data(), 2), 230);
     EXPECT_EQ(flatOffset(indices.data(), strides.data(), 3), 234);
 }
-
-// ============================================================================
-// ConvolutionWindow
-// ============================================================================
 
 TEST_F(TestCpuFpReferenceUtilities, ConvolutionWindowEmitsTapsInRowMajorWindowOrder)
 {
@@ -702,10 +666,6 @@ TEST_F(TestCpuFpReferenceUtilities, ConvolutionWindowRebuildReplacesPreviousTaps
     EXPECT_EQ(taps[0].windowOffset, 0);
     EXPECT_EQ(taps[1].windowOffset, 1);
 }
-
-// ============================================================================
-// ParallelTensorFunctorWithScratch
-// ============================================================================
 
 namespace
 {
@@ -881,7 +841,6 @@ TEST_F(TestCpuFpReferenceUtilities, ParallelTensorFunctorDynamicStopsOnFalseForM
         = makeParallelTensorFunctor(MutableIndexEarlyExit{&visits}, std::vector<int64_t>{100});
     functor(1);
 
-    // Indices 0, 1 and 2 continue; index 3 returns false and stops the thread.
     EXPECT_EQ(visits.load(), 4);
 }
 

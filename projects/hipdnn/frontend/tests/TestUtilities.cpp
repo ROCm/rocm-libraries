@@ -93,11 +93,6 @@ TEST(TestUtilities, FindCommonShapeRejectsLeadingDimMatchOnly)
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
 }
 
-// ============================================================================
-// Batch Normalization Validation Tests
-// ============================================================================
-
-// Tests for isBatchNormSpatialMode()
 TEST(TestUtilities, IsBatchNormSpatialModeNullTensor)
 {
     const std::shared_ptr<TensorAttributes> nullScale = nullptr;
@@ -107,14 +102,13 @@ TEST(TestUtilities, IsBatchNormSpatialModeNullTensor)
 TEST(TestUtilities, IsBatchNormSpatialModeUninitializedDims)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    // Empty dimensions - should default to spatial mode
     EXPECT_TRUE(isBatchNormSpatialMode(scale));
 }
 
 TEST(TestUtilities, IsBatchNormSpatialModeDimsSizeLessThanTwo)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({32}); // Only 1 dimension
+    scale->set_dim({32});
     EXPECT_TRUE(isBatchNormSpatialMode(scale));
 }
 
@@ -149,39 +143,38 @@ TEST(TestUtilities, IsBatchNormSpatialModeSpatialMode3DLargeChannels)
 TEST(TestUtilities, IsBatchNormSpatialModePerActivation2DHGreaterThanOne)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 32, 14, 14}); // H and W > 1
+    scale->set_dim({1, 32, 14, 14});
     EXPECT_FALSE(isBatchNormSpatialMode(scale));
 }
 
 TEST(TestUtilities, IsBatchNormSpatialModePerActivation2DWGreaterThanOne)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 32, 1, 14}); // Only W > 1
+    scale->set_dim({1, 32, 1, 14});
     EXPECT_FALSE(isBatchNormSpatialMode(scale));
 }
 
 TEST(TestUtilities, IsBatchNormSpatialModePerActivation2DHOnlyGreaterThanOne)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 32, 14, 1}); // Only H > 1
+    scale->set_dim({1, 32, 14, 1});
     EXPECT_FALSE(isBatchNormSpatialMode(scale));
 }
 
 TEST(TestUtilities, IsBatchNormSpatialModePerActivation3DDGreaterThanOne)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 32, 2, 1, 1}); // D > 1
+    scale->set_dim({1, 32, 2, 1, 1});
     EXPECT_FALSE(isBatchNormSpatialMode(scale));
 }
 
 TEST(TestUtilities, IsBatchNormSpatialModePerActivation3DMultipleSpatialDims)
 {
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 32, 1, 14, 14}); // H and W > 1
+    scale->set_dim({1, 32, 1, 14, 14});
     EXPECT_FALSE(isBatchNormSpatialMode(scale));
 }
 
-// Tests for validateBatchNormTrainingSpatialDimensions()
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsNullXTensor)
 {
     const std::shared_ptr<TensorAttributes> nullX = nullptr;
@@ -207,7 +200,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsNullScaleTensor)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsXDimsLessThanTwo)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({32}); // Only 1 dimension
+    x->set_dim({32});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 32, 1, 1});
 
@@ -220,7 +213,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsXDimsLessThanTwo)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid2DLargeNHW)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({2, 3, 2, 2}); // N*H*W = 2*2*2 = 8
+    x->set_dim({2, 3, 2, 2});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 3, 1, 1});
 
@@ -231,7 +224,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid2DLargeNHW)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid2DEdgeCase)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({1, 3, 1, 2}); // N*H*W = 1*1*2 = 2 (just above threshold)
+    x->set_dim({1, 3, 1, 2});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 3, 1, 1});
 
@@ -242,7 +235,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid2DEdgeCase)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid2DTypicalCase)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({8, 32, 7, 7}); // N*H*W = 8*7*7 = 392
+    x->set_dim({8, 32, 7, 7});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 32, 1, 1});
 
@@ -253,7 +246,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid2DTypicalCase)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid3D)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({2, 3, 2, 2, 2}); // N*D*H*W = 2*2*2*2 = 16
+    x->set_dim({2, 3, 2, 2, 2});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 3, 1, 1, 1});
 
@@ -264,7 +257,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsValid3D)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsInvalidSingleElement)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({1, 256, 1, 1}); // N*H*W = 1*1*1 = 1 (invalid!)
+    x->set_dim({1, 256, 1, 1});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 256, 1, 1});
 
@@ -278,7 +271,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsInvalidSingleElement)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsInvalidSingleElement3D)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({1, 64, 1, 1, 1}); // N*D*H*W = 1*1*1*1 = 1 (invalid!)
+    x->set_dim({1, 64, 1, 1, 1});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 64, 1, 1, 1});
 
@@ -293,7 +286,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsPerActivationNotSupported)
     const auto x = std::make_shared<TensorAttributes>();
     x->set_dim({2, 3, 14, 14});
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 3, 14, 14}); // Per-activation mode (H, W match input)
+    scale->set_dim({1, 3, 14, 14});
 
     const auto error = validateBatchNormTrainingSpatialDimensions(x, scale);
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
@@ -304,7 +297,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsPerActivationNotSupported)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsCustomOperationName)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({1, 32, 1, 1}); // Invalid: N*H*W = 1
+    x->set_dim({1, 32, 1, 1});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 32, 1, 1});
 
@@ -314,13 +307,12 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsCustomOperationName)
     EXPECT_TRUE(error.get_message().find("Batch normalization backward") != std::string::npos);
 }
 
-// Layout-specific tests to ensure validation is layout-agnostic
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsNhwc)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({2, 3, 14, 14}); // NCHW: N*H*W = 2*14*14 = 392
+    x->set_dim({2, 3, 14, 14});
     const auto scale = std::make_shared<TensorAttributes>();
-    scale->set_dim({1, 3, 1, 1}); // Always channel-first
+    scale->set_dim({1, 3, 1, 1});
 
     const auto error = validateBatchNormTrainingSpatialDimensions(x, scale);
     EXPECT_EQ(error.code, ErrorCode::OK);
@@ -329,7 +321,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsNhwc)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsNhwcInvalid)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({1, 256, 1, 1}); // NCHW: N*H*W = 1*1*1 = 1 (invalid!)
+    x->set_dim({1, 256, 1, 1});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 256, 1, 1});
 
@@ -342,7 +334,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsNhwcInvalid)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsNDhwc)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({2, 3, 2, 2, 2}); // NCDHW: N*D*H*W = 2*2*2*2 = 16
+    x->set_dim({2, 3, 2, 2, 2});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 3, 1, 1, 1});
 
@@ -353,7 +345,7 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsNDhwc)
 TEST(TestUtilities, ValidateBNTrainingSpatialDimsNDhwcInvalid)
 {
     const auto x = std::make_shared<TensorAttributes>();
-    x->set_dim({1, 256, 1, 1, 1}); // NCDHW: N*D*H*W = 1*1*1*1 = 1 (invalid!)
+    x->set_dim({1, 256, 1, 1, 1});
     const auto scale = std::make_shared<TensorAttributes>();
     scale->set_dim({1, 256, 1, 1, 1});
 
@@ -362,10 +354,6 @@ TEST(TestUtilities, ValidateBNTrainingSpatialDimsNDhwcInvalid)
     EXPECT_TRUE(error.get_message().find("N * spatial_dimensions must be > 1")
                 != std::string::npos);
 }
-
-// ============================================================================
-// validateMinimumTensorDimensions Tests
-// ============================================================================
 
 TEST(TestUtilities, ValidateMinimumTensorDimensionsNullTensor)
 {
@@ -378,7 +366,6 @@ TEST(TestUtilities, ValidateMinimumTensorDimensionsNullTensor)
 TEST(TestUtilities, ValidateMinimumTensorDimensionsEmptyDims)
 {
     const auto tensor = std::make_shared<TensorAttributes>();
-    // Empty dimensions
     const auto error = validateMinimumTensorDimensions(tensor, 2, "TestTensor");
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(error.get_message().find("must have at least 2 dimensions") != std::string::npos);
@@ -420,10 +407,6 @@ TEST(TestUtilities, ValidateMinimumTensorDimensionsInvalid2DRequires4D)
     EXPECT_TRUE(error.get_message().find("must have at least 4 dimensions") != std::string::npos);
     EXPECT_TRUE(error.get_message().find("but has 2") != std::string::npos);
 }
-
-// ============================================================================
-// validateTensorShapesMatch Tests
-// ============================================================================
 
 TEST(TestUtilities, ValidateTensorShapesMatchNullTensor1)
 {
@@ -510,10 +493,6 @@ TEST(TestUtilities, ValidateTensorShapesMatchDifferentDimValues)
     EXPECT_TRUE(error.get_message().find("dimension mismatch") != std::string::npos);
 }
 
-// ============================================================================
-// validateChannelOnlyTensorShape Tests
-// ============================================================================
-
 TEST(TestUtilities, ValidateChannelOnlyTensorShapeNullTensor)
 {
     const std::shared_ptr<TensorAttributes> nullTensor = nullptr;
@@ -549,7 +528,7 @@ TEST(TestUtilities, ValidateChannelOnlyTensorShapeValid5D)
 TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidBatchDim)
 {
     const auto tensor = std::make_shared<TensorAttributes>();
-    tensor->set_dim({2, 64, 1, 1}); // Batch should be 1
+    tensor->set_dim({2, 64, 1, 1});
     const auto error = validateChannelOnlyTensorShape(tensor, 64, "TestTensor");
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(error.get_message().find("batch dimension") != std::string::npos);
@@ -558,7 +537,7 @@ TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidBatchDim)
 TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidChannelDim)
 {
     const auto tensor = std::make_shared<TensorAttributes>();
-    tensor->set_dim({1, 128, 1, 1}); // Channel should be 64
+    tensor->set_dim({1, 128, 1, 1});
     const auto error = validateChannelOnlyTensorShape(tensor, 64, "TestTensor");
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(error.get_message().find("channel dimension") != std::string::npos);
@@ -567,7 +546,7 @@ TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidChannelDim)
 TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidSpatialDim)
 {
     const auto tensor = std::make_shared<TensorAttributes>();
-    tensor->set_dim({1, 64, 32, 32}); // Spatial should be 1
+    tensor->set_dim({1, 64, 32, 32});
     const auto error = validateChannelOnlyTensorShape(tensor, 64, "TestTensor");
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(error.get_message().find("spatial dimension") != std::string::npos);
@@ -576,15 +555,11 @@ TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidSpatialDim)
 TEST(TestUtilities, ValidateChannelOnlyTensorShapeInvalidLessThan2D)
 {
     const auto tensor = std::make_shared<TensorAttributes>();
-    tensor->set_dim({64}); // Only 1D
+    tensor->set_dim({64});
     const auto error = validateChannelOnlyTensorShape(tensor, 64, "TestTensor");
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(error.get_message().find("must have at least 2 dimensions") != std::string::npos);
 }
-
-// ============================================================================
-// validateScaleNormalizedShape Tests
-// ============================================================================
 
 TEST(TestUtilities, ValidateScaleNormalizedShapeFullRank4)
 {
@@ -832,10 +807,6 @@ TEST(TestUtilities, ValidateScaleNormalizedShapeRejectsNullInput)
     EXPECT_TRUE(error.get_message().find("is not set") != std::string::npos);
 }
 
-// ============================================================================
-// validateScalarParameter Tests
-// ============================================================================
-
 TEST(TestUtilities, ValidateScalarParameterNullTensor)
 {
     const std::shared_ptr<TensorAttributes> nullParam = nullptr;
@@ -875,7 +846,6 @@ TEST(TestUtilities, ValidateScalarParameterInvalidNotPassByValue)
 {
     const auto param = std::make_shared<TensorAttributes>();
     param->set_dim({1});
-    // No value set
     const auto error = validateScalarParameter(param, "TestParameter");
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(error.get_message().find("must be a pass-by-value tensor") != std::string::npos);

@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a blockscalequantize operation descriptor from BlockScaleQuantizeAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createBlockScaleQuantizeOperation(
     const graph::BlockScaleQuantizeAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_BLOCK_SCALE_QUANTIZE_DESCRIPTOR);
     if(!opDesc.valid())
     {
@@ -24,7 +21,6 @@ inline Error createBlockScaleQuantizeOperation(
                 "Failed to create blockscalequantize operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_XDESC,
                                              attributes.get_x(),
@@ -41,7 +37,6 @@ inline Error createBlockScaleQuantizeOperation(
                                              tensorDescs,
                                              "blockscalequantize SCALE_EXT"));
 
-    // Set block scale quantize parameters
     if(!attributes.get_block_size().has_value())
     {
         return {ErrorCode::ATTRIBUTE_NOT_SET, "blockscalequantize block_size is required"};
@@ -79,7 +74,6 @@ inline Error createBlockScaleQuantizeOperation(
                                   attributes.compute_data_type,
                                   "blockscalequantize MATH_PREC"));
 
-    // Set operation name
     const auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -87,7 +81,6 @@ inline Error createBlockScaleQuantizeOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "blockscalequantize operation descriptor"));
 
     operations.push_back(std::move(opDesc));

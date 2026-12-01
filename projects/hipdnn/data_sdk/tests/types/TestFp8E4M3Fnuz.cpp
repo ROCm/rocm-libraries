@@ -19,13 +19,8 @@
 
 using namespace hipdnn_data_sdk::types;
 
-// ============================================================================
-// fp8_e4m3_fnuz Type-Specific Tests
-// ============================================================================
-
 TEST(TestFp8E4M3Fnuz, RoundTripExactValues)
 {
-    // These values are exactly representable in fp8_e4m3_fnuz
     const std::vector<float> exactValues = {
         0.0f,
         1.0f,
@@ -52,10 +47,6 @@ TEST(TestFp8E4M3Fnuz, RoundTripExactValues)
         EXPECT_EQ(static_cast<float>(v), val) << "Round-trip failed for " << val;
     }
 }
-
-// ============================================================================
-// Rounding Tests
-// ============================================================================
 
 namespace
 {
@@ -166,10 +157,6 @@ INSTANTIATE_TEST_SUITE_P(
         RoundingTestCase{-3.875f, -4.0f},
         RoundingTestCase{-248.0f, -240.0f}));
 
-// ============================================================================
-// Saturation Tests
-// ============================================================================
-
 TEST(TestFp8E4M3Fnuz, SaturationPositive)
 {
     const fp8_e4m3_fnuz val1(1e6f);
@@ -215,10 +202,6 @@ TEST(TestFp8E4M3Fnuz, SaturationInfinity)
     EXPECT_EQ(static_cast<float>(negInf), -240.0f);
 }
 
-// ============================================================================
-// Underflow Tests
-// ============================================================================
-
 TEST(TestFp8E4M3Fnuz, Underflow)
 {
     const fp8_e4m3_fnuz val1(1e-10f);
@@ -250,10 +233,6 @@ TEST(TestFp8E4M3Fnuz, Underflow)
     EXPECT_EQ(static_cast<float>(val8), -0.0009765625f);
 }
 
-// ============================================================================
-// E4M3-FNUZ-Specific: NaN, Infinity, Negative Zero, Bit-Pattern Round-Trip
-// ============================================================================
-
 TEST(TestFp8E4M3Fnuz, RoundTripAllPatterns)
 {
     // For every bit pattern: decode to float via the lookup table, re-encode back,
@@ -276,7 +255,6 @@ TEST(TestFp8E4M3Fnuz, RoundTripAllPatterns)
             continue;
         }
 
-        // All patterns must survive the round-trip exactly.
         const fp8_e4m3_fnuz reencoded(f);
         EXPECT_EQ(reencoded.data, pattern) << "Round-trip failed for bit pattern 0x" << std::hex
                                            << bits << " (float value " << std::dec << f << ")";
@@ -332,7 +310,6 @@ TEST(TestFp8E4M3Fnuz, SingleNanEncoding)
 
 TEST(TestFp8E4M3Fnuz, IsinfAlwaysFalse)
 {
-    // No bit pattern in fp8_e4m3_fnuz represents infinity
     for(int bits = 0; bits <= 0xFF; ++bits)
     {
         EXPECT_FALSE(isinf(fp8_e4m3_fnuz::from_bits(static_cast<uint8_t>(bits))))
@@ -342,13 +319,11 @@ TEST(TestFp8E4M3Fnuz, IsinfAlwaysFalse)
 
 TEST(TestFp8E4M3Fnuz, MathFunctions)
 {
-    // isfinite: all values except NaN are finite
     EXPECT_TRUE(isfinite(fp8_e4m3_fnuz(1.0f)));
     EXPECT_TRUE(isfinite(fp8_e4m3_fnuz(0.0f)));
     EXPECT_TRUE(isfinite(fp8_e4m3_fnuz(240.0f)));
     EXPECT_FALSE(isfinite(fp8_e4m3_fnuz::from_bits(0x80)));
 
-    // signbit: positive values have sign bit 0, negative have sign bit 1
     EXPECT_FALSE(signbit(fp8_e4m3_fnuz(1.0f)));
     EXPECT_TRUE(signbit(fp8_e4m3_fnuz(-1.0f)));
     EXPECT_FALSE(signbit(fp8_e4m3_fnuz(0.0f)));
@@ -356,15 +331,10 @@ TEST(TestFp8E4M3Fnuz, MathFunctions)
     EXPECT_TRUE(signbit(fp8_e4m3_fnuz::from_bits(0x80)));
 }
 
-// ============================================================================
-// Specific numeric_limits Value Tests
-// ============================================================================
-
 TEST(TestFp8E4M3Fnuz, NumericLimitsSpecificValues)
 {
     using L = std::numeric_limits<fp8_e4m3_fnuz>;
 
-    // max() = 240.0
     EXPECT_EQ(static_cast<float>(L::max()), 240.0f);
     EXPECT_EQ(L::max().data, static_cast<uint8_t>(0x7F));
 
@@ -372,7 +342,6 @@ TEST(TestFp8E4M3Fnuz, NumericLimitsSpecificValues)
     EXPECT_EQ(static_cast<float>(L::min()), 0.0078125f);
     EXPECT_EQ(L::min().data, static_cast<uint8_t>(0x08));
 
-    // lowest() = -240.0
     EXPECT_EQ(static_cast<float>(L::lowest()), -240.0f);
     EXPECT_EQ(L::lowest().data, static_cast<uint8_t>(0xFF));
 
@@ -380,7 +349,6 @@ TEST(TestFp8E4M3Fnuz, NumericLimitsSpecificValues)
     EXPECT_EQ(static_cast<float>(L::epsilon()), 0.125f);
     EXPECT_EQ(L::epsilon().data, static_cast<uint8_t>(0x28));
 
-    // round_error() = 0.5
     EXPECT_EQ(static_cast<float>(L::round_error()), 0.5f);
     EXPECT_EQ(L::round_error().data, static_cast<uint8_t>(0x38));
 
@@ -395,19 +363,12 @@ TEST(TestFp8E4M3Fnuz, NumericLimitsSpecificValues)
     EXPECT_EQ(L::quiet_NaN().data, static_cast<uint8_t>(0x80));
     EXPECT_EQ(L::signaling_NaN().data, static_cast<uint8_t>(0x80));
 
-    // has_infinity = false
     EXPECT_FALSE(L::has_infinity);
 
-    // has_quiet_NaN = true
     EXPECT_TRUE(L::has_quiet_NaN);
 
-    // has_denorm = denorm_present (FNUZ supports subnormals)
     EXPECT_EQ(L::has_denorm, std::denorm_present);
 }
-
-// ============================================================================
-// Named Constants Tests (via std::numeric_limits)
-// ============================================================================
 
 TEST(TestFp8E4M3Fnuz, NamedConstants)
 {
@@ -420,7 +381,6 @@ TEST(TestFp8E4M3Fnuz, NamedConstants)
     EXPECT_EQ(L::quiet_NaN().data, static_cast<uint8_t>(0x80));
     EXPECT_EQ(L::signaling_NaN().data, static_cast<uint8_t>(0x80));
 
-    // FNUZ has no -0; denorm_min is the smallest positive subnormal
     EXPECT_FALSE(L::has_infinity);
     EXPECT_TRUE(L::has_quiet_NaN);
     EXPECT_EQ(L::has_denorm, std::denorm_present);

@@ -103,7 +103,6 @@ TEST(TestRMSNormNode, PreValidateNodeMissingValues)
     error = nodeWithY.pre_validate_node();
     EXPECT_EQ(error.code, ErrorCode::ATTRIBUTE_NOT_SET);
 
-    // Now set epsilon and proper dimensions to make it pass
     const auto epsilonTensor = std::make_shared<TensorAttributes>();
     epsilonTensor->set_dim({1}).set_value(1e-5f);
     rmsnormAttributes.set_epsilon(epsilonTensor);
@@ -291,7 +290,7 @@ TEST(TestRMSNormNode, PreValidateRejectsMismatchedBiasChannelDimensions)
     rmsnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
-    biasTensor->set_dim({1, 128, 32, 32}); // Mismatched channel dimension
+    biasTensor->set_dim({1, 128, 32, 32});
     rmsnormAttributes.set_bias(biasTensor);
 
     const auto epsilonTensor = std::make_shared<TensorAttributes>();
@@ -378,11 +377,9 @@ TEST(TestRMSNormNode, InferPropertiesNodeWithInvRms)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Output should inherit input shape
     EXPECT_EQ(outputTensor->get_dim(), (std::vector<int64_t>{2, 64, 8, 8}));
     EXPECT_EQ(outputTensor->get_stride(), (std::vector<int64_t>{4096, 64, 8, 1}));
 
-    // inv_rms should get norm stats shape [N, 1, H, W]
     EXPECT_EQ(invRmsTensor->get_dim(), (std::vector<int64_t>{2, 1, 8, 8}));
 }
 
@@ -421,7 +418,6 @@ TEST(TestRMSNormNode, InferPropertiesNodeWithBias)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Bias should inherit scale's shape
     EXPECT_EQ(biasTensor->get_dim(), (std::vector<int64_t>{1, 64, 8, 8}));
 }
 
@@ -503,10 +499,6 @@ TEST(TestRMSNormNode, GatherHipdnnTensorsWithInvRmsAndBias)
     EXPECT_EQ(allTensors.size(), 6);
 }
 
-// ============================================================================
-// Shape and Dimension Validation Tests
-// ============================================================================
-
 TEST(TestRMSNormNode, PreValidateRejectsMismatchedInputOutputShapes)
 {
     RMSNormAttributes rmsnormAttributes;
@@ -516,7 +508,7 @@ TEST(TestRMSNormNode, PreValidateRejectsMismatchedInputOutputShapes)
     rmsnormAttributes.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_dim({2, 64, 16, 16}); // Mismatched spatial dimensions
+    yTensor->set_dim({2, 64, 16, 16});
     rmsnormAttributes.set_y(yTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
@@ -546,7 +538,7 @@ TEST(TestRMSNormNode, PreValidateRejectsScaleWithoutTrailingMatch)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 1, 1}); // scale[3]=1 vs input[3]=32 — no trailing match
+    scaleTensor->set_dim({1, 64, 1, 1});
     rmsnormAttributes.set_scale(scaleTensor);
 
     const auto epsilonTensor = std::make_shared<TensorAttributes>();
@@ -573,7 +565,7 @@ TEST(TestRMSNormNode, PreValidateRejectsScaleWithNonOneInLeadingRegion)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 128, 32, 32}); // should be [1, 1, 32, 32] or [1, 64, 32, 32]
+    scaleTensor->set_dim({1, 128, 32, 32});
     rmsnormAttributes.set_scale(scaleTensor);
 
     const auto epsilonTensor = std::make_shared<TensorAttributes>();
@@ -592,10 +584,6 @@ TEST(TestRMSNormNode, PreValidateRejectsScaleWithNonOneInLeadingRegion)
     EXPECT_TRUE(error.get_message().find("Scale tensor") != std::string::npos);
 }
 
-// ============================================================================
-// 5D Tensor (NCDHW) Validation Tests
-// ============================================================================
-
 TEST(TestRMSNormNode, PreValidateAcceptsValid5DSpatialDimensions)
 {
     RMSNormAttributes rmsnormAttributes;
@@ -607,7 +595,7 @@ TEST(TestRMSNormNode, PreValidateAcceptsValid5DSpatialDimensions)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 8, 8, 8}); // 5D, full-shape
+    scaleTensor->set_dim({1, 64, 8, 8, 8});
     rmsnormAttributes.set_scale(scaleTensor);
 
     const auto epsilonTensor = std::make_shared<TensorAttributes>();
@@ -650,10 +638,6 @@ TEST(TestRMSNormNode, PreValidateAcceptsSingleElementSpatialDimensions)
     EXPECT_EQ(error.code, ErrorCode::OK);
 }
 
-// ============================================================================
-// Scale-driven inv_rms Shape Inference Tests
-// ============================================================================
-
 TEST(TestRMSNormNode, InferInvRmsShapeFromScale5D)
 {
     RMSNormAttributes rmsnormAttributes;
@@ -673,7 +657,7 @@ TEST(TestRMSNormNode, InferInvRmsShapeFromScale5D)
     rmsnormAttributes.get_y()->set_uid(2);
 
     const auto scaleTensor = rmsnormAttributes.get_scale();
-    scaleTensor->set_dim({1, 1, 4, 8, 8}); // Norm over trailing (D, H, W) in 5D
+    scaleTensor->set_dim({1, 1, 4, 8, 8});
 
     rmsnormAttributes.get_epsilon()->set_dim({1}).set_value(1e-5f);
 
@@ -722,7 +706,6 @@ TEST(TestRMSNormNode, InferInvRmsStridesFromInputLayout)
     EXPECT_EQ(invRmsTensor->get_dim(), (std::vector<int64_t>{2, 64, 1, 1}));
     EXPECT_FALSE(invRmsTensor->get_stride().empty());
 
-    // Row-major strides for [2, 64, 1, 1] derived from input NCHW layout: {64, 1, 1, 1}
     EXPECT_EQ(invRmsTensor->get_stride(), (std::vector<int64_t>{64, 1, 1, 1}));
 }
 
@@ -735,7 +718,6 @@ TEST(TestRMSNormNode, InferScaleStridesFromInputLayout)
     rmsnormAttributes.set_epsilon(std::make_shared<TensorAttributes>());
     rmsnormAttributes.set_forward_phase(NormFwdPhase::INFERENCE);
 
-    // Input is NHWC: C is innermost (stride 1), then W, then H, then N.
     const auto inputTensor = rmsnormAttributes.get_x();
     inputTensor->set_uid(1)
         .set_data_type(DataType::FLOAT)
@@ -744,7 +726,6 @@ TEST(TestRMSNormNode, InferScaleStridesFromInputLayout)
 
     rmsnormAttributes.get_y()->set_uid(2);
 
-    // Scale dims set, strides empty — should be inferred from x's NHWC layout.
     const auto scaleTensor = rmsnormAttributes.get_scale();
     scaleTensor->set_dim({1, 1, 8, 8});
 
@@ -783,7 +764,6 @@ TEST(TestRMSNormNode, InferInvRmsPreservesUserSetDims)
     rmsnormAttributes.get_scale()->set_dim({1, 64, 8, 8});
     rmsnormAttributes.get_epsilon()->set_dim({1}).set_value(1e-5f);
 
-    // User explicitly sets inv_rms dims — inference should not overwrite
     const auto invRmsTensor = rmsnormAttributes.get_inv_rms();
     invRmsTensor->set_uid(5).set_dim({2, 1, 8, 8}).set_stride({64, 64, 8, 1});
 
@@ -797,10 +777,6 @@ TEST(TestRMSNormNode, InferInvRmsPreservesUserSetDims)
     EXPECT_EQ(invRmsTensor->get_stride(), (std::vector<int64_t>{64, 64, 8, 1}));
 }
 
-// ============================================================================
-// Scale-driven inv_rms Validation Tests
-// ============================================================================
-
 TEST(TestRMSNormNode, PreValidateAcceptsCorrectInvRmsShape)
 {
     RMSNormAttributes rmsnormAttributes;
@@ -812,7 +788,7 @@ TEST(TestRMSNormNode, PreValidateAcceptsCorrectInvRmsShape)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32}); // Full-shape scale
+    scaleTensor->set_dim({1, 64, 32, 32});
     rmsnormAttributes.set_scale(scaleTensor);
 
     // Correct inv_rms shape derived from scale: where scale is non-1 → 1,
@@ -845,10 +821,9 @@ TEST(TestRMSNormNode, PreValidateRejectsInvRmsWithChannelOnlyShape)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32}); // Full-shape scale
+    scaleTensor->set_dim({1, 64, 32, 32});
     rmsnormAttributes.set_scale(scaleTensor);
 
-    // Old incorrect shape [1, C, 1, 1] — should be rejected
     const auto invRmsTensor = std::make_shared<TensorAttributes>();
     invRmsTensor->set_dim({1, 64, 1, 1});
     rmsnormAttributes.set_inv_rms(invRmsTensor);
@@ -878,10 +853,9 @@ TEST(TestRMSNormNode, PreValidateRejectsInvRmsWithMismatchedBatchDim)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32}); // Full-shape scale
+    scaleTensor->set_dim({1, 64, 32, 32});
     rmsnormAttributes.set_scale(scaleTensor);
 
-    // Batch dim mismatch: input has N=2, inv_rms has N=4
     const auto invRmsTensor = std::make_shared<TensorAttributes>();
     invRmsTensor->set_dim({4, 1, 1, 1});
     rmsnormAttributes.set_inv_rms(invRmsTensor);
@@ -911,10 +885,9 @@ TEST(TestRMSNormNode, PreValidateRejectsInvRmsWithWrongRank)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32}); // Full-shape scale
+    scaleTensor->set_dim({1, 64, 32, 32});
     rmsnormAttributes.set_scale(scaleTensor);
 
-    // Wrong rank: 5D instead of 4D
     const auto invRmsTensor = std::make_shared<TensorAttributes>();
     invRmsTensor->set_dim({2, 1, 1, 1, 1});
     rmsnormAttributes.set_inv_rms(invRmsTensor);
@@ -944,10 +917,9 @@ TEST(TestRMSNormNode, PreValidateSkipsInvRmsValidationWhenDimsNotSet)
     rmsnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32}); // Full-shape scale
+    scaleTensor->set_dim({1, 64, 32, 32});
     rmsnormAttributes.set_scale(scaleTensor);
 
-    // inv_rms with no dims set — validation should pass (dims will be inferred)
     rmsnormAttributes.set_inv_rms(std::make_shared<TensorAttributes>());
 
     const auto epsilonTensor = std::make_shared<TensorAttributes>();

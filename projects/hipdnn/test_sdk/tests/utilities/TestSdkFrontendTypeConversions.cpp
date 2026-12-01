@@ -18,10 +18,6 @@ using hipdnn_test_sdk::utilities::sdkToFrontendPointwiseMode;
 namespace fe = hipdnn_frontend;
 namespace sdk = hipdnn_flatbuffers_sdk::data_objects;
 
-// ============================================================================
-// DataType round-trip tests
-// ============================================================================
-
 TEST(TestSdkFrontendTypeConversions, DataTypeRoundTripFloat)
 {
     EXPECT_EQ(sdkToFrontendDataType(frontendToSdkDataType(fe::DataType::FLOAT)),
@@ -115,10 +111,6 @@ TEST(TestSdkFrontendTypeConversions, DataTypeRoundTripBoolean)
               fe::DataType::BOOLEAN);
 }
 
-// ============================================================================
-// DataType default/fallback tests
-// ============================================================================
-
 TEST(TestSdkFrontendTypeConversions, FrontendNotSetMapsToSdkUnset)
 {
     EXPECT_EQ(frontendToSdkDataType(fe::DataType::NOT_SET), sdk::DataType::UNSET);
@@ -134,10 +126,6 @@ TEST(TestSdkFrontendTypeConversions, NotSetRoundTrip)
     EXPECT_EQ(sdkToFrontendDataType(frontendToSdkDataType(fe::DataType::NOT_SET)),
               fe::DataType::NOT_SET);
 }
-
-// ============================================================================
-// createTensor tests
-// ============================================================================
 
 TEST(TestSdkFrontendTypeConversions, CreateTensorBoolean)
 {
@@ -162,7 +150,6 @@ TEST(TestSdkFrontendTypeConversions, CreateTensorFp4UnpackedByDefault)
     ASSERT_NE(tensor, nullptr);
     EXPECT_EQ(tensor->dims(), dims);
     EXPECT_EQ(tensor->strides(), strides);
-    // Unpacked: one 4-bit code per byte, so per-element size is well-defined.
     EXPECT_EQ(tensor->elementSize(), sizeof(hipdnn_data_sdk::types::fp4_e2m1));
 }
 
@@ -176,8 +163,6 @@ TEST(TestSdkFrontendTypeConversions, CreateTensorFp4PackedWhenRequested)
 
     ASSERT_NE(tensor, nullptr);
     EXPECT_EQ(tensor->dims(), dims);
-    // The packed FP4 variant stores two values per byte and has no integer
-    // per-element size, which distinguishes it from the unpacked tensor.
     EXPECT_THROW(tensor->elementSize(), std::logic_error);
 }
 
@@ -195,13 +180,8 @@ TEST(TestSdkFrontendTypeConversions, CreateTensorFp6UnpackedByDefault)
     EXPECT_EQ(e3m2->dims(), dims);
     EXPECT_EQ(e2m3->strides(), strides);
     EXPECT_EQ(e3m2->strides(), strides);
-    // Unpacked: one 6-bit code per byte, so per-element size is well-defined.
     EXPECT_EQ(e2m3->elementSize(), sizeof(hipdnn_data_sdk::types::fp6_e2m3));
     EXPECT_EQ(e3m2->elementSize(), sizeof(hipdnn_data_sdk::types::fp6_e3m2));
-    // The two encodings differ only in the element type, and every property
-    // above is identical for both, so assert the concrete type: swapping the
-    // two cases in createTensor would otherwise go unnoticed here while
-    // encoding the buffer in the wrong FP6 format.
     EXPECT_NE(dynamic_cast<Tensor<hipdnn_data_sdk::types::fp6_e2m3>*>(e2m3.get()), nullptr);
     EXPECT_NE(dynamic_cast<Tensor<hipdnn_data_sdk::types::fp6_e3m2>*>(e3m2.get()), nullptr);
 }
@@ -220,15 +200,10 @@ TEST(TestSdkFrontendTypeConversions, CreateTensorFp6PackedWhenRequested)
     ASSERT_NE(e3m2, nullptr);
     EXPECT_EQ(e2m3->dims(), dims);
     EXPECT_EQ(e3m2->dims(), dims);
-    // The packed FP6 variants store four values per three bytes and have no
-    // integer per-element size, which distinguishes them from the unpacked
-    // tensors.
     EXPECT_THROW(e2m3->elementSize(), std::logic_error);
     EXPECT_THROW(e3m2->elementSize(), std::logic_error);
     EXPECT_TRUE(e2m3->isPacked());
     EXPECT_TRUE(e3m2->isPacked());
-    // As above: the element type is the only thing separating the two, and it
-    // selects the encoding PackedFp6Tensor writes.
     EXPECT_NE(dynamic_cast<PackedFp6Tensor<hipdnn_data_sdk::types::fp6_e2m3>*>(e2m3.get()),
               nullptr);
     EXPECT_NE(dynamic_cast<PackedFp6Tensor<hipdnn_data_sdk::types::fp6_e3m2>*>(e3m2.get()),
@@ -240,7 +215,6 @@ TEST(TestSdkFrontendTypeConversions, PackSubByteElementsIgnoredForNonSubByteType
     const std::vector<int64_t> dims = {2, 2};
     const std::vector<int64_t> strides = {2, 1};
 
-    // packSubByteElements only affects sub-byte types; a float tensor is unaffected.
     const auto tensor
         = createTensor(fe::DataType::FLOAT, dims, strides, /*packSubByteElements=*/true);
 
@@ -253,16 +227,11 @@ TEST(TestSdkFrontendTypeConversions, PackSubByteElementsThrowsForUnimplementedSu
     const std::vector<int64_t> dims = {2, 2};
     const std::vector<int64_t> strides = {2, 1};
 
-    // INT4 is the only sub-byte type still lacking a packed representation.
     EXPECT_THROW(createTensor(fe::DataType::INT4, dims, strides, /*packSubByteElements=*/true),
                  std::runtime_error);
 
     EXPECT_NO_THROW(createTensor(fe::DataType::INT4, dims, strides));
 }
-
-// ============================================================================
-// PointwiseMode exhaustive round-trip tests
-// ============================================================================
 
 class TestPointwiseModeRoundTrip : public ::testing::TestWithParam<fe::PointwiseMode>
 {
@@ -324,10 +293,6 @@ INSTANTIATE_TEST_SUITE_P(,
                                            fe::PointwiseMode::TAN,
                                            fe::PointwiseMode::TANH_BWD,
                                            fe::PointwiseMode::TANH_FWD));
-
-// ============================================================================
-// PointwiseMode direct SDK-to-frontend mapping tests
-// ============================================================================
 
 TEST(TestSdkFrontendTypeConversions, PointwiseModeMaxOpMapsToMax)
 {

@@ -163,7 +163,7 @@ class State:
         self.select_mode = select_mode
 
 
-_state = None  # cached State after the first successful bootstrap()
+_state = None
 
 
 def _provider_sos() -> list:
@@ -240,7 +240,7 @@ def _add_dll_search_dirs(backend_path: str, providers: list) -> None:
     extra = os.environ.get("HIPDNN_TORCH_DLL_DIRS")
     if extra:
         dirs += [p for chunk in extra.split(os.pathsep) for p in chunk.split(",")]
-    for d in dict.fromkeys(dirs):  # dedupe, preserve order
+    for d in dict.fromkeys(dirs):
         if d and os.path.isdir(d):
             try:
                 _dll_dir_cookies.append(os.add_dll_directory(d))
@@ -287,14 +287,11 @@ def _set_engine_plugin_paths(hipdnn, providers: list) -> None:
 def _import_frontend():
     """Prefer the installed ``hipdnn-frontend`` wheel; fall back to a raw
     ``frontend_bindings/build`` dir named by HIPDNN_TORCH_FRONTEND_DIR."""
-    # 1. The public wheel package (re-exports the compiled extension), then the
-    #    raw compiled extension if it happens to be importable already.
     for name in ("hipdnn_frontend", "hipdnn_frontend_python"):
         try:
             return __import__(name)
         except ImportError:
             pass
-    # 2. A raw build directory on sys.path.
     fe_dir = os.environ.get("HIPDNN_TORCH_FRONTEND_DIR")
     if fe_dir:
         fe_dir = os.path.expanduser(fe_dir)
@@ -329,7 +326,7 @@ def bootstrap() -> State:
             "'default' (hipDNN selects across all loaded engines) or "
             "'force' (pin HIPDNN_TORCH_ENGINE)."
         )
-    engine_name = os.environ.get("HIPDNN_TORCH_ENGINE")  # no default; force mode only
+    engine_name = os.environ.get("HIPDNN_TORCH_ENGINE")
     if select_mode == "force" and not engine_name:
         raise BootstrapError(
             "HIPDNN_TORCH_SELECT=force requires HIPDNN_TORCH_ENGINE to name the "
@@ -337,7 +334,7 @@ def bootstrap() -> State:
             "policy to let hipDNN select across all loaded engines."
         )
 
-    providers = _provider_sos()  # validate the cheap, most-common miss first
+    providers = _provider_sos()
 
     import torch  # deferred: importing this module must not require torch
 
@@ -357,7 +354,6 @@ def bootstrap() -> State:
     #     RTLD_GLOBAL) so the frontend binds to the exact backend torch ships.
     ctypes.CDLL(backend, mode=0x101)
 
-    # (3) Frontend bindings -> provider plugin -> handle.
     hipdnn = _import_frontend()
     _set_engine_plugin_paths(hipdnn, providers)
     handle = hipdnn.Handle()

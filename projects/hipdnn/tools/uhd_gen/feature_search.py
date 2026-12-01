@@ -986,7 +986,6 @@ def search_features(
     clusters = _clusters(matrix)
     cluster_of = {column: index for index, c in enumerate(clusters) for column in c}
 
-    # Backward elimination from every candidate.
     active = list(range(len(clusters)))
     rounds, dropped = [], []
     best = None

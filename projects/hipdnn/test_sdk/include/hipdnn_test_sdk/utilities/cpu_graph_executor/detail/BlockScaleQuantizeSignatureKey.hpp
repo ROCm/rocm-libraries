@@ -95,13 +95,11 @@ struct BlockScaleQuantizeSignatureKey
                            BlockScaleQuantizeSignatureKey>
             map;
 
-        // Float/Float/Float/Float
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Float input, Float scale, Half/BFloat16 output
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -112,7 +110,6 @@ struct BlockScaleQuantizeSignatureKey
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Float input, E8M0 scale, FP8 output variants
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
@@ -123,7 +120,6 @@ struct BlockScaleQuantizeSignatureKey
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Half input, E8M0 scale, FP8 output variants
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
@@ -134,7 +130,6 @@ struct BlockScaleQuantizeSignatureKey
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // BFloat16 input, E8M0 scale, FP8 output variants
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
@@ -145,7 +140,6 @@ struct BlockScaleQuantizeSignatureKey
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Float input, E8M0 scale, FP4/FP6 output variants
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
@@ -161,7 +155,6 @@ struct BlockScaleQuantizeSignatureKey
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Half input, E8M0 scale, FP4/FP6 output variants
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
@@ -177,7 +170,6 @@ struct BlockScaleQuantizeSignatureKey
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // BFloat16 input, E8M0 scale, FP4/FP6 output variants
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,

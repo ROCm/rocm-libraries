@@ -66,10 +66,6 @@ protected:
     }
 };
 
-// ============================================================================
-// Creation and lifecycle
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -114,10 +110,6 @@ TEST_F(TestKnobDescriptor, SetAttributeAfterFinalizeFails)
                                                              knobId.c_str()),
                                HIPDNN_STATUS_NOT_INITIALIZED);
 }
-
-// ============================================================================
-// Finalize type-consistency validation
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, FinalizeIntKnobWithDoubleMinMaxFails)
 {
@@ -249,10 +241,6 @@ TEST_F(TestKnobDescriptor, FinalizeStringKnobWithValidValuesIntFails)
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// ============================================================================
-// Knob ID
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, SetKnobIdAsChar)
 {
     const std::string knobId = "test_knob_id";
@@ -330,7 +318,6 @@ TEST_F(TestKnobDescriptor, GetKnobIdAfterFinalize)
         HIPDNN_ATTR_KNOB_INFO_TYPE, HIPDNN_TYPE_CHAR, 0, &count, nullptr));
     ASSERT_EQ(count, static_cast<int64_t>(expectedId.size() + 1));
 
-    // Get the value
     std::vector<char> buffer(static_cast<size_t>(count));
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_INFO_TYPE, HIPDNN_TYPE_CHAR, count, nullptr, buffer.data()));
@@ -370,10 +357,6 @@ TEST_F(TestKnobDescriptor, GetKnobIdTruncatesToBufferSize)
     ASSERT_EQ(buf.back(), '\0');
     ASSERT_EQ(std::string(buf.data()), "a_lon");
 }
-
-// ============================================================================
-// Description
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, SetAndGetDescription)
 {
@@ -434,10 +417,6 @@ TEST_F(TestKnobDescriptor, SetDescriptionZeroCountClears)
         HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, HIPDNN_TYPE_CHAR, 0, &size, nullptr));
     ASSERT_EQ(size, 1); // empty string: just null terminator
 }
-
-// ============================================================================
-// Default value
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, SetAndGetInt64Default)
 {
@@ -575,10 +554,6 @@ TEST_F(TestKnobDescriptor, GetDefaultValueTypeChar)
     ASSERT_EQ(static_cast<hipdnnBackendAttributeType_t>(valueType), HIPDNN_TYPE_CHAR);
 }
 
-// ============================================================================
-// Deprecated
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, DefaultDeprecatedIsFalse)
 {
     makeFinalized();
@@ -609,10 +584,6 @@ TEST_F(TestKnobDescriptor, SetDeprecatedWrongTypeFails)
         getDescriptor()->setAttribute(HIPDNN_ATTR_KNOB_INFO_DEPRECATED, HIPDNN_TYPE_INT64, 1, &val),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// ============================================================================
-// Maximum / Minimum value
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, SetAndGetMaxValueInt64)
 {
@@ -756,10 +727,6 @@ TEST_F(TestKnobDescriptor, OnlyMaxSetFinalizeFails)
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// ============================================================================
-// Stride
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, SetAndGetStrideInt64)
 {
     int64_t stride = 4;
@@ -800,10 +767,6 @@ TEST_F(TestKnobDescriptor, SetNegativeStrideFails)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// ============================================================================
-// Valid values int (array)
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, SetAndGetValidValuesInt)
 {
     std::vector<int64_t> values = {1, 2, 4, 8, 16};
@@ -822,7 +785,6 @@ TEST_F(TestKnobDescriptor, SetAndGetValidValuesInt)
         HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_INT, HIPDNN_TYPE_INT64, 0, &count, nullptr));
     ASSERT_EQ(count, static_cast<int64_t>(values.size()));
 
-    // Get values
     std::vector<int64_t> result(static_cast<size_t>(count));
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_INT, HIPDNN_TYPE_INT64, count, nullptr, result.data()));
@@ -846,10 +808,6 @@ TEST_F(TestKnobDescriptor, SetValidValuesIntNullPtrWithCountFails)
             HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_INT, HIPDNN_TYPE_INT64, 3, nullptr),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// ============================================================================
-// Valid values string (multi-call append)
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, SetAndGetValidValuesString)
 {
@@ -882,7 +840,6 @@ TEST_F(TestKnobDescriptor, SetAndGetValidValuesString)
                                                   buf.data()));
     ASSERT_EQ(written, totalBytes);
 
-    // Parse the flat buffer back into strings
     const char* pos = buf.data();
     const char* end = pos + written;
     ASSERT_STREQ(pos, "option_a");
@@ -969,10 +926,6 @@ TEST_F(TestKnobDescriptor, SetValidValuesStringReplaces)
     ASSERT_STREQ(buf.data(), "x");
 }
 
-// ============================================================================
-// String max length
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, SetAndGetStringMaxLength)
 {
     int32_t maxLen = 256;
@@ -1026,10 +979,6 @@ TEST_F(TestKnobDescriptor, SetStringMaxLengthPositiveSucceeds)
     setStringDefault("hello");
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
-
-// ============================================================================
-// Finalize default value vs constraints validation — Int knob
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, FinalizeFailsIntDefaultBelowMinimum)
 {
@@ -1128,10 +1077,6 @@ TEST_F(TestKnobDescriptor, FinalizeSucceedsIntDefaultAlignedToStride)
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
 
-// ============================================================================
-// Finalize default value vs constraints validation — Double knob
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, FinalizeFailsDoubleDefaultBelowMinimum)
 {
     setKnobId("test_knob");
@@ -1170,10 +1115,6 @@ TEST_F(TestKnobDescriptor, FinalizeSucceedsDoubleDefaultInRange)
         HIPDNN_ATTR_KNOB_INFO_MAXIMUM_VALUE, HIPDNN_TYPE_DOUBLE, 1, &maxVal));
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
-
-// ============================================================================
-// Finalize default value vs constraints validation — String knob
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, FinalizeFailsStringDefaultExceedsMaxLength)
 {
@@ -1222,10 +1163,6 @@ TEST_F(TestKnobDescriptor, FinalizeSucceedsStringDefaultInValidValues)
                                                   validValues.data()));
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
-
-// ============================================================================
-// toKnobT
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, ToKnobTBeforeFinalizeFails)
 {
@@ -1392,10 +1329,6 @@ TEST_F(TestKnobDescriptor, ToKnobTWithDeprecatedAndDescription)
     ASSERT_TRUE(knob->deprecated);
 }
 
-// ============================================================================
-// toString
-// ============================================================================
-
 TEST_F(TestKnobDescriptor, ToStringWithIntConstraints)
 {
     setKnobId("ts_knob");
@@ -1419,10 +1352,6 @@ TEST_F(TestKnobDescriptor, ToStringWithIntConstraints)
     EXPECT_NE(str.find("max=16"), std::string::npos);
     EXPECT_NE(str.find("step=2"), std::string::npos);
 }
-
-// ============================================================================
-// getAttribute before finalize
-// ============================================================================
 
 TEST_F(TestKnobDescriptor, GetAttributeBeforeFinalizeFails)
 {
@@ -1452,10 +1381,6 @@ TEST_F(TestKnobDescriptor, SetAttributeUnsupportedAttributeFails)
         getDescriptor()->setAttribute(HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_INT64, 1, nullptr),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// ============================================================================
-// fromKnobT factory method
-// ============================================================================
 
 TEST(TestKnobDescriptorFromKnobT, IntKnobWithConstraints)
 {
@@ -1614,10 +1539,6 @@ TEST(TestKnobDescriptorFromKnobT, UnknownValueTypeReturnsNull)
     const auto desc = KnobDescriptor::fromKnobT(knobT);
     EXPECT_EQ(desc, nullptr);
 }
-
-// ============================================================================
-// DescriptorFactory
-// ============================================================================
 
 TEST(TestKnobDescriptorFactory, CreateKnobInfoDescriptorViaFactory)
 {

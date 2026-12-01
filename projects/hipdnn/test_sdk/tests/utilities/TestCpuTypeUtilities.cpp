@@ -46,7 +46,6 @@ TEST(TestCpuTypeUtilities, CastFp8SourceAndCheckTargetBounds)
     const fp8_e4m3 src(10.0f);
     EXPECT_EQ(safeTestTypeCast<int8_t>(src), static_cast<int8_t>(10));
 
-    // E4M3 max finite is 448.0f; values above should fail bounds checks.
     EXPECT_THROW((safeTestTypeCast<fp8_e4m3>(1000.0f)), std::out_of_range);
 }
 

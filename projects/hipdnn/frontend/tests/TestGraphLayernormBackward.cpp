@@ -23,8 +23,6 @@ std::shared_ptr<TensorAttributes> makeFloatTensor(const std::vector<int64_t>& di
     return tensor;
 }
 
-// Adds a layernorm_backward node whose dy and x have xDims, scale has scaleDims and saved
-// mean and inv_variance have statsDims; dx, dscale and dbias are graph outputs.
 void addLayernormBackward(Graph& graph,
                           const std::vector<int64_t>& xDims,
                           const std::vector<int64_t>& xStrides,
@@ -61,11 +59,9 @@ TEST(TestGraphLayernormBackward, BuildGraph)
         .set_io_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    // Create attributes
     LayernormBackwardAttributes attributes;
     attributes.set_name("LayernormBackwardNode");
 
-    // Create input tensors
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_dim({16, 64, 32, 32}).set_stride({65536, 1024, 32, 1}).set_data_type(DataType::FLOAT);
 
@@ -87,25 +83,20 @@ TEST(TestGraphLayernormBackward, BuildGraph)
     epsilon->set_dim({1}).set_stride({1}).set_data_type(DataType::FLOAT);
     attributes.set_epsilon(std::move(epsilon));
 
-    // Call graph method
     auto results = graph.layernorm_backward(dy, x, scale, attributes);
 
-    // Verify returned dx tensor is non-null
     ASSERT_NE(results[0], nullptr);
     EXPECT_EQ(results[0]->get_name(), "LayernormBackwardNode::DX");
     EXPECT_TRUE(results[0]->get_is_virtual());
 
-    // Verify returned dscale tensor is non-null
     ASSERT_NE(results[1], nullptr);
     EXPECT_EQ(results[1]->get_name(), "LayernormBackwardNode::DSCALE");
     EXPECT_TRUE(results[1]->get_is_virtual());
 
-    // Verify returned dbias tensor is non-null
     ASSERT_NE(results[2], nullptr);
     EXPECT_EQ(results[2]->get_name(), "LayernormBackwardNode::DBIAS");
     EXPECT_TRUE(results[2]->get_is_virtual());
 
-    // Verify graph validates successfully
     const auto validationResult = graph.validate();
     EXPECT_TRUE(validationResult.is_good()) << validationResult.get_message();
 }

@@ -108,7 +108,6 @@ public:
                 }
             }
 
-            // Delegate context object creation to the base implementation.
             const hipdnnPluginStatus_t status = TestPluginBase::enginePluginCreateExecutionContext(
                 handle, engineConfig, opGraph, executionContext);
             if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
@@ -138,7 +137,6 @@ public:
                 gRecordedScalars.emplace_back(op.uid, value);
             }
 
-            // Delegate the (no-op) execute bookkeeping to the base implementation.
             const hipdnnPluginStatus_t status = TestPluginBase::enginePluginExecuteOpGraph(
                 handle, executionContext, workspace, deviceBuffers, numDeviceBuffers);
             if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
@@ -150,15 +148,11 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<PassByValueRecorderPlugin>());
 }
 
-// Custom API registration: standard symbols delegate to the base, while
-// createExecutionContext / executeOpGraph route through the recorder overrides,
-// plus the four recorder accessor symbols.
 extern "C" {
 HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnPluginGetName(const char** name)
 {
@@ -286,8 +280,6 @@ HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t
     return PassByValueRecorderPlugin::executeOpGraph(
         handle, executionContext, workspace, deviceBuffers, numDeviceBuffers);
 }
-
-// --- Recorder accessor symbols (resolved by the test via the plugin handle) ---
 
 HIPDNN_PLUGIN_EXPORT uint32_t hipdnnTestPbvPluginGetReceivedCount()
 {

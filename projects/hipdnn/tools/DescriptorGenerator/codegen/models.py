@@ -930,8 +930,6 @@ class OperationConfig:
 
     test_data: TestData = field(default_factory=TestData)
 
-    # --- Computed properties ---
-
     @property
     def effective_error_label(self) -> str:
         """Short label for error strings (e.g., 'conv')."""
@@ -1360,8 +1358,6 @@ class OperationConfig:
         return {
             ft.name: tf_name for tf_name, ft in self.tensor_field_frontend_map.items()
         }
-
-    # --- Frontend filename computed properties ---
 
     @property
     def _frontend_base_name(self) -> str:

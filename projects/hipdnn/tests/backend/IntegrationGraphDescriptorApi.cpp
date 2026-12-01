@@ -213,7 +213,6 @@ TEST_F(IntegrationGraphDescriptorApi, GetSerializedGraphSizeQueryMatchesCopySize
         HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(copySize, queriedSize);
 
-    // Verify data is valid FlatBuffer
     auto graphFb = hipdnn_flatbuffers_sdk::data_objects::GetGraph(buffer.data());
     ASSERT_NE(graphFb, nullptr);
 
@@ -226,7 +225,6 @@ TEST_F(IntegrationGraphDescriptorApi, SerializedGraphRoundTripPreservesGraphProp
     auto graphBuilder = hipdnn_test_sdk::utilities::createReductionGraph();
     flatbuffers::DetachedBuffer serializedGraph = graphBuilder.Release();
 
-    // Deserialize, set handle, finalize
     hipdnnBackendDescriptor_t desc = nullptr;
     ASSERT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(
                   &desc, serializedGraph.data(), serializedGraph.size()),
@@ -243,7 +241,6 @@ TEST_F(IntegrationGraphDescriptorApi, SerializedGraphRoundTripPreservesGraphProp
               HIPDNN_STATUS_SUCCESS);
     ASSERT_EQ(hipdnnBackendFinalize(desc), HIPDNN_STATUS_SUCCESS);
 
-    // Use two-call pattern to get serialized data
     size_t size = 0;
     ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(desc, 0, &size, nullptr),
               HIPDNN_STATUS_SUCCESS);
@@ -253,7 +250,6 @@ TEST_F(IntegrationGraphDescriptorApi, SerializedGraphRoundTripPreservesGraphProp
     ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(desc, size, &size, buffer.data()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Verify graph properties match what we set
     auto graphFb = hipdnn_flatbuffers_sdk::data_objects::GetGraph(buffer.data());
     ASSERT_NE(graphFb, nullptr);
     hipdnn_flatbuffers_sdk::data_objects::GraphT graphT;
@@ -343,7 +339,6 @@ TEST_F(IntegrationGraphDescriptorApi, GetSerializedGraphSucceedsWithOversizedBuf
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(reportedSize, queriedSize);
 
-    // Verify data is valid
     auto graphFb = hipdnn_flatbuffers_sdk::data_objects::GetGraph(buffer.data());
     ASSERT_NE(graphFb, nullptr);
 
@@ -358,13 +353,11 @@ TEST_F(IntegrationGraphDescriptorApi, GetGraphNameViaCApi)
     auto graphBuilder = hipdnn_test_sdk::utilities::createReductionGraph();
     flatbuffers::DetachedBuffer serializedGraph = graphBuilder.Release();
 
-    // Deserialize into a backend descriptor
     hipdnnBackendDescriptor_t desc = nullptr;
     ASSERT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(
                   &desc, serializedGraph.data(), serializedGraph.size()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set handle and finalize
     hipdnnHandle_t handle = nullptr;
     ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
 
@@ -376,14 +369,12 @@ TEST_F(IntegrationGraphDescriptorApi, GetGraphNameViaCApi)
               HIPDNN_STATUS_SUCCESS);
     ASSERT_EQ(hipdnnBackendFinalize(desc), HIPDNN_STATUS_SUCCESS);
 
-    // Query name count
     int64_t count = 0;
     ASSERT_EQ(hipdnnBackendGetAttribute(
                   desc, HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr),
               HIPDNN_STATUS_SUCCESS);
     ASSERT_GT(count, 0);
 
-    // Query name value
     std::vector<char> nameBuffer(static_cast<size_t>(count));
     int64_t actualCount = 0;
     ASSERT_EQ(hipdnnBackendGetAttribute(desc,
@@ -399,7 +390,6 @@ TEST_F(IntegrationGraphDescriptorApi, GetGraphNameViaCApi)
     EXPECT_EQ(hipdnnDestroy(handle), HIPDNN_STATUS_SUCCESS);
 }
 
-// ============================================================================
 // RFC-0016 §4.2 serialized-graph min-required-engine-API-version guard.
 //
 // deserializeGraph() must reject a serialized Graph whose
@@ -419,7 +409,6 @@ TEST_F(IntegrationGraphDescriptorApi, GetGraphNameViaCApi)
 // see hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(), the single
 // shared graph -> required-version mapping used by both this guard and
 // EnginePluginResourceManager's plugin applicability filter.
-// ============================================================================
 
 namespace
 {

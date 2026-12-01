@@ -24,10 +24,6 @@ using namespace hipdnn_backend;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 
-// =============================================================================
-// CustomOpOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestCustomOpOperationFromNode : public ::testing::Test
 {
 protected:
@@ -35,7 +31,6 @@ protected:
 
     void SetUp() override
     {
-        // Input tensor 0
         TensorAttributesT input0Attrs;
         input0Attrs.uid = K_CUSTOM_OP_INPUT_UID_0;
         input0Attrs.data_type = DataType::FLOAT;
@@ -43,7 +38,6 @@ protected:
         input0Attrs.strides = hipdnn_tests::toVec(K_CUSTOM_OP_TENSOR_STRIDES);
         _tensorMap[K_CUSTOM_OP_INPUT_UID_0] = TensorDescriptor::fromFlatBuffer(input0Attrs);
 
-        // Input tensor 1
         TensorAttributesT input1Attrs;
         input1Attrs.uid = K_CUSTOM_OP_INPUT_UID_1;
         input1Attrs.data_type = DataType::FLOAT;
@@ -51,7 +45,6 @@ protected:
         input1Attrs.strides = hipdnn_tests::toVec(K_CUSTOM_OP_TENSOR_STRIDES);
         _tensorMap[K_CUSTOM_OP_INPUT_UID_1] = TensorDescriptor::fromFlatBuffer(input1Attrs);
 
-        // Output tensor 0
         TensorAttributesT output0Attrs;
         output0Attrs.uid = K_CUSTOM_OP_OUTPUT_UID_0;
         output0Attrs.data_type = DataType::FLOAT;
@@ -144,7 +137,6 @@ TEST_F(TestCustomOpOperationFromNode, SetsTensorReferencesWithFullValues)
     const std::vector<int64_t> expectedStrides(K_CUSTOM_OP_TENSOR_STRIDES.begin(),
                                                K_CUSTOM_OP_TENSOR_STRIDES.end());
 
-    // Verify inputs
     ASSERT_EQ(desc->getInputDescs().size(), 2);
     ASSERT_NE(desc->getInputDescs()[0], nullptr);
     EXPECT_EQ(desc->getInputDescs()[0]->getData().uid, K_CUSTOM_OP_INPUT_UID_0);
@@ -158,7 +150,6 @@ TEST_F(TestCustomOpOperationFromNode, SetsTensorReferencesWithFullValues)
     EXPECT_EQ(desc->getInputDescs()[1]->getData().dims, expectedDims);
     EXPECT_EQ(desc->getInputDescs()[1]->getData().strides, expectedStrides);
 
-    // Verify output
     ASSERT_EQ(desc->getOutputDescs().size(), 1);
     ASSERT_NE(desc->getOutputDescs()[0], nullptr);
     EXPECT_EQ(desc->getOutputDescs()[0]->getData().uid, K_CUSTOM_OP_OUTPUT_UID_0);
@@ -201,7 +192,6 @@ TEST_F(TestCustomOpOperationFromNode, GetTensorDescriptorsReturnsAllTensors)
     const auto desc = CustomOpOperationDescriptor::fromNode(node, _tensorMap);
 
     auto tensors = desc->getTensorDescriptors();
-    // 2 inputs + 1 output = 3
     ASSERT_EQ(tensors.size(), 3);
     EXPECT_EQ(tensors[0]->getData().uid, K_CUSTOM_OP_INPUT_UID_0);
     EXPECT_EQ(tensors[1]->getData().uid, K_CUSTOM_OP_INPUT_UID_1);
@@ -234,14 +224,12 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = CustomOpOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_CUSTOM_OP_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify custom_op_id
     int64_t idCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_OPERATION_CUSTOM_OP_ID_EXT, HIPDNN_TYPE_CHAR, 0, &idCount, nullptr);
@@ -255,7 +243,6 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
                        idBuffer.data());
     EXPECT_STREQ(idBuffer.data(), K_CUSTOM_OP_ID.c_str());
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -263,14 +250,10 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(opTypeCount, 1);
     EXPECT_EQ(opType, HIPDNN_OPERATION_TYPE_CUSTOM_OP_EXT);
 
-    // Verify name (empty default from fixture, count==1 for null terminator)
     int64_t nameCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &nameCount, nullptr);
     EXPECT_EQ(nameCount, 1);
 
-    // --- Input tensor descriptors ---
-
-    // Query count
     int64_t inputCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CUSTOM_OP_INPUTS_EXT,
                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -279,7 +262,6 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
                        nullptr);
     ASSERT_EQ(inputCount, 2);
 
-    // Retrieve all input descriptors
     std::array<hipdnnBackendDescriptor_t, 2> inputDescs = {};
     int64_t retrievedInputCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CUSTOM_OP_INPUTS_EXT,
@@ -289,7 +271,6 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
                        static_cast<void*>(inputDescs.data()));
     ASSERT_EQ(retrievedInputCount, 2);
 
-    // Wrap in ScopedDescriptor for RAII
     const hipdnn_backend::ScopedDescriptor input0Scoped(inputDescs[0]);
     const hipdnn_backend::ScopedDescriptor input1Scoped(inputDescs[1]);
     ASSERT_NE(input0Scoped.get(), nullptr);
@@ -311,9 +292,6 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
                                                            expectedDims,
                                                            expectedStrides);
 
-    // --- Output tensor descriptors ---
-
-    // Query count
     int64_t outputCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CUSTOM_OP_OUTPUTS_EXT,
                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -322,7 +300,6 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
                        nullptr);
     ASSERT_EQ(outputCount, 1);
 
-    // Retrieve output descriptor
     std::array<hipdnnBackendDescriptor_t, 1> outputDescs = {};
     int64_t retrievedOutputCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CUSTOM_OP_OUTPUTS_EXT,
@@ -332,7 +309,6 @@ TEST_F(TestCustomOpOperationFromNode, GetAttributeWorksAfterFromNode)
                        static_cast<void*>(outputDescs.data()));
     ASSERT_EQ(retrievedOutputCount, 1);
 
-    // Wrap in ScopedDescriptor for RAII
     const hipdnn_backend::ScopedDescriptor output0Scoped(outputDescs[0]);
     ASSERT_NE(output0Scoped.get(), nullptr);
 
@@ -474,7 +450,6 @@ TEST_F(TestCustomOpOperationFromNode, FromNodeWithZeroOutputs)
 
 TEST_F(TestCustomOpOperationFromNode, FromNodeWithTwoOutputs)
 {
-    // Add second output tensor to the map
     TensorAttributesT output1Attrs;
     output1Attrs.uid = K_CUSTOM_OP_OUTPUT_UID_1;
     output1Attrs.data_type = DataType::FLOAT;

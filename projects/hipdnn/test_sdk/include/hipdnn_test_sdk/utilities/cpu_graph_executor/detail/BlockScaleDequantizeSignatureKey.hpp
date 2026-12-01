@@ -95,91 +95,76 @@ struct BlockScaleDequantizeSignatureKey
                            BlockScaleDequantizeSignatureKey>
             map;
 
-        // Float/Float/Float/Float (matches integration test defaults)
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Half input with float scale/output/compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // BFloat16 input with float scale/output/compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // Half input with float scale, half output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // BFloat16 input with float scale, bfloat16 output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP8 E4M3 input with E8M0 scale, float output/compute (real MX dequantize)
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP8 E5M2 input with E8M0 scale, float output/compute (real MX dequantize)
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP8 E4M3 input with E8M0 scale, half output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP8 E5M2 input with E8M0 scale, half output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP4 E2M1 input with E8M0 scale, float output/compute (MX dequantize)
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP4 E2M1 input with E8M0 scale, half output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP6 E2M3 input with E8M0 scale, float output/compute (MX dequantize)
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP6_E2M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP6 E2M3 input with E8M0 scale, half output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP6_E2M3,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP6 E3M2 input with E8M0 scale, float output/compute (MX dequantize)
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP6_E3M2,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
 
-        // FP6 E3M2 input with E8M0 scale, half output, float compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FP6_E3M2,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E8M0,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,

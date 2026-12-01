@@ -65,7 +65,6 @@ std::string_view HeuristicPlugin::sourceLabel() const noexcept
 void HeuristicPlugin::resolveSymbols()
 {
     // NOLINTBEGIN(bugprone-macro-parentheses, cppcoreguidelines-macro-usage)
-    // Helper macro to provide clearer error messages when required symbols are missing
 #define GET_REQUIRED_SYMBOL(funcPtr, symbolName)                                                \
     do                                                                                          \
     {                                                                                           \
@@ -87,7 +86,6 @@ void HeuristicPlugin::resolveSymbols()
     } while(0)
     // NOLINTEND(bugprone-macro-parentheses, cppcoreguidelines-macro-usage)
 
-    // Required base plugin symbols (from PluginApi.h)
     GET_REQUIRED_SYMBOL(_funcs.getName, "hipdnnPluginGetName");
     GET_REQUIRED_SYMBOL(_funcs.getVersion, "hipdnnPluginGetVersion");
     GET_REQUIRED_SYMBOL(_funcs.getApiVersion, "hipdnnPluginGetApiVersion");
@@ -95,28 +93,22 @@ void HeuristicPlugin::resolveSymbols()
     GET_REQUIRED_SYMBOL(_funcs.setLoggingCallback, "hipdnnPluginSetLoggingCallback");
     GET_REQUIRED_SYMBOL(_funcs.getLastErrorString, "hipdnnPluginGetLastErrorString");
 
-    // Optional base plugin symbols
     tryAssignSymbol(_funcs.setLogLevel, "hipdnnPluginSetLogLevel");
 
-    // Required policy enumeration symbols
     GET_REQUIRED_SYMBOL(_funcs.getAllPolicyIds, "hipdnnHeuristicPluginGetAllPolicyIds");
     GET_REQUIRED_SYMBOL(_funcs.getPolicyName, "hipdnnHeuristicPluginGetPolicyName");
 
-    // Required handle lifecycle symbols
     GET_REQUIRED_SYMBOL(_funcs.handleCreate, "hipdnnHeuristicHandleCreate");
     GET_REQUIRED_SYMBOL(_funcs.handleDestroy, "hipdnnHeuristicHandleDestroy");
     GET_REQUIRED_SYMBOL(_funcs.handleSetDeviceProperties,
                         "hipdnnHeuristicHandleSetDeviceProperties");
 
-    // Required policy descriptor lifecycle symbols
     GET_REQUIRED_SYMBOL(_funcs.policyDescriptorCreate, "hipdnnHeuristicPolicyDescriptorCreate");
     GET_REQUIRED_SYMBOL(_funcs.policyDescriptorDestroy, "hipdnnHeuristicPolicyDescriptorDestroy");
 
-    // Required policy input symbols
     GET_REQUIRED_SYMBOL(_funcs.policySetEngineIds, "hipdnnHeuristicPolicySetEngineIds");
     GET_REQUIRED_SYMBOL(_funcs.policySetSerializedGraph, "hipdnnHeuristicPolicySetSerializedGraph");
 
-    // Required selection symbols
     GET_REQUIRED_SYMBOL(_funcs.policyFinalize, "hipdnnHeuristicPolicyFinalize");
     GET_REQUIRED_SYMBOL(_funcs.policyGetSortedEngineIds, "hipdnnHeuristicPolicyGetSortedEngineIds");
     tryAssignSymbol(_funcs.policyFinalizeWithHost, "hipdnnHeuristicPolicyFinalizeWithHost");
@@ -422,7 +414,6 @@ std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::EngineConfigT>
 std::vector<int64_t>
     HeuristicPlugin::getSortedEngineIds(hipdnnHeuristicPolicyDescriptor_t desc) const
 {
-    // Query the count first (pass nullptr for engine_ids)
     size_t count = 0;
     invokeHeuristicFunction(
         "get sorted engine IDs count", _funcs.policyGetSortedEngineIds, desc, nullptr, &count);
@@ -432,7 +423,6 @@ std::vector<int64_t>
         return {};
     }
 
-    // Retrieve the actual IDs
     std::vector<int64_t> ids(count);
     size_t actualCount = count;
     invokeHeuristicFunction(

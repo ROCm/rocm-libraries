@@ -21,14 +21,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// ============================================================================
-// Forwarding functions for double
-// ============================================================================
-// These allow unqualified calls (via ADL or using-directives) to work
-// uniformly for double and custom types.
-// ============================================================================
-
-// Basic math functions
 inline double abs(double x)
 {
     return std::abs(x);
@@ -58,7 +50,6 @@ inline double copysign(double x, double y)
     return std::copysign(x, y);
 }
 
-// Min/max functions
 inline double max(double a, double b)
 {
     return std::max(a, b);
@@ -76,7 +67,6 @@ inline double fmin(double a, double b)
     return std::fmin(a, b);
 }
 
-// Rounding functions
 inline double floor(double x)
 {
     return std::floor(x);
@@ -94,7 +84,6 @@ inline double trunc(double x)
     return std::trunc(x);
 }
 
-// Exponential and logarithmic functions
 inline double exp(double x)
 {
     return std::exp(x);
@@ -116,7 +105,6 @@ inline double log10(double x)
     return std::log10(x);
 }
 
-// Power functions
 inline double sqrt(double x)
 {
     return std::sqrt(x);
@@ -130,7 +118,6 @@ inline double pow(double x, double y)
     return std::pow(x, y);
 }
 
-// Trigonometric functions
 inline double sin(double x)
 {
     return std::sin(x);
@@ -156,7 +143,6 @@ inline double atan(double x)
     return std::atan(x);
 }
 
-// Hyperbolic functions
 inline double sinh(double x)
 {
     return std::sinh(x);
@@ -170,19 +156,16 @@ inline double tanh(double x)
     return std::tanh(x);
 }
 
-// Error function
 inline double erf(double x)
 {
     return std::erf(x);
 }
 
-// Floating-point manipulation
 inline double fmod(double x, double y)
 {
     return std::fmod(x, y);
 }
 
-// Fused multiply-add
 inline double fma(double x, double y, double z)
 {
     return std::fma(x, y, z);

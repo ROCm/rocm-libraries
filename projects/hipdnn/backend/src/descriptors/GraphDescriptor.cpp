@@ -115,7 +115,6 @@ std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT>
 {
     auto graph = std::make_unique<hipdnn_flatbuffers_sdk::data_objects::GraphT>();
 
-    // Apply graph-level attributes
     graph->compute_data_type = _computeDataType;
     graph->intermediate_data_type = _intermediateDataType;
     graph->io_data_type = _ioDataType;
@@ -166,7 +165,6 @@ std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT>
             collect(tensorDesc);
         }
 
-        // Build node from operation
         graph->nodes.push_back(op->buildNode());
     }
 
@@ -516,7 +514,6 @@ void GraphDescriptor::deserializeGraph(const uint8_t* serializedGraph, size_t gr
     THROW_IF_TRUE(graphByteSize == 0,
                   HIPDNN_STATUS_BAD_PARAM,
                   "GraphDescriptor::deserializeGraph: graphByteSize is 0");
-    // Parse FlatBuffer and eagerly unpack into _operations
     std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph;
     flatbuffer_utilities::convertSerializedGraphToGraph(serializedGraph, graphByteSize, graph);
 

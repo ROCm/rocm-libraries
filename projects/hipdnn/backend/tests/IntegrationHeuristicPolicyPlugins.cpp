@@ -66,36 +66,27 @@ inline auto makeScopedPolicyDescriptor(const HeuristicPlugin& plugin,
         });
 }
 
-// Helper to get the plugin directory for tests
-// Tests binaries are in build/bin/, plugins could be in:
-// - build/lib/hipdnn_plugins/heuristics/ (Linux/Unix)
-// - build/bin/hipdnn_plugins/heuristics/ (Windows DLLs)
 std::filesystem::path getTestPluginDirectory()
 {
-    // First, check for environment variable override
     const auto envPath = hipdnn_data_sdk::utilities::getEnv("HIPDNN_HEURISTIC_PLUGIN_DIR");
     if(!envPath.empty())
     {
         return std::filesystem::path{envPath};
     }
 
-    // Get the directory containing the test binary
     const auto testBinDir = hipdnn_backend::platform_utilities::getCurrentModuleDirectory();
     const auto buildRoot = testBinDir.parent_path();
 
-    // Try multiple possible locations
     const std::vector<std::filesystem::path> candidatePaths = {
-        buildRoot / "lib" / "hipdnn_plugins" / "heuristics", // Linux/Unix
-        buildRoot / "bin" / "hipdnn_plugins" / "heuristics", // Windows DLLs
-        buildRoot / "lib64" / "hipdnn_plugins" / "heuristics", // lib64 systems
+        buildRoot / "lib" / "hipdnn_plugins" / "heuristics",
+        buildRoot / "bin" / "hipdnn_plugins" / "heuristics",
+        buildRoot / "lib64" / "hipdnn_plugins" / "heuristics",
     };
 
-    // Return the first path that exists and contains plugin files
     for(const auto& path : candidatePaths)
     {
         if(std::filesystem::exists(path))
         {
-            // Check if directory contains any .so or .dll files
             for(const auto& entry : std::filesystem::directory_iterator(path))
             {
                 const auto ext = entry.path().extension();
@@ -107,7 +98,6 @@ std::filesystem::path getTestPluginDirectory()
         }
     }
 
-    // Fallback to original behavior (lib)
     return buildRoot / "lib" / "hipdnn_plugins" / "heuristics";
 }
 } // anonymous namespace
@@ -138,11 +128,8 @@ protected:
     hipdnnHandle_t _handle = nullptr;
 };
 
-// ========== Plugin Discovery Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerLoadsFromDefaultPath)
 {
-    // Create manager and load plugins
     const auto manager = std::make_shared<HeuristicPluginManager>();
     // For tests, explicitly pass the plugin directory since getCurrentModuleDirectory
     // resolves to the test binary's location (bin/) not the backend library's (lib/)
@@ -152,7 +139,6 @@ TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerLoadsFromDefaultPath)
     // manager. The resource manager creates handles and can enumerate loaded plugins.
     const auto resourceMgr = std::make_shared<HeuristicPluginResourceManager>(manager);
 
-    // Enumerate loaded policies via resource manager
     const auto& policyInfos = resourceMgr->getHeuristicPolicyInfos();
 
     // The StaticOrdering built-in is always registered; vendor plugins (if any)
@@ -162,17 +148,12 @@ TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerLoadsFromDefaultPath)
 
 TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerRejectsInvalidPlugins)
 {
-    // Plugins with wrong ABI version should be rejected during validation
-    // This is tested by HeuristicPluginManager::validateBeforeAdding()
-
     const auto manager = std::make_shared<HeuristicPluginManager>();
     manager->loadPlugins({getTestPluginDirectory()}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
-    // Create resource manager to access loaded plugins
     const auto resourceMgr = std::make_shared<HeuristicPluginResourceManager>(manager);
     const auto& policyInfos = resourceMgr->getHeuristicPolicyInfos();
 
-    // All loaded plugins should have valid metadata
     for(const auto& info : policyInfos)
     {
         EXPECT_NE(info.policyId, -1) << "Policy ID should be valid";
@@ -183,17 +164,12 @@ TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerRejectsInvalidPlugins)
 
 TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerRejectsDuplicatePolicyIds)
 {
-    // HeuristicPluginManager should reject plugins with duplicate policy IDs
-    // This is enforced by validateBeforeAdding()
-
     const auto manager = std::make_shared<HeuristicPluginManager>();
     manager->loadPlugins({getTestPluginDirectory()}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
-    // Create resource manager to enumerate loaded plugins
     const auto resourceMgr = std::make_shared<HeuristicPluginResourceManager>(manager);
     const auto& policyInfos = resourceMgr->getHeuristicPolicyInfos();
 
-    // Collect all policy IDs
     std::set<int64_t> policyIds;
     for(const auto& info : policyInfos)
     {
@@ -203,8 +179,6 @@ TEST_F(IntegrationHeuristicPolicyPlugins, PluginManagerRejectsDuplicatePolicyIds
     }
 }
 
-// ========== Symbol Resolution Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, LoadedPluginsHaveRequiredSymbols)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
@@ -212,8 +186,6 @@ TEST_F(IntegrationHeuristicPolicyPlugins, LoadedPluginsHaveRequiredSymbols)
 
     ASSERT_GT(policyInfos.size(), 0u);
 
-    // Each loaded plugin must have successfully resolved required symbols
-    // If symbol resolution failed, the plugin wouldn't be in the list
     for(const auto& info : policyInfos)
     {
         EXPECT_NE(info.policyId, -1);
@@ -223,8 +195,6 @@ TEST_F(IntegrationHeuristicPolicyPlugins, LoadedPluginsHaveRequiredSymbols)
     }
 }
 
-// ========== Handle Lifecycle Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, ResourceManagerCreatesHandlesForAllPlugins)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
@@ -232,7 +202,6 @@ TEST_F(IntegrationHeuristicPolicyPlugins, ResourceManagerCreatesHandlesForAllPlu
 
     const auto policyInfos = heurRm->getHeuristicPolicyInfos();
 
-    // Should have created a handle for each loaded plugin
     for(const auto& info : policyInfos)
     {
         auto handle = heurRm->getHeuristicHandleForPolicyId(info.policyId);
@@ -245,20 +214,16 @@ TEST_F(IntegrationHeuristicPolicyPlugins, ResourceManagerCreatesHandlesForAllPlu
 
 TEST_F(IntegrationHeuristicPolicyPlugins, HandleDestructionCleansUpResources)
 {
-    // Create and destroy a handle
     hipdnnHandle_t tempHandle = nullptr;
     ASSERT_EQ(hipdnnCreate(&tempHandle), HIPDNN_STATUS_SUCCESS);
     const auto scopedHandle = makeScopedHipdnnHandle(tempHandle);
 
-    // Get resource manager (creates plugin handles)
     const auto heurRm = tempHandle->getHeuristicPluginResourceManager();
     ASSERT_NE(heurRm, nullptr);
 
     const size_t policyCount = heurRm->getHeuristicPolicyInfos().size();
     EXPECT_GT(policyCount, 0u);
 }
-
-// ========== Policy Descriptor Tests ==========
 
 TEST_F(IntegrationHeuristicPolicyPlugins, PolicyDescriptorCreationSucceeds)
 {
@@ -277,53 +242,41 @@ TEST_F(IntegrationHeuristicPolicyPlugins, PolicyDescriptorCreationSucceeds)
     ASSERT_NE(pluginHandle, nullptr);
     ASSERT_NE(plugin, nullptr);
 
-    // Create policy descriptor
     const auto descriptor = makeScopedPolicyDescriptor(
         *plugin, plugin->createPolicyDescriptor(pluginHandle, policyId));
     EXPECT_NE(descriptor.get(), nullptr);
 }
 
-// ========== Logging Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, PluginsReceiveLoggingCallback)
 {
-    // Verify that setLoggingCallback was wired up during plugin initialization.
     // If the callback registration failed, resource manager construction would have
     // logged warnings; here we at least confirm the manager came up.
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
     ASSERT_NE(heurRm, nullptr);
 }
 
-// ========== Device Properties Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, DevicePropertiesAreSetOnAllHandles)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
     ASSERT_NE(heurRm, nullptr);
 
-    // Create serialized device properties using FlatBuffers
     hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT devProps;
     devProps.device_id = 0;
     devProps.multi_processor_count = 64;
     devProps.total_global_mem = 8ULL * 1024 * 1024 * 1024;
     devProps.architecture_name = "gfx90a";
 
-    // Serialize using FlatBuffers
     flatbuffers::FlatBufferBuilder builder(256);
     const auto offset
         = hipdnn_flatbuffers_sdk::data_objects::DeviceProperties::Pack(builder, &devProps);
     builder.Finish(offset, "HDDP");
 
-    // Create wrapper
     hipdnnPluginConstData_t wrapper;
     wrapper.ptr = builder.GetBufferPointer();
     wrapper.size = builder.GetSize();
 
-    // Set on all handles (should not throw)
     EXPECT_NO_THROW(heurRm->setDevicePropertiesOnAllHandles(&wrapper));
 }
-
-// ========== Policy ID Consistency Tests ==========
 
 TEST_F(IntegrationHeuristicPolicyPlugins, PolicyIdMatchesNameHash)
 {
@@ -334,47 +287,36 @@ TEST_F(IntegrationHeuristicPolicyPlugins, PolicyIdMatchesNameHash)
     {
         if(!info.policyName.empty())
         {
-            // Policy ID should match policyNameToId(policyName)
             const int64_t expectedId = hipdnn_data_sdk::utilities::policyNameToId(info.policyName);
             EXPECT_EQ(info.policyId, expectedId) << "Policy ID mismatch for " << info.policyName;
         }
     }
 }
 
-// ========== API Version Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, AllPluginsHaveCompatibleApiVersion)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
     const auto policyInfos = heurRm->getHeuristicPolicyInfos();
 
-    // All loaded plugins should have compatible API versions
-    // (major version matches the heuristic API version)
     for(const auto& info : policyInfos)
     {
         EXPECT_FALSE(info.apiVersion.empty());
 
-        // Parse version
         const hipdnn_data_sdk::utilities::Version apiVer{info.apiVersion};
 
-        // Major version should match heuristic API (independent of backend version)
         EXPECT_EQ(apiVer.major, HIPDNN_HEURISTIC_API_VERSION_MAJOR)
             << "Plugin " << info.policyName << " has incompatible API major version";
     }
 }
-
-// ========== Enumeration Consistency Tests ==========
 
 TEST_F(IntegrationHeuristicPolicyPlugins, EnumerationMatchesResourceManager)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
     const auto rmInfos = heurRm->getHeuristicPolicyInfos();
 
-    // Get count via C API
     size_t apiCount = 0;
     ASSERT_EQ(hipdnnGetHeuristicPolicyCount_ext(_handle, &apiCount), HIPDNN_STATUS_SUCCESS);
 
-    // Counts should match
     EXPECT_EQ(apiCount, rmInfos.size());
 
     // Enumeration order of getHeuristicPolicyInfos() is documented as unspecified
@@ -415,11 +357,8 @@ TEST_F(IntegrationHeuristicPolicyPlugins, EnumerationMatchesResourceManager)
     EXPECT_EQ(apiPolicyIds, rmPolicyIds);
 }
 
-// ========== Stress Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, MultipleResourceManagersCanCoexist)
 {
-    // Create multiple handles, each with its own resource manager.
     // ScopedResource entries destroy their handle on test exit (including
     // ASSERT_* short-circuit), so a mid-loop abort cannot leak earlier ones.
     std::vector<hipdnn_data_sdk::utilities::ScopedResource<hipdnnHandle_t>> handles;
@@ -430,25 +369,19 @@ TEST_F(IntegrationHeuristicPolicyPlugins, MultipleResourceManagersCanCoexist)
         ASSERT_EQ(hipdnnCreate(&h), HIPDNN_STATUS_SUCCESS);
         handles.push_back(makeScopedHipdnnHandle(h));
 
-        // Access resource manager (triggers creation)
         const auto heurRm = h->getHeuristicPluginResourceManager();
         EXPECT_NE(heurRm, nullptr);
     }
 }
 
-// ========== Error Recovery Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyPlugins, MissingPolicyGracefullyHandled)
 {
     const auto heurRm = _handle->getHeuristicPluginResourceManager();
 
-    // Query a non-existent policy ID
     const int64_t fakePolicyId = 0x1234567890ABCDEF;
     auto handle = heurRm->getHeuristicHandleForPolicyId(fakePolicyId);
     auto plugin = heurRm->getPluginForPolicyId(fakePolicyId);
 
-    // Should return nullptr, not crash
     EXPECT_EQ(handle, nullptr);
     EXPECT_EQ(plugin, nullptr);
 }
-// ========== Workflow Tests with Test Plugins (from pr1) ==========

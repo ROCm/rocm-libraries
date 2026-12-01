@@ -77,7 +77,6 @@ public:
         setIf(HIPDNN_ATTR_OPERATION_SDPA_FWD_AMAX_O_EXT, _amaxODesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_QDESC, _cuSeqLenQDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_KVDESC, _cuSeqLenKvDesc);
-        // Compute data type
         if(std::find(skip.begin(), skip.end(), HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT) == skip.end())
         {
             auto computeType = HIPDNN_DATA_FLOAT;
@@ -171,10 +170,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -220,17 +215,12 @@ INSTANTIATE_TEST_SUITE_P(RequiredAttributes,
                                            HIPDNN_ATTR_OPERATION_SDPA_FWD_ODESC,
                                            HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT));
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, SetTensorDescriptorQ)
 {
     const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().q_tensor_uid, K_SDPA_TENSOR_Q_UID);
     ASSERT_NE(desc->getQDesc(), nullptr);
 }
@@ -626,10 +616,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, SetOptionalTensorDescriptorWrongElementCo
                                HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, SetDiagonalAlignment)
 {
     const auto desc = getDescriptor();
@@ -744,10 +730,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, SetOptionalScalarWrongElementCountThrows)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -787,10 +769,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, SetAttributeUnsupportedNameThrows)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -821,22 +799,16 @@ TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeTensorDescriptor)
     ASSERT_EQ(qData.data_type, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT);
 }
 
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeSdpaFwdParams)
 {
     const auto desc = getDescriptor();
     setAllAttributesExcept({});
 
-    // Set mma_core_mode to a valid value so it can be retrieved
     hipdnnDataType_t mmaCoreValue = HIPDNN_DATA_FLOAT;
     desc->setAttribute(
         HIPDNN_ATTR_SDPA_FWD_MMA_CORE_MODE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &mmaCoreValue);
     desc->finalize();
 
-    // diagonal alignment
     auto diagonalAlignment = static_cast<hipdnnDiagonalAlignment_t>(-1);
     int64_t diagonalAlignmentCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_SDPA_FWD_DIAGONAL_ALIGNMENT_EXT,
@@ -847,7 +819,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeSdpaFwdParams)
     ASSERT_EQ(diagonalAlignmentCount, 1);
     EXPECT_EQ(diagonalAlignment, HIPDNN_DIAGONAL_ALIGNMENT_TOP_LEFT_EXT);
 
-    // mma core mode
     auto mmaCoreMode = static_cast<hipdnnDataType_t>(-1);
     int64_t mmaCoreModeCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_SDPA_FWD_MMA_CORE_MODE_EXT,
@@ -858,7 +829,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeSdpaFwdParams)
     ASSERT_EQ(mmaCoreModeCount, 1);
     EXPECT_EQ(mmaCoreMode, HIPDNN_DATA_FLOAT);
 
-    // implementation
     auto implementation = static_cast<hipdnnAttentionImplementation_t>(-1);
     int64_t implementationCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_SDPA_FWD_IMPLEMENTATION_EXT,
@@ -886,10 +856,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -940,10 +906,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, GetAttributeUnsupportedNameThrows)
             HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, &elementCount, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 struct QueryModeParam
 {
@@ -1043,16 +1005,11 @@ INSTANTIATE_TEST_SUITE_P(
             HIPDNN_ATTR_SDPA_FWD_IMPLEMENTATION_EXT, HIPDNN_TYPE_ATTENTION_IMPLEMENTATION_EXT, 1},
         QueryModeParam{HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1}));
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getQDesc(), nullptr);
     ASSERT_NE(desc->getKDesc(), nullptr);
     ASSERT_NE(desc->getVDesc(), nullptr);
@@ -1082,7 +1039,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_NE(desc->getAmaxSDesc(), nullptr);
     ASSERT_NE(desc->getAmaxODesc(), nullptr);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getQDesc()->getData().uid, K_SDPA_TENSOR_Q_UID);
     ASSERT_EQ(desc->getKDesc()->getData().uid, K_SDPA_TENSOR_K_UID);
     ASSERT_EQ(desc->getVDesc()->getData().uid, K_SDPA_TENSOR_V_UID);
@@ -1114,10 +1070,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getCuSeqLenQDesc()->getData().uid, K_SDPA_TENSOR_CU_SEQ_LEN_Q_UID);
     ASSERT_EQ(desc->getCuSeqLenKVDesc()->getData().uid, K_SDPA_TENSOR_CU_SEQ_LEN_KV_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestSdpaFwdOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -1181,10 +1133,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, ToStringContainsExpectedInfo)
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
 
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
-
 TEST_F(TestSdpaFwdOperationDescriptor, BuildNodeProducesCorrectNodeT)
 {
     setAllAttributesExcept();
@@ -1239,7 +1187,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, BuildNodeProducesCorrectNodeTNonDefaults)
 
     const auto desc = getDescriptor();
 
-    // Set non-default scalar/enum attributes before finalizing
     auto diagonalAlignment = HIPDNN_DIAGONAL_ALIGNMENT_BOTTOM_RIGHT_EXT;
     desc->setAttribute(HIPDNN_ATTR_SDPA_FWD_DIAGONAL_ALIGNMENT_EXT,
                        HIPDNN_TYPE_DIAGONAL_ALIGNMENT_EXT,
@@ -1286,7 +1233,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, BuildNodeProducesCorrectNodeTNonDefaults)
     auto* attrs = node->attributes.AsSdpaAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify non-default scalar/enum attributes are propagated correctly
     ASSERT_EQ(attrs->diagonal_alignment, DiagonalAlignment::BOTTOM_RIGHT);
     ASSERT_EQ(attrs->implementation, AttentionImplementation::UNIFIED);
     ASSERT_EQ(attrs->mma_core_mode, DataType::HALF);
@@ -1323,7 +1269,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, GetTensorDescriptorsReturnsExpectedOrder)
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 30);
-    // Verify ordering: [Q, K, V, O, ATTN_MASK, SCALE, SEQ_LEN_Q, SEQ_LEN_KV, SEED, OFFSET, DROPOUT_MASK, DROPOUT_SCALE, PAGE_TABLE_K, PAGE_TABLE_V, BLOCK_MASK, SINK_TOKEN, DESCALE_Q, DESCALE_K, DESCALE_V, DESCALE_S, SCALE_S, SCALE_O, STATS, MAX, SUM_EXP, RNG_DUMP, AMAX_S, AMAX_O] matches UIDs [40, 41, 42, 43, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
     EXPECT_EQ(tensors[0], desc->getQDesc());
     EXPECT_EQ(tensors[1], desc->getKDesc());
     EXPECT_EQ(tensors[2], desc->getVDesc());
@@ -1363,7 +1308,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 30);
     ASSERT_EQ(tensors[0]->getData().uid, K_SDPA_TENSOR_Q_UID);
@@ -1371,21 +1315,15 @@ TEST_F(TestSdpaFwdOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
 
 TEST_F(TestSdpaFwdOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _qDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Scalar/Enum Attribute Round-Trip Tests
-// =============================================================================
 
 TEST_F(TestSdpaFwdOperationDescriptor, SetAndGetBooleanAttributes)
 {
     const auto desc = getDescriptor();
     setAllAttributesExcept({});
 
-    // Set boolean attributes to true
     bool trueVal = true;
     desc->setAttribute(HIPDNN_ATTR_SDPA_FWD_GENERATE_STATS_EXT, HIPDNN_TYPE_BOOLEAN, 1, &trueVal);
     desc->setAttribute(HIPDNN_ATTR_SDPA_FWD_ALIBI_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &trueVal);
@@ -1396,7 +1334,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, SetAndGetBooleanAttributes)
 
     desc->finalize();
 
-    // Verify all boolean attributes are true
     bool retrieved = false;
     int64_t elementCount = 0;
 
@@ -1428,10 +1365,8 @@ TEST_F(TestSdpaFwdOperationDescriptor, SetAndGetBooleanAttributes)
                        &retrieved);
     EXPECT_TRUE(retrieved);
 
-    // Verify setting to false works (false != unset)
     const auto desc2 = createDescriptor<SdpaFwdOperationDescriptor>();
     const auto sdpa2 = desc2->asDescriptor<SdpaFwdOperationDescriptor>();
-    // Set up required attributes on desc2
     sdpa2->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc);
     sdpa2->setAttribute(
@@ -1583,7 +1518,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, FinalizeWithOnlyRequiredAttributes)
 {
     const auto desc = getDescriptor();
 
-    // Only set Q, K, V, O tensor descriptors and compute type
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc);
     desc->setAttribute(
@@ -1596,7 +1530,6 @@ TEST_F(TestSdpaFwdOperationDescriptor, FinalizeWithOnlyRequiredAttributes)
     auto computeType = HIPDNN_DATA_FLOAT;
     desc->setAttribute(HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Finalize should succeed with only required attributes
     ASSERT_NO_THROW(desc->finalize());
     ASSERT_TRUE(desc->isFinalized());
 }

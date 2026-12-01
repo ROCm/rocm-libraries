@@ -79,7 +79,6 @@ inline std::vector<int64_t> generateStrides(const std::vector<int64_t>& dim,
 
     std::vector<int64_t> stride(numDims, 1);
 
-    // Create a mapping of stride order to dimension index
     std::vector<size_t> indices(numDims);
     std::iota(indices.begin(), indices.end(), 0);
     std::sort(indices.begin(), indices.end(), [&strideOrder](size_t a, size_t b) {
@@ -118,7 +117,6 @@ inline std::vector<int64_t> generateStrides(const std::vector<int64_t>& dims)
 // Ex. 4 will return {3, 0, 2, 1} for NHWC
 inline std::vector<int64_t> strideOrderNhwc(size_t numDims)
 {
-    // Default all to 0, and set everything up until NC
     std::vector<int64_t> strideOrder(numDims, 0);
 
     if(numDims < 2)
@@ -156,7 +154,6 @@ inline std::vector<int64_t> extractStrideOrder(const std::vector<int64_t>& strid
         return {};
     }
 
-    // Attempt to determine between N...C layouts and N...W layouts.
     const auto posFirstMax = static_cast<size_t>(
         std::distance(strides.begin(), std::max_element(strides.begin(), strides.end())));
     const auto posFirstMin = static_cast<size_t>(
@@ -164,7 +161,6 @@ inline std::vector<int64_t> extractStrideOrder(const std::vector<int64_t>& strid
 
     if(posFirstMax == 0 && posFirstMin == 1)
     {
-        // N is amongst the largest strides and C is amongst the shortest.
         for(size_t i = 2; i < numDims; ++i)
         {
             if(strides[i] > strides[posFirstMin])
@@ -184,8 +180,8 @@ inline std::vector<int64_t> extractStrideOrder(const std::vector<int64_t>& strid
     // deprecated std::get_temporary_buffer in libstdc++ causing clang-tidy errors.
     struct SortItem
     {
-        size_t index; // The dimension index value
-        size_t originalPos; // Position before sorting (for stability tie-breaking)
+        size_t index;
+        size_t originalPos;
     };
 
     std::vector<SortItem> sortItems(numDims);
@@ -200,9 +196,9 @@ inline std::vector<int64_t> extractStrideOrder(const std::vector<int64_t>& strid
                   if(strides[a.index] == strides[b.index])
                   {
                       stridesAreUnique = false;
-                      return a.originalPos < b.originalPos; // stable tie-breaker
+                      return a.originalPos < b.originalPos;
                   }
-                  return strides[a.index] > strides[b.index]; // descending by stride
+                  return strides[a.index] > strides[b.index];
               });
 
     for(size_t i = 0; i < numDims; ++i)
@@ -210,7 +206,6 @@ inline std::vector<int64_t> extractStrideOrder(const std::vector<int64_t>& strid
         indices[i] = sortItems[i].index;
     }
 
-    // Assign order based on sorted stride indices from longest strides to shortest.
     for(size_t i = 0; i < numDims; ++i)
     {
         strideOrder[indices[i]] = static_cast<int64_t>(numDims - i - 1);
@@ -255,8 +250,6 @@ inline std::vector<int64_t>
 {
     const size_t numDims = referenceStrides.size();
 
-    // Sort dimension indices by reference strides ascending,
-    // with singleton-dimension tiebreaker (singletons sort first)
     std::vector<size_t> sortedIndices(numDims);
     std::iota(sortedIndices.begin(), sortedIndices.end(), 0);
     std::sort(sortedIndices.begin(),
@@ -269,7 +262,6 @@ inline std::vector<int64_t>
                   return (referenceDims[a] == 1) > (referenceDims[b] == 1);
               });
 
-    // If axis is set, rotate so the axis dimension becomes most packed
     if(axis.has_value())
     {
         const auto axisVal = static_cast<size_t>(axis.value());
@@ -280,7 +272,6 @@ inline std::vector<int64_t>
         }
     }
 
-    // Build stride order from inverse permutation
     std::vector<int64_t> strideOrder(numDims);
     for(size_t i = 0; i < numDims; ++i)
     {
@@ -313,7 +304,6 @@ inline bool isTensorPacked(const std::vector<int64_t>& dims, const std::vector<i
         throw std::invalid_argument("Dimensions and strides must have the same number of elements");
     }
 
-    // Handle edge case: empty tensor
     if(dims.empty())
     {
         return true;
@@ -324,12 +314,9 @@ inline bool isTensorPacked(const std::vector<int64_t>& dims, const std::vector<i
         return false;
     }
 
-    // Calculate total element count
     const auto count
         = std::accumulate(dims.begin(), dims.end(), static_cast<int64_t>(1), std::multiplies<>());
 
-    // Calculate memory span: the offset from first to last element
-    // For each dimension i, the maximum offset is (dims[i] - 1) * strides[i]
     const auto space
         = std::inner_product(dims.begin(),
                              dims.end(),
@@ -338,8 +325,6 @@ inline bool isTensorPacked(const std::vector<int64_t>& dims, const std::vector<i
                              std::plus<>(),
                              [](int64_t len, int64_t stride) { return (len - 1) * stride; });
 
-    // A tensor is packed if all elements are contiguous:
-    // total_elements == (max_offset + 1)
     return count == space + 1;
 }
 
@@ -378,19 +363,18 @@ void iterateAlongDimensions(const std::vector<int64_t>& dims, F&& func)
 
     std::vector<int64_t> indices(dims.size(), 0);
 
-    // Iterate over each unique position
     for(int64_t iter = 0; iter < totalElements; ++iter)
     {
         if constexpr(std::is_invocable_r_v<bool, F, const std::vector<int64_t>&>)
         {
             if(!func(indices))
             {
-                return; // Early exit if lambda returns false
+                return;
             }
         }
         else
         {
-            func(indices); // Original behavior for void-returning lambdas
+            func(indices);
         }
 
         for(int dim = static_cast<int>(dims.size()) - 1; dim >= 0; --dim)

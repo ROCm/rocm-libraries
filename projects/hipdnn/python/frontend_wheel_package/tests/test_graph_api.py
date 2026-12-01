@@ -67,7 +67,6 @@ class TestGraphTensorCreation:
         assert copy is not None
         assert copy.get_dim() == original.get_dim()
         assert copy.get_data_type() == original.get_data_type()
-        # tensor_like clears the uid, so has_uid should be False
         assert not copy.has_uid()
 
 
@@ -330,7 +329,6 @@ class TestCompiledPlanSerialization:
         assert isinstance(plan_bytes, bytes)
         assert len(plan_bytes) > 0
 
-        # Restore on a fresh graph and verify round-trip
         restored = hipdnn.Graph()
         assert restored.from_compiled_plan_binary(handle, plan_bytes).is_good()
         assert restored.to_compiled_plan_binary() == plan_bytes
@@ -358,7 +356,7 @@ class TestOverrideShapeEnabled:
         """set_override_shape_enabled(True) enables the mode."""
         g = hipdnn.Graph()
         result = g.set_override_shape_enabled(True)
-        assert result is g  # fluent API returns self
+        assert result is g
         assert g.is_override_shape_enabled()
 
     def test_disable_after_enable(self):
@@ -399,10 +397,9 @@ class TestOverrideExecution:
         if result.is_bad():
             pytest.skip(f"No SDPA engine with override support: {result.get_message()}")
 
-        # Override with halved sequence lengths
-        q_dim = q.get_dim()  # [2, 8, 16, 64]
-        k_dim = k.get_dim()  # [2, 8, 32, 64]
-        v_dim = v.get_dim()  # [2, 8, 32, 64]
+        q_dim = q.get_dim()
+        k_dim = k.get_dim()
+        v_dim = v.get_dim()
         o_dim = [q_dim[0], q_dim[1], q_dim[2] // 2, q_dim[3]]
         q_ovr = [q_dim[0], q_dim[1], q_dim[2] // 2, q_dim[3]]
         k_ovr = [k_dim[0], k_dim[1], k_dim[2] // 2, k_dim[3]]
@@ -418,7 +415,6 @@ class TestOverrideExecution:
         override_shapes = [q_ovr, k_ovr, v_ovr, o_dim]
         override_strides = [_row_major_strides(s) for s in override_shapes]
 
-        # Allocate device buffers for the original (max) dimensions
         q_buf = hipdnn.DeviceBuffer(int(np.prod(q_dim)) * np.dtype(np.float32).itemsize)
         k_buf = hipdnn.DeviceBuffer(int(np.prod(k_dim)) * np.dtype(np.float32).itemsize)
         v_buf = hipdnn.DeviceBuffer(int(np.prod(v_dim)) * np.dtype(np.float32).itemsize)

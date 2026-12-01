@@ -128,10 +128,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestCustomOpOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -180,10 +176,6 @@ TEST_F(TestCustomOpOperationDescriptor, FinalizeFailsWithoutComputeType)
     setAllAttributesExcept({HIPDNN_ATTR_CUSTOM_OP_COMP_TYPE_EXT});
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests
-// =============================================================================
 
 TEST_F(TestCustomOpOperationDescriptor, SetInputTensorArray)
 {
@@ -321,10 +313,6 @@ TEST_F(TestCustomOpOperationDescriptor, SetAttributeUnsupported)
         desc->setAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Tests
-// =============================================================================
 
 TEST_F(TestCustomOpOperationDescriptor, GetAttributeInputTensorArray)
 {
@@ -475,10 +463,6 @@ TEST_F(TestCustomOpOperationDescriptor, GetAttributeOpaqueDataQueryFailsNullElem
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
-
 TEST_F(TestCustomOpOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
     makeFinalized();
@@ -499,7 +483,6 @@ TEST_F(TestCustomOpOperationDescriptor, GetTensorDescriptorsOrderIsInputsThenOut
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 3);
 
-    // First two should be inputs, last should be output
     EXPECT_EQ(tensors[0].get(), _input0->asDescriptor<TensorDescriptor>().get());
     EXPECT_EQ(tensors[1].get(), _input1->asDescriptor<TensorDescriptor>().get());
     EXPECT_EQ(tensors[2].get(), _output0->asDescriptor<TensorDescriptor>().get());
@@ -573,10 +556,6 @@ TEST_F(TestCustomOpOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getOutputDescs()[0].get(), _output0->asDescriptor<TensorDescriptor>().get());
 }
 
-// =============================================================================
-// ToString Test
-// =============================================================================
-
 TEST_F(TestCustomOpOperationDescriptor, ToStringContainsExpectedInfo)
 {
     setAllAttributesExcept();
@@ -592,10 +571,6 @@ TEST_F(TestCustomOpOperationDescriptor, ToStringContainsExpectedInfo)
               std::string::npos);
     ASSERT_NE(str.find("compute_data_type=FLOAT"), std::string::npos);
 }
-
-// =============================================================================
-// Interface Casting Tests
-// =============================================================================
 
 TEST_F(TestCustomOpOperationDescriptor, TryAsGraphOperationReturnsValidGraphOp)
 {

@@ -48,9 +48,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
 
 ALL_COMPONENTS = [
     "hipdnn",
@@ -83,9 +80,6 @@ _DEFAULT_WORKFLOW = "ci_nightly.yml"
 
 CONFIG_FILENAME = ".dev_bootstrap_config.json"
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def component_to_flag(name: str) -> str:
@@ -179,9 +173,6 @@ def run_cmd_capture(cmd: list, cwd: Path = None) -> subprocess.CompletedProcess:
     return result
 
 
-# ---------------------------------------------------------------------------
-# MSVC environment
-# ---------------------------------------------------------------------------
 
 _VCVARS_SEARCH_ROOTS = [
     Path("D:/develop"),
@@ -281,9 +272,6 @@ def get_build_env(therock_dir: Path) -> dict:
     return env
 
 
-# ---------------------------------------------------------------------------
-# Python venv setup
-# ---------------------------------------------------------------------------
 
 
 def setup_python(therock_dir: Path) -> Path:
@@ -307,9 +295,6 @@ def setup_python(therock_dir: Path) -> Path:
     return python
 
 
-# ---------------------------------------------------------------------------
-# Prebuilt marker removal
-# ---------------------------------------------------------------------------
 
 
 def remove_prebuilt_markers(build_dir: Path, components: list[str]) -> None:
@@ -333,9 +318,6 @@ def remove_prebuilt_markers(build_dir: Path, components: list[str]) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Commands
-# ---------------------------------------------------------------------------
 
 
 def do_bootstrap(args: argparse.Namespace) -> None:
@@ -589,9 +571,6 @@ def do_rebuild(args: argparse.Namespace) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Argument parsing
-# ---------------------------------------------------------------------------
 
 
 def parse_args(argv: list[str] = None) -> argparse.Namespace:
@@ -739,9 +718,6 @@ Per-component ninja targets (for manual use):
     return args
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 
 def main() -> None:

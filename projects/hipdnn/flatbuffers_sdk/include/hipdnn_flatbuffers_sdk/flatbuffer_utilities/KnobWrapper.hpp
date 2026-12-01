@@ -23,11 +23,9 @@ public:
     virtual std::string description() const = 0;
     virtual bool isDeprecated() const = 0;
 
-    // Default value accessors
     virtual bool hasDefaultValue() const = 0;
     virtual hipdnn_flatbuffers_sdk::data_objects::KnobValue defaultValueType() const = 0;
 
-    // Constraint accessors
     virtual bool hasConstraint() const = 0;
     virtual hipdnn_flatbuffers_sdk::data_objects::KnobConstraint constraintType() const = 0;
 
@@ -68,7 +66,6 @@ public:
     }
 
 private:
-    // Raw pointer accessors (for serialization use cases)
     virtual const void* defaultValue() const = 0;
     virtual const void* constraint() const = 0;
 };

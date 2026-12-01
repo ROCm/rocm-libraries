@@ -37,21 +37,18 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Validate tensor pointers
         const auto a = attributes.get_a();
         const auto b = attributes.get_b();
         const auto c = attributes.get_c();
         const auto minRank = 2;
 
-        // Validate minimum dimensionality for matmul operands
         HIPDNN_CHECK_ERROR(validateTensors(a, b, c));
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(a, minRank, "Input tensor A"));
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(b, minRank, "Input tensor B"));
 
-        const auto& aDims = a->get_dim(); // [..., M, K]
-        const auto& bDims = b->get_dim(); // [..., K, N]
+        const auto& aDims = a->get_dim();
+        const auto& bDims = b->get_dim();
 
-        // Require A and B to have the same number of dims
         const auto aRank = aDims.size();
         const auto bRank = bDims.size();
         HIPDNN_RETURN_IF_NE(aRank,
@@ -60,7 +57,6 @@ public:
                             "Matmul input tensors A and B must have the same rank: A has rank="
                                 + std::to_string(aRank) + ", B has rank=" + std::to_string(bRank));
 
-        // Validate inner reduction dimension K matches
         const auto aK = aDims[aDims.size() - 1];
         const auto bK = bDims[bDims.size() - 2];
         HIPDNN_RETURN_IF_NE(
@@ -70,11 +66,9 @@ public:
             "MatmulNode: Inner dimensions must match (a[...,K] vs b[...,K,...]). Got "
                 + std::to_string(aK) + " vs " + std::to_string(bK));
 
-        // Validate broadcast-compatibility of batch dimensions (leading dims)
         const auto batchDims = aRank - minRank;
         HIPDNN_CHECK_ERROR(validateBroadcastableBatchDims(aDims, bDims, batchDims));
 
-        // Validate user-set output dimensions against the broadcast result [..., M, N]
         if(detail::areTensorDimensionsSet(c))
         {
             HIPDNN_CHECK_ERROR(validateOutputDims(aDims, bDims, c->get_dim(), batchDims));
@@ -85,7 +79,6 @@ public:
 
     Error infer_properties_node() override
     {
-        // Validate tensor pointers
         const auto a = attributes.get_a();
         const auto b = attributes.get_b();
         const auto c = attributes.get_c();
@@ -93,14 +86,11 @@ public:
         HIPDNN_CHECK_ERROR(validateTensors(a, b, c));
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
-        // Infer output dimensions if not set
         if(c->get_dim().empty())
         {
-            const auto& aDims = a->get_dim(); // [..., M, K]
-            const auto& bDims = b->get_dim(); // [..., K, N]
+            const auto& aDims = a->get_dim();
+            const auto& bDims = b->get_dim();
 
-            // Compute common broadcasted batch shape from leading dims using divisibility rule:
-            // for each batch dim i: require a[i] % b[i] == 0 || b[i] % a[i] == 0, and take max(a[i], b[i])
             const auto minRank = 2;
             const auto batchDims = aDims.size() - minRank;
             HIPDNN_CHECK_ERROR(validateBroadcastableBatchDims(aDims, bDims, batchDims));
@@ -111,13 +101,12 @@ public:
             {
                 cDims.push_back(std::max(aDims[i], bDims[i]));
             }
-            cDims.push_back(aDims[aDims.size() - 2]); // M
-            cDims.push_back(bDims[bDims.size() - 1]); // N
+            cDims.push_back(aDims[aDims.size() - 2]);
+            cDims.push_back(bDims[bDims.size() - 1]);
 
             c->set_dim(cDims);
         }
 
-        // Infer output strides if not set
         if(c->get_stride().empty())
         {
             const auto cStrides = hipdnn_data_sdk::utilities::generateStrides(c->get_dim());

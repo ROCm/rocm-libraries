@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Fake plugin that implements both standard and override-aware execute entries.
-
 #include "TestPluginCommon.hpp"
 #include "TestPluginEngineIdMap.hpp"
 
@@ -58,7 +56,6 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<OverrideImplementingPlugin>());

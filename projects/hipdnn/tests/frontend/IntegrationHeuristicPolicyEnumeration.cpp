@@ -50,8 +50,6 @@ protected:
     HipdnnHandlePtr _handle;
 };
 
-// ========== Basic Enumeration Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyEnumeration, GetLoadedPoliciesReturnsNonEmpty)
 {
     auto [policies, err] = getLoadedHeuristicPolicyInfos(*_handle);
@@ -107,7 +105,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, DefaultPoliciesAreLoaded)
 
     ASSERT_FALSE(err.is_bad());
 
-    // Check for expected default policies
     bool hasConfig = false;
     bool hasStaticOrdering = false;
 
@@ -127,8 +124,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, DefaultPoliciesAreLoaded)
     EXPECT_TRUE(hasStaticOrdering) << "StaticOrdering policy should be loaded by default";
 }
 
-// ========== Error Handling Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyEnumeration, NullHandleReturnsError)
 {
     auto [policies, err] = getLoadedHeuristicPolicyInfos(nullptr);
@@ -139,8 +134,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, NullHandleReturnsError)
         << "Error should mention null handle";
 }
 
-// ========== snake_case Alias Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyEnumeration, SnakeCaseAliasWorks)
 {
     auto [policies, err] = get_loaded_heuristic_policy_infos(*_handle);
@@ -148,8 +141,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, SnakeCaseAliasWorks)
     EXPECT_FALSE(err.is_bad());
     EXPECT_GT(policies.size(), 0u);
 }
-
-// ========== Multiple Query Tests ==========
 
 TEST_F(IntegrationHeuristicPolicyEnumeration, MultipleQueriesReturnSameResults)
 {
@@ -162,8 +153,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, MultipleQueriesReturnSameResults)
     EXPECT_EQ(toPolicyIdSet(policies1), toPolicyIdSet(policies2));
 }
 
-// ========== Handle Independence Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyEnumeration, DifferentHandlesHaveSamePolicies)
 {
     auto [handle2, err] = createHipdnnHandle();
@@ -175,11 +164,8 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, DifferentHandlesHaveSamePolicies)
     ASSERT_FALSE(err1.is_bad());
     ASSERT_FALSE(err2.is_bad());
 
-    // Both handles should see the same loaded policies.
     EXPECT_EQ(toPolicyIdSet(policies1), toPolicyIdSet(policies2));
 }
-
-// ========== Content Validation Tests ==========
 
 TEST_F(IntegrationHeuristicPolicyEnumeration, PolicyNamesAreUTF8)
 {
@@ -189,7 +175,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, PolicyNamesAreUTF8)
 
     for(const auto& policy : policies)
     {
-        // Policy name should be valid UTF-8 (basic check: no null bytes except at end)
         EXPECT_EQ(policy.policyName.find('\0'), std::string::npos)
             << "Policy name should not contain null bytes";
     }
@@ -203,7 +188,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, VersionStringsAreValid)
 
     for(const auto& policy : policies)
     {
-        // Version strings should parse as valid versions
         EXPECT_NO_THROW({
             const hipdnn_data_sdk::utilities::Version pluginVer{policy.pluginVersion};
             const hipdnn_data_sdk::utilities::Version apiVer{policy.apiVersion};
@@ -212,18 +196,13 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, VersionStringsAreValid)
     }
 }
 
-// ========== Integration with Graph Tests ==========
-
 TEST_F(IntegrationHeuristicPolicyEnumeration, CanQueryPoliciesBeforeGraphCreation)
 {
-    // Should be able to query policies before creating any graphs
     auto [policies, err] = getLoadedHeuristicPolicyInfos(*_handle);
 
     EXPECT_FALSE(err.is_bad());
     EXPECT_GT(policies.size(), 0u);
 }
-
-// ========== Logging Tests ==========
 
 TEST_F(IntegrationHeuristicPolicyEnumeration, EnumerationFormatsAllFields)
 {
@@ -232,9 +211,6 @@ TEST_F(IntegrationHeuristicPolicyEnumeration, EnumerationFormatsAllFields)
     ASSERT_FALSE(err.is_bad());
     ASSERT_GT(policies.size(), 0u);
 
-    // Format every policy through ostringstream; assert each rendered line
-    // contains every field. Catches regressions where a field is empty,
-    // unformattable, or accidentally dropped from the struct.
     for(const auto& policy : policies)
     {
         std::ostringstream oss;

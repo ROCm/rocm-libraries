@@ -43,8 +43,6 @@ inline std::unique_ptr<HipdnnBackendDescriptor>
     return wrapper;
 }
 
-// Verifies that a packed tensor descriptor (retrieved via getAttribute) has the
-// expected UID, data_type, dimensions, and strides.
 inline void verifyTensorDescriptor(hipdnnBackendDescriptor_t tensorDesc,
                                    int64_t expectedUid,
                                    hipdnnDataType_t expectedDataType,

@@ -18,7 +18,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::BatchnormInferenceAttributesVarianceExt& attributes)
 {
-    // Unpack x tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -28,7 +27,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack mean tensor
     std::shared_ptr<graph::TensorAttributes> meanTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -38,7 +36,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext MEAN tensor"));
     attributes.set_mean(meanTensor);
 
-    // Unpack variance tensor
     std::shared_ptr<graph::TensorAttributes> varianceTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -48,7 +45,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext VARIANCE tensor"));
     attributes.set_variance(varianceTensor);
 
-    // Unpack scale tensor
     std::shared_ptr<graph::TensorAttributes> scaleTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -58,7 +54,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext SCALE tensor"));
     attributes.set_scale(scaleTensor);
 
-    // Unpack bias tensor
     std::shared_ptr<graph::TensorAttributes> biasTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -68,7 +63,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext BIAS tensor"));
     attributes.set_bias(biasTensor);
 
-    // Unpack y tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -78,7 +72,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack epsilon tensor
     std::shared_ptr<graph::TensorAttributes> epsilonTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -88,7 +81,6 @@ namespace hipdnn_frontend::detail
                                 "batchnorminferencevarianceext EPSILON tensor"));
     attributes.set_epsilon(epsilonTensor);
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(opDesc,
                                            HIPDNN_ATTR_BATCHNORM_INF_VAR_COMP_TYPE_EXT,
                                            "batchnorminferencevarianceext compute data type");
@@ -98,7 +90,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

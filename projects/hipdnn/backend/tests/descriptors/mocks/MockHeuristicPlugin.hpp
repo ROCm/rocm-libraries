@@ -22,20 +22,17 @@ class MockHeuristicPlugin : public HeuristicPlugin
 public:
     MockHeuristicPlugin() = default;
 
-    // Module metadata
     MOCK_METHOD(std::vector<int64_t>, getAllPolicyIds, (), (const, override));
     MOCK_METHOD(std::string_view, getPolicyName, (int64_t policyId), (const, override));
     MOCK_METHOD(std::string_view, name, (), (const, override));
     MOCK_METHOD(hipdnnPluginType_t, type, (), (const, override));
 
-    // Handle lifecycle
     MOCK_METHOD(void,
                 setDeviceProperties,
                 (hipdnnHeuristicHandle_t handle,
                  const hipdnnPluginConstData_t* devicePropsSerialized),
                 (const, override));
 
-    // Policy descriptor lifecycle
     MOCK_METHOD(hipdnnHeuristicPolicyDescriptor_t,
                 createPolicyDescriptor,
                 (hipdnnHeuristicHandle_t pluginHandle, int64_t policyId),
@@ -45,7 +42,6 @@ public:
                 (hipdnnHeuristicPolicyDescriptor_t desc),
                 (const, override));
 
-    // Policy inputs
     MOCK_METHOD(void,
                 setEngineIds,
                 (hipdnnHeuristicPolicyDescriptor_t desc,
@@ -58,7 +54,6 @@ public:
                  const hipdnnPluginConstData_t* serializedGraph),
                 (const, override));
 
-    // Selection execution
     MOCK_METHOD(bool, finalize, (hipdnnHeuristicPolicyDescriptor_t desc), (const, override));
     MOCK_METHOD(std::vector<int64_t>,
                 getSortedEngineIds,

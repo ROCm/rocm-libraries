@@ -22,10 +22,6 @@ using namespace hipdnn_backend;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 
-// =============================================================================
-// LayernormOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestLayernormOperationFromNode : public ::testing::Test
 {
 protected:
@@ -33,7 +29,6 @@ protected:
 
     void SetUp() override
     {
-        // X tensor
         TensorAttributesT xAttrs;
         xAttrs.uid = K_LAYERNORM_TENSOR_X_UID;
         xAttrs.data_type = DataType::FLOAT;
@@ -41,7 +36,6 @@ protected:
         xAttrs.strides = {K_LAYERNORM_TENSOR_X_STRIDES.begin(), K_LAYERNORM_TENSOR_X_STRIDES.end()};
         _tensorMap[K_LAYERNORM_TENSOR_X_UID] = TensorDescriptor::fromFlatBuffer(xAttrs);
 
-        // Scale tensor
         TensorAttributesT scaleAttrs;
         scaleAttrs.uid = K_LAYERNORM_TENSOR_SCALE_UID;
         scaleAttrs.data_type = DataType::FLOAT;
@@ -51,7 +45,6 @@ protected:
             = {K_LAYERNORM_TENSOR_SCALE_STRIDES.begin(), K_LAYERNORM_TENSOR_SCALE_STRIDES.end()};
         _tensorMap[K_LAYERNORM_TENSOR_SCALE_UID] = TensorDescriptor::fromFlatBuffer(scaleAttrs);
 
-        // Bias tensor
         TensorAttributesT biasAttrs;
         biasAttrs.uid = K_LAYERNORM_TENSOR_BIAS_UID;
         biasAttrs.data_type = DataType::FLOAT;
@@ -60,7 +53,6 @@ protected:
             = {K_LAYERNORM_TENSOR_BIAS_STRIDES.begin(), K_LAYERNORM_TENSOR_BIAS_STRIDES.end()};
         _tensorMap[K_LAYERNORM_TENSOR_BIAS_UID] = TensorDescriptor::fromFlatBuffer(biasAttrs);
 
-        // Epsilon tensor
         TensorAttributesT epsilonAttrs;
         epsilonAttrs.uid = K_LAYERNORM_TENSOR_EPSILON_UID;
         epsilonAttrs.data_type = DataType::FLOAT;
@@ -70,7 +62,6 @@ protected:
                                 K_LAYERNORM_TENSOR_EPSILON_STRIDES.end()};
         _tensorMap[K_LAYERNORM_TENSOR_EPSILON_UID] = TensorDescriptor::fromFlatBuffer(epsilonAttrs);
 
-        // Y tensor
         TensorAttributesT yAttrs;
         yAttrs.uid = K_LAYERNORM_TENSOR_Y_UID;
         yAttrs.data_type = DataType::FLOAT;
@@ -78,7 +69,6 @@ protected:
         yAttrs.strides = {K_LAYERNORM_TENSOR_Y_STRIDES.begin(), K_LAYERNORM_TENSOR_Y_STRIDES.end()};
         _tensorMap[K_LAYERNORM_TENSOR_Y_UID] = TensorDescriptor::fromFlatBuffer(yAttrs);
 
-        // Mean tensor (optional)
         TensorAttributesT meanAttrs;
         meanAttrs.uid = K_LAYERNORM_TENSOR_MEAN_UID;
         meanAttrs.data_type = DataType::FLOAT;
@@ -87,7 +77,6 @@ protected:
             = {K_LAYERNORM_TENSOR_MEAN_STRIDES.begin(), K_LAYERNORM_TENSOR_MEAN_STRIDES.end()};
         _tensorMap[K_LAYERNORM_TENSOR_MEAN_UID] = TensorDescriptor::fromFlatBuffer(meanAttrs);
 
-        // InvVariance tensor (optional)
         TensorAttributesT invVarianceAttrs;
         invVarianceAttrs.uid = K_LAYERNORM_TENSOR_INV_VARIANCE_UID;
         invVarianceAttrs.data_type = DataType::FLOAT;
@@ -314,7 +303,6 @@ TEST_F(TestLayernormOperationFromNode, GetTensorDescriptorsReturnsAllTensors)
     const auto desc = LayernormOperationDescriptor::fromNode(node, _tensorMap);
 
     auto tensors = desc->getTensorDescriptors();
-    // 5 required + 2 optional = 7
     ASSERT_EQ(tensors.size(), 7);
     EXPECT_EQ(tensors[0]->getData().uid, K_LAYERNORM_TENSOR_X_UID);
     EXPECT_EQ(tensors[1]->getData().uid, K_LAYERNORM_TENSOR_SCALE_UID);
@@ -355,14 +343,12 @@ TEST_F(TestLayernormOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = LayernormOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_LAYERNORM_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify forward phase
     hipdnnNormFwdPhase_t fwdPhase = {};
     int64_t fwdCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_FWD_PHASE_EXT,
@@ -372,7 +358,6 @@ TEST_F(TestLayernormOperationFromNode, GetAttributeWorksAfterFromNode)
                        &fwdPhase);
     ASSERT_EQ(fwdPhase, HIPDNN_NORM_FWD_TRAINING);
 
-    // Verify normalized dim count
     int64_t normalizedDimCount = 0;
     int64_t ndcCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_NORMALIZED_DIM_COUNT_EXT,
@@ -382,7 +367,6 @@ TEST_F(TestLayernormOperationFromNode, GetAttributeWorksAfterFromNode)
                        &normalizedDimCount);
     ASSERT_EQ(normalizedDimCount, 3);
 
-    // Verify X tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_X_EXT,
@@ -398,7 +382,6 @@ TEST_F(TestLayernormOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &xUidCount, &xUid);
     EXPECT_EQ(xUid, K_LAYERNORM_TENSOR_X_UID);
 
-    // Verify Y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_LAYERNORM_Y_EXT,
@@ -414,7 +397,6 @@ TEST_F(TestLayernormOperationFromNode, GetAttributeWorksAfterFromNode)
         HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, 1, &yUidCount, &yUid);
     EXPECT_EQ(yUid, K_LAYERNORM_TENSOR_Y_UID);
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

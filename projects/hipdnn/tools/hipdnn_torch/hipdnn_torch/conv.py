@@ -93,12 +93,8 @@ class _ConvFpropOverride(OpOverride):
         return torch.contiguous_format
 
     def _gate(self, input, weight):
-        # The only two legitimate stops: we need a device pointer to execute
-        # against, and a dtype the graph builder can express. Everything else --
-        # groups, padding mode, mixed dtype, size, rank -- is built (or, if it
-        # cannot be constructed, cleanly declined in _call) and left to hipDNN.
         if not input.is_cuda:
-            return False, "input not on cuda"  # execute() needs a device pointer
+            return False, "input not on cuda"
         if input.dtype not in self.state.dtype_map:
             return False, f"dtype {self._tok(input.dtype)} not graph-mappable"
         return True, ""
@@ -182,15 +178,13 @@ class _ConvFpropOverride(OpOverride):
         def _native():
             return real(input, weight, bias, stride, padding, dilation, groups)
 
-        # -- translate params + derive shapes (all guarded: a call we cannot even
-        #    describe falls back cleanly, never crashes the model) --------------
         try:
             st_t = _ntuple(stride, sr)
             dil_t = _ntuple(dilation, sr)
             rank_ok = input.dim() == rank and weight.dim() == rank
             ksp = tuple(int(weight.shape[2 + i]) for i in range(sr)) if rank_ok else ()
             k = int(weight.shape[0]) if rank_ok else -1
-            cpg = int(weight.shape[1]) if rank_ok else -1  # Cin / groups
+            cpg = int(weight.shape[1]) if rank_ok else -1
             pads = (
                 _resolve_pads(padding, dil_t, ksp, sr)
                 if (rank_ok and dil_t is not None)
@@ -207,9 +201,6 @@ class _ConvFpropOverride(OpOverride):
             self.note_native(key, reason)
             return _native()
 
-        # A wrong-rank input or an unrecognised padding string cannot be turned
-        # into conv tensors at all -- a construction failure, not a capability
-        # judgement -- so it falls back cleanly.
         if not rank_ok or st_t is None or dil_t is None or pads is None:
             self.note_native(key, "conv args not expressible as a graph -> native")
             return _native()
@@ -225,7 +216,6 @@ class _ConvFpropOverride(OpOverride):
                 + 1
                 for i in range(sr)
             ]
-            # Output mirrors the input's layout; we own it, so its strides are known.
             y = torch.empty(
                 (n, k, *out_sp),
                 dtype=input.dtype,
@@ -275,12 +265,11 @@ class _ConvFpropOverride(OpOverride):
             )
             extras = {}
             if bias is not None:
-                # native epilogue; reshape to [1,K,1,...] to broadcast over spatial.
                 y = y + bias.reshape(1, k, *([1] * sr))
                 extras["biased"] = 1
             self.note_aot(key, **extras)
             return y
-        except NotApplicable as na:  # hipDNN could not serve this shape -> native
+        except NotApplicable as na:
             self.note_native(key, str(na))
             return _native()
         except (

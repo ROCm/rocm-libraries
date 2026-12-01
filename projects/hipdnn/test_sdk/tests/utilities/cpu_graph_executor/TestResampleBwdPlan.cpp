@@ -83,7 +83,6 @@ TEST(TestResampleBwdPlan, ExecuteReadsIndexTensor)
     Tensor<int32_t> index({1, 1, 2, 2});
     fillSequential(dy);
 
-    // Maxpool indices with a 2x2 window on a 4x4 input of linear elements
     index.memory().hostData()[0] = 5;
     index.memory().hostData()[1] = 7;
     index.memory().hostData()[2] = 13;
@@ -101,10 +100,6 @@ TEST(TestResampleBwdPlan, ExecuteReadsIndexTensor)
         {1, dy.memory().hostData()}, {2, dx.memory().hostData()}, {3, index.memory().hostData()}};
     plan.execute(variantPack);
 
-    // Verify that the dx tensor has been populated correctly
-    // since, for maxpool, the dx values should be equal to the
-    // corresponding dy values at the indices specified in the
-    // index tensor
     EXPECT_EQ(dx.memory().hostData()[5], dy.memory().hostData()[0]);
     EXPECT_EQ(dx.memory().hostData()[7], dy.memory().hostData()[1]);
     EXPECT_EQ(dx.memory().hostData()[13], dy.memory().hostData()[2]);
@@ -131,17 +126,14 @@ TEST(TestResampleBwdPlanBuilder, IsApplicableRejectsTypeMismatches)
     const auto builder = createValidResampleBwdGraph();
     const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
-    // Dy type mismatch
     const ResampleBwdPlanBuilder<DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::UNSET>
         badDyBuilder;
     EXPECT_FALSE(badDyBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    // Dx type mismatch
     const ResampleBwdPlanBuilder<DataType::FLOAT, DataType::HALF, DataType::FLOAT, DataType::UNSET>
         badDxBuilder;
     EXPECT_FALSE(badDxBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    // Compute type mismatch
     const ResampleBwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::UNSET>
         badComputeBuilder;
     EXPECT_FALSE(

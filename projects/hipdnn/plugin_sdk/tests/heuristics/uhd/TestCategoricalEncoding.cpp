@@ -32,11 +32,8 @@ double extractKernelFeature(const std::string& field,
     return extractor.extract(ctx).at(0);
 }
 
-// ---- A declared field reaches the model as its declared code -------------------
-
 TEST(TestCategoricalEncoding, AStringFeatureReachesTheModelAsTheCodeItsDescriptorDeclares)
 {
-    // Without an encoding this signature throws.
     const Encoding encoding{{"$kernel.dtype", {{"bf16", 0}, {"fp16", 1}}},
                             {"$kernel.layout", {{"BSHD", 0}, {"NCHW", 1}}}};
 
@@ -99,11 +96,8 @@ TEST(TestCategoricalEncoding, TheEncodingTravelsIntoTheFeaturesHash)
               FeatureExtractor::computeHash({"$kernel.tile_m"}));
 }
 
-// ---- An unencodable string still fails loudly ----------------------------------
-
 TEST(TestCategoricalEncoding, StringOutsideAnyDeclaredFieldStillThrows)
 {
-    // `pipeline` is not declared categorical, so the string has no numeric meaning.
     const Encoding encoding{{"$kernel.dtype", {{"bf16", 0}}}};
 
     EXPECT_THROW(extractKernelFeature("pipeline", "intrawave", encoding), JsonLogicError);
@@ -111,7 +105,6 @@ TEST(TestCategoricalEncoding, StringOutsideAnyDeclaredFieldStillThrows)
 
 TEST(TestCategoricalEncoding, ValueOutsideADeclaredFieldStillThrows)
 {
-    // A value the model was never trained on must surface rather than score.
     const Encoding encoding{{"$kernel.dtype", {{"bf16", 0}, {"fp16", 1}}}};
 
     EXPECT_THROW(extractKernelFeature("dtype", "float16", encoding), JsonLogicError);

@@ -93,7 +93,6 @@ float calculateSdpaFwdTolerance(double qMin,
         throw std::invalid_argument("seqKv must be at least 1.");
     }
 
-    // Compute bounds
     const double maxAbsQ = std::max(std::abs(qMin), std::abs(qMax));
     const double maxAbsK = std::max(std::abs(kMin), std::abs(kMax));
     const double maxAbsV = std::max(std::abs(vMin), std::abs(vMax));
@@ -103,9 +102,7 @@ float calculateSdpaFwdTolerance(double qMin,
 
     const auto epsilon = static_cast<double>(std::numeric_limits<ComputeType>::epsilon());
 
-    // =========================================================================
     // Stage 1: Q @ K^T dot product error
-    // =========================================================================
     // dot = sum_{d=0}^{D-1} Q[d] * K[d]
     // S = dot * scale
     const auto d = static_cast<uint64_t>(headDim);
@@ -120,9 +117,7 @@ float calculateSdpaFwdTolerance(double qMin,
     const double scoreError
         = gammaD * sumAbsProductBoundQk * absScale + sumAbsProductBoundQk * absScale * epsilon;
 
-    // =========================================================================
     // Stage 2: Softmax error (Blanchard et al.)
-    // =========================================================================
     // Softmax is self-bounding: probabilities in [0, 1], sum = 1.
     // Score error propagates through softmax with L1 Lipschitz constant <= 1
     // (upper bound via Jacobian J_ij = P_i(delta_ij - P_j); not tight).
@@ -138,9 +133,7 @@ float calculateSdpaFwdTolerance(double qMin,
 
     const double softmaxError = gammaSkv + (static_cast<double>(skv) + 1.0) * epsilon;
 
-    // =========================================================================
     // Stage 3: P @ V weighted sum error
-    // =========================================================================
     // O[dv] = sum_{skv} P[skv] * V[skv, dv]
     // P is a probability distribution (sums to 1), so this is a convex combination:
     //   sum |P[skv] * V[skv,dv]| <= max(|V|)  (tight bound)
@@ -148,22 +141,16 @@ float calculateSdpaFwdTolerance(double qMin,
     // Reuses gammaSkv since P@V has Skv accumulations (same dimension).
     const double pvAccumError = gammaSkv * maxAbsV;
 
-    // =========================================================================
     // Combined tolerance
-    // =========================================================================
     // 1. Q@K^T error propagated through softmax (L1-Lipschitz-1) then P@V:
     //    scoreError * maxAbsV
     // 2. Softmax internal error propagated through P@V:
     //    softmaxError * maxAbsV
     // 3. P@V accumulation error (convex combination tight bound):
     //    pvAccumError
-    double totalTolerance = scoreError * maxAbsV // Stage 1 propagated
-                            + softmaxError * maxAbsV // Stage 2 propagated
-                            + pvAccumError; // Stage 3
+    double totalTolerance = scoreError * maxAbsV + softmaxError * maxAbsV + pvAccumError;
 
-    // =========================================================================
     // Input casting error — per stage
-    // =========================================================================
     // Stage 1 (Q@K^T): 2 distinct input tensors (Q, K).
     //   Signal bound = sumAbsProductBoundQk * absScale (score magnitude).
     //   Propagated through softmax + P@V → multiply by maxAbsV.
@@ -177,16 +164,10 @@ float calculateSdpaFwdTolerance(double qMin,
     const double castErrorPv = computeInputCastingError<InputType, ComputeType>(maxAbsV, 1);
     totalTolerance += castErrorPv;
 
-    // =========================================================================
-    // Output casting error
-    // =========================================================================
     // Output magnitude bound: O is a convex combination of V, so |O| <= max(|V|).
     const double maxOutputMagnitude = maxAbsV;
     totalTolerance += computeOutputCastingError<OutputType, ComputeType>(maxOutputMagnitude);
 
-    // =========================================================================
-    // Validate and return
-    // =========================================================================
     validateToleranceRange<OutputType>(totalTolerance);
 
     return static_cast<float>(totalTolerance);

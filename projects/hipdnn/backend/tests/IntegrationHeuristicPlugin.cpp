@@ -47,7 +47,6 @@ namespace
 using hipdnn_backend::heuristics::serializeDeviceProperties;
 using hipdnn_backend::heuristics::wrapSerializedDeviceProperties;
 
-// Wrapper class to access protected constructor
 class TestableHeuristicPlugin : public HeuristicPlugin
 {
 public:
@@ -87,16 +86,11 @@ inline auto makeScopedPolicyDescriptor(const HeuristicPlugin& plugin,
 
 } // namespace
 
-// ====================================================================================
-// IntegrationHeuristicPlugin: resource-manager-mediated workflows
-// ====================================================================================
-
 class IntegrationHeuristicPlugin : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
-        // Set plugin path to test plugins directory
         const auto testPluginDir = getHeuristicPluginPath("").parent_path();
         HeuristicPluginResourceManager::setHeuristicPluginPaths({testPluginDir},
                                                                 HIPDNN_PLUGIN_LOADING_ABSOLUTE);
@@ -104,19 +98,15 @@ protected:
 
     void TearDown() override
     {
-        // Reset to default empty paths
         HeuristicPluginResourceManager::setHeuristicPluginPaths({}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
     }
 };
-
-// ========== Complete Workflow Tests ==========
 
 TEST_F(IntegrationHeuristicPlugin, CompleteHandleLifecycleWithGoodPlugin)
 {
     const auto rm = HeuristicPluginResourceManager::create();
     ASSERT_NE(rm, nullptr);
 
-    // Should have loaded test plugins
     const auto policyInfos = rm->getHeuristicPolicyInfos();
     ASSERT_FALSE(policyInfos.empty());
 
@@ -130,11 +120,9 @@ TEST_F(IntegrationHeuristicPlugin, CompleteHandleLifecycleWithGoodPlugin)
     ASSERT_NE(plugin, nullptr);
     ASSERT_NE(handle, nullptr);
 
-    // Verify plugin metadata is available
     EXPECT_FALSE(plugin->version().empty());
 }
 
-// ========== Basic Operation Tests ==========
 // Note: Basic individual operations (createHandle, createPolicyDescriptor, setEngineIds,
 // setSerializedGraph, finalize, getSortedEngineIds) are tested in IntegrationHeuristicPluginLoadedGood
 // fixture with focused assertions. Tests here focus on resource manager integration.
@@ -156,27 +144,6 @@ TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesOnHandle)
     hipdnnHeuristicHandle_t handle = rm->getHeuristicHandleForPolicyId(goodPolicyId);
     ASSERT_NE(handle, nullptr);
 
-    // Create device properties
-    hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT props;
-    props.device_id = 0;
-    props.multi_processor_count = 120;
-    props.total_global_mem = 16ULL * 1024 * 1024 * 1024; // 16 GB
-    props.architecture_name = "gfx90a";
-
-    // Serialize
-    const auto serialized = serializeDeviceProperties(props);
-    const hipdnnPluginConstData_t devicePropsData = wrapSerializedDeviceProperties(serialized);
-
-    // Set on handle (should not throw)
-    EXPECT_NO_THROW(plugin->setDeviceProperties(handle, &devicePropsData));
-}
-
-TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesOnAllHandles)
-{
-    const auto rm = HeuristicPluginResourceManager::create();
-    ASSERT_NE(rm, nullptr);
-
-    // Create device properties
     hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT props;
     props.device_id = 0;
     props.multi_processor_count = 120;
@@ -186,7 +153,23 @@ TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesOnAllHandles)
     const auto serialized = serializeDeviceProperties(props);
     const hipdnnPluginConstData_t devicePropsData = wrapSerializedDeviceProperties(serialized);
 
-    // Set on all handles via resource manager
+    EXPECT_NO_THROW(plugin->setDeviceProperties(handle, &devicePropsData));
+}
+
+TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesOnAllHandles)
+{
+    const auto rm = HeuristicPluginResourceManager::create();
+    ASSERT_NE(rm, nullptr);
+
+    hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT props;
+    props.device_id = 0;
+    props.multi_processor_count = 120;
+    props.total_global_mem = 16ULL * 1024 * 1024 * 1024;
+    props.architecture_name = "gfx90a";
+
+    const auto serialized = serializeDeviceProperties(props);
+    const hipdnnPluginConstData_t devicePropsData = wrapSerializedDeviceProperties(serialized);
+
     EXPECT_NO_THROW(rm->setDevicePropertiesOnAllHandles(&devicePropsData));
 }
 
@@ -207,7 +190,6 @@ TEST_F(IntegrationHeuristicPlugin, CompleteWorkflowWithDevicePropertiesAndFinali
     hipdnnHeuristicHandle_t handle = rm->getHeuristicHandleForPolicyId(goodPolicyId);
     ASSERT_NE(handle, nullptr);
 
-    // Set device properties on handle
     hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT props;
     props.device_id = 0;
     props.multi_processor_count = 120;
@@ -218,30 +200,24 @@ TEST_F(IntegrationHeuristicPlugin, CompleteWorkflowWithDevicePropertiesAndFinali
     const hipdnnPluginConstData_t devicePropsData = wrapSerializedDeviceProperties(serialized);
     plugin->setDeviceProperties(handle, &devicePropsData);
 
-    // Create policy descriptor (RAII so destroy runs even on ASSERT_* abort)
     const auto descGuard
         = makeScopedPolicyDescriptor(*plugin, plugin->createPolicyDescriptor(handle, goodPolicyId));
     ASSERT_NE(descGuard.get(), nullptr);
 
-    // Set engine IDs
     const std::vector<int64_t> engineIds = {1000, 2000, 3000};
     plugin->setEngineIds(descGuard.get(), engineIds.data(), engineIds.size());
 
-    // Set serialized graph
     const std::vector<uint8_t> graphBytes = {10, 20, 30};
     hipdnnPluginConstData_t serializedGraph;
     serializedGraph.ptr = graphBytes.data();
     serializedGraph.size = graphBytes.size();
     plugin->setSerializedGraph(descGuard.get(), &serializedGraph);
 
-    // Finalize
     plugin->finalize(descGuard.get());
 
-    // Get results
     const auto sortedIds = plugin->getSortedEngineIds(descGuard.get());
 }
 
-// ========== Plugin Metadata Coverage ==========
 // Note: Plugin metadata queries (name, version, API version, policy ID) are tested
 // in IntegrationHeuristicPluginLoadedGood fixture with more specific assertions
 
@@ -259,12 +235,9 @@ TEST_F(IntegrationHeuristicPlugin, GetPluginTypeFromLoadedPlugin)
     const HeuristicPlugin* plugin = rm->getPluginForPolicyId(goodPolicyId);
     ASSERT_NE(plugin, nullptr);
 
-    // Heuristic plugins report HEURISTIC type
     const auto pluginType = plugin->type();
     EXPECT_EQ(pluginType, HIPDNN_PLUGIN_TYPE_HEURISTIC);
 }
-
-// ========== Resource Manager Enumeration Coverage ==========
 
 TEST_F(IntegrationHeuristicPlugin, GetLoadedPluginFilesReturnsCorrectCount)
 {
@@ -276,7 +249,6 @@ TEST_F(IntegrationHeuristicPlugin, GetLoadedPluginFilesReturnsCorrectCount)
 
     rm->getLoadedPluginFiles(&numPlugins, nullptr, &maxStringLen);
 
-    // Should have at least the test plugins
     EXPECT_GT(numPlugins, 0u);
 }
 
@@ -290,8 +262,6 @@ TEST_F(IntegrationHeuristicPlugin, ToStringContainsPluginInformation)
     EXPECT_NE(str.find("HeuristicPluginResourceManager"), std::string::npos);
     EXPECT_NE(str.find("Loaded plugins:"), std::string::npos);
 }
-
-// ========== Multiple Descriptors Per Handle ==========
 
 TEST_F(IntegrationHeuristicPlugin, MultipleDescriptorsFromSameHandle)
 {
@@ -310,8 +280,6 @@ TEST_F(IntegrationHeuristicPlugin, MultipleDescriptorsFromSameHandle)
     hipdnnHeuristicHandle_t handle = rm->getHeuristicHandleForPolicyId(policyId);
     ASSERT_NE(handle, nullptr);
 
-    // Create multiple descriptors from the same handle (RAII-wrapped so any
-    // assertion abort below still releases them).
     const auto desc1
         = makeScopedPolicyDescriptor(*plugin, plugin->createPolicyDescriptor(handle, policyId));
     const auto desc2
@@ -327,26 +295,17 @@ TEST_F(IntegrationHeuristicPlugin, MultipleDescriptorsFromSameHandle)
     // but real plugins should return distinct descriptors. We just verify they're created.
 }
 
-// ========== Error Path Tests ==========
-// These tests exercise error handling and edge cases
-
-// ========== Error Path: Device Properties Exceptions ==========
-
 TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesHandlesPluginFailures)
 {
     const auto rm = HeuristicPluginResourceManager::create();
     ASSERT_NE(rm, nullptr);
 
-    // Create invalid device properties (empty buffer)
     hipdnnPluginConstData_t invalidProps;
     invalidProps.ptr = nullptr;
     invalidProps.size = 0;
 
-    // Should not throw even if some plugins fail - logs warning and continues
     EXPECT_NO_THROW(rm->setDevicePropertiesOnAllHandles(&invalidProps));
 }
-
-// ========== Error Path: Missing Optional Functions ==========
 
 TEST_F(IntegrationHeuristicPlugin, SetPluginLogLevelHandlesMissingOptionalFunction)
 {
@@ -356,11 +315,8 @@ TEST_F(IntegrationHeuristicPlugin, SetPluginLogLevelHandlesMissingOptionalFuncti
     const auto policyInfos = rm->getHeuristicPolicyInfos();
     ASSERT_FALSE(policyInfos.empty());
 
-    // setPluginLogLevel should not throw even if optional function is missing
     EXPECT_NO_THROW(rm->setPluginLogLevel(HIPDNN_SEV_INFO));
 }
-
-// ========== Error Path: Empty Engine IDs ==========
 
 TEST_F(IntegrationHeuristicPlugin, FinalizeWithEmptyEngineIdsSucceeds)
 {
@@ -383,15 +339,11 @@ TEST_F(IntegrationHeuristicPlugin, FinalizeWithEmptyEngineIdsSucceeds)
         = makeScopedPolicyDescriptor(*plugin, plugin->createPolicyDescriptor(handle, goodPolicyId));
     ASSERT_NE(descGuard.get(), nullptr);
 
-    // Don't set any engine IDs - just finalize
     plugin->finalize(descGuard.get());
 
-    // Get sorted IDs (should be empty)
     const auto sortedIds = plugin->getSortedEngineIds(descGuard.get());
     EXPECT_TRUE(sortedIds.empty());
 }
-
-// ========== Error Path: Multiple Policy Lookups (Same Handle/Plugin Reuse) ==========
 
 TEST_F(IntegrationHeuristicPlugin, MultipleGetHandleCallsReturnSameHandle)
 {
@@ -405,7 +357,6 @@ TEST_F(IntegrationHeuristicPlugin, MultipleGetHandleCallsReturnSameHandle)
     // unordered_map iteration order behind getHeuristicPolicyInfos().
     const auto policyId = hipdnn_data_sdk::utilities::policyNameToId("TestGoodHeuristicPolicy");
 
-    // Multiple calls should return the same handle (cached)
     auto handle1 = rm->getHeuristicHandleForPolicyId(policyId);
     auto handle2 = rm->getHeuristicHandleForPolicyId(policyId);
 
@@ -425,7 +376,6 @@ TEST_F(IntegrationHeuristicPlugin, MultipleGetPluginCallsReturnSamePlugin)
     // unordered_map iteration order behind getHeuristicPolicyInfos().
     const auto policyId = hipdnn_data_sdk::utilities::policyNameToId("TestGoodHeuristicPolicy");
 
-    // Multiple calls should return the same plugin pointer
     const HeuristicPlugin* plugin1 = rm->getPluginForPolicyId(policyId);
     const HeuristicPlugin* plugin2 = rm->getPluginForPolicyId(policyId);
 
@@ -433,11 +383,8 @@ TEST_F(IntegrationHeuristicPlugin, MultipleGetPluginCallsReturnSamePlugin)
     EXPECT_NE(plugin1, nullptr);
 }
 
-// ========== Error Path: No plugins loaded scenario ==========
-
 TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesWithNoPluginsLoaded)
 {
-    // Create RM with no plugins
     HeuristicPluginResourceManager::setHeuristicPluginPaths({}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
 
     const auto rm = HeuristicPluginResourceManager::create();
@@ -452,13 +399,8 @@ TEST_F(IntegrationHeuristicPlugin, SetDevicePropertiesWithNoPluginsLoaded)
     const auto serialized = serializeDeviceProperties(props);
     const hipdnnPluginConstData_t devicePropsData = wrapSerializedDeviceProperties(serialized);
 
-    // Should not throw when no plugins loaded
     EXPECT_NO_THROW(rm->setDevicePropertiesOnAllHandles(&devicePropsData));
 }
-
-// ====================================================================================
-// IntegrationHeuristicPluginLoadedGood: direct construction of the good test plugin
-// ====================================================================================
 
 class IntegrationHeuristicPluginLoadedGood : public ::testing::Test
 {
@@ -537,27 +479,20 @@ TEST_F(IntegrationHeuristicPluginLoadedGood, LoadedPluginCanGetSortedEngineIds)
     std::vector<int64_t> sortedIds;
     ASSERT_NO_THROW({ sortedIds = plugin().getSortedEngineIds(descGuard.get()); });
 
-    // Good plugin reverses the order
     EXPECT_EQ(sortedIds.size(), inputIds.size());
     EXPECT_EQ(sortedIds, std::vector<int64_t>({5, 4, 3, 2, 1}));
 }
 
 TEST_F(IntegrationHeuristicPluginLoadedGood, RealPluginCachesPolicyIds)
 {
-    // First call - IDs are queried from the plugin
     const auto ids1 = plugin().getAllPolicyIds();
     ASSERT_EQ(ids1.size(), 1u);
     const auto expectedId = hipdnn_data_sdk::utilities::policyNameToId("TestGoodHeuristicPolicy");
     EXPECT_EQ(ids1.front(), expectedId);
 
-    // Second call should return the cached vector
     const auto ids2 = plugin().getAllPolicyIds();
     EXPECT_EQ(ids2, ids1);
 }
-
-// ====================================================================================
-// IntegrationHeuristicPluginLoadedNoOptional: plugin missing optional symbols
-// ====================================================================================
 
 class IntegrationHeuristicPluginLoadedNoOptional : public ::testing::Test
 {
@@ -589,12 +524,10 @@ private:
 
 TEST_F(IntegrationHeuristicPluginLoadedNoOptional, PluginWithoutOptionalPolicyNameHasName)
 {
-    // hipdnnPluginGetName is required
     const auto name = plugin().name();
     EXPECT_FALSE(name.empty());
     EXPECT_EQ(name, "TestNoOptionalHeuristicPlugin");
 
-    // Each policy has a non-empty name
     for(const int64_t policyId : plugin().getAllPolicyIds())
     {
         EXPECT_FALSE(plugin().getPolicyName(policyId).empty());
@@ -603,15 +536,12 @@ TEST_F(IntegrationHeuristicPluginLoadedNoOptional, PluginWithoutOptionalPolicyNa
 
 TEST_F(IntegrationHeuristicPluginLoadedNoOptional, PluginWithoutOptionalSetLogLevelSucceeds)
 {
-    // Plugin doesn't implement hipdnnHeuristicSetLogLevel
-    // Should return SUCCESS without calling the function
     const auto status = plugin().setLogLevel(HIPDNN_SEV_INFO);
     EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
 }
 
 TEST_F(IntegrationHeuristicPluginLoadedNoOptional, PluginWithoutOptionalCanStillExecuteWorkflow)
 {
-    // Full workflow should work despite missing optional functions
     const auto handleGuard = makeScopedHandle(plugin(), plugin().createHandle());
     ASSERT_NE(handleGuard.get(), nullptr);
 
@@ -636,16 +566,12 @@ TEST_F(IntegrationHeuristicPluginLoadedNoOptional, PluginWithoutOptionalCanStill
     const bool applied = plugin().finalizeWithHost(descGuard.get(), &host);
     EXPECT_EQ(calls, 0);
     EXPECT_EQ(plugin().getEngineConfig(descGuard.get(), inputIds.front()), nullptr);
-    EXPECT_FALSE(applied); // This plugin declines to apply
+    EXPECT_FALSE(applied);
 
     const auto sortedIds = plugin().getSortedEngineIds(descGuard.get());
-    EXPECT_TRUE(sortedIds.empty()); // Returns empty list
+    EXPECT_TRUE(sortedIds.empty());
 }
 
-// ====================================================================================
-// IntegrationHeuristicPluginIncomplete: plugin missing required symbols is rejected
-// ====================================================================================
-//
 // This fixture cannot pre-load the plugin in SetUp because construction is expected
 // to throw. Each test loads the SharedLibrary and attempts construction in its body.
 
@@ -666,7 +592,6 @@ TEST_F(IntegrationHeuristicPluginIncomplete, LoadIncompletePluginThrowsException
 
     SharedLibrary lib(pluginPath);
 
-    // Loading should fail during symbol resolution
     EXPECT_THROW(
         {
             try
@@ -675,7 +600,6 @@ TEST_F(IntegrationHeuristicPluginIncomplete, LoadIncompletePluginThrowsException
             }
             catch(const HipdnnException& e)
             {
-                // Verify the exception contains expected error details
                 const std::string errorMsg(e.what());
                 EXPECT_NE(errorMsg.find("HEURISTIC PLUGIN ABI INCOMPLETE"), std::string::npos);
                 EXPECT_NE(errorMsg.find("Missing required symbol"), std::string::npos);
@@ -714,7 +638,6 @@ TEST_F(IntegrationHeuristicPluginIncomplete, IncompletePluginExceptionContainsSy
             catch(const HipdnnException& e)
             {
                 const std::string errorMsg(e.what());
-                // Should mention one of the missing required symbols
                 const bool hasPluginNameError
                     = errorMsg.find("hipdnnPluginGetName") != std::string::npos;
                 const bool hasFinalizeError

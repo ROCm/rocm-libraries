@@ -129,13 +129,11 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdRoundTripViaCApi)
     result = liftedGraph->fromBackendDescriptor(rawDesc);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types and name
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_name(), "LiftingSdpaBwdGraph");
 
-    // Verify tensors by UID — 9 required tensors
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 9u) << "Expected 9 tensors in lifted SDPA backward graph";
 
@@ -182,7 +180,6 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdRoundTripViaCApi)
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_DV_UID]->get_stride(),
               toVec(K_SDPA_BWD_TENSOR_DV_STRIDES));
 
-    // Verify the lifted graph has 1 SDPA backward operation node with the correct name
     auto& subNodes = liftedGraph->getSubNodes();
     // NOLINTNEXTLINE(readability-implicit-bool-conversion)
     ASSERT_EQ(subNodes.size(), 1u) << "Expected 1 operation node in lifted graph";
@@ -231,13 +228,11 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdTensorSharingPreserved)
     auto* sdpaNode = dynamic_cast<SdpaBwdNode*>(subNodes[0].get());
     ASSERT_NE(sdpaNode, nullptr);
 
-    // Verify the tensor scale is restored and shared with the tensor map.
     ASSERT_NE(sdpaNode->attributes.get_attn_scale(), nullptr);
     EXPECT_EQ(sdpaNode->attributes.get_attn_scale()->get_uid(), K_SDPA_BWD_TENSOR_SCALE_UID);
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_SCALE_UID].get(),
               sdpaNode->attributes.get_attn_scale().get());
     EXPECT_FALSE(sdpaNode->attributes.attn_scale_value.has_value());
-    // Verify UIDs on node attributes
     EXPECT_EQ(sdpaNode->attributes.get_q()->get_uid(), K_SDPA_BWD_TENSOR_Q_UID);
     EXPECT_EQ(sdpaNode->attributes.get_k()->get_uid(), K_SDPA_BWD_TENSOR_K_UID);
     EXPECT_EQ(sdpaNode->attributes.get_v()->get_uid(), K_SDPA_BWD_TENSOR_V_UID);
@@ -248,7 +243,6 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdTensorSharingPreserved)
     EXPECT_EQ(sdpaNode->attributes.get_dk()->get_uid(), K_SDPA_BWD_TENSOR_DK_UID);
     EXPECT_EQ(sdpaNode->attributes.get_dv()->get_uid(), K_SDPA_BWD_TENSOR_DV_UID);
 
-    // Verify the node references the same tensor objects as the tensor map
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_Q_UID].get(), sdpaNode->attributes.get_q().get());
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_K_UID].get(), sdpaNode->attributes.get_k().get());
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_V_UID].get(), sdpaNode->attributes.get_v().get());
@@ -360,7 +354,6 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdWithCompatibleOptionalAttributesViaCApi
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 18u) << "Expected 9 required + 9 compatible optional tensors";
 
-    // Verify all optional tensor UIDs are present and their properties match.
     const auto scalarDims = toVec(K_SDPA_BWD_TENSOR_SCALAR_DIMS);
     const auto scalarStrides = toVec(K_SDPA_BWD_TENSOR_SCALAR_STRIDES);
     const auto seqLenDims = toVec(K_SDPA_BWD_TENSOR_SEQ_LEN_DIMS);
@@ -422,7 +415,6 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdWithCompatibleOptionalAttributesViaCApi
               toVec(K_SDPA_BWD_TENSOR_DBIAS_STRIDES));
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_DBIAS_UID]->get_data_type(), DataType::FLOAT);
 
-    // Verify node attributes on the lifted SdpaBwdNode
     auto& liftedNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(liftedNodes.size(), 1u);
     auto* liftedNode = dynamic_cast<SdpaBwdNode*>(liftedNodes[0].get());
@@ -481,7 +473,6 @@ TEST_F(IntegrationSdpaBwdLifting, AutoAssignedUidsPreservedInRoundTrip)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Create tensors WITHOUT explicit UIDs
     const auto q = std::make_shared<TensorAttributes>();
     q->set_name("Q").set_data_type(DataType::FLOAT);
     q->set_dim(toVec(K_SDPA_BWD_TENSOR_Q_DIMS)).set_stride(toVec(K_SDPA_BWD_TENSOR_Q_STRIDES));
@@ -538,7 +529,6 @@ TEST_F(IntegrationSdpaBwdLifting, AutoAssignedUidsPreservedInRoundTrip)
     }
     EXPECT_EQ(uids.size(), 9u) << "Auto-assigned tensor UIDs are not unique";
 
-    // Verify the node references resolve to tensors in the map
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
     auto* sdpaNode = dynamic_cast<SdpaBwdNode*>(subNodes[0].get());
@@ -565,7 +555,6 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdLiftWithoutFinalization)
     auto result = originalGraph->validate();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Serialize to binary via the frontend
     auto [data, serErr] = originalGraph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     ASSERT_FALSE(data.empty());
@@ -579,19 +568,16 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdLiftWithoutFinalization)
     result = liftedGraph->fromBackendDescriptor(graphDesc.get());
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 SDPA backward operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* sdpaNode = dynamic_cast<SdpaBwdNode*>(subNodes[0].get());
     ASSERT_NE(sdpaNode, nullptr) << "Expected a SdpaBwdNode";
 
-    // Verify tensor dims survive the serialization round-trip
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 9u);
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_Q_UID]->get_dim(), toVec(K_SDPA_BWD_TENSOR_Q_DIMS));
@@ -619,13 +605,11 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdDeserializeViaBackendWithHandle)
     result = liftedGraph->deserialize(_handle, data);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types and name
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_name(), "LiftingSdpaBwdGraph");
 
-    // Verify 9 required tensors
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 9u);
 
@@ -635,7 +619,6 @@ TEST_F(IntegrationSdpaBwdLifting, SdpaBwdDeserializeViaBackendWithHandle)
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_DK_UID]->get_dim(), toVec(K_SDPA_BWD_TENSOR_DK_DIMS));
     EXPECT_EQ(tensorMap[K_SDPA_BWD_TENSOR_DV_UID]->get_dim(), toVec(K_SDPA_BWD_TENSOR_DV_DIMS));
 
-    // Verify the node is an SdpaBwdNode with the correct operation name
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
     auto* sdpaNode = dynamic_cast<SdpaBwdNode*>(subNodes[0].get());
@@ -654,24 +637,20 @@ TEST_F(IntegrationSdpaBwdLifting, JsonRoundTripWithHandle)
     auto result = originalGraph->validate();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Serialize to JSON (auto-lowers internally)
     std::string jsonData;
     result = originalGraph->serialize(jsonData);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     ASSERT_FALSE(jsonData.empty());
 
-    // Deserialize from JSON with handle
     const auto liftedGraph = std::make_shared<TestableGraph>();
     result = liftedGraph->deserialize(_handle, jsonData);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types and name
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_name(), "LiftingSdpaBwdGraph");
 
-    // Verify tensors by UID — 9 required tensors
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 9u) << "Expected 9 tensors in lifted SDPA backward graph";
 
@@ -730,7 +709,6 @@ TEST_F(IntegrationSdpaBwdLifting, JsonRoundTripWithHandle)
                                       toVec(K_SDPA_BWD_TENSOR_DV_STRIDES),
                                       DataType::FLOAT);
 
-    // Verify the lifted graph has 1 SDPA backward operation node with the correct name
     auto& subNodes = liftedGraph->getSubNodes();
     // NOLINTNEXTLINE(readability-implicit-bool-conversion)
     ASSERT_EQ(subNodes.size(), 1u) << "Expected 1 operation node in lifted graph";

@@ -29,10 +29,6 @@ using namespace hipdnn_tests::constants;
 using hipdnn_backend::test_utilities::verifyTensorDescriptor;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// {{ op.class_name }}::fromNode() Tests
-// =============================================================================
-
 class Test{{ op.name }}OperationFromNode : public ::testing::Test
 {
 protected:
@@ -130,12 +126,9 @@ TEST_F(Test{{ op.name }}OperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -144,7 +137,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, NodeFactoryDelegatesCorrectly)
     auto desc = std::static_pointer_cast<{{ op.class_name }}>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
 {% for tf in op.tensor_fields %}
 {% set uid_const = op.tensor_const_prefix ~ "TENSOR_" ~ (tf.name | upper) ~ "_UID" %}
     EXPECT_EQ(desc->getData().{{ tf.uid_field }}, {{ uid_const }});
@@ -496,11 +488,9 @@ TEST_F(Test{{ op.name }}OperationFromNode, SucceedsWithOnlyRequiredTensors)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensor getters are non-null
 {% for tf in op.required_tensor_fields %}
     EXPECT_NE(desc->{{ tf.getter_name }}(), nullptr);
 {% endfor %}
-    // Optional tensor getters are null
 {% for tf in op.optional_tensor_fields %}
     EXPECT_EQ(desc->{{ tf.getter_name }}(), nullptr);
 {% endfor %}
@@ -655,7 +645,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
     auto desc = {{ op.class_name }}::fromNode(node, _tensorMap);
 
 {% for vf in op.vector_fields %}
-    // Verify {{ vf.name }}
 {% set fv = op.test_data.field_values.get(vf.name, [1, 1]) %}
     std::vector<int64_t> {{ vf.camel_name }}({{ fv | length }});
     int64_t {{ vf.camel_name }}Count = 0;
@@ -670,7 +659,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
 
 {% endfor %}
 {% if op.has_compute_data_type %}
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
@@ -679,7 +667,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
 
 {% endif %}
 {% for cf in op.mode_fields %}
-    // Verify {{ cf.name }}
     {{ cf.test_c_type }} {{ cf.camel_name }} = {};
     int64_t {{ cf.camel_name }}Count = 0;
     desc->getAttribute(
@@ -690,7 +677,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
 {% for tf in op.required_tensor_fields %}
 {% if op.test_data.tensor_configs.get(tf.name) %}
 {% set tc = op.test_data.tensor_configs.get(tf.name) %}
-    // Verify {{ tf.name }} tensor
     hipdnn_backend::ScopedDescriptor {{ tf.camel_name }}Scoped;
     int64_t {{ tf.camel_name }}Count = 0;
     desc->getAttribute({{ op.operation_attr_prefix }}_{{ tf.attr_suffix }},
@@ -706,7 +692,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
                            {{ '{' }}{{ tc.strides | join(', ') }}{{ '}' }});
 
 {% else %}
-    // Verify {{ tf.name }} tensor
     hipdnn_backend::ScopedDescriptor {{ tf.camel_name }}Scoped;
     int64_t {{ tf.camel_name }}Count = 0;
     desc->getAttribute({{ op.operation_attr_prefix }}_{{ tf.attr_suffix }},
@@ -725,7 +710,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
 {% for tf in op.optional_tensor_fields %}
 {% if op.test_data.tensor_configs.get(tf.name) %}
 {% set tc = op.test_data.tensor_configs.get(tf.name) %}
-    // Verify {{ tf.name }} tensor (optional)
     hipdnn_backend::ScopedDescriptor {{ tf.camel_name }}Scoped;
     int64_t {{ tf.camel_name }}Count = 0;
     desc->getAttribute({{ op.operation_attr_prefix }}_{{ tf.attr_suffix }},
@@ -741,7 +725,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
                            {{ '{' }}{{ tc.strides | join(', ') }}{{ '}' }});
 
 {% else %}
-    // Verify {{ tf.name }} tensor (optional)
     hipdnn_backend::ScopedDescriptor {{ tf.camel_name }}Scoped;
     int64_t {{ tf.camel_name }}Count = 0;
     desc->getAttribute({{ op.operation_attr_prefix }}_{{ tf.attr_suffix }},
@@ -758,7 +741,6 @@ TEST_F(Test{{ op.name }}OperationFromNode, GetAttributeWorksAfterFromNode)
 {% endif %}
 {% endfor %}
 {% if op.operation_type_enum %}
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

@@ -22,20 +22,12 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_data_sdk::types;
 using hipdnn_test_sdk::detail::safeTestTypeCast;
 
-// ---------------------------------------------------------------------------
-// TypePair helper for TYPED_TEST
-// ---------------------------------------------------------------------------
-
 template <typename T1, typename T2>
 struct TypePair
 {
     using First = T1;
     using Second = T2;
 };
-
-// ---------------------------------------------------------------------------
-// Fp64 precision unit tests
-// ---------------------------------------------------------------------------
 
 TEST(TestCpuFpReferenceSdpaFp64, SanityCheck)
 {
@@ -123,7 +115,6 @@ TEST(TestCpuFpReferenceSdpaFp64, DefaultScaleIsOne)
 
 TEST(TestCpuFpReferenceSdpaFp64, CustomScale)
 {
-    // Verify that an explicit attnScaleValue overrides the default of 1.0.
     const int64_t headDim = 4;
 
     Tensor<double> q({1, 1, 1, headDim});
@@ -141,13 +132,9 @@ TEST(TestCpuFpReferenceSdpaFp64, CustomScale)
     v.setHostValue(1.0, 0, 0, 0, 0);
     v.setHostValue(2.0, 0, 0, 1, 0);
 
-    CpuFpReferenceSdpa::forward(q, k, v, oDefault); // default scale = 1.0
+    CpuFpReferenceSdpa::forward(q, k, v, oDefault);
     CpuFpReferenceSdpa::forward(
-        q,
-        k,
-        v,
-        oCustom,
-        SdpaFwdOptions<float>{}.setScale(std::optional<float>{2.0f})); // custom scale = 2.0
+        q, k, v, oCustom, SdpaFwdOptions<float>{}.setScale(std::optional<float>{2.0f}));
 
     // Expected with custom scale = 2.0: S[0]=2, S[1]=0
     const float customScale = 2.0f;
@@ -159,7 +146,6 @@ TEST(TestCpuFpReferenceSdpaFp64, CustomScale)
 
     EXPECT_NEAR(oCustom.getHostValue(0, 0, 0, 0), expectedCustom, 1e-5);
 
-    // Custom scale result must differ from default scale result
     EXPECT_NE(oDefault.getHostValue(0, 0, 0, 0), oCustom.getHostValue(0, 0, 0, 0));
 }
 
@@ -781,8 +767,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LeftBoundKeepsLKeysIncludingDiagonalLikeCudnn)
 
 TEST(TestCpuFpReferenceSdpaFp64, CausalMaskFutureTokensHaveNoEffect)
 {
-    // Verify the causal property: changing V values at masked (future) kv positions
-    // produces identical output, since those positions contribute zero probability.
     // [B=1, H=1, Sq=2, Skv=3, D=2, Dv=2]
     // causalMask=true: sq=0 sees kv=0 only; sq=1 sees kv=0,1; kv=2 is always masked.
 
@@ -799,7 +783,6 @@ TEST(TestCpuFpReferenceSdpaFp64, CausalMaskFutureTokensHaveNoEffect)
     vBase.fillWithValue(1.0);
     vAlt.fillWithValue(1.0);
 
-    // Make the always-masked kv=2 position very different in vAlt
     vAlt.setHostValue(999.0, 0, 0, 2, 0);
     vAlt.setHostValue(999.0, 0, 0, 2, 1);
 
@@ -809,7 +792,6 @@ TEST(TestCpuFpReferenceSdpaFp64, CausalMaskFutureTokensHaveNoEffect)
     CpuFpReferenceSdpa::forward(
         q, k, vAlt, oAlt, SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
 
-    // Outputs must be identical since kv=2 is always masked out
     const double tol = 1e-6;
     for(int64_t sq = 0; sq < 2; ++sq)
     {
@@ -821,10 +803,6 @@ TEST(TestCpuFpReferenceSdpaFp64, CausalMaskFutureTokensHaveNoEffect)
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Multi-type smoke test
-// ---------------------------------------------------------------------------
 
 using TypesSdpaFwd
     = ::testing::Types<TypePair<float, float>, TypePair<half, float>, TypePair<bfloat16, float>>;
@@ -840,7 +818,6 @@ TYPED_TEST(CpuFpReferenceSdpaFwd, BasicFwd)
 {
     using InT = typename TypeParam::First;
 
-    // Uniform Q/K/V: all dot products are equal → uniform softmax → O = V_val
     Tensor<InT> q({1, 2, 4, 8});
     Tensor<InT> k({1, 2, 4, 8});
     Tensor<InT> v({1, 2, 4, 8});
@@ -862,14 +839,8 @@ TYPED_TEST(CpuFpReferenceSdpaFwd, BasicFwd)
     EXPECT_NEAR(static_cast<float>(o.getHostValue(0, 1, 3, 7)), vVal, tol);
 }
 
-// ---------------------------------------------------------------------------
-// LSE (Log-Sum-Exp) Output Tests
-// ---------------------------------------------------------------------------
-
 TEST(TestCpuFpReferenceSdpaFp64, LseOutputMatchesFormula)
 {
-    // Small controlled input: [B=1, H=1, Sq=2, Skv=2, D=2, Dv=2]
-    // Use one-hot Q/K for known scores, then verify LSE = maxVal + log(sumExp)
 
     Tensor<double> q({1, 1, 2, 2});
     Tensor<double> k({1, 1, 2, 2});
@@ -880,11 +851,9 @@ TEST(TestCpuFpReferenceSdpaFp64, LseOutputMatchesFormula)
     q.fillWithValue(0.0);
     k.fillWithValue(0.0);
 
-    // One-hot pattern: Q[0,0,0,:] = [1,0], Q[0,0,1,:] = [0,1]
     q.setHostValue(1.0, 0, 0, 0, 0);
     q.setHostValue(1.0, 0, 0, 1, 1);
 
-    // K[0,0,0,:] = [1,0], K[0,0,1,:] = [0,1]
     k.setHostValue(1.0, 0, 0, 0, 0);
     k.setHostValue(1.0, 0, 0, 1, 1);
 
@@ -897,17 +866,14 @@ TEST(TestCpuFpReferenceSdpaFp64, LseOutputMatchesFormula)
     CpuFpReferenceSdpa::forward<double, double, double, double, double>(
         q, k, v, o, SdpaFwdOptions<double>{}.setMask(noMask).setLse(&lse));
 
-    // Manually compute expected LSE
     const float scale = 1.0f; // no attention scale given
 
-    // For sq=0: dot products are [1,0] → scores = [scale, 0]
     const float maxVal0 = scale;
     const float sumExp0 = std::exp(scale - maxVal0) + std::exp(0.0f - maxVal0);
     const float expectedLse0 = maxVal0 + std::log(sumExp0);
 
     EXPECT_NEAR(lse.getHostValue(0, 0, 0, 0), expectedLse0, 1e-5f);
 
-    // For sq=1: dot products are [0,1] → scores = [0, scale]
     const float maxVal1 = scale;
     const float sumExp1 = std::exp(0.0f - maxVal1) + std::exp(scale - maxVal1);
     const float expectedLse1 = maxVal1 + std::log(sumExp1);
@@ -917,7 +883,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LseOutputMatchesFormula)
 
 TYPED_TEST(CpuFpReferenceSdpaFwd, LseAlwaysFloatType)
 {
-    // Verify: LSE is always float, even when inputs are half/bfloat16
     using InT = typename TypeParam::First;
 
     Tensor<InT> q({1, 2, 4, 8});
@@ -933,7 +898,6 @@ TYPED_TEST(CpuFpReferenceSdpaFwd, LseAlwaysFloatType)
     const hipdnn_data_sdk::utilities::TensorBase<float>* noMask = nullptr;
     CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setLse(&lse));
 
-    // LSE values should be reasonable (not NaN, not inf for non-masked rows)
     for(int b = 0; b < 1; ++b)
     {
         for(int h = 0; h < 2; ++h)
@@ -942,7 +906,6 @@ TYPED_TEST(CpuFpReferenceSdpaFwd, LseAlwaysFloatType)
             {
                 const float lseVal = lse.getHostValue(b, h, sq, 0);
                 EXPECT_FALSE(std::isnan(lseVal)) << "NaN at [" << b << "," << h << "," << sq << "]";
-                // LSE typically in range [-10, 10] for random inputs with default scale
                 EXPECT_GT(lseVal, -20.0f)
                     << "Unexpectedly small LSE at [" << b << "," << h << "," << sq << "]";
                 EXPECT_LT(lseVal, 20.0f)
@@ -954,7 +917,6 @@ TYPED_TEST(CpuFpReferenceSdpaFwd, LseAlwaysFloatType)
 
 TEST(TestCpuFpReferenceSdpaFp64, LseWithMultipleBatchHeads)
 {
-    // Verify: LSE computed correctly for B > 1, H > 1
 
     Tensor<double> q({2, 4, 16, 32});
     Tensor<double> k({2, 4, 16, 32});
@@ -970,7 +932,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithMultipleBatchHeads)
     CpuFpReferenceSdpa::forward<double, double, double, double, double>(
         q, k, v, o, SdpaFwdOptions<double>{}.setMask(noMask).setLse(&lse));
 
-    // Verify all LSE values are reasonable (no NaN, finite)
     for(int b = 0; b < 2; ++b)
     {
         for(int h = 0; h < 4; ++h)
@@ -1021,8 +982,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithCausalMask)
 
 TEST(TestCpuFpReferenceSdpaFp64, LseWithFullyMaskedRow)
 {
-    // Edge case: All scores masked to -inf
-    // LSE should be -inf (mathematically correct: log(0) = -inf)
 
     Tensor<double> q({1, 1, 2, 2});
     Tensor<double> k({1, 1, 2, 2});
@@ -1034,11 +993,9 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithFullyMaskedRow)
     k.fillWithValue(1.0);
     v.fillWithValue(1.0);
 
-    // Create additive mask that blocks ALL positions for sq=0
     Tensor<float> mask({2, 2});
     mask.fillWithValue(-std::numeric_limits<float>::infinity());
 
-    // But allow sq=1 to see all positions
     mask.setHostValue(0.0f, 1, 0);
     mask.setHostValue(0.0f, 1, 1);
 
@@ -1052,14 +1009,12 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithFullyMaskedRow)
     EXPECT_EQ(o.getHostValue(0, 0, 0, 0), 0.0);
     EXPECT_EQ(o.getHostValue(0, 0, 0, 1), 0.0);
 
-    // sq=1: normal → LSE finite
     const float lse1 = lse.getHostValue(0, 0, 1, 0);
     EXPECT_TRUE(std::isfinite(lse1)) << "LSE should be finite for normal row";
 }
 
 TEST(TestCpuFpReferenceSdpaFp64, LseWithAdditiveMask)
 {
-    // Verify: LSE accounts for additive mask contributions
 
     Tensor<double> q({1, 1, 2, 2});
     Tensor<double> k({1, 1, 2, 2});
@@ -1069,7 +1024,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithAdditiveMask)
     Tensor<float> lse1({1, 1, 2, 1});
     Tensor<float> lse2({1, 1, 2, 1});
 
-    // One-hot Q/K for predictable scores
     q.fillWithValue(0.0);
     k.fillWithValue(0.0);
     q.setHostValue(1.0, 0, 0, 0, 0);
@@ -1078,25 +1032,21 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithAdditiveMask)
     k.setHostValue(1.0, 0, 0, 1, 1);
     v.fillWithValue(1.0);
 
-    // Forward without mask
     const hipdnn_data_sdk::utilities::TensorBase<double>* noMask = nullptr;
     CpuFpReferenceSdpa::forward<double, double, double, double, double>(
         q, k, v, o1, SdpaFwdOptions<double>{}.setMask(noMask).setLse(&lse1));
 
-    // Forward with mask that suppresses one position
     Tensor<float> mask({2, 2});
     mask.fillWithValue(0.0f);
     mask.setHostValue(-1e4f, 0, 1); // Block skv=1 for sq=0
 
     CpuFpReferenceSdpa::forward(q, k, v, o2, SdpaFwdOptions<float>{}.setMask(&mask).setLse(&lse2));
 
-    // LSE should differ between masked and unmasked cases
     const float lseNomask = lse1.getHostValue(0, 0, 0, 0);
     const float lseWithmask = lse2.getHostValue(0, 0, 0, 0);
 
     EXPECT_NE(lseNomask, lseWithmask) << "LSE should change with additive mask";
 
-    // With mask blocking skv=1, LSE should be lower (fewer effective positions)
     EXPECT_LT(lseWithmask, lseNomask) << "LSE should decrease when positions are masked";
 }
 
@@ -1169,7 +1119,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LseMismatchedBatch)
 TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
 {
     // GQA: H=8, HkV=2 (headsPerKvHead = 4)
-    // Verify: LSE computed correctly despite K/V head sharing
 
     Tensor<double> q({1, 8, 16, 32});
     Tensor<double> k({1, 2, 16, 32});
@@ -1184,7 +1133,6 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
     const hipdnn_data_sdk::utilities::TensorBase<float>* noMask = nullptr;
     CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setLse(&lse));
 
-    // All LSE values should be reasonable
     for(int h = 0; h < 8; ++h)
     {
         for(int sq = 0; sq < 16; ++sq)
@@ -1196,23 +1144,16 @@ TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
         }
     }
 
-    // Different Q heads using same KV head should have different LSE
-    // (because Q differs, even though K/V are shared)
     const float lseH0 = lse.getHostValue(0, 0, 0, 0);
     const float lseH1 = lse.getHostValue(0, 1, 0, 0);
 
-    // With random Q, LSE should almost certainly differ
     EXPECT_NE(lseH0, lseH1) << "LSE should differ for different Q heads even with shared KV";
 }
 
-// ---------------------------------------------------------------------------
-// Backward pass tests
-//
 // These tests use Fp32 (unlike forward tests which use Fp64) because the GPU
 // backward kernels (AITER/Flash Attention) only support fp16/bf16 input/output
 // with fp32 internal compute precision. The CPU reference backward tests use
 // Fp32 to match the actual kernel compute precision.
-// ---------------------------------------------------------------------------
 
 TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardSanity)
 {
@@ -1259,13 +1200,10 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardSanity)
 
     dO.fillWithValue(1.0f);
 
-    // Forward pass
     CpuFpReferenceSdpa::forward(q, k, v, o);
 
-    // Backward pass
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    // Compute expected values
     const float scale = 1.0f; // no attention scale given
     const float eS = std::exp(scale);
     const float pH = eS / (eS + 1.0f);
@@ -1294,7 +1232,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardSanity)
 
 TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardMHA)
 {
-    // Test Multi-Head Attention (H_q == H_kv)
     // [B=1, H=2, Sq=4, Skv=4, D=8, Dv=8]
     Tensor<float> q({1, 2, 4, 8});
     Tensor<float> k({1, 2, 4, 8});
@@ -1310,13 +1247,10 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardMHA)
     v.fillWithRandomValues(-1.0f, 1.0f, 102);
     dO.fillWithRandomValues(-1.0f, 1.0f, 103);
 
-    // Forward pass
     CpuFpReferenceSdpa::forward(q, k, v, o);
 
-    // Backward pass
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    // Check gradients are finite
     for(int h = 0; h < 2; ++h)
     {
         for(int sq = 0; sq < 4; ++sq)
@@ -1336,7 +1270,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardMHA)
 
 TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGQA)
 {
-    // Test Grouped Query Attention (H_q = 4, H_kv = 1)
     // [B=1, H_q=4, H_kv=1, Sq=4, Skv=4, D=8, Dv=8]
     Tensor<float> q({1, 4, 4, 8});
     Tensor<float> k({1, 1, 4, 8});
@@ -1352,13 +1285,10 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGQA)
     v.fillWithRandomValues(-1.0f, 1.0f, 202);
     dO.fillWithRandomValues(-1.0f, 1.0f, 203);
 
-    // Forward pass
     CpuFpReferenceSdpa::forward(q, k, v, o);
 
-    // Backward pass (should handle GQA accumulation correctly)
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    // Check gradients are finite
     for(int h = 0; h < 4; ++h)
     {
         for(int sq = 0; sq < 4; ++sq)
@@ -1382,7 +1312,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGQA)
     }
 
     // For GQA, dK and dV should accumulate contributions from multiple Q heads
-    // Verify that gradients are non-zero (as they should accumulate from 4 Q heads)
     float dkSum = 0.0f;
     for(int sq = 0; sq < 4; ++sq)
     {
@@ -1396,7 +1325,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGQA)
 
 TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardCausalMask)
 {
-    // Test backward pass with causal masking
     // [B=1, H=1, Sq=4, Skv=4, D=4, Dv=4]
     Tensor<float> q({1, 1, 4, 4});
     Tensor<float> k({1, 1, 4, 4});
@@ -1415,7 +1343,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardCausalMask)
     const bool causalMask = true;
     const hipdnn_data_sdk::utilities::TensorBase<float>* noMask = nullptr;
 
-    // Forward pass with causal mask
     CpuFpReferenceSdpa::forward(
         q,
         k,
@@ -1423,7 +1350,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardCausalMask)
         o,
         SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, (causalMask) ? 0 : -1, true));
 
-    // Backward pass with causal mask
     CpuFpReferenceSdpa::backward(
         q,
         k,
@@ -1435,7 +1361,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardCausalMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(-1, (causalMask) ? 0 : -1, true));
 
-    // Check gradients are finite
     for(int sq = 0; sq < 4; ++sq)
     {
         for(int d = 0; d < 4; ++d)
@@ -1476,14 +1401,11 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardWithLSE)
 
     const TensorBase<float>* noMask = nullptr;
 
-    // Forward pass with LSE
     CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setLse(&lse));
 
-    // Backward pass WITH LSE (efficient)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQWithLse, dKWithLse, dVWithLse, SdpaBwdOptions<float>{}.setLse(&lse));
 
-    // Backward pass WITHOUT LSE (recompute from scratch)
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQNoLse, dKNoLse, dVNoLse);
 
     // Both paths compute in float, so results should be very close.
@@ -1511,9 +1433,7 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardWithLSE)
     }
 }
 
-// ---------------------------------------------------------------------------
 // Finite-difference gradient checking
-// ---------------------------------------------------------------------------
 //
 // Validates backward() by comparing its analytical gradients against numerical
 // gradients computed via central finite differences on the forward pass:
@@ -1545,7 +1465,6 @@ static void checkGradient(Tensor<float>& input,
 
 TEST(TestCpuFpReferenceSdpaGradCheck, MHA)
 {
-    // MHA: H_q == H_kv, no masks
     // [B=1, H=2, Sq=3, Skv=3, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 2;
@@ -1565,7 +1484,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, MHA)
     v.fillWithRandomValues(-0.5f, 0.5f, 1002);
     dO.fillWithRandomValues(-0.5f, 0.5f, 1003);
 
-    // Analytical backward
     CpuFpReferenceSdpa::forward(q, k, v, o);
 
     Tensor<float> dQ({BATCH, HEADS, SEQ_Q, HEAD_DIM});
@@ -1625,7 +1543,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQA)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, CausalMask)
 {
-    // MHA with causal masking
     // [B=1, H=1, Sq=4, Skv=4, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -1668,7 +1585,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, CausalMask)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, CustomScale)
 {
-    // MHA with a non-default attention scale
     // [B=1, H=1, Sq=3, Skv=3, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -1709,7 +1625,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, CustomScale)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, AdditiveMask)
 {
-    // MHA with an additive attention mask
     // [B=1, H=1, Sq=3, Skv=3, D=4, Dv=4], mask [Sq, Skv]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -1730,7 +1645,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, AdditiveMask)
     v.fillWithRandomValues(-0.5f, 0.5f, 5002);
     dO.fillWithRandomValues(-0.5f, 0.5f, 5003);
 
-    // Partially suppress some positions
     mask.fillWithValue(0.0f);
     mask.setHostValue(-1e4f, 0, 2); // Block sq=0 attending to skv=2
     mask.setHostValue(-1e4f, 1, 0); // Block sq=1 attending to skv=0
@@ -1790,7 +1704,6 @@ TEST_P(TestCpuFpReferenceSdpaGradCheckDBias, MatchesFiniteDifferences)
     dO.fillWithRandomValues(-0.5f, 0.5f, 9003);
     mask.fillWithRandomValues(-0.5f, 0.5f, 9004);
 
-    // Bottom-right causal: rightBound = 0, topLeftAlignment = false.
     CpuFpReferenceSdpa::forward(
         q, k, v, o, SdpaFwdOptions<float>{}.setScale(SCALE).setMask(&mask).setBand(-1, 0, false));
 
@@ -1821,7 +1734,6 @@ TEST_P(TestCpuFpReferenceSdpaGradCheckDBias, MatchesFiniteDifferences)
     };
 
     checkGradient(mask, dBias, maskDims, fwdLoss, "dBias");
-    // dQ must be unaffected by also requesting dBias.
     checkGradient(q, dQ, {BATCH, HEADS_Q, SEQ_Q, HEAD_DIM}, fwdLoss, "dQ (with dBias)");
 }
 
@@ -2366,7 +2278,6 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST(TestCpuFpReferenceSdpaGradCheck, GQACausalMask)
 {
-    // Combined: GQA + causal mask
     // [B=1, H_q=4, H_kv=2, Sq=4, Skv=4, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS_Q = 4;
@@ -2410,7 +2321,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQACausalMask)
 
 TEST(TestCpuFpReferenceSdpaBwdBf16, BackwardBasic)
 {
-    // Test backward pass with BFloat16 data type
     // [B=1, H=1, Sq=4, Skv=4, D=8, Dv=8]
     Tensor<bfloat16> q({1, 1, 4, 8});
     Tensor<bfloat16> k({1, 1, 4, 8});
@@ -2426,13 +2336,10 @@ TEST(TestCpuFpReferenceSdpaBwdBf16, BackwardBasic)
     v.fillWithRandomValues(bfloat16(-1.0f), bfloat16(1.0f), 502);
     dO.fillWithRandomValues(bfloat16(-1.0f), bfloat16(1.0f), 503);
 
-    // Forward pass
     CpuFpReferenceSdpa::forward(q, k, v, o);
 
-    // Backward pass
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    // Check gradients are finite (BFloat16 has limited precision)
     for(int sq = 0; sq < 4; ++sq)
     {
         for(int d = 0; d < 8; ++d)
@@ -2449,7 +2356,6 @@ TEST(TestCpuFpReferenceSdpaBwdBf16, BackwardBasic)
 
 TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
 {
-    // Test backward with independent K and V head counts: H_q=4, H_k=2, H_v=1
     // Mirrors the forward GqaDifferentKVHeads test.
     // [B=1, H_q=4, H_k=2, H_v=1, Sq=3, Skv=3, D=4, Dv=4]
     Tensor<float> q({1, 4, 3, 4});
@@ -2466,13 +2372,10 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
     v.fillWithRandomValues(-1.0f, 1.0f, 602);
     dO.fillWithRandomValues(-1.0f, 1.0f, 603);
 
-    // Forward pass
     CpuFpReferenceSdpa::forward(q, k, v, o);
 
-    // Backward pass with different K and V head counts
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    // Check dQ gradients are finite (4 Q heads)
     for(int h = 0; h < 4; ++h)
     {
         for(int sq = 0; sq < 3; ++sq)
@@ -2485,7 +2388,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
         }
     }
 
-    // Check dK gradients are finite (2 K heads)
     for(int h = 0; h < 2; ++h)
     {
         for(int sq = 0; sq < 3; ++sq)
@@ -2498,7 +2400,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
         }
     }
 
-    // Check dV gradients are finite (1 V head)
     for(int sq = 0; sq < 3; ++sq)
     {
         for(int d = 0; d < 4; ++d)
@@ -2508,7 +2409,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
         }
     }
 
-    // dK should accumulate from 2 Q heads per K head
     float dkSum = 0.0f;
     for(int h = 0; h < 2; ++h)
     {
@@ -2522,7 +2422,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
     }
     EXPECT_GT(dkSum, 0.0f) << "dK should have non-zero gradients from GQA accumulation";
 
-    // dV should accumulate from all 4 Q heads into the single V head
     float dvSum = 0.0f;
     for(int sq = 0; sq < 3; ++sq)
     {
@@ -2533,10 +2432,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardGqaDifferentKVHeads)
     }
     EXPECT_GT(dvSum, 0.0f) << "dV should have non-zero gradients from GQA accumulation";
 }
-
-// ---------------------------------------------------------------------------
-// Backward validation tests (error cases)
-// ---------------------------------------------------------------------------
 
 TEST(TestCpuFpReferenceSdpaBwd, BackwardWrongRankQ)
 {
@@ -2672,9 +2567,7 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardLseWrongShape)
                  std::invalid_argument);
 }
 
-// ---------------------------------------------------------------------------
 // Backward mask tests: full leftBound / rightBound / topLeftAlignment support
-// ---------------------------------------------------------------------------
 //
 // Validates that the new full-signature backward() correctly handles all mask
 // types by comparing analytical gradients against finite-difference numerical
@@ -2682,7 +2575,6 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardLseWrongShape)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, BottomRightCausalMask)
 {
-    // BOTTOM_RIGHT_CAUSAL: leftBound=-1, rightBound=0, topLeftAlignment=false
     // [B=1, H=1, Sq=3, Skv=5, D=4, Dv=4]  (Skv > Sq to exercise BR offset)
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -2745,7 +2637,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, BottomRightCausalMask)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskSymmetricTopLeft)
 {
-    // WINDOW_GENERIC: symmetric window (leftBound=1, rightBound=1) with top-left alignment
     // [B=1, H=1, Sq=4, Skv=4, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -2808,7 +2699,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskSymmetricTopLeft)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskAsymmetricBottomRight)
 {
-    // WINDOW_GENERIC: asymmetric window (leftBound=2, rightBound=1) with bottom-right alignment
     // [B=1, H=1, Sq=4, Skv=5, D=4, Dv=4]  (Skv > Sq to exercise BR offset)
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -2871,7 +2761,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskAsymmetricBottomRight)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskLargerSq)
 {
-    // WINDOW_GENERIC with Sq > Skv to test edge where some rows are fully masked
     // [B=1, H=1, Sq=5, Skv=3, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS = 1;
@@ -2934,7 +2823,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskLargerSq)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, GQABottomRightCausalMask)
 {
-    // Combined: GQA + bottom-right causal mask
     // [B=1, H_q=4, H_kv=2, Sq=3, Skv=5, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS_Q = 4;
@@ -2998,7 +2886,6 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQABottomRightCausalMask)
 
 TEST(TestCpuFpReferenceSdpaGradCheck, GQAWindowMask)
 {
-    // Combined: GQA + window mask (leftBound=1, rightBound=2, topLeftAlignment=true)
     // [B=1, H_q=4, H_kv=1, Sq=4, Skv=4, D=4, Dv=4]
     constexpr int64_t BATCH = 1;
     constexpr int64_t HEADS_Q = 4;
@@ -3088,7 +2975,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardWithLSEAndWindowMask)
     constexpr int64_t RIGHT_BOUND = 1;
     constexpr bool TOP_ANCHORED = true;
 
-    // Forward pass with LSE and window mask
     CpuFpReferenceSdpa::forward(q,
                                 k,
                                 v,
@@ -3098,7 +2984,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardWithLSEAndWindowMask)
                                     .setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED)
                                     .setLse(&lse));
 
-    // Backward WITH LSE
     CpuFpReferenceSdpa::backward(q,
                                  k,
                                  v,
@@ -3110,7 +2995,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardWithLSEAndWindowMask)
                                  SdpaBwdOptions<float>{}.setLse(&lse).setMask(noMask).setBand(
                                      LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    // Backward WITHOUT LSE (recompute from scratch)
     CpuFpReferenceSdpa::backward(
         q,
         k,
@@ -3143,7 +3027,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardWithLSEAndWindowMask)
     }
 }
 
-// ---------------------------------------------------------------------------
 // FP8 + descale forward tests
 //
 // The FP8 forward reference decodes fp8 inputs to float and applies per-tensor
@@ -3152,7 +3035,6 @@ TEST(TestCpuFpReferenceSdpaBwdFp32, BackwardWithLSEAndWindowMask)
 // only descales Q/K/V (no softmax/output requantization). These tests verify
 // that running the descale-aware fp8 path is equivalent to first dequantizing the
 // inputs into float and running the plain (descale-free) reference.
-// ---------------------------------------------------------------------------
 
 TEST(TestCpuFpReferenceSdpaFp8, PerTensorDescaleMatchesDequantizedInputs)
 {
@@ -3203,8 +3085,6 @@ TEST(TestCpuFpReferenceSdpaFp8, PerTensorDescaleMatchesDequantizedInputs)
         o,
         SdpaFwdOptions<float>{}.setMask(noMask).setDescales(&descaleQ, &descaleK, &descaleV));
 
-    // Reference: dequantize inputs to float (decode(fp8) * descale), then run the
-    // plain reference with no descale.
     Tensor<float> qF({batch, numHeads, seqQ, headDim});
     Tensor<float> kF({batch, numHeads, seqKv, headDim});
     Tensor<float> vF({batch, numHeads, seqKv, headDimV});
@@ -3376,7 +3256,6 @@ TEST(TestCpuFpReferenceSdpaFp8, GqaPerKvHeadDescaleMatchesDequantizedInputs)
         o,
         SdpaFwdOptions<float>{}.setMask(noMask).setDescales(&descaleQ, &descaleK, &descaleV));
 
-    // Reference: dequantize with descale indexed by KV head, then run descale-free.
     Tensor<float> qF({batch, numHeadsQ, seqQ, headDim});
     Tensor<float> kF({batch, numHeadsKv, seqKv, headDim});
     Tensor<float> vF({batch, numHeadsKv, seqKv, headDimV});

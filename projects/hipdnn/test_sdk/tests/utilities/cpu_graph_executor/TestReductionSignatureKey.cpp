@@ -25,17 +25,14 @@ TEST(TestReductionSignatureKey, EqualityOperator)
     const ReductionSignatureKey key4{DataType::HALF, DataType::HALF, DataType::FLOAT};
     EXPECT_TRUE(key3 == key4);
 
-    // Different xDataType
     const ReductionSignatureKey key5{DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const ReductionSignatureKey key6{DataType::HALF, DataType::FLOAT, DataType::FLOAT};
     EXPECT_FALSE(key5 == key6);
 
-    // Different yDataType
     const ReductionSignatureKey key7{DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const ReductionSignatureKey key8{DataType::FLOAT, DataType::HALF, DataType::FLOAT};
     EXPECT_FALSE(key7 == key8);
 
-    // Different computeDataType
     const ReductionSignatureKey key9{DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const ReductionSignatureKey key10{DataType::FLOAT, DataType::FLOAT, DataType::HALF};
     EXPECT_FALSE(key9 == key10);
@@ -48,7 +45,6 @@ TEST(TestReductionSignatureKey, HashFunction)
 
     EXPECT_EQ(key1.hashSelf(), key2.hashSelf());
 
-    // Keys differing in each field should produce different hashes
     const ReductionSignatureKey key3{DataType::HALF, DataType::FLOAT, DataType::FLOAT};
     const ReductionSignatureKey key4{DataType::FLOAT, DataType::HALF, DataType::FLOAT};
     const ReductionSignatureKey key5{DataType::FLOAT, DataType::FLOAT, DataType::HALF};

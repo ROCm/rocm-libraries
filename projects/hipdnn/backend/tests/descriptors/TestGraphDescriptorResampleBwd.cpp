@@ -34,7 +34,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized ResampleBwdOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedResampleBwdOp(HipdnnBackendDescriptor* dyDesc,
                                  HipdnnBackendDescriptor* dxDesc,
@@ -217,7 +216,6 @@ TEST_F(TestGraphDescriptorResampleBwd, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -230,7 +228,6 @@ TEST_F(TestGraphDescriptorResampleBwd, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_TENSOR_DY_UID),
                  K_TENSOR_DY_UID,
                  toVec(K_TENSOR_DY_DIMS),
@@ -247,7 +244,6 @@ TEST_F(TestGraphDescriptorResampleBwd, BuildFromSingleOperation)
                  toVec(K_TENSOR_INDEX_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     verifyResampleBwdNode(*graphT->nodes[0],
                           DataType::FLOAT,
                           K_TENSOR_DY_UID,
@@ -260,7 +256,6 @@ TEST_F(TestGraphDescriptorResampleBwd, BuildFromSingleOperation)
                           ResampleMode::MAXPOOL,
                           PaddingMode::ZERO_PAD);
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -301,7 +296,6 @@ TEST_F(TestGraphDescriptorResampleBwd, ResampleBwdAttributesPreserved)
     const auto indexDesc = createFinalizedTensor(
         K_TENSOR_INDEX_UID, toVec(K_TENSOR_INDEX_DIMS), toVec(K_TENSOR_INDEX_STRIDES));
 
-    // Create op with non-default parameters to test graph roundtrip
     const auto wrapper = createDescriptor<ResampleBwdOperationDescriptor>();
     const auto opDesc = wrapper->asDescriptor<ResampleBwdOperationDescriptor>();
 
@@ -346,7 +340,6 @@ TEST_F(TestGraphDescriptorResampleBwd, ResampleBwdAttributesPreserved)
     auto computeType = HIPDNN_DATA_FLOAT;
     opDesc->setAttribute(HIPDNN_ATTR_RESAMPLE_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Set operation name
     const std::string opName = "test_resamplebwd";
     opDesc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                          HIPDNN_TYPE_CHAR,
@@ -370,7 +363,6 @@ TEST_F(TestGraphDescriptorResampleBwd, ResampleBwdAttributesPreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify tensors
     verifyTensor(findTensorByUid(*graphT, K_TENSOR_DY_UID),
                  K_TENSOR_DY_UID,
                  toVec(K_TENSOR_DY_DIMS),
@@ -387,7 +379,6 @@ TEST_F(TestGraphDescriptorResampleBwd, ResampleBwdAttributesPreserved)
                  toVec(K_TENSOR_INDEX_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node with non-default attribute values
     verifyResampleBwdNode(*graphT->nodes[0],
                           DataType::FLOAT,
                           K_TENSOR_DY_UID,
@@ -400,7 +391,6 @@ TEST_F(TestGraphDescriptorResampleBwd, ResampleBwdAttributesPreserved)
                           ResampleMode::MAXPOOL,
                           PaddingMode::ZERO_PAD);
 
-    // Verify operation name
     EXPECT_EQ(graphT->nodes[0]->name, "test_resamplebwd");
 }
 
@@ -453,12 +443,10 @@ TEST_F(TestGraphDescriptorResampleBwd, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -470,7 +458,6 @@ TEST_F(TestGraphDescriptorResampleBwd, OperationNameRoundTripThroughLifting)
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 
@@ -485,7 +472,6 @@ TEST_F(TestGraphDescriptorResampleBwd, BuildFromOperationWithoutOptionalTensors)
     const auto dxDesc = createFinalizedTensor(
         K_TENSOR_DX_UID, toVec(K_TENSOR_DX_DIMS), toVec(K_TENSOR_DX_STRIDES));
 
-    // Create op WITHOUT index tensor
     const auto opDesc = createFinalizedResampleBwdOp(dyDesc.get(), dxDesc.get());
 
     const auto desc = getDescriptor();
