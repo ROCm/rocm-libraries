@@ -123,9 +123,8 @@ universal-GEMM / attention emission is byte-identical. The C++ engine mirrors
 `spec._prologue` (`rocke_gemm_universal_spec_t._prologue`,
 `cpp/instances/common/gemm_prologue.cpp`; the `gemm_cf32` and `gemm_prologue_unary`
 parity families) except its `stage="vgpr"` and `epi`, which the converters refuse, and
-`spec._gett` for the ring, MN-layout and K-contiguous GETT bodies (`rocke_gett_hooks`,
-`cpp/instances/common/tensor_gett_*.cpp`; the `tensor_gett`, `tensor_gett_kc` and
-`tensor_gett_aot` parity families) with the operand pack kernel (`tensor_pack`). It has no
+the `spec._gett` hook interface (`rocke_gemm_gett_hooks`, `rocke/gemm_gett_hooks.h`; the
+Python builder calls the same methods on whatever object is attached). It has no
 mirror for the others, so the C++ builder and the C-JIT
 mode cannot build those kernels; their IR lowers through either engine like any other (see
 above).
@@ -134,11 +133,8 @@ above).
 |---|---|---|
 | `spec._prologue` | `instances/common/gemm_prologue.py` `attach_prologue` | operand prologue between the LDS read and the MFMA: f32 operands through the 16-bit DTL ring (`cvt`, and the bf16 `x3` / `x6` / `x4` / `x9` split recipes), unary opA / opB, the interleaved complex-f32 B embedding (`cplx_b`, 4M in one kernel), f32 output |
 | `spec._batch2` | set on a batched universal-GEMM spec | a second batch mode (`stride_a2/b2/c2`, `L2`; grid z = the two modes) |
-| `spec._mono` | `library/kernels/gfx950/gemm_rich_epilogue`; `library/kernels/gfx950/hiptensor_mono/persistent_contraction.py` | the row-interleave vector epilogue replaced by a rich epilogue (bias / activation / multi-D / fp8 output / fused reductions); or, for the persistent contraction monokernel, operand-pack producer tasks before the persistent tile loop (`pre_tasks`), a dependency wait before each tile (`wait_tile`), a permuted alpha / beta epilogue and a row-max reduction (`post_tile`); producer tasks that write A / B drop their readonly / noalias (`writes_operands`) |
-| family `hiptensor_mono` (task queue) | `library/kernels/gfx950/hiptensor_mono/task_queue.py` | experimental, not dispatched: one persistent launch drains a ticket queue of every tile of every op of a plan; the ops' stand-alone kernels (universal GEMM, permutes) are inlined into it by copying their IR (`inline.py`), with an optional output-permute rewrite of the GEMM stores |
-| family `tensor_network_mono` | `library/kernels/gfx950/tensor_network_mono` | experimental, not dispatched: a quantum-circuit tensor network (every gate an extent-2-mode contraction) in one persistent launch, phases of gates applied as f32 MFMA blocks on LDS tiles with a grid barrier between phases |
-| `spec._gett` | `instances/common/tensor/gett.py` (family `tensor_gett`, dispatch `dispatch/families/tensor_gett.py`) | native GETT: per-mode strided operand loads, K-outer LDS stages, `ds_read_b64_tr_b16` fragments, permuted alpha / beta epilogue; on the GEMM dispatcher's MN-layout (CRR) bodies only the operand addressing and the epilogue (16-byte `v_permlane32_swap` stores), on its RCR bodies only the epilogue (the vector epilogue's hook) |
-| `spec._score_identity` | `library/kernels/gfx950/attention_dense.py` | dense attention with the score map replaced by `scale * S` (back-to-back GEMM `E = scale * (Q K^T) V`) |
+| `spec._mono` | none yet (the hook only; byte-identical when unset) | the row-interleave vector epilogue replaced by a rich epilogue (bias / activation / multi-D / fp8 output / fused reductions); or, for the persistent contraction monokernel, operand-pack producer tasks before the persistent tile loop (`pre_tasks`), a dependency wait before each tile (`wait_tile`), a permuted alpha / beta epilogue and a row-max reduction (`post_tile`); producer tasks that write A / B drop their readonly / noalias (`writes_operands`) |
+| `spec._gett` | none yet (the hook only; byte-identical when unset) | native GETT: per-mode strided operand loads, K-outer LDS stages, `ds_read_b64_tr_b16` fragments, permuted alpha / beta epilogue; on the GEMM dispatcher's MN-layout (CRR) bodies only the operand addressing and the epilogue (16-byte `v_permlane32_swap` stores), on its RCR bodies only the epilogue (the vector epilogue's hook) |
 
 ## Rule of thumb
 

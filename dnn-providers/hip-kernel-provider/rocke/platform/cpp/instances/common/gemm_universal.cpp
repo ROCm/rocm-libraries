@@ -25,7 +25,7 @@
 
 #include "rocke/instance_gemm_internal.h"
 #include "rocke/instance_gemm_universal.h"
-#include "rocke/instance_tensor_gett.h" /* the _gett side channel */
+#include "rocke/instance_gemm_gett_hooks.h" /* the _gett side channel */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
@@ -1135,11 +1135,11 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", reason);
         return NULL;
     }
-    /* _gett (native GETT, rocke/instance_tensor_gett.h): a side channel like
+    /* _gett (native GETT, rocke/instance_gemm_gett_hooks.h): a side channel like
      * _fused_epilogue; the MN-layout hook keeps the MN operand path's LDS
      * stages and replaces only the operand addressing and the epilogue, the
      * ring-body hook owns all four */
-    ctx.gett = const_cast<struct rocke_gett_hooks*>(spec->_gett);
+    ctx.gett = const_cast<struct rocke_gemm_gett_hooks*>(spec->_gett);
     ctx.gett_addr = ctx.gett != NULL && ctx.gett->addr;
     ctx.gett_own_lds = ctx.gett_addr && !ctx.gett->mn;
 

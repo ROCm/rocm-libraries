@@ -170,7 +170,7 @@ class TestEmission(unittest.TestCase):
 
 class TestEngineGuard(unittest.TestCase):
     def test_levers_listed_python_only(self):
-        # rve_pad is mirrored by the C++ engine (parity: tensor_gett_kc_emit);
+        # rve_pad is mirrored by the C++ engine (parity: gemm_hb_emit);
         # sk_xcd_local stays Python-engine only
         keys = dict(_be._PYTHON_ONLY_GEMM_LEVERS)
         self.assertNotIn("rve_pad", keys)

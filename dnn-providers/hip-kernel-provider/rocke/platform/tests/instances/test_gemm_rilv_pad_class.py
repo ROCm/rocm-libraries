@@ -266,7 +266,7 @@ class DispatchTest(unittest.TestCase):
 class PythonOnlyTest(unittest.TestCase):
     def test_engine_refuses_round3_levers(self):
         # k_stagger_rc stays Python-engine only; dtl_tight_ragged_only is
-        # mirrored by the C++ engine (parity: tensor_gett_kc_emit)
+        # mirrored by the C++ engine (parity: gemm_hb_emit)
         self.assertIn(("k_stagger_rc", 0), _be._PYTHON_ONLY_GEMM_LEVERS)
         with self.assertRaises(NotImplementedError) as cm:
             _be._refuse_python_only_levers(replace(TraitSpec(), k_stagger_rc=16))

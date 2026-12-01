@@ -1,5 +1,0 @@
-outs:
-- md5: c379154b5e7452a5befda67f4bf95a07
-  size: 205675
-  hash: md5
-  path: tensor_gett_aot.json

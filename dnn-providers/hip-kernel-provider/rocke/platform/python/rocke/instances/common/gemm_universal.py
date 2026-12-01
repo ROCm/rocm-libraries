@@ -4540,8 +4540,8 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     K = b.param("K", I32)
     if _mono is not None:
         _mono.add_params(b, A=A, B=Bp, C=C, M=M, N=N, K=K)
-    # ``_gett`` (native GETT, ``rocke.instances.common.tensor.gett``; Python
-    # only): a side channel like ``_fused_epilogue``. Absent -> nothing below
+    # ``_gett`` (native GETT hooks; C++ interface rocke/instance_gemm_gett_hooks.h):
+    # a side channel like ``_fused_epilogue``. Absent -> nothing below
     # reads it and every kernel stays byte-identical. Present: both operands
     # are MN-contiguous tensors read in place through per-lane mode offsets
     # (DTL), the LDS stages are K-outer in the hook's padded block layout, the

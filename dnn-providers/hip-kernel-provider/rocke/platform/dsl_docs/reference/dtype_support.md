@@ -411,9 +411,7 @@ mode. The missing selector and precision contract are described in §2.5.
   Universal GEMM and its batched/grouped wrappers select
   `mfma_f64_16x16x4_f64` with fp64 accumulation on gfx90a, gfx942 and gfx950,
   every target that declares it; gfx90a, which has no DRAM->LDS DMA, refuses
-  `direct_to_lds` (§5). The [f64 GETT family](../instances/gett_f64.md)
-  (strided GEMM and tensor contraction, real and interleaved complex) uses the
-  16x16x4 atom; its f32 form uses gfx942 / gfx950's `mfma_f32_16x16x4_f32`.
+  `direct_to_lds` (§5).
   gfx1250 has no F64 matrix instruction: LLVM gates `V_WMMA_F64_16X16X4_F64` on
   `gfx1251-gemm-insts` (§4A).
 

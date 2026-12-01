@@ -301,7 +301,7 @@ typedef struct rocke_gemm_build_ctx
     rocke_gemm_mn_layout_t mn_lay_a;
     rocke_gemm_mn_layout_t mn_lay_b;
     /* ---- native tensor GETT side channel (_gett; NULL = none) -- */
-    struct rocke_gett_hooks* gett; /* _gett                              */
+    struct rocke_gemm_gett_hooks* gett; /* _gett                         */
     bool gett_addr; /* _gett_addr: the hook owns the operand addressing */
     bool gett_own_lds; /* _gett_own_lds: ... and the LDS stages too       */
     /* ---- register-staged global prefetch body (trait.vgpr_prefetch,
