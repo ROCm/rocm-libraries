@@ -35,6 +35,24 @@ def _load_solution_id_gen() -> ModuleType:
     return SolutionIdGen
 
 
+def require_solution_id_gen() -> None:
+    """Fail early when the SolutionUID codec cannot be imported.
+
+    A tune calls this before its Tensile jobs, so a missing ``tensilelite``
+    package is reported before hours of tuning rather than at the merge.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        ImportError: If ``tensilelite`` is not installed.
+    """
+    _load_solution_id_gen()
+
+
 class _SolutionLibrary(Protocol):
     """A library whose solutions are mutable dictionaries."""
 
