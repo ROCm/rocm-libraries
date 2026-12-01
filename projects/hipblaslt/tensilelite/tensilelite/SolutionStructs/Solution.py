@@ -506,7 +506,14 @@ def _supportStreamKArrivalFixup(state, hasSAtomic):
   return bool(isStreamK(state) and hasDynamicPath(state)
               and not isCustomKernelConfig(state)
               and usesStreamKArrivalFixup(state.get("DebugStreamK", 0), hasSAtomic,
-                                          state.get("_PrefetchAcrossPersistentEnabled", False)))
+                                          _prefetchAcrossPersistentEnabled(state)))
+
+
+def _prefetchAcrossPersistentEnabled(state):
+  """PersistentLoop.isPrefetchAcrossPersistentEnabled, for states loaded without
+  the derived key too."""
+  return bool(state.get("_PrefetchAcrossPersistentEnabled",
+                        state.get("PrefetchAcrossPersistent", 0)))
 
 
 def _supportStreamKDynamicUnevenParts(state):
@@ -2622,6 +2629,19 @@ class Solution(collections.abc.Mapping):
       state["PostLoopStoreInNll"] = False
 
   ########################################
+  # Called from both assignDerivedParameters paths, like assignPostLoopStoreInNll:
+  # StreamK codegen asserts these, so already-derived solutions need them too.
+  @staticmethod
+  def assignStreamKDynamicSupportParams(state, isaInfoMap):
+    """Fully derived like SupportStreamKPerTileExtraIters: only the generator knows
+    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange)."""
+    isa = tuple(state["ISA"])
+    support = state["InternalSupportParams"]
+    support["SupportStreamKArrivalFixup"] = \
+        _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
+    support["SupportStreamKDynamicUnevenParts"] = _supportStreamKDynamicUnevenParts(state)
+
+  ########################################
   # OutputPeerD feasibility: what a solution with a second D store must not use
   @staticmethod
   def outputPeerDUnmet(state):
@@ -2797,6 +2817,7 @@ class Solution(collections.abc.Mapping):
         # store is enabled for eligible fp4 subtile kernels even though the rest
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
+        Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
         return
     state["AssignedDerivedParameters"] = False
     state["_WaveTileContiguousA"] = False
@@ -8675,12 +8696,7 @@ class Solution(collections.abc.Mapping):
       return
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
-    # Capability, fully derived like SupportStreamKPerTileExtraIters: only the
-    # generator knows which fixup protocol it emits (StreamK.usesArrivalFixup).
-    state["InternalSupportParams"]["SupportStreamKArrivalFixup"] = \
-        _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
-    state["InternalSupportParams"]["SupportStreamKDynamicUnevenParts"] = \
-        _supportStreamKDynamicUnevenParts(state)
+    Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
     state["AssignedDerivedParameters"] = True
 
     # Set E

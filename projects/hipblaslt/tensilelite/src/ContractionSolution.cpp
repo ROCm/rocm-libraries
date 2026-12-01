@@ -7864,37 +7864,19 @@ namespace TensileLite
         auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
         if(in.allowSplit && hipAMDGPU != nullptr && hipAMDGPU->analyticalHardware != nullptr)
         {
-            // Origami's grid never exceeds the tile count once the tiles fill the
-            // CU budget (the smaller of smCountTarget and persistentMaxCUs, else
-            // the CU count), so there is nothing to split and no need to ask.
-            bool skipStaticGrid = false;
-            if(pAMDGPU->persistentFixedGrid == 0 && pAMDGPU->persistentDynamicGrid > 0)
-            {
-                size_t budget = 0;
-                if(auto smt = problem.getParams().smCountTarget(); smt > 0)
-                    budget = static_cast<size_t>(smt);
-                if(pAMDGPU->persistentMaxCUs > 0)
-                    budget = budget == 0
-                                 ? static_cast<size_t>(pAMDGPU->persistentMaxCUs)
-                                 : std::min(budget, static_cast<size_t>(pAMDGPU->persistentMaxCUs));
-                skipStaticGrid = tiles >= (budget > 0 ? budget : pAMDGPU->computeUnitCount);
-            }
-            if(!skipStaticGrid)
-            {
-                // Static StreamK's tree-reduction grid, through the fallback that
-                // keeps its tiles whole: the tree-fixup bounds
-                // (getPersistentGridImpl()). computeSplit() checks the partials
-                // of the split it keeps against the workspace.
-                const size_t grid = selectStaticGrid(
-                    *this, problem, hardware, origami::reduction_t::tree, nullptr);
-                const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
-                                                   * sizeMapping.workGroupSize.y
-                                                   * sizeMapping.workGroupSize.z;
-                in.staticGrid = StreamK::exceedsTreeFixupBounds(
-                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup)
-                                    ? tiles
-                                    : grid;
-            }
+            // Static StreamK's tree-reduction grid, through the fallback that
+            // keeps its tiles whole: the tree-fixup bounds
+            // (getPersistentGridImpl()). computeSplit() checks the partials
+            // of the split it keeps against the workspace.
+            const size_t grid = selectStaticGrid(
+                *this, problem, hardware, origami::reduction_t::tree, nullptr);
+            const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
+                                               * sizeMapping.workGroupSize.y
+                                               * sizeMapping.workGroupSize.z;
+            in.staticGrid = StreamK::exceedsTreeFixupBounds(
+                                tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                ? tiles
+                                : grid;
         }
         return StreamK::Dynamic::computeSplit(in);
     }

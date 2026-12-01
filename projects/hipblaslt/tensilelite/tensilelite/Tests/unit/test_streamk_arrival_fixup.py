@@ -4,7 +4,9 @@
 (protocol: see StreamK.emitArrival), on a fake writer.
 """
 
+import copy
 import itertools
+import os
 import re
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -45,6 +47,7 @@ from tensilelite.Common.GlobalParameters import defaultInternalSupportParams
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
 from tensilelite.Contractions import InternalArgsSupport
 from tensilelite.ExecutionPolicy import usesStreamKArrivalFixup
+from tensilelite.SolutionStructs.Solution import Solution
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("gfx950_rocisa")]
 
@@ -228,6 +231,28 @@ def test_internal_args_support_state_emits_arrival_fixup_only_when_set(support):
     isp = dict(defaultInternalSupportParams, SupportStreamKArrivalFixup=support)
     state = InternalArgsSupport.FromOriginalState({"InternalSupportParams": isp}).state()
     assert state.get("arrivalFixup") is (True if support else None)
+
+
+_HYBRID_SPLIT_CONFIG = os.path.join(os.path.dirname(__file__), os.pardir, "common", "streamk",
+                                    "gfx950", "sk_hybrid_dynamic_split.yaml")
+_DYNAMIC_CAPABILITIES = ("SupportStreamKArrivalFixup", "SupportStreamKDynamicUnevenParts")
+
+
+def test_already_derived_solution_derives_the_dynamic_capabilities(gfx950_iim, assembler):
+    # A logic file without the keys loads them as defaults (False) with
+    # AssignedDerivedParameters=True, which skips most of the derivation.
+    from config_harness import derive_states
+    derived = derive_states(_HYBRID_SPLIT_CONFIG, arch="gfx950", limit_solutions=1)[0]
+    loaded = copy.deepcopy(derived)
+    loaded.pop("_PrefetchAcrossPersistentEnabled")
+    for key in _DYNAMIC_CAPABILITIES:
+        assert derived["InternalSupportParams"][key] is True
+        loaded["InternalSupportParams"][key] = defaultInternalSupportParams[key]
+    assert loaded["AssignedDerivedParameters"] is True
+    Solution.assignDerivedParameters(loaded, False, False, False, gfx950_iim,
+                                     assembler.rocm_version)
+    for key in _DYNAMIC_CAPABILITIES:
+        assert loaded["InternalSupportParams"][key] is True, key
 
 
 def test_other_strategies_keep_flags():
