@@ -130,8 +130,23 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     // such a K on the host.
     CK_TILE_HOST static bool IsSupportedKSplit(index_t K, index_t k_batch, index_t k_step)
     {
-        if constexpr(!Policy::kReadAhead)
+        constexpr index_t kKPerBlock = Problem::BlockGemmShape::kK;
+        if constexpr(kMxScaleSwizzled)
         {
+            // The swizzled MX scale layout is blocked by whole K tiles of the full K, so every
+            // split must start on a K tile boundary: equal splits of whole K tiles.
+            if(k_batch > 1)
+            {
+                const index_t steps = K / k_step;
+                if(steps % k_batch != 0 || (steps / k_batch * k_step) % kKPerBlock != 0)
+                {
+                    return false;
+                }
+            }
+        }
+        if constexpr(!Policy::kReadAhead || Policy::kReadAheadAnyK)
+        {
+            // (kReadAheadAnyK: an odd count runs one zero-filled K tile more)
             ignore = K;
             ignore = k_batch;
             ignore = k_step;
@@ -139,11 +154,10 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
         }
         else
         {
-            constexpr index_t kKPerBlock = Problem::BlockGemmShape::kK;
-            const index_t num_all        = K / k_step;
-            const index_t num_full       = num_all % k_batch == 0 ? k_batch : num_all % k_batch;
-            const index_t full_steps     = max(integer_divide_ceil(num_all, k_batch), index_t{1});
-            auto even_tiles              = [&](index_t steps) {
+            const index_t num_all    = K / k_step;
+            const index_t num_full   = num_all % k_batch == 0 ? k_batch : num_all % k_batch;
+            const index_t full_steps = max(integer_divide_ceil(num_all, k_batch), index_t{1});
+            auto even_tiles          = [&](index_t steps) {
                 const index_t tiles = integer_divide_ceil(steps * k_step, kKPerBlock);
                 return tiles >= 2 && tiles % 2 == 0;
             };
@@ -187,6 +201,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                kMxScaleThreadWordsA % 4 == 0 &&
                                                kMxScaleThreadWordsB % 4 == 0;
     static constexpr bool kMxScaleSwizzled = kMxScaleLdsActive || kMxScaleWideActive;
+    // The swizzled scale layout holds whole K tiles of scale packs per row block: with a partial
+    // last K tile (kReadAhead with kReadAheadAnyK) a row block is this many packs wider than
+    // ceil(K / 128) rounds to. A kernel that shifts the scale pointer per M tile rounds the
+    // row's pack count up to a multiple of it (MxGemmKernel). 1: no rounding.
+    static constexpr index_t kScalePacksKAlign =
+        (kMxScaleSwizzled && Policy::kReadAhead && Policy::kReadAheadAnyK)
+            ? Problem::BlockGemmShape::kK / 128
+            : 1;
 
     // kMxScaleLds: one K tile of scales per operand per stage, KPerBlock / 128 int32 per row.
     static constexpr index_t kMxScaleRingBytes =
@@ -980,16 +1002,26 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                              NPerBlock,
                                              kScaleK>>;
                         // the block's scale rows: layout [block][K tile][words of one K tile]
-                        const auto a_org         = a_tmp.get_window_origin();
-                        const auto b_org         = b_tmp.get_window_origin();
-                        const index_t a_kt_total = a_tmp.get_bottom_tensor_view()
-                                                       .get_tensor_descriptor()
-                                                       .get_lengths()[number<1>{}] /
-                                                   kScaleK;
-                        const index_t b_kt_total = b_tmp.get_bottom_tensor_view()
-                                                       .get_tensor_descriptor()
-                                                       .get_lengths()[number<1>{}] /
-                                                   kScaleK;
+                        const auto a_org = a_tmp.get_window_origin();
+                        const auto b_org = b_tmp.get_window_origin();
+                        // (K tiles per block: a partial last K tile, kReadAheadAnyK, has a whole
+                        // K tile of scale words, so round up)
+                        auto kt_count = [](index_t packs) {
+                            if constexpr(Policy::kReadAhead && Policy::kReadAheadAnyK)
+                            {
+                                return integer_divide_ceil(packs, kScaleK);
+                            }
+                            else
+                            {
+                                return packs / kScaleK;
+                            }
+                        };
+                        const index_t a_kt_total = kt_count(a_tmp.get_bottom_tensor_view()
+                                                                .get_tensor_descriptor()
+                                                                .get_lengths()[number<1>{}]);
+                        const index_t b_kt_total = kt_count(b_tmp.get_bottom_tensor_view()
+                                                                .get_tensor_descriptor()
+                                                                .get_lengths()[number<1>{}]);
                         const auto* a_base =
                             reinterpret_cast<const int32_t*>(static_cast<const void*>(
                                 a_tmp.get_bottom_tensor_view().get_buffer_view().p_data_));
@@ -1075,6 +1107,18 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // one warp-GEMM fragment (one M or N iteration, one K atom) read from LDS by
                 // its own window; the next K atom's fragments are read while the current one
                 // runs, and each K tile has one workgroup barrier, in its last K atom.
+                //
+                // Policy::kReadAheadAnyK: an odd K tile count runs one more K tile, past the K
+                // range (the split's with split-K). Its TDM loads are clipped to that range, so A
+                // and B arrive as zeros and the extra WMMAs add nothing; its MX scale fill reads
+                // one K tile past the range, as the last scale fill of every count already does
+                // (the host lays out one more K tile of scales, see kMxScaleLds). A partial last
+                // K tile is zero-filled the same way.
+                [[maybe_unused]] const index_t ra_last_tile = num_loop - 1; // last tile in range
+                if constexpr(Policy::kReadAheadAnyK)
+                {
+                    num_loop += num_loop % 2;
+                }
                 static_assert(Policy::kAlternateIssuers, "kReadAhead: alternating issuers");
                 static_assert(kStreamARows && !is_b_load_tr_v,
                               "kReadAhead: BlockGemm's (MIterPerWarp, MWarp) layout, no transposed "
@@ -1647,7 +1691,16 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         const bool is_b = kH ? gl2_hoisted.is_b : gw % 2 == 0; // uniform
                         const index_t li0 =
                             kH ? gl2_hoisted.li0 : (gw / 2) * get_warp_size() + get_lane_id();
-                        const index_t t_ahead = min(t + Policy::kReadAheadGl2Dist, num_loop - 1);
+                        const index_t t_ahead = [&] {
+                            if constexpr(Policy::kReadAheadAnyK)
+                            {
+                                return min(t + Policy::kReadAheadGl2Dist, ra_last_tile);
+                            }
+                            else
+                            {
+                                return min(t + Policy::kReadAheadGl2Dist, num_loop - 1);
+                            }
+                        }();
                         const index_t k_el =
                             (kH ? gl2_hoisted.k0 : a_org[I1{}]) + t_ahead * KPerBlock;
                         const index_t row0 = kH     ? gl2_hoisted.row0
@@ -1666,12 +1719,30 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 : reinterpret_cast<const char*>(a_view.get_buffer_view().p_data_);
                         const index_t n_op = is_b ? kRowsB : kRowsA;
                         static_for<0, (kNLines + kLanes - 1) / kLanes, 1>{}([&](auto r) {
-                            const index_t li       = (li0 + r.value * kLanes) % n_op;
-                            const index_t row      = row0 + li / kLpr;
-                            const long_index_t off = static_cast<long_index_t>(row) * stride +
-                                                     (li % kLpr) * kLine +
-                                                     k_el * static_cast<index_t>(sizeof(ADataType));
-                            __builtin_amdgcn_global_prefetch(base + off, 9);
+                            const index_t li  = (li0 + r.value * kLanes) % n_op;
+                            const index_t row = row0 + li / kLpr;
+                            if constexpr(Policy::kReadAheadAnyK)
+                            {
+                                // a partial last K tile: stay inside the row (A and B rows are
+                                // K-contiguous; the view's K length ends this workgroup's range)
+                                const index_t k_end_byte =
+                                    (is_b ? b_view.get_tensor_descriptor().get_lengths()[I1{}]
+                                          : a_view.get_tensor_descriptor().get_lengths()[I1{}]) *
+                                    static_cast<index_t>(sizeof(ADataType));
+                                const index_t k_byte =
+                                    min((li % kLpr) * kLine +
+                                            k_el * static_cast<index_t>(sizeof(ADataType)),
+                                        k_end_byte - 1);
+                                __builtin_amdgcn_global_prefetch(
+                                    base + (static_cast<long_index_t>(row) * stride + k_byte), 9);
+                            }
+                            else
+                            {
+                                const long_index_t off =
+                                    static_cast<long_index_t>(row) * stride + (li % kLpr) * kLine +
+                                    k_el * static_cast<index_t>(sizeof(ADataType));
+                                __builtin_amdgcn_global_prefetch(base + off, 9);
+                            }
                         });
                         if constexpr(kMx && Policy::kReadAheadGl2Scales)
                         {
@@ -1681,8 +1752,18 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             constexpr index_t kSK  = KPerBlock / Problem::ScaleBlockSize / 4;
                             const auto& sa_view    = scale_windows.a[I0{}].get_bottom_tensor_view();
                             const auto& sb_view    = scale_windows.b[I0{}].get_bottom_tensor_view();
-                            const index_t kt_total =
-                                sa_view.get_tensor_descriptor().get_lengths()[I1{}] / kSK;
+                            const index_t kt_total = [&] {
+                                const index_t packs =
+                                    sa_view.get_tensor_descriptor().get_lengths()[I1{}];
+                                if constexpr(Policy::kReadAheadAnyK)
+                                {
+                                    return integer_divide_ceil(packs, kSK);
+                                }
+                                else
+                                {
+                                    return packs / kSK;
+                                }
+                            }();
                             const index_t kt =
                                 scale_windows.a[I0{}].get_window_origin()[I1{}] / kSK + t_ahead;
                             const index_t sl  = is_b ? kNCl * kSLB : kMCl * kSLA;
@@ -1968,9 +2049,12 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 using False = bool_constant<false>;
                 // EXPERIMENT: an even K tile count only (one two-tile loop and a two-tile tail;
                 // a one-tile tail as well costs registers at the merges)
-                if(num_loop % 2 != 0)
+                if constexpr(!Policy::kReadAheadAnyK)
                 {
-                    __builtin_trap();
+                    if(num_loop % 2 != 0)
+                    {
+                        __builtin_trap();
+                    }
                 }
                 index_t t = amd_wave_read_first_lane(0);
                 while(t + 2 < num_loop)

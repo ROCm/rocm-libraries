@@ -152,6 +152,10 @@ struct Ex55Policy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
 #if defined(CK_EX55_RA_GL2_SCALES)
     [[maybe_unused]] static constexpr bool kReadAheadGl2Scales = CK_EX55_RA_GL2_SCALES != 0;
 #endif
+#if defined(CK_EX55_RA_ANYK)
+    // -DCK_EX55_RA_ANYK=1: the read-ahead loop takes any K tile count and a partial last K tile
+    [[maybe_unused]] static constexpr bool kReadAheadAnyK = CK_EX55_RA_ANYK != 0;
+#endif
 #if defined(CK_EX55_RA_GL2_HOIST)
     // -DCK_EX55_RA_GL2_HOIST=1: the L2 prefetch's wave-uniform setup computed once before the loop
     [[maybe_unused]] static constexpr bool kReadAheadGl2Hoist = CK_EX55_RA_GL2_HOIST != 0;
@@ -459,11 +463,13 @@ HostOperand make_operand(ck_tile::index_t rows,
     const ck_tile::index_t packs   = ks / 4;
     const ck_tile::index_t kscalek = tile_k / 128;
     const ck_tile::index_t span    = warps * warp_tile;
-    if(ks % 4 != 0 || rows % tile != 0 || packs % kscalek != 0 || tile % span != 0)
+    if(ks % 4 != 0 || rows % tile != 0 || tile % span != 0)
         return false;
     const ck_tile::index_t miter = tile / span;
-    const ck_tile::index_t kt_n  = packs / kscalek;
-    size_t o                     = 0;
+    // a partial last K tile (kReadAheadAnyK): its missing packs are scale 1.0 (E8M0 127) over
+    // the zeros TDM loads past K
+    const ck_tile::index_t kt_n = (packs + kscalek - 1) / kscalek;
+    size_t o                    = 0;
     for(ck_tile::index_t blk = 0; blk < rows / tile; ++blk)
         for(ck_tile::index_t kt = 0; kt < kt_n; ++kt)
             for(ck_tile::index_t r0 = 0; r0 < span; ++r0)
@@ -473,7 +479,9 @@ HostOperand make_operand(ck_tile::index_t rows,
                         const size_t row = static_cast<size_t>(blk) * tile + mi * span + r0;
                         const size_t col = (static_cast<size_t>(kt) * kscalek + kp) * 4;
                         for(int j = 0; j < 4; ++j)
-                            dst[o++] = src[row * ks + col + j];
+                            dst[o++] = col < static_cast<size_t>(ks)
+                                           ? src[row * ks + col + j]
+                                           : ck_tile::bit_cast<ScaleDataType>(uint8_t{127});
                     }
     return true;
 }
@@ -568,6 +576,11 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
     std::vector<ScaleDataType> sa_dev(a.raw.size()), sb_dev(b.raw.size());
     if constexpr(Inst::Pipeline::kMxScaleSwizzled)
     {
+        // whole K tiles of scales (a partial last K tile padded, see swizzle_scales_for_lds)
+        const size_t ks_tiles =
+            static_cast<size_t>(ck_tile::integer_least_multiple(ks, Inst::TileShape::kK / kScale));
+        sa_dev.resize(static_cast<size_t>(pad_m) * ks_tiles);
+        sb_dev.resize(static_cast<size_t>(pad_n) * ks_tiles);
         using BW = typename Inst::TileShape::BlockWarps;
         if(!swizzle_scales_for_lds(a.raw.data(),
                                    sa_dev.data(),
@@ -593,8 +606,11 @@ int run_impl(const ck_tile::ArgParser& arg, const std::string& bench_name)
         if constexpr(Inst::Pipeline::kMxScaleLdsActive)
         {
             const size_t kt_bytes = static_cast<size_t>(Inst::TileShape::kK) / kScale;
-            sa_dev.resize(sa_dev.size() + Inst::kTileM * kt_bytes, ScaleDataType{});
-            sb_dev.resize(sb_dev.size() + Inst::kTileN * kt_bytes, ScaleDataType{});
+            // finite padding (0x00): ScaleDataType{} is the NaN encoding, and with
+            // kReadAheadAnyK an odd K tile count multiplies this K tile by zeros
+            const auto pad0 = ck_tile::bit_cast<ScaleDataType>(uint8_t{0});
+            sa_dev.resize(sa_dev.size() + Inst::kTileM * kt_bytes, pad0);
+            sb_dev.resize(sb_dev.size() + Inst::kTileN * kt_bytes, pad0);
         }
     }
     else

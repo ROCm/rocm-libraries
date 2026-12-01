@@ -113,6 +113,11 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// the K loop instead of at every K tile (fewer scalar instructions per tile; its registers
     /// stay live across the loop, which costs where registers are tight, e.g. MX).
     static constexpr bool kReadAheadGl2Hoist = false;
+    /// kReadAhead: accept any K tile count, and a partial last K tile. An odd count runs one more
+    /// K tile past the K range, which TDM zero-fills; the L2 prefetch stops at the last K tile
+    /// inside the range and at the end of K. Off: an even count of whole K tiles only (rejected on
+    /// the host otherwise), and the even-count kernels are unchanged.
+    static constexpr bool kReadAheadAnyK = false;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.
