@@ -50,8 +50,8 @@ tied to one machine:
     from rocKE, but the engine is source-agnostic and could serve AOT kernels from
     anywhere. "Force the AOT engine" is not "force rocKE".
   * ``HIPDNN_TORCH_FRONTEND_DIR`` -- fallback path to a raw
-    ``frontend_bindings/build`` dir, used only when the ``hipdnn-frontend`` wheel
-    is not importable.
+    ``bindings/python/hipdnn-frontend/build`` dir, used only when the
+    ``hipdnn-frontend`` wheel is not importable.
   * ``HIPDNN_TORCH_BACKEND_GLOB`` -- override the glob used to locate torch's
     bundled ``libhipdnn_backend.so`` (rarely needed).
   * ``HIPDNN_TORCH_PLUGIN_MODE`` -- how the named provider(s) combine with the
@@ -286,7 +286,7 @@ def _set_engine_plugin_paths(hipdnn, providers: list) -> None:
 
 def _import_frontend():
     """Prefer the installed ``hipdnn-frontend`` wheel; fall back to a raw
-    ``frontend_bindings/build`` dir named by HIPDNN_TORCH_FRONTEND_DIR."""
+    ``bindings/python/hipdnn-frontend/build`` dir named by HIPDNN_TORCH_FRONTEND_DIR."""
     # 1. The public wheel package (re-exports the compiled extension), then the
     #    raw compiled extension if it happens to be importable already.
     for name in ("hipdnn_frontend", "hipdnn_frontend_python"):
@@ -308,7 +308,7 @@ def _import_frontend():
     raise BootstrapError(
         "hipDNN frontend bindings are not importable. Install the "
         "'hipdnn-frontend' wheel, or set HIPDNN_TORCH_FRONTEND_DIR to a "
-        "frontend_bindings/build directory."
+        "bindings/python/hipdnn-frontend/build directory."
     )
 
 

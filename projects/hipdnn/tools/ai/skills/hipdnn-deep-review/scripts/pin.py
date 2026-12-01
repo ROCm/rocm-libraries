@@ -407,6 +407,9 @@ def sparse_set(files):
             if len(parts) > 2:
                 out.add(f"{parts[0]}/{parts[1]}")
             continue
+        if parts[0] == "bindings" and len(parts) > 3:
+            out.add(f"{parts[0]}/{parts[1]}/{parts[2]}")
+            continue
         out.add("/".join(parts[:-1]))
     if any(re.match(r"projects/[^/]+/tools/", f) for f in files):
         out.add("tools")

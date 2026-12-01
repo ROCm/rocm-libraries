@@ -43,6 +43,9 @@ common = [
     # Tools are standalone scripts/utilities not part of the build or test pipeline.
     # Changes here should not trigger CI builds.
     "projects/hipdnn/tools/*",
+
+    # hipDNN Python bindings are not built by TheRock yet; built/tested by hipdnn-superbuild-ci.
+    "bindings/python/hipdnn-frontend/*",
     "shared/*/.gitignore",
     "shared/*/docs/*",
 

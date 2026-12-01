@@ -65,7 +65,7 @@ engine or provider and is architecture-agnostic.
 
 > [!NOTE]
 > **Build dependency:** the injection builds against the frontend bindings in
-> `projects/hipdnn/python/frontend_bindings` (merged in
+> `bindings/python/hipdnn-frontend` (merged in
 > [ROCm/rocm-libraries#10600](https://github.com/ROCm/rocm-libraries/pull/10600)), which
 > bind the graph surface it uses (`graph.sdpa`/`layernorm`/`rmsnorm`; SDPA
 > `set_attn_scale`/`set_causal_mask`/`set_bias`/`set_dropout_probability`; conv
@@ -182,7 +182,7 @@ before launching Python. (Native Linux and Windows don't need this.)
 | `HIPDNN_TORCH_PROVIDER_SO` | **yes** | Path to the built engine plugin, e.g. `<build>/lib/hipdnn_plugins/engines/libhip_kernel_provider.so`. |
 | `HIPDNN_TORCH_SELECT` | no | Engine-selection policy. `default` (the default): hand the graph to hipDNN and let it select across all loaded engines; the census reports the *winning* engine per shape. This selection can be pointed at a rules file (via the backend's `HIPDNN_HEUR_CONFIG_PATH`) that decides the engine per graph/shape. `force`: pin one engine for deterministic attribution (validating/benching a single engine); requires `HIPDNN_TORCH_ENGINE`. |
 | `HIPDNN_TORCH_ENGINE` | only for `force` | Engine name to pin in `force` mode (no default; ignored under `default`). |
-| `HIPDNN_TORCH_FRONTEND_DIR` | no | Fallback path to a raw `frontend_bindings/build` dir, used only if the `hipdnn-frontend` wheel isn't importable. |
+| `HIPDNN_TORCH_FRONTEND_DIR` | no | Fallback path to a raw `bindings/python/hipdnn-frontend/build` dir, used only if the `hipdnn-frontend` wheel isn't importable. |
 | `HIPDNN_TORCH_BACKEND_GLOB` | no | Override the glob used to find torch's bundled `libhipdnn_backend.so` (rarely needed). |
 
 The frontend bindings themselves are found by importing the `hipdnn-frontend` wheel

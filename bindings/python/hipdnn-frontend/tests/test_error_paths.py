@@ -15,7 +15,7 @@ from .helpers import build_all_plans, create_float_graph, stub_engine_active
 
 
 def _hipdnn_project_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    return Path(__file__).resolve().parents[4] / "projects/hipdnn"
 
 
 def _error_code_names_from_header() -> list[str]:

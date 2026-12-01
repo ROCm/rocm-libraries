@@ -30,7 +30,7 @@ TARGET_LINES = 2000
 
 # First matching row wins; a prefix ending in "/" matches a directory, else the exact path.
 AREA_ROWS = [
-    ("frontend", ("projects/hipdnn/frontend/", "projects/hipdnn/python/")),
+    ("frontend", ("projects/hipdnn/frontend/", "bindings/python/hipdnn-frontend/")),
     ("backend", ("projects/hipdnn/backend/",)),
     ("data-sdk", ("projects/hipdnn/data_sdk/", "projects/hipdnn/flatbuffers_sdk/")),
     ("plugin-sdk", ("projects/hipdnn/plugin_sdk/",)),

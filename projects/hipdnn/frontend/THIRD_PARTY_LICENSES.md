@@ -30,7 +30,7 @@ hipDNN contains source code derived from the following third-party project.
   `include/cudnn_frontend_shim.h` wraps, with the attribute names and types
   one legacy sample passes to them.
   The causal-mask and diagonal-band argument handling of the Python bindings'
-  keyword `sdpa` (`python/frontend_bindings/src/graph_kwargs_bindings.cpp`) is
+  keyword `sdpa` (`../../bindings/python/hipdnn-frontend/csrc/graph_kwargs_bindings.cpp`) is
   derived from upstream `python/pygraph/sdpa.cpp`.
   Each such file carries a "Portions derived from NVIDIA cuDNN frontend" header
   naming its upstream sources.
