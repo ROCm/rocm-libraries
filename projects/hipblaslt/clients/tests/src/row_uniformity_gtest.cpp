@@ -4349,7 +4349,9 @@ namespace
         }
         EXPECT_TRUE(resolved.rowUniform);
 
-        // The test's prediction must agree with the library's gate.
+        // Consistency check only: under uniform summation order the gate
+        // admits every case here. The block counts and regime checks above
+        // are what catch a wrong prediction.
         EXPECT_EQ(resolved.rowUniform, solution->uniformSummationOrderSupported(problem, hardware));
     }
 
