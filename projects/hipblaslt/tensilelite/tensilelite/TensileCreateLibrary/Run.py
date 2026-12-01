@@ -1142,12 +1142,10 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     raiseIfTypeMismatches()
 
     # Sort masterLibraries to make global soln index values deterministic
-    solnReIndex = 0
+    ordered = []
     masterLibraries = dict(sorted(masterLibraries.items()))
     for _, masterLibrary in masterLibraries.items():
-        for _, sol in masterLibrary.solutions.items():
-            sol.index = solnReIndex
-            solnReIndex += 1
+        ordered.extend(masterLibrary.solutions.values())
         # Sort masterLibrary to make global soln index values deterministic
         masterLibrary.lazyLibraries = dict(sorted(masterLibrary.lazyLibraries.items()))
         for name, lib in masterLibrary.lazyLibraries.items():
@@ -1156,9 +1154,12 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
                 k: lib.solutions[k]
                 for k in sorted(lib.solutions, key=lambda idx: lib.solutions[idx].srcName)
             }
-            for _, sol in lib.solutions.items():
-                sol.index = solnReIndex
-                solnReIndex += 1
+            ordered.extend(lib.solutions.values())
+    # Stock solutions take the indices a stock-only build gives them;
+    # BespokeNarrowing solutions follow in the same order (stable sort), so
+    # adding them never moves an index hipBLASLt users may have pinned.
+    for solnReIndex, sol in enumerate(sorted(ordered, key=lambda s: s.bespokeNarrowing)):
+        sol.index = solnReIndex
 
     if args["GenSolTable"]:
         matchTable = {}
@@ -1192,15 +1193,25 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
 
     # Get the solution index and it's codeObjectFile name
     codeObjectFilesIndex = {}
+    bespokeFiles = []
     for solution, index in zip(solutions, solIndex):
         if "codeObjectFile" in solution._state and solution._state["codeObjectFile"] is not None:
-            if solution._state["codeObjectFile"] in codeObjectFilesIndex:
+            if bespokeNarrowing(solution):
+                bespokeFiles.append((index, solution._state["codeObjectFile"]))
+            elif solution._state["codeObjectFile"] in codeObjectFilesIndex:
                 codeObjectFilesIndex[solution._state["codeObjectFile"]] = min(index, codeObjectFilesIndex[solution._state["codeObjectFile"]])
             else:
                 codeObjectFilesIndex[solution._state["codeObjectFile"]] = index
 
     # Reorder to int: name format
     codeObjectFilesIndex = {v: k for k, v in codeObjectFilesIndex.items()}
+    # BespokeNarrowing solutions are numbered after every stock one, so a lazy
+    # file holding both serves two index ranges: key each bespoke range too.
+    previousFile = None
+    for index, name in sorted(bespokeFiles):
+        if name != previousFile:
+            codeObjectFilesIndex[index] = name
+            previousFile = name
     # Reorder to maintain ascending order by index
     codeObjectFilesIndex = dict(sorted(codeObjectFilesIndex.items()))
 
