@@ -39,7 +39,6 @@ bool allCloseOnlyComparison(const ComparisonOptions& options);
 
 template <typename T>
 ComparisonValue typedComparisonValue(const T& value) {
-    using Value = std::remove_cvref_t<T>;
     if constexpr (requires {
                       value.real();
                       value.imag();
@@ -52,17 +51,6 @@ ComparisonValue typedComparisonValue(const T& value) {
     } else {
         return {static_cast<double>(value), 0.0, false};
     }
-}
-
-template <typename Value>
-auto fastTypedComparisonValue(const Value& value) {
-    using Type = std::remove_cvref_t<Value>;
-    if constexpr (std::is_same_v<Type, double> || std::is_integral_v<Type>)
-        return value;
-    else if constexpr (std::is_same_v<Type, float>)
-        return value;
-    else
-        return static_cast<float>(value);
 }
 
 template <typename T>

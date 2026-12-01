@@ -179,10 +179,10 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
                                 ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
                                 accumulator.observeIntegral(
                                     logicalIndex, observedOffset, expectedOffset,
-                                    detail::loadFastComparisonReal<ObservedTag>(observedStorage,
-                                                                                observedOffset),
-                                    detail::loadFastComparisonReal<ExpectedTag>(expectedStorage,
-                                                                                expectedOffset));
+                                    detail::loadComparisonScalar<ObservedTag>(observedStorage,
+                                                                              observedOffset),
+                                    detail::loadComparisonScalar<ExpectedTag>(expectedStorage,
+                                                                              expectedOffset));
                             });
                     }
                     throw std::runtime_error("Unreachable non-integral comparison dispatch.");
@@ -216,9 +216,9 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
                                             observedValue, expectedValue, decision);
                     } else {
                         const auto observedValue =
-                            detail::loadFastComparisonReal<Tag>(observedStorage, observedOffset);
+                            detail::loadComparisonScalar<Tag>(observedStorage, observedOffset);
                         const auto expectedValue =
-                            detail::loadFastComparisonReal<Tag>(expectedStorage, expectedOffset);
+                            detail::loadComparisonScalar<Tag>(expectedStorage, expectedOffset);
                         const std::optional<bool> decision =
                             options.allClose ? std::optional<bool>(detail::valuesCloseFast(
                                                    observedValue, expectedValue, options))

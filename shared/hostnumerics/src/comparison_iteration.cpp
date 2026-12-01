@@ -4,20 +4,10 @@
 #include "detail/comparison_iteration.hpp"
 
 #include <cmath>
-#include <complex>
 #include <limits>
 #include <stdexcept>
 
 namespace roc::hostnumerics::detail {
-ComparisonValue loadComparisonValue(const Tensor& view, ptrdiff_t logicalOffset) {
-    const auto storage = view.rawEncodedBackingStorage();
-    if (scalarTypeInfo(view.type()).category == ScalarCategory::Complex)
-        return typedComparisonValue(decodeScalar<std::complex<double>>(
-            view.type(), storage, static_cast<size_t>(logicalOffset), operationLoadOptions()));
-    return typedComparisonValue(decodeScalar<double>(
-        view.type(), storage, static_cast<size_t>(logicalOffset), operationLoadOptions()));
-}
-
 bool isUnwrittenSentinelValue(ScalarType type, const ComparisonValue& value) {
     const auto& info = scalarTypeInfo(type);
     switch (info.category) {

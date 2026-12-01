@@ -164,8 +164,8 @@ size_t countAllCloseMismatches(const Tensor& observed, const Tensor& expected,
                 return predicate(observedValue.real, expectedValue.real) &&
                        predicate(observedValue.imaginary, expectedValue.imaginary);
             } else {
-                return predicate(loadFastComparisonReal<Tag>(observedStorage, observedOffset),
-                                 loadFastComparisonReal<Tag>(expectedStorage, expectedOffset));
+                return predicate(loadComparisonScalar<Tag>(observedStorage, observedOffset),
+                                 loadComparisonScalar<Tag>(expectedStorage, expectedOffset));
             }
         };
         const auto countRange = [&](size_t first, size_t last) {
