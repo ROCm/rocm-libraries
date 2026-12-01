@@ -1,8 +1,8 @@
 {
   "version": "1.2",
-  "id": "da215992-9d94-4cdc-aa8d-fca47a9e1f63",
-  "name": "hipkernel:Gfx950AttentionUnified2D (gfx950, 8 contribution(s))",
-  "adapter": "mlp_data",
+  "id": "6c1a2295-a8d9-4a15-813c-493de7e4e9aa",
+  "name": "hipkernel:Gfx950AttentionUnified2D (gfx950, 33 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$gfx950_attention_unified_2d.mask_type",
     "$graph.arithmetic_intensity",
@@ -155,8 +155,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "20b76c38eefbe2f1121b04393061b0330716062ce18b4dd391288c3f326c692e"
+    "hash": "5f45199de0ece58b56f17cf4336b643e021db53b39671552c5d5bf274ac9b474"
   }
 }
