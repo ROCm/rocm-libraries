@@ -37,6 +37,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -312,11 +313,34 @@ namespace TensileLite
                     rank_options.nn.min_scored  = nnDepth;
                 }
 #endif
+#if ORIGAMI_ENABLE_NN
+                // An nn call that finds no usable model throws from rank_configs, which knows the
+                // backend and architecture but not which logic library it was ranking for.
+                const bool nnRequested = rank_options.library_models != nullptr;
+                auto       prediction_result = [&] {
+                    try
+                    {
+                        return origami::rank_configs(origami_problem,
+                                                     *(pAMDGPU->analyticalHardware),
+                                                     origami_config_list,
+                                                     rank_options);
+                    }
+                    catch(std::runtime_error const& e)
+                    {
+                        if(!nnRequested)
+                            throw;
+                        throw std::runtime_error(std::string(e.what())
+                                                 + " [logic library: " + nn_models.logicStem
+                                                 + "]");
+                    }
+                }();
+#else
                 auto prediction_result = origami::rank_configs(
                     origami_problem, *(pAMDGPU->analyticalHardware), origami_config_list, rank_options);
+#endif
 
 #if ORIGAMI_ENABLE_NN
-                bool skippedUnscored = false;
+                std::vector<origami::config_t> unscored;
 #endif
                 for(const auto& r : prediction_result)
                 {
@@ -326,10 +350,10 @@ namespace TensileLite
                     }
 #if ORIGAMI_ENABLE_NN
                     // An analytical result has a latency and an NN result has a score. An entry
-                    // with neither was not scored by the model, so it only counts as a fallback.
+                    // with neither was not scored by the model; it is ranked separately below.
                     if(std::isnan(r.latency) && std::isnan(r.score))
                     {
-                        skippedUnscored = true;
+                        unscored.push_back(r.config);
                         continue;
                     }
 #endif
@@ -341,15 +365,20 @@ namespace TensileLite
                 }
 
 #if ORIGAMI_ENABLE_NN
-                // No scored entry produced a supported solution, so take the unscored entries in
-                // the order rank_configs returned them, which is input order. This is deliberate.
-                // It matches the analytical path, where rank_configs ranks the configs it rejected
-                // when it rejected every candidate, so the caller gets a usable kernel rather
-                // than an empty list. Only needed when the loop above skipped such an entry;
-                // otherwise (analytical mode, for one) it already considered every entry.
-                if(rv.empty() && skippedUnscored)
+                // The model scores only part of the candidates (the smart-K whitelist, say), so
+                // when the scored ones do not fill the request, whether because they were all
+                // unsupported or only some were, rank the rest with the analytical model and
+                // take them in that order. Analytical mode never gets here: it has no unscored
+                // entries.
+                if(!unscored.empty() && rv.size() < static_cast<std::size_t>(numSolutions))
                 {
-                    for(const auto& r : prediction_result)
+                    origami::rank_options_t analytical_options;
+                    analytical_options.inference = origami::inference_mode_t::analytical;
+                    const auto remainder         = origami::rank_configs(origami_problem,
+                                                                 *(pAMDGPU->analyticalHardware),
+                                                                 unscored,
+                                                                 analytical_options);
+                    for(const auto& r : remainder)
                     {
                         if(r.config.index >= solution_list.size())
                         {
