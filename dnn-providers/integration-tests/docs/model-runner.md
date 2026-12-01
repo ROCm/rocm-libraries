@@ -62,8 +62,8 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
   end; stop it when you want.
 - To reproduce a case, run its seed with `--start i --count 1`. Give the same data mode,
   `--nan-inf-one-element` setting, data seed, oracle, engine and engine TOML. The `MR` line
-  gives i. The `MR-FUZZ` line gives the op, seed, model fingerprint, data mode, data seed and
-  oracle.
+  gives i. The `MR-FUZZ` line gives the op, seed, model fingerprint, data mode, data seed,
+  oracle and `nan_inf_one_element` (0 or 1).
 - `--data-mode nan-inf` writes NaN, +infinity or -infinity to 1 to 3 elements of each
   floating-point input that has 2 or more elements. Without `--nan-inf-one-element`,
   one-element inputs, for example a scale tensor, keep their normal values. With it, each
@@ -84,9 +84,9 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
   each character outside `A-Z`, `a-z`, `0-9`, `_`, `.` and `-` changed to `_`. The runner writes
   it again after each case. It holds the run identity and the highest finished position.
 - `--resume` continues the run of the state file at the position after the highest finished
-  one, to the same end. Give the same op, seed, data mode, data seed, oracle, split and engine.
-  The runner refuses to resume when one of these, or the model fingerprint, changed. `--resume`
-  takes no `--start` or `--count`.
+  one, to the same end. Give the same op, seed, data mode, `--nan-inf-one-element` setting,
+  data seed, oracle, split and engine. The runner refuses to resume when one of these, or the
+  model fingerprint, changed. `--resume` takes no `--start` or `--count`.
 - With `--report-dir`, `records.jsonl` starts with a header line (`fuzz_header`) that holds the
   run identity, then one line per case. `--resume` adds a header and its cases to the same file.
 - `--list` with `--count` prints the fuzz cases and runs nothing.

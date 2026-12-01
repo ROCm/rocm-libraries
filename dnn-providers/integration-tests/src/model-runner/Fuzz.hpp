@@ -48,7 +48,7 @@ ShardSpec parseSplit(const std::string& text);
 // "k/n".
 std::string splitText(const ShardSpec& split);
 
-// The progress of one fuzz run. The first eight fields identify the run.
+// The progress of one fuzz run. The first nine fields identify the run.
 struct FuzzState
 {
     std::string op;
@@ -61,6 +61,8 @@ struct FuzzState
     std::uint64_t dataSeed = 0;
     // "gpu" or "cpu".
     std::string oracle;
+    // The --nan-inf-one-element value.
+    bool nanInfOneElement = false;
     // First position of the run.
     std::uint64_t start = 0;
     // One past the last position of the run; std::nullopt for a run with no end.

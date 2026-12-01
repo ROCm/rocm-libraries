@@ -73,6 +73,7 @@ const char* const STATE_FIELDS[] = {"op",
                                     "engine",
                                     "data_seed",
                                     "oracle",
+                                    "nan_inf_one_element",
                                     "start",
                                     "end",
                                     "last_finished"};
@@ -140,6 +141,7 @@ std::string formatFuzzState(const FuzzState& state)
         << "engine=" << state.engine << "\n"
         << "data_seed=" << state.dataSeed << "\n"
         << "oracle=" << state.oracle << "\n"
+        << "nan_inf_one_element=" << (state.nanInfOneElement ? "1" : "0") << "\n"
         << "start=" << state.start << "\n"
         << "end=" << optionalText(state.end) << "\n"
         << "last_finished=" << optionalText(state.lastFinished) << "\n";
@@ -204,6 +206,12 @@ FuzzState parseFuzzState(const std::string& text, const std::string& where)
         state.engine = fields["engine"];
         state.dataSeed = parseNumber(fields["data_seed"], "data_seed");
         state.oracle = fields["oracle"];
+        const std::string& oneElement = fields["nan_inf_one_element"];
+        if(oneElement != "0" && oneElement != "1")
+        {
+            throw std::invalid_argument("nan_inf_one_element is not 0 or 1");
+        }
+        state.nanInfOneElement = oneElement == "1";
         state.start = parseNumber(fields["start"], "start");
         if(fields["end"] != "none")
         {
@@ -314,6 +322,12 @@ std::string fuzzStateConflict(const FuzzState& saved, const FuzzState& run)
     if(saved.oracle != run.oracle)
     {
         return differs("oracle", saved.oracle, run.oracle);
+    }
+    if(saved.nanInfOneElement != run.nanInfOneElement)
+    {
+        return differs("nan_inf_one_element",
+                       saved.nanInfOneElement ? "1" : "0",
+                       run.nanInfOneElement ? "1" : "0");
     }
     return "";
 }

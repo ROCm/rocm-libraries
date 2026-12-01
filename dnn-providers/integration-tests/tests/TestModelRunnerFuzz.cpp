@@ -189,6 +189,9 @@ TEST(TestModelRunnerFuzz, ConflictNamesEachIdentifyingField)
               std::string::npos);
     EXPECT_NE(conflictOf([](mr::FuzzState& s) { s.dataSeed = 6; }).find("data seed"),
               std::string::npos);
+    EXPECT_NE(
+        conflictOf([](mr::FuzzState& s) { s.nanInfOneElement = true; }).find("nan_inf_one_element"),
+        std::string::npos);
     EXPECT_NE(conflictOf([](mr::FuzzState& s) { s.oracle = "cpu"; }).find("oracle"),
               std::string::npos);
 }

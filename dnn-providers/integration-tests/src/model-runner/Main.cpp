@@ -675,6 +675,7 @@ int runFuzz(const Options& options)
     state.engine = options.executor.engine;
     state.dataSeed = options.executor.dataSeed;
     state.oracle = options.executor.oracle == mr::OracleKind::Cpu ? "cpu" : "gpu";
+    state.nanInfOneElement = options.executor.nanInfOneElement;
     const std::filesystem::path statePath
         = options.statePath.empty()
               ? mr::defaultFuzzStatePath(
@@ -762,6 +763,7 @@ int runFuzz(const Options& options)
            {"engine", state.engine},
            {"data_seed", std::to_string(state.dataSeed)},
            {"oracle", state.oracle},
+           {"nan_inf_one_element", state.nanInfOneElement ? "1" : "0"},
            {"gpu", runner.gpuArch()}};
     std::cout << "MR-FUZZ";
     for(const auto& [name, value] : header)
