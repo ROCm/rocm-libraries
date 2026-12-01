@@ -330,7 +330,6 @@ def supports_tiled_3d(
     use_qq_bias: bool,
     use_fp8: bool,
     q_dtype,
-    use_additive_bias: bool = False,
     kv_storage_dtype: Optional[str] = None,
     arch: str = "gfx942",
 ) -> Tuple[bool, str]:

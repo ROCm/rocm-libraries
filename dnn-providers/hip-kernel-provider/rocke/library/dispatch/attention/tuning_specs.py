@@ -143,10 +143,15 @@ def additive_bias_geometry_ok(
     ``attn_bias`` feature and the spec build: an arch of
     ``ADDITIVE_BIAS_TILED_ARCHES``, not the 4-warp GQA builder, and not a 32x32
     atom path (gfx942's 32x32x8, or gfx950's non-transposed 32x32:
-    ``use_mfma_32x32`` without ``use_transposed_qk_32x32``)."""
+    ``use_mfma_32x32`` without ``use_transposed_qk_32x32``), nor gfx942's
+    register-PV (gfx950's has a bias site)."""
     if arch not in ADDITIVE_BIAS_TILED_ARCHES:
         return False
-    if builder_kind == "gfx942_4warp_gqa" or knobs.get("use_mfma_32x32x8"):
+    if (
+        builder_kind == "gfx942_4warp_gqa"
+        or knobs.get("use_mfma_32x32x8")
+        or (arch == "gfx942" and knobs.get("use_register_pv"))
+    ):
         return False
     return not (
         knobs.get("use_mfma_32x32") and not knobs.get("use_transposed_qk_32x32")
@@ -391,9 +396,6 @@ def make_explicit_attention_3d_specs(
         q_dtype=problem.q_dtype,
         kv_storage_dtype=segment.kv_storage_dtype,
         arch=arch,
-        # Not passed: supports_tiled_3d declares use_additive_bias but never
-        # reads it (_bias_fields already raises outside ADDITIVE_BIAS_TILED_ARCHES, so
-        # this kwarg would only be a second, redundant copy of that rule).
     )
     if not ok:
         raise ValueError(f"unsupported explicit 3D attention config: {why}")

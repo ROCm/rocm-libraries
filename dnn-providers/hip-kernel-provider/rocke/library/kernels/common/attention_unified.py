@@ -587,7 +587,7 @@ def _reject_additive_bias(
 
 
 def _additive_bias_spec_fields(problem: UnifiedAttentionProblem, arch: str) -> dict:
-    """``use_additive_bias`` for the specs and ``supports_tiled_*`` of the arches
+    """``use_additive_bias`` for the specs and ``supports_tiled_2d`` of the arches
     that declare it; the other arches' do not, so they get nothing."""
     if arch in ADDITIVE_BIAS_TILED_ARCHES:
         return {"use_additive_bias": problem.use_additive_bias}
@@ -838,7 +838,6 @@ def supports_native_unified_attention_3d_tiled(
         q_dtype=problem.q_dtype,
         kv_storage_dtype=_kv_storage_dtype(problem),
         arch=arch,
-        **_additive_bias_spec_fields(problem, arch),
     )
 
 

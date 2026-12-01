@@ -17,7 +17,6 @@ from kernels.gfx942.attention_tiled_2d import (
 )
 from _emit_common import run_emit
 
-
 _CONFIGS = {
     0: dict(
         head_size=64,

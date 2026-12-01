@@ -133,7 +133,11 @@ gfx950** (tiled 2D and 3D split-KV, in both engines; on gfx942 the 2D kernel's
 narrow 16x16 path); other arches report it unsupported through
 `supports_native_unified_attention_tiled` / `_3d_tiled`. A gfx942/gfx950
 `AttentionRequest(use_attn_bias=True)` with an f32 bias reaches it through the
-unified routes and the tuning candidates whose geometry emits it. Verified by the
+unified routes and the tuning candidates whose geometry emits it. One loud gap: on
+gfx942 a bf16 D256 prefill with page size 32 or 64 and a bias has no candidate (the
+narrow 2D path's LDS estimate is over the 64 KiB budget and the 3D gate declines it),
+so `dispatch_attention` raises "no candidate supports request"; gfx950 routes the same
+request to `attention_unified_2d`. Verified by the
 on-GPU numeric lane
 [test_attention_additive_bias_numeric.py](../../../library/tests/test_attention_additive_bias_numeric.py)
 rather than the parity scenario set above; knob semantics are in the

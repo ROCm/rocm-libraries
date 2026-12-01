@@ -172,6 +172,18 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     const bool CONFLICT_FREE_V_STORE = spec->use_conflict_free_v_store;
     ctx->CONFLICT_FREE_V_STORE = CONFLICT_FREE_V_STORE;
     ctx->K_SINGLE_BUF = spec->use_k_single_buffer;
+    /* The 32x32x8 and register-PV score sites do not add the bias. The public-entry
+     * wrapper validates the spec, but this declared entry point does not, so refuse
+     * here rather than build a kernel named for a bias it never adds. */
+    if(spec->use_additive_bias && (spec->use_mfma_32x32x8 || spec->use_register_pv))
+    {
+        b->status = ROCKE_ERR_VALUE;
+        snprintf(b->err,
+                 ROCKE_ERR_MSG_CAP,
+                 "use_additive_bias on gfx942 supports only the narrow 16x16 path, "
+                 "not use_mfma_32x32x8 or use_register_pv");
+        return false;
+    }
     const bool K_SLICED_RING = spec->use_k_sliced_ring;
     ctx->K_SLICED_RING = K_SLICED_RING;
     ctx->K_SLICED_LDSSEQ = spec->use_k_sliced_ldsseq;

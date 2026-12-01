@@ -33,6 +33,8 @@ from dispatch.attention.tuning_specs import (
     make_explicit_attention_3d_specs,
 )
 
+from kernels.common.attention_unified import supports_native_unified_attention_3d_tiled
+
 from ._fake_paged_tensors import FakeTensor as _Tensor
 from ._fake_paged_tensors import paged_tensors as _paged_tensors
 
@@ -151,6 +153,14 @@ class TestRouting(unittest.TestCase):
         for label, (request, reason) in cases.items():
             with self.subTest(case=label), self.assertRaisesRegex(ValueError, reason):
                 dispatch_attention(request)
+
+    def test_3d_gate_refuses_a_bias_on_an_arch_without_one(self):
+        req = _req(arch="gfx1250", use_attn_bias=True, seqlen_q=1, seqlen_k=8192)
+        ok, why = supports_native_unified_attention_3d_tiled(
+            attention_problem(req), "gfx1250"
+        )
+        self.assertFalse(ok)
+        self.assertIn("additive bias is only implemented on gfx942 and gfx950", why)
 
     def test_scalar_gate_refusals_apply_to_bias_problems(self):
         # A q_dtype override without fp8 is refused only by the scalar gate.
