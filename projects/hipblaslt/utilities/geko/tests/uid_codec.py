@@ -19,7 +19,9 @@ def install_codec(
 ) -> ModuleType:
     """Make ``from tensilelite import SolutionIdGen`` return a stand-in module.
 
-    ``claim_solution_uid`` draws ``0u1``, ``0u2``, and so on.
+    Like the real codec, ``claim_solution_uid`` keeps a non-zero UID that is
+    not in ``seen``. Otherwise it draws ``0u1``, ``0u2``, and so on, skipping
+    values already in ``seen``.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture. The modules are removed when
@@ -36,7 +38,7 @@ def install_codec(
     draws = iter(range(1, 1_000_000))
 
     def _claim(solution: dict, seen: set[str]) -> str:
-        """Store the next drawn UID on ``solution``.
+        """Keep a non-zero UID not in ``seen``, like the real codec, or draw the next one.
 
         Args:
             solution: Solution updated in place.
@@ -48,7 +50,13 @@ def install_codec(
         Raises:
             None.
         """
+        existing = solution.get("SolutionUID")
+        if isinstance(existing, str) and existing != "0u0" and existing not in seen:
+            seen.add(existing)
+            return existing
         uid = f"0u{next(draws)}"
+        while uid in seen:
+            uid = f"0u{next(draws)}"
         solution["SolutionUID"] = uid
         seen.add(uid)
         return uid
