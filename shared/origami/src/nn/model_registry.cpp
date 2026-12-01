@@ -77,7 +77,7 @@ model_info_t make_tilewright_info(const twrec::detail::LoadedModel& model) {
 void print_load_diag(model_handle_t handle,
                      const std::string& path,
                      const twrec::detail::LoadedModel& model) {
-  if (std::getenv("ORIGAMI_NN_DIAG") == nullptr) {
+  if (!diagnostics_enabled()) {
     return;
   }
   std::fprintf(stderr,

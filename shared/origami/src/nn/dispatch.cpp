@@ -94,7 +94,7 @@ std::optional<std::vector<prediction_result_t>> try_rank_with_model(
   // can serve several devices. A mismatch declines the model, so nn_fallback goes analytical.
   const std::string_view hardware_arch = hardware_t::arch_enum_to_name(hardware.arch);
   if (model->arch != hardware_arch) {
-    if (std::getenv("ORIGAMI_NN_DIAG") != nullptr) {
+    if (nn::diagnostics_enabled()) {
       std::fprintf(stderr,
                    "[ORIGAMI_NN_DIAG] model arch %s does not match hardware %.*s; not using NN\n",
                    model->arch.c_str(),
@@ -172,6 +172,14 @@ bool nn_inference_requested(inference_mode_t requested) {
   rank_options_t options;
   options.inference = requested;
   return detail::resolve_rank_options(options).inference != inference_mode_t::analytical;
+}
+
+bool diagnostics_enabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("ORIGAMI_NN_DIAG");
+    return value != nullptr && value[0] != '\0' && std::string_view(value) != "0";
+  }();
+  return enabled;
 }
 
 }  // namespace origami::nn

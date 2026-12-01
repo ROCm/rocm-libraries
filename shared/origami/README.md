@@ -474,9 +474,7 @@ Only one directory is searched. When a hint directory is given, `ORIGAMI_NN_WEIG
 
 | Variable | Description |
 |----------|-------------|
-| `ORIGAMI_NN_DIAG` | Print model-load diagnostics when a TWREC manifest is loaded (`arch`, feature dims, cell/split counts). Also prints when a model is declined because its architecture does not match the hardware, and, in hipBLASLt, one `PredictionLibrary stem=... dir=... tilewright_handle=...` line per logic library when its model is loaded |
-| `ORIGAMI_TW_LOG` | Log top-1 tilewright pick per `rank_configs` call (`[TW_PICK]` line on stderr) |
-| `ORIGAMI_TW_CELL` | Debug: force TWREC cell index (overrides routing); also via `rank_options.nn.force_cell` |
+| `ORIGAMI_NN_DIAG` | Print NN diagnostics on stderr. Any value other than empty or `0` turns it on, in Origami and in hipBLASLt alike, and it is read once per process. Lines: model-load info when a TWREC manifest is loaded (`arch`, feature dims, cell/split counts); a model declined because its architecture does not match the hardware; in hipBLASLt, one `PredictionLibrary stem=... dir=... tilewright_handle=...` line per logic library when its model is loaded; and a `[TW_PICK]` line with the top-1 tilewright pick for each `rank_configs` call the model scored. To force a TWREC cell, use `rank_options.nn.force_cell`. |
 
 ### hipBLASLt Integration
 

@@ -54,6 +54,11 @@ ORIGAMI_EXPORT library_models_t load_models_for_logic(const std::string& logic_s
 /// is `from_env`, which is what a default-constructed rank_options_t asks for.
 ORIGAMI_EXPORT bool nn_inference_requested(inference_mode_t requested = inference_mode_t::from_env);
 
+/// True when ORIGAMI_NN_DIAG is set to anything other than "" or "0". Read once per process.
+/// Gates every NN diagnostic line (model loads, architecture declines, the [TW_PICK] line),
+/// here and in hipBLASLt, so they agree on what counts as on.
+ORIGAMI_EXPORT bool diagnostics_enabled();
+
 ORIGAMI_EXPORT void unload_model(model_handle_t handle);
 
 /// Copy of the registered info for `handle`, or nullopt if it is not loaded. Returned by value so

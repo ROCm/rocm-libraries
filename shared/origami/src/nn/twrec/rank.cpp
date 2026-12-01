@@ -5,6 +5,7 @@
 
 #include "origami/nn/features/gemm_tilewright.hpp"
 #include "origami/nn/filter.hpp"
+#include "origami/nn/nn.hpp"
 #include "origami/gemm.hpp"
 
 #include <algorithm>
@@ -166,12 +167,6 @@ int resolve_cell_index(const LoadedModel& model,
     if (idx < model.cells.size()) return options.force_cell;
     return -1;
   }
-  if (const char* env = std::getenv("ORIGAMI_TW_CELL")) {
-    if (env[0] != '\0' && std::strcmp(env, "0") != 0) {
-      const int forced = std::atoi(env);
-      if (forced >= 0 && static_cast<std::size_t>(forced) < model.cells.size()) return forced;
-    }
-  }
   return resolve_model_cell_index(model, problem);
 }
 
@@ -286,7 +281,7 @@ std::vector<rank_entry_t> rank_configs(const LoadedModel& model,
     scored.insert(scored.end(), scored2.begin(), scored2.end());
   }
 
-  if (std::getenv("ORIGAMI_TW_LOG") != nullptr && !scored.empty()) {
+  if (diagnostics_enabled() && !scored.empty()) {
     const config_t& top = configs[scored[0].first];
     std::fprintf(stderr,
                  "[TW_PICK] m=%zu n=%zu k=%zu b=%zu tA=%c tB=%c leaf=%s "

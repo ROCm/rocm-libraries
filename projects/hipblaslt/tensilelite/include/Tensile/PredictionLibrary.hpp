@@ -107,18 +107,15 @@ namespace TensileLite
                 if(!models)
                 {
                     models = origami::nn::load_models_for_logic(logicStem, weightsDir);
-                    if(const char* diag = std::getenv("ORIGAMI_NN_DIAG"))
+                    if(origami::nn::diagnostics_enabled())
                     {
-                        if(diag[0] != '\0' && std::strcmp(diag, "0") != 0)
-                        {
-                            std::fprintf(stderr,
-                                         "[ORIGAMI_NN_DIAG] PredictionLibrary stem=%s dir=%s "
-                                         "tilewright_handle=%d\n",
-                                         logicStem.c_str(),
-                                         weightsDir.c_str(),
-                                         models->tilewright);
-                            std::fflush(stderr);
-                        }
+                        std::fprintf(stderr,
+                                     "[ORIGAMI_NN_DIAG] PredictionLibrary stem=%s dir=%s "
+                                     "tilewright_handle=%d\n",
+                                     logicStem.c_str(),
+                                     weightsDir.c_str(),
+                                     models->tilewright);
+                        std::fflush(stderr);
                     }
                 }
                 return *models;
