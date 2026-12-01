@@ -207,8 +207,8 @@ def skPaddedItersPerTileTmp(writer, kernel, module, sIpt,
 #   * _emitModeExtraction touches bit 30 only.
 _SK_USO_BIT = 29
 
-# Hybrid dynamic sub-mode: the same bit of the same slot selects the parallel
-# (PostGSU) reduction; the static sub-mode, the only USO reader, never sees it.
+# Hybrid dynamic sub-mode: the same bit selects the parallel (PostGSU)
+# reduction; see the SKTiles alias note above.
 _HYBRID_DYNAMIC_PARALLEL_BIT = _SK_USO_BIT
 # WorkAssignmentMode for the dynamic sub-mode with parallel reduction (static 0,
 # dynamic 1); nonzero, so every "== 0" dispatch still takes the dynamic path.

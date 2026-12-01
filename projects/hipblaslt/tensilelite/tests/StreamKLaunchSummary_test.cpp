@@ -3204,7 +3204,7 @@ namespace
     }
 
     // The gsu (slots summed) a PostGSU kernel was launched with.
-    uint32_t postGSUSplit(KernelInvocation const& postGSU, ContractionProblemGemm const&)
+    uint32_t postGSUSplit(KernelInvocation const& postGSU)
     {
         return namedWord(postGSU.args, "gsu");
     }
@@ -3590,7 +3590,7 @@ TEST_F(StreamKDynamicParallelSolveTest, ParallelKernelArguments)
 
     // It sums gsu = skSplit slots. A debug-override split whose parts exceed
     // the grid makes grid / tiles differ from skSplit.
-    EXPECT_EQ(postGSUSplit(inv[1], problem), d.split);
+    EXPECT_EQ(postGSUSplit(inv[1]), d.split);
 
     auto overridden    = device;
     overridden.skTiles = static_cast<int>(tiles);
@@ -3601,7 +3601,7 @@ TEST_F(StreamKDynamicParallelSolveTest, ParallelKernelArguments)
     const auto invO = solution->solve(problem, inputs, overridden);
     ASSERT_EQ(invO.size(), 2u);
     EXPECT_EQ(invO[0].numWorkGroups.x, o.grid);
-    EXPECT_EQ(postGSUSplit(invO[1], problem), o.split) << "gsu is skSplit, not grid / tiles";
+    EXPECT_EQ(postGSUSplit(invO[1]), o.split) << "gsu is skSplit, not grid / tiles";
 
     // Without the capability (arrival fixup) the bit is never sent.
     auto older           = dynamicSplitSolution();
@@ -3642,5 +3642,5 @@ TEST_F(StreamKDynamicParallelSolveTest, ParallelEqualPartsFollowTheRoundedSplit)
     solution->kernelArgsLog = true;
     const auto invocations  = solveWithFakeBuffers(*solution, problem, device);
     ASSERT_EQ(invocations.size(), 2u) << "GEMM + PostGSU";
-    EXPECT_EQ(postGSUSplit(invocations[1], problem), d.split);
+    EXPECT_EQ(postGSUSplit(invocations[1]), d.split);
 }

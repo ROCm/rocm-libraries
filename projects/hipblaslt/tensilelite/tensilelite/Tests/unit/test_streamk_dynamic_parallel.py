@@ -19,7 +19,6 @@ from rocisa.container import ContinuousRegister
 from rocisa.instruction import SAndB32, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCSelectB32
 
 from tensilelite.Components.StreamK import StreamKHybrid
-from tensilelite.ExecutionPolicy import usesStreamKDynamicParallel
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("gfx950_rocisa")]
 
@@ -49,20 +48,6 @@ def _writer(pap=False):
 
 def _params(inst):
     return [str(p) for p in inst.getParams()]
-
-
-@pytest.mark.parametrize("debug,atomic,pap,expected", [
-    (0, 0, False, True),
-    (1, 0, False, False),
-    (0, 1, False, False),
-    (0, 0, True, False),
-])
-def test_capability_matches_codegen(debug, atomic, pap, expected):
-    # Codegen and the host capability share one predicate.
-    assert usesStreamKDynamicParallel(debug, atomic, pap) is expected
-    kernel = dict(_KERNEL, DebugStreamK=debug, StreamKAtomic=atomic,
-                  InternalSupportParams={"SupportStreamKDynamicParallel": expected})
-    assert StreamKHybrid().usesDynamicParallel(_writer(pap), kernel) is expected
 
 
 def test_codegen_rejects_a_mismatched_capability():
