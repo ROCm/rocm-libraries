@@ -116,6 +116,7 @@ rocke_dgrad_conv_spec_t rocke_dgrad_conv_spec_default(void)
     s.num_load_waves = 4;
     s.max_sub_gemms = 1024;
     s.xcd_tile_order = true;
+    s.split_order = false;
     return s;
 }
 
@@ -362,6 +363,44 @@ static bool _dgrad_zero_flag_ok(const rocke_dgrad_conv_spec_t* s,
     return false;
 }
 
+/* The target whose split-K dgrad kernels can lay their slices out XCD-local
+ * (split_order). Mirrors Python _DGRAD_SPLIT_ORDER_ARCHES. */
+#define ROCKE_DGRAD_SPLIT_ORDER_ARCH "gfx950"
+
+static bool _dgrad_folds_sub_gemm_record(const rocke_dgrad_conv_spec_t* s);
+
+/* Python _dgrad_split_order_conflict(spec, arch): false + reason when
+ * split_order cannot be honoured (reasons verbatim). validate() passes arch
+ * NULL. */
+static bool _dgrad_split_order_ok(const rocke_dgrad_conv_spec_t* s,
+                                  const char* arch,
+                                  char* reason,
+                                  size_t reason_cap)
+{
+    if(!s->split_order)
+        return true;
+    const char* why = NULL;
+    if(s->split_k <= 1)
+        why = "split_order orders the K slices of a split-K kernel; split_k is not > 1";
+    else if(!_dgrad_folds_sub_gemm_record(s))
+        why = "split_order needs the folded record (stride 1, 2-D): the tile count per group is "
+              "read from the kernargs";
+    else if(s->chiplet_swizzle)
+        why = "split_order is not combined with chiplet_swizzle";
+    else if(s->patch)
+        why = "split_order is not supported with patch";
+    else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        why = "split_order is not supported with the wavelet pipeline";
+    else if(s->wave_size != 64
+            || (arch != NULL && strcmp(arch, ROCKE_DGRAD_SPLIT_ORDER_ARCH) != 0))
+        why = "split_order is evaluated on ['gfx950'] (wave64 MFMA) only";
+    if(why == NULL)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason, reason_cap, "%s", why);
+    return false;
+}
+
 /* Python _dgrad_tf32_global_presplit_reason: false + reason when
  * tf32_global_presplit_{a,b} cannot be honoured (reasons verbatim). */
 static bool _dgrad_tf32_global_presplit_ok(const rocke_dgrad_conv_spec_t* s,
@@ -598,6 +637,9 @@ rocke_status_t
     /* The in-kernel dX clear (Python flag "zf"). */
     if(s->zero_flag)
         ROCKE_DGRAD_NAME_APPEND("_zf");
+    /* The split-slice launch order (Python flag "sko"). */
+    if(s->split_order)
+        ROCKE_DGRAD_NAME_APPEND("_sko");
 #undef ROCKE_DGRAD_NAME_APPEND
     return ROCKE_OK;
 }
@@ -1134,6 +1176,8 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(!_dgrad_tf32_global_presplit_ok(s, reason, reason_cap))
         return false;
     if(!_dgrad_zero_flag_ok(s, arch, reason, reason_cap))
+        return false;
+    if(!_dgrad_split_order_ok(s, arch, reason, reason_cap))
         return false;
 
     /* wavelet-specific checks (Python: spec.pipeline == "wavelet" block). */
@@ -2238,16 +2282,19 @@ static dgrad_zero_flag_wait_t _emit_dgrad_zero_flag_clear(rocke_ir_builder_t* b,
                                                           rocke_value_t* c_Hi,
                                                           rocke_value_t* c_Wi,
                                                           rocke_value_t* c_C,
-                                                          rocke_value_t* c_group_base)
+                                                          rocke_value_t* c_group_base,
+                                                          rocke_value_t* slice_ov,
+                                                          rocke_value_t* tile_ov,
+                                                          rocke_value_t* group_ov)
 {
     dgrad_zero_flag_wait_t w;
     rocke_value_t* c0 = rocke_b_const_i32(b, 0);
     const int tile_m = spec->tile_m;
     const int tile_n = spec->tile_n;
-    rocke_value_t* slice_id = rocke_b_block_id_z(b);
-    rocke_value_t* bx = rocke_b_block_id_x(b);
+    rocke_value_t* slice_id = slice_ov ? slice_ov : rocke_b_block_id_z(b);
+    rocke_value_t* bx = tile_ov ? tile_ov : rocke_b_block_id_x(b);
     rocke_value_t* bxg = rocke_b_mul(b, bx, p_groups);
-    rocke_value_t* by = rocke_b_block_id_y(b);
+    rocke_value_t* by = group_ov ? group_ov : rocke_b_block_id_y(b);
     rocke_value_t* tile_idx = rocke_b_add(b, bxg, by);
     rocke_value_t* c2 = rocke_b_const_i32(b, 2);
     rocke_value_t* w_lo = rocke_b_to_sgpr_u32(b, rocke_b_mul(b, tile_idx, c2));
@@ -3729,6 +3776,27 @@ static rocke_kernel_def_t*
         xcd_group = rocke_b_div(b, logical_id, flat_tiles);
     }
 
+    // ---- split-slice launch order (Python emit_split_order) ----
+    // The slice comes from the low bits of the flat launch id, so one tile's
+    // slices run adjacent; the (group, tile) pair is the quotient.
+    rocke_value_t* slice_z = NULL;
+    if(spec->split_order)
+    {
+        rocke_value_t* flat_tiles_so = rocke_b_mul(b, ctx.p_num_pid_m, ctx.p_num_pid_n);
+        rocke_value_t* so_bx = rocke_b_block_id_x(b);
+        rocke_value_t* so_by = rocke_b_block_id_y(b);
+        rocke_value_t* so_bz = rocke_b_block_id_z(b);
+        rocke_value_t* so_group_slices = rocke_b_mul(b, ctx.p_groups, so_bz);
+        rocke_value_t* so_by_plus = rocke_b_add(b, so_by, so_group_slices);
+        rocke_value_t* so_tile_rows = rocke_b_mul(b, flat_tiles_so, so_by_plus);
+        rocke_value_t* so_linear = rocke_b_add(b, so_bx, so_tile_rows);
+        rocke_value_t* so_c_s = rocke_b_const_i32(b, spec->split_k);
+        rocke_value_t* so_pair = rocke_b_div(b, so_linear, so_c_s);
+        flat_block_id = rocke_b_mod(b, so_pair, flat_tiles_so);
+        xcd_group = rocke_b_div(b, so_pair, flat_tiles_so);
+        slice_z = rocke_b_mod(b, so_linear, so_c_s);
+    }
+
     // ---- sub-GEMM record ----
     // Stride 1 (Python DgradConvSpec.folds_sub_gemm_record): the only
     // sub-GEMM's record is rebuilt from the kernargs -- no search, no record
@@ -3940,7 +4008,7 @@ static rocke_kernel_def_t*
         rocke_value_t* rec_gemm_k_padded = _ld(21);
         rocke_value_t* c_split_k = rocke_b_const_i32(b, spec->split_k);
         rocke_value_t* k_slice = rocke_b_div(b, rec_gemm_k_padded, c_split_k);
-        k_lo = rocke_b_mul(b, rocke_b_block_id_z(b), k_slice);
+        k_lo = rocke_b_mul(b, slice_z ? slice_z : rocke_b_block_id_z(b), k_slice);
         k_hi = rocke_b_add(b, k_lo, k_slice);
     }
     else
@@ -4068,7 +4136,10 @@ static rocke_kernel_def_t*
                                               c_Hi,
                                               c_Wi,
                                               c_C,
-                                              c_group_base);
+                                              c_group_base,
+                                              slice_z,
+                                              spec->split_order ? flat_block_id : NULL,
+                                              spec->split_order ? xcd_group : NULL);
 
     // ---- LDS ----
     rocke_conv_lds_layout_t lds_layout = _dgrad_effective_lds_layout(spec);

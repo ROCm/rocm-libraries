@@ -47,6 +47,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_wgrad_uniform_k_decode.py"
     "tests/library/tests/test_conv_wgrad_zero_flag.py"
     "tests/library/tests/test_conv_dgrad_zero_flag.py"
+    "tests/library/tests/test_conv_dgrad_split_order.py"
     "tests/library/tests/test_conv_dgrad_spec_policy.py"
     "tests/library/tests/test_streamk_sweep_launch.py"
     "tests/library/tests/test_conv_build_signatures.py"

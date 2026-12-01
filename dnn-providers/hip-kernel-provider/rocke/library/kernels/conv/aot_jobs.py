@@ -988,6 +988,63 @@ CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32: Tuple[
 )
 
 
+# Split-slice launch-order twins of the fp32-storage (fp32 / TF32) split-K
+# dgrad kernels (DgradConvSpec.split_order): the stride-1 (folded record)
+# binary, so only the stride-1 capability serves them. The geometries are those
+# of the fp32 split-K cover plus a 64 x 64 x 16 tile on 2 x 2 waves, each built
+# at every degree below; the slices of one tile run adjacent in launch order,
+# so with a degree that is a multiple of the XCD count each XCD owns one slice.
+CACHE_DGRAD_SPLIT_ORDER_DEGREES: Tuple[int, ...] = (2, 4, 8, 16)
+CACHE_DGRAD_SPLIT_ORDER_EXTRA_F32: Tuple[
+    Tuple[int, int, int, int, int, int, str], ...
+] = (
+    (64, 64, 16, 2, 2, 16, "mem"),
+    (64, 64, 16, 2, 2, 16, "compv3"),
+    (64, 64, 16, 2, 2, 16, "compv4"),
+)
+
+
+def _dgrad_split_order_geometries_f32() -> Tuple[Tuple[int, int, int, int, int, int, str], ...]:
+    seen = dict.fromkeys(
+        tuple(g[:7]) for g in CACHE_DGRAD_SPLIT_K_GEOMETRIES_F32
+    )
+    seen.update(dict.fromkeys(CACHE_DGRAD_SPLIT_ORDER_EXTRA_F32))
+    return tuple(seen)
+
+
+def _dgrad_split_order_ks(
+    arch,
+    wave_size,
+    vec_a,
+    vec_bc,
+    pipeline,
+    epilogue,
+    caps,
+    geometry,
+    *,
+    fp32_storage: bool = False,
+) -> Tuple[int, ...]:
+    """Split-K degrees a dgrad configuration is also built with in the
+    split-slice launch order: the stride-1 binary of a geometry of
+    :func:`_dgrad_split_order_geometries_f32` (fp32 storage, widest vectors,
+    cshuffle, wave64 MFMA)."""
+    if not (
+        fp32_storage
+        and arch in CACHE_DGRAD_SPLIT_K_ARCHS
+        and wave_size == 64
+        and (vec_a, vec_bc) == (4, 4)
+        and epilogue == "cshuffle"
+        and caps.get("stride", 0) == 1
+        and (tuple(geometry), pipeline) in _SPLIT_ORDER_GEO_SET()
+    ):
+        return ()
+    return CACHE_DGRAD_SPLIT_ORDER_DEGREES
+
+
+def _SPLIT_ORDER_GEO_SET() -> frozenset:
+    return frozenset((g[:6], g[6]) for g in _dgrad_split_order_geometries_f32())
+
+
 def _wgrad_two_stages(split_k: int) -> Tuple[bool, ...]:
     """Two-stage variants for a split-K degree.
 
@@ -2627,6 +2684,52 @@ def _dgrad_jobs(
                         caps=caps,
                     )
 
+            # The split-slice launch-order twins (stride-1 binary).
+            for sk in _dgrad_split_order_ks(
+                arch,
+                wave_size,
+                vec_a,
+                vec_bc,
+                pipeline,
+                epilogue,
+                caps,
+                (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                fp32_storage=storage_dtype(db) == "fp32",
+            ):
+                f32_dx = storage_dtype(dd) == "fp32"
+                skocfg = {
+                    **base_cfg,
+                    "uniform_k_decode": base_cfg["uniform_k_decode"] and f32_dx,
+                    "split_k": sk,
+                    "split_order": True,
+                    "vector_size_c": 1 if f32_dx else 2,
+                }
+                zf_sets = ({}, {"zero_flag": True}) if (
+                    _dgrad_zero_flag_twin(arch, wave_size, dd)
+                ) else ({},)
+                for gps_set, zf_set in itertools.product(gps_sets, zf_sets):
+                    gcfg = {**skocfg, **gps_set, **zf_set}
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=caps["stride"],
+                            stride_w=caps["stride"],
+                            dilation_h=caps["dilation"],
+                            dilation_w=caps["dilation"],
+                            **gcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=gcfg,
+                        caps=caps,
+                    )
+
         # The dY halo mode of the tap-outer loop (stride 1 / dilation 1, the
         # filter and the widest Wo baked), on the halo tiles only.
         geometry = (
@@ -3149,6 +3252,22 @@ def count_jobs(
                     total += (1 + _gps_n(w)) * zf * sum(
                         len(
                             _dgrad_split_ks(
+                                target.gfx,
+                                wave_size,
+                                w,
+                                w,
+                                pipeline,
+                                geo[7],
+                                caps,
+                                geo[:6],
+                                fp32_storage=f32s,
+                            )
+                        )
+                        for caps in _dgrad_caps()
+                    )
+                    total += (1 + _gps_n(w)) * zf * sum(
+                        len(
+                            _dgrad_split_order_ks(
                                 target.gfx,
                                 wave_size,
                                 w,

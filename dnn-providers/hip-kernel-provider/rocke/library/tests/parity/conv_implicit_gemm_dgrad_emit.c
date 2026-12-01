@@ -464,6 +464,47 @@ static int make_cfg_zf(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch
     return 0;
 }
 
+/* split_order (the split-slice launch order of the split-K kernel). Mirrors
+ * _sko_spec() in conv_implicit_gemm_dgrad_emit.py.
+ *  105: config 84 (fp32, stride 1: the folded record) on the uniform-decode
+ *       loop, compv4/cshuffle, split_k=8
+ *  106: config 84 grouped (groups=2), split_k=4, mem, the atomic default
+ *       epilogue, with zero_flag
+ *  107: config 84 with tile_k=16 (the 64x64x16 tile), compv3, split_k=16
+ *  108: config 82 (split_k=1): rejected by both engines
+ *  109: config 83 (stride 2: tilde records, no folded record): rejected by
+ *       both engines */
+static int make_cfg_sko(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const int base[] = {84, 84, 84, 82, 83};
+    const int rc = make_cfg_f32_storage_kouter(base[idx - 105], spec, arch);
+    if(rc != 0)
+        return rc;
+    if(idx >= 105 && idx <= 107)
+    {
+        static const int sk[] = {8, 4, 16};
+        spec->tap_outer_k = false;
+        spec->uniform_k_decode = true;
+        spec->split_k = sk[idx - 105];
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 1;
+    }
+    if(idx == 106)
+    {
+        spec->problem.groups = 2;
+        spec->pipeline = "mem";
+        spec->epilogue = "default";
+        spec->zero_flag = true;
+    }
+    if(idx == 107)
+    {
+        spec->tile_k = 16;
+        spec->pipeline = "compv3";
+    }
+    spec->split_order = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -494,6 +535,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_gps(idx, spec, arch);
     if(idx >= 101 && idx <= 104)
         return make_cfg_zf(idx, spec, arch);
+    if(idx >= 105 && idx <= 109)
+        return make_cfg_sko(idx, spec, arch);
 
     switch(idx)
     {

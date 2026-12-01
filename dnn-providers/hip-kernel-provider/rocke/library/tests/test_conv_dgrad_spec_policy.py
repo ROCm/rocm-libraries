@@ -434,6 +434,7 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "tf32_global_presplit_a",
             "tf32_global_presplit_b",
             "zero_flag",
+            "split_order",
         ):
             del fields[name]
         del fields["streamk"], fields["streamk_reduction"]
@@ -1252,9 +1253,24 @@ class TestAotSplitKCoverF32(unittest.TestCase):
                     n=wt,
                 )
                 geos.append((tm, tn, tk, wm, wn, wt, pipeline, "cshuffle", atom))
-            jobs = list(
+            all_jobs = list(
                 aj._dgrad_jobs("gfx950", dtype, 64, "mma", target, 64, geometries=geos)
             )
+            # The split-slice launch-order twins (stride-1 binaries) are
+            # checked on their own below.
+            jobs = [j for j in all_jobs if not j.identity.split_order]
+            sko = [j.identity for j in all_jobs if j.identity.split_order]
+            with self.subTest(dtype=dtype, twins="split_order"):
+                if dtype == "fp16":
+                    self.assertFalse(sko)
+                else:
+                    self.assertTrue(sko)
+                    for i in sko:
+                        self.assertEqual((i.stride_h, i.stride_w), (1, 1))
+                        self.assertIn(i.split_k, aj.CACHE_DGRAD_SPLIT_ORDER_DEGREES)
+                        self.assertTrue(i.uniform_k_decode)
+                        self.assertFalse(i.tap_outer_k)
+                        self.assertEqual(aj.job_for_identity(i).identity, i)
             # The TF32 global pre-split twins (gpsb) copy split kernels, and
             # so do the in-kernel dX clear twins (zero_flag, fp32 dX).
             split = [

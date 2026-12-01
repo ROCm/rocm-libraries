@@ -170,6 +170,10 @@ class KernelIdentity:
     # dW / dX itself (slice 0 of each tile, published through per-tile ready words)
     # instead of needing a memset. Left out of the hash while False.
     zero_flag: bool = False
+    # dgrad only (DgradConvSpec.split_order): the K slice of a split-K kernel
+    # comes from the low bits of the launch id, so one tile's slices run
+    # adjacent. Left out of the hash while False.
+    split_order: bool = False
     # dgrad only (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
     # identity_supports_problem). Left out of the hash while False.
@@ -287,6 +291,8 @@ class KernelIdentity:
             del fields["xcd_tile_order"]
         if not fields["zero_flag"]:
             del fields["zero_flag"]
+        if not fields["split_order"]:
+            del fields["split_order"]
         if not fields["patch"]:
             del fields["patch"]
         if not fields["tap_outer_k"]:

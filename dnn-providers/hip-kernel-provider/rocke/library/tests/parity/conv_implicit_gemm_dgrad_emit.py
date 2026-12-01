@@ -1258,6 +1258,8 @@ def _spec(idx: int):
         return _gps_spec(idx)
     if 101 <= idx <= 104:
         return _zf_spec(idx)
+    if 105 <= idx <= 109:
+        return _sko_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1702,6 +1704,39 @@ def _zf_spec(idx: int):
             split_k=4,
         )
     return dc_replace(spec, zero_flag=True), arch
+
+
+# split_order (the split-slice launch order of the split-K kernel). Keep in
+# lockstep with make_cfg_sko() in conv_implicit_gemm_dgrad_emit.c.
+#  105: config 84 (fp32, stride 1: the folded record) on the uniform-decode
+#       loop, compv4/cshuffle, split_k=8
+#  106: config 84 grouped (groups=2), split_k=4, mem, the atomic default
+#       epilogue, with zero_flag
+#  107: config 84 with tile_k=16 (the 64x64x16 tile), compv3, split_k=16
+#  108: config 82 (split_k=1): rejected by both engines
+#  109: config 83 (stride 2: tilde records, no folded record): rejected by both
+def _sko_spec(idx: int):
+    base = {105: 84, 106: 84, 107: 84, 108: 82, 109: 83}[idx]
+    spec, arch = _f32_storage_kouter_spec(base)
+    if idx in (105, 106, 107):
+        spec = dc_replace(
+            spec,
+            tap_outer_k=False,
+            uniform_k_decode=True,
+            split_k={105: 8, 106: 4, 107: 16}[idx],
+            vector_size_c=1,
+        )
+    if idx == 106:
+        spec = dc_replace(
+            spec,
+            problem=dc_replace(spec.problem, groups=2),
+            pipeline="mem",
+            epilogue="default",
+            zero_flag=True,
+        )
+    if idx == 107:
+        spec = dc_replace(spec, tile_k=16, pipeline="compv3")
+    return dc_replace(spec, split_order=True), arch
 
 
 def main() -> int:

@@ -1212,6 +1212,19 @@ class DgradConvSpec:
     # byte-identical IR and keeps its kernel name. Tagged ``zf``.
     zero_flag: bool = False
 
+    # Split-slice launch order for the split-K kernel: the flat workgroup id w
+    # (blockIdx.x fastest, then y, then z) gives the K slice w % split_k and
+    # the (group, tile) pair w / split_k, so the slices of one output tile run
+    # adjacent in launch order. The hardware hands workgroups to the XCDs
+    # round-robin in launch order, so with split_k a multiple of the XCD count
+    # every XCD owns one K slice and fetches that slice of dY and W once into
+    # its own L2, instead of every XCD streaming the whole of W (slices on
+    # blockIdx.z put the tiles of one slice on all XCDs). A bijection of the
+    # launch grid: same grid, same kernargs, same result. Needs the folded
+    # record (stride 1: the tile count per group is a kernarg product) and
+    # split_k > 1. Default False, strictly additive; tags the name ``sko``.
+    split_order: bool = False
+
     @property
     def block_size(self) -> int:
         return self.warp_m * self.warp_n * self.wave_size
@@ -1545,6 +1558,8 @@ class DgradConvSpec:
                 # A clear prologue, an epilogue wait and three more kernargs;
                 # only tagged when set.
                 "zf": self.zero_flag,
+                # The split-slice launch order; only tagged when set.
+                "sko": self.split_order,
             },
         )
 
@@ -1671,6 +1686,9 @@ class DgradConvSpec:
         _zf_why = _dgrad_zero_flag_conflict(self)
         if _zf_why:
             raise ValueError(_zf_why)
+        _sko_why = _dgrad_split_order_conflict(self)
+        if _sko_why:
+            raise ValueError(_sko_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1933,6 +1951,38 @@ def _dgrad_zero_flag_conflict(spec: "DgradConvSpec", arch: Optional[str] = None)
     return ""
 
 
+# Targets whose split-K dgrad kernels can lay their slices out XCD-local
+# (DgradConvSpec.split_order). Mirrors ROCKE_DGRAD_SPLIT_ORDER_ARCH.
+_DGRAD_SPLIT_ORDER_ARCHES = ("gfx950",)
+
+
+def _dgrad_split_order_conflict(spec: "DgradConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.split_order`` cannot be honoured, or ``""`` if it can.
+
+    ``validate`` calls it arch-free, ``is_valid_dgrad_spec`` with the arch.
+    """
+    if not spec.split_order:
+        return ""
+    if spec.split_k <= 1:
+        return "split_order orders the K slices of a split-K kernel; split_k is not > 1"
+    if not spec.folds_sub_gemm_record:
+        return (
+            "split_order needs the folded record (stride 1, 2-D): the tile "
+            "count per group is read from the kernargs"
+        )
+    if spec.chiplet_swizzle:
+        return "split_order is not combined with chiplet_swizzle"
+    if spec.patch:
+        return "split_order is not supported with patch"
+    if spec.pipeline == "wavelet":
+        return "split_order is not supported with the wavelet pipeline"
+    if spec.wave_size != 64 or (
+        arch is not None and arch not in _DGRAD_SPLIT_ORDER_ARCHES
+    ):
+        return f"split_order is evaluated on {sorted(_DGRAD_SPLIT_ORDER_ARCHES)} (wave64 MFMA) only"
+    return ""
+
+
 # Targets whose split-K dgrad kernels can clear dX in-kernel
 # (DgradConvSpec.zero_flag). Mirrors ROCKE_DGRAD_ZERO_FLAG_ARCH.
 _DGRAD_ZERO_FLAG_ARCHES = ("gfx950",)
@@ -2023,6 +2073,42 @@ def emit_xcd_tile_order(
     )
     logical_id = b.select(use_xcd, remapped, linear_id)
     return b.mod(logical_id, flat_tiles), b.div(logical_id, flat_tiles)
+
+
+def emit_split_order(
+    b: IRBuilder, params: dict[str, Value], *, split_k: int
+) -> tuple[Value, Value, Value]:
+    """The ``(flat tile id, group, K slice)`` of this workgroup under
+    ``DgradConvSpec.split_order``.
+
+    The launch-order linear id ``bx + tiles * (by + groups * bz)`` (``tiles =
+    num_pid_m * num_pid_n``, the folded record's tile count per group) splits
+    as slice = id % split_k, (group, tile) pair = id / split_k. See
+    :func:`python_split_order` for the model.
+    """
+    flat_tiles = b.mul(params["p_num_pid_m"], params["p_num_pid_n"])
+    bx = b.block_id_x()
+    by = b.block_id_y()
+    bz = b.block_id_z()
+    group_slices = b.mul(params["p_groups"], bz)
+    by_plus = b.add(by, group_slices)
+    tile_rows = b.mul(flat_tiles, by_plus)
+    linear = b.add(bx, tile_rows)
+    c_s = b.const_i32(split_k)
+    pair = b.div(linear, c_s)
+    tile = b.mod(pair, flat_tiles)
+    group = b.div(pair, flat_tiles)
+    return tile, group, b.mod(linear, c_s)
+
+
+def python_split_order(
+    bx: int, by: int, bz: int, *, num_pid_m: int, num_pid_n: int, groups: int, split_k: int
+) -> tuple[int, int, int]:
+    """Pure-Python model of :func:`emit_split_order`: ``(tile, group, slice)``."""
+    flat_tiles = num_pid_m * num_pid_n
+    linear = bx + flat_tiles * (by + groups * bz)
+    pair = linear // split_k
+    return pair % flat_tiles, pair // flat_tiles, linear % split_k
 
 
 def python_xcd_tile_order(
@@ -2402,6 +2488,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _zf_why = _dgrad_zero_flag_conflict(spec, arch)
     if _zf_why:
         return False, _zf_why
+    _sko_why = _dgrad_split_order_conflict(spec, arch)
+    if _sko_why:
+        return False, _sko_why
     if spec.pipeline == "wavelet":
         if spec.num_load_waves < 1:
             return False, "pipeline='wavelet' requires num_load_waves >= 1"
@@ -2915,10 +3004,16 @@ def _build_tilde_dgrad(
     # the tile and the group. Off, the select keeps the linear id, whose split
     # is (block_id_x, block_id_y) again.
     xcd_group: Value | None = None
+    slice_z: Value | None = None
     num_xcds = xcd_tile_order_xcds(spec, arch)
     if num_xcds:
         flat_block_id, xcd_group = emit_xcd_tile_order(
             b, flat_block_id, params, num_xcds=num_xcds
+        )
+    if spec.split_order:
+        # Split-K slice from the low bits of the launch id (split_order).
+        flat_block_id, xcd_group, slice_z = emit_split_order(
+            b, params, split_k=spec.split_k
         )
 
     fold_record = spec.folds_sub_gemm_record
@@ -3074,7 +3169,7 @@ def _build_tilde_dgrad(
         rec_gemm_k_padded = _ld(21)
         c_split_k = b.const_i32(spec.split_k)
         k_slice = b.div(rec_gemm_k_padded, c_split_k)
-        k_lo = b.mul(b.block_id_z(), k_slice)
+        k_lo = b.mul(b.block_id_z() if slice_z is None else slice_z, k_slice)
         k_hi = b.add(k_lo, k_slice)
     else:
         k_lo = c0
@@ -3167,6 +3262,9 @@ def _build_tilde_dgrad(
             c_Wi,
             c_C,
             c_group_base,
+            slice_id=slice_z,
+            tile_id=flat_block_id if spec.split_order else None,
+            group_id=xcd_group if spec.split_order else None,
         )
 
     # LDS allocation.
@@ -4578,6 +4676,10 @@ def _emit_dgrad_zero_flag_clear(
     c_Wi: Value,
     c_C: Value,
     c_group_base: Optional[Value],
+    *,
+    slice_id: Optional[Value] = None,
+    tile_id: Optional[Value] = None,
+    group_id: Optional[Value] = None,
 ) -> Callable[[], None]:
     """Clear this workgroup's dX tile in-kernel (``DgradConvSpec.zero_flag``).
 
@@ -4597,9 +4699,13 @@ def _emit_dgrad_zero_flag_clear(
     tok_hi = params["zf_tok_hi"]
     c0 = b.const_i32(0)
     tile_m, tile_n = spec.tile_m, spec.tile_n
-    slice_id = b.block_id_z()
+    # The launch-order ids unless split_order remapped them.
+    slice_id = b.block_id_z() if slice_id is None else slice_id
     # Ready-word pair of the tile: flat tile (every record's) x group.
-    tile_idx = b.add(b.mul(b.block_id_x(), params["p_groups"]), b.block_id_y())
+    tile_idx = b.add(
+        b.mul(b.block_id_x() if tile_id is None else tile_id, params["p_groups"]),
+        b.block_id_y() if group_id is None else group_id,
+    )
     w_lo = b.to_sgpr_u32(b.mul(tile_idx, b.const_i32(2)))
     w_hi = b.to_sgpr_u32(b.add(w_lo, b.const_i32(1)))
     is_first = b.cmp_eq(slice_id, c0)

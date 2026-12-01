@@ -214,6 +214,16 @@ typedef struct rocke_dgrad_conv_spec
      * false: every existing config emits byte-identical IR. Name tag "_zf".
      * Appended last. */
     bool zero_flag;
+
+    /* split_order: the split-K kernel's K slice comes from the low bits of
+     * the flat launch id (slice = id % split_k, (group, tile) pair = id /
+     * split_k), so the slices of one tile run adjacent and, with split_k a
+     * multiple of the XCD count, each XCD owns one slice (Python
+     * DgradConvSpec.split_order). Needs split_k > 1 and the folded record
+     * (stride 1, 2-D); not with chiplet_swizzle, patch or wavelet.
+     * ROCKE_DGRAD_SPLIT_ORDER_ARCH (wave64). Default false: every existing
+     * config emits byte-identical IR. Name tag "_sko". Appended last. */
+    bool split_order;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
