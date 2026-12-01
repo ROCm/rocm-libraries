@@ -466,6 +466,31 @@ class TestTf32OverlapGrid(unittest.TestCase):
             with self.subTest(label=j.identity.label()):
                 self.assertEqual(aj.job_for_identity(j.identity).identity, j.identity)
 
+    def test_pointwise_copies_of_the_overlapped_kernels(self):
+        # The default epilogue's split-K overlapped kernels get the ungrouped
+        # pointwise copy, as their plain loop does.
+        from kernels.conv import aot_jobs as aj
+
+        _, jobs = self._jobs()
+        ids = {j.identity for j in jobs}
+        ov = [
+            j
+            for j in jobs
+            if j.identity.unroll_k
+            and j.identity.prefetch_global_regs
+            and j.identity.grouped
+            and j.identity.epilogue == "default"
+            and j.identity.split_k > 1
+            and not j.identity.tf32_global_presplit_a
+            and not j.identity.tf32_global_presplit_b
+        ]
+        self.assertTrue(ov)
+        for j in ov[:: max(1, len(ov) // 16)]:
+            copy = replace(j.identity, grouped=False, is_pointwise=True)
+            with self.subTest(label=j.identity.label()):
+                self.assertIn(copy, ids)
+                self.assertEqual(aj.job_for_identity(copy).identity, copy)
+
     def test_not_fp32_nor_other_arches(self):
         for arch, dtype in (("gfx950", "fp32"), ("gfx942", "tf32")):
             with self.subTest(arch=arch, dtype=dtype):

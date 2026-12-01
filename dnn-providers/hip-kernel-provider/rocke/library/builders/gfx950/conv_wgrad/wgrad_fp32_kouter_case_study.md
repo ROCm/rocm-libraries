@@ -198,6 +198,15 @@ every K-outer 4 / 4 default-epilogue atomic split-K kernel too
 (`_wgrad_prefetch_global_regs_fp32_stage`), which adds under two percent to
 the fp32 wgrad grid; the sweep ranks the two loops per layer.
 
+TF32 already built its overlapped register-prefetch twin (`unroll_k` +
+`prefetch_global_regs`) on every split-K stage, but only as a grouped
+kernel: the pointwise copy was limited to the single-buffer loops. On the
+same small-batch 1x1 layers the TF32 sweep picked either the grouped
+overlapped kernel or the pointwise single-buffer one, i.e. one of the two
+savings. The pointwise copy of the overlapped kernel
+(`_wgrad_tf32_overlap_kernel`) takes both and ranks ahead of either; it adds
+under two percent to the TF32 wgrad grid.
+
 ## Not taken
 
 - **Pointwise (1x1) binaries off the split-K cover.** Non-split and cshuffle

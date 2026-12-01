@@ -126,7 +126,8 @@ kernels), apart from one wgrad cover: on ``CACHE_WGRAD_POINTWISE_ARCHS`` each
 fp32-storage (fp32, TF32) K-outer, widest-vector (4 / 4), default-epilogue
 split-K kernel (atomic and two-stage) gets an ungrouped pointwise twin
 (``is_pointwise``, 2-D only) with the flat dY / X addressing, served to 1x1 /
-stride 1 / pad 0 problems with one group. The direct-conv cache sweeps its own grid: see
+stride 1 / pad 0 problems with one group -- the fp32 register-prefetch and the
+TF32 overlapped register-prefetch kernels included. The direct-conv cache sweeps its own grid: see
 :mod:`benchmarks.common.direct_kernel_sweep`.
 
 3-D convolution (NDHWC) is opt-in (``spatial_dims`` containing 3;
@@ -2315,9 +2316,21 @@ def _wgrad_pointwise_copy(arch: str, cfg: dict, dtype: str) -> bool:
         and bool(cfg.get("lds_k_outer"))
         and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
         and not cfg.get("async_dma")
-        and not cfg.get("unroll_k")
+        and (not cfg.get("unroll_k") or _wgrad_tf32_overlap_kernel(cfg, dtype))
         and _wgrad_pointwise_stage(cfg["epilogue"], cfg.get("split_k", 1))
     )
+
+
+def _wgrad_tf32_overlap_kernel(cfg: dict, dtype: str) -> bool:
+    """Whether ``cfg`` is a TF32 overlapped register-prefetch kernel
+    (``prefetch_global_regs`` + ``unroll_k``, see :func:`_wgrad_tf32_overlap`).
+
+    Its default-epilogue split-K kernels get a pointwise copy too: on the
+    small-batch 1x1 layers the overlapped loop and the flat pointwise
+    addressing each take a share of the short K slice, and together they rank
+    ahead of either alone.
+    """
+    return dtype == "tf32" and bool(cfg.get("prefetch_global_regs"))
 
 
 def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
@@ -3049,8 +3062,12 @@ def count_jobs(
                     # The ungrouped pointwise twins of the (4, 4) default-
                     # epilogue split-K kernels, register-prefetch loop included.
                     pgr = _wgrad_kouter_fp32_geometry(target, dtype, geo)
+                    # TF32: the copy of the overlapped register-prefetch twin.
+                    ov = _wgrad_kouter_tf32_geometry(target, dtype, geo)
                     total += sum(1 for c in _layout_caps() if c["grouped"]) * sum(
-                        1 + (pgr and _wgrad_prefetch_global_regs_fp32_stage(geo[7], sk, ts))
+                        1
+                        + (pgr and _wgrad_prefetch_global_regs_fp32_stage(geo[7], sk, ts))
+                        + ov
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                         if _wgrad_pointwise_stage(geo[7], sk)
