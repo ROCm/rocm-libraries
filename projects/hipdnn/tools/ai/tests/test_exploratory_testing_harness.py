@@ -1,0 +1,490 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Tests for the hipdnn-exploratory-testing harness: build-lane.sh, run-tests.sh and the lane files.
+
+No GPU and no hipDNN install is needed: `cmake` is a stub and the test executables are shell stubs.
+"""
+
+import importlib.util
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+_FX = Path(__file__).resolve().parent / "test_exploratory_testing_fixtures.py"
+_spec = importlib.util.spec_from_file_location("xt_fixtures", _FX)
+fx = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fx)
+
+HARNESS = fx.SKILL / "harness"
+COMMON = HARNESS / "common"
+BUILD_LANE = COMMON / "build-lane.sh"
+RUN_TESTS = COMMON / "run-tests.sh"
+
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture(scope="module")
+def st():
+    return fx.load_xt("xt_state")
+
+
+def harness_files():
+    return sorted(p for p in HARNESS.rglob("*") if p.is_file())
+
+
+def run(argv, env=None, **kw):
+    full = dict(os.environ)
+    full.update(env or {})
+    return subprocess.run(
+        [str(a) for a in argv],
+        capture_output=True,
+        text=True,
+        env=full,
+        timeout=120,
+        **kw,
+    )
+
+
+# Static checks
+
+
+@pytest.mark.parametrize("script", [BUILD_LANE, RUN_TESTS], ids=lambda p: p.name)
+def test_shell_scripts_parse(script):
+    assert script.stat().st_mode & stat.S_IXUSR
+    r = run(["bash", "-n", script])
+    assert r.returncode == 0, r.stderr
+
+
+def test_every_file_has_spdx_header():
+    files = harness_files()
+    assert len(files) >= 14
+    missing = [
+        str(p.relative_to(HARNESS))
+        for p in files
+        if "SPDX-License-Identifier: MIT" not in p.read_text(encoding="utf-8")[:400]
+    ]
+    assert missing == []
+
+
+def test_common_files_exist():
+    for name in ("DeviceBuffer", "Fill", "Skip", "Compare", "Handle"):
+        assert (COMMON / "include" / "harness" / f"{name}.hpp").is_file()
+    assert (COMMON / "HarnessCommon.cmake").is_file()
+    assert not (COMMON / "run-gpu.sh").exists()
+
+
+def test_cmake_takes_paths_from_arguments_and_fetches_nothing():
+    text = (COMMON / "HarnessCommon.cmake").read_text(encoding="utf-8")
+    assert "FetchContent" not in text
+    assert not re.search(r"/(home|var|opt/(?!rocm))", text)
+    assert 'set(HIPDNN_INSTALL ""' in text
+
+
+def test_template_coverage_is_partial_and_parses(st):
+    text = (HARNESS / "_TEMPLATE" / "COVERAGE.md").read_text(encoding="utf-8")
+    cov = st.parse_coverage(text)
+    assert cov.enumeration == "partial"
+    assert cov.rows
+    assert not st.lane_closed(cov)
+
+
+def test_issue_template_has_report_sections():
+    text = (HARNESS / "issues" / "TEMPLATE.md").read_text(encoding="utf-8")
+    heads = re.findall(r"^## (.+)$", text, re.M)
+    assert heads == [
+        "Summary",
+        "Entry point",
+        "Reproduction",
+        "Expected vs observed",
+        "Severity reason",
+        "Test",
+        "Evidence",
+        "Dedup check",
+        "Introduced",
+    ]
+    assert "# XT-NNN" in text
+
+
+def test_smoke_lane_covers_host_device_and_python():
+    smoke = HARNESS / "SMOKE"
+    cpp = (smoke / "SmokeConv.cpp").read_text(encoding="utf-8")
+    assert "HostConvGraphBuildsAndPlans" in cpp
+    assert "DeviceConvFpropMatchesCpuReference" in cpp
+    assert "CpuFpReferenceConvolution" in cpp
+    py = (smoke / "test_smoke_python.py").read_text(encoding="utf-8")
+    assert "def test_python_import" in py
+
+
+# build-lane.sh
+
+
+STUB_CMAKE = """#!/usr/bin/env bash
+{
+    echo "ARGS: $*"
+    echo "CXXFLAGS=${CXXFLAGS-<unset>} LDFLAGS=${LDFLAGS-<unset>}"
+} >> "$STUB_CMAKE_LOG"
+"""
+
+
+@pytest.fixture
+def stub_bin(tmp_path):
+    bindir = tmp_path / "stubbin"
+    bindir.mkdir()
+    cmake = bindir / "cmake"
+    cmake.write_text(STUB_CMAKE, encoding="utf-8")
+    cmake.chmod(0o755)
+    return bindir
+
+
+def build_env(stub_bin, tmp_path, **extra):
+    env = {
+        "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}",
+        "STUB_CMAKE_LOG": str(tmp_path / "cmake.log"),
+        "ROCM_PATH": "/rocm-prefix",
+    }
+    env.update(extra)
+    return env
+
+
+def test_build_lane_python_only_stages_and_exits_zero(tmp_path, stub_bin):
+    lane = tmp_path / "lanes" / "A5"
+    lane.mkdir(parents=True)
+    (lane / "test_one.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    (lane / "a5common.py").write_text("X = 1\n", encoding="utf-8")
+    (lane / "notes.txt").write_text("not staged\n", encoding="utf-8")
+    build = tmp_path / "build"
+    install = tmp_path / "install"
+    install.mkdir()
+    r = run([BUILD_LANE, lane, install, build], env=build_env(stub_bin, tmp_path))
+    assert r.returncode == 0, r.stderr
+    staged = build / "A5"
+    assert (staged / "test_one.py").is_file()
+    assert (staged / "a5common.py").is_file()
+    assert not (staged / "notes.txt").exists()
+    assert not (tmp_path / "cmake.log").exists()  # nothing was built
+
+
+def test_build_lane_cmake_lane_uses_arguments_and_leaves_flags_alone(
+    tmp_path, stub_bin
+):
+    lane = tmp_path / "lanes" / "O1"
+    lane.mkdir(parents=True)
+    (lane / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
+    (lane / "test_extra.py").write_text("", encoding="utf-8")
+    build = tmp_path / "build"
+    install = tmp_path / "install"
+    install.mkdir()
+    env = build_env(
+        stub_bin, tmp_path, CXXFLAGS="-fsanitize=address", LDFLAGS="-fsanitize=address"
+    )
+    r = run([BUILD_LANE, lane, install, build], env=env)
+    assert r.returncode == 0, r.stderr
+    configure, building = (tmp_path / "cmake.log").read_text().split("ARGS: ")[1:]
+    assert f"-S {lane}" in configure
+    assert f"-B {build / 'O1'}" in configure
+    assert f"-DHIPDNN_INSTALL={install}" in configure
+    assert f"-DHARNESS_COMMON={COMMON}" in configure
+    assert "-DCMAKE_CXX_COMPILER=/rocm-prefix/llvm/bin/clang++" in configure
+    assert "CMAKE_CXX_FLAGS" not in configure
+    assert "LINKER_FLAGS" not in configure
+    assert "CXXFLAGS=-fsanitize=address LDFLAGS=-fsanitize=address" in configure
+    assert f"--build {build / 'O1'}" in building
+    assert (build / "O1" / "test_extra.py").is_file()
+
+
+def test_build_lane_id_is_basename_of_lane_dir(tmp_path, stub_bin):
+    lane = tmp_path / "deep" / "path" / "Z9"
+    lane.mkdir(parents=True)
+    (lane / "test_z.py").write_text("", encoding="utf-8")
+    r = run(
+        [BUILD_LANE, f"{lane}/", tmp_path, tmp_path / "b"],
+        env=build_env(stub_bin, tmp_path),
+    )
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "b" / "Z9" / "test_z.py").is_file()
+
+
+def test_build_lane_bad_usage_and_failure(tmp_path, stub_bin):
+    env = build_env(stub_bin, tmp_path)
+    r = run([BUILD_LANE, "only-one"], env=env)
+    assert r.returncode == 2 and "usage" in r.stderr
+    empty = tmp_path / "Empty"
+    empty.mkdir()
+    r = run([BUILD_LANE, empty, tmp_path, tmp_path / "b"], env=env)
+    assert r.returncode == 1 and r.stderr.startswith("build-lane.sh: ")
+    # a failing cmake surfaces its status and the log tail
+    lane = tmp_path / "Bad"
+    lane.mkdir()
+    (lane / "CMakeLists.txt").write_text("", encoding="utf-8")
+    (stub_bin / "cmake").write_text("#!/bin/sh\necho boom\nexit 7\n", encoding="utf-8")
+    r = run([BUILD_LANE, lane, tmp_path, tmp_path / "b"], env=env)
+    assert r.returncode == 7
+    assert "boom" in r.stderr
+
+
+# run-tests.sh
+
+STUB_TEST = """#!/usr/bin/env bash
+# stub gtest executable; tests are listed in $0.tests, one `Suite.Name` per line
+listing() {
+    local suite=
+    while read -r t; do
+        [ "${t%%.*}." = "$suite" ] || { suite=${t%%.*}.; echo "$suite"; }
+        echo "  ${t#*.}"
+    done < "$0.tests"
+}
+filter=
+for a in "$@"; do
+    case $a in
+        --gtest_list_tests) listing; exit 0 ;;
+        --gtest_filter=*) filter=${a#--gtest_filter=} ;;
+    esac
+done
+echo "HIPDNN_CACHE_DIR=$HIPDNN_CACHE_DIR"
+echo "MIOPEN_USER_DB_PATH=$MIOPEN_USER_DB_PATH"
+echo "MIOPEN_CUSTOM_CACHE_DIR=$MIOPEN_CUSTOM_CACHE_DIR"
+echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+echo "PYTHONPATH=$PYTHONPATH"
+echo "FOO=${FOO-}"
+echo "REQUIRE=${HARNESS_REQUIRE_DEVICE-}"
+echo "FILTER=$filter"
+test -d "$HIPDNN_CACHE_DIR" || { echo "cache dir missing"; exit 3; }
+case $filter in
+    *Hang*) sleep 30 ;;
+    *Skip*) echo "[  SKIPPED ] $filter"; echo "[  PASSED  ] 0 tests."; exit 0 ;;
+    *Fail*) echo "[  FAILED  ] $filter"; exit 1 ;;
+    *NoDevice*) echo "Hip error: 'no ROCm-capable device is detected'"; exit 1 ;;
+esac
+echo "[  PASSED  ] 1 test."
+"""
+
+
+def make_gtest_lane(build, lane, exe, tests):
+    bindir = build / lane / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    path = bindir / exe
+    path.write_text(STUB_TEST, encoding="utf-8")
+    path.chmod(0o755)
+    (bindir / f"{exe}.tests").write_text("\n".join(tests) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def fake_build(tmp_path):
+    build = tmp_path / "build"
+    make_gtest_lane(build, "L1", "probe", ["Alpha.One", "Alpha.Two", "Beta.DeviceOne"])
+    make_gtest_lane(
+        build, "L2", "other", ["Gamma.One", "Gamma.Two", "Gamma.Skip", "Gamma.Fail"]
+    )
+    (tmp_path / "install").mkdir()
+    return build
+
+
+def build_argv(
+    build, out, install, *extra, head=HEAD, arch="gfx942", variant="default"
+):
+    return [
+        RUN_TESTS,
+        build,
+        out,
+        "--install",
+        install,
+        "--arch",
+        arch,
+        "--variant",
+        variant,
+        "--head",
+        head,
+        *extra,
+    ]
+
+
+def outcome_rows(st, out):
+    return st.parse_outcomes((out / "outcomes.tsv").read_text(encoding="utf-8"))
+
+
+def log_value(out, row, key):
+    text = (out / row["log"]).read_text(encoding="utf-8")
+    return re.search(rf"^{key}=(.*)$", text, re.M).group(1)
+
+
+def test_run_tests_two_lanes_one_outcomes_file(tmp_path, fake_build, st):
+    out = tmp_path / "out"
+    install = tmp_path / "install"
+    r = run(build_argv(fake_build, out, install, "--env", "FOO=bar"))
+    assert r.returncode == 0, r.stderr
+    lines = (out / "outcomes.tsv").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 7 and all(len(ln.split("\t")) == 7 for ln in lines)
+    rows = outcome_rows(st, out)
+    by_test = {r["test"]: r for r in rows}
+    assert {
+        "L1/Alpha.One": "PASS",
+        "L1/Alpha.Two": "PASS",
+        "L1/Beta.DeviceOne": "PASS",
+        "L2/Gamma.One": "PASS",
+        "L2/Gamma.Two": "PASS",
+        "L2/Gamma.Skip": "SKIP",
+        "L2/Gamma.Fail": "FAIL",
+    } == {t: r["outcome"] for t, r in by_test.items()}
+    for row in rows:
+        assert (row["head"], row["arch"], row["variant"]) == (HEAD, "gfx942", "default")
+        assert float(row["seconds"]) >= 0
+        assert (out / row["log"]).is_file()
+        assert st.split_test(row["test"])[0] in ("L1", "L2")
+        assert log_value(out, row, "FOO") == "bar"
+        assert log_value(out, row, "REQUIRE") == "1"
+        assert log_value(out, row, "LD_LIBRARY_PATH").startswith(f"{install}/lib")
+        assert log_value(out, row, "PYTHONPATH").startswith(f"{install}/python")
+
+
+def test_run_tests_filter_applies_only_to_its_lane(tmp_path, fake_build, st):
+    out = tmp_path / "out"
+    r = run(
+        build_argv(fake_build, out, tmp_path / "install", "--filter", "L1/Alpha.*-*Two")
+    )
+    assert r.returncode == 0, r.stderr
+    tests = [row["test"] for row in outcome_rows(st, out)]
+    assert "L1/Alpha.One" in tests
+    assert "L1/Alpha.Two" not in tests and "L1/Beta.DeviceOne" not in tests
+    assert sorted(t for t in tests if t.startswith("L2/")) == [
+        "L2/Gamma.Fail",
+        "L2/Gamma.One",
+        "L2/Gamma.Skip",
+        "L2/Gamma.Two",
+    ]
+    # multiple filters on one lane are a union; a filter on an absent lane only warns
+    out2 = tmp_path / "out2"
+    r = run(
+        build_argv(
+            fake_build,
+            out2,
+            tmp_path / "install",
+            "--filter",
+            "L1/Alpha.One",
+            "--filter",
+            "L1/Beta.*",
+            "--filter",
+            "L2/Gamma.Two",
+            "--filter",
+            "NOPE/x",
+        )
+    )
+    assert r.returncode == 0 and "NOPE" in r.stderr
+    tests = sorted(row["test"] for row in outcome_rows(st, out2))
+    assert tests == ["L1/Alpha.One", "L1/Beta.DeviceOne", "L2/Gamma.Two"]
+
+
+def test_run_tests_appends_across_invocations(tmp_path, fake_build, st):
+    out = tmp_path / "out"
+    install = tmp_path / "install"
+    for head in ("a" * 40, "b" * 40):
+        r = run(
+            build_argv(
+                fake_build,
+                out,
+                install,
+                "--filter",
+                "L1/Alpha.One",
+                "--filter",
+                "L2/Gamma.One",
+                head=head,
+            )
+        )
+        assert r.returncode == 0, r.stderr
+    rows = outcome_rows(st, out)
+    assert len(rows) == 4
+    assert [r["head"] for r in rows] == ["a" * 40] * 2 + ["b" * 40] * 2
+    logs = [row["log"] for row in rows]
+    assert len(set(logs)) == len(
+        logs
+    )  # the second run did not overwrite the first logs
+
+
+def test_run_tests_gives_each_test_its_own_cache_dirs(tmp_path, fake_build, st):
+    out = tmp_path / "out"
+    r = run(build_argv(fake_build, out, tmp_path / "install"))
+    assert r.returncode == 0, r.stderr
+    rows = outcome_rows(st, out)
+    for key in ("HIPDNN_CACHE_DIR", "MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR"):
+        values = [log_value(out, row, key) for row in rows]
+        assert all(values)
+        assert len(set(values)) == len(values), key
+    # the per-test directories are removed afterwards
+    assert not any(
+        Path(log_value(out, row, "HIPDNN_CACHE_DIR")).exists() for row in rows
+    )
+
+
+def test_run_tests_maps_hang_to_error_timeout(tmp_path, st):
+    build = tmp_path / "build"
+    make_gtest_lane(build, "L3", "hang", ["Slow.Hang", "Slow.Quick"])
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    t0 = time.monotonic()
+    r = run(build_argv(build, out, tmp_path / "install", "--timeout", "1"))
+    assert r.returncode == 0, r.stderr
+    assert time.monotonic() - t0 < 25
+    by = {row["test"]: row for row in outcome_rows(st, out)}
+    assert by["L3/Slow.Hang"]["outcome"] == "ERROR"
+    assert "timeout after 1s" in (out / by["L3/Slow.Hang"]["log"]).read_text()
+    assert by["L3/Slow.Quick"]["outcome"] == "PASS"
+
+
+def test_run_tests_no_device_is_error_and_host_arch_does_not_require_one(tmp_path, st):
+    build = tmp_path / "build"
+    make_gtest_lane(build, "L4", "dev", ["Dev.NoDevice"])
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(build_argv(build, out, tmp_path / "install", arch="host"))
+    assert r.returncode == 0, r.stderr
+    (row,) = outcome_rows(st, out)
+    assert row["outcome"] == "ERROR" and row["arch"] == "host"
+    assert log_value(out, row, "REQUIRE") == ""
+
+
+def test_run_tests_runs_pytest_lane(tmp_path, st):
+    build = tmp_path / "build"
+    lane = build / "P1"
+    lane.mkdir(parents=True)
+    (lane / "test_probe.py").write_text(
+        "import pytest\n\n\ndef test_ok():\n    pass\n\n\n"
+        "def test_skipped():\n    pytest.skip('no engine')\n\n\n"
+        "def test_bad():\n    assert False\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(
+        build_argv(build, out, tmp_path / "install", "--filter", "P1/test_[osb]*"),
+        env={"HARNESS_PYTHON": sys.executable},
+    )
+    assert r.returncode == 0, r.stderr
+    got = {row["test"]: row["outcome"] for row in outcome_rows(st, out)}
+    assert got == {
+        "P1/test_ok": "PASS",
+        "P1/test_skipped": "SKIP",
+        "P1/test_bad": "FAIL",
+    }
+
+
+def test_run_tests_usage_errors(tmp_path, fake_build):
+    out = tmp_path / "out"
+    install = tmp_path / "install"
+    r = run([RUN_TESTS, fake_build, out])
+    assert r.returncode == 2 and "usage" in r.stderr
+    r = run(build_argv(fake_build, out, install, "--filter", "no-slash"))
+    assert r.returncode == 2 and "--filter" in r.stderr
+    r = run(build_argv(fake_build, out, install, "--env", "novalue"))
+    assert r.returncode == 2
+    r = run(build_argv(fake_build, out, install, "--bogus", "x"))
+    assert r.returncode == 2
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = run(build_argv(empty, out, install))
+    assert r.returncode == 1 and "no test selected" in r.stderr
