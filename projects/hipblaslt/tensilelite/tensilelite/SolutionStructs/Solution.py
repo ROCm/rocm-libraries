@@ -8090,20 +8090,23 @@ class Solution(collections.abc.Mapping):
       epilogueSize += int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.scaleAlpha(0).turn)
     if state["ProblemType"]["UseScaleAB"] == "Vector":
       epilogueSize += int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * (vecDT.scaleA.turn + vecDT.scaleB.turn))
-    # With LocalSplitU, the bias-gradient partial sums (bias source A or B) must
-    # survive the LocalSplitU reduction, which uses LDS from offset 0. They go in
-    # LDS after the reduction's when that fits; otherwise they stay in VGPRs and
-    # are stored once the reduction is done (_BiasSumAfterLSU).
-    state["_BiasSumAfterLSU"] = False
+    state.pop("_BiasSumAfterLSU", None)
     if state["ProblemType"]["UseBias"] and state["ProblemType"]["Gradient"] \
-       and state["ProblemType"]["BiasSrc"] in ("A", "B") and state["LocalSplitU"] > 1:
-      epilogueOffset = max(state["LdsOffsetBias"], int(math.ceil(ldsNumBytesReduction / 16) * 16))
-      if epilogueOffset + epilogueSize <= state["MaxLDS"]:
-        state["LdsOffsetBias"] = epilogueOffset
-        state["LdsOffsetBiasNonGSU"] = epilogueOffset
-        state["LdsOffsetBiasGSU"] = epilogueOffset
-      else:
-        state["_BiasSumAfterLSU"] = True
+       and state["ProblemType"]["BiasSrc"] in ("A", "B"):
+      biasOffset = max(state["LdsOffsetBias"], state["LdsOffsetLSU"])
+      if state["LocalSplitU"] > 1:
+        # Use disjoint scratch areas if they fit. Otherwise keep the bias
+        # sums in registers until the reduction finishes using its scratch.
+        reductionEnd = state["LdsOffsetLSU"] + ldsNumBytesReduction
+        afterReduction = max(biasOffset, roundUpToNearestMultiple(reductionEnd, 16))
+        if afterReduction + epilogueSize <= state["MaxLDS"]:
+          biasOffset = afterReduction
+        else:
+          state["_BiasSumAfterLSU"] = True
+      # The sums are stored before the runtime GlobalSplitU branch selects an epilogue.
+      state["LdsOffsetBias"] = biasOffset
+      state["LdsOffsetBiasNonGSU"] = biasOffset
+      state["LdsOffsetBiasGSU"] = biasOffset
     # Classic persistent TDM epilogues reuse LDS for vectors. Without PAP,
     # a tile-end rendezvous lets compute reuse that storage. With PAP, the
     # successor's compute data is already live during the epilogue, so the

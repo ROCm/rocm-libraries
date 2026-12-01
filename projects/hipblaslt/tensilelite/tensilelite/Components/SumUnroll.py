@@ -26,7 +26,7 @@ from rocisa.code import RegSet, Module
 from rocisa.container import EXEC, vgpr, sgpr, DSModifiers, ContinuousRegister
 from rocisa.enum import HighBitSel, SelectBit
 from rocisa.instruction import SBarrier, \
-    SMovB32, SSetMask, VAddF32, VAddU32, VCmpXEqU32, \
+    SMovB32, SSetMask, SWaitCnt, VAddF32, VAddU32, VCmpXEqU32, \
     VDot2F32BF16, VDot2F32F16, VLShiftLeftB32, VMovB32, VCvtBF16toFP32, \
     ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorStaticMultiply
@@ -190,10 +190,10 @@ class SumUnrollMfma(SumUnroll):
     """
     def storeSumLDS(self, writer, kernel, tP):
         imod = Module("StoreSumLDS")
-        # Unregister defined sgpr
-        if kernel["ProblemType"]["DataType"].numRegisters() < 1:
-            if kernel["ProblemType"]["DataType"].isHalf():
-                writer.undefineSgpr("SumUnrollConstOne")
+        # The post-loop SGPR release already freed this constant if the
+        # partial sums were kept in VGPRs during the LocalSplitU reduction.
+        if kernel["ProblemType"]["DataType"].isHalf() and not kernel.get("_BiasSumAfterLSU", False):
+            writer.undefineSgpr("SumUnrollConstOne")
 
         # bias data type
         diasBpe        = int(kernel["ProblemType"]["ComputeDataType"].numBytes())
@@ -206,16 +206,15 @@ class SumUnrollMfma(SumUnroll):
         kReg    = writer.vgprPool.checkOut(1,"kReg") # remainder
         tmpVgpr = writer.vgprPool.checkOutAligned(2,2,"tmpVgpr")
         tmpVgprRes = ContinuousRegister(tmpVgpr, 2)
-        ldsVgpr = writer.vgprPool.checkOut(1,"ldsVgpr")
-        ldsVgpr1 = writer.vgprPool.checkOut(1,"ldsVgpr1")
         dummy   = writer.vgprPool.checkOut(1,"dummy")
         # With LocalSplitU, each group of NumThreads / LocalSplitU threads summed
         # its own part of K. A group's partial sums take the K slots after the
         # previous group's, so the layout is computed from the thread's serial
         # within its group.
         lsu = kernel["LocalSplitU"]
-        groupSerial = ldsVgpr  # otherwise unused
-        lsuReg = ldsVgpr1  # otherwise unused
+        if lsu > 1:
+            groupSerial = writer.vgprPool.checkOut(1, "bias group serial")
+            lsuReg = writer.vgprPool.checkOut(1, "bias LocalSplitU group")
         serial = groupSerial if lsu > 1 else "Serial"
 
         # parameter for get each type index
@@ -312,15 +311,15 @@ class SumUnrollMfma(SumUnroll):
         writer.vgprPool.checkIn(wReg)
         writer.vgprPool.checkIn(kReg)
         writer.vgprPool.checkIn(tmpVgpr)
-        writer.vgprPool.checkIn(ldsVgpr)
-        writer.vgprPool.checkIn(ldsVgpr1)
+        if lsu > 1:
+            writer.vgprPool.checkIn(groupSerial)
+            writer.vgprPool.checkIn(lsuReg)
         writer.vgprPool.checkIn(dummy)
 
-        # Add barrier here to avoid race condition if lds offset starts from 0
-        # With LocalSplitU, other waves may still be reading the A/B tiles or
-        # the reduction's data from LDS.
-        if kernel["LdsOffsetBias"] == 0 or lsu > 1:  # Compatible for both GSU1 and GSUM
-          imod.add(SBarrier(comment="Wait for all wavefronts"))
+        # The new writes can reuse LDS that another wave is still reading.
+        if kernel["LdsOffsetBias"] == 0 or lsu > 1:
+            imod.add(SWaitCnt(dscnt=0, comment="finish LDS reads before storing bias sums"))
+            imod.add(SBarrier(comment="wait for all waves before storing bias sums"))
 
         MIWaveGroupShape = [ kernel["MatrixInstM"] * kernel["MatrixInstBM"] * kernel["MIWaveGroup"][0] * kernel["VectorWidthA"], \
                             kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]]

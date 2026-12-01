@@ -6,7 +6,9 @@
 #   - MT 48x640 with 256 threads: two bias values per thread cover only 512 of
 #     the 640, so the write takes a second pass.
 #   - MT 16x16 with LocalSplitU=4: every LocalSplitU group's partial sums are
-#     kept and summed.
+#     kept in LDS alongside the LocalSplitU reduction.
+#   - MT 64x64 with LocalSplitU=4: the reduction uses all of LDS, so the
+#     partial sums are stored after it.
 GlobalParameters:
   SyncsPerBenchmark: 0
   MinimumRequiredVersion: 5.0.0
@@ -51,6 +53,9 @@ BenchmarkProblems:
               WorkGroup: [16, 16, 1]
               DepthU: 16
             - MatrixInstruction: [16, 16, 16, 1, 1, 1, 1, 1, 1]
+              WorkGroup: [16, 4, 4]
+              DepthU: 64
+            - MatrixInstruction: [16, 16, 16, 1, 1, 4, 4, 1, 1]
               WorkGroup: [16, 4, 4]
               DepthU: 64
       BenchmarkJoinParameters:
