@@ -48,7 +48,8 @@ Expression
 
 Notes
   - Every channel has the same weight, 1 / C, so normalizeWeights (scale the
-    weights to sum to 1) does not change the result.
+    weights to sum to 1) does not change the result beyond float rounding:
+    C * (1 / C) is not exactly 1 in float for every C.
   - A mono source is copied unchanged.
   - The destination is mono: dstDesc has one channel and the same lengths.
 */
