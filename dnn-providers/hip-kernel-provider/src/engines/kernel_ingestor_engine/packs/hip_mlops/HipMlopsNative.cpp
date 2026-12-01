@@ -1499,6 +1499,12 @@ public:
     using HipMlopsDispatchHandler::HipMlopsDispatchHandler;
 
     /// The workspace of the reduction @p kernel names, which prepare() builds.
+    ///
+    /// Known limitation: the parallel reduction (`parallel` = 1) needs workspace where the
+    /// default often needs none, and the plan builder reports the largest workspace over the
+    /// candidate kernels. So the unpinned engine advertises more workspace than its default
+    /// uses, and a caller with a small workspace limit can lose it, until a workspace-limit
+    /// knob exists.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
