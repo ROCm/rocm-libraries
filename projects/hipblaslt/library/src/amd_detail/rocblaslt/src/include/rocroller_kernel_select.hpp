@@ -45,6 +45,30 @@ bool rocRollerKernelLaunchHasDataParallelTiles(const Solution& solution,
     return solution.rocRollerStreamKHasDataParallelTiles(problem, hardware);
 }
 
+// Why a kernel must not launch on a problem. The walk's refuses(i).
+enum class RocRollerRefusal
+{
+    None,
+    // The problem requests uniform summation order and the kernel refuses it.
+    UniformSummationOrder,
+    // rocRollerKernelLaunchHasDataParallelTiles.
+    DataParallelTiles,
+};
+
+// Same predicate as isSolutionSupported and the launch.
+template <typename Solution, typename Problem, typename Hardware>
+RocRollerRefusal rocRollerKernelRefusal(const Solution& solution,
+                                        const Problem&  problem,
+                                        const Hardware& hardware)
+{
+    if(problem.getParams().uniformSummationOrder() != 0
+       && !solution.uniformSummationOrderSupported(problem, hardware))
+        return RocRollerRefusal::UniformSummationOrder;
+    if(rocRollerKernelLaunchHasDataParallelTiles(solution, problem, hardware))
+        return RocRollerRefusal::DataParallelTiles;
+    return RocRollerRefusal::None;
+}
+
 enum class RocRollerWalkStop
 {
     // Every ranked tile was visited.

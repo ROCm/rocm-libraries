@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
@@ -364,34 +365,132 @@ TEST(HostUnitRocRollerKernelSelect, smoke_ZeroCountKeepsNothing)
     EXPECT_EQ(r.stop, RocRollerWalkStop::CountReached);
 }
 
-TEST(HostUnitRocRollerKernelSelect, smoke_UnevenStreamKSplitIsNotReplaced)
+namespace
 {
-    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(128, 256, 128, 128, 2));
-    EXPECT_TRUE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(128, 256, 128, 128, 3));
-    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(128, 256, 128, 128, 0));
+    // A handwritten kernel with enough metadata for the uniform summation
+    // order check: 128x128 tiles, so 1024x1024 is 64 tiles. With no occupancy
+    // recorded a Stream-K grid is the CU count capped by smCountTarget.
+    void configureRefusalProbe(TensileLite::ContractionSolution& solution, bool streamK)
+    {
+        solution.sizeMapping.macroTile           = TensileLite::dim3(128, 128, 1);
+        solution.sizeMapping.depthU              = 64;
+        solution.sizeMapping.workGroupMapping    = 1;
+        solution.sizeMapping.workGroupMappingXCC = 1;
+        solution.customKernel.name               = "rr_probe";
+        solution.customKernel.macrotile          = TensileLite::dim3(128, 128, 128);
+        solution.customKernel.threads            = TensileLite::dim3(256, 1, 1);
+        solution.customKernel.unroll             = 2;
+        if(streamK)
+        {
+            solution.customKernel.workspaceType
+                = TensileLite::CustomWorkspaceType::RocRollerStreamK;
+            solution.customKernel.grid = {TensileLite::CustomGridSize::RocRollerStreamKGrid,
+                                          TensileLite::CustomGridSize::One,
+                                          TensileLite::CustomGridSize::One};
+        }
+        else
+            solution.customKernel.grid = {TensileLite::CustomGridSize::TilesX,
+                                          TensileLite::CustomGridSize::TilesY,
+                                          TensileLite::CustomGridSize::One};
+    }
 
-    const std::vector<RocRollerKernelFields> kernels{k64sk, k16};
-    const auto                               refused = walkRocRollerTiles({t64sk, t16},
-                                            1024,
-                                            1024,
-                                            1024,
-                                            kernels,
-                                            -1,
-                                            always,
-                                            [](size_t i) { return i == 0; });
+    TensileLite::ContractionProblemGemm refusalProblem(int smCountTarget, bool uniform)
+    {
+        auto problem = TensileLite::ContractionProblemGemm::GEMM(
+            false, false, 1024, 1024, 1024, 1024, 1024, 1024, 1.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setParams().setSmCountTarget(smCountTarget);
+        problem.setParams().setUniformSummationOrder(uniform ? 1 : 0);
+        return problem;
+    }
+}
+
+// The walk's refuses(i) is rocRollerKernelRefusal. Under uniform summation
+// order a Stream-K grid that divides the tiles launches and one that does not
+// is refused. A grid that leaves data-parallel tiles is refused either way.
+TEST(HostUnitRocRollerKernelSelect, smoke_RefusalRunsTheUniformSummationOrderCheck)
+{
+    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 64));
+    EXPECT_TRUE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 48));
+    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 0));
+
+    const TensileLite::AMDGPU        device(TensileLite::AMDGPU::Processor::gfx950, 256, "gfx950");
+    TensileLite::ContractionSolution streamK;
+    configureRefusalProbe(streamK, true);
+
+    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(64, true), device),
+              RocRollerRefusal::None)
+        << "even grid";
+    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(48, true), device),
+              RocRollerRefusal::UniformSummationOrder)
+        << "uneven grid";
+    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(48, false), device),
+              RocRollerRefusal::None)
+        << "uneven grid, request off";
+    EXPECT_EQ(rocRollerKernelRefusal(streamK, refusalProblem(32, true), device),
+              RocRollerRefusal::DataParallelTiles)
+        << "two tiles per workgroup";
+
+    constexpr RocRollerKernelFields k128sk{128, 128, 128, 2, false, true};
+    constexpr RocRollerSelectedTile t128sk{128, 128, 128, false, true, false, false, 2};
+    for(int grid : {64, 48})
+    {
+        const auto problem = refusalProblem(grid, true);
+        const auto r
+            = walkRocRollerTiles({t128sk}, 1024, 1024, 1024, {k128sk}, -1, always, [&](size_t) {
+                  return rocRollerKernelRefusal(streamK, problem, device) != RocRollerRefusal::None;
+              });
+        EXPECT_EQ(r.picks.empty(), grid == 48) << "grid " << grid;
+    }
+}
+
+// Under uniform summation order rocRoller ranks no Stream-K tile, so the
+// kernel the walk can refuse is a data-parallel one that does not declare
+// uniformSummationOrder. The next tile's kernel is not substituted.
+TEST(HostUnitRocRollerKernelSelect, smoke_KernelRefusingUniformSummationOrderIsNotReplaced)
+{
+    const TensileLite::AMDGPU        device(TensileLite::AMDGPU::Processor::gfx950, 256, "gfx950");
+    TensileLite::ContractionSolution undeclared;
+    configureRefusalProbe(undeclared, false);
+    TensileLite::ContractionSolution declared;
+    configureRefusalProbe(declared, false);
+    declared.customKernel.uniformSummationOrder = true;
+    const auto problem                          = refusalProblem(0, true);
+
+    EXPECT_EQ(rocRollerKernelRefusal(undeclared, problem, device),
+              RocRollerRefusal::UniformSummationOrder);
+    EXPECT_EQ(rocRollerKernelRefusal(declared, problem, device), RocRollerRefusal::None);
+
+    constexpr RocRollerKernelFields k128{128, 128, 128, 2, false, false};
+    constexpr RocRollerSelectedTile t128{128, 128, 128, false, false, false, false, 2};
+    using Solutions = std::vector<const TensileLite::ContractionSolution*>;
+    auto refuses    = [&](const Solutions& solutions) {
+        return [&solutions, &problem, &device](size_t i) {
+            return rocRollerKernelRefusal(*solutions[i], problem, device) != RocRollerRefusal::None;
+        };
+    };
+
+    const Solutions first{&undeclared, &declared};
+    const auto      refused = walkRocRollerTiles(
+        {t128, t16}, 1024, 1024, 1024, {k128, k16}, -1, always, refuses(first));
     EXPECT_TRUE(refused.picks.empty());
     EXPECT_EQ(refused.stop, RocRollerWalkStop::KernelRefusesProblem);
+    EXPECT_EQ(refused.stopTile, 0u);
 
-    const auto allowed = walkRocRollerTiles(
-        {t64sk}, 1024, 1024, 1024, {k64sk}, -1, always, [](size_t) { return false; });
-    EXPECT_EQ(allowed.picks, (std::vector<size_t>{0}));
+    const Solutions both{&declared, &declared};
+    const auto      allowed
+        = walkRocRollerTiles({t128, t16}, 1024, 1024, 1024, {k128, k16}, -1, always, refuses(both));
+    EXPECT_EQ(allowed.picks, (std::vector<size_t>{0, 1}));
     EXPECT_EQ(allowed.stop, RocRollerWalkStop::Exhausted);
 }
 
-// The object API stores this problem and reads it again after create returns.
-// deviceScalarAlpha still points alpha at a host buffer, and C == D must stay
-// one pointer so the alias check does not change.
-TEST(HostUnitRocRollerKernelSelect, smoke_KeptProblemOwnsScalarsAndDropsBuffers)
+// The object API stores this problem and reads it again after create returns,
+// from a copy of its TensileDataGemm. Ownership is a flag, so the copy reads
+// its own scalars after the original is gone. deviceScalarAlpha still points
+// alpha at a host buffer, and C == D must stay one pointer so the alias check
+// does not change.
+TEST(HostUnitRocRollerKernelSelect, smoke_StoredProblemOwnsScalarsAcrossACopy)
 {
     float alpha = 2.f;
     float beta  = 3.f;
@@ -400,23 +499,59 @@ TEST(HostUnitRocRollerKernelSelect, smoke_KeptProblemOwnsScalarsAndDropsBuffers)
     prob.alpha             = &alpha;
     prob.beta              = &beta;
     prob.A                 = &a;
+    prob.B                 = &b;
     prob.C                 = &cd;
     prob.D                 = &cd;
     prob.deviceScalarAlpha = true;
     prob.stream            = reinterpret_cast<hipStream_t>(0x1);
 
-    const auto kept = problemKeptForSelection(prob, sizeof(float));
-    alpha           = 0.f;
-    beta            = 0.f;
+    auto stored = std::make_unique<std::optional<RocRollerSelectionProblem>>(
+        selectionProblemKeptFor(prob, sizeof(float)));
+    ASSERT_TRUE(stored->has_value());
+    EXPECT_TRUE((*stored)->alphaOwned);
+    EXPECT_TRUE((*stored)->betaOwned);
 
-    ASSERT_NE(kept.alpha, nullptr);
-    ASSERT_NE(kept.beta, nullptr);
-    EXPECT_NE(kept.alpha, static_cast<const void*>(&alpha));
-    EXPECT_EQ(*static_cast<const float*>(kept.alpha), 2.f);
-    EXPECT_EQ(*static_cast<const float*>(kept.beta), 3.f);
-    EXPECT_EQ(kept.C, kept.D);
-    EXPECT_NE(kept.C, static_cast<void*>(&cd));
-    EXPECT_NE(kept.A, static_cast<const void*>(&a));
-    EXPECT_EQ(kept.stream, nullptr);
-    EXPECT_EQ(kept.workspace, nullptr);
+    const std::optional<RocRollerSelectionProblem> copy = *stored;
+    stored.reset();
+    alpha = 0.f;
+    beta  = 0.f;
+
+    const RocblasltContractionProblem p = copy->get();
+    EXPECT_EQ(p.alpha, static_cast<const void*>(copy->alpha.data()));
+    EXPECT_EQ(p.beta, static_cast<const void*>(copy->beta.data()));
+    EXPECT_EQ(*static_cast<const float*>(p.alpha), 2.f);
+    EXPECT_EQ(*static_cast<const float*>(p.beta), 3.f);
+    EXPECT_TRUE(p.deviceScalarAlpha);
+    EXPECT_EQ(p.C, p.D);
+    EXPECT_NE(p.C, static_cast<void*>(&cd));
+    EXPECT_NE(p.A, static_cast<const void*>(&a));
+    EXPECT_NE(p.B, static_cast<const void*>(&b));
+    EXPECT_NE(p.A, p.B);
+    EXPECT_EQ(p.stream, nullptr);
+    EXPECT_EQ(p.workspace, nullptr);
+}
+
+// A scalar wider than the storage, or none, is not owned: the stored problem
+// keeps the caller's pointer. C and D stay distinct when the caller's are.
+TEST(HostUnitRocRollerKernelSelect, smoke_StoredProblemKeepsAScalarItCannotOwn)
+{
+    float                       alpha = 2.f;
+    char                        c = 0, d = 0;
+    RocblasltContractionProblem prob{};
+    prob.alpha = &alpha;
+    prob.C     = &c;
+    prob.D     = &d;
+
+    const auto wide = selectionProblemKeptFor(prob, 32);
+    EXPECT_FALSE(wide.alphaOwned);
+    EXPECT_FALSE(wide.betaOwned);
+    const RocblasltContractionProblem p = wide.get();
+    EXPECT_EQ(p.alpha, static_cast<const void*>(&alpha));
+    EXPECT_EQ(p.beta, nullptr);
+    EXPECT_NE(p.C, p.D);
+
+    const auto narrow = selectionProblemKeptFor(prob, sizeof(float));
+    EXPECT_TRUE(narrow.alphaOwned);
+    EXPECT_FALSE(narrow.betaOwned);
+    EXPECT_EQ(narrow.get().beta, nullptr);
 }
