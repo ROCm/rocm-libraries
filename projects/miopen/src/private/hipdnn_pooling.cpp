@@ -72,24 +72,6 @@ struct PoolProblem
     const TensorInfo& Output() const { return tensors[IsForward() ? kIdxY : kIdxDy]; }
 };
 
-// MIOpen's packed test: the elements exactly fill the span the strides reach.
-// It is computed in the same unsigned 64-bit arithmetic MIOpen uses, so the two
-// agree even where the products wrap. Batchnorm keeps the same helper local.
-bool IsPacked(const TensorInfo& info)
-{
-    const auto vector = static_cast<uint64_t>(info.vectorLength);
-    uint64_t count    = 1;
-    uint64_t span     = 0;
-    for(size_t i = 0; i < info.dims.size(); ++i)
-    {
-        if(info.dims[i] <= 0)
-            return false;
-        count *= static_cast<uint64_t>(info.dims[i]);
-        span += static_cast<uint64_t>(info.dims[i] - 1) * static_cast<uint64_t>(info.strides[i]);
-    }
-    return vector * count == vector + span;
-}
-
 int64_t ElementCount(const std::vector<int64_t>& dims, size_t first = 0)
 {
     int64_t count = 1;
@@ -150,11 +132,6 @@ Layout LayoutOf(const TensorInfo& info)
 int64_t ExpectedOutput(int64_t in, int64_t pad, int64_t window, int64_t stride)
 {
     return std::max<int64_t>(1, (in + 2 * pad - window) / stride + 1);
-}
-
-bool IsSolverIoType(miopenDataType_t type)
-{
-    return type == miopenFloat || type == miopenHalf || type == miopenBFloat16;
 }
 
 bool IsKnownMode(miopenPoolingMode_t mode)

@@ -87,24 +87,6 @@ struct BnProblem
     bool benchmark               = false; // tune, as miopenTuningPolicySearch does
 };
 
-// MIOpen's packed test: the elements exactly fill the span the strides reach.
-// It is computed in the same unsigned 64-bit arithmetic MIOpen uses, so the
-// two agree even where the products wrap.
-bool IsPacked(const TensorInfo& info)
-{
-    const auto vector = static_cast<uint64_t>(info.vectorLength);
-    uint64_t count    = 1;
-    uint64_t span     = 0;
-    for(size_t i = 0; i < info.dims.size(); ++i)
-    {
-        if(info.dims[i] <= 0)
-            return false;
-        count *= static_cast<uint64_t>(info.dims[i]);
-        span += static_cast<uint64_t>(info.dims[i] - 1) * static_cast<uint64_t>(info.strides[i]);
-    }
-    return vector * count == vector + span;
-}
-
 // MIOpen's own shape check: each statistic needs more than one value. Every dim
 // is at least 1 once the first test passes, so a product exceeds 1 exactly when
 // one of its factors does, and nothing needs multiplying. MIOpen tests only the
@@ -375,11 +357,6 @@ miopenStatus_t CheckMode(const BnProblem& problem)
     return RecordFailure(miopenStatusInvalidValue,
                          "batchnorm supports only spatial and per-activation modes "
                          "(Wrong Batchnorm Mode provided)");
-}
-
-bool IsSolverIoType(miopenDataType_t type)
-{
-    return type == miopenFloat || type == miopenHalf || type == miopenBFloat16;
 }
 
 // The data types every MIOpen batchnorm solver needs: x, y (or dy) and dx all
