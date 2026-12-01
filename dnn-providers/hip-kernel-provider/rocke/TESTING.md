@@ -15,24 +15,21 @@ SPDX-License-Identifier: MIT
 
 ## What CI checks today
 
-> - **CI builds rocKE once the follow-on CI pull request lands.** Until then no
->   CI job builds rocKE, and a pull request's own rocKE checks are the pre-commit
->   hooks below. That pull request turns rocKE on in two workflows
->   ([§5.0.2](#502-ci-shards-and-rocke-item-sharding)):
->   - `therock-multi-arch-ci.yml`, through its `external_repo` input
->     (`extra_cmake_options` sets `THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON`),
->     which then runs the installed entries of the pull-request tier, standard, in
->     the four hipkernelprovider test shards of Linux gfx94X and of Windows
->     gfx110X;
->   - both jobs of `hipdnn-superbuild-ci.yml`, Linux and Windows, which then
->     configure with `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` and run the build-tree
->     entries (the native unit programs and the Python checks) on runners without
->     a GPU, as the superbuild's own nightly run does.
+> - **A pull request that changes rocKE builds it and runs its entries in two
+>   workflows** ([§5.0.2](#502-ci-shards-and-rocke-item-sharding)):
+>   - `therock-multi-arch-ci.yml` turns rocKE on through its `external_repo`
+>     input (`extra_cmake_options` sets
+>     `THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON`) and runs the installed
+>     entries of the pull-request tier, standard, in the four hipkernelprovider
+>     test shards of Linux gfx94X and of Windows gfx110X;
+>   - both jobs of `hipdnn-superbuild-ci.yml`, Linux and Windows, configure with
+>     `HIPKERNELPROVIDER_ENABLE_ROCKE=ON` and run the build-tree entries (the
+>     native unit programs and the Python checks) on runners without a GPU. The
+>     superbuild's own nightly run does the same.
 > - **The hipkernelprovider test shards gate merging** where they run: they are
 >   jobs of `therock-multi-arch-ci.yml`, whose `Multi-Arch CI Summary` is a
 >   required check of develop (the repository ruleset), and TheRock does not
->   mark them as allowed to fail, so a failed shard fails that check. rocKE's
->   entries join those shards once CI builds rocKE.
+>   mark them as allowed to fail, so a failed shard fails that check.
 > - **No nightly or ASAN TheRock job builds rocKE**
 >   ([G13](#72-platform-quality-gaps-question-b)): the nightly workflow and
 >   both ASAN workflows (the pull-request presubmit and its nightly) pass no
@@ -1013,10 +1010,10 @@ any other diff. The rows below follow the TheRock commit that
 
 | CI job | Runs on | Tier | CI shards | Builds rocKE |
 |---|---|---|---|---|
-| `therock-multi-arch-ci.yml` | a pull request or push that changes any path outside TheRock CI plumbing (rocKE, the provider, any other source), and a manual dispatch, which has no diff | standard: the pull-request gate | 4 | once the follow-on CI pull request lands (below) |
-| `therock-multi-arch-ci.yml` | a pull request or push whose every changed path, docs aside, is TheRock CI plumbing: the `.github/workflows/therock*` workflows, `.github/actions/ci-env/`, the project-discovery and shared CI scripts under `.github/scripts/`, `.github/repos-config.json` or `shared/ctest/` (`EXTERNAL_REPO_CI_PATTERNS` in TheRock's `configure_ci_path_filters.py`) | quick | 1 | once the follow-on CI pull request lands (below) |
+| `therock-multi-arch-ci.yml` | a pull request or push that changes any path outside TheRock CI plumbing (rocKE, the provider, any other source), and a manual dispatch, which has no diff | standard: the pull-request gate | 4 | yes |
+| `therock-multi-arch-ci.yml` | a pull request or push whose every changed path, docs aside, is TheRock CI plumbing: the `.github/workflows/therock*` workflows, `.github/actions/ci-env/`, the project-discovery and shared CI scripts under `.github/scripts/`, `.github/repos-config.json` or `shared/ctest/` (`EXTERNAL_REPO_CI_PATTERNS` in TheRock's `configure_ci_path_filters.py`) | quick | 1 | yes |
 | `therock-multi-arch-ci-nightly.yml` | the nightly schedule | comprehensive | 4 | no (below) |
-| `hipdnn-superbuild-ci.yml` | a pull request that changes hipDNN or provider files other than docs, and its own nightly schedule | `full`, then entries without a tier label | n/a (one job per OS) | once the follow-on CI pull request lands (below) |
+| `hipdnn-superbuild-ci.yml` | a pull request that changes hipDNN or provider files other than docs, and its own nightly schedule | `full`, then entries without a tier label | n/a (one job per OS) | yes |
 
 A `test_filter:<tier>` label on the pull request, or in a manual dispatch's
 `pr_labels` input, overrides the tier. Which projects a run tests is decided
@@ -1026,8 +1023,8 @@ to a TheRock CI workflow or shared CI file tests every configured project.
 Quick also serves the families TheRock forces to quick (gfx125X, below).
 
 The "Builds rocKE" column follows the workflow files. TheRock keeps its flag
-`THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE` off by default; the follow-on CI
-pull request makes `therock-multi-arch-ci.yml` pass
+`THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE` off by default;
+`therock-multi-arch-ci.yml` passes
 `-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_ROCKE=ON` in the `extra_cmake_options`
 of its `external_repo` input. The nightly workflow,
 `therock-multi-arch-ci-nightly.yml`, and both ASAN workflows, the pull-request
@@ -1035,8 +1032,8 @@ presubmit `therock-multi-arch-ci-asan.yml` and
 `therock-multi-arch-ci-asan-nightly.yml`, pass no `extra_cmake_options`, so
 neither the nightly run nor an ASAN run builds rocKE
 ([G13](#72-platform-quality-gaps-question-b)), and no CI job runs the
-comprehensive tier or the `exhaustive` cohort (AICK-3471). The same
-pull request makes both jobs of `hipdnn-superbuild-ci.yml` configure with
+comprehensive tier or the `exhaustive` cohort (AICK-3471). Both
+jobs of `hipdnn-superbuild-ci.yml` configure with
 `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` (the provider's default is off,
 `dnn-providers/hip-kernel-provider/CMakeLists.txt`). TheRock jobs run the
 installed entries of their tier, and the superbuild runs the build-tree entries
@@ -1105,7 +1102,7 @@ families; TheRock's family matrix (`amdgpu_family_matrix.py` at the pinned
 commit) decides on which triggers each one's tests run. A family's tests
 include rocKE's entries only in a job that builds rocKE.
 
-| Family (targets) | Platform | Pull-request job | Nightly job | rocKE entries run in rocm-libraries CI, once CI builds rocKE |
+| Family (targets) | Platform | Pull-request job | Nightly job | rocKE entries run in rocm-libraries CI |
 |---|---|---|---|---|
 | gfx94X (gfx942) | Linux | yes | yes | pull requests and pushes; the nightly job tests the family without rocKE, which it does not build |
 | gfx950 | Linux | yes | yes | none of rocKE's: TheRock tests gfx950 only on its own submodule-bump runs (a temporary hipBLASLt and hipSPARSELt trial tests only their labels on pull requests) |
