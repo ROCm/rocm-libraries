@@ -645,6 +645,8 @@ class TestLdsLayout(unittest.TestCase):
         # and 1 lane steps for repeats 1, 2, 4, 8 and 16; at 192 B rows (tile_k 256) every 4 lane
         # steps for repeat 1 and every one for repeat 16; at 96 B rows (tile_k 128) every 8 lane
         # steps for repeat 1 and every one for repeat 16. None is a pad period: iterate mode.
+        # Direct reads, which take the wave repeat of 16 (tile_m 256) that FP6 read-ahead does
+        # not; the pads do not depend on the read mode.
         for tile_m, tile_k, block in (
             (16, 512, 768),
             (32, 512, 768),
@@ -667,7 +669,9 @@ class TestLdsLayout(unittest.TestCase):
                     "warp_tile_m": 16,
                 }
                 spec = sched.spec_from_tile(
-                    tile, {"split_b_lds_read": False}, a_dtype="fp6"
+                    tile,
+                    {"split_b_lds_read": False, "prefetch_lds_read": False},
+                    a_dtype="fp6",
                 )
                 self.assertEqual(spec.validate(check_shape=False), "ok")
                 pad = spec.derived_pads()["a"]
@@ -677,11 +681,13 @@ class TestLdsLayout(unittest.TestCase):
     def test_reads_per_step_clamp(self):
         # A K step's reads clamp to the s_wait_dscnt immediate, 63, as in GetReadsPerStep:
         # 256x256x128 on 4x1 waves (4 x 16 repeats) issues 1 + 4 scale reads and 3 (FP6) or 4
-        # (FP8) reads for each of 4 A and 16 B fragments: 65 and 85.
+        # (FP8) reads for each of 4 A and 16 B fragments: 65 and 85. FP6 with direct reads: FP6
+        # read-ahead takes wave repeats of at most 8.
         tile = {**TILE, "tile_k": 128, "warp_m": 4, "warp_n": 1, "warp_tile_m": 16}
-        for a_dtype in ("fp6", "fp8"):
+        direct = {"prefetch_lds_read": False, "split_b_lds_read": False}
+        for a_dtype, tuning in (("fp6", direct), ("fp8", {})):
             with self.subTest(a_dtype=a_dtype):
-                spec = sched.spec_from_tile(tile, {}, a_dtype=a_dtype)
+                spec = sched.spec_from_tile(tile, tuning, a_dtype=a_dtype)
                 self.assertEqual(spec.validate(check_shape=False), "ok")
                 self.assertEqual(spec.reads_per_step, 63)
 

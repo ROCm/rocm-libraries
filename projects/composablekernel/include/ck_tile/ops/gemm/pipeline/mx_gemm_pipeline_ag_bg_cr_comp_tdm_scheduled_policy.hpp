@@ -38,6 +38,7 @@ enum class MxTdmScheduledReason : int
     KLong,
     SplitBRead,
     GroupedReads,
+    Fp6ReadAheadRepeat,
     Gl2Distance,
     LdsBuffers,
     LdsBuffersRow,
@@ -73,6 +74,7 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_code(MxTdmSche
     case MxTdmScheduledReason::KLong: return "k_long";
     case MxTdmScheduledReason::SplitBRead: return "split_b_read";
     case MxTdmScheduledReason::GroupedReads: return "grouped_reads";
+    case MxTdmScheduledReason::Fp6ReadAheadRepeat: return "fp6_read_ahead_repeat";
     case MxTdmScheduledReason::Gl2Distance: return "gl2_distance";
     case MxTdmScheduledReason::LdsBuffers: return "lds_buffers";
     case MxTdmScheduledReason::LdsBuffersRow: return "lds_buffers_row";
@@ -122,6 +124,8 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
         return "SplitBLdsRead needs PrefetchLdsRead and an even N wave repeat";
     case MxTdmScheduledReason::GroupedReads:
         return "GroupLdsReads needs PrefetchLdsRead, no SplitBLdsRead and the 16x16 atom";
+    case MxTdmScheduledReason::Fp6ReadAheadRepeat:
+        return "fp6 with PrefetchLdsRead needs wave repeats of at most 8 along M and N";
     case MxTdmScheduledReason::Gl2Distance:
         return "gl2_prefetch_distance must be 0 (off) or 2..8 tiles";
     case MxTdmScheduledReason::LdsBuffers: return "lds_buffers must be 2 or 3";
@@ -385,6 +389,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
     static constexpr index_t kLdsReadMaxBytes = 16;
     /// VGPRs per lane, which bound the accumulators.
     static constexpr index_t kVgprs = 1024;
+    /// The largest FP6 wave repeat along M or N with PrefetchLdsRead: at 16 the read-ahead
+    /// fragments (12 VGPRs each, two K steps' worth) and the accumulators spill inside the K loop.
+    static constexpr index_t kFp6ReadAheadRepeatMax = 8;
 
     /// Whether T is an A or B type: pk_fp4_t, pk_fp6x16_t, fp8_t or bf8_t.
     template <typename T>
@@ -747,6 +754,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy
             return R::SplitBRead;
         if(kGroupLdsReads && (!kPrefetchLdsRead || kSplitBLdsRead || wt_m != 16))
             return R::GroupedReads;
+        if(fp6 && kPrefetchLdsRead && (rm > kFp6ReadAheadRepeatMax || rn > kFp6ReadAheadRepeatMax))
+            return R::Fp6ReadAheadRepeat;
         if(kGl2PrefetchDistance != 0 && !(2 <= kGl2PrefetchDistance && kGl2PrefetchDistance <= 8))
             return R::Gl2Distance;
         if(kLdsBuffers != 2 && kLdsBuffers != 3)

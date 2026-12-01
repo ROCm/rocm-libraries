@@ -119,6 +119,41 @@ PARITY_CASES = [
     _row("waves_2x1", _tile(256, 256, 512, 2, 1, 32), "wave_group"),
     _row("fp8_atom_32", _tile(128, 128, 256, 2, 2, 32), "mma", a="fp8"),
     _row("fp6_atom_32", _tile(128, 128, 256, 2, 2, 32), "mma", a="fp6"),
+    # FP6 read-ahead takes wave repeats of at most 8; direct reads and 8-bit types take 16.
+    _row(
+        "fp6_read_ahead_repeat_m16",
+        _tile(256, 64, 128, 1, 4, 16),
+        "fp6_read_ahead_repeat",
+        a="fp6",
+        tuning={"split_b_lds_read": False},
+    ),
+    _row(
+        "fp6_read_ahead_repeat_n16",
+        _tile(64, 256, 128, 4, 1, 16),
+        "fp6_read_ahead_repeat",
+        a="fp6",
+    ),
+    _row(
+        "fp6_direct_repeat_m16",
+        _tile(256, 64, 128, 1, 4, 16),
+        "ok",
+        a="fp6",
+        tuning={"split_b_lds_read": False, "prefetch_lds_read": False},
+    ),
+    _row(
+        "fp8_read_ahead_repeat_m16",
+        _tile(256, 64, 128, 1, 4, 16),
+        "ok",
+        a="fp8",
+        tuning={"split_b_lds_read": False},
+    ),
+    _row(
+        "fp6_read_ahead_repeat_8",
+        _tile(256, 128, 128, 2, 2, 16),
+        "ok",
+        a="fp6",
+        tuning={"split_b_lds_read": False},
+    ),
     _row("tile_16x16", _tile(16, 16, 128, 2, 2, 32), "tile_atoms"),
     _row(
         "split_b_no_prefetch",
