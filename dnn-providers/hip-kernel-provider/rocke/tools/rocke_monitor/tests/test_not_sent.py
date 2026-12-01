@@ -186,6 +186,29 @@ class TestCard(Base):
         self.assertIn("the team dashboard in prototype", rows[0])
         self.assertIn(f"/unsent?file={webdash.PUBLISHED_FILE}'", rows[0])
 
+    def test_the_page_kept_in_the_way_says_what_the_push_found_there(self):
+        """The team dashboard's page that the file at its place on the web host kept from going there: its "Why kept"
+        is what the push found there (post.why_kept), escaped."""
+        pub = self.made_page()
+        state_store.keep_unsent(
+            self.store.dir,
+            dict(
+                post.unsent_item(
+                    state_store.PAGE, "the team dashboard's web host", file=str(pub)
+                ),
+                feature="dashboards.team",
+                why=state_store.IN_THE_WAY,
+                reason="site/index.html on web.example is not this deployment's page (it has no mark of this "
+                "deployment), so nothing was written there",
+            ),
+        )
+        (row,) = self.card(self.render()).split("<tr><td")[1:]
+        self.assertIn(
+            "<td>site/index.html on web.example is not this deployment&#x27;s page (it has no mark of this "
+            "deployment), so nothing was written there</td>",
+            row,
+        )
+
     def test_the_team_dashboards_page_is_linked_while_it_does_not_send(self):
         """While the team dashboard does not send (in prototype, or the monitor in standby), its page, made
         after every tick, is shown on the admin dashboard in either delivery: the card links it (team_page), with no

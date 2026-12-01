@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ from rkmon_lib import (  # noqa: E402
     outward,
     post,
     premises,
+    procs,
     report,
     review_cost,
     spend,
@@ -36,8 +38,8 @@ from rkmon_lib import (  # noqa: E402
 )
 from rkmon_lib.store import Store, empty_state  # noqa: E402
 
-# A process that runs an outward rk command's own path, the write lock included.
-from test_control import outward_command  # noqa: E402
+# A process that runs an outward rk command's own path, the write lock included; whether a process has ended.
+from test_control import gone, outward_command  # noqa: E402
 
 REAL_RUN = subprocess.run
 LINE1 = (
@@ -1506,6 +1508,121 @@ class TestPostPremises(unittest.TestCase):
         self.assertEqual(code, 0, lines)
         self.assertEqual(out.read_text(), repr([self.head, "$(touch pwned)", "x;id"]))
         self.assertFalse(pathlib.Path("pwned").exists())
+
+    def pid_file(self, name: str) -> pathlib.Path:
+        """A file an AFTER line writes a process's pid to: that process is killed after the test if it is still
+        there."""
+        path = self.d / name
+
+        def end():
+            with contextlib.suppress(OSError, ValueError):
+                pid = int(path.read_text())
+                if not gone(pid):
+                    os.kill(pid, signal.SIGKILL)
+
+        self.addCleanup(end)
+        return path
+
+    def test_a_process_an_after_line_leaves_running_is_waited_for(self):
+        """The post waits for what an AFTER line leaves running as it waits for the line, AFTER_S seconds at most:
+        it may be an rk command that writes under the post's write lock."""
+        done = self.d / "done.txt"
+        code, lines = self.post(
+            AFTER=[f"(sleep 1; echo done > {done}) > /dev/null 2>&1 &"]
+        )
+        self.assertEqual(code, 0, lines)
+        self.assertTrue(done.exists())
+
+    def test_an_after_line_past_its_time_is_ended_with_every_process_it_started(self):
+        """An AFTER line past AFTER_S is ended before the post lets the write lock go, with every process it started,
+        here one it left running in the background: SIGTERM, then SIGKILL AFTER_END_S seconds later for what outlives
+        it (premises._run_after)."""
+        bg = self.pid_file("bg.pid")
+        line = f"trap '' TERM; sleep 300 & echo $! > {bg}; wait"
+        with mock.patch.multiple(premises, AFTER_S=2, AFTER_END_S=1):
+            code, lines = self.post(AFTER=[line])
+        self.assertEqual(code, 1, lines)
+        self.assertIn(f"!! AFTER timed out: {line}", lines)
+        self.assertEqual([x for x in lines if x.startswith("!! still running")], [])
+        self.assertTrue(gone(int(bg.read_text())))
+
+    def test_an_after_line_ended_past_its_time_has_time_to_finish(self):
+        """What an ended AFTER line runs has AFTER_END_S seconds after SIGTERM to finish, as the writer's rk has to
+        record its write, and the post waits for it."""
+        bg, done = self.pid_file("bg.pid"), self.d / "done.txt"
+        line = f"trap 'sleep 1; echo done > {done}; exit 0' TERM; sleep 300 & echo $! > {bg}; wait"
+        with mock.patch.object(premises, "AFTER_S", 2):
+            code, lines = self.post(AFTER=[line])
+        self.assertIn(f"!! AFTER timed out: {line}", lines)
+        self.assertTrue(done.exists())
+        self.assertTrue(gone(int(bg.read_text())))
+
+    def ended_while_an_after_line_runs(self, sig, ended):
+        """The post, sent SIG by its AFTER line, which leaves a process running and ends: it ends as ENDED (the
+        exception, returned), after it ended that process, and runs no later AFTER line.
+        """
+        bg, later = self.pid_file("bg.pid"), self.d / "later.txt"
+        line = f"sleep 300 & echo $! > {bg}; kill -{sig.name.removeprefix('SIG')} $PPID"
+        with mock.patch.object(premises, "AFTER_S", 5), self.assertRaises(ended) as e:
+            self.post(AFTER=[line, f"touch {later}"])
+        self.assertTrue(gone(int(bg.read_text())))
+        self.assertFalse(later.exists())
+        return e.exception
+
+    def test_an_after_line_is_ended_when_the_post_is(self):
+        """The post sent a SIGTERM while an AFTER line runs: the line is ended first, with every process it started,
+        and the post ends there, as an exit (procs.signals_exit)."""
+
+        def reached(signum, frame):
+            raise AssertionError("the post did not take the SIGTERM")
+
+        old = signal.signal(signal.SIGTERM, reached)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        e = self.ended_while_an_after_line_runs(signal.SIGTERM, SystemExit)
+        self.assertEqual(e.code, 128 + signal.SIGTERM)
+
+    def test_ctrl_c_ends_an_after_line_and_the_post_at_once(self):
+        """Ctrl-C (SIGINT) while an AFTER line runs: the same, as an interrupt. The post holds no signal while its
+        AFTER lines run, only around its post (rkmon.py holds_signals)."""
+        # Python's own handler, whatever this process was given
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        self.ended_while_an_after_line_runs(signal.SIGINT, KeyboardInterrupt)
+
+    def test_a_signal_to_the_post_waits_until_the_writers_post_returns(self):
+        """In the container: a SIGTERM to the post while the writer's `rk post` runs acts once that post has returned
+        (procs.signals_held), so that the post keeps the write lock while the writer posts under it.
+        """
+        done = self.d / "posted.txt"
+        writer_post = [
+            sys.executable,
+            "-c",
+            "import os, pathlib, signal, sys, time\n"
+            "os.kill(int(sys.argv[1]), signal.SIGTERM); time.sleep(1); pathlib.Path(sys.argv[2]).write_text('posted')",
+            str(os.getpid()),
+            str(done),
+        ]
+        with mock.patch.object(
+            premises, "writer", types.SimpleNamespace(routed=lambda argv: writer_post)
+        ), self.assertRaises(SystemExit) as e, procs.signals_exit():
+            self.post()
+        self.assertEqual(e.exception.code, 128 + signal.SIGTERM)
+        self.assertTrue(done.exists())
+
+    def test_what_outlives_an_ended_after_line_is_named(self):
+        """A process still running after its AFTER line was ended (another user's, which this one cannot end: the
+        writer's) is named, as it may write once the post lets the write lock go."""
+        with mock.patch.object(
+            premises, "_run_after", return_value=(None, [4242, 4243])
+        ):
+            code, lines = self.post(AFTER=["true"])
+        self.assertEqual(code, 1, lines)
+        i = lines.index("!! AFTER timed out: true")
+        self.assertEqual(
+            lines[i + 1],
+            "!! still running after the AFTER line was ended, so it may write once the write lock is let go: "
+            "pid 4242 4243",
+        )
 
     def test_a_stop_later_than_now_refuses_the_post(self):
         self.stopped(

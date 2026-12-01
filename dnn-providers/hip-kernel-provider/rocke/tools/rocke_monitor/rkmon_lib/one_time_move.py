@@ -55,8 +55,20 @@ runtime_config.load never reads config.json, so no command's load moves anything
   in its record, and its report: that config.json was moved, or why nothing of it could be carried, and that the
   monitor is in standby until `rkmon standby off`; then what renames.migrate said; the state keys carried; each one
   of REFUSED (name -> why), which the internal state's schema refused, not carried (a private key's line without the
-  why, which quotes the value); the split's lines; and UNTIL, set to NOW, the move's time. The lines it returns show
-  no private key's value; the record keeps them with each value shown.
+  why, which quotes the value); the split's lines; where the team dashboard's page goes, when RUNNING publishes it to
+  a web host and config.json names the older monitor's page (`page_line`); and UNTIL, set to NOW, the move's time.
+  The lines it returns show no private key's value; the record keeps them with each value shown.
+- `page_line(running, older) -> list`: the report's line of the team dashboard's page, [] for none: where the page
+  goes (the page RUNNING names, which publishes it to a web host), the older monitor's page (the one config.json
+  names, OLDER's values), each its web host, login and path (publish.Page), and what the push does with each: this
+  deployment's first push takes over the older monitor's page when the two are one, while it carries no mark (the
+  push's rule); else it leaves that page as it is, and, on the same web host and login, the line names the site
+  folder that gives it, when one does (publish.site_of), to set before that first push.
+- `older_page(home) -> publish.Page | None`: the page the moved config.json named on the web host (its publish.html
+  host, user and dest, read as the configuration reads it: runtime_config.carried), the one file a move from an
+  older install may take over (rkmon_lib/publish.py): from config.json while the move is open, from MIGRATED once it
+  has ended, whichever holds the bytes the record says the move split (`config_json_sha256`). None when there is no
+  record, neither file holds those bytes, or it names no web host, login and page.
 - `at_start(home, running, environ=None) -> list`: what rk start does of the move, in lines: the move made, when one
   is due and RUNNING was loaded from a delivered layer, and its report; else, once a move has ended, `retry`. A move
   that cannot be made is said, with why and its fix: it stays pending, the monitor in standby, and the next start
@@ -466,7 +478,10 @@ def recorded(home, running, older: Older, split_: Split, refused: dict, now) -> 
     pairs = [
         _refused(registry.key(n), split_.carried[n], why) for n, why in refused.items()
     ]
-    tail = [_until_line(now, f"; {off} sets it again, to its own time")]
+    tail = [
+        *page_line(running, older),
+        _until_line(now, f"; {off} sets it again, to its own time"),
+    ]
     shown = head + [p[0] for p in pairs] + split_.lines + tail
     report = head + [p[1] for p in pairs] + split_.full + tail
     layer = running.layer or {}
@@ -476,6 +491,73 @@ def recorded(home, running, older: Older, split_: Split, refused: dict, now) -> 
     rec.update(ended_at="", end=[], kept=[])
     _write(home, rec, _restart())
     return shown
+
+
+def _page(values):
+    """The page on a web host the configuration VALUES (nested) names (publish.Page), None for none."""
+    from . import publish
+
+    html = {
+        k: registry.get(values or {}, f"publish.html.{k}") for k in publish.Page._fields
+    }
+    return publish.page_at(html)
+
+
+def page_line(running, older: Older) -> list:
+    """The report's line of the team dashboard's page: see the module's docstring."""
+    from . import deploy_tree, publish
+
+    values = running.values
+    if not (
+        registry.get(values, "team_dashboard.mode") == "publish"
+        and registry.get(values, "publish.html.host")
+    ):
+        return []
+    here, was = _page(values), _page(older.values)
+    if not (here and was):
+        return []
+    lead = f"the team dashboard's page goes to {here.dest} on the web host"
+    if here == was:
+        return [
+            f"{lead}, where the older monitor's page is: this deployment's first push takes that page over, while "
+            "it carries no mark"
+        ]
+    if (here.host, here.user) != (was.host, was.user):
+        return [
+            f"the team dashboard's page goes to {here.dest} as {here.user} on {here.host}, not to {was.dest} as "
+            f"{was.user} on {was.host}, where the older monitor's page is: the push writes {here.dest} only while "
+            "nothing is there or this deployment's page is, and leaves the older monitor's page as it is"
+        ]
+    folder, then = publish.site_of(was.dest), ""
+    if folder:
+        then = (
+            f"; set {deploy_tree.name('publish.html.site')} to {folder} before this deployment's first push, and it "
+            "takes over the older monitor's page instead"
+        )
+    return [
+        f"{lead}, not to {was.dest}, where the older monitor's page is: the push writes {here.dest} only while "
+        f"nothing is there or this deployment's page is, and leaves {was.dest} as it is{then}"
+    ]
+
+
+def older_page(home):
+    """The page the moved config.json named on the web host: see the module's docstring."""
+    want = (record(home) or {}).get("config_json_sha256")
+    if not want:
+        return None
+    for name in (runtime_config.CONFIG_JSON, MIGRATED):
+        path = pathlib.Path(home) / name
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if hashlib.sha256(data).hexdigest() != want:
+            continue
+        try:
+            return _page(runtime_config.carried(path, None, data))
+        except config.ConfigError:
+            return None
+    return None
 
 
 # --- the end ----------------------------------------------------------------------------------------------------------

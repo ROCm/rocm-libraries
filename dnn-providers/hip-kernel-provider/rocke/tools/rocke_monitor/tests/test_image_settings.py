@@ -6,7 +6,8 @@ secrets are the plan's, none with a default of its own; every image full; the SD
 SHA-256 before anything is installed; the one `docker build` a build settings file makes, with the flags the plan
 lists and no other, each download location a build secret, never printed (a tool's lines show it by its secret's
 name), its root certificates and its build record build contexts of their own; a file in another layout or of
-another kind refused; the labels a deployment checks an image against (fit); and no ROCm mode on the deploy side.
+another kind refused; the labels a deployment checks an image against (fit); the tags an image file gives, and a tag
+another deployment's container uses, never built or pushed over (check 15); and no ROCm mode on the deploy side.
 """
 
 import contextlib
@@ -37,6 +38,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 
+import deploy_folder  # noqa: E402
 import sandbox  # noqa: E402
 import test_build_plan as plans  # noqa: E402  (its wheel of the SDK; its own tests run in their module)
 from rendered import finished, one_line  # noqa: E402
@@ -1069,6 +1071,103 @@ class TestDescribe(unittest.TestCase):
         self.assertEqual(image.describe({}), "no build labels")
 
 
+class TestImageFile(unittest.TestCase):
+    """An image's name and tag in the one form tags are compared in (image.familiar), and the tags an image file
+    gives, each with the IDs docker may give its image once loaded (image.archive_tags; check 15).
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = pathlib.Path(tmp.name)
+
+    def tar(self, name: str, files: dict, mode: str = "w") -> pathlib.Path:
+        """A tar at NAME in the test's folder, of FILES (a name in it: its bytes), written in tarfile's MODE."""
+        import tarfile
+
+        path = self.d / name
+        with tarfile.open(path, mode) as tar:
+            for member, data in files.items():
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return path
+
+    def test_a_name_and_tag_in_one_form(self):
+        """As docker shows them: without the default registry's docker.io/ and its library/, and with the tag latest
+        when it names no tag and no digest; the form of the form is itself."""
+        digest = "rocke-monitor@sha256:" + "a" * 64
+        for ref, form in (
+            ("rocke-monitor:t1", "rocke-monitor:t1"),
+            ("docker.io/library/rocke-monitor:t1", "rocke-monitor:t1"),
+            ("docker.io/team/rkmon:t1", "team/rkmon:t1"),
+            ("rocke-monitor", "rocke-monitor:latest"),
+            (
+                "registry.example.com:5000/team/rkmon",
+                "registry.example.com:5000/team/rkmon:latest",
+            ),
+            (digest, digest),
+        ):
+            with self.subTest(ref=ref):
+                self.assertEqual(image.familiar(ref), form)
+                self.assertEqual(image.familiar(form), form)
+
+    def test_each_tag_with_the_ids_docker_may_give_its_image(self):
+        """docker's own image store gives a loaded image its configuration's digest (manifest.json's Config: a blob's
+        path, or, from docker before 25, <digest>.json at the file's root); containerd's, the digest the file's
+        index.json gives the tag. A tag of the default registry is in its short form; a file compressed with gzip,
+        bzip2 or xz, or not at all, is read; a Config that names no digest gives the tag no ID.
+        """
+        a, b, c = ("sha256:" + x * 64 for x in "abc")
+        made = self.d / "img.tar.gz"
+        deploy_folder.image_file(made, {"rocke-monitor:t1": a}, {"rocke-monitor:t1": c})
+        self.assertEqual(image.archive_tags(made), {"rocke-monitor:t1": {a, c}})
+        before_25 = [
+            {
+                "Config": "b" * 64 + ".json",
+                "RepoTags": ["docker.io/library/rocke-monitor:t2", "team/rkmon:t2"],
+            },
+            {"Config": "config.json", "RepoTags": ["rocke-monitor:t3"]},
+        ]
+        for mode in ("w", "w:gz", "w:bz2", "w:xz"):
+            with self.subTest(mode=mode):
+                path = self.tar(
+                    f"before-25-{mode[2:] or 'tar'}",
+                    {"./manifest.json": json.dumps(before_25).encode()},
+                    mode,
+                )
+                self.assertEqual(
+                    image.archive_tags(path),
+                    {
+                        "rocke-monitor:t2": {b},
+                        "team/rkmon:t2": {b},
+                        "rocke-monitor:t3": set(),
+                    },
+                )
+
+    def test_a_file_it_cannot_read_as_an_image_file(self):
+        """ValueError, ARCHIVE_UNREAD, which quotes none of the file: text, an empty file, a tar cut short, a tar with
+        neither list of tags, a list that is not JSON, and no file."""
+        whole = self.d / "whole.tar.gz"
+        deploy_folder.image_file(whole, {"rocke-monitor:t1": "sha256:" + "a" * 64})
+        data = whole.read_bytes()
+        (self.d / "text").write_text("x")
+        (self.d / "empty").write_bytes(b"")
+        (self.d / "cut.tar.gz").write_bytes(data[: len(data) // 2])
+        for path in (
+            self.d / "text",
+            self.d / "empty",
+            self.d / "cut.tar.gz",
+            self.tar("layers.tar", {"blobs/sha256/" + "0" * 64: b"a layer"}),
+            self.tar("broken.tar", {"manifest.json": b"[{"}),
+            self.d / "missing.tar.gz",
+        ):
+            with self.subTest(path=path.name):
+                with self.assertRaises(ValueError) as cm:
+                    image.archive_tags(path)
+                self.assertEqual(str(cm.exception), image.ARCHIVE_UNREAD)
+
+
 class TestBuildCommand(unittest.TestCase):
     """docker/rkmon build against the stand-in docker, on a copy of the package's docker/ and rkmon_lib/, with the
     schemas and the package's defaults the code reads: the settings become one docker build, run in the package
@@ -1589,6 +1688,110 @@ class TestBuildCommand(unittest.TestCase):
             [x.split("\t", 1)[1] for x in pushed],
             ["push registry.example.com/team/rocke-monitor:t1"],
         )
+
+    def test_a_tag_another_deployments_container_uses_is_never_built_or_pushed_over(
+        self,
+    ):
+        """Check 15's image tags: while another deployment's container on this host uses the image's tag, on this
+        machine already, the build refuses, REFUSED, exit 4, under --dry-run too, and builds nothing: its fix names a
+        tag of its own, or the agreement of that deployment's owner, then the README section of what the package puts
+        on each host, and its next line is the command again. A push whose registry tag is one refuses so too, before
+        docker tags anything, with the build as its next line. A tag no other deployment's container uses builds.
+        """
+        ref, remote = "rocke-monitor:t1", "registry.example.com/team/rocke-monitor:t1"
+        see = '(README.md, "What the package puts on each host")'
+        uses = "is an image tag that another deployment's container on this host uses"
+        self.answer(
+            *deploy_folder.other_deployment(ref, remote),
+            deploy_folder.image_id(ref, "sha256:" + "a" * 64),
+            deploy_folder.image_id(remote, "sha256:" + "b" * 64),
+        )
+        for dry in ((), ("--dry-run",)):
+            with self.subTest(dry=dry):
+                rc, out = self.run_(*dry, "build", "--settings", self.settings)
+                self.assertEqual(rc, 4, out)
+                self.assertIn(
+                    f"FAIL image tag: {ref} {uses}; this build would give it the image it makes fix: set image.tag "
+                    f'in ~/build.yaml to a tag of its own, such as "t1-2"; or agree with the owner of that '
+                    f"deployment how to share it {see}",
+                    one_line(out),
+                )
+                self.assertIn(
+                    finished(
+                        f"REFUSED: the image tag {ref} is another deployment's; nothing changed (fix each FAIL "
+                        "above)",
+                        f"next: {self.rkmon} {' '.join(dry + ('build',))} --settings {self.settings}",
+                    ),
+                    out,
+                )
+        self.assertEqual(self.builds(), [])
+        self.settings.write_text(
+            self.build.replace(
+                "image:\n", "image:\n  registry: registry.example.com/team\n"
+            )
+        )
+        for dry in ((), ("--dry-run",)):
+            with self.subTest(push=dry):
+                rc, out = self.run_(*dry, "image", "push", "--settings", self.settings)
+                self.assertEqual(rc, 4, out)
+                self.assertIn(
+                    f"FAIL image tag: {remote} {uses}; the push would give it this image, then take it away fix: "
+                    f'set image.tag in ~/build.yaml to a tag of its own, such as "t1-2", then build again; or agree '
+                    f"with the owner of that deployment how to share it {see}",
+                    one_line(out),
+                )
+                self.assertIn(
+                    finished(
+                        f"REFUSED: the image tag {remote} is another deployment's; nothing changed (fix each FAIL "
+                        "above)",
+                        f"next: step 3, build: {self.rkmon} build --settings ~/build.yaml",
+                    ),
+                    out,
+                )
+        calls = [x.split("\t", 1)[1] for x in self.log.read_text().splitlines()]
+        self.assertEqual([c for c in calls if c.startswith(("tag ", "push "))], [])
+        # Another deployment's container that uses another tag: the build goes on.
+        self.answer(
+            *deploy_folder.other_deployment("rocke-monitor:t0"),
+            deploy_folder.image_id(ref, "sha256:" + "a" * 64),
+        )
+        rc, out = self.run_("build", "--settings", self.settings)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("-t rocke-monitor:t1", self.builds()[-1])
+
+    def test_a_tag_in_use_that_is_not_on_this_machine_is_never_built_or_pushed_over(
+        self,
+    ):
+        """Check 15's image tags, for a tag another deployment's container was made from that names no image on this
+        machine: docker compose would make that container from it again, with whatever image it then names, so the
+        build refuses as it does for a tag that is here, and so does a push whose registry tag is one.
+        """
+        ref, remote = "rocke-monitor:t1", "registry.example.com/team/rocke-monitor:t1"
+        uses = "is an image tag that another deployment's container on this host uses"
+        self.answer(*deploy_folder.other_deployment(ref), [r"^image inspect ", "", 1])
+        rc, out = self.run_("build", "--settings", self.settings)
+        self.assertEqual(rc, 4, out)
+        self.assertIn(
+            f"FAIL image tag: {ref} {uses}; this build would give it the image it makes fix: ",
+            one_line(out),
+        )
+        self.assertEqual(self.builds(), [])
+        self.settings.write_text(
+            self.build.replace(
+                "image:\n", "image:\n  registry: registry.example.com/team\n"
+            )
+        )
+        self.answer(
+            *deploy_folder.other_deployment(remote), deploy_folder.no_image(remote)
+        )
+        rc, out = self.run_("image", "push", "--settings", self.settings)
+        self.assertEqual(rc, 4, out)
+        self.assertIn(
+            f"FAIL image tag: {remote} {uses}; the push would give it this image, then take it away fix: ",
+            one_line(out),
+        )
+        calls = [x.split("\t", 1)[1] for x in self.log.read_text().splitlines()]
+        self.assertEqual([c for c in calls if c.startswith(("tag ", "push "))], [])
 
     def test_a_failed_docker_build_is_an_error(self):
         """A docker build that fails: ERROR, exit 1, and the command again."""

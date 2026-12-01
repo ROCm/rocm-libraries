@@ -883,7 +883,9 @@ class TestPreflight(unittest.TestCase):
 
     def test_the_build_machine_s_disk(self):
         """Build step 2's disk row: less free than a build with ROCm takes (BUILD_DISK_NEED_GIB) is a FAIL, less than
-        BUILD_DISK_WARN_GIB a WARN, and the row says what a build takes."""
+        BUILD_DISK_WARN_GIB a WARN, and the row says what a build takes. Its fix shows what takes the room, and frees
+        the build cache only where you alone build: every build on that docker keeps its cache there.
+        """
         p = plans.make_plan()
         need, warn = d.BUILD_DISK_NEED_GIB, d.BUILD_DISK_WARN_GIB
         for free, status in (
@@ -897,6 +899,29 @@ class TestPreflight(unittest.TestCase):
                 [row] = [r for r in rows if r.name == "disk"]
                 self.assertEqual(row.status, status)
                 self.assertIn(f"(a build with ROCm takes about {need} GiB:", row.found)
+                if status != "PASS":
+                    self.assertEqual(
+                        str(row.fix),
+                        "free space there: docker system df shows what takes it; the build cache is every build's "
+                        "on this docker: docker builder prune only where you alone build; else agree with the "
+                        "others first, or build on another host",
+                    )
+
+    def test_the_deploy_host_s_disk_frees_this_package_s_images_alone(self):
+        """Step 2's disk row, short of room: its fix shows what takes the room, this package's images here and how to
+        remove one no longer used; never a prune, which acts on everything on that docker: the rest is its owners'.
+        """
+        for free, status in ((29, "FAIL"), (40, "WARN")):
+            with self.subTest(free=free):
+                found = d.preflight(cfg(), self.facts(disk_free_gb=free), [])
+                [row] = [c for c in found if c.name == "disk"]
+                self.assertEqual(row.status, status)
+                self.assertEqual(
+                    str(row.fix),
+                    f"free space there: docker system df shows what takes it; {program.name()} image ls lists this "
+                    "package's images here, and docker image rm NAME:TAG removes one you no longer use (docker "
+                    "refuses one a container uses); the rest is its owners' to free",
+                )
 
     def test_the_host_s_python_has_one_home(self):
         """The oldest Python rkmon runs on has one home, HOST_PYTHON: step 2's check refuses an older one
@@ -1005,8 +1030,9 @@ class TestPreflight(unittest.TestCase):
 
     def test_a_busy_port_names_the_key_that_sets_it(self):
         """busy_port_checks, the check's rows and the start's: a FAIL for each busy dashboard port, whose fix sets
-        that dashboard's port in the deploy settings file. While the ports the file makes are not known (its own rows
-        FAIL), the check has no row for them."""
+        that dashboard's port in the deploy settings file, then the README section of what the package puts on each
+        host (host_guard.see). While the ports the file makes are not known (its own rows FAIL), the check has no
+        row for them."""
         c = cfg(
             admin_dashboard__public_port=18714,
             features={"dashboards": {"team": {"enabled": True}}},
@@ -1021,7 +1047,8 @@ class TestPreflight(unittest.TestCase):
                     "FAIL",
                     "port",
                     f"{host}:{port} is in use by another program or container",
-                    f"set {key} in ~/d.yaml to a port that is free on this host",
+                    f"set {key} in ~/d.yaml to a port that is free on this host "
+                    '(README.md, "What the package puts on each host")',
                 )
                 for (host, port), key in zip(
                     busy,
@@ -1086,7 +1113,7 @@ class TestPreflight(unittest.TestCase):
                 "FAIL",
                 "rkmon is used by another deployment on this host",
                 "set container.name in ~/d.yaml to a name of its own, such as rkmon-2 (docker compose ls --all "
-                "lists the names in use)",
+                'lists the names in use) (README.md, "What the package puts on each host")',
             ),
         )
         unread = d.preflight(

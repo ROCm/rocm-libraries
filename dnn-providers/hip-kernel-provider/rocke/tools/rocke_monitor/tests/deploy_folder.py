@@ -45,6 +45,17 @@
   fingerprints a one-off container of the image prints (rkmon_lib/confirm.py: CODE_PROBE), but for those CHANGED
   names, whose copies are another's. IMAGE_CODE: its pattern, which finds the call of that one-off container by
   its arguments, the folder of the image's own code and the first file of IMAGE_BOUND.
+- `other_deployment(*made_from, runs=None) -> list`: the stand-in docker's answers, to put first, that another
+  deployment's containers are on this host, one made from each image tag of MADE_FROM, which runs the image whose ID
+  RUNS gives for that tag (OTHER_RUNS when it gives none): of the compose project OTHER, made from the package folder
+  OTHER_FOLDER, as docker ps lists them (identity.tags_question) and as docker container inspect prints them through
+  identity.DETAILS (identity.details_question).
+- `image_id(ref, digest) -> list`: the stand-in docker's answer, to put first, that the image tag REF names the image
+  whose ID is DIGEST on this host (docker/rkmon: image_id); `no_image(ref) -> list`: that REF names none here, as
+  docker answers image_id's question then (exit 1).
+- `image_file(path, configs, indexed=None)`: an image file at PATH as docker save writes it, compressed with gzip:
+  for each tag of CONFIGS, an image whose configuration's digest is the tag's value there (manifest.json); with
+  INDEXED, the index.json docker 25 and later writes too, giving each of its tags the digest it maps it to.
 """
 
 import dataclasses
@@ -333,6 +344,93 @@ def image_code(package_dir: pathlib.Path, changed=()) -> list:
     for rel in changed:
         held[rel] = hashlib.sha256(b"another copy\n").hexdigest()
     return [[IMAGE_CODE, json.dumps(held), 0]]
+
+
+# Another deployment on this host: its compose project, and the package folder its containers were made from
+OTHER = "other-monitor"
+OTHER_FOLDER = "/srv/other-monitor/docker"
+# The ID of the image another deployment's container runs (other_deployment), unless the test names its own.
+OTHER_RUNS = "sha256:" + "0e" * 32
+
+
+def other_deployment(*made_from, runs=None) -> list:
+    """The stand-in docker's answers that another deployment's containers on this host were made from the image tags
+    MADE_FROM, and run the images RUNS gives: see the module's docstring."""
+    labels = {
+        identity.PROJECT: OTHER,
+        identity.WORKING_FOLDER: OTHER_FOLDER,
+        "com.docker.compose.service": "rkmon",
+    }
+    ids = [f"{n:064x}" for n in range(1, len(made_from) + 1)]
+    listed = [
+        {
+            "ID": cid,
+            "Names": f"{OTHER}-rkmon-{n}",
+            "Labels": ",".join(f"{k}={v}" for k, v in labels.items()),
+        }
+        for n, cid in enumerate(ids, 1)
+    ]
+    details = [
+        {
+            "Id": cid,
+            "Image": (runs or {}).get(tag, OTHER_RUNS),
+            "Config": {"Image": tag, "Labels": labels},
+        }
+        for cid, tag in zip(ids, made_from)
+    ]
+    asked = " ".join(identity.tags_question()[:-1])
+    # what any deployment but OTHER asks of them: none of them is its own
+    inspect = " ".join(identity.details_question("", OTHER_FOLDER, listed))
+    return [
+        ["^" + re.escape(asked) + " ", "\n".join(json.dumps(r) for r in listed), 0],
+        ["^" + re.escape(inspect) + "$", "\n".join(json.dumps(r) for r in details), 0],
+    ]
+
+
+def image_id(ref: str, digest: str) -> list:
+    """The stand-in docker's answer that REF names the image whose ID is DIGEST: see the module's docstring."""
+    return [r"^image inspect --format \{\{\.Id\}\} " + re.escape(ref) + "$", digest, 0]
+
+
+def no_image(ref: str) -> list:
+    """The stand-in docker's answer that REF names no image on this host: see the module's docstring."""
+    return [r"^image inspect --format \{\{\.Id\}\} " + re.escape(ref) + "$", "", 1]
+
+
+def image_file(path, configs: dict, indexed=None) -> None:
+    """An image file at PATH as docker save writes it: see the module's docstring."""
+    import io
+    import tarfile
+
+    layer = "blobs/sha256/" + "0" * 64
+    manifest = [
+        {
+            "Config": "blobs/sha256/" + digest.partition(":")[2],
+            "RepoTags": [tag],
+            "Layers": [layer],
+        }
+        for tag, digest in configs.items()
+    ]
+    files = {layer: b"a layer", "manifest.json": json.dumps(manifest).encode()}
+    if indexed is not None:
+        index = {
+            "schemaVersion": 2,
+            "manifests": [
+                {
+                    "mediaType": "application/vnd.oci.image.index.v1+json",
+                    "digest": digest,
+                    "size": 2,
+                    "annotations": {image.INDEX_NAME: f"docker.io/library/{tag}"},
+                }
+                for tag, digest in indexed.items()
+            ],
+        }
+        files["index.json"] = json.dumps(index).encode()
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
 
 
 def delivered(package_dir: pathlib.Path, path: pathlib.Path) -> list:

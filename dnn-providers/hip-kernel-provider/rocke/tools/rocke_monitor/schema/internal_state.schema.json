@@ -95,6 +95,16 @@
           "x-class": "private",
           "x-used-by": [],
           "x-internal": "publish.html.host_keys"
+        },
+        "deployment_mark": {
+          "description": "This deployment's mark on what it puts on the web host (the request service's files and its user service), which tells them from what another deployment or a person put there. Made at random the first time something needs it. Default: \"\", which means none yet.",
+          "type": "string",
+          "pattern": "^$|^[0-9a-f]{32}$",
+          "default": "",
+          "x-default-means": "none yet",
+          "x-class": "public",
+          "x-used-by": [],
+          "x-internal": "publish.html.mark"
         }
       }
     },

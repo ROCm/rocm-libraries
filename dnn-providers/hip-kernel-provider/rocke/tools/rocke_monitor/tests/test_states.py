@@ -896,7 +896,7 @@ class TestRefuse(unittest.TestCase):
             "REFUSED: the container name rocke-monitor is used by another deployment on this host; nothing changed\n"
             "fix: set container.name in ~/rkmon-deploy.yaml to a name of its own, such as rocke-monitor-2 (docker compose "
             "ls --all\n"
-            "     lists the names in use)\n"
+            '     lists the names in use) (README.md, "What the package puts on each host")\n'
             "next: step 3, confirm: rkmon confirm --settings ~/rkmon-deploy.yaml\n",
         )
 
@@ -1014,7 +1014,7 @@ class TestRefuse(unittest.TestCase):
         self.assertEqual(
             str(states.name_fix("rkmon", "your deploy settings file")),
             "set container.name in your deploy settings file to a name of its own, such as rkmon-2 (docker "
-            "compose ls --all lists the names in use)",
+            'compose ls --all lists the names in use) (README.md, "What the package puts on each host")',
         )
 
 

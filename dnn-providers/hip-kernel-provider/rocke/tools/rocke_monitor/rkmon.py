@@ -517,7 +517,8 @@ container those run as the write user, through the broker (docker/rk_write.py).
                        rkmon_lib/post.py teams_message makes it), with the webhook read here: in the container the
                        writer's half of every team chat message (rkmon_lib/writer.py). Exit 4 when refused
   web-push FILE        the team dashboard's page FILE to the web host (publish.html.dest), with the key read here: in
-                       the container the writer's half of every push. Exit 1 when it failed
+                       the container the writer's half of every push. It writes over this deployment's page only: exit
+                       5, nothing written, when the file there is not this deployment's page. Exit 1 when it failed
   web-requests         the web host's priority requests file (publish.html.requests), printed, with the key read here
                        (read-only): in the container the writer's half of every read of it. Exit 1 when it failed
   atlassian [--site SITE] [--json] [--timeout-s N] WORDS...   one of the atlassian CLI's commands the writer lists
@@ -608,14 +609,20 @@ Setup and checks (they work before the configuration is complete):
                        --record: the known_hosts lines on stdin recorded as its own keys, refused (exit 4) unless each
                        is a key of that host (docker/rkmon secret NAME runs it once the key is set, and docker/rkmon
                        login for a key set already; each records the keys you accept)
-  web-host-install     the request service (tools/webhost_server.py) on the team dashboard's web host, as its login's
+  web-host-install [--replace-older|--look]
+                       the request service (tools/webhost_server.py) on the team dashboard's web host, as its login's
                        user service rocke-monitor.service, from the settings rk runs on, over the web host's key
                        and its own keys the state records: INSTALLED, or FAILED (exit 4; 3 while the key or the web
-                       host's own key is not set) or ERROR (exit 1) naming the step that failed; NOTHING TO DO while
-                       the monitor serves the team dashboard itself, or priority requests are off; refused in standby
-                       (exit 4); INTERRUPTED (exit 130) at a Ctrl-C, with what it leaves on the web host. In the
-                       container the writer runs it, as docker/rkmon web-host install asks from the host: the
-                       monitor's rk refuses it (exit 4)
+                       host's own key is not set) or ERROR (exit 1) naming the step that failed, something on the
+                       web host that is not this deployment's among them; NOTHING TO DO while the monitor serves the
+                       team dashboard itself, or priority requests are off; refused in standby (exit 4); INTERRUPTED
+                       (exit 130) at a Ctrl-C, with what it leaves on the web host. --replace-older: an older
+                       package's service for the page on its port, the owner's, stopped and disabled, it alone, and
+                       the request service in its place. --look: the install's look alone, which changes nothing
+                       and makes no mark: its row as JSON (checks' form), none while the team dashboard goes to no web
+                       host or that host needs nothing installed (docker/rkmon check asks it). In the container the
+                       writer runs it, as docker/rkmon web-host install and docker/rkmon check ask from the host: the
+                       monitor's rk refuses the install (exit 4), and its look is a SKIP
   adopt plan|apply --stage DIR   an earlier monitor's state, staged by docker/rkmon adopt with its config.json and
                        standby set in it, into this deployment: what would change, or the change (the mark of the
                        adoption written first, which keeps standby on until docker/rkmon standby off; this
@@ -2187,12 +2194,13 @@ def write_gate(args, cfg: dict, st: dict) -> str:
     return f"REFUSED: {why}" if why else ""
 
 
-def cmd_writer_half(args, cfg: dict) -> int:
+def cmd_writer_half(args, cfg: dict, store) -> int:
     """The sends whose secret the writer alone reads in the container, each its half there (rkmon_lib/writer.py), and
     the send itself on a host: a team chat message (`rk teams-send`, the message on stdin: post.teams_send), the team
-    dashboard's page (`rk web-push FILE`: publish.push_page), the web host's requests file (`rk web-requests`:
-    publish.read_requests), and one of the atlassian CLI's listed commands (`rk atlassian`: atlassian.listed). The web
-    host's login, host and path come from the configuration only as publish.target_refusal lets them.
+    dashboard's page (`rk web-push FILE`: publish.push_page, with the records in STORE's state folder), the web host's
+    requests file (`rk web-requests`: publish.read_requests), and one of the atlassian CLI's listed commands (`rk
+    atlassian`: atlassian.listed). The web host's login, host and path come from the configuration only as
+    publish.target_refusal lets them.
     """
     from rkmon_lib import atlassian, publish, writer
 
@@ -2214,8 +2222,10 @@ def cmd_writer_half(args, cfg: dict) -> int:
         print(f"HTTP {code}")
         return 0
     if args.cmd == "web-push":
-        why = publish.push_page(cfg, args.file)
+        why = publish.push_page(cfg, args.file, state_dir=store.dir)
         print(f"{publish.NOT_PUSHED}{why}" if why else "pushed")
+        if isinstance(why, publish.NotOurs):
+            return publish.NOT_OURS
         return 1 if why else 0
     if args.cmd == "web-requests":
         text, why = publish.read_requests(cfg)
@@ -3896,10 +3906,22 @@ def main(argv=None) -> int:
         action="store_true",
         help="record the known_hosts lines on stdin as the host's own keys",
     )
-    sub.add_parser(
+    p = sub.add_parser(
         "web-host-install",
         help="the request service on the team dashboard's web host, from the settings rk runs on (docker/rkmon "
         "web-host install runs it)",
+    )
+    g = p.add_mutually_exclusive_group()
+    g.add_argument(
+        "--replace-older",
+        action="store_true",
+        help="the owner's ask: an older package's service for the page on its port stopped and disabled, it alone, "
+        "and the request service in its place",
+    )
+    g.add_argument(
+        "--look",
+        action="store_true",
+        help="the install's look alone, which changes nothing: its row as JSON (docker/rkmon check asks it)",
     )
     p = sub.add_parser(
         "teams-send",
@@ -4099,6 +4121,14 @@ def outward(args) -> bool:
     )
 
 
+def holds_signals(args) -> bool:
+    """Does this outward command hold SIGTERM, SIGHUP and SIGINT for as long as it keeps the write lock
+    (procs.signals_held: rkmon_lib/control.py)? Each one does but the posts that run a review's AFTER lines, `rk post
+    --premises` and `rk spec-post`: they hold them around their post alone (rkmon_lib/premises.py), so that a line they
+    wait for still ends when they are ended."""
+    return args.cmd != "spec-post" and not (args.cmd == "post" and args.premises)
+
+
 def run_command(args, cfg: dict) -> int:
     # A mirror (a monitor beside the live one that sends nothing) refuses an outward write before any request.
     refusal = mirror.guard(cfg, args.cmd) if outward(args) else None
@@ -4141,7 +4171,8 @@ def run_command(args, cfg: dict) -> int:
             return _run_command(args, cfg, store)
         # Every outward write holds the write lock from its first write to its ledger entry: rk stop and rk kill wait
         # for it, so no GitHub write is cut in half. One whose process descends from the lock's holder (the writer's
-        # rk post that rk post --premises runs) goes on under the holder's lock (rkmon_lib/control.py).
+        # rk post that rk post --premises runs) goes on under the holder's lock (rkmon_lib/control.py). A signal that
+        # comes meanwhile acts once the write is recorded (holds_signals).
         with control.command_write_lock(store.dir, control.WRITE_WAIT_S) as held:
             if not held:
                 print(
@@ -4151,7 +4182,10 @@ def run_command(args, cfg: dict) -> int:
             if control.refusal(args.cmd, store.load()):  # stopped while it waited
                 print(f"REFUSED: {control.refusal(args.cmd, store.load())}")
                 return 4
-            return _run_command(args, cfg, store)
+            if not holds_signals(args):
+                return _run_command(args, cfg, store)
+            with procs.signals_held():
+                return _run_command(args, cfg, store)
     finally:
         if run:
             procs.unregister(run)
@@ -4194,9 +4228,14 @@ def _run_command(args, cfg: dict, store) -> int:
         if args.cmd == "host-key":  # a host's own keys, read or recorded (--record)
             return cmd_host_key(args, cfg)
         if args.cmd == "web-host-install":  # the writer's, in the container
-            from rkmon_lib import web_host_install
+            from rkmon_lib import checks, web_host_install
 
-            return web_host_install.install(cfg)
+            # read-only: what is in the install's way on the web host, as one row
+            if args.look:
+                rows = web_host_install.look_rows(cfg)
+                print(json.dumps([checks.check_to_json(r) for r in rows]))
+                return 0
+            return web_host_install.install(cfg, replace_older=args.replace_older)
         if (
             args.cmd == "writer-secrets"
         ):  # read-only: whether each is set, never a value (the writer answers it in the container)
@@ -4213,7 +4252,7 @@ def _run_command(args, cfg: dict, store) -> int:
             )
             return 0
         if args.cmd in outward_mod.names(handler=outward_mod.HALF):
-            return cmd_writer_half(args, cfg)
+            return cmd_writer_half(args, cfg, store)
         if args.cmd == "adopt":
             return cmd_adopt(args, cfg, store)
         if args.cmd == "loop-config":

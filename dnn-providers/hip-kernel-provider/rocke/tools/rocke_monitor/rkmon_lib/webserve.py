@@ -44,10 +44,12 @@ secret (`admin_access_token`: never made here, never in a page), as HTTP Basic, 
 password (compared in constant time). The browser asks for it once, and sends it again with the page's
 own requests. The service refuses to start without it, and says why (`access_refusal`: a Refusal, the sentence that
 names the fix, with that fix apart, which rk doctor's row shows on a line of its own); it reads the token only
-from a private file (rkmon_lib/private_files.py): a file that breaks a rule is not read. A request is answered only
-when its Host is an address and port the service listens on (no DNS rebinding; checked before the token is asked for,
-so a browser never asks for it under another name: its 403 names the Host values the page answers to and the port an
-SSH tunnel to it uses, `host_refusal`), and when it comes from the page: its Origin is the service's own
+from a private file (rkmon_lib/private_files.py): a file that breaks a rule is not read. Each request takes the token
+the file holds then (`AccessToken`, which reads it again only once it changes): a new token replaces the old one from
+the next request, with no restart; while the file is gone or breaks a rule, every request is refused. A request is
+answered only when its Host is an address and port the service listens on (no DNS rebinding; checked before the token is
+asked for, so a browser never asks for it under another name: its 403 names the Host values the page answers to and the
+port an SSH tunnel to it uses, `host_refusal`), and when it comes from the page: its Origin is the service's own
 (a same-origin GET carries no Origin, but Sec-Fetch-Site says same-origin; an Origin of `null`, which a file opened
 from disk and a sandboxed frame on any site send, is refused), and it carries the X-Rkmon header, so the browser
 preflights every cross-origin request (no simple cross-site request gets through). The page itself is never served to
@@ -208,14 +210,20 @@ def exposure(cfg: dict, environ=os.environ, bind: str | None = None) -> str | No
     return None if loopback(bind) else bind
 
 
-def _token(cfg: dict) -> tuple:
+def _token_file(cfg: dict) -> pathlib.Path | None:
+    """The access token's file: admin_dashboard.access_token_file, ~ expanded; None while it is blank."""
+    f = admin(cfg)["access_token_file"]
+    return pathlib.Path(os.path.expanduser(f)) if f else None
+
+
+def _token(cfg: dict, strict: bool = False) -> tuple:
     """(the access token, or None; the FAIL rows of its file). Its file (admin_dashboard.access_token_file) is a private
     file: one others may read is set to 600 first (private_files.tighten), and one that still breaks a rule of
     private_files.problems (a link, another owner, a place that carries it off) is not read, and its rows say why. No
-    file there is no token, and no row.
+    file there is no token, and no row. A read of the file that fails (an OSError, such as too many open files) is no
+    token and no row too; with STRICT, it raises that OSError.
     """
-    f = admin(cfg)["access_token_file"]
-    path = pathlib.Path(os.path.expanduser(f)) if f else None
+    path = _token_file(cfg)
     if path is None or not os.path.lexists(path):
         return None, []
     with contextlib.suppress(OSError):  # what stays wrong, problems() says
@@ -232,14 +240,65 @@ def _token(cfg: dict) -> tuple:
         with open(fd, encoding="utf-8") as fh:
             return fh.read().strip() or None, []
     except OSError:
+        if strict:
+            raise
         return None, []
 
 
-def access_token(cfg: dict) -> str | None:
+def access_token(cfg: dict, strict: bool = False) -> str | None:
     """The access token every request carries (a configured secret: never made here), or None when there is none,
-    or when its file breaks a private file's rule (`access_refusal` says which, with the fix).
+    or when its file breaks a private file's rule (`access_refusal` says which, with the fix), or its read fails;
+    with STRICT, a read that fails raises its OSError.
     """
-    return _token(cfg)[0]
+    return _token(cfg, strict)[0]
+
+
+class AccessToken:
+    """The access token its file holds now, for each request (`access_info`): called, the token as `access_token` reads
+    it, every rule of its file kept, "" when there is none. The file is read again only once it changes, as an lstat of
+    it shows (its inode, size, times, permissions and owner), so a request reads it only after a change: a new token
+    counts from the next request, with no restart, and a file removed, or one that breaks a rule since, is no token.
+    A read that fails (an OSError) is no token for that request, and the next request reads the file again. The
+    service's threads share it; a lock keeps one read at a time."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self._lock = threading.Lock()
+        # What the lstat said when the file was last read (None: no file there, or its read failed, so a file there
+        # is read at the next request) and the token read then: none before the first read.
+        self._seen, self._value = None, ""
+
+    def __call__(self) -> str:
+        path = _token_file(self.cfg)
+        try:
+            st = os.lstat(path) if path else None
+        except OSError:  # gone, or its folder unreadable: no token
+            st = None
+        seen = (
+            None
+            if st is None
+            else (
+                st.st_dev,
+                st.st_ino,
+                st.st_size,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                st.st_mode,
+                st.st_uid,
+                st.st_gid,
+            )
+        )
+        with self._lock:
+            # The lstat comes first: a change while the file is read shows at the next request.
+            if seen != self._seen:
+                try:
+                    token = access_token(self.cfg, strict=True)
+                except OSError:
+                    # No token for this request, and the next one reads the file again.
+                    self._seen, self._value = None, ""
+                else:
+                    self._seen, self._value = seen, token or ""
+            return self._value
 
 
 def home_url(cfg: dict, environ=os.environ) -> str:
@@ -328,8 +387,9 @@ def access_refusal(
 
 def access_info(cfg: dict, ports, environ=os.environ, bind: str | None = None) -> dict:
     """{"where", "token", "hosts", "origins"}: the address beyond the loopback the page is reachable at (`exposure`,
-    None on the loopback only), the token every request carries ("" when none is set: then every request is refused),
-    and, beyond the loopback, the Host values and origins the page answers for besides the loopback's.
+    None on the loopback only), the token every request carries (an `AccessToken`: called, the one its file holds
+    then, "" when none is set, and then every request is refused), and, beyond the loopback, the Host values and
+    origins the page answers for besides the loopback's.
     """
     where = exposure(cfg, environ, bind)
     hosts, origins_ = [], []
@@ -344,7 +404,7 @@ def access_info(cfg: dict, ports, environ=os.environ, bind: str | None = None) -
             origins_.append(f"http://{where}:{p}")
     return {
         "where": where,
-        "token": access_token(cfg) or "",
+        "token": AccessToken(cfg),
         "hosts": tuple(dict.fromkeys(hosts)),
         "origins": tuple(dict.fromkeys(origins_)),
     }
@@ -366,7 +426,10 @@ def given_token(h: dict) -> str:
 
 
 def authorized(h: dict, access: dict | None) -> bool:
-    want = (access or {}).get("token") or ""
+    """Whether the request whose headers are H carries the token ACCESS gives (access_info's "token": the one its file
+    holds now), compared in constant time; never while there is none."""
+    token = (access or {}).get("token")
+    want = token() if token else ""
     return bool(want) and hmac.compare_digest(
         given_token(h).encode("utf-8"), want.encode("utf-8")
     )

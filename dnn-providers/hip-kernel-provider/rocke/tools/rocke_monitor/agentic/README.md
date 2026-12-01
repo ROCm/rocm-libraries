@@ -79,8 +79,9 @@ check reads every build.
 | `<ROCM_LLVM_BIN>` | ROCm's LLVM tools |
 | `<JIRA_PROJECT>` | the JIRA project |
 | `<JIRA_URL>` | the JIRA site |
-| `<JIRA_COMPONENT>` | new tickets' component |
-| `<JIRA_LABELS>` | new tickets' labels |
+| `<JIRA_COMPONENT>` | new tickets' components, a comma between them (features.ticket_creation.components) |
+| `<JIRA_COMPONENTS_JSON>` | new tickets' components as the JSON the CLI's --field-json components= takes, one {"name"} each |
+| `<JIRA_LABELS>` | new tickets' labels as the CLI's --labels takes them, a comma and no space between them (features.ticket_creation.labels) |
 | `<JIRA_ISSUE_TYPE>` | new tickets' issue type (features.ticket_creation.issue_type) |
 | `<JIRA_REQUIRED_FIELDS>` | the fields every new ticket must carry, as JSON: field id -> value (features.ticket_creation.required_fields) |
 | `<TEAM_CHANNEL>` | the team chat while the develop break alerts are on (its webhook decides the channel) |

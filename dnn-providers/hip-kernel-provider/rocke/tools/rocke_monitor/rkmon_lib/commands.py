@@ -874,8 +874,12 @@ TABLE = (
             "value for each required field your file lacks, and offers to add their lines under "
             "features.ticket_creation.required_fields: the one write {program} check makes, and only on your yes. "
             "Every other line and comment of the file stays as it was, and the file as it was is kept beside it as "
-            "FILE.bak; without a terminal, on a no, or with --dry-run, nothing is written. Each check is a row, and "
-            "each WARN and FAIL comes with its fix."
+            "FILE.bak; without a terminal, on a no, or with --dry-run, nothing is written. With the team dashboard "
+            "published and priority requests on, the team dashboard's web host check runs the look of {program} "
+            "web-host install there, which changes nothing: a FAIL for anything in the install's way that is not this "
+            "deployment's, with the two ways forward; until the web host's key is set and its own key recorded, its "
+            "row is a SKIP that names the command that does it. Each check is a row, and each WARN and FAIL comes "
+            "with its fix."
         ),
         examples=(
             ("check --settings ~/rkmon-build.yaml", "build step 2"),
@@ -1611,27 +1615,49 @@ TABLE = (
     Row(
         "web-host install",
         "install the request service on the team dashboard's web host",
+        options=(
+            Option(
+                ("--replace-older",),
+                "your ask: an older package's service for the page on its port, yours, stopped and disabled, it "
+                "alone, and the request service in its place",
+            ),
+        ),
         details=(
             "With the team dashboard published to a web host, its priority box needs the request service there "
             "(tools/webhost_server.py), which serves the page and takes the requests other teams make on it. This "
-            "installs it, or restarts it, on the web host your confirmed settings name, as a user service of the web "
-            "host's login that keeps running after logout, over SSH with web_host_ssh_key, trusting the web host by "
-            "its own keys alone, those recorded when you set the key. The writer, the key's keeper, runs it in a "
-            "one-off container of the image your confirmed settings name, handed those settings, and reads the web "
-            "host, its login and its paths from them alone. It first looks at what serves the page's port, and "
-            "changes nothing while another program listens on it. In prototype it readies the web host for live. "
+            "installs it, or upgrades and restarts this deployment's own, on the web host your confirmed settings "
+            "name, as a user service of the web host's login that keeps running after logout, over SSH with "
+            "web_host_ssh_key, trusting the web host by its own keys alone, those recorded when you set the key. The "
+            "writer, the key's keeper, runs it in a one-off container of the image your confirmed settings name, "
+            "handed those settings, and reads the web host, its login and its paths from them alone. It first looks "
+            "at what is on the web host, and changes nothing while something in its way is not this deployment's "
+            "own, by this deployment's mark, or by its proof where an install wrote no mark: a program on the page's "
+            "port, a user service or a file of the install's. It names what it found and the two ways forward: "
+            "agree with its owners to share it, or another web host, port or site folder. An older package's service "
+            "for the page on that port is replaced only when you ask, as its owner, with --replace-older: that "
+            "service alone is stopped and disabled. An upgrade whose service does not come up puts back what was "
+            "there. "
+            "In prototype it readies the web host for live. "
             "With the team dashboard served by this monitor, or the priority box off, there is nothing to install. "
             "In standby it is refused: the monitor you moved from may still use the web host. {program} doctor "
-            'checks that the service answers. What the web host needs: README.md, "The team dashboard".'
+            'checks that the service answers. What the web host needs: README.md, "The team dashboard"; what the '
+            'package puts there: README.md, "What the package puts on each host".'
         ),
         examples=(
-            ("web-host install", "install the request service, or restart it"),
+            (
+                "web-host install",
+                "install the request service, or upgrade and restart it",
+            ),
+            (
+                "web-host install --replace-older",
+                "and replace your older package's service on its port",
+            ),
             ("web-host install --dry-run", "the docker command only; nothing runs"),
         ),
         exit=(
             "0 installed, or nothing to install; 1 an error part-way, the service not up among them; 2 usage error; "
-            "3 an earlier step is not done, such as the web host's key; 4 refused, in standby among them, or a step "
-            "the web host refused (nothing changed)."
+            "3 an earlier step is not done, such as the web host's key; 4 refused, in standby among them, something "
+            "on the web host that is not this deployment's, or a step the web host refused (nothing changed)."
         ),
         states=_WEB_HOST_STATES,
         group="other",

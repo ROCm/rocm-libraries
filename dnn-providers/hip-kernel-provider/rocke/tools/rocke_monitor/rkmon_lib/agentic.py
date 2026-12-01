@@ -243,6 +243,22 @@ def _issue_type(c: dict) -> str:
     return ticket_fields.issue_type((c.get("jira") or {}).get("issue_type"))
 
 
+def _jira_components(c: dict) -> str:
+    """The components a new ticket is filed with, as the filer sends them (rkmon_lib/tickets.py, `components_field`):
+    "" when there are none."""
+    from . import tickets
+
+    return tickets.components_field((c.get("jira") or {}).get("component"))
+
+
+def _jira_labels(c: dict) -> str:
+    """The labels a new ticket is filed with, as the filer sends them (rkmon_lib/tickets.py, `labels_field`): "" when
+    there are none."""
+    from . import tickets
+
+    return tickets.labels_field((c.get("jira") or {}).get("labels"))
+
+
 # The operator's GitHub login in every shipped file: the deploy settings' integrations.github_cli.username
 # (operator.github_login), which `render` fills in.
 LOGIN = "<user_login>"
@@ -408,12 +424,17 @@ PLACEHOLDERS = {
         lambda c: ((c.get("jira") or {}).get("url") or "").rstrip("/"),
     ),
     "<JIRA_COMPONENT>": (
-        "new tickets' component",
+        "new tickets' components, a comma between them (features.ticket_creation.components)",
         lambda c: (c.get("jira") or {}).get("component") or "",
     ),
+    "<JIRA_COMPONENTS_JSON>": (
+        "new tickets' components as the JSON the CLI's --field-json components= takes, one {\"name\"} each",
+        _jira_components,
+    ),
     "<JIRA_LABELS>": (
-        "new tickets' labels",
-        lambda c: ", ".join((c.get("jira") or {}).get("labels") or []),
+        "new tickets' labels as the CLI's --labels takes them, a comma and no space between them "
+        "(features.ticket_creation.labels)",
+        _jira_labels,
     ),
     "<JIRA_ISSUE_TYPE>": (
         "new tickets' issue type (features.ticket_creation.issue_type)",

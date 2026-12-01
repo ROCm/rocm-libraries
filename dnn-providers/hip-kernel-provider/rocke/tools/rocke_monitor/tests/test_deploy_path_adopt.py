@@ -292,6 +292,68 @@ class TestAdopt(DeployPathCase):
         )
         self.assert_reads_no_other_monitor()
 
+    def test_adopt_refuses_a_volume_of_another_deployment(self):
+        """Check 15 at adopt, whose one-off containers mount the volumes: a volume this deployment would use, as docker
+        compose config names it, that another deployment's compose project made refuses adopt before any container
+        runs (exit 4), with the fix that gives container.name a name of its own, then the state's next line; before
+        the first start (state 8), and after an adopt that stopped part-way (state 3), which the state guard tells
+        before it asks any container."""
+        w = self.w
+        old = self.d / "old"
+        (old / "monitor" / "state").mkdir(parents=True)
+        (old / "monitor" / "state" / "state.json").write_text(json.dumps({"prs": {}}))
+        self.confirmed()
+        work = f"{deploy_folder.NAME}_rkmon-work"
+        config = {"name": deploy_folder.NAME, "volumes": {"rkmon-work": {"name": work}}}
+        made = {
+            "Driver": "local",
+            "Labels": "com.docker.compose.project=other-deployment",
+            "Name": work,
+        }
+        self.answer(
+            [
+                [r"^compose config --format json$", json.dumps(config), 0],
+                [
+                    r"^volume ls (--filter name=\S+ )+--format \{\{json \.\}\}$",
+                    json.dumps(made),
+                    0,
+                ],
+                [rf"^ps --all --filter volume={work} ", "", 0],
+                [r"image inspect", GOOD, 0],
+                *deploy_folder.secrets_volumes(True),
+                [r"rk logins --json", "[]", 0],
+            ]
+        )
+        part_way = (
+            f"next: {w} adopt --from DIR (from the same copy, it finishes putting the earlier monitor's state in "
+            "place)"
+        )
+        for state, next_line in ((8, f"next: step 6, start: {w} start"), (3, part_way)):
+            with self.subTest(state=state):
+                if state == 3:
+                    records.begin(self.pkg, "adopt").release()
+                self.log.unlink(missing_ok=True)
+                rc, out, err = self.rkmon("adopt", "--from", str(old), "--yes")
+                self.assertEqual((rc, err), (4, ""), out)
+                self.assertIn(
+                    f"FAIL volume: {work} is used by another deployment on this host fix: set container.name in "
+                    f"~/rkmon-deploy.yaml to a name of its own",
+                    one_line(out),
+                )
+                self.assertTrue(
+                    out.endswith(
+                        finished(
+                            "REFUSED: a volume this deployment would use is another deployment's; nothing changed "
+                            "(fix each FAIL above)",
+                            next_line,
+                        )
+                    ),
+                    out,
+                )
+                self.assertFalse([c for c in self.calls() if " run " in c])
+        records.begin(self.pkg, "adopt").finish()
+        self.assertIsNone(records.read(self.pkg).under_way)
+
 
 if __name__ == "__main__":
     unittest.main()

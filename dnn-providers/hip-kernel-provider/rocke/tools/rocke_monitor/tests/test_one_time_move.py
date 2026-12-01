@@ -53,6 +53,7 @@ from rkmon_lib import (  # noqa: E402
     one_time_move,
     paths,
     provision,
+    publish,
     registry,
     removed_keys,
     renames,
@@ -431,6 +432,122 @@ class SplitTest(Base):
             {"on": True, "reason": "adopted", "since": "2026-01-01T00:00:00Z"},
         )
         self.assertEqual(state["reviews"], {"unnamed_are_ours_until": MOVED_AT})
+
+
+# The team dashboard published to its web host, as a layer gives it: its page the site folder's (derived.site_page).
+TEAM = {
+    "enabled": True,
+    "delivery": "publish",
+    "public_url": "https://dashboards.example.com/widgets/",
+    "publish": {"web_host": "web.example.com", "username": "op", "site_folder": "site"},
+}
+
+
+class PageTest(Base):
+    """The team dashboard's page published to a web host: the move's report says where it goes beside the older
+    monitor's page, before anything is pushed (the monitor is in standby); older_page names that page, its web host,
+    login and place, the one file a move may take over, while the move is open and after its end, from the config.json
+    the move split alone.
+    """
+
+    def moved(self, site: str, dest: str, **html) -> list:
+        """The move of a config.json whose page is DEST, HTML over its web host and login, the layer's site folder
+        SITE: its lines."""
+        team = dict(TEAM, publish=dict(TEAM["publish"], site_folder=site))
+        self.layer(dict(SETTINGS, features={"dashboards": {"team": team}}))
+        html = dict({"host": "web.example.com", "user": "op", "dest": dest}, **html)
+        self.older_config(publish={"html": html})
+        return self.start()
+
+    def test_the_older_monitor_s_page_is_taken_over_with_the_first_push(self):
+        lines = self.moved("site", "site/index.html", host="Web.Example.com")
+        self.assertEqual(
+            lines[-2:],
+            [
+                "the team dashboard's page goes to site/index.html on the web host, where the older monitor's page "
+                "is: this deployment's first push takes that page over, while it carries no mark",
+                UNNAMED,
+            ],
+        )
+        page = publish.Page("web.example.com", "op", "site/index.html")
+        self.assertEqual(MOVE.older_page(self.home), page)
+        MOVE.end(self.home, RC.load(self.home).values)
+        self.assertFalse(self.config_file.exists())
+        self.assertEqual(MOVE.older_page(self.home), page)  # MIGRATED's
+
+    def test_a_page_elsewhere_leaves_the_older_monitor_s_page_and_names_its_site_folder(
+        self,
+    ):
+        lines = self.moved("site", "site/dash/index.html")
+        self.assertEqual(
+            lines[-2],
+            "the team dashboard's page goes to site/index.html on the web host, not to site/dash/index.html, where "
+            "the older monitor's page is: the push writes site/index.html only while nothing is there or this "
+            "deployment's page is, and leaves site/dash/index.html as it is; set "
+            "features.dashboards.team.publish.site_folder to site/dash before this deployment's first push, and it "
+            "takes over the older monitor's page instead",
+        )
+        self.assertEqual(
+            MOVE.older_page(self.home),
+            publish.Page("web.example.com", "op", "site/dash/index.html"),
+        )
+
+    def test_a_page_on_another_web_host_is_left_as_it_is(self):
+        lines = self.moved("site", "site/index.html", host="web-2.example.com")
+        self.assertEqual(
+            lines[-2],
+            "the team dashboard's page goes to site/index.html as op on web.example.com, not to site/index.html as op "
+            "on web-2.example.com, where the older monitor's page is: the push writes site/index.html only while "
+            "nothing is there or this deployment's page is, and leaves the older monitor's page as it is",
+        )
+        self.assertEqual(
+            MOVE.older_page(self.home),
+            publish.Page("web-2.example.com", "op", "site/index.html"),
+        )
+
+    def test_a_page_of_another_login_is_left_as_it_is(self):
+        lines = self.moved("site", "site/dash/index.html", user="someone")
+        self.assertEqual(
+            lines[-2],
+            "the team dashboard's page goes to site/index.html as op on web.example.com, not to site/dash/index.html "
+            "as someone on web.example.com, where the older monitor's page is: the push writes site/index.html only "
+            "while nothing is there or this deployment's page is, and leaves the older monitor's page as it is",
+        )
+        self.assertEqual(
+            MOVE.older_page(self.home),
+            publish.Page("web.example.com", "someone", "site/dash/index.html"),
+        )
+
+    def test_a_config_json_that_names_no_page_has_no_line(self):
+        lines = self.moved("site", "")
+        self.assertEqual(lines[-1], UNNAMED)
+        self.assertEqual([x for x in lines if "team dashboard's page" in x], [])
+        self.assertIsNone(MOVE.older_page(self.home))
+
+    def test_a_config_json_that_names_no_login_names_no_page(self):
+        lines = self.moved("site", "site/index.html", user="")
+        self.assertEqual([x for x in lines if "team dashboard's page" in x], [])
+        self.assertIsNone(MOVE.older_page(self.home))
+
+    def test_a_config_json_other_than_the_one_moved_names_no_page(self):
+        self.moved("site", "site/index.html")
+        self.config_file.write_text(
+            json.dumps(
+                {
+                    "publish": {
+                        "html": {
+                            "host": "web.example.com",
+                            "user": "op",
+                            "dest": "site/other/index.html",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertIsNone(MOVE.older_page(self.home))
+        self.config_file.unlink()
+        self.assertIsNone(MOVE.older_page(self.home))
 
 
 class OnceTest(Base):

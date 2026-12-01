@@ -43,17 +43,18 @@ FILE_KEYS); the configuration reads it under the key's name. What the file holds
   nothing written, when the file cannot be read, as `read` refuses it; one_time_move.MoveError when the record cannot
   be written, the file written: the move stays due, and made again it finds the state keys carried already.
 - `keep_unsent(folder, item) -> bool`: ITEM, an unsent item (what a feature in prototype, or the
-  whole monitor in standby, would have sent), appended as one JSON line to UNSENT_FILE in the state folder FOLDER
-  (config.state_dir: beside the file), under the file's lock, at the shared files' mode: its type (TYPES), what it
-  was for, when (`at`: now, when ITEM has none), the feature, why it was kept (prototype or standby), the content as
-  it would have gone out, and the file that holds a content kept as a file (a review, the team dashboard's page).
-  True when it was kept now; False, and nothing written, when UNSENT_FILE holds the same item already (SAME: the same
-  type, for, feature, why, content and file), so that a write the monitor asks for at every tick is one item. The
-  team dashboard's page (PAGE) is one item, replaced at each keep: the file is written whole without the page items
-  it held (every other line as it was), then ITEM; True only when none of those was the same item.
-  ValueError when ITEM lacks a field of REQUIRED, its type is not one of TYPES, or WHY is neither PROTOTYPE nor
-  STANDBY. retention.LOGS rotates the file, so an item is kept for the package's retention, then dropped; no item is
-  ever sent.
+  whole monitor in standby, would have sent, and the team dashboard's page that the file at its place on the web host
+  kept from going there), appended as one JSON line to UNSENT_FILE in the state folder FOLDER (config.state_dir:
+  beside the file), under the file's lock, at the shared files' mode: its type (TYPES), what it was for, when (`at`:
+  now, when ITEM has none), the feature, why it was kept (WHYS: prototype, standby, or, for the page, IN_THE_WAY,
+  with its `reason`, what the push found there), the content as it would have gone out, and the file that holds a
+  content kept as a file (a review, the team dashboard's page). True when it was kept now; False, and nothing
+  written, when UNSENT_FILE holds the same item already (SAME: the same type, for, feature, why, reason, content and
+  file), so that a write the monitor asks for at every tick is one item. The team dashboard's page (PAGE) is one item,
+  replaced at each keep: the file is written whole without the page items it held (every other line as it was), then
+  ITEM; True only when none of those was the same item. ValueError when ITEM lacks a field of REQUIRED, its type is
+  not one of TYPES, or its why is not one of WHYS, or IN_THE_WAY for an item that is not the page. retention.LOGS
+  rotates the file, so an item is kept for the package's retention, then dropped; no item is ever sent.
 - `locked_in(folder)`: the file's lock in the state folder FOLDER, held while the block runs: the lock `set` and
   `keep_unsent` take, which retention takes too while it moves UNSENT_FILE, so that a keep never writes the moved lines
   back.
@@ -82,7 +83,10 @@ STATE_FILE = "internal_state.json"
 LOCK_FILE = "internal_state.lock"
 STAGED_MODE = 0o600  # a staged copy's (`staged`): its maker's alone
 UNSENT_FILE = "unsent.jsonl"  # beside STATE_FILE: the unsent items, one JSON line each
-PROTOTYPE, STANDBY = "prototype", "standby"  # why an item was kept
+# Why an item was kept: its feature in prototype, the monitor in standby, or, for the team dashboard's page, the file at
+# its place on the web host not this deployment's page (rkmon_lib/publish.py).
+PROTOTYPE, STANDBY, IN_THE_WAY = "prototype", "standby", "in the way"
+WHYS = (PROTOTYPE, STANDBY, IN_THE_WAY)
 # The types of unsent item: what the write would have made. The team dashboard's page (PAGE) is one item.
 REVIEW, COMMENT, LABEL, CHANGE_REQUEST, AUTO_MERGE, ISSUE, ALERT, PAGE, TICKET = (
     "review",
@@ -97,7 +101,15 @@ REVIEW, COMMENT, LABEL, CHANGE_REQUEST, AUTO_MERGE, ISSUE, ALERT, PAGE, TICKET =
 )
 TYPES = (REVIEW, COMMENT, LABEL, CHANGE_REQUEST, AUTO_MERGE, ISSUE, ALERT, PAGE, TICKET)
 REQUIRED = ("type", "for", "feature", "why")
-SAME = ("type", "for", "feature", "why", "content", "file")  # what makes two items one
+SAME = (
+    "type",
+    "for",
+    "feature",
+    "why",
+    "reason",
+    "content",
+    "file",
+)  # what makes two items one
 
 
 class StateError(config.ConfigError):
@@ -426,14 +438,16 @@ def keep_unsent(folder, item: dict) -> bool:
     gone = [k for k in REQUIRED if not item.get(k)]
     if gone:
         raise ValueError(f"an unsent item needs {', '.join(gone)}")
-    if item["why"] not in (PROTOTYPE, STANDBY):
+    if item["why"] not in WHYS:
         raise ValueError(
-            f"an unsent item is kept for {PROTOTYPE} or {STANDBY}, not {item['why']!r}"
+            f"an unsent item is kept for {', '.join(WHYS)}, not {item['why']!r}"
         )
     if item["type"] not in TYPES:
         raise ValueError(
             f"an unsent item is of a type of {', '.join(TYPES)}, not {item['type']!r}"
         )
+    if item["why"] == IN_THE_WAY and item["type"] != PAGE:
+        raise ValueError(f"an unsent item is kept {IN_THE_WAY} only as the {PAGE}")
     if not item.get("at"):
         from .store import (
             now,

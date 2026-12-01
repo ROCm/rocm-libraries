@@ -165,6 +165,7 @@ STATE_KEYS = (
     "reviews.automated_reviewer_names_used",
     "reviews.unnamed_are_ours_until",
     "remote_gpu_tests.login_host_keys",
+    "publish.html.mark",
     "provisioned.at",
     "provisioned.package_version",
     "provisioned.older_install",

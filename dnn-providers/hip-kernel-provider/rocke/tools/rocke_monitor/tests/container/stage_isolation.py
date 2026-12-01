@@ -16,7 +16,10 @@ a throwaway container with no network). Fake logins and keys only; every check r
   folder runs the writer's `rk queue-notice 7` through sudo and the broker, as writer.routed builds the call (an
   outward command, which takes the write lock before it answers): it goes on at once under its caller's lock, and
   answers. The same call from a process of the monitor's user that does not descend from the holder waits while the
-  holder keeps the lock, and goes on once it lets go.
+  holder keeps the lock, and goes on once it lets go. A holder that ends, as rk post --premises ends an AFTER line
+  past its time, the session that runs the writer's `rk notice` while its write is in flight (the stage's slow gh):
+  the SIGTERM reaches the writer's rk, which ends by it only once the write is in the ledger, within the line's
+  AFTER_END_S seconds, and nothing of the session is left.
 - The PR runners, as the job scripts run PR code (rkmon_lib/prcode.py SHELL: prslot, prc, prr, prkeep)
   and as `rk pr-run` does: rkpr1 to rkpr16, each with a group of its own and in the runners' group, one per slot, the
   slots made at the start. PR code runs as the runner of the slot its job took, with the listed environment only (no
@@ -80,10 +83,12 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
+import time
 
 PKG = "/opt/rocke_monitor"
 sys.path.insert(0, PKG)
@@ -246,6 +251,54 @@ with control.write_lock(Store().dir, 10) as held:
     print(json.dumps(got), flush=True)
     sys.stdin.read()
 """
+# The writer's rk with a write in flight when the AFTER line that runs it is ended past its time (slow_write_ended):
+# `rk notice 7 FILE --kind overlap --key NOTICE_KEY`, a GitHub write of the monitor's own that goes out in this
+# configuration (its feature, review automation, is live; the merge queue's notices are held in prototype). Its write is
+# a pull request comment, which the stage's gh (SLOW_GH, in the image's gh's place while the check runs) makes in SLOW_S
+# seconds, a sleep in the line's session meanwhile; the notice makes no other GitHub call.
+NOTICE_KEY, SLOW_S = "isolation-slow-write", 6
+SLOW_GH = f"""#!/bin/sh
+if [ "$1 $2" = "pr comment" ]; then sleep {SLOW_S}; echo https://github.com/ROCm/r/pull/7#issuecomment-1; exit 0; fi
+echo "the isolation stage's gh makes a pull request comment only, not: $*" >&2; exit 1
+"""
+# What the holder of a post's write lock runs as the monitor's user, as rk post --premises runs an AFTER line that runs
+# `$RK notice` (rkmon_lib/premises.py _run_after): it writes the notice's file (its second argument), takes the write
+# lock on the deployment's state folder, and runs in a session of its own the call writer.routed builds for the notice
+# (sudo and the broker, the monitor's own write: what the monitor's rk runs for `$RK notice`, with its exit code). Once
+# the write is in flight (the stage's gh's sleep runs in that session), it ends the session as _run_after does past
+# AFTER_S (procs.end_session, AFTER_END_S), then says how the call ended: its exit code and output, what of the session
+# was left, the seconds from the SIGTERM to the end, whether the ledger has the notice's entry, and AFTER_END_S.
+SLOW_HOLDER = r"""
+import json, pathlib, subprocess, sys, time
+pkg, body = sys.argv[1], pathlib.Path(sys.argv[2])
+sys.path.insert(0, pkg)
+from rkmon_lib import config, control, post, premises, procs, writer
+from rkmon_lib.store import Store
+key, store = "@KEY@", Store()
+body.write_text(post.notice_line(config.load(), "overlap") + "\n\n#8 owns the work this PR drops.\n")
+routed = writer.routed(["notice", "7", str(body), "--kind", "overlap", "--key", key], own=True)
+try:
+    with control.write_lock(store.dir, 10) as held:
+        line = subprocess.Popen(
+            routed, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True
+        )
+        until = time.monotonic() + 60
+        while time.monotonic() < until and line.poll() is None and not any(
+            s["sid"] == line.pid and s["comm"] == "sleep" for s in procs.table().values()
+        ):
+            time.sleep(0.1)
+        t = time.monotonic()
+        left = procs.end_session(line.pid, premises.AFTER_END_S)
+        out = line.communicate(timeout=60)[0]
+        got = {"held": held, "routed": routed, "rc": line.returncode, "out": out, "left": left}
+        got.update(s=round(time.monotonic() - t, 1), recorded=store.ledger_has("notice-overlap", 7, key))
+        got["grace"] = premises.AFTER_END_S
+finally:
+    body.unlink(missing_ok=True)
+print(json.dumps(got), flush=True)
+""".replace(
+    "@KEY@", NOTICE_KEY
+)
 
 
 def start_step(name: str) -> str:
@@ -750,6 +803,63 @@ def writes_under_the_lock(p: Proof) -> None:
             holder.kill()
             holder.wait()
         holder.stdout.close()
+
+
+def slow_write_ended(p: Proof) -> None:
+    """An AFTER line ended past its time while the writer's rk it runs has a write in flight: the SIGTERM reaches the
+    writer's rk through sudo and the broker, and the rk ends only once it has recorded its write in the ledger
+    (rkmon.py holds_signals), within the line's AFTER_END_S seconds; nothing of the line is left. The stage's gh
+    (SLOW_GH) makes the write, in the image's gh's place until the check ends."""
+    print(
+        "\n--- the write lock: a write in flight when its AFTER line is ended is recorded first"
+    )
+    # the gh that the writer's GitHub request counter runs: the first on the writer's PATH after the counter's folder
+    after = [d for d in writer_run.BASE_ENV["PATH"].split(":") if d != L.GH_COUNTER_DIR]
+    image_gh = shutil.which("gh", path=":".join(after))
+    if not image_gh:
+        p.expect(
+            False,
+            "the image's gh is on the writer's PATH, for the stage's gh to stand in for",
+        )
+        return
+    aside = f"{image_gh}.isolation-aside"
+    os.rename(image_gh, aside)
+    t = time.monotonic()
+    try:
+        pathlib.Path(image_gh).write_text(SLOW_GH)
+        os.chmod(image_gh, 0o755)
+        holder = subprocess.run(
+            [RUNUSER, "-u", "rkmon", "--", "python3", "-I", "-B", "-c", SLOW_HOLDER]
+            + [PKG, f"{L.WORK_DIR}/notice.md"],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env=SESSION_ENV,
+            cwd=L.WORK_DIR,
+        )
+    finally:
+        os.replace(aside, image_gh)
+    took = time.monotonic() - t
+    try:
+        got = json.loads(holder.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        got = {"out": holder.stdout + holder.stderr}
+    _said(
+        p,
+        got.get("held") is True
+        and got.get("rc") == 128 + signal.SIGTERM
+        and "posted: https://github.com/" in got.get("out", "")
+        and got.get("recorded") is True
+        and got.get("left") == []
+        and got.get("s", 0) < got.get("grace", 0),
+        f"a process of the monitor's holds the write lock and ends, as an AFTER line past its time, the session that "
+        f"runs the writer's rk notice through sudo and the broker while its write ({SLOW_S} s) is in flight: the SIGTERM "
+        f"ends the writer's rk (exit {128 + signal.SIGTERM}) once its write is in the ledger, {got.get('s')} s after "
+        f"the SIGTERM (it has {got.get('grace')} s), and nothing of the session is left ({took:.1f} s in all)",
+        " ".join(got.get("routed") or []),
+        got.get("rc"),
+        got.get("out", ""),
+    )
 
 
 def pr_runners(p: Proof) -> None:
@@ -1904,6 +2014,7 @@ def isolation_stage(home: pathlib.Path, port: int) -> int:
     root_step(p)
     write_login(p)
     writes_under_the_lock(p)
+    slow_write_ended(p)
     pr_runners(p)
     scratch_folder(p)
     kept_slot(p)

@@ -61,6 +61,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 
 from . import (
     abipremise,
@@ -77,6 +78,7 @@ from . import (
     paths,
     post,
     prep,
+    procs,
     review_cost,
     writer,
 )
@@ -107,6 +109,9 @@ OPTIONAL = (
     "TAG",
     "COST",
 )
+# The most an AFTER line runs, with every process it starts (_run_after); past that, how long they have to end after
+# SIGTERM, before SIGKILL (procs.end_session).
+AFTER_S, AFTER_END_S = 600, 30
 LIVE_JQ = "{sha: .head.sha, state, merged, updated_at, base: .base.ref}"
 _THREADS = """query($n: Int!) { repository(owner: "%s", name: "%s") { pullRequest(number: $n) {
   reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }"""
@@ -735,37 +740,40 @@ def _post_ready(
     """The post of a checked post, then `finish`: its lines and exit code. A post that the one outward gate holds since
     the checks (standby began, say: post.keeps) is kept unposted by `rk post`, as the writer's `rk post` keeps it, and
     counts as a review kept: its round's copy stays, as after any keep, the kept file is its post, and `finish` runs as
-    after a keep."""
+    after a keep. SIGTERM, SIGHUP and SIGINT wait until the post returns (procs.signals_held), so that this process
+    keeps the write lock while the writer's post runs under it (rkmon_lib/control.py).
+    """
     said = []
     copy = ready["copy"]
     _write_copy(ready)
     routed = writer.routed(["post", str(n), str(copy), *(["--again"] if again else [])])
-    if routed:
-        # The container: the post is a plain `rk post` as the writer, through docker/rk_write.py, outside the state lock
-        # (its guards run there and take it, and it says what made a PR an approval candidate); the checks above and
-        # `finish` stay the monitor's.
-        p = subprocess.run(routed, capture_output=True, text=True)
-        said = [x for x in (p.stdout + p.stderr).splitlines() if x]
-        if p.returncode:
-            copy.unlink(missing_ok=True)
-            return said + ["post refused: read the message"], p.returncode
-    else:
-        with store.locked(wait=True):
-            st = store.load()
-            try:
-                said.append(
-                    post.keep_as_draft(
-                        cfg, st, store, n, str(copy), again=again, cost=False
-                    )
-                    if post.keeps(cfg)
-                    else f"posted: {post.post(cfg, st, store, n, str(copy), again=again)}"
-                )
-            except (post.PostRefused, gh.GhError) as exc:
+    with procs.signals_held():
+        if routed:
+            # The container: the post is a plain `rk post` as the writer, through docker/rk_write.py, outside the state
+            # lock (its guards run there and take it, and it says what made a PR an approval candidate); the checks
+            # above and `finish` stay the monitor's.
+            p = subprocess.run(routed, capture_output=True, text=True)
+            said = [x for x in (p.stdout + p.stderr).splitlines() if x]
+            if p.returncode:
                 copy.unlink(missing_ok=True)
-                return [f"REFUSED: {exc}", "post refused: read the message"], 4
-            if news and not post.is_kept_line(said[0]):
-                said += list(news(cfg, st, only=n))
-            store.save(st)
+                return said + ["post refused: read the message"], p.returncode
+        else:
+            with store.locked(wait=True):
+                st = store.load()
+                try:
+                    said.append(
+                        post.keep_as_draft(
+                            cfg, st, store, n, str(copy), again=again, cost=False
+                        )
+                        if post.keeps(cfg)
+                        else f"posted: {post.post(cfg, st, store, n, str(copy), again=again)}"
+                    )
+                except (post.PostRefused, gh.GhError) as exc:
+                    copy.unlink(missing_ok=True)
+                    return [f"REFUSED: {exc}", "post refused: read the message"], 4
+                if news and not post.is_kept_line(said[0]):
+                    said += list(news(cfg, st, only=n))
+                store.save(st)
     kept = any(post.is_kept_line(x) for x in said)
     if kept:
         ready = dict(
@@ -786,14 +794,48 @@ def _command_text(line) -> str:
     return re.sub(r"\$\{?RK\}?(?!\w)", "rk", text)
 
 
+def _run_after(
+    argv: list[str], env: dict
+) -> tuple[subprocess.CompletedProcess | None, list[int]]:
+    """Runs one AFTER line in a session of its own and waits until every process of that session has ended, AFTER_S
+    seconds at most: what the line left running too and, in the container, the writer's rk that a $RK line runs
+    through sudo, which goes on under this post's write lock (control.command_write_lock), so that none of them writes
+    once that lock is let go. Past AFTER_S, or when this process is ended meanwhile (Ctrl-C, SIGTERM, SIGHUP), it ends
+    the session first (procs.end_session, AFTER_END_S). Its CompletedProcess (None past AFTER_S), and the processes of
+    the session still running after it was ended: another user's that outlived SIGTERM.
+    """
+    until = time.monotonic() + AFTER_S
+    with procs.signals_exit(), subprocess.Popen(
+        argv,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as p:
+        try:
+            out, err = p.communicate(timeout=AFTER_S)
+            while (left := procs.session(p.pid)) and time.monotonic() < until:
+                time.sleep(0.2)
+            if not left:
+                return subprocess.CompletedProcess(argv, p.returncode, out, err), []
+        except subprocess.TimeoutExpired:
+            pass
+        except BaseException:
+            procs.end_session(p.pid, AFTER_END_S)
+            raise
+        return None, procs.end_session(p.pid, AFTER_END_S)
+
+
 def finish(
     cfg: dict, store, n: int, spec: dict, ready: dict, kept: bool = False
 ) -> tuple[list[str], bool]:
     """After the post: `rk save N verify SAVE`, the AFTER lines (with the post script's variables: $RK is this
-    checkout's rk, $sha the head, $dev develop, $P the post's copy), then the notes archive, the drafters' assessment
-    and the cost record. An AFTER line never runs an rk command the Claude session may not run (the operator's, such as
-    the team chat's test card, or rk's own), live or kept: the line says so, and the post, or the kept review, stands.
-    It is read as the session's guard reads a command (outward.not_the_sessions: `_command_text`). After a review
+    checkout's rk, $sha the head, $dev develop, $P the post's copy; each with every process it starts, AFTER_S seconds
+    at most: `_run_after`), then the notes archive, the drafters' assessment and the cost record. An AFTER line never
+    runs an rk command the Claude session may not run (the operator's, such as the team chat's test card, or rk's
+    own), live or kept: the line says so, and the post, or the kept review, stands. It is read as the session's guard
+    reads a command (outward.not_the_sessions: `_command_text`). After a review
     `kept` unposted (review posting off, or the gate held the post; ready["copy"] the kept file) the same, but for its
     AFTER lines: while review automation sends nothing (post.review_held: prototype or standby), only the lists that
     run $RK run, as the monitor's own (only the monitor's own review is kept then, post.keep_check, and its mark,
@@ -845,16 +887,14 @@ def finish(
                 else f"AFTER not run while review posting is off: {line}"
             )
             continue
-        try:
-            p = subprocess.run(
-                argv,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=600,
-            )
-        except subprocess.TimeoutExpired:
+        p, left = _run_after(argv, env)
+        if p is None:
             out.append(f"!! AFTER timed out: {line}")
+            if left:
+                out.append(
+                    "!! still running after the AFTER line was ended, so it may write once the write lock is let go: "
+                    f"pid {' '.join(map(str, left))}"
+                )
             ok = False
             continue
         out += [x for x in (p.stdout + p.stderr).split("\n") if x]

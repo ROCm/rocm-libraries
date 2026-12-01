@@ -47,7 +47,7 @@ import re
 import secrets
 import shutil
 
-from . import config, control, derived, ticket_fields
+from . import config, control, deploy_tree, derived, ticket_fields
 from .store import minutes_since, now
 
 BOOK = "tickets"
@@ -857,6 +857,24 @@ def _description_field(cfg: dict, item: dict, by: str) -> list[str]:
     ]
 
 
+def components_field(text) -> str:
+    """The components a new ticket is filed with, for a jira.component TEXT, as the JSON the CLI's
+    `--field-json components=` takes: one {"name"} per component the text lists (deploy_tree.component_names), so
+    "A, B" is two components, never one named "A, B"; "" when it lists none, and the ticket is filed without the
+    field. The filer's (`file_ticket`) and the skill's File a ticket command's (agentic <JIRA_COMPONENTS_JSON>).
+    """
+    names = deploy_tree.component_names(text)
+    return json.dumps([{"name": c} for c in names]) if names else ""
+
+
+def labels_field(labels) -> str:
+    """The labels a new ticket is filed with, for a list of LABELS, as the CLI's `--labels` takes them: one text, a
+    comma between them and no space, as a JIRA label holds none; "" when there are none, and the ticket is filed
+    without the option. The filer's (`file_ticket`) and the skill's File a ticket command's (agentic <JIRA_LABELS>).
+    """
+    return ",".join(labels or [])
+
+
 def file_ticket(cfg: dict, item: dict, by: str, run=None) -> tuple[str, str]:
     """`atlassian --site S --json jira issue create ...` for one proposed ticket: (the new issue's key, its address).
     With a default epic the issue is made without its description, which link_epic sets after the link. TicketError
@@ -891,16 +909,12 @@ def file_ticket(cfg: dict, item: dict, by: str, run=None) -> tuple[str, str]:
     )
     if pri:
         cmd += ["--priority", str(pri)]
-    if item.get("labels"):
-        cmd += ["--labels", ",".join(item["labels"])]
-    names = [c.strip() for c in (item.get("component") or "").split(",") if c.strip()]
-    if (
-        names
-    ):  # "A, B" is two components (jira.component lists them so), never one named "A, B"
-        cmd += [
-            "--field-json",
-            "components=" + json.dumps([{"name": c} for c in names]),
-        ]
+    labels = labels_field(item.get("labels"))
+    if labels:
+        cmd += ["--labels", labels]
+    components = components_field(item.get("component"))
+    if components:
+        cmd += ["--field-json", "components=" + components]
     for k, v in (j.get("extra_fields") or {}).items():
         if ticket_fields.blank(v):  # sets nothing, as check 6 reads it
             continue

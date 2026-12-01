@@ -423,7 +423,7 @@ A command that cannot run in the deployment's state refuses: it names the state'
 ```text
 REFUSED: the container name rocke-monitor is used by another deployment on this host; nothing changed
 fix: set container.name in ~/rkmon-deploy.yaml to a name of its own, such as rocke-monitor-2 (docker compose ls --all
-     lists the names in use)
+     lists the names in use) (README.md, "What the package puts on each host")
 next: step 3, confirm: rkmon confirm --settings ~/rkmon-deploy.yaml
 ```
 
@@ -584,8 +584,8 @@ built from this package's image recipe.
 
 ## Where things live
 
-Where the monitor and `rkmon` keep what they use, on the host and in the container; the outputs folder; your private
-files; and where a private value may show.
+Where the monitor and `rkmon` keep what they use, on the host and in the container; what the package puts on each
+host, and the rule it keeps there; the outputs folder; your private files; and where a private value may show.
 
 ### On the host
 
@@ -617,6 +617,86 @@ files; and where a private value may show.
 | `/ramdisk` | The RAM disk: memory used as a disk, `host.resources.ramdisk_gib` GiB of it; when that is 0, an ordinary folder in the container. In `/ramdisk/slots` each PR runner has a folder, where its job builds and keeps its temporary files. What it has goes with the container |
 
 `rkmon login` and `rkmon secret NAME` install the secrets of both secrets volumes.
+
+### What the package puts on each host
+
+The package changes nothing on a host that it did not put there itself. Before it starts, installs or writes anything
+on a host, it looks at what is there. When what it is about to do would stop, disable, replace, take over or
+overwrite something it did not put there, it refuses and changes nothing: it says what it found, and names the two
+ways forward. Agree with the owners of what is there how to share it, or use another host, port or folder. Taking
+over someone else's service is for its owners to do, never the package.
+
+**On the container host**, the machine that runs the container, docker compose names what it makes after the
+compose project, `container.name`, and labels each container with its project and the package folder it was made
+from: that is how the package tells this deployment's own from another deployment's.
+
+| What | Its name on the host | Put there by |
+|---|---|---|
+| The container | `<container.name>-rkmon-1`: the service `rkmon` of the compose project `container.name` | `rkmon start`; `rkmon apply` and `rkmon rollback` make it again when what it runs changes |
+| Throwaway containers, each removed as it ends | In the compose project (`docker compose run --rm`), or of the image alone (`docker run --rm`) | the checks, and the commands that run a step inside the image |
+| The compose project's network | `<container.name>_default` | docker compose, with the project's first container |
+| The volumes | `<container.name>_rkmon-work` and four more: [Ports, volumes and docker/.env](#ports-volumes-and-dockerenv) | docker compose, with the project's first container |
+| The dashboards' ports | The admin dashboard's, on `127.0.0.1`, and the team dashboard's while this host serves it: [Ports, volumes and docker/.env](#ports-volumes-and-dockerenv) | the container, while it runs |
+| The image | `<image.name>:<image.tag>`, in Docker's store of images; while a push or a pull runs, `<image.registry>/<image.name>:<image.tag>` too | `rkmon image load` or `rkmon image pull`; on a host that builds, `rkmon build` |
+| The package folder's own files | `docker/.env`, `docker/compose.override.yaml` and `docker/.rkmon/`, in the package folder | `rkmon`'s commands: [On the host](#on-the-host) says which writes each |
+
+The container name, the volumes and the ports are this deployment's alone, and so is its image tag unless another
+deployment's owner agrees to share it. The commands look before they use them:
+
+- The container name is another deployment's while its compose project has a container made from another package
+  folder. Every command that asks or changes the container then refuses: state 1 of
+  [The deployment's states](#the-deployments-states).
+- A volume is another deployment's when docker made it for another compose project, or another deployment's container
+  mounts it. `rkmon start`, `rkmon apply`, `rkmon rollback` and `rkmon adopt` then refuse before anything mounts it,
+  and `rkmon remove --delete-data` leaves it.
+- A dashboard port is another's while another program or container uses it: `rkmon start`, `rkmon apply` and
+  `rkmon rollback` then refuse to open it.
+- An image tag is another deployment's while that deployment's container uses it: docker compose makes that container
+  from the tag again. A container started with plain `docker run` is not counted: nothing makes it from the tag
+  again. `rkmon build`, `rkmon image load`, `rkmon image pull` and `rkmon image push` then refuse to give
+  the tag another image or to take it away, whether the tag is on this host or not; a load or a pull of the image it
+  names goes on, or, while the tag is not on this host, of the image that container runs.
+
+`rkmon check` shows the container name and the ports as rows, and warns before the first start when volumes of the
+name are on the host already.
+
+What this deployment puts on the team dashboard's web host carries its mark: a random value the monitor makes the
+first time something needs it and keeps in its internal state, never in a settings file. The mark tells this
+deployment's own from what another deployment or a person put there. `rkmon adopt` leaves the earlier monitor's mark
+behind, so what that monitor put on a host stays its own.
+
+**On the team dashboard's web host**, with `features.dashboards.team.delivery` `publish`, in the home folder of
+`features.dashboards.team.publish.username`:
+
+| What | Where | Put there by |
+|---|---|---|
+| The site folder | `features.dashboards.team.publish.site_folder`, made when it is missing | `rkmon web-host install` |
+| The team dashboard's page, which carries the mark in its head | `index.html` in the site folder | the monitor, after every tick, while the team dashboard is live |
+| With priority requests on, the requests other teams make | At the top of the home folder, named after the site folder: each `/` as `+`, then `-requests.jsonl` | the request service, as requests come; the monitor only reads it |
+| With priority requests on, the request service | `webhost_server.py` in the site folder's first folder, beside this deployment's mark, `rocke-monitor.mark`; after an upgrade, the version before it as `webhost_server.py.prev` | `rkmon web-host install` |
+| Its user service | `~/.config/systemd/user/rocke-monitor.service`, which carries the mark as a comment, enabled and running; after an upgrade, the version before it as `rocke-monitor.service.prev` beside the request service | `rkmon web-host install` |
+| Lingering, so that the login's user services keep running after it logs out | The login's own setting, turned on when it is off | `rkmon web-host install` |
+
+The request service needs the page's port to itself. `rkmon web-host install` refuses while something in its way is
+not this deployment's own: a program on that port other than this deployment's request service, a
+`rocke-monitor.service` without this deployment's mark, one of the install's files in the site folder's first folder
+with no mark of this deployment's beside it, or an older package's user service for the page that runs, or starts at
+boot, on that port. It replaces only what carries the mark, and keeps the version it replaces for the way back.
+An install of this package that wrote no mark counts as this deployment's own only by proof: its
+`rocke-monitor.service` has, comments aside, the text the install writes for this deployment, and the request service
+beside it is one this package installs. The next install upgrades it in its place and writes the mark.
+
+An older package's user service for the page is replaced only when you, its owner, ask: the refusal then names
+`rkmon web-host install --replace-older`, which stops and disables that service alone, leaves its unit file in place,
+and puts it back as it was when the request service does not come up.
+
+The monitor writes the page where nothing is, or over this deployment's page: a file that carries its mark, or that
+is, byte for byte, a page this deployment wrote and pushed there. A move from an older install, the one-time move or
+`rkmon adopt`, may take over one file more, with this deployment's first push, when the page goes there: the older
+monitor's page, at the place its `config.json` named for it, on the web host and login it named too, while that file
+carries no mark. Any other file at the page's place stays as it is: the
+monitor keeps the page as an unsent item instead (the admin dashboard's "Not sent" card), and `rkmon doctor` names
+the two ways forward. The monitor never removes a file on the web host.
 
 ### The outputs folder
 
@@ -910,7 +990,9 @@ It listens on this host's 127.0.0.1 only, on `features.dashboards.admin.port` (1
 own machine, open an SSH tunnel, `ssh -L 18614:127.0.0.1:18614 <deploy-host>`, then open http://127.0.0.1:18614/. The
 browser asks for a user name and a password (HTTP Basic): type any user name, and the access token as the password
 (`rkmon secret admin_access_token --generate` made it, and showed it once). Every request needs it, from this host
-too. Without it the service does not start, and `rkmon doctor` says so. No page carries the token.
+too. Without it the service does not start, and `rkmon doctor` says so. No page carries the token. For a new token,
+run that command again: the service takes the new one from its next request, with no restart, and refuses the old
+one from then on.
 
 ### The team dashboard
 
@@ -923,9 +1005,10 @@ admin dashboard. Its keys are under `features.dashboards.team` ([Deploy settings
 - **`serve`**: the monitor serves the page itself on this host, at `features.dashboards.team.serve.address` and
   `features.dashboards.team.serve.port` (127.0.0.1 and 18615 unless you change them), and runs the request service
   itself, which takes the priority requests. Nothing runs on another host.
-- **`publish`**: after every tick, the monitor copies the page with rsync over SSH to the web host
+- **`publish`**: after every tick, the monitor copies the page over SSH to the web host
   `features.dashboards.team.publish.web_host`, as the user `features.dashboards.team.publish.username` (`<web-user>`),
-  into the folder `features.dashboards.team.publish.site_folder`, and copies the priority requests back; the web host
+  into the folder `features.dashboards.team.publish.site_folder`, over this deployment's page alone ([What the
+  package puts on each host](#what-the-package-puts-on-each-host)), and copies the priority requests back; the web host
   serves that folder at `features.dashboards.team.public_url`. The SSH key is the secret `web_host_ssh_key`, and
   nothing is pushed until the web host's own keys are recorded ([The hosts' own keys](#the-hosts-own-keys)).
 
@@ -941,7 +1024,7 @@ no restart. You still see the page from the admin dashboard's "Not sent" card ([
 
 **What the web host needs**, with `publish`: rsync, and an SSH login for `<web-user>` that accepts your key (its public
 half in that user's `~/.ssh/authorized_keys`). With priority requests on, the page is served by the monitor's request
-service, `tools/webhost_server.py`, in place of any other web server: it serves the site folder and takes the
+service, `tools/webhost_server.py`, which needs the page's port to itself: it serves the site folder and takes the
 requests, which it keeps at the top of the user's home folder, outside the site folder. It runs on the web host's
 Python 3.6 or newer, as `<web-user>`'s user service `rocke-monitor.service`, which keeps running after that user
 logs out. It serves the site folder over plain http at the root of its own port, so
@@ -951,19 +1034,24 @@ that other teams can reach.
 **Install the request service** with `rkmon web-host install`, once the web host's key is set and its own keys are
 recorded ([QUICK_DEPLOY_GUIDE.md, "Step 5: login"](QUICK_DEPLOY_GUIDE.md#step-5-login)); in prototype it readies the
 web host for live. The writer runs it in a one-off container, from your confirmed settings, over SSH with that key.
-It looks first (what serves the port, the user service, lingering, Python's version, the site folder), then copies
-the service and its user service into the site folder's first folder, makes the site folder when it is missing, puts
-the user service in place, keeps the user's services running after logout (lingering), starts the service and checks
-that it answers. It ends:
+It looks first (what serves the port, the user service, an older package's user service for the page, lingering,
+Python's version, the site folder, and whose mark is in the site folder's first folder), and changes nothing while
+something in its way is not this deployment's own. Then it copies this deployment's mark, the service and its user
+service into the site folder's first folder, makes the site folder when it is missing, keeps the service's version
+before this one for the way back, puts the new one in place, keeps the user's services running after logout
+(lingering), starts the service and checks that it answers. With `--replace-older`, your ask as its owner, it first
+stops and disables an older package's user service for the page on that port. It ends:
 
 - `INSTALLED`; or `NOTHING TO DO` with delivery `serve` or priority requests off, as nothing on the web host needs
   the service then;
 - `FAILED`, nothing changed, naming why: the web host's key or its own keys not set yet (exit 3, with the command
-  that sets them); no python3 on the web host, or one older than 3.6, found at the look; another program on the port
-  (when it is this login's own `python3 -m http.server`, stop it, then install again); lingering that the login
-  cannot turn on, with the command for the host's admin;
+  that sets them); no python3 on the web host, or one older than 3.6, found at the look; something in its way that
+  is not this deployment's, named with the two ways forward, and `--replace-older` too when it is an older
+  package's service for the page ([What the package puts on each host](#what-the-package-puts-on-each-host));
+  lingering that the login cannot turn on, with the command for the host's admin;
 - `ERROR`, part-way, saying what it leaves on the web host: a copy that failed, an install that ssh lost or that ran
-  out of time, or a service that did not come up (the server it replaced then runs again, as it was);
+  out of time, or a service that did not come up (its version before this one goes back, and runs again when it ran
+  before; a first install's service is stopped; an older package's service it replaced runs again, as it was);
 - `INTERRUPTED` at a Ctrl-C (exit 130), saying what it leaves on the web host, then the command again;
 - `REFUSED` in standby, as the monitor you moved from may still use the web host.
 
@@ -2032,7 +2120,8 @@ container those run as the write user, through the broker (docker/rk_write.py).
                        rkmon_lib/post.py teams_message makes it), with the webhook read here: in the container the
                        writer's half of every team chat message (rkmon_lib/writer.py). Exit 4 when refused
   web-push FILE        the team dashboard's page FILE to the web host (publish.html.dest), with the key read here: in
-                       the container the writer's half of every push. Exit 1 when it failed
+                       the container the writer's half of every push. It writes over this deployment's page only: exit
+                       5, nothing written, when the file there is not this deployment's page. Exit 1 when it failed
   web-requests         the web host's priority requests file (publish.html.requests), printed, with the key read here
                        (read-only): in the container the writer's half of every read of it. Exit 1 when it failed
   atlassian [--site SITE] [--json] [--timeout-s N] WORDS...   one of the atlassian CLI's commands the writer lists
@@ -2123,14 +2212,20 @@ Setup and checks (they work before the configuration is complete):
                        --record: the known_hosts lines on stdin recorded as its own keys, refused (exit 4) unless each
                        is a key of that host (docker/rkmon secret NAME runs it once the key is set, and docker/rkmon
                        login for a key set already; each records the keys you accept)
-  web-host-install     the request service (tools/webhost_server.py) on the team dashboard's web host, as its login's
+  web-host-install [--replace-older|--look]
+                       the request service (tools/webhost_server.py) on the team dashboard's web host, as its login's
                        user service rocke-monitor.service, from the settings rk runs on, over the web host's key
                        and its own keys the state records: INSTALLED, or FAILED (exit 4; 3 while the key or the web
-                       host's own key is not set) or ERROR (exit 1) naming the step that failed; NOTHING TO DO while
-                       the monitor serves the team dashboard itself, or priority requests are off; refused in standby
-                       (exit 4); INTERRUPTED (exit 130) at a Ctrl-C, with what it leaves on the web host. In the
-                       container the writer runs it, as docker/rkmon web-host install asks from the host: the
-                       monitor's rk refuses it (exit 4)
+                       host's own key is not set) or ERROR (exit 1) naming the step that failed, something on the
+                       web host that is not this deployment's among them; NOTHING TO DO while the monitor serves the
+                       team dashboard itself, or priority requests are off; refused in standby (exit 4); INTERRUPTED
+                       (exit 130) at a Ctrl-C, with what it leaves on the web host. --replace-older: an older
+                       package's service for the page on its port, the owner's, stopped and disabled, it alone, and
+                       the request service in its place. --look: the install's look alone, which changes nothing
+                       and makes no mark: its row as JSON (checks' form), none while the team dashboard goes to no web
+                       host or that host needs nothing installed (docker/rkmon check asks it). In the container the
+                       writer runs it, as docker/rkmon web-host install and docker/rkmon check ask from the host: the
+                       monitor's rk refuses the install (exit 4), and its look is a SKIP
   adopt plan|apply --stage DIR   an earlier monitor's state, staged by docker/rkmon adopt with its config.json and
                        standby set in it, into this deployment: what would change, or the change (the mark of the
                        adoption written first, which keeps standby on until docker/rkmon standby off; this
@@ -2413,7 +2508,7 @@ Every key of the deploy settings file but the model bindings, in the file's orde
 | `features.ticket_creation.project_key` | The key of the JIRA project to file tickets in. Example: "PROJ". Required when a type of ticket is on. |
 | `features.ticket_creation.issue_type` | The issue type of new tickets, as your JIRA project writes it, case and all, and never a sub-task type: a sub-task needs a parent, which the monitor never gives. Example: "Story". Leave blank for "Task". |
 | `features.ticket_creation.epic_key` | The epic to link new tickets to, by its key. Example: "\<PROJECT>-123". With an epic, a new ticket gets its description only after it is linked, so a project that requires a description when a ticket is created refuses the ticket. Leave blank for no epic. |
-| `features.ticket_creation.components` | Components to set on every new ticket, each one your JIRA project allows. A project that requires components on a new ticket needs at least one here. Default: none. |
+| `features.ticket_creation.components` | Components to set on every new ticket, each one your JIRA project allows. A project that requires components on a new ticket needs at least one here. A name may not hold a comma. Default: none. |
 | `features.ticket_creation.labels` | Labels to set on every new ticket. A project that requires labels on a new ticket needs at least one here. Default: none. |
 | `features.ticket_creation.required_fields` | Other fields your JIRA project requires on a new ticket: a line for each, its field id and its value, such as customfield_10010: "High". Set only the fields JIRA requires and gives no value of its own, never one the monitor or JIRA fills: the monitor fills the project, the summary, the issue type, the priority, the labels and components their keys list, and the description while epic_key is blank; JIRA fills the reporter. rkmon check asks JIRA which fields these are. On a terminal it then asks you for each one's value, from those JIRA allows, and on your yes adds their lines here, keeping the file as it was as FILE.bak: in place of {}, after the last entry, or with required_fields itself at the end of features.ticket_creation. It adds none to a required_fields written as {...} with entries: add those lines by hand. Default: none. |
 | **`features.ticket_creation.follow_up_tickets`** | Follow-up tickets: when a pull request merges with review items still open, each one becomes a ticket for the pull request's author. Open items are the monitor's own blocking and should-fix findings, review comments answered with a promise to fix them later ("next PR", "TODO"), and reviewers' requests nobody answered. Never nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed unassigned. |

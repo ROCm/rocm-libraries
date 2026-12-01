@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """The container image: its name and its title, the bases it builds on, the build context of the package's code
-with the quick guides' names, the package's version, and the steps to another image.
+with the quick guides' names, the package's version, the steps to another image, and the tags an image file gives.
 
 Building and deploying are two jobs, on any machines. The build is rkmon_lib/build_plan.py's: a BUILD settings file
 (`kind: build_settings`, QUICK_BUILD_GUIDE.md) becomes one `docker build`, and the image carries the labels and the
@@ -16,6 +16,14 @@ package folder) out; `code_files(root)`, the package's files that make the image
 `code_sha256(root)`, the SHA-256 of that code, "sha256:…": code_volume's digest of those files (their paths, bytes
 and execute bits), which the settings' fingerprint covers, so that other code under the same VERSION is
 a change to confirm too. The three that read ROOT raise an OSError when it has no .dockerignore.
+
+An image's name and tag in the one form tags are compared in: `familiar(ref)`, as docker shows it, without the default
+registry's docker.io/ and its library/, and with the tag latest when it names no tag and no digest, as docker reads
+it. An image file, as `docker save` writes it and `docker load` reads it (a tar, or a tar compressed with gzip,
+bzip2 or xz): `archive_tags(path)` reads it once, from start to end as a stream, for the tags it gives images, each
+with the IDs docker may give its image once loaded: its configuration's digest (manifest.json), the ID docker's own
+image store gives it, and the digest the file's index.json gives the tag (docker 25 and later), the ID containerd's
+image store gives it. A file it cannot read that way is a ValueError (ARCHIVE_UNREAD).
 
 This module runs on the host too (docker/rkmon, on the host's Python: deployment.HOST_PYTHON), so it uses the
 standard library only.
@@ -272,6 +280,77 @@ def describe(labels: dict) -> str:
         f"{labels.get(build_plan.BASE_LABEL) or '?'}, "
         f"ROCm {labels.get(build_plan.ROCM_LABEL) or '?'}"
     )
+
+
+# --- an image's tags ------------------------------------------------------------------------------------------------
+
+# The prefixes docker leaves out of an image's name as it shows it: the default registry's, and its official images'.
+DEFAULT_REGISTRY = ("docker.io/library/", "docker.io/")
+# The lists of an image file that name its images' tags: docker's own (RepoTags) and the OCI layout's index, whose
+# entries carry the name in the annotation INDEX_NAME
+ARCHIVE_LISTS = ("manifest.json", "index.json")
+INDEX_NAME = "io.containerd.image.name"
+ARCHIVE_BUFFER = 1 << 20  # the stream's read size, in bytes
+HEX64 = re.compile(r"[0-9a-f]{64}")
+ARCHIVE_UNREAD = (
+    "it cannot be read as an image file (a tar, as docker save writes it, or a tar compressed with gzip, "
+    "bzip2 or xz)"
+)
+
+
+def familiar(ref: str) -> str:
+    """REF, an image's name and tag, in the one form tags are compared in: see the module's docstring."""
+    for prefix in DEFAULT_REGISTRY:
+        if ref.startswith(prefix):
+            ref = ref[len(prefix) :]
+            break
+    if "@" not in ref and ":" not in ref.rsplit("/", 1)[-1]:
+        ref += ":latest"
+    return ref
+
+
+def archive_tags(path) -> dict:
+    """{tag, as familiar gives it: the IDs docker may give its image once loaded} for the image file at PATH: see the
+    module's docstring."""
+    import lzma
+    import tarfile
+    import zlib
+
+    lists = {}
+    try:
+        with tarfile.open(str(path), mode="r|*", bufsize=ARCHIVE_BUFFER) as tar:
+            for member in tar:
+                name = os.path.normpath(member.name)
+                if member.isfile() and name in ARCHIVE_LISTS:
+                    lists[name] = json.loads(tar.extractfile(member).read())
+    except (
+        OSError,
+        EOFError,
+        ValueError,
+        tarfile.TarError,
+        zlib.error,
+        lzma.LZMAError,
+    ):
+        raise ValueError(ARCHIVE_UNREAD) from None
+    if not lists:
+        raise ValueError(ARCHIVE_UNREAD)
+    out = {}
+    manifest = lists.get("manifest.json")
+    for entry in manifest if isinstance(manifest, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        config = os.path.basename(str(entry.get("Config") or ""))
+        config = config[: -len(".json")] if config.endswith(".json") else config
+        ids = {f"sha256:{config}"} if HEX64.fullmatch(config) else set()
+        for tag in entry.get("RepoTags") or ():
+            out.setdefault(familiar(str(tag)), set()).update(ids)
+    index = lists.get("index.json")
+    for entry in (index.get("manifests") or ()) if isinstance(index, dict) else ():
+        notes = entry.get("annotations") if isinstance(entry, dict) else None
+        name = notes.get(INDEX_NAME) if isinstance(notes, dict) else None
+        if name and entry.get("digest"):
+            out.setdefault(familiar(str(name)), set()).add(str(entry["digest"]))
+    return out
 
 
 # --- settings files -------------------------------------------------------------------------------------------------

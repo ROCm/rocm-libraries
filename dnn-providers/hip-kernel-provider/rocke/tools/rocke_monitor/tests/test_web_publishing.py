@@ -7,6 +7,7 @@ request box; in the container, compose publishes what the settings name and rk d
 differs."""
 
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -334,6 +335,64 @@ class TestBeyondThisMachine(Base):
         )  # no per-machine secret made for it
 
 
+class TestTeamDashboardPublished(Base):
+    """The team dashboard published on the team web host: the copy the push sends carries this deployment's mark
+    (publish.page_mark), the admin page none; before this code first writes the copy over, what proves the copy there
+    this deployment's page is kept, once (publish.keep_proof)."""
+
+    MARK = "0123456789abcdef" * 2
+
+    def test_the_published_copy_carries_the_mark_and_the_earlier_copy_is_kept_once(
+        self,
+    ):
+        from rkmon_lib import host_guard, one_time_move
+
+        cfg = dict(
+            self.cfg(),
+            features={"dashboards": {"team": {"enabled": True, "mode": "live"}}},
+            team_dashboard={"mode": "publish"},
+            publish={
+                "html": {
+                    "host": "web.example.com",
+                    "user": "op",
+                    "dest": "site/index.html",
+                    "mark": self.MARK,
+                }
+            },
+        )
+        pub = self.store.dir / webdash.PUBLISHED_FILE
+        pub.write_text("<p>the copy the earlier code wrote</p>", encoding="utf-8")
+        earlier = hashlib.sha256(pub.read_bytes()).hexdigest()
+        st = self.store.load()
+        pushed = []
+        with mock.patch.dict(os.environ, HOST_ENV), mock.patch.object(
+            webdash.publish,
+            "html",
+            lambda c, p: pushed.append(pathlib.Path(p).read_text(encoding="utf-8")),
+        ), mock.patch.object(one_time_move, "older_page", lambda home: None):
+            for _tick in range(2):
+                path = webdash.write(
+                    cfg,
+                    st,
+                    self.store,
+                    [],
+                    [],
+                    report.board(cfg, st, self.store, [], []),
+                )
+        tag = host_guard.page_tag(self.MARK)
+        self.assertEqual(len(pushed), 2)
+        for page in pushed:
+            self.assertEqual(page.count(tag), 1)
+            self.assertLess(page.index(tag), page.index("</head>"))
+        self.assertNotIn(
+            host_guard.PAGE_TAG_START, pathlib.Path(path).read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            json.loads((self.store.dir / publish.PROOF).read_text(encoding="utf-8")),
+            {"earlier": earlier, "older_page": None},
+        )
+
+
 class TestTeamDashboardServedHere(Base):
     def team_cfg(self, **team) -> dict:
         return dict(
@@ -634,6 +693,18 @@ class TestDoctor(Base):
         )  # the service is not running
         self.assertEqual(got["admin dashboard's port"][0], "WARN")
         self.assertIn("held by another program", got["admin dashboard's port"][1])
+        # its fix never leads to stopping that program: another port, this one freed only when it is the operator's own
+        (held,) = [
+            r
+            for r in doctor.web_checks(self.cfg(), HOST_ENV, answers=lambda h, p: True)
+            if r.name == "admin dashboard's port"
+        ]
+        self.assertEqual(
+            str(held.fix),
+            "choose another port: edit features.dashboards in your deploy settings file, then rkmon confirm and "
+            "rkmon apply; free this one only when the program there is yours, or its owners agree "
+            '(README.md, "What the package puts on each host")',
+        )
         self.access_file.unlink()
         checks = doctor.web_checks(
             self.cfg(bind="192.0.2.7"), HOST_ENV, answers=lambda h, p: False
@@ -684,7 +755,9 @@ class TestDoctor(Base):
                 Steps((Command(("mv", "x", "y")), ", then name it by its new path")),
             ),
         ]
-        with mock.patch.object(webserve, "_token", lambda cfg: (None, rules)):
+        with mock.patch.object(
+            webserve, "_token", lambda cfg, strict=False: (None, rules)
+        ):
             first = row(self.cfg())
         self.assertEqual(
             str(first.fix), "chmod 600 x, then mv x y, then name it by its new path"

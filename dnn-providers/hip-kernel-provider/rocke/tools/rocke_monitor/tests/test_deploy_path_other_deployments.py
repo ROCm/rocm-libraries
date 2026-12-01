@@ -27,11 +27,13 @@ from deploy_path_fixture import FRESH_ENV, GOOD, DeployPathCase  # noqa: E402
 from rendered import finished  # noqa: E402
 from rkmon_lib import commands  # noqa: E402
 
-# The docker calls that name no compose project, volume or container: docker's version, images, and a one-off
-# container of an image alone, with no network, no volume and no name.
+# The docker calls that name no compose project, volume or container: docker's version, images, a one-off container
+# of an image alone, with no network, no volume and no name, and the list of every compose project's containers, by
+# the label's name alone, from which the image commands learn the image tags other deployments use.
 NAMES_NONE = re.compile(
     r"^(?:version --format |compose version\b|image (?:inspect|ls)\b|load -i |save |push |tag |build |buildx "
-    r"|run --rm --network none (?!.*(?:--mount|--volume|-v |--name)))"
+    r"|run --rm --network none (?!.*(?:--mount|--volume|-v |--name))"
+    r"|ps --all --no-trunc --filter label=com\.docker\.compose\.project --format \{\{json \.\}\}$)"
 )
 
 
@@ -109,6 +111,7 @@ class TestOtherDeployments(DeployPathCase):
             "REFUSED: the container name rkmon-test is used by another deployment on this host; nothing changed "
             "fix: set container.name in ~/rkmon-deploy.yaml to a name of its own, such as rkmon-test-2 (docker "
             "compose ls --all lists the names in use) "
+            '(README.md, "What the package puts on each host") '
             f"next: step 3, confirm: {self.w} confirm --settings ~/rkmon-deploy.yaml"
         )
         for args in (
@@ -243,7 +246,9 @@ class TestOtherDeployments(DeployPathCase):
             self.flat(out),
             "REFUSED: the container name rkmon-test is used by another deployment on this host; nothing changed "
             "fix: set container.name in ~/rkmon-deploy.yaml to a name of its own, such as rkmon-test-2 (docker "
-            f"compose ls --all lists the names in use) next: step 3, confirm: {self.w} confirm --settings "
+            "compose ls --all lists the names in use) "
+            '(README.md, "What the package puts on each host") '
+            f"next: step 3, confirm: {self.w} confirm --settings "
             "~/rkmon-deploy.yaml",
         )
         asked = [c.split("\t", 1)[1] for c in self.calls()]

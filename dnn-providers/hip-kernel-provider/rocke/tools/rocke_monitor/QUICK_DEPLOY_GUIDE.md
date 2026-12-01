@@ -95,13 +95,13 @@ repository, read "Several deployments", below, first.
 |---|---|---|---|
 | 1 | The image: its file, or the registry it was pushed to (log in first: `docker login <registry-host>`) | the build's done line | step 4 |
 | 2 | The package, the same version as the image, unpacked in a folder of its own | the image builder | step 4 |
-| 3 | On a host with another deployment: a package folder, a container name and a port of your own (one package folder runs one deployment). On a repository with another deployment: whether this one runs the merge queue (one per repository), an automated reviewer name of its own, and a GitHub account of its own ("Several deployments") | `docker compose ls --all`; `ss -ltn`; the repository's other deployers | step 2 |
+| 3 | A host where nothing this deployment puts there clashes with what runs there already ([README.md, "What the package puts on each host"](README.md#what-the-package-puts-on-each-host)): with another deployment on it, a package folder, a container name, a port and an image tag of your own (one package folder runs one deployment). On a repository with another deployment: whether this one runs the merge queue (one per repository), an automated reviewer name of its own, and a GitHub account of its own ("Several deployments") | `docker compose ls --all`; `ss -ltn`; the repository's other deployers | step 2 |
 | 4 | The repository, `<org>/<repo>`, which must be public; the folder your project lives in there, from the repository's root (`repository.folder`, such as `projects/my-project`); and your team's scope labels | `gh label list -R <org>/<repo>`; the repository's maintainers | step 2 |
 | 5 | Your GitHub account, and two fine-grained tokens that `<org>` owns, made as [Make the GitHub tokens](#make-the-github-tokens) says: a read-only one and, for live, one that may write, or in its place gh's own sign-in, as that section says. Ask early: `<org>` may have to approve them | GitHub, your account's developer settings | step 5 |
 | 6 | With review automation: an Anthropic API key, or your gateway's address, a token for it, and the header it takes the token in. Each deployment pays for its own reviews: a key or token of its own | the Anthropic Console, or the gateway's owners | steps 5 and 7 |
 | 7 | With tickets: the JIRA site's address, the project's key, the issue type when it is not "Task", and a login that may create tickets there | your JIRA admins | steps 2 and 5 |
 | 8 | With alerts: a Teams Workflows webhook for the channel (the monitor sends Adaptive Cards) | the channel's owner | step 5 |
-| 9 | With the team dashboard published to a web host: a web host you can SSH to, a user there, the folder it serves, that user's SSH key, and the fingerprints of the web host's own keys; for the priority box, Python 3.6 or newer on the web host, and user services that keep running after logout, for the request service `./rkmon web-host install` puts there | the web host's admin; what runs there: [README.md, "The team dashboard"](README.md#the-team-dashboard) | steps 2 and 5 |
+| 9 | With the team dashboard published to a web host: a web host you can SSH to, a user there, the folder it serves, that user's SSH key, and the fingerprints of the web host's own keys; for the priority box, Python 3.6 or newer on the web host, and user services that keep running after logout, for the request service `./rkmon web-host install` puts there. Nothing the package puts on the web host may clash with what runs there already, unless its owners agree to share it ([README.md, "What the package puts on each host"](README.md#what-the-package-puts-on-each-host)) | the web host's admin, who knows what runs there already; what the package runs there: [README.md, "The team dashboard"](README.md#the-team-dashboard) | steps 2 and 5 |
 | 10 | The share of this host to give: CPUs, memory, a RAM disk | "Machine sizing", above | step 2 |
 
 The admin dashboard's access token is made at step 5 (`./rkmon secret admin_access_token --generate`).
@@ -454,12 +454,12 @@ read right. With no tick in time, it ends with
 
 On one host, each deployment needs a package folder of its own (one package folder runs one deployment), a
 `container.name` of its own, and ports of its own (`features.dashboards.admin.port`, and with delivery "serve",
-`features.dashboards.team.serve.port`). `docker compose ls --all` lists the names in use, and `ss -ltn` the ports.
-`./rkmon check` and `./rkmon start` check these on this host, and `./rkmon apply` and `./rkmon rollback` check the
-ports too. A deployment's volumes go with its `container.name`, not with its folder: a new package folder given the
-name of a removed deployment takes over the data that deployment kept
-([QUICK_USER_GUIDE.md, "Remove a deployment"](QUICK_USER_GUIDE.md#remove-a-deployment)). Nothing else is shared, and
-no deployment reads another. Two deployments whose admin dashboards you open from one machine need different
+`features.dashboards.team.serve.port`). `docker compose ls --all` lists the names in use, and `ss -ltn` the ports. What
+the package puts on a host, and what it checks there first: [README.md, "What the package puts on each
+host"](README.md#what-the-package-puts-on-each-host). A deployment's volumes go with its `container.name`, not with its
+folder: a new package folder given the name of a removed deployment takes over the data that deployment kept
+([QUICK_USER_GUIDE.md, "Remove a deployment"](QUICK_USER_GUIDE.md#remove-a-deployment)). Nothing else is shared, and no
+deployment reads another. Two deployments whose admin dashboards you open from one machine need different
 `features.dashboards.admin.port` values, on separate hosts too: the tunnel to each uses its port at both ends
 ([README.md, "The admin dashboard"](README.md#the-admin-dashboard)).
 

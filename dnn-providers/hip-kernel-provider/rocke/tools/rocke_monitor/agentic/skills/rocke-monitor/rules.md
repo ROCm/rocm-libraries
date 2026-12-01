@@ -310,7 +310,7 @@ comments, resolved or not:
 
 **Every follow-up ticket, either source.** Every step goes through the atlassian CLI (`commands.md`, JIRA through the
 atlassian CLI), never an MCP server. Dedup first: search <JIRA_PROJECT> for an existing ticket, and use it when one covers
-the item. Follow-up tickets go to <JIRA_PROJECT>: component <JIRA_COMPONENT>; labels <JIRA_LABELS>
+the item. Follow-up tickets go to <JIRA_PROJECT>: components <JIRA_COMPONENT>; labels <JIRA_LABELS>
 follow-up; linked to the default epic (`features.ticket_creation.epic_key`) when one is set: create the
 ticket without its description, link it, then set its description (`commands.md`, JIRA through the atlassian
 CLI); priority by impact. Assign it to the PR's author's JIRA account: `<RK> jira-account list` shows the account

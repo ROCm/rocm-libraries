@@ -427,15 +427,25 @@ class TestItsCommands(Base):
                 writer.refused(argv), f"{name} is not a secret the writer keeps", argv
             )
             self.assertFalse(writer.routes(argv), argv)
-        # The request service's install, over the web host's key, which the writer keeps: from the host only.
-        argv = [writer.WEB_HOST_INSTALL]
-        self.assertEqual(writer.refused(argv), "")
-        self.assertFalse(writer.routes(argv))
-        self.assertEqual(writer.sudo_refusal(argv, {}), "")
-        self.assertEqual(
-            writer.sudo_refusal(argv, {writer.SUDO_VAR: "rkmon"}),
-            "the request service is installed on the web host from the host only: rkmon web-host install",
-        )
+        # The request service's install, over the web host's key, which the writer keeps: from the host only; with
+        # its option too, one at most: the owner's ask that it replace an older package's service for the page, or the
+        # install's look alone, which rkmon check asks from the host.
+        installed = "the request service is installed on the web host from the host only: rkmon web-host install"
+        for argv, from_host in (
+            ([writer.WEB_HOST_INSTALL], installed),
+            ([writer.WEB_HOST_INSTALL, "--replace-older"], installed),
+            (
+                [writer.WEB_HOST_INSTALL, "--look"],
+                "the web host is looked at from the host only: rkmon check",
+            ),
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(writer.refused(argv), "")
+                self.assertFalse(writer.routes(argv))
+                self.assertEqual(writer.sudo_refusal(argv, {}), "")
+                self.assertEqual(
+                    writer.sudo_refusal(argv, {writer.SUDO_VAR: "rkmon"}), from_host
+                )
         for argv, why in (
             (
                 [writer.WRITER_SECRETS, "--all"],
@@ -454,8 +464,18 @@ class TestItsCommands(Base):
             (
                 # the web host, its login and its paths come from the settings the writer runs on, never its caller
                 [writer.WEB_HOST_INSTALL, "web2.example.com"],
-                "it runs `rk web-host-install` only: it reads the web host, its login and its paths from the settings "
-                "it runs on",
+                "it runs `rk web-host-install [--replace-older|--look]` only: it reads the web host, its login and "
+                "its paths from the settings it runs on",
+            ),
+            (
+                [writer.WEB_HOST_INSTALL, "--replace-older", "--replace-older"],
+                "it runs `rk web-host-install [--replace-older|--look]` only: it reads the web host, its login and "
+                "its paths from the settings it runs on",
+            ),
+            (
+                [writer.WEB_HOST_INSTALL, "--look", "--replace-older"],
+                "it runs `rk web-host-install [--replace-older|--look]` only: it reads the web host, its login and "
+                "its paths from the settings it runs on",
             ),
             (["status"], "rk status is not one of the writer's commands"),
             (["config", "--show"], "rk config is not one of the writer's commands"),
@@ -1340,27 +1360,31 @@ class TestTheWritersHalves(Base):
         )
         page = self.d / "page.html"
         page.write_text("<p>the page</p>")
-        ran = []
+        ran, given = [], []
 
-        def rsync(cmd, **kw):
+        def run(cmd, **kw):
             ran.append(cmd)
+            given.append(kw.get("input"))
             if cmd[-1].endswith("requests.jsonl") and not cmd[-1].startswith("op@"):
                 pathlib.Path(cmd[-1]).write_text('{"pr": 7}\n')
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
-        self.assertIsNone(publish.push_page(self.cfg, str(page), run=rsync))
+        self.assertIsNone(
+            publish.push_page(self.cfg, str(page), run=run, state_dir=self.store.dir)
+        )
         self.assertEqual(
-            publish.read_requests(self.cfg, run=rsync), ('{"pr": 7}\n', None)
+            publish.read_requests(self.cfg, run=run), ('{"pr": 7}\n', None)
         )
         push, read = ran
-        self.assertEqual(push[-2:], [str(page), "op@web.example:site/index.html"])
-        self.assertIn("--chmod=F644", push)
+        key = str(self.write_secrets / "web_host_ssh_key")
+        # the page in one ssh command, on its standard input; the key the writer reads: its volume's
+        self.assertEqual(push[:3], ["ssh", "-i", key])
+        self.assertEqual(push[-2], "op@web.example")
+        self.assertEqual(shlex.split(push[-1])[:3], ["sh", "-c", publish.PUSH_SCRIPT])
+        self.assertEqual(shlex.split(push[-1])[4], "site/index.html")
+        self.assertEqual(given[0], b"<p>the page</p>")
         self.assertEqual(read[-2], "op@web.example:site-requests.jsonl")
-        for cmd in ran:  # the key the writer reads: its volume's
-            self.assertIn(
-                f"-i {self.write_secrets / 'web_host_ssh_key'} ",
-                cmd[cmd.index("-e") + 1],
-            )
+        self.assertIn(f"-i {key} ", read[read.index("-e") + 1])
         missing = 'rsync: [sender] link_stat "/home/op/site-requests.jsonl" failed: No such file or directory (2)'
         self.assertEqual(
             publish.read_requests(
@@ -1369,10 +1393,12 @@ class TestTheWritersHalves(Base):
             ),
             ("", None),
         )  # nobody has asked yet
-        with mock.patch.object(
-            publish,
-            "_rsync",
-            lambda *a, **k: "Permission denied (publickey).",
+
+        def denied(*a, **k):
+            return "Permission denied (publickey)."
+
+        with mock.patch.object(publish, "_push", denied), mock.patch.object(
+            publish, "_rsync", denied
         ):
             self.assertEqual(
                 self.rk([writer.WEB_PUSH, str(page)]),
@@ -1382,7 +1408,16 @@ class TestTheWritersHalves(Base):
                 self.rk([writer.WEB_REQUESTS]),
                 (1, f"{publish.NOT_READ}Permission denied (publickey).\n"),
             )
-        with mock.patch.object(publish, "_rsync", lambda *a, **k: None):
+        # The file at the page's place is not this deployment's page: exit 5, nothing written there.
+        theirs = publish.NotOurs(
+            "site/index.html on web.example is not this deployment's page"
+        )
+        with mock.patch.object(publish, "_push", lambda *a, **k: theirs):
+            self.assertEqual(
+                self.rk([writer.WEB_PUSH, str(page)]),
+                (publish.NOT_OURS, f"{publish.NOT_PUSHED}{theirs}\n"),
+            )
+        with mock.patch.object(publish, "_push", lambda *a, **k: None):
             self.assertEqual(self.rk([writer.WEB_PUSH, str(page)]), (0, "pushed\n"))
         self.cfg = dict(self.cfg, publish={})
         self.assertEqual(
@@ -1467,9 +1502,13 @@ class TestTheWritersHalves(Base):
             ({"dest": "index.html", "requests": "r.jsonl"}, read, outside),
         )
         ran = []
+
+        def to_web_host(cfg, pub, page, words, run):
+            ran.append(f"{pub['user']}@{pub['host']}:{words[0]}")
+
         with mock.patch.object(
             publish, "_rsync", lambda cfg, src, dest, *a, **k: ran.append(src) or None
-        ):
+        ), mock.patch.object(publish, "_push", to_web_host):
             for change, argv, why in cases:
                 with self.subTest(change=change):
                     self.cfg = dict(
@@ -1490,7 +1529,7 @@ class TestTheWritersHalves(Base):
         self.assertEqual(
             ran,
             [
-                str(page),
+                "op@web.example:rocke-monitor/site/index.html",
                 "op@web.example:rocke-monitor+site-requests.jsonl",
                 "op@web.example:site-requests.jsonl",
             ],
@@ -1719,26 +1758,37 @@ class TestTheMonitorSendsThroughTheWriter(Base):
         seen = []
 
         def rsync(cfg, src, dest, run, *opts, missing_ok=False):
-            sent = pathlib.Path(src).read_text() if os.path.isfile(src) else None
-            seen.append((src, dest, sent))
-            if not dest.startswith("op@"):
-                pathlib.Path(dest).write_text('{"pr": 7}\n')
+            seen.append((src, dest, None))
+            pathlib.Path(dest).write_text('{"pr": 7}\n')
             return None
+
+        real = publish.push_page
+
+        def push_page(cfg, path, run=subprocess.run, state_dir=None):
+            seen.append((path, None, pathlib.Path(path).read_text()))
+            return real(cfg, path, run, state_dir)
+
+        def push(cfg, pub, page, words, run):
+            seen.append(
+                (None, f"{pub['user']}@{pub['host']}:{words[0]}", page.decode())
+            )
 
         page = self.d / "published.html"
         page.write_text("<p>the page</p>")
         pulled = self.d / "pulled.jsonl"
-        with mock.patch.object(publish, "_rsync", rsync):
+        with mock.patch.object(publish, "_rsync", rsync), mock.patch.object(
+            publish, "push_page", push_page
+        ), mock.patch.object(publish, "_push", push):
             self.assertIsNone(publish.html(self.cfg, str(page)))
             self.assertIsNone(publish.pull_requests(self.cfg, str(pulled)))
         self.assertEqual(pulled.read_text(), '{"pr": 7}\n')
-        (src, to, sent), (frm, _dest, _) = seen
+        (src, _, given), (_, to, sent), (frm, _dest, _) = seen
         self.assertEqual(
             (to, frm),
             ("op@web.example:site/index.html", "op@web.example:site-requests.jsonl"),
         )
         self.assertNotEqual(src, str(page))  # the writer pushed its checked copy
-        self.assertEqual(sent, "<p>the page</p>")
+        self.assertEqual((given, sent), ("<p>the page</p>", "<p>the page</p>"))
         self.assertFalse(os.path.exists(src))  # gone when the writer's run ended
         self.assertIn([writer.WEB_PUSH, str(page)], self.sent)
         self.assertIn([writer.WEB_REQUESTS], self.sent)
@@ -1752,8 +1802,12 @@ class TestTheMonitorSendsThroughTheWriter(Base):
         self.assertEqual(
             pulled.read_text(), ""
         )  # emptied here too, as rsync empties it
-        with mock.patch.object(
-            publish, "_rsync", lambda *a, **k: "Permission denied (publickey)."
+
+        def denied(*a, **k):
+            return "Permission denied (publickey)."
+
+        with mock.patch.object(publish, "_rsync", denied), mock.patch.object(
+            publish, "_push", denied
         ):
             self.assertEqual(
                 publish.html(self.cfg, str(page)), "Permission denied (publickey)."
@@ -1762,6 +1816,14 @@ class TestTheMonitorSendsThroughTheWriter(Base):
                 publish.pull_requests(self.cfg, str(pulled)),
                 "Permission denied (publickey).",
             )
+        # The writer found the file at the page's place not this deployment's page: so says the monitor's push.
+        theirs = "site/index.html on web.example is not this deployment's page (it has no mark of this deployment)"
+        with mock.patch.object(
+            publish, "_push", lambda *a, **k: publish.NotOurs(theirs)
+        ):
+            why = publish.html(self.cfg, str(page))
+        self.assertIsInstance(why, publish.NotOurs)
+        self.assertEqual(why, theirs)
 
     def test_in_prototype_the_monitor_asks_the_writer_for_nothing(self):
         """While the alerts and the team dashboard do not send, the monitor keeps its team chat message and
@@ -1801,7 +1863,11 @@ class TestTheMonitorSendsThroughTheWriter(Base):
         st = self.store.load()
         with mock.patch(
             "urllib.request.urlopen", side_effect=AssertionError("a request")
-        ), mock.patch.object(publish, "_rsync", side_effect=AssertionError("rsync")):
+        ), mock.patch.object(
+            publish, "_rsync", side_effect=AssertionError("rsync")
+        ), mock.patch.object(
+            publish, "_push", side_effect=AssertionError("push")
+        ):
             needs_teams.send(self.cfg, st, self.store, asks, own=True)
             self.assertIsNone(publish.team(self.cfg, st, self.store, str(page)))
             self.assertIsNone(
@@ -2024,6 +2090,13 @@ class TestTheWriterAsksTheOutwardGate(Base):
                 publish,
                 "_rsync",
                 lambda cfg, src, dest, *a, **k: self.out.append(dest),
+            ),
+            mock.patch.object(
+                publish,
+                "_push",
+                lambda cfg, pub, page, words, run: self.out.append(
+                    f"{pub['user']}@{pub['host']}:{words[0]}"
+                ),
             ),
         ):
             p.start()
@@ -2664,7 +2737,7 @@ class TestTheBundleNamesTheWritersCommands(unittest.TestCase):
         "<JIRA_ISSUE_TYPE>": "Task",
         "<its priority>": "Medium",
         "<JIRA_LABELS>": "a-label",
-        "<JIRA_COMPONENT>": "A component",
+        "<JIRA_COMPONENTS_JSON>": '[{"name": "A component"}, {"name": "Another"}]',
         "<accountId>": "account-1",
         "<the PR's URL>": "https://example.com/pull/1",
         "<text>": "A comment",
@@ -2814,17 +2887,25 @@ class TestTheEntryPoint(Base):
 
     def test_the_host_installs_the_request_service_as_the_writer_without_sudo(self):
         """`rkmon web-host install` on the host: the writer's own rk, which the container's entry point gives to the
-        broker without sudo, runs `rk web-host-install` as given. A word after it is refused, whoever asks: the web
-        host, its login and its paths come from the settings; and through sudo, for the monitor's user, it is refused
-        with the host's command. Nothing runs then."""
-        code, ran, out = self.run_([writer.WEB_HOST_INSTALL])
-        self.assertEqual(code, 0, out)
-        ((argv, env, _cwd),) = ran
-        self.assertEqual(argv[4:], [writer.WEB_HOST_INSTALL])
-        self.assertNotIn(writer.BROKER_VAR, env)
+        broker without sudo, runs `rk web-host-install` as given, with its option too (--replace-older, or --look,
+        which rkmon check asks). Another word after it is refused, whoever asks: the web host, its login and its paths
+        come from the settings; and through sudo, for the monitor's user, it is refused with the host's command.
+        Nothing runs then.
+        """
+        for asked in (
+            [writer.WEB_HOST_INSTALL],
+            [writer.WEB_HOST_INSTALL, "--replace-older"],
+            [writer.WEB_HOST_INSTALL, "--look"],
+        ):
+            with self.subTest(asked=asked):
+                code, ran, out = self.run_(asked)
+                self.assertEqual(code, 0, out)
+                ((argv, env, _cwd),) = ran
+                self.assertEqual(argv[4:], asked)
+                self.assertNotIn(writer.BROKER_VAR, env)
         words = (
-            "it runs `rk web-host-install` only: it reads the web host, its login and its paths from the settings it "
-            "runs on"
+            "it runs `rk web-host-install [--replace-older|--look]` only: it reads the web host, its login and its "
+            "paths from the settings it runs on"
         )
         for environ in ({}, self.sudo_caller()):
             with self.subTest(sudo=bool(environ)):

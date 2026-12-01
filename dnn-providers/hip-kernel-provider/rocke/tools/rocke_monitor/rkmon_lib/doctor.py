@@ -1749,6 +1749,13 @@ def _service_running() -> bool | None:
 def _port_check(
     name: str, host: str, port: int, running: bool | None, answers=_answers
 ) -> Check:
+    """The row of the dashboard port HOST:PORT, named NAME, where the monitor's service listens: PASS while it
+    answers there, or nothing does while the service is not running (RUNNING); a WARN while the service runs and
+    nothing answers, or while another program holds the port, whose fix never leads to stopping that program: another
+    port, this one freed only when the program is the operator's own, or its owners agree (host_guard.see). ANSWERS
+    asks the port."""
+    from . import host_guard
+
     probe = (
         container_layout.LOOPBACK
         if host in (container_layout.EVERY_ADDRESS, "")
@@ -1784,8 +1791,10 @@ def _port_check(
             ),
             Steps(
                 (
-                    "free that port, or choose another: edit features.dashboards in",
+                    "choose another port: edit features.dashboards in",
                     *settings_file(),
+                    "; free this one only when the program there is yours, or its owners agree",
+                    host_guard.see(),
                 )
             ),
         )
@@ -1838,11 +1847,14 @@ def request_service_checks(
 ) -> list[Check]:
     """The team dashboard published, live, with its priority box on: the request service on the web host
     (tools/webhost_server.py) answers at the team dashboard's address, asked from here, in the container from the
-    container (check 7; web_host_install.answering, or ANSWERING in its place). Its fix installs the service
-    (web_host_install.install_command), then runs these checks again. Nothing while the monitor serves the page itself,
-    the box is off, or the team dashboard is in prototype, where nothing is pushed; asked each time, never cached.
+    container (check 7; web_host_install.answering, or ANSWERING in its place). Its fix, where another server or
+    program answers there (web_host_install.OtherServer): the two ways forward (host_guard.web_host_fix), never the
+    install, for what answers is not this deployment's request service; else the install
+    (web_host_install.install_command), which looks before it changes anything, then these checks again. Nothing
+    while the monitor serves the page itself, the box is off, or the team dashboard is in prototype, where nothing is
+    pushed; asked each time, never cached.
     """
-    from . import publish, web_host_install
+    from . import host_guard, publish, web_host_install
 
     if not (
         publish.mode(cfg) == "publish"
@@ -1862,18 +1874,45 @@ def request_service_checks(
                 f"the request service on the web host answers at {url}",
             )
         ]
+    if isinstance(why, web_host_install.OtherServer):
+        fix = host_guard.web_host_fix(environ)
+    else:
+        fix = Steps(
+            (web_host_install.install_command(environ), ", then", check_again(environ))
+        )
     return [
         Check(
             "team dashboard",
             "FAIL",
             f"the request service on the web host does not answer at the team dashboard's address, {url} ({why})",
-            Steps(
-                (
-                    web_host_install.install_command(environ),
-                    ", then",
-                    check_again(environ),
-                )
+            fix,
+        )
+    ]
+
+
+def page_checks(cfg: dict, environ=os.environ, state_dir=None) -> list[Check]:
+    """The team dashboard's page, while it goes to a web host (publish.to_web_host): a FAIL while the last push left
+    the file at the page's place as it was, as that file is not this deployment's page (publish.refusal, from the
+    state folder STATE_DIR: config.state_dir when None), with the two ways forward (host_guard.page_fix); nothing
+    otherwise."""
+    from . import host_guard, publish
+
+    if not publish.to_web_host(cfg):
+        return []
+    folder = config.state_dir() if state_dir is None else state_dir
+    why = publish.refusal(folder)
+    if not why:
+        return []
+    found = f"not pushed: {why}; the page is kept as an unsent item"
+    return [
+        Check(
+            "team dashboard's page",
+            "FAIL",
+            blocking(
+                found,
+                "the team dashboard: the web host shows no page of this deployment",
             ),
+            host_guard.page_fix(environ),
         )
     ]
 
@@ -1892,13 +1931,15 @@ def web_checks(
     cfg: dict, environ=os.environ, answers=_answers, answering=None
 ) -> list[Check]:
     """The dashboards: where the admin page is reachable, and its access token, which every request carries; its port
-    (answering, free, or held by another program); the team dashboard served here and its port; the request service on
-    the team dashboard's web host (request_service_checks, ANSWERING its question), the admin dashboard on or off; in
-    the container, whether docker/.env publishes what the settings name.
+    (answering, free, or held by another program); the team dashboard served here and its port; the team dashboard's
+    page on its web host (page_checks) and the request service there (request_service_checks, ANSWERING its question),
+    the admin dashboard on or off; in the container, whether docker/.env publishes what the settings name.
     """
     from . import webserve
 
-    requests = request_service_checks(cfg, environ, answering)
+    requests = page_checks(cfg, environ) + request_service_checks(
+        cfg, environ, answering
+    )
     if not features.on(cfg, "admin-dashboard"):
         return [
             Check(

@@ -62,6 +62,7 @@ from . import (
     daylog,
     derived,
     guard,
+    host_guard,
     idle,
     insights,
     merges,
@@ -1475,10 +1476,12 @@ def not_sent_shown(cfg: dict, items: list) -> bool:
 
 def not_sent_card(cfg: dict, store, items: list) -> str:
     """The "Not sent" card, on the admin dashboard only, while not_sent_shown: the unsent items ITEMS
-    (state_store.unsent_items: what a feature in prototype, or the monitor in standby, kept instead of sending), newest
-    first, the UNSENT_SHOWN newest, each with when it was kept, its type, what it was for, why (post.why_kept: its
-    feature in prototype, or the monitor in standby) and its content as it would have gone out; an item whose content
-    is a file (a review kept unposted, the team dashboard's page) links to it (unsent_file). While the team dashboard
+    (state_store.unsent_items: what a feature in prototype, or the monitor in standby, kept instead of sending, and the
+    team dashboard's page that the file at its place on the web host kept from going there), newest first, the
+    UNSENT_SHOWN newest, each with when it was kept, its type, what it was for, why (post.why_kept: its feature in
+    prototype, the monitor in standby, or what the page's push found at its place) and its content as it would have
+    gone out; an item whose content is a file (a review kept unposted, the team dashboard's page) links to it
+    (unsent_file). While the team dashboard
     does not send, a note links its page as the last tick made it, in either delivery (team_page). Every value is
     escaped: the monitor wrote them from what it read."""
     from . import features, post, state_store
@@ -1512,12 +1515,13 @@ def not_sent_card(cfg: dict, store, items: list) -> str:
     rows = "".join(
         f"<tr><td class='nw'>{E(when(it))}</td><td class='nw'>{E(str(it.get('type') or ''))}</td>"
         f"<td>{E(str(it.get('for') or ''))}</td>"
-        f"<td>{E(post.why_kept(it.get('feature'), it.get('why')))}</td><td>{content(it)}</td></tr>"
+        f"<td>{E(post.why_kept(it.get('feature'), it.get('why'), it.get('reason')))}</td><td>{content(it)}</td></tr>"
         for it in items[::-1][:UNSENT_SHOWN]
     )
     notes = [
         "What a feature in prototype, or the monitor in standby, would have sent, kept on this host instead, newest "
-        "first. None is ever sent later: going live sends what comes up from then on, and you can send an item's "
+        "first, and the team dashboard's page when the file at its place on the web host is not this deployment's. "
+        "None is ever sent later: going live sends what comes up from then on, and you can send an item's "
         "content yourself. Each is kept for the package's retention, then dropped."
     ]
     page = team_page(cfg, store)
@@ -1763,10 +1767,12 @@ def render(
     q: list[dict],
     board: dict,
     variant: str = PUBLISHED,
+    mark: str = "",
 ) -> str:
     """The page, as the LOCAL file (the admin dashboard) or the PUBLISHED copy (the default: it never contacts
     127.0.0.1). Only the LOCAL file, the admin page, has the scoreboard, review spend and today's log (ADMIN_CARDS),
-    last.
+    last. MARK, when given, is the deployment's mark the PUBLISHED copy carries in its head (host_guard.page_tag), by
+    which the push knows the page at its place on the web host for this deployment's (rkmon_lib/publish.py).
     """
     admin = variant == LOCAL
     d = st["develop"]
@@ -1830,6 +1836,7 @@ def render(
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>",
         f"<noscript><meta http-equiv='refresh' content='{REFRESH_S}'></noscript>",
         "<meta name='viewport' content='width=device-width,initial-scale=1'><title>rocKE monitor</title>",
+        host_guard.page_tag(mark) if mark and not admin else "",
         f"<style>{CSS}</style></head><body><div class='viz-root'><div id='tip' role='status'></div>",
     ]
 
@@ -2601,7 +2608,9 @@ def write(
 ) -> str:
     """Both variants of the page, from the same code: the LOCAL file at paths.html, yours only (the monitor's service
     serves it, every request with the access token), and the PUBLISHED copy in state/, which publish.html pushes to the
-    team web host: it never contacts 127.0.0.1. Neither carries a secret.
+    team web host: it never contacts 127.0.0.1. Neither carries a secret. The PUBLISHED copy carries the deployment's
+    mark (publish.page_mark), and before it is written over, publish.keep_proof keeps what proves the copy there as it
+    is this deployment's page.
     """
     path = local_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2610,9 +2619,9 @@ def write(
         path, render(cfg, st, store, plan, q, board, LOCAL), PAGE_MODES[LOCAL]
     )
     pub = store.dir / PUBLISHED_FILE
-    whole_file.write(
-        pub, render(cfg, st, store, plan, q, board, PUBLISHED), PAGE_MODES[PUBLISHED]
-    )
+    publish.keep_proof(cfg, pub)
+    page = render(cfg, st, store, plan, q, board, PUBLISHED, publish.page_mark(cfg))
+    whole_file.write(pub, page, PAGE_MODES[PUBLISHED])
     # Not in a mirror, not while stopped (publish.blocked); a change of the outcome is journaled.
     why = publish.team(cfg, st, store, str(pub))
     if why:
@@ -2631,8 +2640,10 @@ def checked_span(t: str) -> str:
 
 @idle.stamp("html dashboard")
 def _html_checked(cfg: dict, store, t: str) -> list[str]:
-    """Both pages get the tick's time; the published copy is pushed to the web host again."""
+    """Both pages get the tick's time; the published copy is pushed to the web host again (publish.keep_proof first,
+    as `write` does)."""
     pub = store.dir / PUBLISHED_FILE
+    publish.keep_proof(cfg, pub)
     for path, variant in ((local_path(cfg), LOCAL), (pub, PUBLISHED)):
         if path.exists():
             whole_file.write(

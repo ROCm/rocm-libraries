@@ -423,7 +423,10 @@ class TestLogins(DeployPathCase):
             **self.running(),
         )
         self.assertEqual(rc, 0, out + err)
-        self.assertIn("SET: admin_access_token", out)
+        self.assertIn(
+            "SET: admin_access_token; the admin dashboard takes it from its next request",
+            one_line(out),
+        )
         self.assertEqual(self.dotenv()["RKMON_TAG"], "older")
         # the image you confirmed not here: refused before any one-off container, the image's load next
         for args, typed in (
@@ -1307,6 +1310,14 @@ class TestLogins(DeployPathCase):
         self.assertTrue(run.endswith(" rk web-host-install"), run)
         self.assertEqual(out.splitlines()[0], installed)
         self.assertTrue(NEXT_LINE.search(out.splitlines()[-1]), out)
+        # the owner's ask, its one option, handed to rk as given
+        before = len(self.calls())
+        self.answer([[r"rk web-host-install --replace-older$", installed, 0]])
+        rc, out, err = self.rkmon("web-host", "install", "--replace-older")
+        self.assertEqual(rc, 0, out + err)
+        (run,) = [c for c in self.calls()[before:] if "web-host-install" in c]
+        self.assertTrue(run.endswith(" rk web-host-install --replace-older"), run)
+        self.assertEqual(out.splitlines()[0], installed)
         # --dry-run: the docker command only
         before = len(self.calls())
         rc, out, err = self.rkmon("--dry-run", "web-host", "install")
@@ -1968,7 +1979,8 @@ class TestLogins(DeployPathCase):
 
     def test_a_made_value_is_shown_once_on_a_terminal_only(self):
         """`rkmon secret admin_access_token --generate`: a new value, into the container on rk secret-set's stdin and
-        shown once, on the terminal (rk secret-set's own line never shows it)."""
+        shown once, on the terminal (rk secret-set's own line never shows it); its SET line says the admin dashboard
+        takes it from its next request."""
         self.confirmed()
         self.answer([[r"secret-set", "admin_access_token: set (not shown)", 0]])
         rc, out = sandbox.on_a_terminal(
@@ -1981,6 +1993,10 @@ class TestLogins(DeployPathCase):
         self.assertIn(
             f"admin_access_token, shown this once (keep it where you keep passwords; {self.w} secret "
             "admin_access_token --generate makes another):",
+            one_line(out),
+        )
+        self.assertIn(
+            "SET: admin_access_token; the admin dashboard takes it from its next request",
             one_line(out),
         )
         self.assertNotIn(value, "\n".join(self.calls()))

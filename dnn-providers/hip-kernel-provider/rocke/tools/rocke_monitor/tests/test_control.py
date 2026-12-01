@@ -59,6 +59,41 @@ sys.exit(rkmon.main(["post", "7", file]))
 """
 
 
+# OUTWARD's process with a write in flight, as a writer's rk is when the AFTER line that runs it is ended: SIGTERM at its
+# default, it runs the rk command its last arguments give, whose own work (_run_command) marks BEGUN, takes a second,
+# then marks RECORDED (its ledger entry) and prints "recorded" (unflushed, as a write's answer may be).
+SLOW_WRITE = r"""
+import json, pathlib, signal, sys, time
+root, cfg_file, state, begun, recorded, *argv = sys.argv[1:]
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+sys.path.insert(0, root)
+import rkmon
+from rkmon_lib.store import Store
+cfg = json.loads(pathlib.Path(cfg_file).read_text(encoding="utf-8"))
+rkmon.load_config = lambda: cfg
+rkmon.Store = lambda: Store(pathlib.Path(state))
+
+def write(args, cfg, store):
+    pathlib.Path(begun).touch()
+    time.sleep(1)
+    pathlib.Path(recorded).touch()
+    print("recorded")
+    return 0
+
+rkmon._run_command = write
+sys.exit(rkmon.main(argv))
+"""
+
+
+# A process that runs the command its arguments give as its child and exits with its code: the command one process
+# further down, as sudo and the broker run the writer's rk.
+RELAY = [
+    sys.executable,
+    "-c",
+    "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)",
+]
+
+
 def outward_command(
     folder: pathlib.Path, cfg: dict, state: pathlib.Path, wait: float, said: str
 ) -> list[str]:
@@ -341,7 +376,8 @@ class TestTheWriteLockOfACommand(_Monitor):
 
     REFUSED = "REFUSED: the write lock is still held (another outward write, or rk stop or rk kill); try again"
 
-    def test_a_command_the_holder_runs_goes_on_at_once_under_its_lock(self):
+    def test_a_command_below_the_holder_goes_on_at_once_under_its_lock(self):
+        # Its parent is RELAY, the holder its grandparent, as the writer's rk post's is: not the holder's own child.
         wait = 30
         cmd = outward_command(
             self.base / "child", self.cfg, self.store.dir, wait, "went on"
@@ -349,12 +385,28 @@ class TestTheWriteLockOfACommand(_Monitor):
         with control.write_lock(self.store.dir) as held:
             self.assertTrue(held)
             t = time.monotonic()
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=2 * wait)
+            p = subprocess.run(
+                [*RELAY, *cmd], capture_output=True, text=True, timeout=2 * wait
+            )
             took = time.monotonic() - t
             # The lock is still this process's: the command took none of its own, and let none go.
             self.assertEqual(control.write_lock_holder(self.store.dir), os.getpid())
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "went on"), p.stderr)
         self.assertLess(took, wait / 2)
+
+    def test_a_record_left_by_an_ended_holder_names_no_holder(self):
+        """The lock free and its record a pid with another start time than that pid's process has (a holder that
+        ended, its pid since reused, here by this process): the command, this process's child, does not go on under
+        it but takes the lock itself."""
+        record = self.store.dir / control.WRITE_LOCK
+        record.write_text(f"{os.getpid()} 1\n")
+        cmd = outward_command(
+            self.base / "child", self.cfg, self.store.dir, 30, "went on"
+        )
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "went on"), p.stderr)
+        # write_lock wrote the command's own record over it, and emptied it as it let the lock go.
+        self.assertEqual(record.read_text(), "")
 
     def test_a_command_of_another_process_waits_for_the_holder_and_is_refused(self):
         holder = subprocess.Popen(
@@ -386,6 +438,41 @@ class TestTheWriteLockOfACommand(_Monitor):
         self.assertGreaterEqual(took, wait)
         self.assertEqual(control.write_lock_holder(self.store.dir), holder.pid)
 
+    def test_a_signal_ends_a_write_in_flight_once_it_is_recorded(self):
+        """An outward command holds SIGTERM, SIGHUP and Ctrl-C while it keeps the write lock (rkmon.py holds_signals),
+        as the writer's rk does when the AFTER line that runs it is ended past its time: a SIGTERM while its write is in
+        flight ends it once the write is recorded, and what it printed reaches its caller. `rk post --premises` holds
+        them around its post alone (rkmon_lib/premises.py): the same SIGTERM ends it where it stands.
+        """
+        for extra, held in (([], True), (["--premises", "spec.json"], False)):
+            with self.subTest(extra=extra):
+                d = self.base / f"slow{len(extra)}"
+                d.mkdir()
+                (d / "cfg.json").write_text(json.dumps(self.cfg), encoding="utf-8")
+                (d / "post.md").write_text("a post\n", encoding="utf-8")
+                begun, recorded = d / "begun", d / "recorded"
+                p = subprocess.Popen(
+                    [sys.executable, "-c", SLOW_WRITE, str(ROOT), str(d / "cfg.json")]
+                    + [str(self.store.dir), str(begun), str(recorded)]
+                    + ["post", "7", str(d / "post.md"), *extra],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.children.append(p)
+                for _ in range(500):  # until its write is in flight
+                    if begun.exists() or p.poll() is not None:
+                        break
+                    time.sleep(0.02)
+                p.send_signal(signal.SIGTERM)
+                out, err = p.communicate(timeout=30)
+                self.assertEqual(p.returncode, -signal.SIGTERM, err)
+                self.assertEqual(
+                    (recorded.exists(), out),
+                    (True, "recorded\n") if held else (False, ""),
+                    err,
+                )
+
     def test_the_parents_end_at_a_pid_that_went_to_a_later_process(self):
         """A parent starts before its child: a pid named as a parent whose process started later went to another
         process since, and the walk ends there (procs.ancestors)."""
@@ -400,6 +487,127 @@ class TestTheWriteLockOfACommand(_Monitor):
         self.assertLessEqual(
             {os.getpid(), os.getppid()}, procs.ancestors(os.getpid())
         )  # read from /proc
+
+    def test_ending_a_session_signals_its_groups_and_returns_what_outlives_them(self):
+        """procs.end_session, as an AFTER line past its time is ended while its post holds the write lock: SIGTERM to
+        each process group of the session and to no other, SIGKILL after the grace to what is left, and what outlives
+        that, another user's process that this user's signals do not reach, is returned.
+        """
+        table = {
+            10: {"pid": 10, "sid": 10, "pgid": 10},  # the leader
+            11: {"pid": 11, "sid": 10, "pgid": 10, "theirs": True},  # the writer's rk
+            12: {"pid": 12, "sid": 10, "pgid": 12},  # its own group, as timeout makes
+            20: {"pid": 20, "sid": 20, "pgid": 20},  # another session
+        }
+        sent = []
+
+        def killpg(group, sig):
+            sent.append((group, sig))
+            for pid, s in list(table.items()):
+                if s["pgid"] == group and not s.get("theirs"):
+                    del table[pid]
+
+        with mock.patch.object(procs, "KILLED_S", 0.3):
+            left = procs.end_session(10, 0.3, killpg=killpg, read=lambda: dict(table))
+        self.assertEqual(left, [11])
+        self.assertEqual(
+            sent,
+            [(10, signal.SIGTERM), (12, signal.SIGTERM), (10, signal.SIGKILL)],
+        )
+
+    def test_a_signal_while_a_session_is_ended_acts_once_it_is_ended(self):
+        """A signal to the process that ends a session (procs.end_session), while it waits out the grace, acts only
+        after the SIGKILL to what outlived SIGTERM, as a second signal to the post while it ends its AFTER line does.
+        """
+        table = {10: {"pid": 10, "sid": 10, "pgid": 10}}  # deaf to SIGTERM
+        sent = []
+
+        def killpg(group, sig):
+            sent.append(sig)
+            if sig == signal.SIGTERM:
+                os.kill(os.getpid(), signal.SIGTERM)
+            else:
+                table.clear()
+
+        with mock.patch.object(procs, "KILLED_S", 0.3), self.assertRaises(
+            SystemExit
+        ) as e, procs.signals_exit():
+            procs.end_session(10, 0.3, killpg=killpg, read=lambda: dict(table))
+        self.assertEqual(
+            (sent, e.exception.code),
+            ([signal.SIGTERM, signal.SIGKILL], 128 + signal.SIGTERM),
+        )
+
+
+class TestSignalsHeld(unittest.TestCase):
+    """procs.signals_held: SIGTERM, SIGHUP and SIGINT wait while it is entered, and act once it is left, each once, in
+    the order they came, as their handlers have them then; one that is ignored stays so, and a process started
+    meanwhile is not held."""
+
+    def test_each_signal_waits_and_then_acts_once_in_the_order_it_came(self):
+        got = []
+        for sig in procs.HELD:
+            self.addCleanup(
+                signal.signal,
+                sig,
+                signal.signal(sig, lambda signum, _frame: got.append(signum)),
+            )
+        with procs.signals_held():
+            for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                os.kill(os.getpid(), sig)
+            time.sleep(0.1)
+            meanwhile = list(got)
+        self.assertEqual(
+            (meanwhile, got), ([], [signal.SIGHUP, signal.SIGTERM, signal.SIGINT])
+        )
+
+    def test_what_was_printed_goes_out_before_the_signal_acts(self):
+        """A held SIGTERM at its default ends the process once it is left, and what the process printed is flushed
+        first: an ending by a signal flushes nothing."""
+        p = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os, signal, sys; sys.path.insert(0, sys.argv[1]); from rkmon_lib import procs\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+                "with procs.signals_held():\n"
+                "    os.kill(os.getpid(), signal.SIGTERM); print('written')\n"
+                "print('never')\n",
+                str(ROOT),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual((p.returncode, p.stdout), (-signal.SIGTERM, "written\n"))
+
+    def test_an_ignored_signal_stays_ignored(self):
+        self.addCleanup(
+            signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        )
+        with procs.signals_held():
+            self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+            os.kill(os.getpid(), signal.SIGHUP)
+        self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+
+    def test_a_process_started_meanwhile_is_not_held(self):
+        """The signals are held by handlers, not by a blocked signal mask, which would pass to the process (sudo, the
+        broker and the writer's rk, through them)."""
+        self.addCleanup(
+            signal.signal,
+            signal.SIGTERM,
+            signal.signal(signal.SIGTERM, signal.SIG_DFL),
+        )
+        with procs.signals_held():
+            p = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, signal, time; os.kill(os.getpid(), signal.SIGTERM); time.sleep(30)",
+                ],
+                timeout=60,
+            )
+        self.assertEqual(p.returncode, -signal.SIGTERM)
 
 
 class TestStop(_Monitor):

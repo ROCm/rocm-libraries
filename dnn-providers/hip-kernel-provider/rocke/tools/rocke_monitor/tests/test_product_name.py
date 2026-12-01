@@ -56,8 +56,9 @@ ALLOWED = (
     (
         r"tools/webhost_remote\.py",
         r'^OLDER_UNITS = \("rocke-merge-monitor\.service",\)$',
-        "an earlier package's service for the page on the web host, which the install replaces, and starts again "
-        "when this package's does not come up",
+        "an earlier package's service for the page on the web host, in the install's way while it serves the page's "
+        "port, which the install replaces only at its owner's ask (--replace-older), and puts back when this "
+        "package's does not come up",
     ),
     (
         r"tests/data/deploy_tree_carry\.json",

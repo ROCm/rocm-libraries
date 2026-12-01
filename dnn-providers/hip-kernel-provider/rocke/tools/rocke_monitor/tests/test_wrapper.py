@@ -2470,7 +2470,8 @@ class TestWrapper(unittest.TestCase):
         self.assertIn(
             f"REFUSED: the container name {deploy_folder.NAME} is used by another deployment on this host; nothing "
             f"changed fix: set container.name in ~/rkmon-deploy.yaml to a name of its own, such as "
-            f"{deploy_folder.NAME}-2 (docker compose ls --all lists the names in use) next: step 3, confirm: "
+            f"{deploy_folder.NAME}-2 (docker compose ls --all lists the names in use) "
+            '(README.md, "What the package puts on each host") next: step 3, confirm: '
             f"{self.w} confirm --settings ~/rkmon-deploy.yaml",
             one_line(out),
         )

@@ -17,17 +17,21 @@ folder it does not name is the usual one under DIR. Three steps, each its own fu
   or staging, the pipes, the jobs, the rechecks, the draft pools: none survives a move, and the plan picks each PR again
   whose head our review does not cover). The internal state leaves the earlier work volume's setup record behind
   (rkmon_lib/provision.py's RECORD): this deployment's start sets its own work volume up, before its first start too.
-  Standby is set in it (standby.on, its reason REASON, since the staging's time: the deployment starts in standby, and
-  sends nothing of what the earlier monitor sends until `rkmon standby off`), and the adoption
-  recorded beside it (provision.ADOPTED_AT, the same time), in the staged copy (state_store.staged, as the host has no
-  worker/); an earlier internal state that cannot be read is refused (AdoptError), as standby could not be set in it,
-  its fix the state's own, then adopt again. The earlier monitor's config.json comes along (CONFIG_JSON, a file, never a
-  link), for the one-time move to split by owner.
+  It leaves the earlier monitor's keys of OWN_STATE behind too (its mark on what it put on the web host:
+  `leave_own_records`), and the state folder's files of OWN_FILES (the records by which its push knew its page
+  there): what it put there stays its own, which this deployment never stops or replaces, but for the one page the
+  one-time move may take over (one_time_move.older_page). Standby is set in it (standby.on, its reason REASON, since
+  the staging's time: the deployment starts in standby, and sends nothing of what the earlier monitor sends until
+  `rkmon standby off`), and the adoption recorded beside it (provision.ADOPTED_AT, the same time), in the staged copy
+  (state_store.staged, as the host has no worker/); an earlier internal state that cannot be read is refused
+  (AdoptError), as standby could not be set in it, its fix the state's own, then adopt again. The earlier monitor's
+  config.json comes along (CONFIG_JSON, a file, never a link), for the one-time move to split by owner.
 - plan (in a one-off container of this deployment, read-only): what apply would replace and merge, record by record,
   where config.json goes, and that the deployment starts in standby.
 - apply (the same, writing): the state folder, then the probes, are replaced. The new copy is built in a folder
   inside the one it replaces (BUILD), which a build that fails removes, nothing changed; then, for the state folder,
-  the mark of the adoption is written (below), and the copy is swapped in: the folder's own entries go aside into
+  this deployment's own keys of OWN_STATE are set in the build (`_keep_own`), the mark of the adoption is written
+  (below), and the copy is swapped in: the folder's own entries go aside into
   <WORKING_DIR>/adopt-backup-<time>/, but the container's scaler state (KEEP_CONTAINER), and the built ones take
   their place, the internal state first, so that the folder is in standby from the first of them on. Then the
   lessons, caches, post copies, daily and spend folders are merged, each file of the same name going aside first;
@@ -69,10 +73,13 @@ import shutil
 from . import (
     commands,
     config,
+    host_guard,
     one_time_move,
     paths,
     program,
     provision,
+    publish,
+    registry,
     runtime_config,
     state_store,
     steps,
@@ -132,6 +139,15 @@ IN_FLIGHT = (
 )
 # The state folder's files the container keeps its own of, when it has one (`_swap`).
 KEEP_CONTAINER = ("scaler_state.json",)
+# The internal state's keys that say what a deployment put on hosts, not what the monitor learned: its mark on what it
+# puts on the web host (rkmon_lib/host_guard.py). The stage leaves the earlier monitor's behind; apply keeps this
+# deployment's own (`_keep_own`).
+OWN_STATE = (host_guard.KEY,)
+# The state folder's files that say what a deployment put on the web host, as OWN_STATE does: the records by which the
+# page's push knows its own page there (rkmon_lib/publish.py). The stage leaves the earlier monitor's behind; this
+# deployment's own go aside with the swap, and its next write of the page keeps what proves its page again
+# (publish.keep_proof).
+OWN_FILES = (publish.PUSHED, publish.PROOF)
 MANIFEST = "manifest.json"
 # The earlier monitor's configuration file, staged in the folder of the home part (staged_config).
 CONFIG_JSON = runtime_config.CONFIG_JSON
@@ -243,8 +259,8 @@ def _copy(
     top: bool = True,
     state: bool = False,
 ) -> int:
-    """Copy a folder's files that move (secrets, locks and backups left, and in the state folder its job folders),
-    links never followed. How many."""
+    """Copy a folder's files that move (secrets, locks and backups left, and in the state folder its job folders and
+    its files of OWN_FILES), links never followed. How many."""
     n = 0
     if not src.is_dir():
         return 0
@@ -265,7 +281,7 @@ def _copy(
                 continue
             n += _copy(entry, dst / entry.name, left, top=False, state=state)
         elif entry.is_file():
-            if not _moved(entry.name):
+            if not _moved(entry.name) or (state and top and entry.name in OWN_FILES):
                 left.append(str(entry))
                 continue
             dst.mkdir(parents=True, exist_ok=True)
@@ -306,17 +322,60 @@ def clear_in_flight(st: dict) -> dict:
     return cleared
 
 
-def leave_setup_record(state_dir: pathlib.Path) -> None:
-    """The internal state staged in STATE_DIR without the earlier work volume's setup record (provision.RECORD), which
-    would tell this deployment's start that its work volume is set up. A file that cannot be read stays as it is: the
-    monitor's first read names its fix."""
-    p = state_dir / state_store.STATE_FILE
+def _state_body(state_dir: pathlib.Path) -> dict | None:
+    """The whole content of the internal state in the state folder STATE_DIR; None when it cannot be read as a JSON
+    object."""
     try:
-        body = json.loads(p.read_text(encoding="utf-8"))
+        body = json.loads(
+            (state_dir / state_store.STATE_FILE).read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _write_state_body(state_dir: pathlib.Path, body: dict) -> None:
+    """BODY as the internal state in the state folder STATE_DIR, the file keeping its mode and times."""
+    p = state_dir / state_store.STATE_FILE
+    st = p.stat()
+    p.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def leave_own_records(state_dir: pathlib.Path) -> None:
+    """The internal state staged in STATE_DIR without the earlier monitor's own records: its work volume's setup record
+    (provision.RECORD), which would tell this deployment's start that its work volume is set up, and its keys of
+    OWN_STATE, which would make what it put on hosts this deployment's. A file that cannot be read stays as it is: the
+    monitor's first read names its fix."""
+    body = _state_body(state_dir)
+    if body is None:
         return
-    if isinstance(body, dict) and body.pop(provision.RECORD, None) is not None:
-        p.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
+    left = body.pop(provision.RECORD, None) is not None
+    for name in OWN_STATE:
+        *way, last = state_store.file_key(registry.key(name)).split(".")
+        holder = registry.get(body, ".".join(way)) if way else body
+        if isinstance(holder, dict) and holder.pop(last, None) is not None:
+            left = True
+    if left:
+        _write_state_body(state_dir, body)
+
+
+def _keep_own(state_dir: pathlib.Path) -> None:
+    """This deployment's own keys of OWN_STATE, from the internal state in the state folder STATE_DIR, which apply
+    replaces, set in the one built in it (BUILD), so that the swap keeps them. Nothing is set when either cannot be
+    read, or STATE_DIR's holds none of them."""
+    own, built = _state_body(state_dir), _state_body(state_dir / BUILD)
+    if own is None or built is None:
+        return
+    kept = False
+    for name in OWN_STATE:
+        where = state_store.file_key(registry.key(name))
+        value = registry.get(own, where)
+        if value is not registry.MISSING:
+            registry.put(built, where, value)
+            kept = True
+    if kept:
+        _write_state_body(state_dir / BUILD, built)
 
 
 def staged_config(stage_dir) -> pathlib.Path:
@@ -393,7 +452,7 @@ def stage(old: dict, out, extra_maps=()) -> dict:
     (out / "state" / "state.json").write_text(
         json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    leave_setup_record(out / "state")
+    leave_own_records(out / "state")
     _stand_by(old["home"], out)
     source, config_json = pathlib.Path(old["home"]) / CONFIG_JSON, ""
     if source.is_file() and not source.is_symlink():
@@ -443,7 +502,8 @@ def stage_report(m: dict) -> list:
     lines += [
         f"Left behind: every secret and login (set them again: {program.name()} login), the Claude session on "
         "record (a Claude conversation stays on the host that made it: the orchestrator here starts a new one), the "
-        f"locks, pid files and loop logs, backups, the job folders ({len(m['left'])} item(s))",
+        "locks, pid files and loop logs, backups, the job folders, the records of the page it pushed to the web host "
+        f"({len(m['left'])} item(s))",
         "Work in flight, cleared (the plan picks these PRs again):",
     ]
     lines += [f"  {k}: {v}" for k, v in m["cleared"].items()] or ["  none"]
@@ -742,10 +802,12 @@ def apply(stage_dir, targets: dict, backup_root, now: str | None = None) -> list
             if how == REPLACE:
                 files, n = _build(src, t, pairs)
                 rewritten += n
-                # the state folder, the first part: the mark first, then its swap, where the state changes
+                # the state folder, the first part: this deployment's own keys kept, the mark, then its swap, where
+                # the state changes
                 is_state = label == "state"
                 if is_state:
                     try:
+                        _keep_own(t)
                         _mark(home)
                     except OSError:
                         shutil.rmtree(t / BUILD, ignore_errors=True)

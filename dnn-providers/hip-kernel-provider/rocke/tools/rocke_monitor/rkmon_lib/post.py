@@ -550,20 +550,23 @@ def keep(item: dict, store=None) -> bool:
         store.journal(
             "unsent",
             f"{item['type']} for {item['for']}: not sent "
-            f"({why_kept(item['feature'], item['why'])})",
+            f"({why_kept(item['feature'], item['why'], item.get('reason'))})",
         )
     return new
 
 
-def why_kept(feature, why) -> str:
-    """Why an unsent item of FEATURE was kept, WHY the item's own word for it (state_store.PROTOTYPE or STANDBY), in
-    words: "<feature> in prototype", the feature as features.SENDS names it, or "the monitor in standby", since standby
-    is the whole monitor sending nothing, never a feature's mode. The item's journal line (keep) and
-    the "Not sent" card's "Why kept" (rkmon_lib/webdash.py) say it."""
+def why_kept(feature, why, reason=None) -> str:
+    """Why an unsent item of FEATURE was kept, WHY the item's own word for it (state_store.WHYS), in words: "<feature>
+    in prototype", the feature as features.SENDS names it; "the monitor in standby", since standby is the whole monitor
+    sending nothing, never a feature's mode; for the team dashboard's page kept state_store.IN_THE_WAY, REASON, the
+    item's own words of what the push found at the page's place. The item's journal line (keep) and the "Not sent"
+    card's "Why kept" (rkmon_lib/webdash.py) say it."""
     from . import features, state_store
 
     if why == state_store.STANDBY:
         return "the monitor in standby"
+    if why == state_store.IN_THE_WAY:
+        return str(reason or "the file at its place is not this deployment's")
     feature = str(feature or "")
     return f"{features.SENDS.get(feature, feature)} in {why or ''}"
 
@@ -2760,9 +2763,10 @@ def record_name(cfg: dict, store) -> None:
     (STORE's folder is its home's state folder, config.state_dir). `post` calls it before the review goes out, so that
     after a change of the name the review stays this deployment's own. It is NAMES_USED's only writer, and
     it reads the names before it sets them, holding no lock of its own between the two: no other record_name runs in
-    between, because every `rk post` holds the write lock (control.write_lock) from its first write to its ledger
-    entry. PostRefused, with nothing written, when the internal state cannot be read, or cannot be written
-    (state_store.unwritable): its message says why, then the fix, a line each (applied.cannot_run).
+    between, because every `rk post` keeps the write lock from its first write to its ledger entry, its own or, for the
+    writer's, the one its caller holds while it waits for it (control.command_write_lock). PostRefused, with nothing
+    written, when the internal state cannot be read, or cannot be written (state_store.unwritable): its message says
+    why, then the fix, a line each (applied.cannot_run).
     """
     from . import applied, state_store
 

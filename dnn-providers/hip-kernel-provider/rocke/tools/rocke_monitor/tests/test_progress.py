@@ -305,7 +305,7 @@ class TestStates(Base):
         self.assertIn(
             "fix: set container.name in ~/rkmon-deploy.yaml to a name of its own, such as rocke-monitor-2 (docker compose "
             "ls --all\n"
-            "     lists the names in use)\n"
+            '     lists the names in use) (README.md, "What the package puts on each host")\n'
             "next: rkmon confirm --settings ~/rkmon-deploy.yaml",
             text,
         )

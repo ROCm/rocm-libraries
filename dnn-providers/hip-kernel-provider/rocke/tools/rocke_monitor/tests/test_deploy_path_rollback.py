@@ -474,11 +474,12 @@ class TestRollback(DeployPathCase):
 
     def test_rollback_refuses_a_busy_port_of_the_settings_it_puts_back(self):
         """rollback on the running container checks the dashboards' ports of the settings it puts back (the kept
-        docker/.env's) before the doctor and the drain, as apply checks its own, under --dry-run
-        too: one that another program or container uses refuses, its FAIL row's fix to stop what uses it, then rollback
-        again; REFUSED, nothing run, nothing changed, and rollback again. A port of the settings in place alone refuses
-        nothing, nor one this deployment's container publishes: in its compose project, whatever the kept docker/.env
-        names."""
+        docker/.env's) before the doctor and the drain, as apply checks its own, under --dry-run too: one that another
+        program or container uses refuses, its FAIL row's fix the two ways forward (free it only when what uses it is
+        yours, or its owners agree, then rollback again; or a free port in the deploy settings file, then confirm and
+        apply), then the README section of what the package puts on each host; REFUSED, nothing run, nothing changed,
+        and rollback again. A port of the settings in place alone refuses nothing, nor one this deployment's container
+        publishes: in its compose project, whatever the kept docker/.env names."""
         self.confirmed()
         before = self.delivered()
         was = deploy_folder.plan(self.pkg, self.settings)
@@ -500,8 +501,10 @@ class TestRollback(DeployPathCase):
                 rc, out, err = self.rkmon("rollback", *dry, **self.running())
                 self.assertEqual(rc, 4, out + err)
                 self.assertIn(
-                    f"FAIL port: 127.0.0.1:{self.port} is in use by another program or container fix: stop the "
-                    f"program or container that uses it, then {self.w} rollback",
+                    f"FAIL port: 127.0.0.1:{self.port} is in use by another program or container fix: free it "
+                    f"only when what uses it is yours, or its owners agree, then {self.w} rollback; or give the "
+                    f"dashboard a free port in ~/rkmon-deploy.yaml, then {self.w} confirm and {self.w} apply "
+                    '(README.md, "What the package puts on each host")',
                     one_line(out),
                 )
                 self.assertTrue(

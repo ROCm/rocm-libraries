@@ -5,8 +5,9 @@
 web-host stage, tests/container/stage_web_host.py), for each user unit in ~/.config/systemd/user, such as the one
 `rkmon web-host install` puts there: restart, and start while the unit does not run, runs its ExecStart as its
 service, in a session of its own, once the one before has stopped, its pid in HOME/UNIT.pid and its output in
-HOME/UNIT.log; with $FAKE_BIND set, on that address in place of every address (0.0.0.0). is-active, show (the main
-pid), stop and status answer as systemd answers them; daemon-reload, enable and disable do nothing.
+HOME/UNIT.log; with $FAKE_BIND set, on that address in place of every address (0.0.0.0). enable and disable make and
+remove HOME/UNIT.enabled, which is-enabled reads. is-active, is-enabled, show (the main pid), stop and status answer as
+systemd answers them; daemon-reload does nothing.
 """
 
 import os
@@ -61,6 +62,17 @@ if cmd == "restart" or (cmd == "start" and not running()):
 elif cmd == "is-active":
     print("active" if running() else "inactive")
     sys.exit(0 if running() else 3)
+elif cmd == "enable":
+    open(os.path.join(home, unit + ".enabled"), "w").close()
+elif cmd == "disable":
+    try:
+        os.remove(os.path.join(home, unit + ".enabled"))
+    except FileNotFoundError:
+        pass
+elif cmd == "is-enabled":
+    enabled = os.path.exists(os.path.join(home, unit + ".enabled"))
+    print("enabled" if enabled else "disabled")
+    sys.exit(0 if enabled else 1)
 elif cmd == "show":
     print(running())
 elif cmd == "status":

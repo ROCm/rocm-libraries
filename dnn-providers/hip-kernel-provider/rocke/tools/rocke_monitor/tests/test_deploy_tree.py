@@ -730,7 +730,8 @@ class TestTheMergedKeys(unittest.TestCase):
 class TestTheJoinedRules(unittest.TestCase):
     """The rules the schema cannot say (deploy_tree._JOINED) whose configuration keys a difference row names in the
     carry: the image, the labels of an issue about a break that turns develop's CI red, how the auto-merge guard treats
-    your own pull requests, whether Atlassian is on, and the priority requests file."""
+    your own pull requests, whether Atlassian is on, and the priority requests file; and the ticket components, one
+    text that reads back as the list."""
 
     def carried(self, values: dict) -> dict:
         return deploy_tree.to_config(merged(layout_2("minimal"), values))
@@ -838,6 +839,45 @@ class TestTheJoinedRules(unittest.TestCase):
                 }
                 cfg = self.carried({"features": {"dashboards": {"team": team}}})
                 self.assertEqual(config.lookup(cfg, "publish.html.requests"), want)
+
+    def test_the_components_are_one_text_that_reads_back_as_the_list(self):
+        """jira.component: the components with ", " between them; component_names, and file_value for the key, read
+        the text back as the list, each name without the spaces around it and a blank one left out; none from a value
+        that is no text."""
+        two = ["Platform", "Platform CI"]
+        for components, text, names in (
+            (two, "Platform, Platform CI", two),
+            (["Platform"], "Platform", ["Platform"]),
+            (
+                [" Platform ", "", "  ", "Platform CI"],
+                " Platform , ,   , Platform CI",
+                two,
+            ),
+            ([], "", []),
+        ):
+            with self.subTest(components=components):
+                cfg = self.carried(
+                    {"features": {"ticket_creation": {"components": components}}}
+                )
+                carried = config.lookup(cfg, "jira.component")
+                self.assertEqual(carried, text)
+                self.assertEqual(deploy_tree.component_names(carried), names)
+                self.assertEqual(
+                    deploy_tree.file_value("jira.component", carried), names
+                )
+        for value in (None, ["Platform"], 7):
+            with self.subTest(value=value):
+                self.assertEqual(deploy_tree.component_names(value), [])
+
+    def test_a_value_read_back_as_the_file_gives_it(self):
+        """file_value: a key one file key feeds as it is gives its value back unchanged; a key the file does not feed,
+        or one a rule makes that cannot be read back, raises ValueError."""
+        value = object()
+        self.assertIs(deploy_tree.file_value("jira.issue_type", value), value)
+        for internal in ("no.such.key", "deployment.image"):
+            with self.subTest(internal=internal):
+                with self.assertRaises(ValueError):
+                    deploy_tree.file_value(internal, "x")
 
 
 class TestTheImagesParts(unittest.TestCase):

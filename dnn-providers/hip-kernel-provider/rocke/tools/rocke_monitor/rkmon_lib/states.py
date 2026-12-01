@@ -71,9 +71,10 @@ names the same next command for the same state.
   the container name and the image, aside), so each is known while no container is asked, as rkmon's guard first
   asks none; every later state then reads as state 8.
 - `name_taken(name)`: state 1's sentence, the container name NAME is used by another deployment on this host.
-- `name_fix(name, file)`: the fix for a container name NAME that another deployment on this host uses, state 1's
-  and the deploy check's: a name of its own in FILE, one to suggest (the name with -2 at its end, or -3 for
-  -2), and the command that lists the names in use.
+- `name_fix(name, file)`: the fix for a container name NAME that another deployment on this host uses, state 1's,
+  the deploy check's and the refusal of a volume another deployment uses: a name of its own in FILE, one to suggest
+  (the name with -2 at its end, or -3 for -2), the command that lists the names in use, then the README section of
+  what the package puts on each host (host_guard.see).
 - `refuse(state, facts, need="", out=None, fix=None, *, since) -> int`: a command that does not run in this state:
   `REFUSED: SENTENCE; nothing changed` (the command's own need in place of the state's sentence, when that is what
   failed), the state's fix (FIX, the need's own fix, in its place), and its next line (next_line, with SINCE);
@@ -88,7 +89,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from . import outcome, program, records, settings_file, steps, wrapping
+from . import host_guard, outcome, program, records, settings_file, steps, wrapping
 from .checks import Check, Command, Described, Edit, Fix, Status, Steps
 from .identity import OTHER
 
@@ -267,6 +268,7 @@ def name_fix(name: str, file: str) -> Steps:
             "(",
             Command(("docker", "compose", "ls", "--all")),
             "lists the names in use)",
+            host_guard.see(),
         )
     )
 

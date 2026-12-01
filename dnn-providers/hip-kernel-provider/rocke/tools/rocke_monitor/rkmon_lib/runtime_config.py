@@ -94,7 +94,8 @@ writes it: at a first start, `rkmon apply` and `rkmon rollback`.
 The layer handed to a one-off container of the logins' walk (deploy step 5) or of `rkmon web-host install`:
 before the first start no layer is delivered, and after a confirm that is not applied yet the delivered one is not the
 one confirmed. So the host's wrapper hands each of those one-off containers (docker/rkmon walk_inside) the layer your
-confirmed settings make, the text the first start delivers, and the entry point's root phase writes it, root's, as
+confirmed settings make, the text the first start delivers (rkmon check's look at the web host: the layer the checked
+settings file makes), and the entry point's root phase writes it, root's, as
 LAYER_FILE in HANDED_DIR, in that container's own file system (container_layout.HANDED_LAYER_DIR). The file exists in
 those one-off containers alone, never in the running container nor in a start's: what reports on the running monitor
 there (`rk applied`, the status) never reads it.

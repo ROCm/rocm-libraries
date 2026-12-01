@@ -1445,7 +1445,7 @@ features:
     # the ticket. Leave blank for no epic.
     epic_key: ""
     # Components to set on every new ticket, each one your JIRA project allows. A project that requires components on
-    # a new ticket needs at least one here. Default: none.
+    # a new ticket needs at least one here. A name may not hold a comma. Default: none.
     components: []
     # Labels to set on every new ticket. A project that requires labels on a new ticket needs at least one here.
     # Default: none.

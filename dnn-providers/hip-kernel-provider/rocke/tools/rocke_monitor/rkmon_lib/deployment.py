@@ -38,6 +38,7 @@ from . import (
     config,
     container_layout,
     deploy_tree,
+    host_guard,
     identity,
     image,
     paths,
@@ -541,14 +542,17 @@ def plan_checks(
                 "image.tag",
                 Status.WARN,
                 f"{p.image.ref} is on this machine already; this build would replace it under the same tag",
-                Edit(
-                    "image.tag",
-                    file,
-                    Described(f'a tag of its own, such as "{p.image.tag}-2"'),
-                ),
+                own_tag(p.image.tag, file),
             )
         )
     return out
+
+
+def own_tag(tag: str, file: str):
+    """The edit that gives the image a tag of its own in FILE, the build settings file, with one to suggest: TAG, the
+    image's tag, with -2 at its end (plan_checks; the build's and the push's refusal of a tag another deployment's
+    container runs)."""
+    return Edit("image.tag", file, Described(f'a tag of its own, such as "{tag}-2"'))
 
 
 def image_ref(cfg: dict) -> str:
@@ -895,9 +899,10 @@ def build_checks(p, facts, file_checks: list, file: str = image.BUILD_FILE) -> l
                         (
                             "free space there:",
                             Command(("docker", "system", "df")),
-                            "shows what takes it;",
+                            "shows what takes it; the build cache is every build's on this docker:",
                             Command(("docker", "builder", "prune")),
-                            "frees the build cache",
+                            "only where you alone build; else agree with the others first, or build on another "
+                            "host",
                         )
                     )
                 ),
@@ -1119,21 +1124,27 @@ def busy_port_row(host: str, port: int, fix) -> checks.Check:
 
 def busy_port_checks(cfg: dict, busy: list, file: str = deploy_tree.FILE) -> list:
     """A FAIL for each dashboard port of BUSY, the (address, port) pairs that another program or container uses
-    (the check's, preflight, and the start's), with its fix: the key of FILE, the deploy settings file, that sets it.
+    (the check's, preflight, and the start's), with its fix: the key of FILE, the deploy settings file, that sets it,
+    then the README section of what the package puts on each host (host_guard.see).
     """
     admin_port = admin_public_port(cfg)
     return [
         busy_port_row(
             host,
             port,
-            Edit(
-                deploy_tree.name(
-                    "admin_dashboard.public_port"
-                    if port == admin_port
-                    else "team_dashboard.public_port"
-                ),
-                file,
-                Described("a port that is free on this host"),
+            Steps(
+                (
+                    Edit(
+                        deploy_tree.name(
+                            "admin_dashboard.public_port"
+                            if port == admin_port
+                            else "team_dashboard.public_port"
+                        ),
+                        file,
+                        Described("a port that is free on this host"),
+                    ),
+                    host_guard.see(),
+                )
             ),
         )
         for host, port in busy
@@ -1390,8 +1401,11 @@ def preflight(
                             "free space there:",
                             Command(("docker", "system", "df")),
                             "shows what takes it;",
-                            Command(("docker", "image", "prune")),
-                            "removes the images no container uses",
+                            steps.command_line("image ls"),
+                            "lists this package's images here, and",
+                            Command(("docker", "image", "rm", "NAME:TAG")),
+                            "removes one you no longer use (docker refuses one a container uses); the rest is its "
+                            "owners' to free",
                         )
                     )
                 ),

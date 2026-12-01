@@ -254,6 +254,7 @@ STATE_KEYS = {
     "model_bindings.*.models_url",
     "model_bindings.*.probe",
     "team_dashboard.web_host_keys",
+    "team_dashboard.deployment_mark",
     "remote_gpu_tests.login_host_keys",
     "jira.accounts",
     "site.ci_infra_signatures",

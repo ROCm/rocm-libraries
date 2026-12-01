@@ -66,6 +66,14 @@ admin_dashboard_tunnel:
   signatures:
     - 'ssh -L'
 
+what_the_package_puts_on_each_host:
+  home: README.md
+  section: What the package puts on each host
+  signatures:
+    - 'changes nothing on a host that it did not put there'
+    - '\| What \| Its name on the host \| Put there by \|'
+    - '\| What \| Where \| Put there by \|'
+
 several_deployments:
   home: QUICK_DEPLOY_GUIDE.md
   section: Several deployments

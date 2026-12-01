@@ -202,6 +202,7 @@ class Day(unittest.TestCase):
             mock.patch.object(gh, "_exec", self.no_gh),
             mock.patch("urllib.request.urlopen", self.urlopen),
             mock.patch.object(publish, "_rsync", self.rsync),
+            mock.patch.object(publish, "_push", self.push),
             # Every capability set up as live needs it (what each lacks is tests/test_features.py's).
             mock.patch.object(features, "missing", lambda cfg, name: []),
             # `rk queue-notice` builds the queue; the state's validated batch stands, #5 due a notice.
@@ -291,8 +292,13 @@ class Day(unittest.TestCase):
         return Answer()
 
     def rsync(self, cfg, src, dest, run, *opts, missing_ok=False):
-        """The web host takes the page."""
+        """An rsync with the web host: where it went."""
         self.sent.append(("web", dest))
+        return None
+
+    def push(self, cfg, pub, page, words, run):
+        """The web host takes the page."""
+        self.sent.append(("web", f"{pub['user']}@{pub['host']}:{pub['dest']}"))
         return None
 
     def jira_calls(self) -> list[list[str]]:
@@ -1164,18 +1170,28 @@ class TestEveryCommandThatSends(Day):
                     }
                     ledger, ran = self.store.ledger(), []
 
-                    def run(cmd, env=None, **_kw):
-                        if not env or cmd[0] != env.get("RK"):
-                            raise AssertionError(f"an outward call: {cmd[:2]}")
+                    def run(cmd, **_kw):
+                        raise AssertionError(f"an outward call: {cmd[:2]}")
+
+                    def run_after(cmd, env):
+                        if cmd[0] != env.get("RK"):
+                            run(cmd)
                         # rk in the environment finish gives it, the session's: its mark is the session's.
                         with mock.patch.dict(os.environ, env, clear=True):
                             code, out = self.rk(cmd[1:], own=False)
                         ran.append((env.get(outward.OWN_VAR), code, out.splitlines()))
-                        return subprocess.CompletedProcess(cmd, code, out + "\n", "")
+                        return (
+                            subprocess.CompletedProcess(cmd, code, out + "\n", ""),
+                            [],
+                        )
 
                     with patches, test_mirror.nothing_leaves(), mock.patch.object(
                         premises.subprocess, "run", run
-                    ), mock.patch.dict(os.environ, {outward.OWN_VAR: self.own}):
+                    ), mock.patch.object(
+                        premises, "_run_after", run_after
+                    ), mock.patch.dict(
+                        os.environ, {outward.OWN_VAR: self.own}
+                    ):
                         lines, ok = finish(
                             self.cfg, self.store, 7, spec, ready, kept=True
                         )

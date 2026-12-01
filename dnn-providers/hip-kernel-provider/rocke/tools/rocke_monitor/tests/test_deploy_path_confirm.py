@@ -3,7 +3,9 @@
 """Deploy steps 1 to 3, the template, the check and the confirm, end to end: docker/rkmon run on a copy of the package
 against the stand-in docker, as tests/deploy_path_fixture.py sets it up. The template step writes your settings file
 outside the package folder. The check passes a ready host and fails what it lacks (docker, its compose, free ports, room
-for the container's share of its memory and CPUs), and settings and secrets left in the package folder; a docker
+for the container's share of its memory and CPUs), and settings and secrets left in the package folder; with the team
+dashboard published and priority requests on, it shows the look of rkmon web-host install at the web host, run as the
+writer for the file it checks, once this host has the volume of the writer's logins and not under --dry-run; a docker
 question takes none of your input. The confirm refuses a template, a file in the package, a file in an earlier layout, a
 file that holds a secret's value (the value never shown) and what a check fails, and records the settings it confirms in
 this folder's records, writing nothing else; it asks no container before this folder's own exists. After the first start
@@ -43,15 +45,18 @@ from deploy_path_fixture import (  # noqa: E402
 )
 from rendered import finished, one_line, rewrapped  # noqa: E402
 from rkmon_lib import (  # noqa: E402
+    checks,
     claude_env_shape,
     container_layout,
     deliver,
     deploy_plan,
     deployment,
     file_types,
+    host_guard,
     image,
     records,
     settings_file,
+    web_host_install,
 )
 
 
@@ -1628,6 +1633,113 @@ class TestConfirm(DeployPathCase):
         self.assertEqual(rc, 4, out + err)
         self.assertIn('"two" is not a number', out)
         self.assertNotRegex(out, r"(?m)^  [A-Z]+  ports?: ")
+
+    def test_the_check_looks_at_the_web_host_through_the_writer(self):
+        """With the team dashboard published and priority requests on, the check shows the look of rkmon web-host
+        install at the web host, which changes nothing there: rk web-host-install --look as the writer, the web host's
+        key's one keeper, in a one-off container of the image the checked file names, handed the layer that file makes
+        (the variable's name alone on docker's command line, its value in docker's environment and in no output), so
+        that it looks where the file says before you confirm it; its row a FAIL for something in the install's way
+        that is not this deployment's, with the two ways forward. Under --dry-run, and before this host has the volume
+        of the writer's logins, a SKIP that says why, and no one-off container; with priority requests off, no row.
+        """
+        name = container_layout.HANDED_LAYER_VARIABLE
+        team = {
+            **PUBLISHED,
+            "public_url": "http://dashboards.example.com:8080/",
+            "priority_requests": {"enabled": True},
+        }
+        self.write_settings(features={"dashboards": {"team": team}})
+        self.confirmed()
+        # the file checked names another web host than the one confirmed: the look is the file's
+        moved = {
+            **team,
+            "publish": {**PUBLISHED["publish"], "web_host": "web2.example.com"},
+        }
+        self.write_settings(features={"dashboards": {"team": moved}})
+        doc = settings_file.read(self.settings, file_types.DEPLOY)
+        made = deploy_plan.plan(
+            doc,
+            image.package_version(self.pkg),
+            image.code_sha256(self.pkg),
+            deploy_plan.Host(os.getuid(), os.getgid(), ""),
+        )
+        layer = deliver.texts(made)[2]
+        self.assertIn("web2.example.com", layer)
+        said = (
+            "web2.example.com: port 8080 is held by PID 4242 (python3 -m http.server 8080), which is not this "
+            "deployment's request service"
+        )
+        row = checks.Check(
+            web_host_install.ROW,
+            "FAIL",
+            said,
+            host_guard.web_host_fix({"RKMON_WRAPPER": self.w}),
+        )
+        look = (
+            rf"^compose run --rm -T -e {name} -e RKMON_WRAPPER=\S+ -e RKMON_AS=rkwrite rkmon rk web-host-install "
+            "--look$"
+        )
+        here = [
+            [r"^version", "29.0.0", 0],
+            [r"compose version", "2.40.0", 0],
+            [r"DockerRootDir", str(self.d), 0],
+            [r"image inspect", GOOD, 0],
+        ]
+        looked = [
+            [look, json.dumps([checks.check_to_json(row)]), 0, {name: layer}],
+            [r"rk web-host-install", "not handed the checked file's layer", 9],
+        ]
+        self.answer([*here, *deploy_folder.secrets_volumes(True), *looked])
+        rc, out, err = self.rkmon("check", "--settings", str(self.settings))
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(
+            f"FAIL team dashboard's web host: {said} fix: agree with its owners to share it, or set another web "
+            f"host, port or site folder in your deploy settings file, then {self.w} confirm and {self.w} apply "
+            '(README.md, "What the package puts on each host")',
+            one_line(out),
+        )
+        (run,) = [c for c in self.calls() if "web-host-install" in c]
+        self.assertIn(
+            f"\tcompose run --rm -T -e {name} -e RKMON_WRAPPER={self.w} -e RKMON_AS=rkwrite rkmon rk "
+            "web-host-install --look",
+            run,
+        )
+        self.assertNotIn(layer, out + err + run)
+        # under --dry-run, and before the volume of the writer's logins: a SKIP, and no one-off container
+        for typed, volumes, found in (
+            (
+                ("--dry-run",),
+                True,
+                "SKIP team dashboard's web host: not looked at: the web host is looked at through a one-off "
+                "container, which --dry-run does not start: looked at when you run the command without --dry-run",
+            ),
+            (
+                (),
+                False,
+                "SKIP team dashboard's web host: not looked at yet: web_host_ssh_key is not set "
+                f"({self.w} secret web_host_ssh_key, and give an SSH private key: the whole key file, from its BEGIN "
+                "line to its END line)",
+            ),
+        ):
+            with self.subTest(typed=typed, volumes=volumes):
+                self.log.unlink(missing_ok=True)
+                self.answer([*here, *deploy_folder.secrets_volumes(volumes), *looked])
+                rc, out, err = self.rkmon(
+                    *typed, "check", "--settings", str(self.settings)
+                )
+                self.assertIn(found, one_line(out))
+                self.assertEqual(
+                    [c for c in self.calls() if "web-host-install" in c], []
+                )
+        # priority requests off: the web host needs no service, and nothing looks at what serves its port
+        off = {**moved, "priority_requests": {"enabled": False}}
+        self.write_settings(features={"dashboards": {"team": off}})
+        self.log.unlink(missing_ok=True)
+        self.answer([*here, *deploy_folder.secrets_volumes(True), *looked])
+        rc, out, err = self.rkmon("check", "--settings", str(self.settings))
+        self.assertNotIn("team dashboard's web host", out)
+        self.assertEqual([c for c in self.calls() if "web-host-install" in c], [])
 
     def test_the_check_without_docker_is_an_earlier_step(self):
         """docker that does not answer, or its compose missing, is a prerequisite: FAILED with exit 3, the command

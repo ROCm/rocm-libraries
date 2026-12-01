@@ -4,7 +4,8 @@
 tests/deploy_path_fixture.py sets it up. The image step loads the image and refuses one that does not suit the settings
 or this network's TLS, setting nothing up; the image a load brings is the one checked, and one of another tag than your
 confirmed settings name is a settings change. The image's own code is read from a one-off container of it with no
-network and no mount. Each image command ends with one outcome line.
+network and no mount. A load or a pull never moves an image tag another deployment's container uses (check 15). Each
+image command ends with one outcome line.
 """
 
 import pathlib
@@ -447,6 +448,258 @@ class TestImage(DeployPathCase):
                 rc, out, err = self.rkmon("next")
                 self.assertIn(rewrapped(f"next: {then}"), out)
 
+    def test_a_load_never_moves_a_tag_another_deployments_container_uses(self):
+        """Check 15's image tags, in the load: while another deployment's container on this host uses an image tag, the
+        file's tags are read first. One that is here, which the file would give another image, refuses: REFUSED,
+        exit 4, under --dry-run too, docker load not run, its fix naming a tag of its own, then the confirm, or the
+        agreement of that deployment's owner, then the README section of what the package puts on each host. A file
+        of the image the tag names loads, as docker's own image store gives it its ID (the configuration's digest) or
+        as containerd's does (index.json's digest). A file whose tags cannot be read refuses then too; with no other
+        deployment's container, it is not read and loads."""
+        self.confirmed()
+        ref = "rocke-monitor:rkmon-test"
+        a, b, c = ("sha256:" + x * 64 for x in "abc")
+        img = self.home / "img.tar.gz"
+        good = [
+            *deploy_folder.secrets_volumes(False),
+            [r"^load -i", f"Loaded image: {ref}", 0],
+            [r"image inspect", GOOD, 0],
+            [r"--entrypoint python3", "TLS ok", 0],
+        ]
+        shared = [*deploy_folder.other_deployment(ref), deploy_folder.image_id(ref, a)]
+        self.answer(shared + good)
+        deploy_folder.image_file(img, {ref: b})
+        for dry in ((), ("--dry-run",)):
+            with self.subTest(dry=dry):
+                self.log.unlink(missing_ok=True)
+                rc, out, err = self.rkmon(*dry, "image", "load", str(img))
+                self.assertEqual((rc, err), (4, ""), out)
+                self.assertIn(
+                    f"reading the image tags ~/img.tar.gz gives, to compare them with those other deployments' "
+                    f"containers on this host use FAIL image tag: {ref} is an image tag that another deployment's "
+                    "container on this host uses; ~/img.tar.gz would give it another image fix: load an image file "
+                    "of a tag of its own (image.tag in the build settings: QUICK_BUILD_GUIDE.md), and set image.tag "
+                    f"in ~/rkmon-deploy.yaml to that tag, then {self.w} confirm; or agree with the owner of that "
+                    'deployment how to share it (README.md, "What the package puts on each host")',
+                    one_line(out),
+                )
+                self.assertIn(
+                    "\n"
+                    + finished(
+                        f"REFUSED: the image tag {ref} is another deployment's; nothing changed (fix each FAIL "
+                        "above)"
+                    )
+                    + "next: ",
+                    out,
+                )
+                self.assertEqual(
+                    [c for c in self.docker_calls() if c.startswith("load ")], []
+                )
+        # The image the tag names: docker's own image store's ID, then containerd's.
+        for configs, indexed, here in (({ref: a}, None, a), ({ref: b}, {ref: c}, c)):
+            with self.subTest(here=here[7:9]):
+                deploy_folder.image_file(img, configs, indexed)
+                self.answer(
+                    [
+                        *deploy_folder.other_deployment(ref),
+                        deploy_folder.image_id(ref, here),
+                    ]
+                    + good
+                )
+                rc, out, err = self.rkmon("image", "load", str(img))
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn(f"\nLOADED {ref}\n", out)
+        # A file whose tags cannot be read: refused while another deployment's container uses a tag, else loaded.
+        img.write_text("x")
+        self.answer(shared + good)
+        rc, out, err = self.rkmon("image", "load", str(img))
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(
+            "FAIL the image's file: the tags ~/img.tar.gz gives are not known, as it cannot be read as an image file "
+            f"(a tar, as docker save writes it, or a tar compressed with gzip, bzip2 or xz) fix: {self.w} image "
+            "load IMAGE_FILE, IMAGE_FILE being the image's file the build path saved (QUICK_BUILD_GUIDE.md), or "
+            'load this one on a host with no other deployment on it (README.md, "What the package puts on each '
+            'host")',
+            one_line(out),
+        )
+        self.assertIn(
+            "\n"
+            + finished(
+                "REFUSED: whether the load would move an image tag another deployment's container uses is unknown; "
+                "nothing changed (fix each FAIL above)"
+            )
+            + "next: ",
+            out,
+        )
+        self.answer(good)
+        rc, out, err = self.rkmon("image", "load", str(img))
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("reading the image tags", out)
+
+    def test_a_pull_never_moves_a_tag_another_deployments_container_uses(self):
+        """Check 15's image tags, in the pull. The registry's tag the pull makes and then removes, while it is here and
+        another deployment's container uses it: REFUSED, exit 4, under --dry-run too, before anything is pulled, its
+        fix naming a tag of its own, then the confirm, or the agreement of that deployment's owner. The deployment's
+        tag, while another deployment's container uses it: the registry's image is pulled under the registry's tag
+        alone, then compared; another image refuses so, the registry's tag removed and the deployment's tag not
+        moved; the same image goes on. --dry-run says it compares then."""
+        self.write_settings(registry="registry.example.com/team")
+        self.confirmed()
+        ref = "rocke-monitor:rkmon-test"
+        remote = f"registry.example.com/team/{ref}"
+        a, b = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        fix = (
+            f"set image.tag in ~/rkmon-deploy.yaml to a tag of its own, which the registry has, then run {self.w} "
+            'confirm; or agree with the owner of that deployment how to share it (README.md, "What the package '
+            'puts on each host")'
+        )
+        self.answer(
+            [*deploy_folder.other_deployment(remote), deploy_folder.image_id(remote, b)]
+        )
+        for dry in ((), ("--dry-run",)):
+            with self.subTest(dry=dry):
+                self.log.unlink(missing_ok=True)
+                rc, out, err = self.rkmon(*dry, "image", "pull")
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn(
+                    f"FAIL image tag: {remote} is an image tag that another deployment's container on this host "
+                    f"uses; the pull would give it the registry's image, then take it away fix: {fix}",
+                    one_line(out),
+                )
+                self.assertIn(
+                    "\n"
+                    + finished(
+                        f"REFUSED: the image tag {remote} is another deployment's; nothing changed (fix each "
+                        "FAIL above)"
+                    )
+                    + "next: ",
+                    out,
+                )
+                self.assertEqual(
+                    [c for c in self.docker_calls() if c.startswith("pull ")], []
+                )
+        # The deployment's own tag, which another deployment's container uses: the registry's image is another.
+        good = [
+            [r"image inspect", GOOD, 0],
+            [r"--entrypoint python3", "TLS ok", 0],
+            *deploy_folder.secrets_volumes(False),
+        ]
+        shared = [*deploy_folder.other_deployment(ref), deploy_folder.image_id(ref, a)]
+        self.answer(shared + [deploy_folder.image_id(remote, b)] + good)
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.rkmon("image", "pull")
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(
+            f"FAIL image tag: {ref} is an image tag that another deployment's container on this host uses; the "
+            f"registry's image of it is another, which the pull would give it fix: {fix}",
+            one_line(out),
+        )
+        moved = [
+            c
+            for c in self.docker_calls()
+            if c.startswith(("pull ", "tag ", "image rm "))
+        ]
+        self.assertEqual(moved, [f"pull {remote}", f"image rm {remote}"])
+        # The same image: the pull goes on.
+        self.answer(shared + [deploy_folder.image_id(remote, a)] + good)
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.rkmon("image", "pull")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"\nPULLED {ref}\n", out)
+        moved = [
+            c
+            for c in self.docker_calls()
+            if c.startswith(("pull ", "tag ", "image rm "))
+        ]
+        self.assertEqual(
+            moved, [f"pull {remote}", f"tag {remote} {ref}", f"image rm {remote}"]
+        )
+        # --dry-run cannot compare: it says the pull compares, and pulls nothing.
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.rkmon("--dry-run", "image", "pull")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(
+            f"{ref} is an image tag that another deployment's container on this host uses: the pull goes on only "
+            "when the registry's image of it is the one it names here, or, while it is not here, the one that "
+            "container runs",
+            one_line(out),
+        )
+        self.assertEqual([c for c in self.docker_calls() if c.startswith("pull ")], [])
+
+    def test_a_tag_in_use_that_is_not_here_gets_only_the_image_its_container_runs(self):
+        """Check 15's image tags, for a tag another deployment's container was made from that names no image on this
+        host: docker compose would make that container from it again, so a load or a pull goes on only with the image
+        that container runs. Another image refuses: the load before docker load runs; the pull once it shows the
+        registry's image, the registry's tag removed again and the deployment's tag not made. An image docker gives
+        no ID of is never the one that container runs.
+        """
+        self.write_settings(registry="registry.example.com/team")
+        self.confirmed()
+        ref = "rocke-monitor:rkmon-test"
+        remote = f"registry.example.com/team/{ref}"
+        a, b = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+        img = self.home / "img.tar.gz"
+        theirs = [
+            *deploy_folder.other_deployment(ref, runs={ref: a}),
+            deploy_folder.no_image(ref),
+        ]
+        good = [
+            *deploy_folder.secrets_volumes(False),
+            [r"^load -i", f"Loaded image: {ref}", 0],
+            [r"image inspect", GOOD, 0],
+            [r"--entrypoint python3", "TLS ok", 0],
+        ]
+        self.answer(theirs + good)
+        deploy_folder.image_file(img, {ref: b})
+        rc, out, err = self.rkmon("image", "load", str(img))
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(
+            f"FAIL image tag: {ref} is an image tag that another deployment's container on this host uses; "
+            "~/img.tar.gz would give it another image fix: ",
+            one_line(out),
+        )
+        self.assertEqual([c for c in self.docker_calls() if c.startswith("load ")], [])
+        deploy_folder.image_file(img, {ref: a})
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.rkmon("image", "load", str(img))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"\nLOADED {ref}\n", out)
+        # The pull: the registry's image is another; neither it nor that container's is known; it is the one that
+        # container runs.
+        refused = [f"pull {remote}", f"image rm {remote}"]
+        for runs, registry, rc_, moved in (
+            (a, b, 4, refused),
+            ("", "", 4, refused),
+            (a, a, 0, [f"pull {remote}", f"tag {remote} {ref}", f"image rm {remote}"]),
+        ):
+            with self.subTest(runs=runs[7:9], registry=registry[7:9]):
+                self.answer(
+                    [
+                        *deploy_folder.other_deployment(ref, runs={ref: runs}),
+                        deploy_folder.no_image(ref),
+                        deploy_folder.image_id(remote, registry),
+                    ]
+                    + good
+                )
+                self.log.unlink(missing_ok=True)
+                rc, out, err = self.rkmon("image", "pull")
+                self.assertEqual(rc, rc_, out + err)
+                calls = self.docker_calls()
+                self.assertEqual(
+                    [c for c in calls if c.startswith(("pull ", "tag ", "image rm "))],
+                    moved,
+                )
+        self.assertIn(f"\nPULLED {ref}\n", out)
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.rkmon("--dry-run", "image", "pull")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(
+            f"{ref} is an image tag that another deployment's container on this host uses: the pull goes on only "
+            "when the registry's image of it is the one it names here, or, while it is not here, the one that "
+            "container runs",
+            one_line(out),
+        )
+
     def test_each_image_command_ends_with_one_outcome(self):
         """Deploy step 4's other outcomes: a load before any confirm is LOADED, then the state's next line;
         a pull or a check then is the state's refusal, exit 3; a pull with no registry is REFUSED, exit 4, its fix
@@ -499,7 +752,7 @@ class TestImage(DeployPathCase):
             ),
             out,
         )
-        self.assertFalse(any(c.startswith("pull") for c in self.calls()))
+        self.assertEqual([c for c in self.docker_calls() if c.startswith("pull ")], [])
         # docker load fails: ERROR, and the command again.
         self.answer([[r"^load -i", "", 1]])
         rc, out, err = self.rkmon("image", "load", str(image_file))
@@ -543,10 +796,7 @@ class TestImage(DeployPathCase):
             ),
             out,
         )
-        self.assertFalse(
-            any(c.startswith("load") for c in self.calls()),
-            self.calls(),
-        )
+        self.assertEqual([c for c in self.docker_calls() if c.startswith("load ")], [])
         # A registry, confirmed, and docker pull fails: ERROR, and the command again.
         self.write_settings(registry="registry.example.com/team")
         self.confirmed()
@@ -578,7 +828,7 @@ class TestImage(DeployPathCase):
             ),
             out,
         )
-        self.assertFalse(any(c.startswith("pull") for c in self.calls()), self.calls())
+        self.assertEqual([c for c in self.docker_calls() if c.startswith("pull ")], [])
 
     def test_the_image_s_own_code_is_read_with_no_network_and_no_mount(self):
         """The image row reads the image's own code from a one-off container of it with no network, under

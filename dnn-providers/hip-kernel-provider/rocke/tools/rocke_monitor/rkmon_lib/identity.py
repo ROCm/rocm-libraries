@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Whose container a name belongs to, and whose a volume is (check 15). It sits under every docker
-call: on OTHER, a command refuses (state 1), and a probe answers "unknown".
+"""Whose container a name belongs to, whose a volume is, and which image tags other deployments use (check 15). It sits
+under every docker call: on OTHER, a command refuses (state 1), and a probe answers "unknown".
 
 - NONE, OURS, OTHER: the three answers.
 - `identity(project, here, answers)`: `project` is the compose project, which is `container.name`; `here` is the folder
@@ -17,8 +17,20 @@ call: on OTHER, a command refuses (state 1), and a probe answers "unknown".
   another folder; a container of no compose project is passed over. OURS otherwise: a volume has no folder's
   label, so one that no other deployment's container mounts reads as this deployment's, one a removed deployment
   left behind included.
+- `tags_in_use(project, here, details) -> dict`: the image tags other deployments' containers use, each container of
+  another compose project or of `project` from another folder, as `volume_owner` tells them: its Config.Image, the
+  name and tag it was made from, which docker compose makes it from again, with whatever image that tag names then.
+  Each tag maps to the set of images those containers run (their Image: the image's ID, in the form of the store
+  that keeps it; "" for a container docker gives none of). `details` are containers as docker container inspect
+  gives them, or as DETAILS gives their ID, the image they run, that tag and their labels alone, as `rows` reads
+  them; the deployment's own containers, and those of no compose project, are passed over.
 - `question(project)`: docker's arguments that ask for those answers: every container of the compose project
   `project`, running or not, one JSON object on each line (`docker ps --all --filter ... --format '{{json .}}'`).
+  `tags_question()`: the same for every container of a compose project, each with its whole ID; then
+  `details_question(project, here, answers)`: docker's arguments that ask for the details `tags_in_use` reads, of
+  each other deployment's container among those `answers`, one JSON object on each line as the template DETAILS
+  makes it: its ID, the image it runs, the tag it was made from and its labels, and nothing else of it (never its
+  environment); () when there is none.
 - `exact_name(name)`: the value of docker's name filter (`--filter name=...`) that lists the object named `name`
   alone: docker reads that filter as a pattern that may match any part of a name, so it is anchored at both ends, and
   each character a pattern reads as more than itself is escaped.
@@ -53,6 +65,11 @@ JSON_START = re.compile(r"^[ \t]*[\[{]", re.M)
 UNREADABLE = (
     "docker's answer about its containers is neither JSON lines nor one JSON value, "
     "so whose they are is unknown"
+)
+# docker container inspect's template for what tags_in_use reads of a container, as one JSON object
+DETAILS = (
+    '{"Id":{{json .Id}},"Image":{{json .Image}},"Config":{"Image":{{json .Config.Image}},'
+    '"Labels":{{json .Config.Labels}}}}'
 )
 
 
@@ -130,9 +147,48 @@ def question(project: str) -> tuple:
     )
 
 
+def tags_question() -> tuple:
+    """docker's arguments that ask for every container of a compose project: see the module's docstring."""
+    return (
+        "ps",
+        "--all",
+        "--no-trunc",
+        "--filter",
+        f"label={PROJECT}",
+        "--format",
+        "{{json .}}",
+    )
+
+
+def details_question(project: str, here: str, answers) -> tuple:
+    """docker's arguments that ask for the details of each other deployment's container among ANSWERS: see the
+    module's docstring."""
+    ids = sorted(
+        {
+            str(r["ID"])
+            for r in rows(answers)
+            if r.get("ID") and _another_deployments(project, here, r)
+        }
+    )
+    return ("container", "inspect", "--format", DETAILS, *ids) if ids else ()
+
+
 def exact_name(name: str) -> str:
     """The value of docker's name filter that lists NAME alone: see the module's docstring."""
     return "^" + re.sub(r"([\\.+*?()|\[\]{}^$])", r"\\\1", name) + "$"
+
+
+def _another_deployments(project: str, here: str, row: dict) -> bool:
+    """Whether ROW is another deployment's container: of another compose project than PROJECT, or of PROJECT from
+    another folder than HERE, or from no known folder; a container of no compose project is no
+    deployment's."""
+    ls = labels(row)
+    theirs = ls.get(PROJECT)
+    return bool(theirs) and not (
+        theirs == project
+        and ls.get(WORKING_FOLDER)
+        and _same_folder(ls[WORKING_FOLDER], here)
+    )
 
 
 def volume_owner(project: str, here: str, volume, users) -> str:
@@ -142,15 +198,23 @@ def volume_owner(project: str, here: str, volume, users) -> str:
     made_by = labels(volume).get(PROJECT)
     if made_by and made_by != project:
         return OTHER
-    for ls in (labels(r) for r in rows(users)):
-        theirs = ls.get(PROJECT)
-        if theirs and not (
-            theirs == project
-            and ls.get(WORKING_FOLDER)
-            and _same_folder(ls[WORKING_FOLDER], here)
-        ):
-            return OTHER
+    if any(_another_deployments(project, here, r) for r in rows(users)):
+        return OTHER
     return OURS
+
+
+def tags_in_use(project: str, here: str, details) -> dict:
+    """The image tags other deployments' containers use, each with the images they run: see the module's docstring."""
+    out = {}
+    for r in rows(details):
+        config = r.get("Config")
+        made_from = config.get("Image") if isinstance(config, dict) else None
+        if made_from and _another_deployments(project, here, r):
+            runs = r.get("Image")
+            out.setdefault(str(made_from), set()).add(
+                runs if isinstance(runs, str) else ""
+            )
+    return out
 
 
 def identity(project: str, here: str, answers) -> str:

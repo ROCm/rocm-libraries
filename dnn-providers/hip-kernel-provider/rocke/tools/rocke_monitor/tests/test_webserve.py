@@ -8,9 +8,11 @@ from the same code: neither carries a secret, and only the local one contacts 12
 """
 
 import base64
+import errno
 import fcntl
 import http.client
 import json
+import os
 import pathlib
 import re
 import sys
@@ -27,10 +29,16 @@ import guard_labels  # noqa: E402
 from rkmon_lib import (  # noqa: E402
     config,
     file_types,
+    host_guard,
+    paths,
     priority,
+    private_files,
     queue,
+    registry,
     report,
+    secrets_registry,
     settings_file,
+    state_store,
     webdash,
     webserve,
 )
@@ -492,7 +500,7 @@ class TestRequests(Base):
         access = webserve.access_info(
             admin_cfg(access_token_file=f"{self.tmp.name}/none"), PORT, {}
         )
-        self.assertEqual(access["token"], "")
+        self.assertEqual(access["token"](), "")
         for given in (access, None):
             self.assertEqual(
                 webserve.answer(
@@ -774,6 +782,150 @@ class TestServer(Base):
             srv.server_close()
             t.join(5)
         self.assertEqual(sorted(self.store.load()["user_priority"]), ["7"])
+
+
+class TestANewToken(Base):
+    """Each request takes the token its file holds then (webserve.AccessToken): `rkmon secret admin_access_token` sets a
+    new one while the service runs, and the next request takes it, with no restart, the old one refused from then on;
+    while the file is gone, or breaks a rule since, every request is refused; and the file is read again only once it
+    changes."""
+
+    # Invented values, built at run time. NEW has a length of its own: the change shows in the file's size too,
+    # whatever the grain of the clock its times keep.
+    OLD = "invented-" + "old-access-token-0123456789"
+    NEW = "invented-" + "new-access-token-0123456789-abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.file = pathlib.Path(self.tmp.name) / "secrets" / "admin_access_token"
+        self.set(self.OLD)
+        self.cfg = admin_cfg(access_token_file=str(self.file))
+        # Made once, as `rk serve` makes it.
+        self.access = webserve.access_info(self.cfg, PORT, {})
+
+    def set(self, token: str) -> None:
+        """TOKEN into the token's file as rk secret-set writes it: a new file renamed onto it (private_files.write)."""
+        private_files.write(
+            self.file,
+            token + "\n",
+            paths.PACKAGE,
+            replace=True,
+            retry=secrets_registry.retry(),
+        )
+
+    def ping(self, token: str) -> int:
+        """The status of a ping that carries TOKEN, answered with the same access object every time."""
+        h = hdrs(Authorization=basic(token))
+        return webserve.answer(
+            self.cfg, self.store, "GET", "/ping", h, b"", PORT, self.access
+        )[0]
+
+    def test_a_new_token_counts_from_the_next_request_with_no_restart(self):
+        """A running service: the old token passes and the new one does not; once the file holds the new one, the next
+        request takes it and the old one is refused, the same service still running."""
+        srv = webserve.Server(self.cfg, self.store, 0)
+        port = srv.server_address[1]
+        srv.access = webserve.access_info(self.cfg, srv.ports, {})
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        own = f"http://127.0.0.1:{port}"
+
+        def ping(token: str) -> int:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                h = hdrs(
+                    Origin=own, Host=f"127.0.0.1:{port}", Authorization=basic(token)
+                )
+                c.request("GET", "/ping", headers=h)
+                r = c.getresponse()
+                r.read()
+            finally:
+                c.close()
+            return r.status
+
+        try:
+            with mock.patch.object(sys, "stderr"):  # the service's request log
+                self.assertEqual([ping(self.OLD), ping(self.NEW)], [200, 401])
+                self.set(self.NEW)
+                self.assertEqual([ping(self.NEW), ping(self.OLD)], [200, 401])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(5)
+
+    def test_a_removed_file_refuses_every_request(self):
+        self.assertEqual(self.ping(self.OLD), 200)
+        self.file.unlink()
+        self.assertEqual([self.ping(t) for t in (self.OLD, self.NEW, "")], [401] * 3)
+        self.set(self.NEW)  # set again: the next request takes it
+        self.assertEqual([self.ping(self.NEW), self.ping(self.OLD)], [200, 401])
+
+    def test_each_read_keeps_every_rule_of_the_token_s_file(self):
+        """Read again, the file keeps every rule of a private file (webserve._token): emptied, it is no token; put back
+        as a link, it is not followed, whatever the file it points to holds; written so that others may read it, it is
+        set to 600 and read."""
+        self.assertEqual(self.ping(self.OLD), 200)
+        self.file.write_text("\n", encoding="utf-8")
+        self.assertEqual(self.ping(self.OLD), 401)
+        elsewhere = self.file.with_name("elsewhere")
+        elsewhere.write_text(self.NEW + "\n", encoding="utf-8")
+        elsewhere.chmod(0o600)
+        self.file.unlink()
+        self.file.symlink_to(elsewhere)
+        self.assertEqual([self.ping(self.NEW), self.ping(self.OLD)], [401, 401])
+        self.file.unlink()
+        self.set(self.NEW)
+        self.file.chmod(0o644)
+        self.assertEqual(self.ping(self.NEW), 200)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+
+    def test_a_change_of_its_permissions_alone_is_seen(self):
+        """Made readable by others, its content unchanged, the file is read again at the next request, and set to 600
+        first, as each read of it does."""
+        self.assertEqual(self.ping(self.OLD), 200)
+        self.file.chmod(0o644)
+        self.assertEqual(self.ping(self.OLD), 200)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_file_made_unreadable_refuses_every_request(self):
+        """The token's folder made unreadable: no token, so every request is refused, until it is readable again."""
+        self.assertEqual(self.ping(self.OLD), 200)
+        folder = self.file.parent
+        folder.chmod(0o000)
+        try:
+            self.assertEqual(self.ping(self.OLD), 401)
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(self.ping(self.OLD), 200)
+
+    def test_a_read_that_fails_is_tried_again_at_the_next_request(self):
+        """The changed file's read fails (too many open files): that request is refused, and so is each one while the
+        read fails, the old token too; the next request after it reads the file again and takes the new token.
+        """
+        self.assertEqual(self.ping(self.OLD), 200)
+        self.set(self.NEW)
+        real_open = os.open
+
+        def failing_open(path, flags, *args, **kwargs):
+            """os.open, but the token's file cannot be opened."""
+            if pathlib.Path(path) == self.file:
+                raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(os, "open", failing_open):
+            self.assertEqual([self.ping(self.NEW), self.ping(self.OLD)], [401, 401])
+        self.assertEqual([self.ping(self.NEW), self.ping(self.OLD)], [200, 401])
+
+    def test_the_file_is_read_again_only_once_it_changes(self):
+        with mock.patch.object(
+            webserve, "access_token", wraps=webserve.access_token
+        ) as read:
+            self.assertEqual([self.ping(self.OLD) for _ in range(3)], [200] * 3)
+            self.assertEqual(read.call_count, 1)
+            self.set(self.NEW)
+            self.assertEqual([self.ping(self.NEW) for _ in range(3)], [200] * 3)
+            self.assertEqual(read.call_count, 2)
 
 
 class TestContainer(Base):
@@ -1090,9 +1242,11 @@ class TestPageVariants(unittest.TestCase):
             },
         )
         pushed = []
+        # The published copy carries the deployment's mark, made in the monitor's home the first time it goes out.
+        home = pathlib.Path(self.tmp.name) / "monitor-home"
         with mock.patch.object(
             webdash.publish, "html", lambda c, path: pushed.append(path)
-        ):
+        ), mock.patch.dict(os.environ, {"RKMON_HOME": str(home)}):
             path = webdash.write(
                 cfg,
                 self.st,
@@ -1120,6 +1274,9 @@ class TestPageVariants(unittest.TestCase):
             ),
             (0o600, 0o644),
         )
+        self.assertNotIn(host_guard.PAGE_TAG_START, local)
+        mark = registry.get(state_store.read(home), host_guard.KEY)
+        self.assertIn(host_guard.page_tag(mark), published)
         for page in (local, published):
             self.assertNotIn("data-token", page)
             self.assertNotIn(TOKEN, page)

@@ -30,9 +30,11 @@ the configuration's folders before it runs it. On a host the one user is both: n
     (logins.writer_secrets), never a value. SECRETS_PROBE is its JSON form, which `kept` reads.
   - `rk secret-set NAME [--remove]` for a secret the writer keeps (a login aside: `rkmon login NAME`): the value on
     stdin into its file in the writer's volume, or that file removed.
-  - WEB_HOST_INSTALL: `rk web-host-install`, the request service installed on the team dashboard's web host
-    (rkmon_lib/web_host_install.py install), over the web host's key. Its words name no host, login or path: the
-    writer reads them from the settings it runs on.
+  - WEB_HOST_INSTALL: `rk web-host-install [--replace-older|--look]`, the request service installed on the team
+    dashboard's web host (rkmon_lib/web_host_install.py install), over the web host's key. Its words name no host,
+    login or path: the writer reads them from the settings it runs on; its option, one at most, is the owner's ask that
+    it replace an older package's service for the page (web_host_install.REPLACE_OLDER), or the install's look alone,
+    which changes nothing (web_host_install.LOOK: rkmon check asks it).
 - COMMANDS: each of them, by its name. FROM_HOST: those only the host asks for, as the writer itself (`rkmon secret
   NAME` and `rkmon web-host install` run them through the container's entry point), never through sudo: the monitor's
   user is the Claude session's too. FILE_ARGS: those whose arguments rkmon_lib/writer_run.py reads as file names. No
@@ -430,10 +432,14 @@ def refused(argv: list[str]) -> str:
         )
     if cmd == SECRET_SET:
         return _secret_set(words)
-    if cmd == WEB_HOST_INSTALL and words:
+    if cmd == WEB_HOST_INSTALL:
+        from .web_host_install import LOOK, REPLACE_OLDER
+
+        if words in ([], [REPLACE_OLDER], [LOOK]):
+            return ""
         return (
-            f"it runs `rk {WEB_HOST_INSTALL}` only: it reads the web host, its login and its paths from the settings "
-            "it runs on"
+            f"it runs `rk {WEB_HOST_INSTALL} [{REPLACE_OLDER}|{LOOK}]` only: it reads the web host, its login and its "
+            "paths from the settings it runs on"
         )
     if cmd in COMMANDS:
         return ""
@@ -443,8 +449,13 @@ def refused(argv: list[str]) -> str:
 def from_host(argv: list[str]) -> str:
     """rk ARGV, a FROM_HOST command, is asked for from the host only: the words, with the host's command."""
     if argv and argv[0] == WEB_HOST_INSTALL:
-        from .web_host_install import wrapper_command
+        from .web_host_install import LOOK, wrapper_command
 
+        if LOOK in argv[1:]:
+            from .checks import Command
+            from .doctor import wrapper_name
+
+            return f"the web host is looked at from the host only: {Command((wrapper_name(), 'check'))}"
         return f"the request service is installed on the web host from the host only: {wrapper_command()}"
     names = [w for w in argv[1:] if not w.startswith("-")]
     return set_from_host(names[0] if names else "NAME")

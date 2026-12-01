@@ -33,8 +33,9 @@ every field the project requires, each in a form the project takes.
   they come (Server's "values", Cloud's "issueTypes" and "fields"), page by page, None where the read gave nothing;
   ASK(path) reads PATH with the login. No ticket is made.
 - `checked(cfg, where, run, login, wrapper, login_possible, again) -> Checked`: check 6 with its read, for
-  `rkmon check`, `rkmon confirm` and rk doctor, over the configuration (`settings_of`: the schema's x-internal): its
-  rows, the fields its question asks for (`offered`), and its rows for another configuration from the lists in hand.
+  `rkmon check`, `rkmon confirm` and rk doctor, over the configuration (`settings_of`: the schema's x-internal, each
+  value read back as the deploy settings file gives it, the components a list): its rows, the fields its question
+  asks for (`offered`), and its rows for another configuration from the lists in hand.
   RUN(words) runs the atlassian CLI's `rest` on the configured site (`rest_words`, atlassian.jira_site) with the
   login: through the writer, its one keeper (docker/rkmon writer_read; in the container, atlassian's `_run`).
 - `offer(fields, path, retry, package_dir, answer, say, recheck) -> rows or None`: the question on a terminal, a value
@@ -588,13 +589,17 @@ def read(ask, project: str, setting) -> tuple:
 
 def settings_of(cfg: Mapping) -> dict:
     """SETTINGS for `rows` from the configuration CFG: each setting of features.ticket_creation that feeds a
-    configuration key under `jira` (the deploy settings schema's x-internal: deploy_tree.feeds), by its key, with that
-    key's value."""
+    configuration key under `jira` (the deploy settings schema's x-internal: deploy_tree.feeds), by its key, with the
+    value the deploy settings file gives it, read back from that configuration key's (deploy_tree.file_value): the
+    components as the list of names jira.component's text holds, so `rows` judges each name on its own.
+    """
     from . import deploy_tree
 
     j, head = cfg.get("jira") or {}, SECTION + "."
     return {
-        path[len(head) :]: j.get(internal[len("jira.") :])
+        path[len(head) :]: deploy_tree.file_value(
+            internal, j.get(internal[len("jira.") :])
+        )
         for path, internal in deploy_tree.feeds()
         if path.startswith(head) and internal.startswith("jira.")
     }

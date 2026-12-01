@@ -20,7 +20,13 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.dont_write_bytecode = True
 
 import test_python_floor as floor  # noqa: E402
-from rkmon_lib import checks, deployment, registry, settings_file  # noqa: E402
+from rkmon_lib import (  # noqa: E402
+    checks,
+    deployment,
+    file_types,
+    registry,
+    settings_file,
+)
 from rkmon_lib import ticket_fields as tf  # noqa: E402
 from rkmon_lib import tickets  # noqa: E402
 from rkmon_lib.checks import Added, Check, Described, Edit, Steps  # noqa: E402
@@ -1050,7 +1056,8 @@ class TestOnTheHostsPython(unittest.TestCase):
 
 
 # features.ticket_creation in the configuration (ticket_fields.settings_of), on and in prototype, for project PROJ, on
-# the site SITE, by its address as the deploy settings file gives it.
+# the site SITE, by its address as the deploy settings file gives it. JIRA: the configuration's jira section, the
+# components as one text (deploy_tree's jira.component).
 def config(mode: str = "prototype", **jira) -> dict:
     return {
         "features": {"ticket_creation": {"enabled": True, "mode": mode}},
@@ -1263,7 +1270,7 @@ class TestChecked(unittest.TestCase):
             {META: {"issueTypes": TYPES}, f"{META}/10001": {"fields": FIELDS}}
         )
         got, offered, _rows_for = tf.checked(
-            config(component=["Platform"], labels=["monitor"]),
+            config(component="Platform", labels=["monitor"]),
             DEPLOY,
             reads.run,
             lambda: True,
@@ -1283,7 +1290,7 @@ class TestChecked(unittest.TestCase):
         reads = Reads(
             {META: {"issueTypes": TYPES}, f"{META}/10001": {"fields": FIELDS}}
         )
-        listed = config(component=["Platform"], labels=["monitor"])
+        listed = config(component="Platform", labels=["monitor"])
         found = tf.checked(listed, DEPLOY, reads.run, lambda: True, "x")
         self.assertEqual([r.status for r in found.rows], ["FAIL", "FAIL"])
         given = {"customfield_10010": "Major", "customfield_10020": "Core"}
@@ -1300,7 +1307,8 @@ class TestChecked(unittest.TestCase):
 
     def test_each_setting_from_the_key_its_x_internal_names(self):
         """settings_of gives each setting rows reads the value of the configuration key under `jira` that the deploy
-        settings schema's x-internal names for it."""
+        settings schema's x-internal names for it, as the deploy settings file gives it: the components as the list
+        of names jira.component's text holds."""
         schema = json.loads(
             (ROOT / "schema" / "deploy_settings.schema.json").read_text(
                 encoding="utf-8"
@@ -1318,27 +1326,29 @@ class TestChecked(unittest.TestCase):
             return None
 
         props = find(schema)
-        for key in (
-            "issue_type",
-            "required_fields",
-            "labels",
-            "components",
-            "epic_key",
+        for key, value, want in (
+            ("issue_type", object(), None),
+            ("required_fields", object(), None),
+            ("labels", object(), None),
+            ("components", "Platform, Platform CI", ["Platform", "Platform CI"]),
+            ("epic_key", object(), None),
         ):
             internal = props[key]["x-internal"]
             self.assertTrue(internal.startswith("jira."), key)
-            value = object()
             cfg = {"jira": {internal[len("jira.") :]: value}}
-            self.assertIs(tf.settings_of(cfg)[key], value, key)
+            if want is None:
+                self.assertIs(tf.settings_of(cfg)[key], value, key)
+            else:
+                self.assertEqual(tf.settings_of(cfg)[key], want, key)
         # One home: the schema's x-internal as deploy_tree reads it, no copy of it here.
         from rkmon_lib import deploy_tree
 
         moved = tuple(
-            (path, "jira.tags" if path.endswith(".labels") else internal)
+            (path, "jira.issue_type" if path.endswith(".labels") else internal)
             for path, internal in deploy_tree.feeds()
         )
         with mock.patch.object(deploy_tree, "feeds", return_value=moved):
-            cfg = {"jira": {"tags": ["x"], "labels": ["y"]}}
+            cfg = {"jira": {"issue_type": ["x"], "labels": ["y"]}}
             self.assertEqual(tf.settings_of(cfg)["labels"], ["x"])
 
     def test_rk_doctor_reads_through_the_fake_atlassian_cli_and_files_no_ticket(self):
@@ -1370,7 +1380,7 @@ class TestChecked(unittest.TestCase):
                 atlassian, "status", return_value={"logged_in": True}
             ):
                 got = doctor.ticket_rows(
-                    config(component=["Platform"], labels=["monitor"])
+                    config(component="Platform", labels=["monitor"])
                 )
             calls = [json.loads(x) for x in (base / "log").read_text().splitlines()]
         self.assertEqual([r.name for r in got], ["ticket creation"] * len(got))
@@ -1406,6 +1416,105 @@ class TestChecked(unittest.TestCase):
             [c for r in got for c in r.fix.commands],
             ["rkmon-x confirm", "rkmon-x apply"],
         )
+
+
+class TestTheComponents(unittest.TestCase):
+    """Check 6 over features.ticket_creation.components as the configuration carries them (jira.component, one text:
+    deploy_tree.to_config): each name the list gives is judged on its own, as the filer sends each.
+    """
+
+    def carried(self, components: list) -> dict:
+        """The configuration of a deploy settings file with found-issue tickets on, in prototype, for project PROJ on
+        the site SITE, labels and every other field FIELDS requires set, and COMPONENTS.
+        """
+        from rkmon_lib import deploy_tree
+
+        tickets = {
+            "found_issue_tickets": {"enabled": True},
+            "mode": "prototype",
+            "project_key": PROJ,
+            "components": components,
+            "labels": ["monitor"],
+            "required_fields": {
+                "customfield_10010": "Major",
+                "customfield_10020": "Core",
+            },
+        }
+        site = {"atlassian_cli": {"jira_url": f"https://{SITE}.atlassian.net"}}
+        return deploy_tree.to_config(
+            {"features": {"ticket_creation": tickets}, "integrations": site}
+        )
+
+    def rows(self, cfg: dict) -> list:
+        reads = Reads(
+            {META: {"issueTypes": TYPES}, f"{META}/10001": {"fields": FIELDS}}
+        )
+        return tf.checked(cfg, DEPLOY, reads.run, lambda: True, "x").rows
+
+    def test_two_components_the_project_allows_pass(self):
+        """Both names allowed: the check passes, whether the text has a space after the comma (the carry's) or none (a
+        configuration written by hand)."""
+        cfg = self.carried(["Platform", "Platform CI"])
+        self.assertEqual(cfg["jira"]["component"], "Platform, Platform CI")
+        self.assertEqual(tf.settings_of(cfg)["components"], ["Platform", "Platform CI"])
+        self.assertEqual([r.status for r in self.rows(cfg)], ["PASS"])
+        by_hand = dict(cfg, jira=dict(cfg["jira"], component="Platform,Platform CI"))
+        self.assertEqual([r.status for r in self.rows(by_hand)], ["PASS"])
+
+    def test_one_allowed_and_one_not_the_fail_names_only_the_refused_one(self):
+        """One name allowed and one not: one FAIL, which names only the refused one."""
+        allowed = '"Platform" and "Platform CI"'
+        self.assertEqual(
+            self.rows(self.carried(["Platform", "Web"])),
+            [
+                fail(
+                    'features.ticket_creation.components names "Web", which the project does not allow on a new '
+                    f'"Task"; it allows {allowed}',
+                    Edit(
+                        "features.ticket_creation.components",
+                        DEPLOY,
+                        Described(f"a list of {allowed}"),
+                    ),
+                )
+            ],
+        )
+
+    def test_one_component(self):
+        """One name: a list of one; allowed, the check passes; not allowed, its FAIL names it."""
+        cfg = self.carried(["Platform"])
+        self.assertEqual(cfg["jira"]["component"], "Platform")
+        self.assertEqual(tf.settings_of(cfg)["components"], ["Platform"])
+        self.assertEqual([r.status for r in self.rows(cfg)], ["PASS"])
+        got = self.rows(self.carried(["Web"]))
+        self.assertEqual([r.status for r in got], ["FAIL"])
+        self.assertIn('components names "Web", which', got[0].found)
+
+    def test_a_name_that_holds_a_comma_is_refused_by_the_file_check(self):
+        """A name that holds a comma would read back as two names no one wrote (jira.component is one text, a comma
+        between its names): the deploy settings file's check refuses it, and its fix says the form a name takes; two
+        plain names fit."""
+        key = "features.ticket_creation.components"
+        layout = file_types.DEPLOY.version
+        empty = settings_file.Document(file_types.DEPLOY, layout, {})
+        self.assertTrue(settings_file.fits(empty, key, ["Platform", "Platform CI"]))
+        self.assertFalse(settings_file.fits(empty, key, ["Platform, CI"]))
+        tickets_on = {
+            "found_issue_tickets": {"enabled": True},
+            "components": ["Platform", "Platform, CI"],
+        }
+        doc = settings_file.Document(
+            file_types.DEPLOY, layout, {"features": {"ticket_creation": tickets_on}}
+        )
+        rows = [r for r in settings_file.validate(doc) if r.name.startswith(key)]
+        self.assertEqual(
+            [(r.name, r.status, r.found) for r in rows],
+            [(f"{key}[1]", "FAIL", '"Platform, CI" is not in the form this key takes')],
+        )
+        fix = str(rows[0].fix)
+        self.assertIn(
+            f"set {key}[1] in your deploy settings to a value of this form:", fix
+        )
+        self.assertTrue(fix.endswith(" A name may not hold a comma."), fix)
 
 
 def wrapper() -> tuple:

@@ -88,6 +88,7 @@ from . import (
     answers,
     build_plan,
     container_layout,
+    deploy_tree,
     host_keys,
     program,
     secrets_registry,
@@ -683,11 +684,11 @@ def alert_switches(on: bool) -> dict:
 
 
 def jira_components(value) -> list | None:
-    """jira.component as ticket_creation.components: its text split at commas, each part stripped, a blank part
-    left out; None for a value that is no text."""
+    """jira.component as ticket_creation.components: the names its text lists, as the monitor reads that text
+    (deploy_tree.component_names); None for a value that is no text."""
     if not isinstance(_typed(value), str):
         return None
-    return [part.strip() for part in _text(value).split(",") if part.strip()]
+    return deploy_tree.component_names(_text(value))
 
 
 def same_address(a, b) -> bool:

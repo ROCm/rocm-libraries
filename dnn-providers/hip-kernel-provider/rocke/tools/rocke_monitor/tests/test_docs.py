@@ -1149,8 +1149,8 @@ class TestQuickGuide(unittest.TestCase):
 
 
 class TestWhereThingsLive(unittest.TestCase):
-    """README.md's "Where things live" and its glossary: each place they name is the one the code uses, and their
-    words pass the docs' lints."""
+    """README.md's "Where things live" and its glossary: each place they name is the one the code uses, what the
+    package puts on each host among them, and their words pass the docs' lints."""
 
     def test_the_container_folders_are_the_ones_the_code_uses(self):
         from rkmon_lib import (
@@ -1283,6 +1283,128 @@ class TestWhereThingsLive(unittest.TestCase):
         glossary = table(readme_section("## Glossary and placeholders"))
         self.assertIn(f"`{out}` in the container", glossary["Outputs folder"])
         self.assertIn(f"`{work}` in the container", glossary["Working folder"])
+
+    def test_what_the_package_puts_on_each_host_is_what_the_code_puts_there(self):
+        """README.md's "What the package puts on each host": the rule; on the container host, the container, the
+        network and the volumes as docker compose names them for the compose file and the wrapper's service, the
+        ports, the image's tags and the package folder's files; on the web host, the page, the requests file, the
+        request service with its mark and the copies it keeps, the user service and lingering, as the install and the
+        push name them; the commands that refuse to move an image tag another deployment's container uses. Every
+        refusal of a clash cites the section last in its fix (host_guard.see): the container name's, a busy port's and
+        the web host's two; and the deploy guide's checklist asks for hosts with no clash and links the section in its
+        rows of the container host and of the web host."""
+        import importlib.util
+
+        from rkmon_lib import (
+            deliver,
+            deployment,
+            derived,
+            host_guard,
+            private_files,
+            states,
+            web_host_install,
+        )
+
+        heading = "What the package puts on each host"
+        section = readme_section(f"### {heading}")
+        flat = " ".join(section.split())
+        self.assertIn(
+            "The package changes nothing on a host that it did not put there itself.",
+            flat,
+        )
+        self.assertIn("it refuses and changes nothing", flat)
+        rows = table(section)
+        # the container host, as docker compose names what it makes for the compose file and the wrapper's service
+        wrapper = (ROOT / "docker" / "rkmon").read_text(encoding="utf-8")
+        service = re.search(r'^SERVICE = "([\w-]+)"$', wrapper, re.M).group(1)
+        compose = (ROOT / "docker" / "compose.yaml").read_text(encoding="utf-8")
+        self.assertRegex(compose, rf"(?m)^services:\n  {service}:\n")
+        volumes = re.findall(r"(?m)^  ([\w-]+):", compose.split("\nvolumes:\n", 1)[1])
+        more = ("no", "one", "two", "three", "four", "five", "six")[len(volumes) - 1]
+        self.assertIn(f"`<container.name>-{service}-1`", rows["The container"])
+        self.assertIn(
+            "`<container.name>_default`", rows["The compose project's network"]
+        )
+        self.assertIn(
+            f"`<container.name>_{volumes[0]}` and {more} more", rows["The volumes"]
+        )
+        ports = "[Ports, volumes and docker/.env](#ports-volumes-and-dockerenv)"
+        for name in ("The volumes", "The dashboards' ports"):
+            self.assertIn(ports, rows[name], name)
+        for tag in (
+            "`<image.name>:<image.tag>`",
+            "`<image.registry>/<image.name>:<image.tag>`",
+        ):
+            self.assertIn(tag, rows["The image"], tag)
+        # each command that tags an image refuses to move a tag another deployment's container uses (refuse_tags)
+        shared = next(b for b in flat.split(" - ") if b.startswith("An image tag is"))
+        for command, method in (
+            ("build", "cmd_build"),
+            ("image load", "load_guard"),
+            ("image pull", "cmd_image_pull"),
+            ("image push", "cmd_image_push"),
+        ):
+            self.assertIn(f"`rkmon {command}`", shared, command)
+            body = wrapper.split(f"    def {method}(", 1)[1].split("\n    def ", 1)[0]
+            self.assertIn("self.refuse_tags(", body, method)
+        for name in (
+            deliver.ENV_FILE,
+            deliver.OVERRIDE_FILE,
+            private_files.RECORDS_FOLDER + "/",
+        ):
+            self.assertIn(f"`{name}`", rows["The package folder's own files"], name)
+        # the web host, as the install and the push name what they put there
+        spec = importlib.util.spec_from_file_location(
+            "webhost_remote", web_host_install.REMOTE
+        )
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        page = rows["The team dashboard's page, which carries the mark in its head"]
+        self.assertIn(f"`{derived.PAGE}`", page)
+        self.assertIn(
+            f"each `/` as `{derived.FOLDER_SIGN}`, then `{derived.REQUESTS_SUFFIX}`",
+            rows["With priority requests on, the requests other teams make"],
+        )
+        served = rows["With priority requests on, the request service"]
+        for name in (remote.SERVER, remote.MARK_FILE, remote.SERVER + remote.PREV):
+            self.assertIn(f"`{name}`", served, name)
+        unit = rows["Its user service"]
+        for name in (
+            f"~/.config/systemd/user/{remote.UNIT}",
+            remote.UNIT + remote.PREV,
+        ):
+            self.assertIn(f"`{name}`", unit, name)
+        self.assertEqual(
+            (remote.UNIT, remote.MARK_FILE, remote.SERVER),
+            (
+                web_host_install.UNIT,
+                web_host_install.MARK_FILE,
+                web_host_install.SERVER.name,
+            ),
+        )
+        self.assertTrue(any(r.startswith("Lingering") for r in rows))
+        # every refusal of a clash cites the section, last in its fix
+        self.assertEqual(host_guard.see(), f'(README.md, "{heading}")')
+        busy = deployment.busy_port_checks({}, [("127.0.0.1", 18614)], "~/d.yaml")
+        for fix in (
+            states.name_fix("rkmon", "~/d.yaml"),
+            busy[0].fix,
+            host_guard.web_host_fix({}),
+            host_guard.page_fix({}),
+        ):
+            self.assertTrue(str(fix).endswith(host_guard.see()), str(fix))
+        # the deploy guide's checklist: the row of the container host and the row of the web host link the section
+        guide = (ROOT / "QUICK_DEPLOY_GUIDE.md").read_text(encoding="utf-8")
+        ready = guide.split("\n### Have these ready\n", 1)[1]
+        cells = {
+            line.split("|")[1].strip(): line
+            for line in ready.splitlines()
+            if re.match(r"\| \d+ \|", line)
+        }
+        link = f'[README.md, "{heading}"](README.md#what-the-package-puts-on-each-host)'
+        for row in ("3", "9"):
+            self.assertIn(link, cells[row], row)
+            self.assertIn("with what runs there already", cells[row], row)
 
     def test_the_private_files_are_the_ones_rkmon_checks(self):
         from rkmon_lib import private_files

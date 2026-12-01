@@ -329,7 +329,7 @@ class TestCommittedFiles(unittest.TestCase):
         ):
             self.assertIn(want, skill)
         self.assertIn(
-            "component <JIRA_COMPONENT>; labels <JIRA_LABELS>",
+            "components <JIRA_COMPONENT>; labels <JIRA_LABELS>",
             text("skills/rocke-monitor/rules.md"),
         )
 
@@ -1346,12 +1346,47 @@ class TestJiraPlaceholders(unittest.TestCase):
             ("Bug", fields),
         )
 
+    def test_the_components_as_people_read_them_and_as_the_filer_sends_them(self):
+        """<JIRA_COMPONENT> gives the components with a comma between them, as people read them; <JIRA_COMPONENTS_JSON>
+        gives them as the filer sends them, one {"name"} each (tickets.components_field). Both read "(not set up)"
+        while there are none."""
+        base = pathlib.Path("/w")
+        jira = dict(config.load_defaults()["jira"], component="Platform, Platform CI")
+        mine = agentic.values(a_config(base, jira=jira))
+        self.assertEqual(mine["<JIRA_COMPONENT>"], "Platform, Platform CI")
+        self.assertEqual(
+            json.loads(mine["<JIRA_COMPONENTS_JSON>"]),
+            [{"name": "Platform"}, {"name": "Platform CI"}],
+        )
+        none = agentic.values(a_config(base, jira=dict(jira, component="")))
+        self.assertEqual(
+            (none["<JIRA_COMPONENT>"], none["<JIRA_COMPONENTS_JSON>"]),
+            (agentic.NOT_SET, agentic.NOT_SET),
+        )
+
+    def test_the_labels_as_the_filer_sends_them(self):
+        """<JIRA_LABELS> gives the labels as the filer sends them (tickets.labels_field): one text, a comma and no
+        space between them, so the CLI files each label as it is written; "(not set up)" while there are none.
+        """
+        base = pathlib.Path("/w")
+        jira = dict(config.load_defaults()["jira"], labels=["monitor", "needs-triage"])
+        mine = agentic.values(a_config(base, jira=jira))
+        self.assertEqual(mine["<JIRA_LABELS>"], "monitor,needs-triage")
+        none = agentic.values(a_config(base, jira=dict(jira, labels=[])))
+        self.assertEqual(none["<JIRA_LABELS>"], agentic.NOT_SET)
+
     def test_the_ticket_row_files_with_the_issue_type_and_the_required_fields(self):
-        """The skill rendered with an issue type and a field every ticket must carry: its File a ticket row files the
-        ticket with that type (--type "Bug") and gives the field as JSON."""
+        """The skill rendered with an issue type, two labels, two components and a field every ticket must carry: its
+        File a ticket row files the ticket with that type (--type "Bug"), the labels as the CLI takes them, each
+        component as one of its own, and the field as JSON; its note leaves out the labels and components options
+        while they read (not set up)."""
         fields = {"customfield_1": {"value": "Yes"}}
         jira = dict(
-            config.load_defaults()["jira"], issue_type="Bug", extra_fields=fields
+            config.load_defaults()["jira"],
+            issue_type="Bug",
+            component="Platform, Platform CI",
+            labels=["monitor", "needs-triage"],
+            extra_fields=fields,
         )
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -1365,7 +1400,15 @@ class TestJiraPlaceholders(unittest.TestCase):
         ]
         self.assertEqual(len(rows), 1, rows)
         self.assertIn('--type "Bug"', rows[0])
+        self.assertIn('--labels "monitor,needs-triage"', rows[0])
+        self.assertIn(
+            """'components=[{"name": "Platform"}, {"name": "Platform CI"}]'""", rows[0]
+        )
         self.assertIn(json.dumps(fields, ensure_ascii=False), rows[0])
+        self.assertIn(
+            "(the labels and components options left out while they read (not set up);",
+            rows[0],
+        )
 
 
 class TestServeRow(unittest.TestCase):

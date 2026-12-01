@@ -19,13 +19,21 @@ refused, until `rk start`; a reboot ends it (rkmon_lib/store.py stopped). The Cl
 loop) is stopped from Claude Code: `/rocke-monitor off` ends the loop and runs `rk pause`.
 
 Every outward GitHub write is one `rk` command that keeps the write lock (`write_lock`) from before its first write to
-after its ledger entry; a command whose process descends from the lock's holder goes on under the holder's lock
-(`command_write_lock`: the writer's `rk post` that the monitor's `rk post --premises` runs through sudo). Stop and kill
-take that lock first, waiting a short, bounded time, so no write is cut in half; a write still in flight after the wait
-is left alone to finish (its holder and the processes descended from it are never among those a stop or a kill ends),
-and the lock keeps a new one from starting meanwhile. The processes come from rkmon_lib/procs.py; in the container,
-the PR runners' processes, which this user cannot signal, are stopped by the launcher as each runner
-(rkmon_lib/prcode.py stop_all).
+after its ledger entry, and holds SIGTERM, SIGHUP and Ctrl-C for as long (rkmon.py holds_signals: procs.signals_held):
+one that comes meanwhile ends the command only once its write is recorded. A SIGKILL still ends it where it stands, a
+write it made perhaps with no ledger entry. A command whose process descends from the lock's holder goes on under the
+holder's lock (`command_write_lock`: the writer's `rk post` that the monitor's `rk post --premises` runs through sudo,
+and the rk commands of its AFTER lines). The holder lets the lock go only once what it runs has ended: `rk post
+--premises` holds those signals until the writer's post returns, and waits for each AFTER line, with every process the
+line starts, up to rkmon_lib/premises.py AFTER_S seconds; past that it ends them, the writer's rk too (sudo passes the
+signal on, and the writer's rk acts on it once its write is recorded), and gives them AFTER_END_S seconds more. Two
+limits stay. A SIGKILL of `rk post --premises` lets the lock go while the writer's post goes on. A process of the
+writer's still running after AFTER_END_S (the monitor's user cannot end the writer's processes) may write once the
+lock is let go, and the post's lines name it. Stop and kill take that lock first, waiting a short, bounded time, so no
+write is cut in half; a write still in flight after the wait is left alone to finish (its holder and the processes
+descended from it are never among those a stop or a kill ends), and the lock keeps any other process's write from
+starting meanwhile. The processes come from rkmon_lib/procs.py; in the container, the PR runners' processes, which
+this user cannot signal, are stopped by the launcher as each runner (rkmon_lib/prcode.py stop_all).
 
 A tick at once, `rk tick-now` (`ask_tick`): a request in the state folder (TICK_NOW), which the tick loop that runs
 here takes (`take_tick`) within seconds, and then starts a tick through its own path, so its lines go where every
@@ -136,12 +144,17 @@ def write_lock_holder(state_dir: pathlib.Path) -> int | None:
     return pid if str(procs.start_time(pid)) == start else None
 
 
+def _under(holder: int | None, pid: int, table: dict | None = None) -> bool:
+    """Whether process PID is the write lock's holder HOLDER or descends from it, and so writes under its lock
+    (procs.ancestors, by TABLE or read from /proc as any user may read it: the writer runs as a user of its own,
+    through sudo). False with no holder, and when the chain of parents cannot be read up to it.
+    """
+    return holder is not None and holder in procs.ancestors(pid, table)
+
+
 def held_by_ancestor(state_dir: pathlib.Path) -> bool:
-    """Whether the write lock's holder (write_lock_holder) is this process or one it descends from (procs.ancestors,
-    read from /proc as any user may read it: the writer runs as a user of its own, through sudo). False when the chain
-    of parents cannot be read up to the holder."""
-    holder = write_lock_holder(state_dir)
-    return holder is not None and holder in procs.ancestors(os.getpid())
+    """Whether this process writes under the write lock's holder's lock (write_lock_holder, `_under`)."""
+    return _under(write_lock_holder(state_dir), os.getpid())
 
 
 @contextlib.contextmanager
@@ -160,13 +173,13 @@ def command_write_lock(state_dir: pathlib.Path, timeout: float = WRITE_WAIT_S):
 
 def _others(cfg: dict, store, holder: int | None, table, env) -> list[dict]:
     """The monitor's processes (processes) that a stop or a kill ends: all but the outward write still in flight, the
-    write lock's holder HOLDER (None when the stop or the kill has the lock) and every process descended from it,
-    which may write under its lock (command_write_lock)."""
+    write lock's holder HOLDER and every process under it (`_under`); HOLDER is None when the stop or the kill has the
+    lock."""
     table = procs.table() if table is None else table
     return [
         e
         for e in processes(cfg, store, table, env)
-        if holder is None or holder not in procs.ancestors(e["pid"], table)
+        if not _under(holder, e["pid"], table)
     ]
 
 

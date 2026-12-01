@@ -1779,10 +1779,11 @@
               "x-internal": "jira.default_epic"
             },
             "components": {
-              "description": "Components to set on every new ticket, each one your JIRA project allows. A project that requires components on a new ticket needs at least one here. Default: none.",
+              "description": "Components to set on every new ticket, each one your JIRA project allows. A project that requires components on a new ticket needs at least one here. A name may not hold a comma. Default: none.",
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "pattern": "^[^,]*$"
               },
               "default": [],
               "x-class": "private",

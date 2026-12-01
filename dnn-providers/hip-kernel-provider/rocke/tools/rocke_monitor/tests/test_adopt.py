@@ -3,7 +3,8 @@
 """rkmon_lib/adopt.py: moving an earlier monitor's state into a deployment, over a made-up earlier monitor (invented
 paths and PR numbers): what moves and what is left behind (secrets, by each name the secrets registry gives them, the
 older ones too; locks; the job folders), the work in flight cleared, standby set in the staged internal state with the
-adoption recorded beside it, an earlier internal state that cannot be read refused, its config.json staged, the plan,
+adoption recorded beside it, the earlier monitor's mark on the web host's files left behind and this deployment's own
+kept, an earlier internal state that cannot be read refused, its config.json staged, the plan,
 and the apply that sets this deployment's copies aside, rewrites the old paths from both configurations and --map, puts
 config.json in the monitor's home and makes the one-time move due again, each file it writes at the mode its folder
 gives the monitor's files; an OSError, or a move it cannot make due again, stops it with what it did, where that leaves
@@ -30,10 +31,12 @@ from rkmon_lib import (  # noqa: E402
     adopt,
     config,
     features,
+    host_guard,
     one_time_move,
     orchestrator,
     paths,
     provision,
+    registry,
     secrets_registry,
     state_store,
     states,
@@ -373,6 +376,37 @@ class TestAdopt(unittest.TestCase):
         self.assertEqual(staged["reviews"]["automated_reviewer_names_used"], names)
         self.assertEqual(state_store.path(old_home).read_bytes(), before)
         self.assertEqual([p.name for p in self.stage_dir.rglob("*.lock")], [])
+
+    def test_the_earlier_monitor_s_mark_stays_behind_and_this_deployment_s_own_is_kept(
+        self,
+    ):
+        """The earlier monitor's mark on what it put on the web host (adopt.OWN_STATE) stays behind at the stage, so
+        that what it put there stays its own; apply keeps this deployment's own mark in the adopted state.
+        """
+        earlier, own = "a" * 32, "b" * 32
+        state_store.set(self.old / "monitor", host_guard.KEY, earlier)
+        self.stage()
+        staged = state_store.read(self.stage_dir)
+        self.assertIs(registry.get(staged, host_guard.KEY), registry.MISSING)
+        self.assertEqual(staged["standby"]["reason"], adopt.REASON)
+        home = self.work / "monitor"
+        state_store.set(home, host_guard.KEY, own)
+        adopt.apply(self.stage_dir, self.targets, self.work, now="20260101T000000Z")
+        adopted = state_store.read(home)
+        self.assertEqual(registry.get(adopted, host_guard.KEY), own)
+        self.assertEqual(adopted["standby"]["reason"], adopt.REASON)
+
+    def test_the_earlier_monitor_s_page_records_stay_behind(self):
+        """The records by which the earlier monitor's push knew its page on the web host (adopt.OWN_FILES) stay behind
+        at the stage, as its mark does: this deployment's push proves its own page again (publish.keep_proof).
+        """
+        state = self.old / "monitor" / "state"
+        records = [write(state / name, "0" * 64 + "\n") for name in adopt.OWN_FILES]
+        m = self.stage()
+        self.assertTrue((self.stage_dir / "state" / "journal.md").is_file())
+        for p in records:
+            self.assertFalse((self.stage_dir / "state" / p.name).exists(), p.name)
+            self.assertIn(str(p), m["left"])
 
     def test_an_earlier_internal_state_that_cannot_be_read_is_refused(self):
         """Standby cannot be set in an internal state that cannot be read: the stage refuses, and names the earlier

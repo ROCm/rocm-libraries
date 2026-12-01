@@ -17,6 +17,17 @@ so a test passes its own `table` and `environ`.
 `signals_exit()` is for a process that must clean up when it is ended: while it is entered, SIGTERM and SIGHUP end
 the process as an exit, so that its cleanup runs (a drain's flag lifted, a staging copy removed), where Python's own
 handling would end it with none.
+
+`signals_held()` is for work that a signal must not cut short, an outward write from before its first write to after
+its ledger entry: while it is entered, SIGTERM, SIGHUP and SIGINT (HELD) wait; once it is left, each that came acts as
+it would have then, once, in the order they came, after what the process printed is flushed (an ending by a signal
+flushes nothing). A signal that is ignored stays so. It sets handlers, not a blocked signal mask: a mask passes to each
+process started meanwhile (sudo, the write broker and the writer's rk among them), a handler does not. SIGKILL cannot
+be held: it ends the process where it stands.
+
+`end_session(sid, grace)` ends a session that a child started with start_new_session leads, every process of it, and
+the writer's as far as sudo passes the signal on (a post's AFTER line: rkmon_lib/premises.py). It runs to its end
+under signals_held: a signal that comes meanwhile acts once the session is ended.
 """
 
 from __future__ import annotations
@@ -26,11 +37,16 @@ import json
 import os
 import pathlib
 import signal
+import sys
 import time
 
 from . import paths, whole_file
 
 PROC = pathlib.Path("/proc")
+# How long end_session waits for a session's processes to go after SIGKILL.
+KILLED_S = 5.0
+# The signals signals_held holds: an ending another process asks for, a hang-up, and Ctrl-C.
+HELD = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 def stat(pid: int, proc: pathlib.Path = PROC) -> dict | None:
@@ -303,6 +319,44 @@ def terminate(
     return done
 
 
+def session(sid: int, procs: dict | None = None) -> list[int]:
+    """The processes of session SID, whoever's (any user may read a process's stat), by PROCS (a `table`), else read
+    from /proc: its leader, the child started with start_new_session, and every process started under it that made no
+    session of its own, even once its parent has ended. sudo with no terminal runs its command in the session sudo is
+    in, so the writer's rk that a process of the session runs through sudo and docker/rk_write.py is one of them.
+    """
+    procs = table() if procs is None else procs
+    return sorted(pid for pid, s in procs.items() if s.get("sid") == sid)
+
+
+def end_session(
+    sid: int, grace: float, killpg=os.killpg, sleep=time.sleep, read=table
+) -> list[int]:
+    """Ends session SID (`session`, by READ, a `table`): SIGTERM to each of its process groups, then, unless the
+    session is empty within `grace` seconds, SIGKILL to each, and KILLED_S seconds more for it to empty. A process
+    group never spans two sessions, so neither signal reaches a process outside it, and each reaches this user's
+    processes only; sudo passes SIGTERM on to what it runs, as it passes on any signal from a process outside its own
+    process group, and docker/rk_write.py passes it on to the writer's rk. A signal this process gets meanwhile acts
+    once it is done (signals_held). The processes of the session still there: another user's that outlived SIGTERM,
+    which this user cannot end."""
+    left = []
+    with signals_held():
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILLED_S)):
+            for group in sorted(
+                {s["pgid"] for s in read().values() if s["sid"] == sid}
+            ):
+                try:
+                    killpg(group, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass  # the group has ended since, or holds only processes this user may not signal
+            end = time.monotonic() + wait
+            while (left := session(sid, read())) and time.monotonic() < end:
+                sleep(0.2)
+            if not left:
+                break
+    return left
+
+
 @contextlib.contextmanager
 def signals_exit():
     """SIGTERM and SIGHUP end this process as an exit while entered: see the module's docstring."""
@@ -321,3 +375,34 @@ def signals_exit():
     finally:
         for sig, h in old.items():
             signal.signal(sig, h)
+
+
+@contextlib.contextmanager
+def signals_held():
+    """SIGTERM, SIGHUP and SIGINT wait while entered, and act once it is left: see the module's docstring."""
+    came = []
+
+    def note(signum, _frame):
+        if signum not in came:
+            came.append(signum)
+
+    old = {}
+    for sig in HELD:
+        # one that is ignored stays so; one whose handler Python did not set (None) could not be put back
+        if signal.getsignal(sig) in (signal.SIG_IGN, None):
+            continue
+        try:
+            old[sig] = signal.signal(sig, note)
+        except ValueError:  # not the main thread (a test): nothing to install
+            pass
+    try:
+        yield
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+        if came:
+            for stream in (sys.stdout, sys.stderr):
+                with contextlib.suppress(Exception):
+                    stream.flush()
+        for sig in came:
+            signal.raise_signal(sig)

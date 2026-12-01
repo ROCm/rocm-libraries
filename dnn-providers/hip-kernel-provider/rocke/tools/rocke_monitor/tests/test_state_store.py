@@ -557,6 +557,31 @@ class UnsentItemsTest(unittest.TestCase):
                 state_store.keep_unsent(self.folder, bad)
         self.assertFalse(state_store.unsent_path(self.folder).exists())
 
+    def test_the_page_kept_in_the_way_is_one_item_with_what_the_push_found(self):
+        """The team dashboard's page that the file at its place on the web host kept from going there
+        (state_store.IN_THE_WAY) is kept with its reason, what the push found there: the same reason again is the same
+        item, another reason a new one, and either is the one page item. An item that is not the page is never kept
+        in the way."""
+        page = {
+            "type": state_store.PAGE,
+            "for": "the team dashboard's web host",
+            "feature": "dashboards.team",
+            "file": "/w/state/published.html",
+            "why": state_store.IN_THE_WAY,
+            "reason": "it has no mark of this deployment",
+        }
+        self.assertTrue(state_store.keep_unsent(self.folder, page))
+        self.assertFalse(state_store.keep_unsent(self.folder, dict(page)))
+        other = dict(page, reason="it is a symbolic link")
+        self.assertTrue(state_store.keep_unsent(self.folder, other))
+        (kept,) = state_store.unsent_items(self.folder)
+        self.assertEqual({k: v for k, v in kept.items() if k != "at"}, other)
+        with self.assertRaises(ValueError):
+            state_store.keep_unsent(
+                self.folder, self.item(why=state_store.IN_THE_WAY, reason="x")
+            )
+        self.assertEqual(len(state_store.unsent_items(self.folder)), 1)
+
     def test_a_line_cut_short_is_skipped_and_the_next_item_starts_its_own(self):
         state_store.keep_unsent(self.folder, self.item())
         p = state_store.unsent_path(self.folder)

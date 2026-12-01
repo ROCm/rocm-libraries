@@ -19,7 +19,7 @@ configuration key:
 - automerge_guard_own: true when the auto-merge guard treats your pull requests as everyone else's ("same_as_others").
 - incident_issue.labels: the develop guard's CI-red label, then its extra labels; a blank CI-red label keeps its
   place while there are extra labels, so that no extra label reads as the CI-red one.
-- jira.component: the ticket components as one text, ", " between them.
+- jira.component: the ticket components as one text, ", " between them, which `component_names` reads back.
 - publish.html.requests: while priority requests are on, the requests file the site folder gives
   (derived.site_requests); else none, "".
 - update.repo: the GitHub address of updates.repository, https://github.com/<org>/<repo>.
@@ -68,6 +68,14 @@ its key (orchestrator.session_variables).
   file key, else the key itself. `held()`: each configuration key the file feeds or a rule makes, with its file key.
 - `value_schema(internal)`: the schema of the values a configuration key takes from the file: the key's that feeds it
   as it is, or its rule's own; None when neither says.
+- `file_value(internal, value)`: the value of the file key that feeds the configuration key INTERNAL, read back from
+  INTERNAL's VALUE, for a reader of the configuration that judges what the file says (check 6:
+  ticket_fields.settings_of): VALUE itself for a key one file key feeds as it is; the names a jira.component text
+  lists (`component_names`). ValueError for any other key: one the file does not feed, or one a rule makes that
+  cannot be read back (the image, a pass's model).
+- `component_names(text)`: the ticket components a jira.component TEXT lists, the one home of that reading, where
+  every reader that needs the names reads them: its parts between commas, each without the spaces around it, a blank
+  part left out; none for a value that is no text. A name with a comma in it reads back as two names.
 - `node(key)`: (the schema path, the schema node) of a file key: a key's (a map's entry by its name or as NAME.*) or a
   section's (rkmon_lib/schema.py node); ("", None) for a key the schema does not have.
 - `description(key)`: a file key's description in the schema, as settings_file.description gives it, from its node;
@@ -272,22 +280,26 @@ def _common(paths) -> str:
 class Rule(NamedTuple):
     """How one configuration key is made: READS, the file keys whose values make it (the section around them names
     it); VALUE, the function from the file's effective values to the key's value (MISSING: no value); NODE, the
-    schema of its values, None when nothing says."""
+    schema of its values, None when nothing says; BACK, the function from the key's value to the value of the one
+    file key it reads (`file_value`), None when the key's value cannot be read back."""
 
     reads: tuple
     value: Callable
     node: dict | None = None
+    back: Callable | None = None
 
 
 class _Joined(NamedTuple):
     """A rule the schema cannot say: VALUE, the function from the file's effective values and the file keys the rule
     reads, one argument each in the schema's order, to the key's value; NODE, the schema of its values; FED_FROM, the
-    configuration keys whose feeding keys (`_fed`) the rule reads, when they are not its own key's.
+    configuration keys whose feeding keys (`_fed`) the rule reads, when they are not its own key's; BACK, the function
+    from the key's value to the value of the one file key the rule reads, where a reader needs it (`file_value`).
     """
 
     value: Callable
     node: dict | None = None
     fed_from: tuple = ()
+    back: Callable | None = None
 
 
 _BOOLEAN = {"type": "boolean"}
@@ -295,6 +307,10 @@ _BOOLEAN = {"type": "boolean"}
 
 def _as_is(v, path: str):
     return copy.deepcopy(get(v, path))
+
+
+def _unchanged(value):
+    return value
 
 
 def _any_on(v, *switches) -> bool:
@@ -346,6 +362,17 @@ def _incident_labels(v, label: str, extra_labels: str) -> list:
     return [first] + extra if first or extra else []
 
 
+def _component_text(v, components: str) -> str:
+    return ", ".join(get(v, components) or [])
+
+
+def component_names(text) -> list:
+    """The ticket components a jira.component TEXT lists (`_component_text`'s): see the module's docstring."""
+    if not isinstance(text, str):
+        return []
+    return [name.strip() for name in text.split(",") if name.strip()]
+
+
 def _requests_file(v, on: str, site: str) -> str:
     return derived.site_requests(get(v, site)) if get(v, on) is True else ""
 
@@ -369,7 +396,7 @@ _JOINED = {
     ),
     "incident_issue.labels": _Joined(_incident_labels),
     "update.repo": _Joined(_github_address),
-    "jira.component": _Joined(lambda v, parts: ", ".join(get(v, parts) or [])),
+    "jira.component": _Joined(_component_text, back=component_names),
     "publish.html.requests": _Joined(
         _requests_file,
         {"type": "string"},
@@ -469,7 +496,10 @@ def rules() -> dict:
     for internal, paths in fed.items():
         if len(paths) == 1 and "*" not in internal:
             out[internal] = Rule(
-                paths, functools.partial(_as_is, path=paths[0]), keys[paths[0]]
+                paths,
+                functools.partial(_as_is, path=paths[0]),
+                keys[paths[0]],
+                _unchanged,
             )
     for path, node in _model_keys():
         model = (
@@ -506,6 +536,7 @@ def rules() -> dict:
             reads,
             functools.partial(_joined, value=joined.value, reads=reads),
             joined.node,
+            joined.back,
         )
     for internal, paths in fed.items():
         if "*" in internal:
@@ -661,6 +692,15 @@ def value_schema(internal: str) -> dict | None:
     """The schema of the values a configuration key takes from the file: see the module's docstring."""
     rule = rules().get(internal)
     return rule.node if rule else None
+
+
+def file_value(internal: str, value):
+    """The value of the file key that feeds the configuration key INTERNAL, read back from INTERNAL's VALUE: see the
+    module's docstring."""
+    rule = rules().get(internal)
+    if rule is None or rule.back is None:
+        raise ValueError(f"no file key's value can be read back from {internal}")
+    return rule.back(value)
 
 
 def node(key: str) -> tuple:

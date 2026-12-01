@@ -41,6 +41,7 @@ FACTS = {
     "machine_sizing",
     "what_goes_out",
     "admin_dashboard_tunnel",
+    "what_the_package_puts_on_each_host",
     "several_deployments",
     "moving",
     "doc_map",

@@ -49,6 +49,16 @@ UNKNOWN = "UNKNOWN"
 # why it is UNKNOWN, in short: docker gave no answer, or one that cannot be read
 NO_ANSWER = "docker does not answer"
 UNREADABLE_ANSWER = "docker's answer cannot be read"
+# what is unknown when docker's answer about the volumes this deployment would use (Wrapper.volume_owners), or about
+# the containers on this host (Wrapper.tags_in_use), cannot be read
+VOLUMES_UNREAD = (
+    "docker's answer about the volumes this deployment would use cannot be read, so whose they are "
+    "is unknown"
+)
+TAGS_UNREAD = (
+    "docker's answer about the containers on this host cannot be read, so which image tags other deployments' "
+    "containers use is unknown"
+)
 # rkmon status's head before the first confirm, which records the container name (Wrapper.status_head)
 NO_NAME = "deployment: none confirmed yet (this package folder)"
 # what a running container leaves unknown when its answer to a question the state table reads is no answer
@@ -97,6 +107,11 @@ LOGIN_IN_USE = {
     "github_write": "the next GitHub write uses it",
     "atlassian": "the next JIRA call uses it",
     "claude": "the Claude session reads it when it next starts",
+}
+# What the outcome line of `rkmon secret NAME` says about when the monitor starts using the secret, by its name: the
+# admin dashboard reads its access token's file again once the file changes (rkmon_lib/webserve.py, AccessToken).
+SECRET_IN_USE = {
+    "admin_access_token": "the admin dashboard takes it from its next request",
 }
 # The words after `gh-write auth login` with which `rkmon login github_write` logs the writer in to GitHub (GH_HOST):
 # with --with-token, the token on stdin; else gh's own sign-in (GH_SIGN_IN), given each answer gh would ask for: git
@@ -897,18 +912,24 @@ class Wrapper:
                 )
             ref = self.image_ref()
             if self.image_labels(ref) is None:
-                st, w = self.lib("steps"), self.program
-                pull = self.confirmed().image.registry  # deploy step 4 pulls it then
-                step = st.step_command(
-                    st.DEPLOY_STEPS[3],
-                    "image pull" if pull else None,
-                    plain=self.first_tick_recorded(),
-                )
+                w = self.program
+                step = self.image_step(self.confirmed().image.registry)
                 return (
                     f"the atlassian login is read through the image {ref}, which is not on this host yet: checked "
                     f"again at {w} confirm and by {w} doctor, once {step} has put it here"
                 )
         return self.writer_holds(name)
+
+    def image_step(self, registry: str) -> str:
+        """Deploy step 4, which puts the image the settings name on this host, as a SKIP names it: its pull when they
+        name a registry (REGISTRY), else its load; without its step once this folder's records keep a first tick
+        (first_tick_recorded)."""
+        st = self.lib("steps")
+        return st.step_command(
+            st.DEPLOY_STEPS[3],
+            "image pull" if registry else None,
+            plain=self.first_tick_recorded(),
+        )
 
     def writer_read(self, words: list) -> tuple:
         """Check 6's read, the atlassian CLI's WORDS (ticket_fields.rest_words: JIRA's create metadata), through the
@@ -932,6 +953,70 @@ class Wrapper:
             self.writer_volume,
         )
         return self.ticket.rows
+
+    def web_host_rows(self, cfg, file: str) -> list:
+        """The row of the team dashboard's web host at rkmon check, for the configuration CFG the deploy settings file
+        FILE (a full path the reader takes) makes, while it has one (web_host_install.looks: the team dashboard
+        published, priority requests on): the install's look, which changes nothing on the web host
+        (web_host_install.look_rows), so that what is in the install's way there and is not this deployment's shows at
+        the check. The writer, the web host's key's one keeper, runs `rk web-host-install --look` in a one-off
+        container of the image FILE names, handed the layer FILE makes (walk_inside, with file_plan's plan), so that
+        it looks where FILE says; only where that makes no Docker object that stays: while this host has the volume
+        the writer's logins go to (writer_volume) and that image. Else a SKIP: before that volume, the web host's key
+        not set yet, with the command that sets it (web_host_install.key_rows); the image not here, with deploy step 4
+        (image_step); --dry-run, which starts no one-off container; a layer longer than one variable carries
+        (oversized); FILE not read again; a look that gives no rows, which the install meets again before it changes
+        anything.
+        """
+        wi, ck = self.lib("web_host_install"), self.lib("checks")
+        sf, layout = self.lib("settings_file"), self.lib("container_layout")
+        if not wi.looks(cfg):
+            return []
+        if not self.writer_volume():
+            return wi.key_rows(cfg)
+
+        def skip(text: str) -> list:
+            return [ck.Check(wi.ROW, ck.Status.SKIP, text)]
+
+        if self.dry == 1:
+            return skip(
+                "not looked at: the web host is looked at through a one-off container, which --dry-run does not "
+                "start: looked at when you run the command without --dry-run"
+            )
+        try:
+            plan = self.file_plan(file)
+        except (OSError, ValueError, sf.Refused):  # changed since the check read it
+            return skip(f"not looked at: {sf.shown(file)} cannot be read again")
+        image = plan.layer["container"]["image"]
+        ref = self.image_ref(str(image["tag"] or ""), str(image["name"] or ""))
+        if self.image_labels(ref) is None:
+            return skip(
+                f"not looked at yet: the web host is looked at through the image {ref}, which is not on this host "
+                f"yet: looked at once {self.image_step(image['registry'])} has put it here"
+            )
+        size = self.oversized(plan)
+        if size:
+            return skip(
+                f"not looked at: {sf.shown(file)} makes a layer of {size} bytes, more than the "
+                f"{layout.HANDED_LAYER_MAX} that one variable hands a one-off container"
+            )
+        rc, out = self.walk_inside(
+            "rk",
+            "web-host-install",
+            wi.LOOK,
+            user=layout.WRITER.name,
+            quiet=True,
+            plan=plan,
+        )
+        rows = first_json(out, "[") if rc == 0 else None
+        try:
+            return [ck.check_from_json(r) for r in rows]
+        except (TypeError, ValueError, KeyError, AttributeError):
+            said = (out.strip().splitlines() or ["no output"])[-1].strip()[:200]
+            return skip(
+                f"not looked at: the look gave no rows (exit {rc}: {said}); {wi.install_command()} looks again "
+                "before it changes anything"
+            )
 
     def offer_lines(self, file: str, retry, checks: list):
         """On a terminal and without --dry-run (it changes nothing), check 6's question (ticket_fields.offer) for
@@ -1000,10 +1085,12 @@ class Wrapper:
         quiet: bool = False,
         read: bool = False,
         kept: bool = False,
+        plan=None,
     ):
         """A command of the logins' walk (deploy step 5: rk logins, rk secret-set, rk read-login, rk claude-test,
         rk host-key), or rk web-host-install, which reads the web host from the same settings, in a one-off container,
-        while the container runs too, handed the layer your confirmed settings make (handed): the variable's name alone
+        while the container runs too, handed the layer your confirmed settings make (handed), or PLAN's when given
+        (rkmon check's look at the web host: the layer the checked file makes, file_plan): the variable's name alone
         on docker's command line, its value in docker compose's environment. The one-off's entry point writes it where
         rk reads it in place of the delivered layer (rkmon_lib/runtime_config.py handed_layer), so that each command
         answers for your confirmed settings, before the first start too; and it runs the image they name (walk_image),
@@ -1018,9 +1105,10 @@ class Wrapper:
         guard passed): Stopped, with the state's refusal (refuse), before any one-off container, so that none runs
         without your confirmed settings' layer.
         """
-        plan = self.confirmed_plan()
         if plan is None:
-            raise Stopped(self.refuse())
+            plan = self.confirmed_plan()
+            if plan is None:
+                raise Stopped(self.refuse())
         handed = self.handed(plan)
         words = [
             "run",
@@ -1055,14 +1143,13 @@ class Wrapper:
 
     def handed(self, plan) -> dict:
         """What a one-off container of the logins' walk is handed (walk_inside): the layer PLAN makes, what your
-        confirmed settings make (confirmed_plan), the text the first start delivers (deliver.texts), by
-        container_layout's HANDED_LAYER_VARIABLE. A layer longer than one variable carries (HANDED_LAYER_MAX bytes):
-        Stopped, REFUSED, with the fix, before any one-off container.
+        confirmed settings make (confirmed_plan), or the checked file at rkmon check (file_plan), the text the first
+        start delivers (deliver.texts), by container_layout's HANDED_LAYER_VARIABLE. A layer longer than one variable
+        carries (oversized): Stopped, REFUSED, with the fix, before any one-off container.
         """
         layout, ck = self.lib("container_layout"), self.lib("checks")
-        text = self.lib("deliver").texts(plan)[2]
-        size = len(text.encode("utf-8"))
-        if size > layout.HANDED_LAYER_MAX:
+        size = self.oversized(plan)
+        if size:
             shown = self.lib("settings_file").shown(self.recorded())
             raise Stopped(
                 self.lib("outcome").finish(
@@ -1079,7 +1166,14 @@ class Wrapper:
                     next=self.again_line(),
                 )
             )
-        return {layout.HANDED_LAYER_VARIABLE: text}
+        return {layout.HANDED_LAYER_VARIABLE: self.lib("deliver").texts(plan)[2]}
+
+    def oversized(self, plan) -> int:
+        """The size in bytes of the layer PLAN makes (the text the first start delivers: deliver.texts) when it is
+        longer than one variable hands a one-off container (container_layout.HANDED_LAYER_MAX), else 0.
+        """
+        size = len(self.lib("deliver").texts(plan)[2].encode("utf-8"))
+        return size if size > self.lib("container_layout").HANDED_LAYER_MAX else 0
 
     def secret_set(self, entry, name: str, *words: str, stdin=None) -> tuple:
         """`rk secret-set NAME WORDS` in the walk's one-off container (walk_inside), as the secret's keeper: the writer
@@ -1154,21 +1248,19 @@ class Wrapper:
             return self.lib("states").name_taken(project)
         return why
 
-    def volume_rows(self, left: str, *args: str) -> list:
-        """docker's answer to ARGS, a question about the volumes this deployment would use, as identity.rows reads it.
-        When docker gives no answer, Stopped as only_ours stops: REFUSED, an earlier step (exit 3), with what docker
-        said; when its answer cannot be read, Stopped: ERROR. Each says LEFT, what that leaves as it was, then gives the
-        command again. Read-only, and not printed."""
+    def docker_rows(self, left: str, unread: str, *args: str) -> list:
+        """docker's answer to ARGS, a question about the volumes this deployment would use or the containers on this
+        host, as identity.rows reads it. When docker gives no answer, Stopped as only_ours stops: REFUSED, an earlier
+        step (exit 3), with what docker said; when its answer cannot be read, Stopped: ERROR, with UNREAD, what that
+        leaves unknown. Each says LEFT, what that leaves as it was, then gives the command again. Read-only, and not
+        printed."""
         ident, oc = self.lib("identity"), self.lib("outcome")
         rc, out = self.ask_docker(*args)
         if rc == 0:
             try:
                 return ident.rows(out)
             except ValueError:
-                why = (
-                    "docker's answer about the volumes this deployment would use cannot be read, so whose they are "
-                    "is unknown"
-                )
+                why = unread
         else:
             why = (
                 f"{NO_ANSWER} ({(out.strip().splitlines() or ['no answer'])[-1][:200]})"
@@ -1185,7 +1277,7 @@ class Wrapper:
     def volume_owners(self, names, left: str) -> dict:
         """{volume: whose it is, identity.volume_owner's answer} for each of the volumes NAMES that is on this host, as
         this deployment would use it: each listed by its exact name (identity.exact_name), with the containers that
-        mount it, running or not. docker's answers are read as volume_rows reads them (LEFT). Read-only, and not
+        mount it, running or not. docker's answers are read as docker_rows reads them (LEFT). Read-only, and not
         printed."""
         ident = self.lib("identity")
         names = sorted(set(names))
@@ -1194,8 +1286,8 @@ class Wrapper:
         filters = [
             w for n in names for w in ("--filter", f"name={ident.exact_name(n)}")
         ]
-        listed = self.volume_rows(
-            left, "volume", "ls", *filters, "--format", "{{json .}}"
+        listed = self.docker_rows(
+            left, VOLUMES_UNREAD, "volume", "ls", *filters, "--format", "{{json .}}"
         )
         found = {str(r.get("Name")): r for r in listed}
         return {
@@ -1203,8 +1295,9 @@ class Wrapper:
                 self.project(),
                 self.here,
                 found[n],
-                self.volume_rows(
+                self.docker_rows(
                     left,
+                    VOLUMES_UNREAD,
                     *(
                         "ps",
                         "--all",
@@ -1218,6 +1311,72 @@ class Wrapper:
             for n in names
             if n in found
         }
+
+    def tags_in_use(self, left: str) -> dict:
+        """The image tags other deployments' containers on this host use, in image.familiar's form, each with the
+        images those containers run: identity.tags_in_use, from the ID, image, tag and labels of each such container,
+        and nothing else of it, among every container of a compose project, running or not (identity.tags_question,
+        then identity.details_question), its answers read as docker_rows reads them (LEFT). Read-only, and not
+        printed."""
+        ident, project = self.lib("identity"), self.project()
+        listed = self.docker_rows(left, TAGS_UNREAD, *ident.tags_question())
+        question = ident.details_question(project, self.here, listed)
+        if not question:
+            return {}
+        details = self.docker_rows(left, TAGS_UNREAD, *question)
+        out = {}
+        for t, runs in ident.tags_in_use(project, self.here, details).items():
+            out.setdefault(self.lib("image").familiar(t), set()).update(runs)
+        return out
+
+    def tag_moved(self, tag: str, ids, in_use: dict) -> bool:
+        """Whether giving TAG the image whose IDs are IDS (those docker may give it; none when it is not known yet, or
+        when the tag is taken away) moves an image tag another deployment's container uses (IN_USE: tags_in_use), so
+        that its next docker compose up runs another image. On this host, TAG moves unless it names one of IDS
+        already; not on this host, unless each such container runs one of IDS. Read-only, and not
+        printed."""
+        runs = in_use.get(self.lib("image").familiar(tag))
+        if runs is None:
+            return False
+        ids = {i for i in ids if i}
+        named = self.image_id(tag)
+        return named not in ids if named else not runs <= ids
+
+    def refuse_tags(self, tags, move: str, way: tuple, next_line: str = "") -> None:
+        """Check 15's image tags: the refusal of a command that would give TAGS, image tags that other deployments'
+        containers on this host use (tag_moved), another image, or take them away (MOVE, what it would do to them).
+        Stopped: their FAIL row, whose fix gives the two ways forward, WAY (the parts of a checks.Steps: the command's
+        way to a tag of its own) or the agreement of that deployment's owner, then the README section of what the
+        package puts on each host (host_guard.see); then REFUSED (refuse_rows), nothing changed, and NEXT_LINE
+        (refuse_rows's by default)."""
+        ck = self.lib("checks")
+        tags = sorted(set(tags))
+        shown, many = self.lib("wrapping").joined(tags), len(tags) > 1
+        uses = (
+            "are image tags that other deployments' containers on this host use"
+            if many
+            else "is an image tag that another deployment's container on this host uses"
+        )
+        row = ck.Check(
+            "image tags" if many else "image tag",
+            ck.Status.FAIL,
+            f"{shown} {uses}; {move}",
+            ck.Steps(
+                (
+                    *way,
+                    "; or agree with the owner of that deployment how to share it",
+                    self.lib("host_guard").see(),
+                )
+            ),
+        )
+        whose = "tags {} are" if many else "tag {} is"
+        raise Stopped(
+            self.refuse_rows(
+                [row],
+                f"the image {whose.format(shown)} another deployment's",
+                next_line=next_line,
+            )
+        )
 
     def only_ours(self) -> None:
         """Under every docker call of this folder's compose project, printed or not, under --dry-run too: before the
@@ -1720,6 +1879,18 @@ class Wrapper:
         c, dp = self.confirmed(), self.lib("deploy_plan")
         host = dp.Host(os.getuid(), os.getgid(), c.at)
         return dp.plan(doc, c.package_version, c.code_sha256, host)
+
+    def file_plan(self, file: str):
+        """What the deploy settings file FILE, a full path the reader takes, makes on this host, as the confirm makes
+        it before it records the file (deploy_plan.plan, with the package's version and its code's SHA-256, on your
+        user's and group's ids): the plan rkmon check's look at the web host is handed (web_host_rows). The reader's
+        refusal (settings_file.Refused) or OSError when FILE cannot be read."""
+        dp, im = self.lib("deploy_plan"), self.lib("image")
+        doc = self.lib("settings_file").read(file, self.lib("file_types").DEPLOY)
+        host = dp.Host(os.getuid(), os.getgid(), "")
+        return dp.plan(
+            doc, im.package_version(self.pkg), im.code_sha256(self.pkg), host
+        )
 
     def confirmed_values(self):
         """The configuration the confirmed settings make (runtime_config.from_settings, of confirmed_plan's layer):
@@ -2306,8 +2477,9 @@ class Wrapper:
         """The deploy path's check rows of FILE, a deploy settings file's full path ("": none named), asked read-only:
         the file and its settings, the team's skills folder they name once the file's own rows pass (skills_rows), the
         package folder, this host (deployment.preflight), with the container's share of it once the file's own rows
-        pass (resources_rows), and the logins while this folder's container exists (deployed) and its image is here.
-        RETRY names another file in a fix.
+        pass (resources_rows), and the logins while this folder's container exists (deployed) and its image is here;
+        once the file's own rows pass and docker answers, check 6's read (ticket_rows) and the team dashboard's web
+        host (web_host_rows), each through the writer. RETRY names another file in a fix.
         """
         d, ck, st = self.lib("deployment"), self.lib("checks"), self.lib("steps")
         cfg, checks = None, []
@@ -2365,8 +2537,10 @@ class Wrapper:
                         st.command_line(st.DEPLOY_STEPS[4].command) if left else None,
                     )
                 )
-        if known and f.docker:  # check 6's read, through the writer
+        # check 6's read, then the install's look at the web host: each through the writer
+        if known and f.docker:
             checks += self.ticket_rows(cfg, file)
+            checks += self.web_host_rows(cfg, file)
         return checks
 
     def skills_rows(self, file: str) -> list:
@@ -4001,10 +4175,12 @@ class Wrapper:
     def rollback_port_guard(self) -> int:
         """Check 15's ports for the settings rollback puts back, before the doctor and the drain, as apply's
         port_guard checks its own: a dashboard port the kept docker/.env publishes (deliver.kept_on_host) that another
-        program or container uses refuses, each port a FAIL row whose fix is to stop what uses it, then rollback
-        again; then REFUSED (refuse_rows) and rollback again. A port this deployment's container publishes is its own
-        (busy_ports), in this deployment's compose project (deployment_variables), never one the kept docker/.env
-        names. Its exit code: 0 when every port is free or this deployment's container's; else 4.
+        program or container uses refuses, each port a FAIL row whose fix gives the two ways forward: free it only
+        when what uses it is yours, or its owners agree, then rollback again; or give the dashboard a free port in the
+        deploy settings file you confirmed, then confirm and apply; then the README section of what the package puts on
+        each host (host_guard.see). Then REFUSED (refuse_rows) and rollback again. A port this deployment's container
+        publishes is its own (busy_ports), in this deployment's compose project (deployment_variables), never one the
+        kept docker/.env names. Its exit code: 0 when every port is free or this deployment's container's; else 4.
         """
         d, ck = self.lib("deployment"), self.lib("checks")
         env = self.lib("deliver").kept_on_host(self.pkg)[0]
@@ -4012,8 +4188,19 @@ class Wrapper:
             self.lib("image").dotenv_text(env or ""),
             COMPOSE_PROJECT_NAME=self.deployment_variables()["COMPOSE_PROJECT_NAME"],
         )
-        then = ck.Command((self.program, "rollback"))
-        fix = ck.Steps(("stop the program or container that uses it, then", then))
+        fix = ck.Steps(
+            (
+                "free it only when what uses it is yours, or its owners agree, then",
+                ck.Command((self.program, "rollback")),
+                "; or give the dashboard a free port in",
+                self.lib("settings_file").shown(self.recorded()),
+                ", then",
+                ck.Command((self.program, "confirm")),
+                "and",
+                ck.Command((self.program, "apply")),
+                self.lib("host_guard").see(),
+            )
+        )
         rows = [
             d.busy_port_row(host, port, fix)
             for host, port in self.busy_ports(values, True)
@@ -4210,8 +4397,10 @@ class Wrapper:
         network gives is read (deployment.plan_checks: a ROCm release AMD's public folder does not list is one), its
         root certificates' (deployment.ca_checks), and the package folder's (no private file in it but its own: the
         build would carry it into the image): FAILED, exit 4, with each FAIL row; each WARN row is shown, and the build
-        goes on. A docker build that fails is an ERROR, exit 1. BUILT NAME:TAG, exit 0, then step 4; under --dry-run,
-        PASSED once every guard has, the docker build shown and not run, nothing staged.
+        goes on. Then the image's tag (check 15): one that another deployment's container uses, on this machine or
+        not (tag_moved), refuses (refuse_tags: REFUSED, exit 4, the command again), since the build would give it the
+        image it makes. A docker build that fails is an ERROR, exit 1. BUILT NAME:TAG, exit 0, then step 4; under
+        --dry-run, PASSED once every guard has, the docker build shown and not run, nothing staged.
         """
         st, ck, d = self.lib("steps"), self.lib("checks"), self.lib("deployment")
         p, file, file_checks, rc = self.build_file(ns.settings)
@@ -4228,6 +4417,13 @@ class Wrapper:
         checks += d.stray_rows(self.pkg, self.again_command())
         if ck.failed(checks):
             return self.check_outcome(checks, False, rows="problems")
+        if self.tag_moved(p.image.ref, (), self.tags_in_use("nothing changed")):
+            self.refuse_tags(
+                [p.image.ref],
+                "this build would give it the image it makes",
+                (d.own_tag(p.image.tag, file),),
+                self.again_line(),
+            )
         shown = ck.render(checks, "problems")
         if shown:
             say(shown)
@@ -4440,7 +4636,10 @@ class Wrapper:
         exit 0, then the state's next line (state_next_line), before any confirm too; no file at IMAGE_FILE: its FAIL
         row, then FAILED, exit 4, under --dry-run too; no image of that name in the file: FAILED, exit 4, with
         image.name to set and the confirm as its fix, since a name takes effect once confirmed, and the state's next
-        line, which names the confirm while a change of your file waits for it; docker load fails: ERROR, exit 1.
+        line, which names the confirm while a change of your file waits for it; docker load fails: ERROR, exit 1. A
+        file that would give an image tag on this host that another deployment's container uses another image, or
+        whose tags cannot be read while other deployments' containers use tags: REFUSED, exit 4, before docker load,
+        under --dry-run too (load_guard).
         """
         st, out, ck = self.lib("steps"), self.lib("outcome"), self.lib("checks")
         key = self.lib("deployment").image_key("name")
@@ -4472,6 +4671,7 @@ class Wrapper:
                 f"{shown} is not loaded; {out.FIX_EACH_FAIL}",
                 next=self.again_line(),
             )
+        self.load_guard(src, ns.image_file)
         self.show(self.engine, "load", "-i", src)
         if self.dry == 1:
             return self.dry_run_outcome(f"{src} can be loaded")
@@ -4526,6 +4726,67 @@ class Wrapper:
             next=self.state_next_line(),
         )
 
+    def load_guard(self, src: str, typed: str) -> None:
+        """Check 15's image tags, before the load of SRC, an image file (TYPED: as you typed it): while other
+        deployments' containers on this host use image tags (tags_in_use), the tags SRC gives are read
+        (image.archive_tags, once, from start to end), and one of them that one of those containers uses, which SRC
+        would move (tag_moved, with the IDs docker may give SRC's image), refuses (refuse_tags), with the state's next
+        line; a load of the image the tag names goes on, or, with the tag not on this host, of the image those
+        containers run. A file whose tags cannot be read refuses then too: its FAIL row's fix is the load of the image
+        file the build path saves, or of this one on a host with no other deployment on it. With no tag in use, SRC is
+        not read. Under --dry-run too; read-only."""
+        ck, sf = self.lib("checks"), self.lib("settings_file")
+        in_use = self.tags_in_use("nothing changed")
+        if not in_use:
+            return
+        shown = sf.shown(src)
+        say(
+            f"reading the image tags {shown} gives, to compare them with those other deployments' containers on "
+            "this host use"
+        )
+        try:
+            given = self.lib("image").archive_tags(src)
+        except ValueError as exc:
+            row = ck.Check(
+                "the image's file",
+                ck.Status.FAIL,
+                f"the tags {shown} gives are not known, as {exc}",
+                ck.Steps(
+                    (
+                        self.again(typed)("IMAGE_FILE"),
+                        ", IMAGE_FILE being the image's file the build path saved (QUICK_BUILD_GUIDE.md), or load "
+                        "this one on a host with no other deployment on it",
+                        self.lib("host_guard").see(),
+                    )
+                ),
+            )
+            raise Stopped(
+                self.refuse_rows(
+                    [row],
+                    "whether the load would move an image tag another deployment's container uses is unknown",
+                )
+            )
+        moved = [
+            t for t, ids in sorted(given.items()) if self.tag_moved(t, ids, in_use)
+        ]
+        if moved:
+            file = self.recorded()
+            self.refuse_tags(
+                moved,
+                f"{shown} would give {'them' if len(moved) > 1 else 'it'} another image",
+                (
+                    "load an image file of a tag of its own (image.tag in the build settings: "
+                    "QUICK_BUILD_GUIDE.md), and",
+                    ck.Edit(
+                        self.lib("deployment").image_key("tag"),
+                        sf.shown(file) if file else "your deploy settings file",
+                        ck.Described("that tag"),
+                    ),
+                    ", then",
+                    ck.Command((self.program, "confirm")),
+                ),
+            )
+
     def registry(self) -> str:
         """The registry the confirmed deploy settings pull from (image.registry), "" when none."""
         c = self.confirmed()
@@ -4535,7 +4796,9 @@ class Wrapper:
         """The build path's step 5, to a registry: the image your build settings name to the registry they name
         (image.registry), the extra tag removed after. PUSHED, exit 0, then the done line; no such image:
         REFUSED, exit 3; a private file in the package folder that is not its own: FAILED, exit 4 (strays); no
-        registry: REFUSED, exit 4; a docker command fails: ERROR, exit 1.
+        registry: REFUSED, exit 4; that extra tag, <image.registry>/NAME:TAG, used by another deployment's container,
+        on this host or not (check 15: tag_moved, which the push's tag and removal move): REFUSED, exit 4, the build
+        as the next line (refuse_tags), under --dry-run too; a docker command fails: ERROR, exit 1.
         """
         st, out, ck = self.lib("steps"), self.lib("outcome"), self.lib("checks")
         ref, p, rc = self.built_ref(ns.settings, st.BUILD_STEPS[4])
@@ -4568,6 +4831,16 @@ class Wrapper:
                 next=self.again_line(),
             )
         remote = f"{reg}/{ref}"
+        if self.tag_moved(remote, (), self.tags_in_use("nothing changed")):
+            self.refuse_tags(
+                [remote],
+                "the push would give it this image, then take it away",
+                (
+                    self.lib("deployment").own_tag(p.image.tag, self.build_settings),
+                    ", then build again",
+                ),
+                self.build_next(3, self.build_settings),
+            )
         for argv in (
             [self.engine, "tag", ref, remote],
             [self.engine, "push", remote],
@@ -4596,7 +4869,11 @@ class Wrapper:
         """The deploy path's step 4, from a registry: the image your confirmed deploy settings name (settings_image)
         from the registry they name, tagged here as they name it, then the checks of image check (image_check).
         PULLED NAME:TAG, exit 0, then step 5; outside its states, the state's refusal (state_guard); no registry:
-        REFUSED, exit 4; a docker command fails: ERROR, exit 1."""
+        REFUSED, exit 4; a docker command fails: ERROR, exit 1. Check 15's image tags, each used by another
+        deployment's container, on this host or not (tag_moved; refuse_tags: REFUSED, exit 4, the state's next line):
+        the registry's tag the pull makes and removes, <image.registry>/NAME:TAG, before anything (under --dry-run
+        too); NAME:TAG, once the pull shows the registry's image would move it, the registry's tag removed
+        again."""
         d, st = self.lib("deployment"), self.lib("steps")
         out, ck = self.lib("outcome"), self.lib("checks")
         say(st.banner(st.DEPLOY_STEPS[3], self.dry == 1))
@@ -4629,21 +4906,69 @@ class Wrapper:
             )
         ref = self.settings_image()
         remote = f"{reg}/{ref}"
-        for argv in (
+        in_use = self.tags_in_use("nothing changed")
+        way = (
+            ck.Edit(
+                d.image_key("tag"),
+                self.lib("settings_file").shown(file),
+                ck.Described("a tag of its own, which the registry has"),
+            ),
+            ", then run",
+            st.command_line("confirm"),
+        )
+        if self.tag_moved(remote, (), in_use):
+            self.refuse_tags(
+                [remote],
+                "the pull would give it the registry's image, then take it away",
+                way,
+            )
+        shared = self.lib("image").familiar(ref) in in_use
+        if shared and self.dry == 1:
+            say(
+                f"{ref} is an image tag that another deployment's container on this host uses: the pull goes on only "
+                "when the registry's image of it is the one it names here, or, while it is not here, the one that "
+                "container runs"
+            )
+        pull, tag, untag = (
             [self.engine, "pull", remote],
             [self.engine, "tag", remote, ref],
             [self.engine, "image", "rm", remote],
-        ):
+        )
+
+        def step(argv) -> int:
+            """ARGV shown, then run but under --dry-run: 0, or its ERROR, the command again (its exit code)."""
             self.show(*argv)
-            if self.dry != 1:
-                rc = self.run(argv)
-                if rc:
-                    what = " ".join(argv[1:3] if argv[1] == "image" else argv[1:2])
-                    return out.finish(
-                        "ERROR",
-                        f"docker {what} exited {rc} (the lines above say why)",
-                        next=self.again_line(),
-                    )
+            rc = self.run(argv) if self.dry != 1 else 0
+            if not rc:
+                return 0
+            what = " ".join(argv[1:3] if argv[1] == "image" else argv[1:2])
+            return out.finish(
+                "ERROR",
+                f"docker {what} exited {rc} (the lines above say why)",
+                next=self.again_line(),
+            )
+
+        rc = step(pull)
+        if rc:
+            return rc
+        if (
+            shared
+            and self.dry != 1
+            and self.tag_moved(ref, {self.image_id(remote)}, in_use)
+        ):
+            # the registry's tag goes again: nothing of this host's has moved
+            rc = step(untag)
+            if rc:
+                return rc
+            self.refuse_tags(
+                [ref],
+                "the registry's image of it is another, which the pull would give it",
+                way,
+            )
+        for argv in (tag, untag):
+            rc = step(argv)
+            if rc:
+                return rc
         if self.dry == 1:
             key = d.N("deployment.pull_registry")
             return self.dry_run_outcome(f"{ref} can be pulled from {reg} ({key})")
@@ -5139,10 +5464,11 @@ class Wrapper:
     ) -> int:
         """`secret NAME`'s outcome once rk secret-set NAME ran in the container with exit code RC, SAID what it said
         (REMOVED: with --remove; MADE: the value --generate made, shown once before the outcome; WHEN: when the
-        monitor starts using it, after the name): SET or REMOVED; under --dry-run, PASSED with what the real run would
-        do. When rk secret-set refused the value (4), or failed with its own ERROR line (1, own_outcome), that line
-        stands, and the command again follows it; so does its usage error (2), alone. Any other exit, or an exit 1
-        with no ERROR line of rk's (a traceback, or docker's own failure): ERROR."""
+        monitor starts using it, after the name, SECRET_IN_USE's for NAME when none is given): SET or REMOVED; under
+        --dry-run, PASSED with what the real run would do. When rk secret-set refused the value (4), or failed with
+        its own ERROR line (1, own_outcome), that line stands, and the command again follows it; so does its usage
+        error (2), alone. Any other exit, or an exit 1 with no ERROR line of rk's (a traceback, or docker's own
+        failure): ERROR."""
         if self.dry == 1:
             did = "removed" if removed else "made and set" if made else "set"
             return self.dry_run_outcome(f"{name} can be {did}")
@@ -5156,6 +5482,7 @@ class Wrapper:
                 return self.set_outcome(
                     "REMOVED", f"{name}: the container has no value for it"
                 )
+            when = when or SECRET_IN_USE.get(name, "")
             return self.set_outcome("SET", f"{name}; {when}" if when else name)
         if rc in (2, 4) or rc == 1 and self.own_outcome(said, rc):
             # rk secret-set's own outcome line, or its usage error, said why
@@ -5575,12 +5902,14 @@ class Wrapper:
         another deployment's on this host (volume_owners). Else Stopped: their FAIL row, whose fix gives
         container.name a name of its own, then REFUSED (exit 4) and the state's next line as it is known before the
         container is asked. When docker gives no answer, or one that cannot be read, it stops as only_ours does
-        (volume_rows). Read-only, and not printed.
+        (docker_rows). Read-only, and not printed.
         """
         ident, ck = self.lib("identity"), self.lib("checks")
         project = self.project()
         unchanged = "nothing changed"
-        configs = self.volume_rows(unchanged, "compose", "config", "--format", "json")
+        configs = self.docker_rows(
+            unchanged, VOLUMES_UNREAD, "compose", "config", "--format", "json"
+        )
         declared = [c.get("volumes") for c in configs]
         owners = self.volume_owners(
             (
@@ -6903,7 +7232,8 @@ class Wrapper:
         from a one-off container of this deployment, then applied once you say yes (or with --yes), this deployment's
         own copies set aside first and the one-time move made due again when config.json came, so that the next start
         splits it. It runs in its deployment states (state_guard), before the first start too (the start then
-        sets the work volume up around what it adopted), and refuses, as the deployment's state does (refuse), while the
+        sets the work volume up around what it adopted), after check 15's volumes (volume_guard: its one-off containers
+        mount them), and refuses, as the deployment's state does (refuse), while the
         container runs (its ticks would race the move; one that waits for its first start, state 8, has the start's
         line), and without the image (refuse_without_image). The apply is recorded as under way in this folder's
         records (records.begin), so that one that stops part-way, however it stops, leaves state 3, whose next line is
@@ -6935,7 +7265,11 @@ class Wrapper:
                 fix=ck.Command((self.program, "stop", "--drain")),
             )
 
-        self.state_guard(running=races)
+        facts = self.state_guard(running=races, host_check=self.volume_guard)
+        sts = self.lib("states")
+        if sts.current(facts).n in sts.BEFORE_CONTAINER:
+            # state 3: the state guard asked no container
+            self.volume_guard()
         config_file = os.path.join(root, "monitor", "config.json")
         old_cfg = {}
         if os.path.isfile(config_file):
@@ -7046,8 +7380,9 @@ class Wrapper:
             shutil.rmtree(stage, ignore_errors=True)
 
     def cmd_web_host_install(self, ns) -> int:
-        """`web-host install`: the request service on the team dashboard's web host, installed by `rk
-        web-host-install` as the writer, the keeper of the web host's key (its rk is its broker), in a one-off
+        """`web-host install [--replace-older]`: the request service on the team dashboard's web host, installed by `rk
+        web-host-install` (with --replace-older, the owner's ask that it replace an older package's service for the
+        page, it alone) as the writer, the keeper of the web host's key (its rk is its broker), in a one-off
         container as the logins' walk runs one (walk_inside: the image your confirmed settings name, handed those
         settings, from which it reads the web host, its login and its paths). It runs in its deployment states
         (state_guard), which leave standby's out (14: the monitor you moved from may still use the web host); where
@@ -7062,11 +7397,13 @@ class Wrapper:
         """
         self.state_guard()
         oc = self.lib("outcome")
+        more = [self.lib("web_host_install").REPLACE_OLDER] if ns.replace_older else []
         ctrl_c_interrupts()
         try:
             rc, said = self.walk_inside(
                 "rk",
                 "web-host-install",
+                *more,
                 user=self.lib("container_layout").WRITER.name,
                 kept=True,
             )
