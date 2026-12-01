@@ -422,15 +422,14 @@ try
         ("verify_strict",
          value<bool>(&hipblaslt_bench_options::verify_strict())->default_value(false),
          "Exit with code 2 if a --verify check of D fails (norm_error above its limit, or allclose "
-         "failed). Checks D only. Implies --verify. Computes a CPU reference per problem and "
-         "copies and compares D on the host for each solution.")
+         "failed). Checks D only. Implies --verify. Compares each solution's validation launches "
+         "and its first cold launch with the CPU reference for the problem.")
 
         ("post_bench_verify_iters",
          value<int32_t>(&hipblaslt_bench_options::post_bench_verify_iters())->default_value(0),
          "After timing, relaunch each solution this many more times, untimed and without host "
          "synchronization between relaunches, and check on the GPU that every relaunch gives the "
-         "same D, bit for bit, as the first launch, which --verify compares with the CPU. The "
-         "timed launches are not checked. A difference counts as a failed check for "
+         "same D, bit for bit, as the first cold launch. A difference counts as a failed check for "
          "--verify_strict, but the solution stays in the ranking. 0 turns it off. Implies "
          "--verify, so it also runs the CPU reference.")
 
