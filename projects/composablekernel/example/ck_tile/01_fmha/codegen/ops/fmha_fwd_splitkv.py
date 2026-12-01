@@ -78,6 +78,7 @@ FMHA_FWD_SPLITKV_PIPELINE_MAP = {
 
 FMHA_FWD_SPLITKV_KERNEL_BODY = """
 #include <iostream>
+#include <tuple>
 
 #if !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
 
@@ -185,17 +186,25 @@ static void run(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
             kargs.combine.nhead_stride_lse = a.nhead_stride_lse;
             kargs.combine.batch_stride_lse = a.batch_stride_lse;
         }}
-        if(0 < cluster && cluster != a.num_splits) {{
-            kargs.combine.group_splits  = cluster;
-            kargs.combine.counters_ptr  = static_cast<int32_t*>(a.split_counters_ptr);
-            kargs.combine.counter_heads = grids.y;
-            ck_tile::make_cluster_kernel<kBlockPerCu, attr_>(
-                typename k_::SeveralClusters{{}}, dim3(cluster, 1, 1), grids, blocks, 0, kargs)(ck_tile::stream_config{{s.stream_id_}});
-            return;
-        }}
-        if(1 < cluster) {{
-            ck_tile::make_cluster_kernel<kBlockPerCu, attr_>(
-                k_{{}}, dim3(cluster, 1, 1), grids, blocks, 0, kargs)(ck_tile::stream_config{{s.stream_id_}});
+        if(0 < cluster) {{
+            const bool several_clusters = cluster != a.num_splits;
+            if(several_clusters) {{
+                kargs.combine.group_splits  = cluster;
+                kargs.combine.counters_ptr  = static_cast<int32_t*>(a.split_counters_ptr);
+                kargs.combine.counter_heads = grids.y;
+            }}
+            // the leading words preload into SGPRs (see FmhaFwdSplitKVKernel::PreloadKargs)
+            std::apply([&](auto... words) {{
+                const ck_tile::stream_config stream{{s.stream_id_}};
+                if(several_clusters)
+                    ck_tile::make_cluster_kernel<kBlockPerCu, attr_>(
+                        typename k_::SeveralClusters{{}}, dim3(cluster, 1, 1), grids, blocks, 0, words..., kargs)(stream);
+                else if(1 < cluster)
+                    ck_tile::make_cluster_kernel<kBlockPerCu, attr_>(
+                        k_{{}}, dim3(cluster, 1, 1), grids, blocks, 0, words..., kargs)(stream);
+                else
+                    ck_tile::make_kernel<kBlockPerCu, attr_>(k_{{}}, grids, blocks, 0, words..., kargs)(stream);
+            }}, k_::MakePreloadWords(kargs));
             return;
         }}
     }}

@@ -1198,6 +1198,16 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
             return Base::GetSmemSize();
     }
 
+    // The paged instances let the kernel issue Q's loads ahead of the call: operator() takes
+    // what LoadQ returns in place of the Q window (see DecodePagedKV::LoadQ).
+    static constexpr bool kLoadsQAhead = Base::kIsVectorizedLayout;
+
+    template <typename QDramBlockWindowTmp>
+    CK_TILE_DEVICE static auto LoadQ(const QDramBlockWindowTmp& q_dram_block_window_tmp)
+    {
+        return DecodePagedKV::LoadQ(q_dram_block_window_tmp);
+    }
+
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowLengths,
               typename KPageBlockNavigator,

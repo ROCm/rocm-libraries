@@ -525,14 +525,53 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         l.get_thread_buffer()(0) = l_block * (1.f / kPScale);
     }
 
+    // Q of the block with its loads issued: the window, and the tile the loads fill.
+    template <typename QDramBlockWindowTmp, typename QInputTile>
+    struct LoadedQ
+    {
+        QDramBlockWindowTmp window;
+        QInputTile tile;
+    };
+    template <typename T>
+    struct IsLoadedQ : std::false_type
+    {
+    };
+    template <typename QDramBlockWindowTmp, typename QInputTile>
+    struct IsLoadedQ<LoadedQ<QDramBlockWindowTmp, QInputTile>> : std::true_type
+    {
+    };
+
+    // Issues the loads of Q: every warp loads the whole tile from global memory, straight
+    // into gemm_0's operand layout. They depend on nothing the key range does, so a kernel
+    // can call this ahead of everything that waits on the sequence length and hand the
+    // result to operator(), which otherwise calls it first of all.
+    template <typename QDramBlockWindowTmp>
+    CK_TILE_DEVICE static auto LoadQ(const QDramBlockWindowTmp& q_dram_block_window_tmp)
+    {
+        auto q_reg_dram_window = make_tile_window(
+            q_dram_block_window_tmp, Policy::template MakeQRegTileDistribution<Problem>());
+        return LoadedQ<QDramBlockWindowTmp, decltype(load_tile(q_reg_dram_window))>{
+            q_dram_block_window_tmp, load_tile(q_reg_dram_window)};
+    }
+
     template <typename QDramBlockWindowTmp,
+              typename... Rest,
+              typename = std::enable_if_t<!IsLoadedQ<QDramBlockWindowTmp>::value>>
+    CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
+                                        Rest&&... rest) const
+    {
+        return (*this)(LoadQ(q_dram_block_window_tmp), std::forward<Rest>(rest)...);
+    }
+
+    template <typename QDramBlockWindowTmp,
+              typename QInputTile,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
               typename PositionEncoding,
               typename PageNavigator>
-    CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
+    CK_TILE_HOST_DEVICE auto operator()(const LoadedQ<QDramBlockWindowTmp, QInputTile>& q_loaded,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                         const VDramBlockWindowTmp& v_dram_block_window_tmp,
                                         const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
@@ -568,13 +607,10 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
         constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();
 
-        // Q: every warp loads the whole tile from global memory,
-        // straight into gemm_0's operand layout. The loads are issued first of all: they
-        // depend on nothing the key range does, so they are under way while the sequence
-        // length and the page ids are fetched. Both loops take Q from here.
-        auto q_coop_dram_window = make_tile_window(
-            q_dram_block_window_tmp, Policy::template MakeQRegTileDistribution<Problem>());
-        const auto q_in = load_tile(q_coop_dram_window);
+        // Q's loads are under way (LoadQ) while the sequence length and the page ids are
+        // fetched. Both loops take Q from here.
+        const auto& q_dram_block_window_tmp = q_loaded.window;
+        const auto& q_in                    = q_loaded.tile;
         __builtin_amdgcn_sched_barrier(0);
 
         using SaccBlockTileType = decltype(gemm_0.MakeCBlockTile());

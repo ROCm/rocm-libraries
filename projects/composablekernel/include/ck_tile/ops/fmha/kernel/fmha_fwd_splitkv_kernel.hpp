@@ -12,6 +12,8 @@
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_kernel_path_markers.hpp"
 
+#include <array>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -29,6 +31,8 @@ template <typename T>
 using has_max_waves_per_eu = decltype(T::kMaxWavesPerEu);
 template <typename T>
 using has_dynamic_q = decltype(T::kDynamicQ);
+template <typename T>
+using has_loads_q_ahead = decltype(T::kLoadsQAhead);
 } // namespace detail
 
 // FinalODataType_: the type of the final output for kernels that can combine their splits
@@ -146,6 +150,13 @@ struct FmhaFwdSplitKVKernel
     // The kernel can combine its splits (ClusterCombine) when launched with the splits of a
     // tile as one workgroup cluster; kargs.o_ptr selects it at launch.
     static constexpr bool kClusterCombine = !std::is_void_v<FinalODataType_>;
+    // the pipeline has a LoadQ entry for the kernel to call ahead of its operator()
+    static constexpr bool kLoadsQAhead = []() {
+        if constexpr(is_detected<detail::has_loads_q_ahead, FmhaPipeline>::value)
+            return FmhaPipeline::kLoadsQAhead;
+        else
+            return false;
+    }();
     static_assert(!kClusterCombine ||
                       (kMergeNumHeadGroupsSeqLenQ && !kIsGroupMode && kUsesTdmAffineDramPath),
                   "cluster combine: merged-head batch mode on the gfx1250 TDM pipelines");
@@ -751,16 +762,26 @@ struct FmhaFwdSplitKVKernel
         if constexpr(kHasMask)
         {
             // assume that num_tile_n1 is always 1
-            return ck_tile::make_tuple(by_num_splits(gridDim.x).at(number<0>{}) - 1 - i_tile_m,
-                                       i_tile_n,
-                                       i_split,
-                                       i_nhead,
-                                       i_batch);
+            const index_t num_tile_m = [&]() {
+                if constexpr(kClusterCombine)
+                    return NumTilesM(kargs);
+                else
+                    return by_num_splits(gridDim.x).at(number<0>{});
+            }();
+            return ck_tile::make_tuple(
+                num_tile_m - 1 - i_tile_m, i_tile_n, i_split, i_nhead, i_batch);
         }
         else
         {
             return ck_tile::make_tuple(i_tile_m, i_tile_n, i_split, i_nhead, i_batch);
         }
+    }
+
+    // The m tiles of a decode instance's grid (see GridSize), from the arguments: gridDim is
+    // not an argument register, the device library derives it with loads and a division.
+    CK_TILE_DEVICE static index_t NumTilesM(const Kargs& kargs)
+    {
+        return integer_divide_ceil(kargs.seqlen_q * kargs.nhead_ratio_qk, FmhaPipeline::kM0);
     }
 
     CK_TILE_HOST static dim3 BlockSize()
@@ -804,6 +825,120 @@ struct FmhaFwdSplitKVKernel
 
     CK_TILE_DEVICE void operator()(Kargs kargs) const { Run<false>(kargs); }
 
+    // The arguments the decode prologue reads ahead of its first loads (the sequence length, Q,
+    // the page ids). The cluster entries take a copy of them as leading scalar words, which the
+    // compiler preloads into SGPRs (-amdgpu-kernarg-preload-count, scalars ahead of the first
+    // aggregate only): a wave then issues those loads without the round trip to the argument
+    // buffer. kPreloadWords 64-bit words is what gfx1250 preloads. These entries are for
+    // seqlen_q == 1 (see ClusterCombine): seqlen_q and its mdiv2 are constants in them.
+    static constexpr index_t kPreloadWords = 15;
+    struct PreloadKargs
+    {
+        const void* q_ptr;
+        const void* k_ptr;
+        const void* v_ptr;
+        const int32_t* seqlen_k_ptr;
+        const int32_t* block_table_ptr;
+        const void* q_descale_ptr;
+        const void* k_descale_ptr;
+        const void* sink_ptr;
+        mdiv2 num_splits_mdiv = {};
+        ck_tile::index_t num_splits;
+        ck_tile::index_t nhead_ratio_qk;
+        uint16_t hdim_q; // the head dims fit 16 bits
+        uint16_t hdim_v;
+        ck_tile::index_t stride_q;
+        ck_tile::index_t nhead_stride_q;
+        ck_tile::index_t batch_stride_q;
+        ck_tile::index_t nhead_stride_k;
+        ck_tile::index_t batch_stride_k;
+        ck_tile::index_t batch_stride_block_table;
+        ck_tile::index_t window_size_left;
+        ck_tile::index_t window_size_right;
+        ck_tile::index_t mask_type;
+    };
+    static_assert(sizeof(PreloadKargs) <= kPreloadWords * sizeof(uint64_t));
+
+    // f(field of PreloadKargs, the field of Kargs it copies), for the fields the instance has
+    template <typename P, typename K, typename F>
+    CK_TILE_HOST_DEVICE static void ForEachPreloadKarg(P& p, K& kargs, F&& f)
+    {
+        f(p.q_ptr, kargs.q_ptr);
+        f(p.k_ptr, kargs.k_ptr);
+        f(p.v_ptr, kargs.v_ptr);
+        f(p.seqlen_k_ptr, kargs.seqlen_k_ptr);
+        f(p.num_splits_mdiv, kargs.num_splits_mdiv);
+        f(p.sink_ptr, kargs.sink_ptr);
+        f(p.num_splits, kargs.num_splits);
+        f(p.nhead_ratio_qk, kargs.nhead_ratio_qk);
+        f(p.hdim_q, kargs.hdim_q);
+        f(p.hdim_v, kargs.hdim_v);
+        f(p.stride_q, kargs.stride_q);
+        f(p.nhead_stride_q, kargs.nhead_stride_q);
+        f(p.batch_stride_q, kargs.batch_stride_q);
+        f(p.nhead_stride_k, kargs.nhead_stride_k);
+        f(p.batch_stride_k, kargs.batch_stride_k);
+        if constexpr(kIsPagedKV)
+        {
+            f(p.block_table_ptr, kargs.block_table_ptr);
+            f(p.batch_stride_block_table, kargs.batch_stride_block_table);
+        }
+        if constexpr(kHasQKVDescale)
+        {
+            f(p.q_descale_ptr, kargs.q_descale_ptr);
+            f(p.k_descale_ptr, kargs.k_descale_ptr);
+        }
+        if constexpr(kHasMask)
+        {
+            f(p.window_size_left, kargs.window_size_left);
+            f(p.window_size_right, kargs.window_size_right);
+        }
+    }
+
+    template <bool Cond = !kIsGroupMode>
+    CK_TILE_HOST static std::enable_if_t<Cond, std::array<uint64_t, kPreloadWords>>
+    MakePreloadWords(const Kargs& kargs)
+    {
+        PreloadKargs p{};
+        ForEachPreloadKarg(p, kargs, [](auto& dst, const auto& src) {
+            dst = static_cast<std::remove_reference_t<decltype(dst)>>(src);
+        });
+        if constexpr(kHasMask)
+            p.mask_type = static_cast<ck_tile::index_t>(kargs.mask_type);
+        std::array<uint64_t, kPreloadWords> words{};
+        std::memcpy(words.data(), &p, sizeof(p));
+        return words;
+    }
+
+    // kargs with the preloaded copies in place of the fields read from the argument buffer
+    template <typename... Words>
+    CK_TILE_DEVICE static Kargs WithPreload(Kargs kargs, Words... w)
+    {
+        static_assert(sizeof...(Words) == kPreloadWords);
+        const uint64_t words[kPreloadWords] = {w...};
+        PreloadKargs p;
+        __builtin_memcpy(&p, words, sizeof(p));
+        ForEachPreloadKarg(p, kargs, [](const auto& src, auto& dst) {
+            dst = static_cast<std::remove_reference_t<decltype(dst)>>(src);
+        });
+        if constexpr(kHasMask)
+            kargs.mask_type = static_cast<ck_tile::GenericAttentionMaskEnum>(p.mask_type);
+        kargs.seqlen_q      = 1;
+        kargs.seqlen_q_mdiv = mdiv2{1};
+        return kargs;
+    }
+
+#define CK_TILE_FMHA_PRELOAD_PARAMS                                                            \
+    uint64_t w0, uint64_t w1, uint64_t w2, uint64_t w3, uint64_t w4, uint64_t w5, uint64_t w6, \
+        uint64_t w7, uint64_t w8, uint64_t w9, uint64_t w10, uint64_t w11, uint64_t w12,       \
+        uint64_t w13, uint64_t w14
+#define CK_TILE_FMHA_PRELOAD_ARGS w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14
+
+    CK_TILE_DEVICE void operator()(CK_TILE_FMHA_PRELOAD_PARAMS, Kargs kargs) const
+    {
+        Run<false, true>(WithPreload(kargs, CK_TILE_FMHA_PRELOAD_ARGS));
+    }
+
     // Kernel entry for a tile of several workgroup clusters (combine.group_splits > 0). An
     // entry of its own, so that tiles of one cluster carry none of its code.
     struct SeveralClusters
@@ -814,9 +949,18 @@ struct FmhaFwdSplitKVKernel
         {
             FmhaFwdSplitKVKernel{}.template Run<true>(kargs);
         }
-    };
 
-    template <bool kSeveralClusters>
+        CK_TILE_DEVICE void operator()(CK_TILE_FMHA_PRELOAD_PARAMS, Kargs kargs) const
+        {
+            FmhaFwdSplitKVKernel{}.template Run<true, true>(
+                WithPreload(kargs, CK_TILE_FMHA_PRELOAD_ARGS));
+        }
+    };
+#undef CK_TILE_FMHA_PRELOAD_PARAMS
+#undef CK_TILE_FMHA_PRELOAD_ARGS
+
+    // kPreloaded: kargs came through WithPreload
+    template <bool kSeveralClusters, bool kPreloaded = false>
     CK_TILE_DEVICE void Run(Kargs kargs) const
     {
         // allocate LDS
@@ -825,8 +969,9 @@ struct FmhaFwdSplitKVKernel
         // this is the only __shared__ here and lands at offset 0 anyway.
         alignas(256) __shared__ char smem_ptr[GetSmemSize()];
 
-        // the decode instances are short enough for the argument round trips to show
-        if constexpr(kClusterCombine)
+        // The decode instances are short enough for the argument round trips to show. An
+        // entry with preloaded arguments reads the others where it uses them.
+        if constexpr(kClusterCombine && !kPreloaded)
             FetchKargs(kargs);
 
         // The decode instances issue the sequence length's load here, first of the prologue:
@@ -840,6 +985,10 @@ struct FmhaFwdSplitKVKernel
             if(kargs.seqlen_k_ptr != nullptr)
                 kargs.seqlen_k = cast_pointer_to_constant_address_space(
                     kargs.seqlen_k_ptr)[amd_wave_read_first_lane(blockIdx.z)];
+            // keeps the scalar loads (this one and the arguments that are not preloaded)
+            // ahead of Q's loads: the range and the page ids wait for all of them
+            if constexpr(kPreloaded)
+                __builtin_amdgcn_sched_barrier(0);
 #endif
         }
 
@@ -859,25 +1008,30 @@ struct FmhaFwdSplitKVKernel
             0; // logical-to-physical offset of seqlen_k coordinate. only used for paged-kvcache
 
         // The q and k descales fold into scale_s, which everything below (sink, softmax, LSE)
-        // reads; v_descale scales the output.
-        [[maybe_unused]] float v_descale = 1.f;
+        // reads (with dynamic Q the pipeline scales each row by its own Q descale); v_descale
+        // scales the output. The loads of the Q and K descales are issued here. An entry with
+        // preloaded arguments folds them behind Q's loads: scale_s is not preloaded, and a wait
+        // for it here would hold those loads back.
+        [[maybe_unused]] float q_descale = 1.f;
+        [[maybe_unused]] float k_descale = 1.f;
+        if constexpr(kHasQKVDescale)
+            k_descale = *static_cast<const float*>(kargs.k_descale_ptr);
         if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR)
-        {
-            kargs.scale_s *= *static_cast<const float*>(kargs.q_descale_ptr) *
-                             *static_cast<const float*>(kargs.k_descale_ptr);
-            v_descale = *static_cast<const float*>(kargs.v_descale_ptr);
-        }
-        else if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::DYNAMIC_Q)
-        {
-            // the pipeline scales each row by its own Q descale
-            kargs.scale_s *= *static_cast<const float*>(kargs.k_descale_ptr);
-            v_descale = *static_cast<const float*>(kargs.v_descale_ptr);
-        }
-
-        const float sink_value =
-            kargs.sink_ptr != nullptr
-                ? (*(static_cast<const float*>(kargs.sink_ptr) + i_nhead)) / kargs.scale_s
-                : -numeric<float>::infinity();
+            q_descale = *static_cast<const float*>(kargs.q_descale_ptr);
+        [[maybe_unused]] float v_descale = 1.f;
+        float sink_value                 = -numeric<float>::infinity();
+        const auto fold_descales         = [&]() {
+            if constexpr(kHasQKVDescale)
+            {
+                kargs.scale_s *= q_descale * k_descale;
+                v_descale = *static_cast<const float*>(kargs.v_descale_ptr);
+            }
+            if(kargs.sink_ptr != nullptr)
+                sink_value =
+                    (*(static_cast<const float*>(kargs.sink_ptr) + i_nhead)) / kargs.scale_s;
+        };
+        if constexpr(!kPreloaded)
+            fold_descales();
 
         if constexpr(kIsGroupMode)
         {
@@ -1058,6 +1212,34 @@ struct FmhaFwdSplitKVKernel
             }
         }();
 
+        auto q_dram_window = make_tile_window(
+            q_dram,
+            [&]() {
+                if constexpr(FmhaPipeline::kQLoadOnce)
+                    return make_tuple(number<FmhaPipeline::kM0>{},
+                                      number<FmhaPipeline::kSubQKHeaddim>{});
+                else
+                    return make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kK0>{});
+            }(),
+            {i_m0, 0});
+
+        // With preloaded arguments Q's loads are issued here: its address needs nothing from
+        // the argument buffer, and the K / V views and the mask below wait on the sequence
+        // length. Without preload the address itself waits behind that load, so the pipeline
+        // issues them.
+        constexpr bool kQAhead  = kLoadsQAhead && kPreloaded;
+        const auto q_dram_input = [&]() {
+            if constexpr(kQAhead)
+                return FmhaPipeline::LoadQ(q_dram_window);
+            else
+                return q_dram_window;
+        }();
+        if constexpr(kQAhead)
+            __builtin_amdgcn_sched_barrier(0);
+
+        if constexpr(kPreloaded)
+            fold_descales();
+
         const auto make_k_dram = [&](const KDataType* data, index_t height) {
             const auto k_dram_naive = make_naive_tensor_view<address_space_enum::global,
                                                              memory_operation_enum::set,
@@ -1234,17 +1416,6 @@ struct FmhaFwdSplitKVKernel
             }
         }();
 
-        auto q_dram_window = make_tile_window(
-            q_dram,
-            [&]() {
-                if constexpr(FmhaPipeline::kQLoadOnce)
-                    return make_tuple(number<FmhaPipeline::kM0>{},
-                                      number<FmhaPipeline::kSubQKHeaddim>{});
-                else
-                    return make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kK0>{});
-            }(),
-            {i_m0, 0});
-
         auto k_dram_window_lengths =
             make_tuple(number<FmhaPipeline::kN0>{}, number<FmhaPipeline::kK0>{});
         auto v_dram_window_lengths =
@@ -1407,7 +1578,7 @@ struct FmhaFwdSplitKVKernel
         auto o_acc_tile = [&, i_split_ = i_split]() {
             if constexpr(kDoFp8StaticQuant)
             {
-                return FmhaPipeline{}(q_dram_window,
+                return FmhaPipeline{}(q_dram_input,
                                       identity{}, // q_element_func
                                       k_dram_window_lengths,
                                       k_page_block_navigator,
@@ -1437,7 +1608,7 @@ struct FmhaFwdSplitKVKernel
             }
             else
             {
-                return FmhaPipeline{}(q_dram_window,
+                return FmhaPipeline{}(q_dram_input,
                                       k_dram_window_lengths,
                                       k_page_block_navigator,
                                       v_dram_window_lengths,
@@ -1563,7 +1734,7 @@ struct FmhaFwdSplitKVKernel
                         kargs.combine.counters_ptr +
                             ((static_cast<long_index_t>(i_batch) * kargs.combine.counter_heads +
                               i_nhead) *
-                                 (gridDim.x / kargs.num_splits) +
+                                 NumTilesM(kargs) +
                              i_tile_m) *
                                 kMaxClusterSplits,
                         smem_ptr);
