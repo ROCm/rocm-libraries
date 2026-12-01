@@ -106,6 +106,13 @@ def test_sinks_with_alibi_on_top_left_causal(arch, over):
 _MASKS = {
     "full": dict(causal=False),
     "causal": dict(causal=True),
+    # gfx942 D64 at each dtype's shipped VGPR budget (the mode follows the budget).
+    "causal_fp16": dict(
+        causal=True, dtype="fp16", waves_per_eu=dense942._tuned_waves_per_eu(64, "fp16")
+    ),
+    "causal_bf16": dict(
+        causal=True, dtype="bf16", waves_per_eu=dense942._tuned_waves_per_eu(64, "bf16")
+    ),
     "bottom_right": dict(causal=True, causal_bottom_right=True, seqlen_q=256),
 }
 
@@ -118,7 +125,8 @@ _MASKS = {
         ("gfx950", 128, "full", "pre_qk"),
         ("gfx950", 128, "causal", "pre_qk_invariant"),
         ("gfx942", 64, "full", "pre_qk_invariant"),
-        ("gfx942", 64, "causal", "post_qk"),
+        ("gfx942", 64, "causal_fp16", "pre_qk_invariant"),
+        ("gfx942", 64, "causal_bf16", "post_qk"),
         ("gfx942", 128, "full", "pre_qk_invariant"),
         ("gfx942", 128, "causal", "pre_qk"),
         ("gfx942", 128, "bottom_right", "pre_qk_invariant"),

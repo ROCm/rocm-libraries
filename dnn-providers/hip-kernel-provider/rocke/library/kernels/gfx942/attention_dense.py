@@ -1614,7 +1614,11 @@ def _alibi_mode(spec: Gfx942AttentionDenseSpec) -> str:
     if spec.alibi_mode is not None:
         return spec.alibi_mode
     if spec.head_size == 64:
-        return "post_qk" if spec.causal else "pre_qk_invariant"
+        # pre_qk_invariant keeps its seed live across the KV loop, which the
+        # causal body can spill under the smaller VGPR budget of waves_per_eu > 2.
+        if spec.causal and spec.resolved_waves_per_eu() > 2:
+            return "post_qk"
+        return "pre_qk_invariant"
     if spec.causal and not spec.causal_bottom_right:
         return "pre_qk"
     return "pre_qk_invariant"
