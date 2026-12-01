@@ -208,9 +208,24 @@ partition its own copy. Where the memory lives (``hipMalloc`` on one device, or 
 pages on several devices) is up to the caller: the library gives each partition the slice whose
 pages are on that partition's device, and ``getSlice`` reports it. See
 ``clients/samples/31_hipblaslt_gemm_partitioned_ext`` for an example, including the revision
-checks, and ``hipblaslt-bench --partitions`` to benchmark it. This current implementation supports
-plain GEMM; the device user arguments overloads are declared and return
-``HIPBLAS_STATUS_NOT_SUPPORTED``.
+checks, and ``hipblaslt-bench --partitions`` to benchmark it. The device user arguments overloads
+are declared and return ``HIPBLAS_STATUS_NOT_SUPPORTED``.
+
+The ``setProblem`` overload that takes a ``hipblaslt_ext::GemmEpilogue`` supports what
+``hipblaslt_ext::Gemm`` supports beyond a plain GEMM: the epilogue (activation, bias, aux, bias
+gradients), the scale inputs, ``amaxD``, and MX (block-scaled) types. The epilogue and the inputs
+describe the full problem; the library adds each partition's slice offset to every tensor the
+split cuts (a bias or alpha vector with an M split, an aux matrix like D, the scale rows or batches
+of an MX scale tensor) and passes the rest unchanged. Each partition writes the ``amaxD`` of its
+own slice to its own pointer, and the caller takes the largest. A partition reads and writes only
+its slice of every tensor, so a framework that does not share a tensor may give each partition a
+copy that holds just that range; making copies is the caller's job. MX scale blocks run along K,
+which is never split. The combinations that cannot be sliced return
+``HIPBLAS_STATUS_NOT_SUPPORTED`` and log the reason: a bias gradient split across the dimension
+it sums over, an MX scale tensor cut along its rows unless K is innermost (A with ``op T``, B
+with ``op N``) and ``batch_count`` is 1, a ``BLK32_UE8M0_128_4`` scale tensor cut along its rows,
+the gfx950 ``BLK32_UE8M0_32_8`` layout, int4 with its group scales, and ``scaleAux`` (refused by
+``Gemm`` too). See the ``setProblem`` reference below for the exact rules.
 
 .. doxygendefine:: HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM
 
