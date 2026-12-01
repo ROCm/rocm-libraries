@@ -53,7 +53,7 @@ void check_sampled(index_t M, index_t N, index_t K)
 // A past 2^31 bytes: 65536 x 45056 FP6 (2.06 GiB), 22 periods of K, on a 2x2 cluster.
 TEST(MxGemmTdmRingLargeCases, WideA)
 {
-    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<false, true>>>(65536, 256 * 2, 22 * 2048);
+    check_sampled<Ring<bf16_t, 2, 2, 4, MxTdmRingGemmTraits<true>>>(65536, 256 * 2, 22 * 2048);
 }
 
 // B past 2^31 bytes: 11008 x 262144 FP6 (2.02 GiB), its last N tile a copy of its first and every
@@ -61,7 +61,7 @@ TEST(MxGemmTdmRingLargeCases, WideA)
 // against the reference of those 256 columns.
 TEST(MxGemmTdmRingLargeCases, WideB)
 {
-    using Kernel        = Ring<bf16_t, 1, 1, 4, RingTraits<false, false, false, true>>;
+    using Kernel        = Ring<bf16_t, 1, 1, 4, MxTdmRingGemmTraits<false, true>>;
     using Pipeline      = typename Kernel::GemmPipeline;
     using B             = typename Pipeline::BDataType;
     using O             = typename Pipeline::ODataType;
@@ -95,13 +95,15 @@ TEST(MxGemmTdmRingLargeCases, WideB)
 // cluster, without WideD.
 TEST(MxGemmTdmRingLargeCases, EPast2e31BytesKTail)
 {
-    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true>>>(32768, 33280, 2048 + 48);
+    check_sampled<Ring<bf16_t, 2, 2, 4, MxTdmRingGemmTraits<false, false, false, true>>>(
+        32768, 33280, 2048 + 48);
 }
 
 // E past 2^31 elements: 46592 x 46592 bf16 (4.04 GiB), with a K tail, on a 2x2 cluster.
 TEST(MxGemmTdmRingLargeCases, WideDKTail)
 {
-    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true, false, true>>>(46592, 46592, 2048 + 48);
+    check_sampled<Ring<bf16_t, 2, 2, 4, MxTdmRingGemmTraits<false, false, true, true>>>(
+        46592, 46592, 2048 + 48);
 }
 
 } // namespace

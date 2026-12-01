@@ -184,7 +184,10 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             remove_cvref_t<decltype(std::declval<ATile&>().bs)>::get_thread_buffer_size() == kRn,
         "comp_tdm_ring: the scales are a word per repeat");
 
-    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return kLayout.lds_bytes; }
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
+    {
+        return Policy::template GetSmemSize<Problem>();
+    }
 
     CK_TILE_HOST static std::string GetName()
     {
@@ -214,7 +217,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     {
         using R                    = MxTdmRingReason;
         R reason                   = R::Ok;
-        const long_index_t k_bytes = long_index_t{K} / 4 * 3;
+        const auto need            = MxTdmRingSelectTraits<Problem>(M, N, K);
         const long_index_t k_steps = (long_index_t{K} + Policy::kAtomK - 1) / Policy::kAtomK;
         if(M <= 0 || N <= 0 || K <= 0)
             reason = R::ShapePositive;
@@ -224,15 +227,15 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             reason = R::NTile;
         else if(Traits::kHasTail && K % Policy::kTailKMultiple)
             reason = R::KMultiple;
-        else if(!Traits::kHasTail && K % kPeriodK)
+        else if(!Traits::kHasTail && need.k_tail)
             reason = R::KPeriod;
         else if((N / kTileN) % kClusterX || (M / kTileM) % kClusterY)
             reason = R::ClusterGrid;
-        else if(!Traits::kWideA && long_index_t{M} * k_bytes > (1ll << 31))
+        else if(!Traits::kWideA && need.wide_a)
             reason = R::WideA;
-        else if(!Traits::kWideB && long_index_t{N} * k_bytes > (1ll << 31))
+        else if(!Traits::kWideB && need.wide_b)
             reason = R::WideB;
-        else if(!Traits::kWideD && long_index_t{M} * N > (1ll << 31))
+        else if(!Traits::kWideD && need.wide_d)
             reason = R::WideD;
         else if(long_index_t{M > N ? M : N} * k_steps * 4 > (1ll << 31))
             reason = R::ScaleSpan;

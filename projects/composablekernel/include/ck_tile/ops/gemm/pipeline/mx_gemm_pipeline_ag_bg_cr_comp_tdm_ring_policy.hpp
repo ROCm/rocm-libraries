@@ -259,6 +259,12 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
     {
         return MakeLayout<Problem::BlockGemmShape::kM, Problem::BlockGemmShape::kN>();
     }
+    /// LDS bytes of an instance: its scale rings and data parts.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
+    {
+        return GetLayout<Problem>().lds_bytes;
+    }
     /// Whether tile_m or tile_n is a ring tile: 128 or 256 (4 or 8 repeats of 16 rows per wave).
     CK_TILE_HOST_DEVICE static constexpr bool IsRingTileMN(index_t t)
     {
@@ -457,5 +463,38 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
         return name;
     }
 };
+
+/**
+ * @brief The traits of a MxGemmPipelineAgBgCrCompTDMRing instance: MxTdmScheduledGemmTraits without
+ *        the edge paths, KTail its TailSteps flag (true: any K that is a multiple of 16, the last
+ *        period zero-filled past K; false: whole periods of K only).
+ */
+template <bool WideA = false, bool WideB = false, bool WideD = false, bool KTail = false>
+using MxTdmRingGemmTraits =
+    MxTdmScheduledGemmTraits<false, false, WideA, WideB, WideD, KTail ? 1 : 0>;
+
+/// The MxTdmRingGemmTraits values of one M x N x K problem, as host values.
+struct MxTdmRingShapeTraits
+{
+    bool wide_a;
+    bool wide_b;
+    bool wide_d;
+    bool k_tail;
+};
+
+/**
+ * @brief The MxTdmRingGemmTraits an M x N x K problem needs from an instance of Problem's tile and
+ *        types: comp_tdm_scheduled's wide rules, and a K tail for a K that is not whole periods.
+ */
+template <typename Problem>
+CK_TILE_HOST_DEVICE constexpr MxTdmRingShapeTraits
+MxTdmRingSelectTraits(long_index_t M, long_index_t N, long_index_t K)
+{
+    const auto need = MxTdmScheduledSelectTraits<Problem>(M, N, K);
+    return {need.wide_a,
+            need.wide_b,
+            need.wide_d,
+            K % MxGemmPipelineAgBgCrCompTDMRingPolicy<>::kPeriodK != 0};
+}
 
 } // namespace ck_tile

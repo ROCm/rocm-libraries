@@ -220,6 +220,21 @@ def python_reason(row):
     return spec.validate(check_shape=True)
 
 
+def _cpp_traits(row):
+    """The row's traits: the ring's MxTdmRingGemmTraits, or for a TailSteps that alias cannot
+    spell (a row of the traits rule) the shared MxTdmScheduledGemmTraits."""
+    ring = load_spec_module()
+    spec = row_spec(row)
+    if spec.tail_steps in (0, 1):
+        return ring.cpp_kernel_traits(spec, row["tuning"])
+    flags = ", ".join(
+        "true" if flag else "false" for flag in (spec.wide_a, spec.wide_b, spec.wide_d)
+    )
+    return (
+        f"ck_tile::MxTdmScheduledGemmTraits<false, false, {flags}, {spec.tail_steps}>"
+    )
+
+
 def _cpp_row(row):
     ring = load_spec_module()
     t, tuning = row["tile"], row["tuning"]
@@ -232,7 +247,7 @@ def _cpp_row(row):
     problem = (
         f"ck_tile::MxGemmTdmScheduledProblem<{_CPP_DTYPES[row['a']]}, "
         f"{_CPP_DTYPES[row['b']]}, {_CPP_DTYPES[row['out']]}, {shape}, "
-        f"{ring.cpp_kernel_traits(row_spec(row), tuning)}, "
+        f"{_cpp_traits(row)}, "
         f"{_CPP_SCHEDULERS[row['scheduler']]}>"
     )
     policy = ring.cpp_policy_type(tuning)

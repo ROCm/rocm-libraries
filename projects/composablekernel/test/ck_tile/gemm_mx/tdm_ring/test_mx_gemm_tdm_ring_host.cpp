@@ -93,7 +93,7 @@ TEST(MxGemmTdmRingHost, Rejects)
     EXPECT_EQ((why<RingPipeline<bf16_t, 2, 4>>(512, 1024, 2048)), message(R::ClusterGrid));
     EXPECT_EQ((why<RingPipeline<bf16_t, 2, 4>>(1024, 768, 2048)), message(R::ClusterGrid));
     // A 128x128 instance runs M and N multiples of 128.
-    using T128 = RingPipeline<bf16_t, 1, 1, 4, RingTraits<>, 128, 128>;
+    using T128 = RingPipeline<bf16_t, 1, 1, 4, MxTdmRingGemmTraits<>, 128, 128>;
     EXPECT_EQ((why<T128>(384, 256, 2048)), "");
     EXPECT_EQ((why<T128>(192, 128, 2048)), message(R::MTile));
     EXPECT_EQ((why<T128>(128, 192, 2048)), message(R::NTile));
@@ -207,19 +207,40 @@ TEST(MxGemmTdmRingHost, PolicyRules)
 // A and B past 2^31 bytes and E past 2^31 elements (the scales' offsets stay 32-bit).
 TEST(MxGemmTdmRingHost, TraitsRun)
 {
-    using Tail = RingPipeline<bf16_t, 1, 1, 4, RingTraits<true>>;
+    using Tail = RingPipeline<bf16_t, 1, 1, 4, MxTdmRingGemmTraits<false, false, false, true>>;
     EXPECT_EQ((why<Tail>(256, 256, 16)), "");
     EXPECT_EQ((why<Tail>(256, 256, 2048 + 16)), "");
     EXPECT_EQ((why<Tail>(256, 256, 4096)), "");
     EXPECT_EQ((why<Tail>(256, 256, 2048 + 8)), message(R::KMultiple));
-    using WideA = RingPipeline<bf16_t, 1, 1, 4, RingTraits<false, true>>;
+    using WideA = RingPipeline<bf16_t, 1, 1, 4, MxTdmRingGemmTraits<true>>;
     EXPECT_EQ((why<WideA>(11008, 256, 2048 * 128)), "");
     EXPECT_EQ((why<WideA>(256, 11008, 2048 * 128)), message(R::WideB));
-    using WideD = RingPipeline<bf16_t, 1, 1, 4, RingTraits<false, false, true>>;
+    using WideD = RingPipeline<bf16_t, 1, 1, 4, MxTdmRingGemmTraits<false, false, true>>;
     EXPECT_EQ((why<WideD>(46592, 46592, 2048)), "");
     // 12 GiB of A (scales 512 MiB) runs; past 48 GiB of A its scales pass 2^31 bytes.
     EXPECT_EQ((why<WideA>(65536, 256, 2048 * 64 * 2)), "");
     EXPECT_EQ((why<WideA>(262144, 256, 2048 * 140)), message(R::ScaleSpan));
+}
+
+// MxTdmRingGemmTraits spells the shared traits without edges, its K tail a flag; the traits an
+// M x N x K problem needs.
+TEST(MxGemmTdmRingHost, SelectTraits)
+{
+    EXPECT_TRUE(
+        (std::is_same_v<MxTdmRingGemmTraits<true, false, true, true>,
+                        ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, true, 1>>));
+    using P        = typename RingPipeline<bf16_t, 1, 1>::Problem;
+    const auto get = [](index_t M, index_t N, index_t K) {
+        const auto t = ck_tile::MxTdmRingSelectTraits<P>(M, N, K);
+        return std::to_string(t.wide_a) + std::to_string(t.wide_b) + std::to_string(t.wide_d) +
+               std::to_string(t.k_tail);
+    };
+    EXPECT_EQ(get(256, 256, 2048 * 3), "0000");
+    EXPECT_EQ(get(256, 256, 2048 + 16), "0001");
+    EXPECT_EQ(get(11008, 256, 2048 * 128), "1000");
+    EXPECT_EQ(get(256, 11008, 2048 * 128), "0100");
+    EXPECT_EQ(get(32768, 33024, 2048), "0000");
+    EXPECT_EQ(get(46592, 46592, 2048 + 48), "0011");
 }
 
 TEST(MxGemmTdmRingHost, KernelNames)
@@ -230,8 +251,10 @@ TEST(MxGemmTdmRingHost, KernelNames)
               "mx_gemm_tdm_ring_mxfp6_t256x256x256_c2x4_bf16");
     EXPECT_EQ((RingPipeline<half_t, 2, 2, 0>::GetKernelName()),
               "mx_gemm_tdm_ring_mxfp6_t256x256x256_c2x2_pf0_fp16");
-    EXPECT_EQ((RingPipeline<fp8_t, 1, 1, 4, RingTraits<true, true>, 128, 128>::GetKernelName()),
-              "mx_gemm_tdm_ring_mxfp6_t128x128x256_c1x1_wide_tail");
+    EXPECT_EQ(
+        (RingPipeline<fp8_t, 1, 1, 4, MxTdmRingGemmTraits<true, false, false, true>, 128, 128>::
+             GetKernelName()),
+        "mx_gemm_tdm_ring_mxfp6_t128x128x256_c1x1_wide_tail");
 }
 
 TEST(MxGemmTdmRingHost, Layout)
@@ -247,6 +270,8 @@ TEST(MxGemmTdmRingHost, Layout)
     EXPECT_EQ(big.data_base(true, 0), 4 * 2 * 8 * 544);
     EXPECT_EQ(big.data_base(false, 1), 4 * 2 * 8 * 544 + 3 * 16 * (8 * 512 + 16));
     EXPECT_EQ(big.lds_bytes, 297984);
+    EXPECT_EQ((Policy::GetSmemSize<typename RingPipeline<bf16_t, 4, 4>::Problem>()), 297984);
+    EXPECT_EQ((RingPipeline<bf16_t, 4, 4>::GetSmemSize()), 297984);
     EXPECT_LE(big.lds_bytes, Policy::kLdsCapacityBytes);
     EXPECT_EQ(big.scale_reads(true), 2);
     // 256x128: B's 64-row parts of 16 groups of 4 rows, one 16-byte scale read.

@@ -11,9 +11,9 @@ mx_gemm_pipeline_ag_bg_cr_comp_tdm_ring.hpp); the two must agree.
 The ring runs FP6 A and B on 2x2 waves of 16x16x128 WMMAs, with tile_m and tile_n of 128 or 256
 and tile_k 256, on comp_tdm_scheduled's Problem and kernel. Its tuning knobs (TUNING_DEFAULTS) are
 the cluster and the policy's one template parameter, the GL2 prefetch distance; its shape traits
-(SHAPE_DEFAULTS) are the MxTdmScheduledGemmTraits it takes (it has no edge paths). tile_engine's
-``tuning_config`` section and the dispatcher's config carry both; the rest comes from the tile
-config and the data types.
+(SHAPE_DEFAULTS) are its MxTdmRingGemmTraits (comp_tdm_scheduled's traits without edge paths).
+tile_engine's ``tuning_config`` section and the dispatcher's config carry both; the rest comes from
+the tile config and the data types.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "gl2_prefetch_distance": 4,
 }
 
-#: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits, one key per
+#: Shape-dependent code paths of an instance (the Problem's MxTdmRingGemmTraits, one key per
 #: trait the ring takes): tail_steps 1 runs any K that is a multiple of 16, 0 only K a multiple of
 #: 2048; wide_a and wide_b take 64-bit offsets for A and B past 2^31 bytes, wide_d for E past
 #: 2^31 elements.
@@ -440,14 +440,16 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
 
 
 def cpp_kernel_traits(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> str:
-    """The MxTdmScheduledGemmTraits<...> spelling of a spec's shape traits (EdgeM and EdgeN
-    off)."""
+    """The MxTdmRingGemmTraits<WideA, WideB, WideD, KTail> spelling of a spec's shape traits."""
+    if spec.tail_steps not in (0, 1):
+        raise ValueError(
+            f"comp_tdm_ring tail_steps is 0 or 1 (a K tail flag), got {spec.tail_steps}"
+        )
     flags = ", ".join(
-        "true" if flag else "false" for flag in (spec.wide_a, spec.wide_b, spec.wide_d)
+        "true" if flag else "false"
+        for flag in (spec.wide_a, spec.wide_b, spec.wide_d, spec.has_tail)
     )
-    return (
-        f"ck_tile::MxTdmScheduledGemmTraits<false, false, {flags}, {spec.tail_steps}>"
-    )
+    return f"ck_tile::MxTdmRingGemmTraits<{flags}>"
 
 
 __all__ = [

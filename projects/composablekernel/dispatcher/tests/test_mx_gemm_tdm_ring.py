@@ -237,36 +237,36 @@ class TestTuning(unittest.TestCase):
 
     def test_names_and_spelling(self):
         for tuning, suffix, policy, traits in (
-            ({}, "_c4x4", "<4>", "<false, false, false, false, false, 0>"),
+            ({}, "_c4x4", "<4>", "<false, false, false, false>"),
             (
                 {"cluster_dim": (2, 4), "gl2_prefetch_distance": 2},
                 "_c2x4_pf2",
                 "<2>",
-                "<false, false, false, false, false, 0>",
+                "<false, false, false, false>",
             ),
             (
                 {"tail_steps": 1},
                 "_c4x4_tail",
                 "<4>",
-                "<false, false, false, false, false, 1>",
+                "<false, false, false, true>",
             ),
             (
                 {"wide": True},
                 "_c4x4_wide",
                 "<4>",
-                "<false, false, true, true, true, 0>",
+                "<true, true, true, false>",
             ),
             (
                 {"wide_a": True},
                 "_c4x4_widea",
                 "<4>",
-                "<false, false, true, false, false, 0>",
+                "<true, false, false, false>",
             ),
             (
                 {"tail_steps": 1, "wide_b": True, "wide_d": True},
                 "_c4x4_tail_widebd",
                 "<4>",
-                "<false, false, false, true, true, 1>",
+                "<false, true, true, true>",
             ),
         ):
             with self.subTest(tuning=tuning):
@@ -278,8 +278,11 @@ class TestTuning(unittest.TestCase):
                 )
                 self.assertEqual(
                     ring.cpp_kernel_traits(spec, tuning),
-                    f"ck_tile::MxTdmScheduledGemmTraits{traits}",
+                    f"ck_tile::MxTdmRingGemmTraits{traits}",
                 )
+        # The alias takes a K tail flag: no TailSteps of 2.
+        with self.assertRaisesRegex(ValueError, "tail_steps is 0 or 1"):
+            ring.cpp_kernel_traits(_spec(tuning={"tail_steps": 2}))
         self.assertEqual(
             ring.cpp_cluster_sequence({"cluster_dim": (2, 4)}),
             "ck_tile::sequence<4, 2, 1>",
@@ -573,7 +576,7 @@ class TestDispatcher(unittest.TestCase):
             "using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<4>;", header
         )
         self.assertIn(
-            "using Traits = ck_tile::MxTdmScheduledGemmTraits<false, false, true, true, true, 1>;",
+            "using Traits = ck_tile::MxTdmRingGemmTraits<true, true, true, true>;",
             header,
         )
         self.assertIn(
@@ -681,7 +684,7 @@ class TestConfigs(unittest.TestCase):
                 )
                 self.assertIn("CompTDMRingPolicy<4>;", header)
                 self.assertIn(
-                    "MxTdmScheduledGemmTraits<false, false, false, false, false, 0>;",
+                    "MxTdmRingGemmTraits<false, false, false, false>;",
                     header,
                 )
 

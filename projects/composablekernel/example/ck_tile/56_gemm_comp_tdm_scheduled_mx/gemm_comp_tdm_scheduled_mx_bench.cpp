@@ -77,7 +77,7 @@ using RingPipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMRing<
                                       ck_tile::sequence<256, 256, 256>,
                                       ck_tile::sequence<2, 2, 1>,
                                       ck_tile::sequence<16, 16, 128>>,
-        ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 0>>,
+        ck_tile::MxTdmRingGemmTraits<>>,
     ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<Gl2>>;
 
 template <typename P>
