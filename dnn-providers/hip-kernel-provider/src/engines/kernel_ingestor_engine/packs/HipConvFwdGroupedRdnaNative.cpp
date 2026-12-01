@@ -114,7 +114,7 @@ constexpr int64_t MAX_CHANNELS_PER_GROUP = 15;
 constexpr int64_t MAX_OUT_CHANNELS_PER_GROUP = 15;
 // The channels-last fast paths cover this many input channels across a workgroup's groups.
 constexpr int64_t CHANNELS_LAST_CHANNELS_PER_BLOCK = 32;
-constexpr int64_t MAX_GRID_X_BLOCKS = 0x7fffffff;
+constexpr int64_t MAX_GRID_X_BLOCKS = 0x7fffffff / BLOCK_SIZE;
 constexpr int64_t MAX_GRID_Y = 0xffff;
 constexpr int64_t INT_LIMIT = std::numeric_limits<int>::max();
 

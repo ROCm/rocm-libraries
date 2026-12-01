@@ -319,6 +319,37 @@ TEST(TestHipConvFwdGroupedRdnaGraphMatcher, RefusesWhatTheKernelCannotServe)
     EXPECT_FALSE(matches(rank2)) << "rank 2";
 }
 
+// A workgroup is 256 threads, so grid x is capped at 0x7fffffff / 256 workgroups; grid y (groups
+// / groups per workgroup) at 0xffff.
+TEST(TestHipConvFwdGroupedRdnaGraphMatcher, RefusesGridsBeyondTheLaunchLimits)
+{
+    // 2 channels per group, pointwise: 16 groups and 16 positions per workgroup channels-last,
+    // 1 group and 256 positions channels-first.
+    GraphSpec pointwise = channels(GraphSpec{}, 8, 8, 4);
+    pointwise.n = 1;
+    pointwise.filter = {1, 1};
+    pointwise.prePad = {0, 0};
+    pointwise.postPad = {0, 0};
+
+    GraphSpec fits = pointwise;
+    fits.channelsLast = true;
+    fits.in = {8192, 8192};
+    EXPECT_TRUE(matches(fits)) << "2^26 positions, 2^22 workgroups";
+
+    GraphSpec wide = pointwise;
+    wide.channelsLast = true;
+    wide.in = {16384, 16384};
+    EXPECT_FALSE(matches(wide)) << "2^28 positions, 2^24 workgroups";
+    wide.channelsLast = false;
+    EXPECT_TRUE(matches(wide)) << "2^28 positions, 2^20 workgroups channels-first";
+
+    EXPECT_TRUE(matches(channels(GraphSpec{}, int64_t{8} * 0xffff, int64_t{8} * 0xffff, 0xffff)))
+        << "0xffff groups";
+    EXPECT_FALSE(
+        matches(channels(GraphSpec{}, int64_t{8} * 0x10000, int64_t{8} * 0x10000, 0x10000)))
+        << "0x10000 groups";
+}
+
 TEST(TestHipConvFwdGroupedRdnaBinding, BindsTheOperandsAndTheGroupedFlops)
 {
     const GraphSpec spec = threeD(GraphSpec{});
@@ -516,6 +547,11 @@ TEST(TestHipConvFwdGroupedRdnaLaunchValues, RefusesMalformedValues)
     auto manyPositions = savedValid();
     manyPositions.values["n"] = int64_t{std::numeric_limits<int>::max()};
     refused(manyPositions, "output positions beyond int");
+
+    // 128 positions per workgroup: 6000000 x 180 positions need 8437500 workgroups.
+    auto manyBlocks = savedValid();
+    manyBlocks.values["n"] = int64_t{6000000};
+    refused(manyBlocks, "workgroups beyond grid x");
 
     // N x Do x Ho x Wo is 2^64, which wraps to 0 in int64.
     auto wrappingPositions = savedValid();
