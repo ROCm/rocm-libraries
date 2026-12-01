@@ -210,9 +210,12 @@ _SK_USO_BIT = 29
 # Hybrid dynamic sub-mode: the same bit selects the parallel (PostGSU)
 # reduction; see the SKTiles alias note above.
 _HYBRID_DYNAMIC_PARALLEL_BIT = _SK_USO_BIT
-# WorkAssignmentMode for the dynamic sub-mode with parallel reduction (static 0,
-# dynamic 1); nonzero, so every "== 0" dispatch still takes the dynamic path.
-_HYBRID_MODE_DYNAMIC_PARALLEL = 3
+# WorkAssignmentMode bits 0-7 hold the sub-mode (0 static, 1 dynamic); bit 8
+# flags the parallel reduction and is set only on the dynamic arm, so every
+# "== 0" dispatch still takes the dynamic path. Compare a specific sub-mode only
+# after masking with _HYBRID_SUBMODE_MASK.
+_HYBRID_SUBMODE_MASK = 0xFF
+_HYBRID_PARALLEL_REDUCTION_FLAG_BIT = 8
 
 
 class StreamKMemoryOrdering(Component):
@@ -1934,8 +1937,8 @@ class StreamK(TileProcessingStrategy):
         work queues keep non-zero."""
         if not self.usesDynamicParallel(writer, kernel):
             return
-        module.add(SCmpEQU32(src0=sgpr("WorkAssignmentMode"), src1=_HYBRID_MODE_DYNAMIC_PARALLEL,
-                             comment="dynamic with parallel reduction?"))
+        module.add(SBitcmp1B32(src0=sgpr("WorkAssignmentMode"), src1=_HYBRID_PARALLEL_REDUCTION_FLAG_BIT,
+                               comment="dynamic with parallel reduction?"))
         if long:
             module.add(writer.longBranchScc1(label, posNeg=0, comment=comment))
         else:
@@ -4404,7 +4407,8 @@ class StreamKHybrid(StreamK):
     which path executes. The bit is extracted once at preLoop entry into
     the WorkAssignmentMode SGPR; every divergent SK3-vs-SK4 callsite emits
     both fragments back-to-back gated by an s_cmp_eq_u32 + s_cbranch on
-    that single SGPR.
+    that single SGPR. On the dynamic arm, bit 8 of WorkAssignmentMode also
+    flags the parallel reduction (_HYBRID_PARALLEL_REDUCTION_FLAG_BIT).
 
     Kernel-argument layout (see tensilelite/Components/Signature.py SK5 branch
     and tensilelite/src/ContractionSolution.cpp SK5 branch):
@@ -4894,16 +4898,18 @@ class StreamKHybrid(StreamK):
     # ------------------------------------------------------------------
     def extractDynamicParallelMode(self, writer, kernel):
         """Dynamic preLoop: move _HYBRID_DYNAMIC_PARALLEL_BIT of SKTiles into
-        WorkAssignmentMode (_HYBRID_MODE_DYNAMIC_PARALLEL) and clear it. Must
-        run before anything reads the tile count."""
+        the WorkAssignmentMode flag _HYBRID_PARALLEL_REDUCTION_FLAG_BIT and
+        clear it. Must run before anything reads the tile count."""
         mod = Module("Hybrid dynamic parallel mode")
         if not self.usesDynamicParallel(writer, kernel):
             return mod
         mod.add(SBitcmp1B32(src0=sgpr("SKTiles"), src1=_HYBRID_DYNAMIC_PARALLEL_BIT,
                             comment="parallel reduction bit"))
-        mod.add(SCSelectB32(dst=sgpr("WorkAssignmentMode"), src0=_HYBRID_MODE_DYNAMIC_PARALLEL,
-                            src1=sgpr("WorkAssignmentMode"),
-                            comment="WorkAssignmentMode = 3 for dynamic parallel reduction"))
+        with writer.allocTmpSgpr(1, tag="dynParallelFlag") as tmpRes:
+            mod.add(SCSelectB32(dst=sgpr(tmpRes.idx), src0=hex(1 << _HYBRID_PARALLEL_REDUCTION_FLAG_BIT),
+                                src1=0, comment="parallel reduction flag"))
+            mod.add(SOrB32(dst=sgpr("WorkAssignmentMode"), src0=sgpr("WorkAssignmentMode"),
+                           src1=sgpr(tmpRes.idx), comment="set the parallel reduction flag"))
         mod.add(SAndB32(dst=sgpr("SKTiles"), src0=sgpr("SKTiles"),
                         src1=hex(~(1 << _HYBRID_DYNAMIC_PARALLEL_BIT) & 0xFFFFFFFF),
                         comment="clear the parallel reduction bit from SKTiles"))
@@ -4913,14 +4919,15 @@ class StreamKHybrid(StreamK):
         """Per work item: the parallel store indexes the workspace slot by
         SkPartialIdx, as the static parallel path does. SkPartialIdx aliases
         Beta, which no parallel store reads (the PostGSU kernel applies it).
-        Mode 3 overwrites Beta for the rest of the kernel, which is safe only
-        because every tile is split, so no work item stores a whole tile with
-        Beta; the host asserts SKTiles == tiles before it sets the mode bit."""
+        With the flag set this overwrites Beta for the rest of the kernel, which
+        is safe only because every tile is split, so no work item stores a whole
+        tile with Beta; the host asserts SKTiles == tiles before it sets the
+        mode bit."""
         mod = Module("Hybrid dynamic parallel slot")
         if not self.usesDynamicParallel(writer, kernel):
             return mod
-        mod.add(SCmpEQU32(src0=sgpr("WorkAssignmentMode"), src1=_HYBRID_MODE_DYNAMIC_PARALLEL,
-                          comment="dynamic with parallel reduction?"))
+        mod.add(SBitcmp1B32(src0=sgpr("WorkAssignmentMode"), src1=_HYBRID_PARALLEL_REDUCTION_FLAG_BIT,
+                            comment="dynamic with parallel reduction?"))
         mod.add(SCSelectB32(dst=sgpr("SkPartialIdx"), src0=sgpr("StreamKPartialIdx"),
                             src1=sgpr("SkPartialIdx"), comment="parallel: output slot = part"))
         return mod

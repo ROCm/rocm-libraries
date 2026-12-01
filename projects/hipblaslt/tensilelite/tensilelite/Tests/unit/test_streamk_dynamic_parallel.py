@@ -16,7 +16,7 @@ from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
 from rocisa.code import Label, Module
 from rocisa.container import ContinuousRegister
-from rocisa.instruction import SAndB32, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCSelectB32
+from rocisa.instruction import SAndB32, SBitcmp1B32, SCBranchSCC1, SCSelectB32, SOrB32
 
 from tensilelite.Components.StreamK import StreamKHybrid
 
@@ -58,24 +58,24 @@ def test_codegen_rejects_a_mismatched_capability():
 
 def test_mode_extraction_moves_and_clears_the_bit():
     items = list(StreamKHybrid().extractDynamicParallelMode(_writer(), _KERNEL).flatitems())
-    assert [type(i) for i in items] == [SBitcmp1B32, SCSelectB32, SAndB32]
-    test, select, clear = items
+    assert [type(i) for i in items] == [SBitcmp1B32, SCSelectB32, SOrB32, SAndB32]
+    test, select, setFlag, clear = items
     assert _params(test) == ["s[sgprSKTiles]", "29"]
-    assert _params(select)[0] == "s[sgprWorkAssignmentMode]" and _params(select)[1] == "3"
-    assert _params(select)[2] == "s[sgprWorkAssignmentMode]", "bit clear: stay plain dynamic (1)"
+    assert _params(select) == ["s100", "0x100", "0"], "bit clear: flag stays 0 (plain dynamic)"
+    assert _params(setFlag) == ["s[sgprWorkAssignmentMode]", "s[sgprWorkAssignmentMode]", "s100"]
     assert _params(clear)[0] == "s[sgprSKTiles]" and _params(clear)[2] == "0xdfffffff"
 
 
 def test_slot_is_the_part_index():
     items = list(StreamKHybrid().selectDynamicParallelSlot(_writer(), _KERNEL).flatitems())
-    assert [type(i) for i in items] == [SCmpEQU32, SCSelectB32]
-    assert _params(items[0]) == ["s[sgprWorkAssignmentMode]", "3"]
+    assert [type(i) for i in items] == [SBitcmp1B32, SCSelectB32]
+    assert _params(items[0]) == ["s[sgprWorkAssignmentMode]", "8"]
     assert _params(items[1]) == ["s[sgprSkPartialIdx]", "s[sgprStreamKPartialIdx]",
                                  "s[sgprSkPartialIdx]"]
 
 
 @pytest.mark.parametrize("long", [False, True])
-def test_branch_tests_the_mode(long):
+def test_branch_tests_the_flag(long):
     # long: the GSU0 store returns to the queue (PersistentLoopClose) through
     # the writer's long branch.
     w = _writer()
@@ -83,8 +83,8 @@ def test_branch_tests_the_mode(long):
     mod = Module()
     StreamKHybrid().emitDynamicParallelBranch(w, _KERNEL, mod, Label("Target", ""), long=long)
     test, branch = mod.items()
-    assert type(test) is SCmpEQU32
-    assert _params(test) == ["s[sgprWorkAssignmentMode]", "3"]
+    assert type(test) is SBitcmp1B32
+    assert _params(test) == ["s[sgprWorkAssignmentMode]", "8"]
     assert type(branch) is (Module if long else SCBranchSCC1)
     assert "label_Target" in str(branch)
 

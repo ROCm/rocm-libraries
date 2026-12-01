@@ -249,15 +249,19 @@ def test_both_mapping_arms_are_emitted(site, inVgprs, variant):
 def test_only_the_helper_can_emit_the_predicate():
     """No caller may hand-roll the bit test; all go through the one helper.
 
-    The only other bit test in the module is the dynamic sub-mode's
-    parallel-reduction bit (extractDynamicParallelMode).
+    The only other bit tests in the module are the dynamic sub-mode's
+    parallel-reduction bit (extractDynamicParallelMode) and the tests of the
+    WorkAssignmentMode flag it sets.
     """
-    assert len(re.findall(r"SBitcmp1B32\(", inspect.getsource(skmod))) == 2
+    assert len(re.findall(r"SBitcmp1B32\(", inspect.getsource(skmod))) == 4
     assert len(re.findall(r"SBitcmp1B32\(", inspect.getsource(StreamK.emitUsoBranchToGlobal))) == 1, (
         "the USO bit-29 test must exist only in emitUsoBranchToGlobal"
     )
     dynamic = inspect.getsource(StreamKHybrid.extractDynamicParallelMode)
     assert len(re.findall(r"SBitcmp1B32\(", dynamic)) == 1
+    for flagTest in (StreamKHybrid.emitDynamicParallelBranch, StreamKHybrid.selectDynamicParallelSlot):
+        assert re.findall(r"SBitcmp1B32\(src0=sgpr\(\"WorkAssignmentMode\"\)",
+                          inspect.getsource(flagTest)), flagTest.__name__
 
 
 def test_helper_emits_the_branch_itself():
