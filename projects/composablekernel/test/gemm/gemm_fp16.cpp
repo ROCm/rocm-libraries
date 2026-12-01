@@ -1,6 +1,5 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// AICK-3582: smart-build verification touch
 
 #include <algorithm>
 #include <cstdlib>
