@@ -18,6 +18,34 @@ from rocke.instances.common.batchnorm2d import (
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
 
+def fwd_stat_values(bufs) -> dict:
+    """Statistic pointers of a training forward launch.
+
+    ``rm`` / ``rv`` are the running statistics read (In); the written (Out)
+    buffers are ``rm_out`` / ``rv_out`` and default to the In buffers (the
+    aliased, in-place case). Without ``rm`` the running update is off (null
+    pointers); without ``mean`` / ``invstd`` the saved statistics are off.
+    """
+    p = lambda k: bufs[k].data_ptr() if k in bufs else 0  # noqa: E731
+    return {
+        "RunningMeanIn": p("rm"),
+        "RunningVarIn": p("rv"),
+        "RunningMeanOut": p("rm_out") or p("rm"),
+        "RunningVarOut": p("rv_out") or p("rv"),
+        "SavedMean": p("mean"),
+        "SavedInvStd": p("invstd"),
+    }
+
+
+def infer_stat_values(bufs, stat_form: str = "var_eps", eps: float = 1e-5) -> dict:
+    """Statistic arguments of an inference launch (``rm`` = mean, ``rv`` = variance
+    for ``var_eps`` or inverse standard deviation for ``inv_var``)."""
+    p = lambda k: bufs[k].data_ptr()  # noqa: E731
+    if stat_form == "inv_var":
+        return {"Mean": p("rm"), "InvVar": p("rv")}
+    return {"Mean": p("rm"), "Var": p("rv"), "eps": eps}
+
+
 def split_plan_label(cand: Any, plan: Any) -> str:
     return f"{cand.name}_sn{plan.sn}_sh{plan.sh}_nc{plan.n_chunk}_hc{plan.hw_chunk}"
 
@@ -25,8 +53,8 @@ def split_plan_label(cand: Any, plan: Any) -> str:
 class SplitRun:
     """Launches one compiled split pair with a fixed plan on fixed buffers.
 
-    ``bufs`` holds device tensors: ``x gamma beta y rm rv`` and, when the spec
-    saves statistics, ``mean invstd``; ``ws`` is the f32 workspace of at least
+    ``bufs`` holds device tensors: ``x gamma beta y rm rv`` and optionally
+    ``rm_out rv_out mean invstd`` (see :func:`fwd_stat_values`); ``ws`` is the f32 workspace of at least
     ``batchnorm2d_split_dyn_workspace_floats(c, plan)`` elements.
     """
 
@@ -67,16 +95,11 @@ class SplitRun:
             "Gamma": bufs["gamma"].data_ptr(),
             "Beta": bufs["beta"].data_ptr(),
             "Y": bufs["y"].data_ptr(),
-            "RunningMean": bufs["rm"].data_ptr(),
-            "RunningVar": bufs["rv"].data_ptr(),
+            **fwd_stat_values(bufs),
             "eps": eps,
             "momentum": momentum,
             **geom,
         }
-        if "mean" in bufs:
-            self.v_app.update(
-                {"Mean": bufs["mean"].data_ptr(), "InvStd": bufs["invstd"].data_ptr()}
-            )
         self.l_red = KernelLauncher.from_artifact(art_reduce)
         self.l_app = KernelLauncher.from_artifact(art_apply)
         grid = batchnorm2d_split_dyn_grid(c, plan)
@@ -170,7 +193,20 @@ class NhwcRun:
     invstd dx dscale dbias``.  ``ws`` is the f32 workspace of a split plan."""
 
     def __init__(
-        self, cand, plan, arts, *, n, c, h, w, bufs, ws=None, eps=1e-5, momentum=0.1
+        self,
+        cand,
+        plan,
+        arts,
+        *,
+        n,
+        c,
+        h,
+        w,
+        bufs,
+        ws=None,
+        eps=1e-5,
+        momentum=0.1,
+        stat_form="var_eps",
     ):
         from rocke.instances.common.batchnorm2d import batchnorm2d_nhwc_grid
 
@@ -193,10 +229,7 @@ class NhwcRun:
                     "Gamma": p("gamma"),
                     "Beta": p("beta"),
                     "Y": p("y"),
-                    "RunningMean": p("rm"),
-                    "RunningVar": p("rv"),
-                    "eps": eps,
-                    "momentum": momentum,
+                    **infer_stat_values(bufs, stat_form, eps),
                     **dims,
                     **geom,
                 }
@@ -207,10 +240,7 @@ class NhwcRun:
                 "Gamma": p("gamma"),
                 "Beta": p("beta"),
                 "Y": p("y"),
-                "RunningMean": p("rm"),
-                "RunningVar": p("rv"),
-                "Mean": p("mean"),
-                "InvStd": p("invstd"),
+                **fwd_stat_values(bufs),
                 "eps": eps,
                 "momentum": momentum,
                 **dims,
@@ -281,10 +311,7 @@ class McwRun:
                 "Gamma": p("gamma"),
                 "Beta": p("beta"),
                 "Y": p("y"),
-                "RunningMean": p("rm"),
-                "RunningVar": p("rv"),
-                "Mean": p("mean"),
-                "InvStd": p("invstd"),
+                **fwd_stat_values(bufs),
                 "eps": eps,
                 "momentum": momentum,
                 **dims,

@@ -13,7 +13,14 @@ Conventions match the kernels:
 * ``Y`` and the saved inverse standard deviation use the biased variance;
 * the running variance is updated with the unbiased variance ``M / max(M - 1, 1)
   * var`` (``M`` samples per channel), the running mean with the batch mean;
-* inference normalises with the supplied running statistics.
+* inference normalises with the supplied statistics: ``stat_form="var_eps"`` takes
+  the variance and computes ``1 / sqrt(var + eps)`` (no ``fabs``), ``"inv_var"``
+  takes the inverse standard deviation directly.
+
+Gamma, beta and all statistics are f32 values in the kernels' contract; callers
+pass them already rounded to f32 (``round_to_dtype(a, "f32")``).  The running
+statistics are returned separately from the inputs, so an aliased in / out
+buffer pair is checked against the same expected values.
 """
 
 from __future__ import annotations
@@ -64,10 +71,13 @@ def batchnorm_forward_reference(
     eps=1e-5,
     momentum=0.1,
     channel_axis=1,
+    stat_form="var_eps",
 ):
     """Forward batch norm.  Returns a dict with ``y``, ``mean``, ``invstd``,
     ``running_mean`` and ``running_var`` (all fp64).  ``mean`` / ``invstd`` are
-    the batch statistics in training and the running statistics in inference."""
+    the batch statistics in training and the supplied statistics in inference
+    (``running_var`` is the inverse standard deviation when
+    ``stat_form="inv_var"``; training always uses ``"var_eps"``)."""
     import numpy as np
 
     x = np.asarray(x, dtype=np.float64)
@@ -87,7 +97,10 @@ def batchnorm_forward_reference(
     else:
         mean, var = rm, rv
         new_rm, new_rv = rm.copy(), rv.copy()
-    invstd = 1.0 / np.sqrt(var + eps)
+    if not training and stat_form == "inv_var":
+        invstd = var
+    else:
+        invstd = 1.0 / np.sqrt(var + eps)
     y = (x - mean.reshape(shape)) * (invstd * gamma).reshape(shape) + beta.reshape(
         shape
     )

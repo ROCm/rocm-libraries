@@ -11,6 +11,7 @@ No GPU, no compiler, no torch.
 
 from __future__ import annotations
 
+import dataclasses
 import unittest
 
 from rocke.core.verify import verify_or_raise
@@ -83,62 +84,286 @@ class TestRequestAndWaveGuards(unittest.TestCase):
         self.assertTrue(plans)
 
 
-class TestSavedStatsDtype(unittest.TestCase):
-    """Forward kinds store Mean / InvStd in the I/O dtype; every backward kind
-    reads them in the same dtype, so a forward launch feeds backward directly."""
+class TestParamDtypes(unittest.TestCase):
+    """Every per-channel parameter and statistic is f32 whatever the I/O dtype, in
+    every kind, so a forward launch feeds backward directly and no kind needs a
+    host-side cast of Gamma / Beta / statistics."""
 
-    @staticmethod
-    def _stats_types(kernel):
+    PER_CHANNEL = {
+        "Gamma",
+        "Beta",
+        "Scale",
+        "Mean",
+        "Var",
+        "InvVar",
+        "InvStd",
+        "RunningMeanIn",
+        "RunningVarIn",
+        "RunningMeanOut",
+        "RunningVarOut",
+        "SavedMean",
+        "SavedInvStd",
+    }
+    FWD_STATS = (
+        "RunningMeanIn",
+        "RunningVarIn",
+        "RunningMeanOut",
+        "RunningVarOut",
+        "SavedMean",
+        "SavedInvStd",
+    )
+
+    @classmethod
+    def _per_channel_types(cls, kernel):
         return {
             p.name: p.type.pointee.name
             for p in kernel.params
-            if p.name in ("Mean", "InvStd")
+            if p.name in cls.PER_CHANNEL
         }
 
-    def test_forward_saved_and_backward_read_dtypes_agree(self):
+    @staticmethod
+    def _names(kernel):
+        return [p.name for p in kernel.params]
+
+    def _train_kernels(self, dt):
+        v = 4
+        out = {
+            "static": bn.build_batchnorm2d(
+                bn.BatchNorm2DSpec(n=4, c=8, h=8, w=8, dtype=dt)
+            ),
+            "dynamic": bn.build_batchnorm2d(
+                bn.BatchNorm2DSpec(n=1, c=1, h=1, w=1, dtype=dt, dynamic=True)
+            ),
+            "split_apply": bn.build_batchnorm2d_split_dyn_apply(
+                bn.BatchNorm2DSplitDynSpec(dtype=dt, vec=v)
+            ),
+            "mcw_train": bn.build_batchnorm2d_mcw_train(
+                bn.BatchNorm2DMcwSpec(mode="train", dtype=dt)
+            ),
+            "ro_train": ro.build_batchnorm2d_ro_train(
+                ro.BatchNorm2DRoSpec(dtype=dt, vec=v)
+            ),
+        }
+        if dt != "f32":
+            out["nhwc_train"] = bn.build_batchnorm2d_nhwc(
+                bn.BatchNorm2DNhwcSpec(mode="train", dtype=dt), "fused"
+            )
+            out["split_combine"] = bn.build_batchnorm2d_combine_apply(
+                bn.BatchNorm2DSplitSpec(n=2, c=8, h=64, w=64, dtype=dt, split_hw=4)
+            )
+        return out
+
+    def _bwd_kernels(self, dt):
+        v = 4
+        out = {
+            "bwd": bn.build_batchnorm2d_bwd_dynamic(bn.BatchNorm2DBwdSpec(dtype=dt)),
+            "bwd_split_reduce": bn.build_batchnorm2d_bwd_split_reduce(
+                bn.BatchNorm2DBwdSplitSpec(dtype=dt, vec=v)
+            ),
+            "bwd_split_apply": bn.build_batchnorm2d_bwd_split_apply(
+                bn.BatchNorm2DBwdSplitSpec(dtype=dt, vec=v)
+            ),
+            "mcw_bwd": bn.build_batchnorm2d_mcw_bwd(
+                bn.BatchNorm2DMcwSpec(mode="bwd", dtype=dt)
+            ),
+            "ro_bwd": ro.build_batchnorm2d_ro_bwd(
+                ro.BatchNorm2DRoSpec(dtype=dt, vec=v)
+            ),
+        }
+        if dt != "f32":
+            out["nhwc_bwd"] = bn.build_batchnorm2d_nhwc(
+                bn.BatchNorm2DNhwcSpec(mode="bwd", dtype=dt), "fused"
+            )
+        return out
+
+    def test_training_kinds_take_f32_params_and_in_out_stats(self):
         for dt in ("f16", "bf16", "f32"):
-            v = 4 if dt == "f32" else 8
-            vec16 = 4 if dt == "f32" else 8
-            kernels = {
-                "static": bn.build_batchnorm2d(
-                    bn.BatchNorm2DSpec(
-                        n=4, c=8, h=8, w=8, dtype=dt, save_mean_invstd=True
+            for name, kernel in self._train_kernels(dt).items():
+                got = self._per_channel_types(kernel)
+                self.assertEqual(set(got.values()), {"f32"}, (dt, name))
+                self.assertTrue(
+                    {"Gamma", "Beta", *self.FWD_STATS} <= set(got), (dt, name)
+                )
+                names = self._names(kernel)
+                self.assertEqual(
+                    [n for n in names if n in self.FWD_STATS], list(self.FWD_STATS)
+                )
+                self.assertNotIn("RunningMean", names)
+                self.assertIn("momentum", names)
+
+    def test_backward_kinds_read_f32_saved_stats(self):
+        for dt in ("f16", "bf16", "f32"):
+            for name, kernel in self._bwd_kernels(dt).items():
+                got = self._per_channel_types(kernel)
+                self.assertEqual(set(got.values()), {"f32"}, (dt, name))
+                self.assertTrue({"Mean", "InvStd"} <= set(got), (dt, name))
+
+    def test_inference_kinds_per_stat_form(self):
+        for dt in ("f16", "bf16", "f32"):
+            for sf, stat, has_eps in (
+                ("var_eps", "Var", True),
+                ("inv_var", "InvVar", False),
+            ):
+                kernels = {
+                    "static": bn.build_batchnorm2d(
+                        bn.BatchNorm2DSpec(
+                            n=4, c=8, h=8, w=8, dtype=dt, training=False, stat_form=sf
+                        )
+                    ),
+                    "dynamic": bn.build_batchnorm2d(
+                        bn.BatchNorm2DSpec(
+                            n=1,
+                            c=1,
+                            h=1,
+                            w=1,
+                            dtype=dt,
+                            dynamic=True,
+                            training=False,
+                            stat_form=sf,
+                        )
+                    ),
+                }
+                if dt != "f32":
+                    kernels["nhwc"] = bn.build_batchnorm2d_nhwc(
+                        bn.BatchNorm2DNhwcSpec(mode="infer", dtype=dt, stat_form=sf),
+                        "infer",
                     )
-                ),
-                "split_apply": bn.build_batchnorm2d_split_dyn_apply(
-                    bn.BatchNorm2DSplitDynSpec(dtype=dt, vec=min(v, 4))
-                ),
-                "mcw_train": bn.build_batchnorm2d_mcw_train(
-                    bn.BatchNorm2DMcwSpec(mode="train", dtype=dt)
-                ),
-                "ro_train": ro.build_batchnorm2d_ro_train(
-                    ro.BatchNorm2DRoSpec(dtype=dt, vec=min(vec16, 4))
-                ),
-                "bwd": bn.build_batchnorm2d_bwd_dynamic(
-                    bn.BatchNorm2DBwdSpec(dtype=dt)
-                ),
-                "bwd_split_reduce": bn.build_batchnorm2d_bwd_split_reduce(
-                    bn.BatchNorm2DBwdSplitSpec(dtype=dt, vec=min(v, 4))
-                ),
-                "bwd_split_apply": bn.build_batchnorm2d_bwd_split_apply(
-                    bn.BatchNorm2DBwdSplitSpec(dtype=dt, vec=min(v, 4))
-                ),
-                "mcw_bwd": bn.build_batchnorm2d_mcw_bwd(
-                    bn.BatchNorm2DMcwSpec(mode="bwd", dtype=dt)
-                ),
-                "ro_bwd": ro.build_batchnorm2d_ro_bwd(
-                    ro.BatchNorm2DRoSpec(dtype=dt, vec=min(vec16, 4))
-                ),
-            }
-            if dt != "f32":
-                for mode in ("train", "bwd"):
-                    kernels["nhwc_" + mode] = bn.build_batchnorm2d_nhwc(
-                        bn.BatchNorm2DNhwcSpec(mode=mode, dtype=dt), "fused"
+                    kernels["flat"] = bn.build_batchnorm2d_flat_infer(
+                        bn.BatchNorm2DFlatInferSpec(dtype=dt, stat_form=sf)
                     )
-            for name, kernel in kernels.items():
-                got = self._stats_types(kernel)
-                self.assertEqual(set(got), {"Mean", "InvStd"}, (dt, name))
-                self.assertEqual(set(got.values()), {dt}, (dt, name))
+                for name, kernel in kernels.items():
+                    got = self._per_channel_types(kernel)
+                    self.assertEqual(
+                        set(got), {"Gamma", "Beta", "Mean", stat}, (dt, sf, name)
+                    )
+                    self.assertEqual(set(got.values()), {"f32"}, (dt, sf, name))
+                    names = self._names(kernel)
+                    self.assertEqual("eps" in names, has_eps, (dt, sf, name))
+                    self.assertNotIn("momentum", names, (dt, sf, name))
+                    self.assertFalse(
+                        {n for n in names if n.startswith(("Running", "Saved"))},
+                        (dt, sf, name),
+                    )
+
+    def test_running_and_saved_outputs_are_runtime_optional(self):
+        # a null-pointer test, not a compile flag: the same kernel serves all four
+        # present / absent combinations, and the IR carries the pointer tests
+        for name, kernel in self._train_kernels("f16").items():
+            self.assertIn("global_ptr_to_i64", str(kernel), name)
+
+
+class TestKernelNameUniqueness(unittest.TestCase):
+    """The AOT cache and the kernel symbols are keyed by the kernel name, so two
+    specs that build different code must never share one (the train / inference
+    collision this guards against once served a wrong binary)."""
+
+    DTYPES = ("fp16", "bf16", "fp32")
+
+    @staticmethod
+    def _record(seen, kind, name, spec):
+        ident = (
+            type(spec).__name__,
+            kind,
+            tuple(sorted(dataclasses.asdict(spec).items())),
+        )
+        other = seen.setdefault(name, ident)
+        assert (
+            other == ident
+        ), f"kernel name {name!r} shared by two specs:\n{other}\n{ident}"
+
+    def test_forward_candidates_never_collide(self):
+        seen = {}
+        for dtype in self.DTYPES:
+            for training in (True, False):
+                for sf in ("var_eps", "inv_var"):
+                    if training and sf != "var_eps":
+                        continue
+                    for shape in ((4, 32, 14, 14), (8, 16, 7, 7)):
+                        req = _req(*shape, training=training, dtype=dtype, stat_form=sf)
+                        for cand in dsp.dynamic_batchnorm_candidates():
+                            if cand.admits(req)[0]:
+                                spec = cand.select_spec(req)
+                                self._record(seen, "fwd", spec.kernel_name(), spec)
+        names_iv = [n for n in seen if "ivar" in n]
+        self.assertTrue(names_iv)
+        # inference candidates exist in both forms under different names
+        self.assertTrue(any("ivar" not in n and "train" not in n for n in seen))
+
+    def test_static_forward_never_collides(self):
+        seen = {}
+        for dtype in self.DTYPES:
+            for training, sf in (
+                (True, "var_eps"),
+                (False, "var_eps"),
+                (False, "inv_var"),
+            ):
+                req = _req(4, 32, 14, 14, training=training, dtype=dtype, stat_form=sf)
+                for cand in dsp.batchnorm_candidates():
+                    if cand.admits(req)[0]:
+                        spec = cand.select_spec(req)
+                        self._record(seen, "static", spec.kernel_name(), spec)
+
+    def test_nhwc_never_collides(self):
+        seen = {}
+        for dtype in ("f16", "bf16"):
+            for mode in ("infer", "train", "bwd"):
+                for sf in ("var_eps", "inv_var") if mode == "infer" else ("var_eps",):
+                    for cand in dsp.dynamic_batchnorm_nhwc_candidates(mode):
+                        spec = cand.spec(dtype, ARCH, sf)
+                        for kind in cand.kinds:
+                            self._record(seen, kind, spec.kernel_name(kind), spec)
+
+    def test_flat_never_collides(self):
+        seen = {}
+        for dtype in ("fp16", "bf16"):
+            for sf in ("var_eps", "inv_var"):
+                req = _req(2, 64, 16, 16, training=False, dtype=dtype, stat_form=sf)
+                for cand in dsp.flat_infer_batchnorm_candidates():
+                    if cand.admits(req)[0]:
+                        spec = cand.select_spec(req)
+                        self._record(seen, "flat", spec.kernel_name(), spec)
+        self.assertTrue(seen)
+
+
+class TestRequestFields(unittest.TestCase):
+    def test_new_fields_are_validated(self):
+        self.assertEqual(dsp._request_errors(_req(2, 4, 4, 4)), [])
+        self.assertTrue(dsp._request_errors(_req(2, 4, 4, 4, layout="chwn")))
+        self.assertTrue(dsp._request_errors(_req(2, 4, 4, 4, stat_form="x")))
+        self.assertTrue(dsp._request_errors(_req(2, 4, 4, 4, running=1)))
+        self.assertTrue(dsp._request_errors(_req(2, 4, 4, 4, saved="yes")))
+        # stat_form is an inference choice
+        self.assertTrue(dsp._request_errors(_req(2, 4, 4, 4, stat_form="inv_var")))
+        self.assertTrue(
+            dsp._request_errors(_req(2, 4, 4, 4, backward=True, stat_form="inv_var"))
+        )
+        self.assertEqual(
+            dsp._request_errors(_req(2, 4, 4, 4, training=False, stat_form="inv_var")),
+            [],
+        )
+
+    def test_stat_form_reaches_the_spec(self):
+        for sf in ("var_eps", "inv_var"):
+            req = _req(4, 32, 14, 14, training=False, dtype="fp16", stat_form=sf)
+            res = dsp.dispatch_batchnorm_all(req)
+            self.assertTrue(res)
+            self.assertTrue(all(r.spec.stat_form == sf for r in res))
+
+    def test_nchw_candidates_refuse_nhwc_layout(self):
+        req = _req(4, 32, 14, 14, layout="nhwc")
+        for cand in list(dsp.batchnorm_candidates()) + list(
+            dsp.dynamic_batchnorm_candidates()
+        ):
+            self.assertFalse(cand._supports(req)[0], cand.name)
+        self.assertEqual(dsp.dispatch_batchnorm_all(req), ())
+        for cand in dsp.dynamic_batchnorm_split_candidates():
+            self.assertEqual(cand.plans(req), ())
+
+    def test_abi_version_is_v2(self):
+        self.assertEqual(dsp.BATCHNORM_ABI_VERSION, "hipkg-batchnorm2d/v2")
+        for cand in dsp.batchnorm_candidates():
+            self.assertEqual(cand.abi_version, dsp.BATCHNORM_ABI_VERSION)
+            break
 
 
 class TestShippedSets(unittest.TestCase):
@@ -210,9 +435,7 @@ class TestShippedSets(unittest.TestCase):
 
 class TestForwardSpecs(unittest.TestCase):
     def _dyn(self, **kw):
-        base = dict(
-            n=1, c=1, h=1, w=1, dynamic=True, training=True, save_mean_invstd=True
-        )
+        base = dict(n=1, c=1, h=1, w=1, dynamic=True, training=True)
         base.update(kw)
         return bn.BatchNorm2DSpec(**base)
 
@@ -222,19 +445,27 @@ class TestForwardSpecs(unittest.TestCase):
         self.assertFalse(bn.is_valid_spec(self._dyn(dtype="f32", vec=8), ARCH)[0])
         self.assertTrue(bn.is_valid_spec(self._dyn(dtype="f16", vec=8), ARCH)[0])
 
-    def test_saved_stats_need_training(self):
-        ok, why = bn.is_valid_spec(self._dyn(training=False), ARCH)
+    def test_stat_form_is_an_inference_choice(self):
+        self.assertTrue(
+            bn.is_valid_spec(self._dyn(training=False, stat_form="inv_var"), ARCH)[0]
+        )
+        ok, why = bn.is_valid_spec(self._dyn(stat_form="inv_var"), ARCH)
         self.assertFalse(ok)
-        self.assertIn("save_mean_invstd", why)
+        self.assertIn("stat_form", why)
+        ok, why = bn.is_valid_spec(self._dyn(training=False, stat_form="nope"), ARCH)
+        self.assertFalse(ok)
+        self.assertIn("stat_form", why)
 
     def test_train_and_infer_kernel_names_differ(self):
         # one candidate serves both modes; the AOT cache is keyed by this name
         train = self._dyn().kernel_name()
-        infer = self._dyn(training=False, save_mean_invstd=False).kernel_name()
-        self.assertNotEqual(train, infer)
+        infer = self._dyn(training=False).kernel_name()
+        infer_iv = self._dyn(training=False, stat_form="inv_var").kernel_name()
+        self.assertEqual(len({train, infer, infer_iv}), 3)
         self.assertIn("train", train)
         self.assertNotIn("train", infer)
-        self.assertIn("smv", train)
+        self.assertNotIn("ivar", infer)
+        self.assertIn("ivar", infer_iv)
         self.assertIn("dyn", train)
 
     def test_dtype_is_part_of_the_kernel_name(self):
@@ -761,7 +992,6 @@ class TestShippedKernelsBuild(unittest.TestCase):
             for training in (True, False):
                 spec = bn.BatchNorm2DSpec(
                     n=1, c=1, h=1, w=1, dtype=dtype, vec=4, dynamic=True, training=training,
-                    save_mean_invstd=training,
                 )  # fmt: skip
                 self._verify(bn.build_batchnorm2d(spec))
         for dtype in ("f16", "bf16"):

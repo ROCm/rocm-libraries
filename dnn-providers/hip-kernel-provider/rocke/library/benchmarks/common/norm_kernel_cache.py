@@ -169,7 +169,9 @@ def cache_key(
         raw = f"{family}|dynamic|{dtype}|{arch}|{candidate_name}|{kernel_name}"
     else:
         dims_part = ",".join(f"{k}={v}" for k, v in sorted(dims.items()))
-        raw = f"{family}|{dims_part}|{dtype}|{arch}|{candidate_name}"
+        # The candidate name and the shape do not tell inference ``stat_form``s (or
+        # training) apart either: the spec's kernel name is part of the key here too.
+        raw = f"{family}|{dims_part}|{dtype}|{arch}|{candidate_name}|{kernel_name}"
     digest = hashlib.sha1(f"{raw}|{_code_digest()}".encode("utf-8")).hexdigest()[:24]
     return f"{family}_{digest}"
 
@@ -233,12 +235,21 @@ def compile_split_cached(
     )
 
 
-def compile_nhwc_cached(cand: Any, kind: str, *, dtype: str, arch: str, cache_dir: str):
+def compile_nhwc_cached(
+    cand: Any,
+    kind: str,
+    *,
+    dtype: str,
+    arch: str,
+    cache_dir: str,
+    stat_form: str = "var_eps",
+):
     """Load / build one kernel of an NHWC candidate. The key is the candidate and
-    kernel name alone: shape and launch plan are runtime kernel arguments."""
+    kernel name alone (the name carries ``stat_form`` for inference): shape and
+    launch plan are runtime kernel arguments."""
     from rocke.helpers.compile import compile_kernel
 
-    spec = cand.spec(dtype, arch)
+    spec = cand.spec(dtype, arch, stat_form)
     kname = spec.kernel_name(kind)
     raw = f"batchnorm2d_nhwc|dynamic|{dtype}|{arch}|{cand.name}|{kname}"
     return _load_or_compile(

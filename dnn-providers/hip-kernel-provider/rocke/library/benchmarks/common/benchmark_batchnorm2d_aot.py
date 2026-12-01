@@ -62,20 +62,21 @@ def _uniform(shape, dtype, lo, hi):
 
 
 def _fwd_bufs(n, c, h, w, dtype, *, layout="NCHW", saved=True):
-    """Device buffers of one forward case (``x gamma beta y rm rv`` + ``mean invstd``)."""
+    """Device buffers of one forward case (``x y`` in the IO dtype; ``gamma beta rm rv``
+    and the saved ``mean invstd`` are f32, as in the MIOpen / hipDNN contract)."""
     shape = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
     x = _uniform(shape, dtype, -1.0, 1.0)
     bufs = {
         "x": x,
         "y": NormBuffer(shape, dtype),
-        "gamma": _uniform((c,), dtype, 0.5, 1.5),
-        "beta": _uniform((c,), dtype, -0.5, 0.5),
+        "gamma": _uniform((c,), "f32", 0.5, 1.5),
+        "beta": _uniform((c,), "f32", -0.5, 0.5),
         "rm": NormBuffer((c,), "f32"),
         "rv": NormBuffer.from_host(np.ones(c, dtype=np.float32), "f32"),
     }
     if saved:
-        bufs["mean"] = NormBuffer((c,), dtype)
-        bufs["invstd"] = NormBuffer((c,), dtype)
+        bufs["mean"] = NormBuffer((c,), "f32")
+        bufs["invstd"] = NormBuffer((c,), "f32")
     return bufs
 
 
@@ -229,17 +230,39 @@ def _compile(spec, candidate, *, args, dims):
     )
 
 
-def _add_saved_stats(values, *, training, c, dtype):
-    """Training candidates save the batch mean/invstd (MIOpen ``-s 1``); give them buffers.
+def _fwd_values(bufs, *, training, stat_form="var_eps"):
+    """Kernel arguments of one single-kernel forward launch.
 
-    Returns the tensors so the caller keeps them alive across the launch.
+    Training launches get fresh saved mean / inverse std buffers (MIOpen ``-s 1``)
+    and the running statistics updated in place (In == Out); inference launches
+    pass ``rm`` / ``rv`` as the statistics of ``stat_form``.  Returns
+    ``(values, keepalive)``: keep the second element alive across the launch.
     """
-    if not training:
-        return ()
-    mean = NormBuffer((c,), dtype)
-    invstd = NormBuffer((c,), dtype)
-    values.update({"Mean": mean.data_ptr(), "InvStd": invstd.data_ptr()})
-    return mean, invstd
+    from benchmarks.common.norm_split_launch import fwd_stat_values, infer_stat_values
+
+    n, c, h, w = bufs["x"].shape
+    keep = ()
+    if training:
+        keep = (NormBuffer((c,), "f32"), NormBuffer((c,), "f32"))
+        stat = {
+            **fwd_stat_values({**bufs, "mean": keep[0], "invstd": keep[1]}),
+            "eps": 1e-5,
+            "momentum": 0.1,
+        }
+    else:
+        stat = infer_stat_values(bufs, stat_form)
+    values = {
+        "X": bufs["x"].data_ptr(),
+        "Gamma": bufs["gamma"].data_ptr(),
+        "Beta": bufs["beta"].data_ptr(),
+        "Y": bufs["y"].data_ptr(),
+        **stat,
+        "N": n,
+        "C": c,
+        "H": h,
+        "W": w,
+    }
+    return values, keep
 
 
 def _validate_batchnorm(
@@ -277,21 +300,17 @@ def _validate_batchnorm(
     running_var.write(np.ones(running_var.shape, dtype=np.float32))
     launcher = KernelLauncher.from_artifact(artifact)
     cfg = LaunchConfig(grid=grid, block=block)
-    values = {
-        "X": x.data_ptr(),
-        "Gamma": gamma.data_ptr(),
-        "Beta": beta.data_ptr(),
-        "Y": y.data_ptr(),
-        "RunningMean": running_mean.data_ptr(),
-        "RunningVar": running_var.data_ptr(),
-        "N": x.shape[0],
-        "C": x.shape[1],
-        "H": x.shape[2],
-        "W": x.shape[3],
-        "eps": 1e-5,
-        "momentum": 0.1,
-    }
-    _saved = _add_saved_stats(values, training=training, c=x.shape[1], dtype=dtype)
+    values, _saved = _fwd_values(
+        {
+            "x": x,
+            "y": y,
+            "gamma": gamma,
+            "beta": beta,
+            "rm": running_mean,
+            "rv": running_var,
+        },
+        training=training,
+    )
     launcher(values, config=cfg)
     synchronize_and_release()
 
@@ -506,8 +525,8 @@ def _bwd_bufs(args, layout="NCHW"):
         "dy": _uniform(shape, dtype, -1.0, 1.0),
         "dx": NormBuffer(shape, dtype),
         "scale": _uniform((c,), "f32", 0.5, 1.5),
-        "mean": _uniform((c,), dtype, -0.1, 0.1),
-        "invstd": _uniform((c,), dtype, 0.8, 1.2),
+        "mean": _uniform((c,), "f32", -0.1, 0.1),
+        "invstd": _uniform((c,), "f32", 0.8, 1.2),
         "dscale": NormBuffer((c,), "f32"),
         "dbias": NormBuffer((c,), "f32"),
     }
@@ -901,23 +920,7 @@ def main(argv=None) -> int:
         fb = _fwd_bufs(args.n, args.c, args.h, args.w, args.dtype, saved=False)
         x, y, gamma, beta = fb["x"], fb["y"], fb["gamma"], fb["beta"]
         running_mean, running_var = fb["rm"], fb["rv"]
-        values = {
-            "X": x.data_ptr(),
-            "Gamma": gamma.data_ptr(),
-            "Beta": beta.data_ptr(),
-            "Y": y.data_ptr(),
-            "RunningMean": running_mean.data_ptr(),
-            "RunningVar": running_var.data_ptr(),
-            "N": args.n,
-            "C": args.c,
-            "H": args.h,
-            "W": args.w,
-            "eps": 1e-5,
-            "momentum": 0.1,
-        }
-        _saved = _add_saved_stats(
-            values, training=args.training, c=args.c, dtype=args.dtype
-        )
+        values, _saved = _fwd_values(fb, training=args.training)
 
         plans = []
         for candidate, spec in combos:
@@ -975,23 +978,7 @@ def main(argv=None) -> int:
             x, y, gamma, beta = fb["x"], fb["y"], fb["gamma"], fb["beta"]
             running_mean, running_var = fb["rm"], fb["rv"]
 
-            values = {
-                "X": x.data_ptr(),
-                "Gamma": gamma.data_ptr(),
-                "Beta": beta.data_ptr(),
-                "Y": y.data_ptr(),
-                "RunningMean": running_mean.data_ptr(),
-                "RunningVar": running_var.data_ptr(),
-                "N": args.n,
-                "C": args.c,
-                "H": args.h,
-                "W": args.w,
-                "eps": 1e-5,
-                "momentum": 0.1,
-            }
-            _saved = _add_saved_stats(
-                values, training=args.training, c=args.c, dtype=args.dtype
-            )
+            values, _saved = _fwd_values(fb, training=args.training)
 
             grid = batchnorm2d_grid(args.c, spec, n=args.n, h=args.h, w=args.w)
             block = (spec.block_size, 1, 1)

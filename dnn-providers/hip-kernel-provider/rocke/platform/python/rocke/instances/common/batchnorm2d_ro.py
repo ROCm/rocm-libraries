@@ -21,7 +21,6 @@ from ...helpers.io import (
     io_ir_type,
     load_scalar_as_f32,
     pack_f32_to,
-    store_scalar_from_f32,
     store_vec,
 )
 from ...helpers.reduction import (
@@ -33,6 +32,9 @@ from ...helpers.spec import kernel_name_join
 from ...helpers.tensor_view import make_lds_view
 from .batchnorm2d import (
     _wave_size_error,
+    bn_emit_stat_outputs,
+    bn_gamma_beta_params,
+    bn_stat_ptr_params,
     bwd_load_saved_stats,
     bwd_saved_stats_params,
     i32_index_fits,
@@ -78,7 +80,6 @@ class BatchNorm2DRoSpec:
     regs: int = 16  # vectors held per thread
     dtype: str = "f16"
     fast_reduce: bool = False
-    save_mean_invstd: bool = True
     wave_size: int = 64
     name: str = "rocke_batchnorm2d_ro"
 
@@ -289,20 +290,9 @@ def build_batchnorm2d_ro_train(spec: BatchNorm2DRoSpec) -> KernelDef:
     b = IRBuilder(spec.kernel_name("train"))
     b.kernel.attrs["max_workgroup_size"] = BS
     X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
-    Gamma = b.param(
-        "Gamma", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
-    )
-    Beta = b.param(
-        "Beta", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16
-    )
+    Gamma, Beta = bn_gamma_beta_params(b)
     Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
-    RunningMean = b.param("RunningMean", PtrType(F32, "global"), noalias=True)
-    RunningVar = b.param("RunningVar", PtrType(F32, "global"), noalias=True)
-    if spec.save_mean_invstd:
-        Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, writeonly=True)
-        InvStd = b.param(
-            "InvStd", PtrType(io_ty, "global"), noalias=True, writeonly=True
-        )
+    stat = bn_stat_ptr_params(b)
     SyncI = b.param("SyncI", PtrType(I32, "global"))
     SyncF = b.param("SyncF", PtrType(F32, "global"))
     Err = b.param("Err", PtrType(I32, "global"), noalias=True)
@@ -377,29 +367,9 @@ def build_batchnorm2d_ro_train(spec: BatchNorm2DRoSpec) -> KernelDef:
                     b.cmp_eq(sub, b.const_i32(0)), b.cmp_eq(tid, b.const_i32(0))
                 )
                 with b.scf_if(owner):
-                    old_mean = b.global_load_f32(RunningMean, ch)
-                    old_var = b.global_load_f32(RunningVar, ch)
-                    omm = b.fsub(b.const_f32(1.0), momentum)
-                    b.global_store(
-                        RunningMean,
-                        ch,
-                        b.fadd(b.fmul(omm, old_mean), b.fmul(momentum, mean)),
-                    )
-                    unbias = b.fdiv(
-                        m_f, b.fmax(b.fsub(m_f, b.const_f32(1.0)), b.const_f32(1.0))
-                    )
-                    b.global_store(
-                        RunningVar,
-                        ch,
-                        b.fadd(
-                            b.fmul(omm, old_var), b.fmul(momentum, b.fmul(var, unbias))
-                        ),
-                    )
-                    if spec.save_mean_invstd:
-                        store_scalar_from_f32(b, Mean, ch, mean, dtype=spec.dtype)
-                        store_scalar_from_f32(b, InvStd, ch, inv_std, dtype=spec.dtype)
-                gamma_v = load_scalar_as_f32(b, Gamma, ch, dtype=spec.dtype)
-                beta_v = load_scalar_as_f32(b, Beta, ch, dtype=spec.dtype)
+                    bn_emit_stat_outputs(b, stat, ch, mean, var, m_f, eps, momentum)
+                gamma_v = b.global_load_f32(Gamma, ch)
+                beta_v = b.global_load_f32(Beta, ch)
                 scale = b.fmul(inv_std, gamma_v)
                 for j in range(R):
                     xs = [b.cast_to_f32(b.vec_extract(raws[j], i)) for i in range(VEC)]

@@ -48,11 +48,26 @@ def norm_combos(
 
 
 def batchnorm_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, training: bool
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    training: bool,
+    stat_form: str = "var_eps",
 ) -> Sequence[Combo]:
     """Every ``(candidate, spec)`` pair the batchnorm2d family admits for this shape."""
     req = BatchNormRequest(
-        n=n, c=c, h=h, w=w, arch=arch, training=training, dtype=dtype
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        training=training,
+        dtype=dtype,
+        stat_form=stat_form,
     )
     return registered_batchnorm_combos(req)
 
@@ -78,7 +93,15 @@ def norm_dynamic_combos(
 
 
 def batchnorm_dynamic_combos(
-    *, n: int, c: int, h: int, w: int, dtype: str, arch: str, training: bool
+    *,
+    n: int,
+    c: int,
+    h: int,
+    w: int,
+    dtype: str,
+    arch: str,
+    training: bool,
+    stat_form: str = "var_eps",
 ) -> Sequence[Combo]:
     """Every dynamic (AOT-generic) ``(candidate, spec)`` pair admitting this
     shape -- the counterpart of :func:`batchnorm_combos` for the shape-free
@@ -88,7 +111,14 @@ def batchnorm_dynamic_combos(
     directly.
     """
     req = BatchNormRequest(
-        n=n, c=c, h=h, w=w, arch=arch, training=training, dtype=dtype
+        n=n,
+        c=c,
+        h=h,
+        w=w,
+        arch=arch,
+        training=training,
+        dtype=dtype,
+        stat_form=stat_form,
     )
     out = []
     for candidate in dynamic_batchnorm_candidates():

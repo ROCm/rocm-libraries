@@ -15,6 +15,7 @@ from rocke.dispatch.families.batchnorm import (  # noqa: F401
     BatchNormRoCandidate,
 )
 from benchmarks.common.norm_kernel_cache import compile_ro_cached as _compile_ro_cached
+from benchmarks.common.norm_split_launch import fwd_stat_values
 from rocke.instances.common.batchnorm2d_ro import batchnorm2d_ro_sync_ints
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
@@ -158,14 +159,11 @@ class RoRun:
                     "Gamma": p("gamma"),
                     "Beta": p("beta"),
                     "Y": p("y"),
-                    "RunningMean": p("rm"),
-                    "RunningVar": p("rv"),
+                    **fwd_stat_values(bufs),
                     "eps": eps,
                     "momentum": momentum,
                 }
             )
-            if "mean" in bufs:
-                self.v.update({"Mean": p("mean"), "InvStd": p("invstd")})
         self.cfg = LaunchConfig(grid=(plan.grid, 1, 1), block=(cand.block_size, 1, 1))
         self.epoch = 0
 

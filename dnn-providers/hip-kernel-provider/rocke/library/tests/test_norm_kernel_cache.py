@@ -19,9 +19,9 @@ _COMMON = dict(
 )
 
 
-def _spec(training):
+def _spec(training, stat_form="var_eps"):
     return BatchNorm2DSpec(
-        n=1, c=1, h=1, w=1, dynamic=True, training=training, save_mean_invstd=training
+        n=1, c=1, h=1, w=1, dynamic=True, training=training, stat_form=stat_form
     )
 
 
@@ -30,6 +30,21 @@ def test_train_and_infer_binaries_get_distinct_keys():
     train = cache_key(**_COMMON, kernel_name=_spec(True).kernel_name())
     infer = cache_key(**_COMMON, kernel_name=_spec(False).kernel_name())
     assert train != infer
+
+
+def test_inference_stat_forms_get_distinct_keys():
+    # var_eps and inv_var inference are different ABIs behind one candidate name
+    a = cache_key(**_COMMON, kernel_name=_spec(False, "var_eps").kernel_name())
+    b = cache_key(**_COMMON, kernel_name=_spec(False, "inv_var").kernel_name())
+    assert a != b
+
+
+def test_static_inference_stat_forms_get_distinct_keys():
+    # shape-specialised kernels: the dims are in the key, the stat_form must be too
+    common = {**_COMMON, "dynamic": False, "dims": {"n": 2, "c": 4, "h": 3, "w": 3}}
+    a = cache_key(**common, kernel_name=_spec(False, "var_eps").kernel_name())
+    b = cache_key(**common, kernel_name=_spec(False, "inv_var").kernel_name())
+    assert a != b
 
 
 def test_compile_candidate_cached_keys_train_and_infer_apart(tmp_path, monkeypatch):

@@ -43,7 +43,14 @@ from ..core import (
 from .norm import _BLOCK_SIZES, _VECS
 
 _FAMILY = "batchnorm2d"
-BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v1"
+# v2: every per-channel parameter / statistic is f32 (Gamma, Beta, saved
+# mean / inverse std, backward Scale); running statistics are split into
+# In / Out buffers; running update and saved-statistic stores are optional at
+# run time through null pointers (no ``save_mean_invstd`` flag); inference
+# kernels carry ``stat_form`` (``Var`` + ``eps`` or ``InvVar``) and no
+# ``momentum`` argument.
+BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v2"
+_LAYOUTS = ("nchw", "nhwc")
 
 # ``channels_per_block`` candidate axis: 1 (default, byte-identical to the
 # original one-CTA-per-channel emission) plus a few power-of-two groupings.
@@ -83,7 +90,18 @@ _FAST_REDUCE = (False, True)
 
 @dataclass(frozen=True)
 class BatchNormRequest(OperatorRequest):
-    """BatchNorm2D forward request: an ``(N, C, H, W)`` NCHW activation."""
+    """BatchNorm2D request over an ``(N, C, H, W)`` activation.
+
+    ``layout`` picks the memory order (the NCHW candidates of this module refuse
+    ``"nhwc"``; the NHWC kinds are enumerated through their own candidate
+    lists). ``stat_form`` is the inference statistic form (``"var_eps"`` or
+    ``"inv_var"``, see :data:`rocke.instances.common.batchnorm2d.STAT_FORMS`);
+    training requests keep ``"var_eps"``. ``running`` / ``saved`` say whether the
+    caller passes the optional running-statistics / saved-statistics outputs of
+    a training launch (the kernels test the pointers at run time, so neither
+    changes the selected kernel). ``eps`` and ``momentum`` are launch arguments,
+    not request fields.
+    """
 
     n: int
     c: int
@@ -96,6 +114,10 @@ class BatchNormRequest(OperatorRequest):
     algorithm: str = "auto"
     spec_id: str = "auto"
     backward: bool = False
+    layout: str = "nchw"
+    stat_form: str = "var_eps"
+    running: bool = True
+    saved: bool = True
 
     def normalized(self) -> dict:
         d = asdict(self)
@@ -137,11 +159,18 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     errors: list[str] = []
     if req.op != "batchnorm":
         errors.append(f"unsupported op {req.op!r}")
-    for flag in ("training", "backward"):
+    for flag in ("training", "backward", "running", "saved"):
         if not isinstance(getattr(req, flag), bool):
             errors.append(
                 f"{flag} must be a bool, got {type(getattr(req, flag)).__name__}"
             )
+    if req.layout not in _LAYOUTS:
+        errors.append(f"layout must be one of {_LAYOUTS}, got {req.layout!r}")
+    why = _bn.bn_stat_form_error(
+        bool(req.training) or bool(req.backward), req.stat_form
+    )
+    if why:
+        errors.append(why)
     for field in ("n", "c", "h", "w"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
@@ -156,6 +185,12 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     except KeyError as e:
         errors.append(str(e))
     return errors
+
+
+def _nchw_only(req: "BatchNormRequest") -> Tuple[bool, str]:
+    if req.layout != "nchw":
+        return False, f"NCHW kernel does not serve layout {req.layout!r}"
+    return True, ""
 
 
 def _make_spec(
@@ -178,6 +213,7 @@ def _make_spec(
         vec=vec,
         dtype=dtype,
         training=req.training,
+        stat_form=req.stat_form,
         channels_per_block=channels_per_block,
         n_groups=n_groups,
         fast_reduce=fast_reduce,
@@ -210,6 +246,9 @@ def _make_candidate(
         assert isinstance(req, BatchNormRequest)
         if req.backward:
             return False, "forward kernel does not serve backward requests"
+        ok, why = _nchw_only(req)
+        if not ok:
+            return False, why
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
@@ -452,7 +491,7 @@ def _make_dynamic_candidate(
             vec=vec,
             dtype=dtype,
             training=bool(req.training),
-            save_mean_invstd=bool(req.training),
+            stat_form=req.stat_form,
             channels_per_block=channels_per_block,
             n_groups=n_groups,
             fast_reduce=fast_reduce,
@@ -467,6 +506,9 @@ def _make_dynamic_candidate(
         assert isinstance(req, BatchNormRequest)
         if req.backward:
             return False, "forward kernel does not serve backward requests"
+        ok, why = _nchw_only(req)
+        if not ok:
+            return False, why
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
@@ -580,6 +622,7 @@ def _make_flat_infer_candidate(
             vec=vec,
             unroll=unroll,
             aligned=aligned,
+            stat_form=req.stat_form,
             dtype=_bn_dtype(req.dtype),
             wave_size=ArchTarget.from_gfx(req.arch).wave_size,
         )
@@ -591,6 +634,9 @@ def _make_flat_infer_candidate(
         assert isinstance(req, BatchNormRequest)
         if req.backward:
             return False, "forward kernel does not serve backward requests"
+        ok, why = _nchw_only(req)
+        if not ok:
+            return False, why
         if req.training:
             return False, "flat kernel is inference-only"
         ok, why = selector_matches(req, candidate)
@@ -740,7 +786,6 @@ class BatchNormSplitCandidate:
             vec=self.vec,
             dtype=_bn_dtype(dtype),
             fast_reduce=self.fast_reduce,
-            save_mean_invstd=True,
             wave_size=ArchTarget.from_gfx(arch).wave_size,
         )
 
@@ -763,7 +808,7 @@ class BatchNormSplitCandidate:
         """Distinct valid split geometries for ``req`` whose total CTA count
         (``C * splits``) lies in ``[_SPLIT_MIN_CTAS, _SPLIT_MAX_CTAS]``."""
         errors = _request_errors(req)
-        if errors or bool(req.backward) != self.backward:
+        if errors or bool(req.backward) != self.backward or req.layout != "nchw":
             return ()
         if not self.backward and not req.training:
             return ()
@@ -873,6 +918,9 @@ def _make_bwd_candidate(
         assert isinstance(req, BatchNormRequest)
         if not req.backward:
             return False, "backward kernel needs a backward request"
+        ok, why = _nchw_only(req)
+        if not ok:
+            return False, why
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
@@ -1030,8 +1078,11 @@ class BatchNormNhwcCandidate:
     def kinds(self) -> Tuple[str, ...]:
         return _NHWC_KINDS[self.variant]
 
-    def spec(self, dtype: str, arch: str) -> _bn.BatchNorm2DNhwcSpec:
+    def spec(
+        self, dtype: str, arch: str, stat_form: str = "var_eps"
+    ) -> _bn.BatchNorm2DNhwcSpec:
         return _bn.BatchNorm2DNhwcSpec(
+            stat_form=stat_form,
             mode=self.mode,
             block_size=self.block_size,
             tx=self.tx,
@@ -1052,9 +1103,16 @@ class BatchNormNhwcCandidate:
         )
 
     def plans(
-        self, n: int, c: int, h: int, w: int, dtype: str, arch: str
+        self,
+        n: int,
+        c: int,
+        h: int,
+        w: int,
+        dtype: str,
+        arch: str,
+        stat_form: str = "var_eps",
     ) -> Tuple[_bn.BatchNorm2DNhwcPlan, ...]:
-        spec = self.spec(dtype, arch)
+        spec = self.spec(dtype, arch, stat_form)
         if not _bn.is_valid_nhwc_spec(spec, arch)[0]:
             return ()
         return _bn.batchnorm2d_nhwc_plans(spec, self.variant, n, c, h, w)

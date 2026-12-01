@@ -82,12 +82,21 @@ def _sum_tol(want):
 
 
 class _Fwd:
-    """Device buffers + reference of one forward case (any memory layout)."""
+    """Device buffers + reference of one forward case (any memory layout).
 
-    def __init__(self, shape, dtype, training, layout="NCHW", seed=0xBA7C):
+    Gamma / beta / statistics are f32 whatever ``dtype``.  Training options:
+    ``running`` (pass the running-statistics outputs, else null), ``saved`` (pass
+    the saved mean / inverse std, else null), ``alias`` (running Out == In, else
+    separate Out buffers primed with a sentinel).  Inference: ``stat_form``."""
+
+    def __init__(
+        self, shape, dtype, training, layout="NCHW", seed=0xBA7C,
+        stat_form="var_eps", running=True, saved=True, alias=True,
+    ):  # fmt: skip
         rng = np.random.default_rng(seed)
         self.dtype, self.training = dtype, training
-        self.layout = layout
+        self.layout, self.stat_form = layout, stat_form
+        self.running, self.saved, self.alias = running, saved, alias
         self.axis = 1 if layout == "NCHW" else -1
         n, c, h, w = shape  # logical (N, C, H, W)
         mem = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
@@ -95,27 +104,39 @@ class _Fwd:
         r = lambda lo, hi, sh: round_to_dtype(
             rng.uniform(lo, hi, sh), dtype
         )  # noqa: E731
+        f32 = lambda lo, hi: round_to_dtype(
+            rng.uniform(lo, hi, (c,)), "f32"
+        )  # noqa: E731
         self.x = r(-1.0, 1.0, mem)
-        self.gamma = r(0.5, 1.5, (c,))
-        self.beta = r(-0.5, 0.5, (c,))
-        self.rm = rng.uniform(-0.3, 0.3, (c,)).astype(np.float32).astype(np.float64)
-        self.rv = rng.uniform(0.5, 1.5, (c,)).astype(np.float32).astype(np.float64)
+        self.gamma = f32(0.5, 1.5)
+        self.beta = f32(-0.5, 0.5)
+        self.rm = f32(-0.3, 0.3)
+        # inference "inv_var" takes the inverse standard deviation, not a variance
+        self.rv = (
+            f32(0.8, 1.2)
+            if (not training and stat_form == "inv_var")
+            else f32(0.5, 1.5)
+        )
         self.ref = batchnorm_forward_reference(
             self.x, self.gamma, self.beta, self.rm, self.rv,
             training=training, eps=EPS, momentum=MOMENTUM, channel_axis=self.axis,
+            stat_form=stat_form,
         )  # fmt: skip
         d = NormBuffer.from_host
         self.bufs = {
             "x": d(self.x, dtype),
-            "gamma": d(self.gamma, dtype),
-            "beta": d(self.beta, dtype),
+            "gamma": d(self.gamma, "f32"),
+            "beta": d(self.beta, "f32"),
             "y": NormBuffer(mem, dtype),
             "rm": d(self.rm, "f32"),
             "rv": d(self.rv, "f32"),
         }
+        if training and not alias:
+            self.bufs["rm_out"] = d(np.full(c, 7.0), "f32")
+            self.bufs["rv_out"] = d(np.full(c, 7.0), "f32")
         if training:
-            self.bufs["mean"] = NormBuffer((c,), dtype)
-            self.bufs["invstd"] = NormBuffer((c,), dtype)
+            self.bufs["mean"] = NormBuffer((c,), "f32")
+            self.bufs["invstd"] = NormBuffer((c,), "f32")
 
     @property
     def dims(self):
@@ -125,23 +146,50 @@ class _Fwd:
         p = lambda k: self.bufs[k].data_ptr()  # noqa: E731
         v = {
             "X": p("x"), "Gamma": p("gamma"), "Beta": p("beta"), "Y": p("y"),
-            "RunningMean": p("rm"), "RunningVar": p("rv"),
-            **self.dims, "eps": EPS, "momentum": MOMENTUM,
+            **self.dims,
         }  # fmt: skip
-        if self.training if with_saved is None else with_saved:
-            v.update({"Mean": p("mean"), "InvStd": p("invstd")})
+        if not self.training:
+            v["Mean"] = p("rm")
+            v["Var" if self.stat_form == "var_eps" else "InvVar"] = p("rv")
+            if self.stat_form == "var_eps":
+                v["eps"] = EPS
+            return v
+        saved = self.saved if with_saved is None else with_saved
+        out_m = p("rm_out") if "rm_out" in self.bufs else p("rm")
+        out_v = p("rv_out") if "rv_out" in self.bufs else p("rv")
+        v.update({
+            "RunningMeanIn": p("rm"), "RunningVarIn": p("rv"),
+            "RunningMeanOut": out_m if self.running else 0,
+            "RunningVarOut": out_v if self.running else 0,
+            "SavedMean": p("mean") if saved else 0,
+            "SavedInvStd": p("invstd") if saved else 0,
+            "eps": EPS, "momentum": MOMENTUM,
+        })  # fmt: skip
         return v
 
     def check(self, saved=True):
         rtol, atol = _Y_TOL[self.dtype]
         ref = self.ref
         _close(self.bufs["y"].read(), ref["y"], rtol, atol, "y")
-        _close(self.bufs["rm"].read(), ref["running_mean"], *_STAT_TOL, "running_mean")
-        _close(self.bufs["rv"].read(), ref["running_var"], *_STAT_TOL, "running_var")
-        if self.training and saved:
-            _close(self.bufs["mean"].read(), ref["mean"], rtol, atol, "saved mean")
+        if not self.training:
+            return
+        out_m = self.bufs.get("rm_out", self.bufs["rm"])
+        out_v = self.bufs.get("rv_out", self.bufs["rv"])
+        if self.running:
+            _close(out_m.read(), ref["running_mean"], *_STAT_TOL, "running_mean")
+            _close(out_v.read(), ref["running_var"], *_STAT_TOL, "running_var")
+        elif self.alias:  # null Out: the In buffers are untouched
+            _close(out_m.read(), self.rm, 0, 0, "running_mean untouched")
+            _close(out_v.read(), self.rv, 0, 0, "running_var untouched")
+        else:
+            _close(out_m.read(), 7.0, 0, 0, "running_mean Out untouched")
+        if self.running and not self.alias:  # separate Out: In is never written
+            _close(self.bufs["rm"].read(), self.rm, 0, 0, "running_mean In")
+            _close(self.bufs["rv"].read(), self.rv, 0, 0, "running_var In")
+        if self.saved and saved:
+            _close(self.bufs["mean"].read(), ref["mean"], *_STAT_TOL, "saved mean")
             _close(
-                self.bufs["invstd"].read(), ref["invstd"], rtol, atol, "saved invstd"
+                self.bufs["invstd"].read(), ref["invstd"], *_STAT_TOL, "saved invstd"
             )
 
 
@@ -160,10 +208,10 @@ class _Bwd:
             .astype(np.float32)
             .astype(np.float64)
         )  # noqa: E731
-        # Saved statistics are in the data dtype (what the forward kinds store).
+        # Saved statistics are f32 (what the forward kinds store).
         self.scale = f32(0.5, 1.5)
-        self.mean = round_to_dtype(f32(-0.1, 0.1), dtype)
-        self.invstd = round_to_dtype(f32(0.8, 1.2), dtype)
+        self.mean = f32(-0.1, 0.1)
+        self.invstd = f32(0.8, 1.2)
         self.ref = batchnorm_backward_reference(
             self.x, self.dy, self.scale, self.mean, self.invstd, channel_axis=axis
         )
@@ -172,8 +220,8 @@ class _Bwd:
             "x": d(self.x, dtype),
             "dy": d(self.dy, dtype),
             "scale": d(self.scale, "f32"),
-            "mean": d(self.mean, dtype),
-            "invstd": d(self.invstd, dtype),
+            "mean": d(self.mean, "f32"),
+            "invstd": d(self.invstd, "f32"),
             "dx": NormBuffer(mem, dtype),
             "dscale": NormBuffer((c,), "f32"),
             "dbias": NormBuffer((c,), "f32"),
@@ -217,28 +265,52 @@ _DYN_VARIANTS = (
 _DYN_SHAPES = ((4, 8, 3, 5), (4, 8, 8, 8))  # tail / exact fit
 
 
-@pytest.mark.parametrize("training", (True, False), ids=("train", "infer"))
+# (running, saved, alias) combinations of a training launch
+_STAT_COMBOS = (
+    (True, True, True),
+    (True, True, False),
+    (True, False, True),
+    (False, True, True),
+    (False, False, True),
+)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    (
+        ("train", "var_eps"),
+        ("infer", "var_eps"),
+        ("infer", "inv_var"),
+    ),
+    ids=lambda m: "_".join(m),
+)
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "variant", _DYN_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
 )
-def test_dynamic_forward(arch, dtype, training, variant):
+def test_dynamic_forward(arch, dtype, mode, variant):
+    training, stat_form = mode[0] == "train", mode[1]
     bs, vec, cpb, ng, fr = variant
     if fr and not training:
         pytest.skip("fast_reduce is training-only")
     spec = bn.BatchNorm2DSpec(
         n=ng, c=cpb, h=1, w=1, block_size=bs, vec=vec, dtype=dtype, training=training,
-        save_mean_invstd=training, channels_per_block=cpb, n_groups=ng,
+        stat_form=stat_form, channels_per_block=cpb, n_groups=ng,
         fast_reduce=fr, wave_size=_wave(arch), dynamic=True,
     )  # fmt: skip
     ok, why = bn.is_valid_spec(spec, arch)
     if not ok:
         pytest.skip(why)
     launcher = _launcher(bn.build_batchnorm2d(spec), arch)
+    combos = _STAT_COMBOS if training else ((True, True, True),)
     for shape in _DYN_SHAPES:
-        case = _Fwd(shape, dtype, training)
-        _launch(launcher, case.values(), bn.batchnorm2d_grid(case.c, spec), bs)
-        case.check()
+        for running, saved, alias in combos:
+            case = _Fwd(
+                shape, dtype, training, stat_form=stat_form,
+                running=running, saved=saved, alias=alias,
+            )  # fmt: skip
+            _launch(launcher, case.values(), bn.batchnorm2d_grid(case.c, spec), bs)
+            case.check()
 
 
 @pytest.mark.parametrize("dtype", ("f16", "bf16"))
@@ -253,17 +325,19 @@ def test_dynamic_forward(arch, dtype, training, variant):
     ),
     ids=lambda g: "b%d_v%d_u%d_al%d" % g,
 )
-def test_flat_inference(arch, dtype, geom):
+@pytest.mark.parametrize("stat_form", ("var_eps", "inv_var"))
+def test_flat_inference(arch, dtype, geom, stat_form):
     bs, vec, unroll, aligned = geom
     spec = bn.BatchNorm2DFlatInferSpec(
-        block_size=bs, vec=vec, unroll=unroll, aligned=aligned, dtype=dtype, wave_size=_wave(arch)
+        block_size=bs, vec=vec, unroll=unroll, aligned=aligned, dtype=dtype,
+        wave_size=_wave(arch), stat_form=stat_form,
     )  # fmt: skip
     assert bn.is_valid_flat_infer_spec(spec, arch)[0]
     shape = (3, 8, 8, 8) if aligned else (3, 8, 3, 5)
     ok, why = bn.flat_infer_admits(spec, *shape)
     if not ok:
         pytest.skip(why)
-    case = _Fwd(shape, dtype, training=False)
+    case = _Fwd(shape, dtype, training=False, stat_form=stat_form)
     launcher = _launcher(bn.build_batchnorm2d_flat_infer(spec), arch)
     grid = bn.batchnorm2d_flat_infer_grid(case.n, case.c, case.h, case.w, spec)
     _launch(launcher, case.values(), grid, bs)
@@ -306,7 +380,7 @@ def test_split_forward(arch, dtype, fast_reduce):
     vec = 4
     spec = bn.BatchNorm2DSplitDynSpec(
         block_size=128, vec=vec, dtype=dtype, fast_reduce=fast_reduce,
-        save_mean_invstd=True, wave_size=_wave(arch),
+        wave_size=_wave(arch),
     )  # fmt: skip
     ok, why = bn.is_valid_split_dyn_spec(spec, arch)
     if not ok:
@@ -338,7 +412,7 @@ def test_split_forward(arch, dtype, fast_reduce):
 @pytest.mark.parametrize("fast_reduce", (False, True), ids=("flat", "fr"))
 def test_split_backward(arch, dtype, fast_reduce):
     spec = bn.BatchNorm2DBwdSplitSpec(
-        block_size=128, vec=4, dtype=dtype, fast_reduce=fast_reduce, save_mean_invstd=True,
+        block_size=128, vec=4, dtype=dtype, fast_reduce=fast_reduce,
         wave_size=_wave(arch),
     )  # fmt: skip
     ok, why = bn.is_valid_split_dyn_spec(spec, arch)
@@ -401,23 +475,31 @@ def test_backward_single_launch(arch, dtype, variant):
 _NHWC_SHAPE = (32, 64, 16, 16)  # N, C, H, W (memory order N, H, W, C)
 
 
-def _nhwc_runs(arch, mode, dtype):
+def _nhwc_runs(arch, mode, dtype, stat_form="var_eps"):
     """Yield ``(candidate, plan, spec)`` of the first shipped geometries admitting the shape."""
     n, c, h, w = _NHWC_SHAPE
     got = 0
     for cand in dispatch_bn.dynamic_batchnorm_nhwc_candidates(mode):
-        spec = cand.spec(dtype, arch)
-        for plan in cand.plans(n, c, h, w, dtype, arch)[:2]:
+        spec = cand.spec(dtype, arch, stat_form)
+        for plan in cand.plans(n, c, h, w, dtype, arch, stat_form)[:2]:
             yield cand, plan, spec
             got += 1
         if got >= 6:
             return
 
 
-@pytest.mark.parametrize("mode", ("infer", "train", "bwd"))
+@pytest.mark.parametrize(
+    "mode,stat_form",
+    (
+        ("infer", "var_eps"),
+        ("infer", "inv_var"),
+        ("train", "var_eps"),
+        ("bwd", "var_eps"),
+    ),
+)
 @pytest.mark.parametrize("dtype", ("f16", "bf16"))  # no f32 NHWC kernels
-def test_nhwc(arch, mode, dtype):
-    runs = list(_nhwc_runs(arch, mode, dtype))
+def test_nhwc(arch, mode, stat_form, dtype):
+    runs = list(_nhwc_runs(arch, mode, dtype, stat_form))
     if not runs:
         pytest.skip("no shipped NHWC geometry admits the shape")
     for cand, plan, spec in runs:
@@ -445,7 +527,10 @@ def test_nhwc(arch, mode, dtype):
             else:
                 seq = [full]
         else:
-            case = _Fwd(_NHWC_SHAPE, dtype, training=(mode == "train"), layout="NHWC")
+            case = _Fwd(
+                _NHWC_SHAPE, dtype, training=(mode == "train"), layout="NHWC",
+                stat_form=stat_form,
+            )  # fmt: skip
             full = case.values()
             if mode == "infer":
                 seq = [{**full, **geom}]

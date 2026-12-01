@@ -1330,9 +1330,9 @@ _BATCHNORM_TOL = Tol(rtol=2e-1, atol=1e-1)
 def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResult:
     """Build+launch one batchnorm2d instance, compare vs a torch reference.
 
-    Training mode also checks the updated RunningMean/RunningVar against the
-    expected EMA update -- the kernel writes those in place, same buffers
-    passed in as inputs.
+    Training mode also checks the updated running mean / variance against the
+    expected EMA update -- the kernel writes those in place (the In and Out
+    pointers are the same buffers).
     """
     import torch
 
@@ -1399,10 +1399,9 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         torch.randn((cfg.n, cfg.c, cfg.h, cfg.w), device="cuda", dtype=rd) * 0.5
     ).to(td)
     x_ref = X.to(rd)
-    Gamma = (
-        torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1 + 1.0
-    ).to(td)
-    Beta = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1).to(td)
+    # Gamma / Beta and every statistic buffer are f32 (the MIOpen / hipDNN contract).
+    Gamma = torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1 + 1.0
+    Beta = torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1
     Y = torch.zeros((cfg.n, cfg.c, cfg.h, cfg.w), device="cuda", dtype=td)
 
     # RunningMean/RunningVar are always f32 buffers. Training mode starts
@@ -1460,15 +1459,27 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         "Gamma": Gamma,
         "Beta": Beta,
         "Y": Y,
-        "RunningMean": RunningMean,
-        "RunningVar": RunningVar,
         "N": cfg.n,
         "C": cfg.c,
         "H": cfg.h,
         "W": cfg.w,
         "eps": eps,
-        "momentum": cfg.momentum,
     }
+    if cfg.training:
+        # running statistics updated in place (In == Out); saved statistics not requested
+        values.update(
+            {
+                "RunningMeanIn": RunningMean,
+                "RunningVarIn": RunningVar,
+                "RunningMeanOut": RunningMean,
+                "RunningVarOut": RunningVar,
+                "SavedMean": 0,
+                "SavedInvStd": 0,
+                "momentum": cfg.momentum,
+            }
+        )
+    else:
+        values.update({"Mean": RunningMean, "Var": RunningVar})
 
     try:
         launcher = KernelLauncher(
