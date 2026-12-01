@@ -532,7 +532,12 @@ class TestFp32AtomicSplitKGrid(unittest.TestCase):
         jobs = self._jobs()
         ids = {j.identity for j in jobs}
         plain = [j for j in jobs if self._atomic_default(j.identity)]
-        plain = [j for j in plain if not j.identity.prefetch_global_regs]
+        # The in-kernel dW clear (zero_flag) kernels carry no register-prefetch twins.
+        plain = [
+            j
+            for j in plain
+            if not j.identity.prefetch_global_regs and not j.identity.zero_flag
+        ]
         self.assertTrue(plain)
         self.assertTrue([j for j in plain if j.identity.is_pointwise])
         for j in plain[:: max(1, len(plain) // 64)]:
