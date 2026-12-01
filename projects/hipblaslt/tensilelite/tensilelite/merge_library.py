@@ -31,7 +31,12 @@ from copy import deepcopy
 from typing import Any
 
 from . import __version__
-from . import LibraryIO
+from .LibraryIO import (
+    dropKernArgsVersion,
+    parseLibraryLogicList,
+    reorderSolutionDictForDictMerge,
+    writeLogicYAML,
+)
 from .SolutionStructs.Naming import getSolutionNameMin
 from .SolutionStructs.Naming import getKernelNameMin
 from .SolutionStructs.Problem import ProblemType, isFusedA2A, problemTypeToEnum, splitFusedA2ARow
@@ -234,7 +239,7 @@ def convertToDict(data: list | dict, filename: str) -> dict:
             ``printExit``.
     """
     if isinstance(data, list):
-        rv = LibraryIO.parseLibraryLogicList(data, filename)
+        rv = parseLibraryLogicList(data, filename)
         for kernel in rv["Solutions"]:
             for k in list(kernel.keys()):
                 v = kernel[k]
@@ -245,7 +250,7 @@ def convertToDict(data: list | dict, filename: str) -> dict:
         # Sort each solution's keys (naming keys first, then Capital/_/lowercase)
         # so the dict layout does not depend on the source file's key order.
         rv["Solutions"] = [
-            LibraryIO.reorderSolutionDictForDictMerge(dict(kernel))
+            reorderSolutionDictForDictMerge(dropKernArgsVersion(dict(kernel)))
             for kernel in rv["Solutions"]
         ]
         return rv
@@ -547,16 +552,8 @@ def avoidRegressions(originalDir, incrementalDir, outputPath, forceMerge, noEff=
         if mergedData.get("DefaultSolution"):
             removeDefaultInitParams(mergedData)
         normalizeDictLibraryLayout(mergedData)
-        if isinstance(mergedData.get("ProblemType"), dict):
-            mergedData["ProblemType"] = dict(sorted(mergedData["ProblemType"].items()))
 
-        LibraryIO.writeYAML(
-            os.path.join(outputPath, basename),
-            mergedData,
-            explicit_start=False,
-            explicit_end=False,
-            sort_keys=False,
-        )
+        writeLogicYAML(os.path.join(outputPath, basename), mergedData)
         msg("File written to", os.path.join(outputPath, basename))
         msg("------------------------------")
 
