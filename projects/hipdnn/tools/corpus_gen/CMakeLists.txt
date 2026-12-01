@@ -136,9 +136,12 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # An archetype whose draws the recorded shapes already hold is
                 # in the corpus under them: counted held, not admitted. The
                 # search starts from the recorded shapes as well as its
-                # skeleton: 76 seeds checked without them, 82 with them.
-                # reports.search splits the oracle queries.
-                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.seed_checks>=82,reports.search.matmul.seeds_accepted>=82,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
+                # skeleton: they reach it as pooled shapes, which only a
+                # --model-shapes or --kdp-root input gives
+                # (TestProblemSpace.TheWalkStartsFromThePointsOtherSourcesHold
+                # covers what the walk does with them). reports.search splits
+                # the oracle queries.
+                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.pooled_shapes>=1,reports.search.matmul.seeds_accepted>=1,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
                 # A quota and a small --count: the archetypes kept through
                 # the cut fit in the room the quota leaves, so the corpus is
                 # --count and the quota is delivered.

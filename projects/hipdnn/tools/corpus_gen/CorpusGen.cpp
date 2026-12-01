@@ -635,6 +635,7 @@ nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolE
                              {"refused_by_oracle", tally.refusedByOracle},
                              {"admitted", tally.admitted},
                              {"held", tally.held},
+                             {"repeated", tally.repeated},
                              {"delivered", deliveredOf[i]}};
     }
     return nlohmann::json{
@@ -656,7 +657,8 @@ std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
 {
     if(tally.drawn == 0)
     {
-        return "no explored combination it fits was given points";
+        return tally.repeated > 0 ? "every draw repeated a point its combination had already judged"
+                                  : "no explored combination it fits was given points";
     }
     const auto constraintRefusals
         = tally.refusedByConstraints > 0
@@ -778,6 +780,7 @@ nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpu
               << " found a foothold by drawing\n";
     return nlohmann::json{{"oracle_queries", corpus.constraintAdmissions},
                           {"searched", account.searched},
+                          {"pooled_shapes", account.pooledShapes},
                           {"seed_checks", account.seedChecks},
                           {"seeds_accepted", account.seedsAccepted},
                           {"draw_checks", account.drawChecks},

@@ -1128,6 +1128,40 @@ TEST(TestProblemSpace, AnArchetypeDrawIsAdmittedHeldOrRefusedAndCountedOnce)
     EXPECT_GE(corpus.archetypes[3].admitted, 1);
 }
 
+TEST(TestProblemSpace, AnArchetypeWhoseOnlyPointAnotherArchetypeDrewCountsItsRepeats)
+{
+    // Two archetypes name the same single point. Whichever the seed tries first is admitted; the
+    // other's draws are repeats, not put to the checks, and counted as such rather than lost.
+    const auto metadata = metadataFor(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": { "M": { "type": "int64" }, "N": { "type": "int64" } },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "f", "source": "x.hpp", "arguments": [] },
+      "archetypes": [
+        { "name": "first", "values": { "M": [200], "N": [50] } },
+        { "name": "twin",  "values": { "M": [200], "N": [50] } }],
+      "mixture": { "archetypes": 0.4, "neighbourhood": 0.0, "exploration": 0.6 }
+    })");
+    const ProblemOracle any = [](const ProblemPoint&) { return true; };
+    ExplorationRequest request;
+    request.pointsPerCombination = 10;
+    request.budgetPerCombination = 400;
+    request.seed = 6;
+    const auto corpus = exploreProblemSpace(metadata, request, any);
+    ASSERT_EQ(corpus.archetypes.size(), 2U);
+
+    const auto& admitted
+        = corpus.archetypes[0].admitted > 0 ? corpus.archetypes[0] : corpus.archetypes[1];
+    const auto& repeated
+        = corpus.archetypes[0].admitted > 0 ? corpus.archetypes[1] : corpus.archetypes[0];
+    EXPECT_EQ(admitted.admitted, 1);
+    EXPECT_EQ(repeated.admitted, 0);
+    EXPECT_EQ(repeated.drawn, 0) << "a repeat is not put to the checks";
+    EXPECT_GT(repeated.repeated, 0) << repeated.name;
+}
+
 TEST(TestProblemSpace, ACombinationWhoseArchetypeDrawsAreAllRefusedSaysSoNotThatNoneDescribesIt)
 {
     const auto metadata = sixteenCombinations(R"([

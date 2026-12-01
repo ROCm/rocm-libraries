@@ -163,8 +163,11 @@ pack-coverage engine adds its entry there on its branch.
 
 ## 4. Size, identity and exits
 
-- `--count` is the set size per operation; `--count`, `--per-combination` and `--seed` are the
-  set's identity, so changing any of them is a new set and a full re-collection.
+- `--count` is the set size per operation; `--count`, `--per-combination`, `--seed` and
+  `--max-bytes` are the set's identity, so changing any of them is a new set and a full
+  re-collection (`--max-bytes` decides which archetypes and points are admitted). The
+  `--model-shapes` and `--kdp-root` inputs steer it too: their shapes join the set and every
+  combination's search starts from them, so other inputs make another sweep.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
   `uhd_gen generate --eval-benchmarks`; a closed shape set uses `--recall` instead.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
@@ -185,19 +188,21 @@ pack-coverage engine adds its entry there on its branch.
   `reports.anchored_share.<operation>.archetypes.<name>` counts each one's draws (`drawn`,
   `refused_by_constraints`, `refused_by_oracle`, `admitted`, and `held`: draws the constraints
   and the engine admitted whose point `--model-shapes` or `--kdp-root` already put in the set,
-  kept under that source) and the graphs it put in the set (`delivered`). An archetype neither
-  admitted nor held is a warning with the reason: no explored combination it fits, a declared
-  constraint, a graph past `--max-bytes` (GPT-3's matmul projections at the default 256 MiB),
-  the engine declining it, or, when nothing was refused, every draw repeating a point already
-  drawn. The warning is expected when the reason is `--max-bytes` ([triage.md](triage.md),
-  "Harmless noise").
+  kept under that source), the draws of a point its combination had already judged
+  (`repeated`, not in `drawn`) and the graphs it put in the set (`delivered`). An archetype
+  neither admitted nor held is a warning with the reason: no explored combination it fits,
+  every draw repeating a point its combination had already judged (another archetype holds the
+  same point), a declared constraint, a graph past `--max-bytes` (GPT-3's matmul projections at
+  the default 256 MiB), or the engine declining it. The warning is expected when the reason is
+  `--max-bytes` ([triage.md](triage.md), "Harmless noise").
 - `reports.search.<operation>` reports the sweep's search: `oracle_queries` is the number of
-  engine queries (a memoized answer is not one), and over each combination's first search it
-  counts the seeds checked and accepted, the random foothold draws checked and accepted, the
-  walk steps, and the searches that accepted no seed (`no_seed_accepted`) with how many a draw
-  rescued (`recovered_by_draws`). These checks include memoized revisits, so they are not a
-  breakdown of `oracle_queries` and can exceed it (the walk alone checked about five times as
-  many points as the engine was asked about in an `sdpa_fwd --count 2000 --seed 1` run).
+  engine queries (a memoized answer is not one), `pooled_shapes` the distinct shapes
+  `--model-shapes` and `--kdp-root` gave every walk to start from, and over each combination's
+  first search it counts the seeds checked and accepted, the random foothold draws checked and
+  accepted, the walk steps, and the searches that accepted no seed (`no_seed_accepted`) with how
+  many a draw rescued (`recovered_by_draws`). These checks include memoized revisits, so they are
+  not a breakdown of `oracle_queries` and can exceed it (the walk alone checked about five times
+  as many points as the engine was asked about in an `sdpa_fwd --count 2000 --seed 1` run).
 - `--form-floor n` asks n in every optional **form** the operation declares (`form_label`):
   for `sdpa_fwd` plain, `scale_unset`, `scale_tensor`, `dropout`, `padded`, `ragged`, `bias`,
   `sink`, `alibi`, `paged`; for `sdpa_bwd` plain, `scale_unset`, `scale_tensor`, `dropout`,
