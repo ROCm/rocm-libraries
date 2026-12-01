@@ -1,13 +1,11 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Codegen tests for the StreamK fixup by last arrival on the dynamic path
-(DynamicWorkQueue, and Hybrid's dynamic sub-mode; protocol: see
-StreamK.emitArrival), on a fake writer.
+(protocol: see StreamK.emitArrival), on a fake writer.
 """
 
 import itertools
 import re
-import shutil
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -16,7 +14,6 @@ import pytest
 # Prime the component registry before StreamK imports (avoids circular import).
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
 
-import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import ContinuousRegister
 from rocisa.instruction import (
@@ -42,41 +39,15 @@ from rocisa.instruction import (
     VMovB32,
 )
 
-from tensilelite.Common import DataDirection, IsaVersion
-from tensilelite.Common.Capabilities import makeIsaInfoMap
+from tensilelite.Common import DataDirection
 from tensilelite.Components import StreamK as StreamKModule
+from tensilelite.Common.GlobalParameters import defaultInternalSupportParams
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
-from rocisa_test_state import preserve_rocisa_kernel_state
+from tensilelite.Contractions import InternalArgsSupport
+from tensilelite.ExecutionPolicy import usesStreamKArrivalFixup
+from streamk5_test_helpers import FakePool
 
-pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _gfx950():
-    # Instruction spelling (e.g. SMEM "glc" vs "scope:") follows rocisa's
-    # active kernel, which earlier tests may have pointed at another ISA.
-    isa = IsaVersion(9, 5, 0)
-    with preserve_rocisa_kernel_state():
-        makeIsaInfoMap([isa], shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++")
-        rocisa.rocIsa.getInstance().setKernel(isa, 64)
-        yield
-
-
-class _Pool:
-    def __init__(self, start=100):
-        self._next = start
-
-    def checkOut(self, n, *args, **kwargs):
-        reg = self._next
-        self._next += n
-        return reg
-
-    def checkOutAligned(self, n, align, *args, **kwargs):
-        self._next += (-self._next) % align
-        return self.checkOut(n)
-
-    def checkIn(self, *args, **kwargs):
-        return None
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("gfx950_rocisa")]
 
 
 _KERNEL = {
@@ -88,7 +59,7 @@ _KERNEL = {
 
 
 def _writer(hasSAtomic=True, pap=False, useBias=DataDirection.NONE):
-    sgprs = _Pool()
+    sgprs = FakePool()
 
     @contextmanager
     def alloc_tmp(size, alignment=1, tag=""):
@@ -96,7 +67,7 @@ def _writer(hasSAtomic=True, pap=False, useBias=DataDirection.NONE):
 
     w = SimpleNamespace(
         sgprPool=sgprs,
-        vgprPool=_Pool(),
+        vgprPool=FakePool(),
         labels=SimpleNamespace(getNameInc=lambda n, c=itertools.count(): "%s_%d" % (n, next(c))),
         allocTmpSgpr=alloc_tmp,
         isPrefetchAcrossPersistentEnabled=lambda k: pap,
@@ -208,8 +179,37 @@ def test_epilogue_vectors_past_the_mailbox_are_not_saved(strategy):
     (True, False, 1, False),
 ])
 def test_uses_arrival_fixup_gating(strategy, hasSAtomic, pap, debug, expected):
-    kernel = dict(_KERNEL, DebugStreamK=debug)
+    # Codegen and the host capability share one predicate.
+    assert usesStreamKArrivalFixup(debug, hasSAtomic, pap) is expected
+    kernel = dict(_KERNEL, DebugStreamK=debug,
+                  InternalSupportParams={"SupportStreamKArrivalFixup": expected})
     assert strategy().usesArrivalFixup(_writer(hasSAtomic, pap), kernel) is expected
+
+
+def test_codegen_rejects_a_mismatched_capability(strategy):
+    kernel = dict(_KERNEL, InternalSupportParams={"SupportStreamKArrivalFixup": True})
+    with pytest.raises(AssertionError, match="SupportStreamKArrivalFixup"):
+        strategy().usesArrivalFixup(_writer(hasSAtomic=False), kernel)
+
+
+@pytest.mark.parametrize("advertised", [None, True])
+def test_dynamic_part_range_accepts_the_uneven_parts_capability(strategy, advertised):
+    isp = {} if advertised is None else {"SupportStreamKDynamicUnevenParts": advertised}
+    kernel = dict(_KERNEL, InternalSupportParams=isp)
+    assert strategy().dynamicPartRange(_writer(), kernel).flatitems()
+
+
+def test_dynamic_part_range_rejects_a_kernel_without_the_capability(strategy):
+    kernel = dict(_KERNEL, InternalSupportParams={"SupportStreamKDynamicUnevenParts": False})
+    with pytest.raises(AssertionError, match="SupportStreamKDynamicUnevenParts"):
+        strategy().dynamicPartRange(_writer(), kernel)
+
+
+@pytest.mark.parametrize("support", [False, True])
+def test_internal_args_support_state_emits_arrival_fixup_only_when_set(support):
+    isp = dict(defaultInternalSupportParams, SupportStreamKArrivalFixup=support)
+    state = InternalArgsSupport.FromOriginalState({"InternalSupportParams": isp}).state()
+    assert state.get("arrivalFixup") is (True if support else None)
 
 
 def test_other_strategies_keep_flags():
@@ -342,7 +342,7 @@ def _fixup_batch(compute, hpa=False, data=None, overwrite=True, regsPerData=1, s
         db={"ConservativeWaitCnt": 0, "ForceEdgeStores": 0, "AssertNoEdge": 0,
             "ForceExpectedValue": 0, "ForceVSerial": 0, "CheckValueC": 0},
         readInput=lambda *args, **kwargs: Module("readInput"),
-        vgprPool=_Pool(),
+        vgprPool=FakePool(),
         states=SimpleNamespace(bpeCinternal=bpe, bpr=4, c=SimpleNamespace(startVgprValu=0),
                                interleaveStoreVmcnt=False, asmCaps={"HasWMMA": False},
                                mixinst=VFmaMixF32, serializedStore=False),
