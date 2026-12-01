@@ -6984,7 +6984,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                 static_cast<void>(adapter->initKernels(kernelNames));
                             }
                             else
-                                static_cast<void>(adapter->initKernel(kernels[i].kernelName));
+                                static_cast<void>(adapter->initKernel(kernels[i].kernelName,
+                                                                      kernels[i].codeObjectFile,
+                                                                      kernels[i].isHelperKernel));
                         }
                     }
                 }

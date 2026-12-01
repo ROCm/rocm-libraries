@@ -1246,8 +1246,11 @@ namespace TensileLite
             hipFunction_t function;
             auto          findKernel = [&]() {
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
-                // Helper kernels carry their solution's code object name but live
-                // in the shipped helpers, so a local module never has them.
+                // Helper kernels carry their solution's code object name, but
+                // TensileLite compiles them, as HIP source kernels, only into the
+                // helper bundle (Kernels.so-000-<arch>.hsaco). A local payload's
+                // code object holds the assembly kernels its shard names, so a
+                // local module never has a helper.
                 if(!kernel.isHelperKernel && isLocalCodeObject(kernel.codeObjectFile))
                 {
                     hipError_t err
