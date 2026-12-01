@@ -672,6 +672,27 @@ namespace TensileLite
             return ((itersPerTile + kGranularity - 1) / kGranularity) * kGranularity;
         }
 
+        // Length of each of the `parts` parts a tile padded to whole K units of
+        // `g` iterations is dealt into, before the leftover units.
+        static inline size_t evenSplitBase(size_t padded, size_t g, size_t parts)
+        {
+            return g * (padded / g / parts);
+        }
+
+        // Iterations [start, end) of part `part` of such a tile: `base` iterations
+        // each (evenSplitBase(), or a longer length that leaves no leftover), and
+        // the units left over go one each to the first parts.
+        static inline Static::IterRange
+            evenSplitRange(size_t padded, size_t g, size_t parts, size_t base, size_t part)
+        {
+            const size_t      covered    = parts * base;
+            const size_t      extraUnits = padded > covered ? (padded - covered) / g : 0;
+            Static::IterRange r;
+            r.start = part * base + g * std::min(part, extraUnits);
+            r.end   = r.start + base + (part < extraUnits ? g : size_t{0});
+            return r;
+        }
+
         /**
          * Whether a resolved Stream-K launch may use parallel reduction under
          * uniform summation order.

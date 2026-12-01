@@ -235,11 +235,10 @@ namespace TensileLite
         {
             const size_t F    = skGrid / tiles;
             const size_t q    = w / F;
-            const size_t s    = w % F;
-            const size_t base = g * (paddedIters / g / F);
-            const size_t remI = (paddedIters - base * F) / g;
-            range.start       = q * paddedIters + s * base + g * std::min(s, remI);
-            range.end         = range.start + base + (s < remI ? g : size_t{0});
+            const size_t base = evenSplitBase(paddedIters, g, F);
+            range             = evenSplitRange(paddedIters, g, F, base, w % F);
+            range.start += q * paddedIters;
+            range.end += q * paddedIters;
             return range;
         }
 
@@ -433,9 +432,9 @@ namespace TensileLite
             split = std::max(size_t{1}, split);
             if(in.unevenParts)
             {
-                const size_t units = itersPerTile / kGran;
-                d.split            = static_cast<uint32_t>(std::min(split, units));
-                d.itersPerWI       = static_cast<uint32_t>(kGran * (units / d.split));
+                d.split = static_cast<uint32_t>(std::min(split, itersPerTile / kGran));
+                d.itersPerWI
+                    = static_cast<uint32_t>(StreamK::evenSplitBase(itersPerTile, kGran, d.split));
             }
             else
             {
@@ -518,14 +517,11 @@ namespace TensileLite
     {
         // Mirrors StreamK.py's dynamicPartRange: the leftover is clamped at zero,
         // so an equal-parts split decodes as part * itersPerWI.
-        const size_t      g          = std::max(size_t{1}, kGranularity);
-        const size_t      ipt        = std::max(size_t{1}, itersPerTile);
-        const size_t      padded     = StreamK::paddedItersPerTile(ipt, g);
-        const size_t      covered    = size_t{d.split} * d.itersPerWI;
-        const size_t      extraUnits = padded > covered ? (padded - covered) / g : 0;
-        Static::IterRange r;
-        r.start = part * d.itersPerWI + g * std::min(part, extraUnits);
-        r.end   = std::min(r.start + d.itersPerWI + (part < extraUnits ? g : 0), ipt);
+        const size_t      g      = std::max(size_t{1}, kGranularity);
+        const size_t      ipt    = std::max(size_t{1}, itersPerTile);
+        const size_t      padded = StreamK::paddedItersPerTile(ipt, g);
+        Static::IterRange r      = evenSplitRange(padded, g, d.split, d.itersPerWI, part);
+        r.end                    = std::min(r.end, ipt);
         return r;
     }
 
