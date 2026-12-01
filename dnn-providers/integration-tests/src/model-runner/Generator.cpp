@@ -495,16 +495,22 @@ public:
             case Step::LowChange:
                 if(nextLowChangeRow(row))
                 {
-                    emitNewRow(std::move(row), ALL_SHAPES, out);
-                    return true;
+                    if(emitNewRow(std::move(row), ALL_SHAPES, out))
+                    {
+                        return true;
+                    }
+                    break;
                 }
                 startPacked();
                 break;
             case Step::Packed:
                 if(nextPackedRow(row))
                 {
-                    emitNewRow(std::move(row), ALL_SHAPES, out);
-                    return true;
+                    if(emitNewRow(std::move(row), ALL_SHAPES, out))
+                    {
+                        return true;
+                    }
+                    break;
                 }
                 _step = Step::OneAtATime;
                 _block = 0;
@@ -513,8 +519,11 @@ public:
             case Step::OneAtATime:
                 if(TIER_ONE_AT_A_TIME[_tier] && nextOneAtATimeRow(row))
                 {
-                    emitNewRow(std::move(row), ONE_AT_A_TIME_SHAPES, out);
-                    return true;
+                    if(emitNewRow(std::move(row), ONE_AT_A_TIME_SHAPES, out))
+                    {
+                        return true;
+                    }
+                    break;
                 }
                 _step = Step::Shapes;
                 _block = 1;
@@ -1024,12 +1033,25 @@ private:
         return c;
     }
 
-    void emitNewRow(Case row, std::uint8_t shapes, Case& out)
+    // Rows hold the base size class, so a shape tier case can break only a rule on the size class.
+    bool shapeAllowed(const Case& row, std::size_t shape) const
+    {
+        return _shapeCount <= 1 || rulesOfAxisHold(_m, caseAt(row, shape), _m.sizeClassAxis);
+    }
+
+    // Adds the row. Writes its shape tier S case to `out` and returns true, unless that case
+    // breaks a rule.
+    bool emitNewRow(Case row, std::uint8_t shapes, Case& out)
     {
         record(row);
         _phase = _tier * PARTS + static_cast<std::size_t>(_step);
-        out = caseAt(row, 0);
+        const bool allowed = shapeAllowed(row, 0);
+        if(allowed)
+        {
+            out = caseAt(row, 0);
+        }
         _rows.push_back({std::move(row), shapes, 1});
+        return allowed;
     }
 
     // Gives every row so far its missing shape tiers of the tier: all H cases, then M, then L.
@@ -1049,6 +1071,10 @@ private:
                 if((r.shapes & bit) != 0 && (r.emitted & bit) == 0)
                 {
                     r.emitted = static_cast<std::uint8_t>(r.emitted | bit);
+                    if(!shapeAllowed(r.values, _block))
+                    {
+                        continue;
+                    }
                     out = caseAt(r.values, _block);
                     _phase = _tier * PARTS + 2 + _block;
                     ++_local;
@@ -1081,10 +1107,14 @@ private:
     {
         for(;;)
         {
-            if(_listShape < _shapeCount)
+            while(_listShape < _shapeCount)
             {
-                out = caseAt(_listRow, _listShape++);
-                return true;
+                const std::size_t shape = _listShape++;
+                if(shapeAllowed(_listRow, shape))
+                {
+                    out = caseAt(_listRow, shape);
+                    return true;
+                }
             }
             if(!nextListedRow())
             {

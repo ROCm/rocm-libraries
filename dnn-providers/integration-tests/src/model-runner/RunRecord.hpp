@@ -33,7 +33,7 @@ struct CaseRecord
     std::string values;
     // Why the case got its verdict: a decline reason, an error, or the first mismatch report.
     std::string detail;
-    // ranking, plan_build or execute when the engine declined the case.
+    // ranking or plan_build when the engine declined the case.
     std::string declineStage;
     // ranking or plan in a probe run.
     std::string probe;

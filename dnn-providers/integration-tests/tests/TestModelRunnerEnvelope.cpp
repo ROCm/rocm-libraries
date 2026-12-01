@@ -4,10 +4,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,8 +31,11 @@ namespace
 
 const char* const GENERATORS[] = {"plan", "poc", "random"};
 
-// `extraDtype` adds one value to the dtype axis. `rules` replaces the rules section.
-std::string unitModel(const std::string& extraDtype = "", const std::string& rules = "")
+// `extraDtype` adds one value to the dtype axis. `rules` replaces the rules section. `sizes` adds
+// sections such as size_classes.
+std::string unitModel(const std::string& extraDtype = "",
+                      const std::string& rules = "",
+                      const std::string& sizes = "")
 {
     return std::string(R"MODEL(
 operation: Unit
@@ -52,8 +57,8 @@ axes:
   - id: heads
     base: many
     values: [{id: one, usage: common}, {id: many, usage: common}]
-rules:
-)MODEL"
+)MODEL" + sizes
+           + "rules:\n"
            + (rules.empty() ? "  - id: R-FP32-LAYOUT\n    forbid: {dtype: fp32, layout: sbhd}\n"
                             : rules)
            + R"MODEL(bases:
@@ -82,6 +87,30 @@ rules:
   - id: E-GFX950-ONE-HEAD
     gpus: [gfx950]
     forbid: {heads: one}
+)YAML";
+
+const char* const SHAPES = R"MODEL(size_classes:
+  base: small
+  classes:
+    - {id: small, usage: common, values: {S_many: "8"}}
+    - {id: large, usage: fringe, values: {S_many: "64"}}
+shape_tiers:
+  - {id: S, values: {S_many: "8"}}
+  - {id: H, values: {S_many: "9"}}
+  - {id: M, values: {S_many: "16"}}
+  - {id: L, values: {S_many: "32"}}
+)MODEL";
+
+const char* const SHAPE_ENVELOPE = R"YAML(
+engine: "unit:Engine"
+gpus: [gfx942]
+rules:
+  - id: E-S-BSHD
+    forbid: {size_class: S, layout: bshd}
+  - id: E-H-MASK
+    forbid: {size_class: H, mask: present}
+  - id: E-ML-ONE-HEAD
+    forbid: {size_class: [M, L], heads: one}
 )YAML";
 
 // Sets the named axes of the plain base.
@@ -125,6 +154,18 @@ std::vector<mr::Case>
     std::vector<mr::Case> out;
     mr::Case c;
     for(int i = 0; i < n && generator->next(c); ++i)
+    {
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::vector<mr::Case> allPocCases(const mr::Model& model)
+{
+    auto generator = mr::makePocGenerator(model, model.baseCase());
+    std::vector<mr::Case> out;
+    mr::Case c;
+    while(generator->next(c))
     {
         out.push_back(c);
     }
@@ -272,6 +313,29 @@ TEST(TestModelRunnerEnvelope, NarrowingEmitsOnlyInsideCasesAndIsDeterministic)
         }
         EXPECT_EQ(cases, generate(narrowed, name, 20, model.baseCase()));
     }
+}
+
+TEST(TestModelRunnerEnvelope, NarrowedPocShapeTierCasesStayInsideAndAreDeterministic)
+{
+    const mr::Model model = mr::parseModel(unitModel("", "", SHAPES), "unit");
+    const auto rules = mr::parseEnvelope(model, SHAPE_ENVELOPE, "envelope").rulesFor("gfx942");
+    const auto outside = [&](const std::vector<mr::Case>& cases) {
+        return std::count_if(cases.begin(), cases.end(), [&](const mr::Case& c) {
+            return !mr::insideEnvelope(rules, c);
+        });
+    };
+    ASSERT_GT(outside(allPocCases(model)), 0);
+
+    const mr::Model narrowed = mr::narrowModel(model, rules, model.baseCase());
+    const std::vector<mr::Case> cases = allPocCases(narrowed);
+    EXPECT_EQ(outside(cases), 0);
+    std::set<int> shapes;
+    for(const mr::Case& c : cases)
+    {
+        shapes.insert(c[static_cast<std::size_t>(narrowed.sizeClassAxis)]);
+    }
+    EXPECT_EQ(shapes.size(), 4U);
+    EXPECT_EQ(cases, allPocCases(narrowed));
 }
 
 TEST(TestModelRunnerEnvelope, PlainGenerationWithAnEnvelopeStillEmitsOutsideCases)

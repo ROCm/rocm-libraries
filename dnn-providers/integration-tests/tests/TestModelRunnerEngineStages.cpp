@@ -45,7 +45,9 @@ EngineOpResult executeFailure()
     return result;
 }
 
-const std::string PLUGIN_NOT_APPLICABLE
+const std::string PLAN_BUILD_NOT_APPLICABLE = "Failed to create execution context. Status: "
+                                              "HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE(5), Error: no";
+const std::string EXECUTE_NOT_APPLICABLE
     = "Failed to execute graph. Status: HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE(5), Error: no";
 
 const VerdictContext INSIDE{false, false, VerdictContext::Envelope::Inside};
@@ -114,7 +116,7 @@ TEST(TestModelRunnerEngineStages, APlanBuildFailureIsLabelledPlanBuildAndNothing
 TEST(TestModelRunnerEngineStages, NotSupportedAtPlanBuildIsALateDecline)
 {
     for(const auto& result :
-        {EngineOpResult::failed(PLUGIN_NOT_APPLICABLE, ErrorCode::HIPDNN_BACKEND_ERROR),
+        {EngineOpResult::failed(PLAN_BUILD_NOT_APPLICABLE, ErrorCode::HIPDNN_BACKEND_ERROR),
          EngineOpResult::failed("no engine", ErrorCode::GRAPH_NOT_SUPPORTED)})
     {
         SCOPED_TRACE(result.message);
@@ -157,7 +159,7 @@ TEST(TestModelRunnerEngineStages, AnyExecuteFailureIsAnEngineError)
     EngineOpResult declined = EngineOpResult::declinedBy("not mine");
     declined.plansBuilt = true;
     EngineOpResult notApplicable
-        = EngineOpResult::failed(PLUGIN_NOT_APPLICABLE, ErrorCode::HIPDNN_BACKEND_ERROR);
+        = EngineOpResult::failed(EXECUTE_NOT_APPLICABLE, ErrorCode::HIPDNN_BACKEND_ERROR);
     notApplicable.plansBuilt = true;
     EngineOpResult notSupported
         = EngineOpResult::failed("no engine", ErrorCode::GRAPH_NOT_SUPPORTED);
