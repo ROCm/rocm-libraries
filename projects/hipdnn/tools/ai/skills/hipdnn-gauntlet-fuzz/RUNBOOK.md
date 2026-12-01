@@ -77,11 +77,13 @@ It never stops to ask.
    rank, activation or fusion form, optional input or output that no axis or derived value can draw. Take the op's legal domain
    from the frontend and the API (the attribute list in the engine brief, `projects/hipdnn/frontend` and `data_sdk`) and from the
    quick bundle templates under `integration-test-bundles/quick/<Op>/`; start from the closest existing space (a sibling op's
-   baseline, or the stale one) and add the axes it lacks. Keep it legal: draw only graphs the API allows. Do **not** narrow an axis because the
+   baseline, or the stale one) and add the axes it lacks. Cover the legal domain first, then add the odd values around it: an out-of-range
+   epsilon or variance, a mixed or unexpected dtype, a zero or one-element extent. Illegal or wrong-looking graphs are fine and
+   useful: the fuzzer does not have to be right, it has to show what the engine does with them (declines, crashes, accepts and
+   computes), and the outcome speaks. Do **not** narrow an axis because the
    reference may not judge the graph (a long reduction, a wide data range, a tolerance below one output ulp): run it, and a
    failure that is the reference's fault is surfaced as a reference problem ([policy.md](policy.md) *Reference problems*).
-   Constrain only for hard limits: the host cannot fill or hold the tensor, an extent overflows the API's int range, or the
-   graph cannot be built at all. Time box: 10 minutes per op, the *Spaces* rules apply.
+   Constrain only for hard limits: the host cannot fill or hold the tensor, or the harness cannot build the graph at all. Time box: 10 minutes per op, the *Spaces* rules apply.
 3. Write the new or extended file as `<Op>.space.json` into a scratch directory next to `gauntlet/spaces/`
    (`gauntlet/scratch_baselines/`; `make_variant_space.py` can copy and adjust one) and run the *Spaces* render check with
    `--spaces-dir gauntlet/scratch_baselines`. Every later run of that op's baseline uses the same `--spaces-dir`. Do not commit.

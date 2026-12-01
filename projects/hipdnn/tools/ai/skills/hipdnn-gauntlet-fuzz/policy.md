@@ -67,7 +67,7 @@ people, so they are reported, not hidden:
 - They get their own list, **Reference problems to fix**, at the top of `FINDINGS.md` and in the chat summary, one line each with the
   file to change.
 - Do not narrow a space, drop an axis value or switch oracle to make them disappear. A space constraint is only for what the host
-  cannot fill or hold, an extent beyond the API's int range, or a graph that cannot be built.
+  cannot fill or hold, or a graph the harness cannot build. Illegal or odd graphs are welcome: what the engine does with them is the result.
 - If the two references disagree, neither is assumed right: the float64 recompute decides ([lanes/group.md](lanes/group.md)).
 
 ## Decisions for the user
