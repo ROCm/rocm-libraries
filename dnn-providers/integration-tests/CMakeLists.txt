@@ -469,9 +469,9 @@ if(HIPDNN_IT_ENABLE_SDPA_CASE_FLOW_RUNNER)
     add_subdirectory(src/sdpa-case-flow-runner)
 endif()
 
-option(HIPDNN_IT_ENABLE_MODEL_RUNNER
+option(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER
        "Build hipdnn_model_runner_tests (generates test cases from an operation model at run time)" ON)
-if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
+if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
     include(ModelRunnerTests)
     add_subdirectory(src/model-runner)
     hipdnn_model_runner_stage_models("${CMAKE_CURRENT_SOURCE_DIR}/models")
@@ -658,7 +658,7 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipdnnIntegrationTestHelpers.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE}
 )
-if(HIPDNN_IT_ENABLE_MODEL_RUNNER)
+if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ModelRunnerTests.cmake"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE})
 endif()
