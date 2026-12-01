@@ -1,0 +1,82 @@
+{
+  "_comment": "mx_env_sweep.py config, MX at 256x2048x2048 on the 96-CU host: the 512-deep single-repeat tiles (64x32, 32x64; cluster \"4,2\" = 4 along N by 2 along M) with the default 48 B LDS row pad use 110,592 B of LDS, so only two workgroups fit per CU and their 256 workgroups need two rounds on 96 CUs. A 32 or 16 B pad (107,520 / 104,448 B) fits three. 64x64x256 at 4,2 (the current best there) as the anchor.",
+  "base_env": {
+    "ROCKE_EXP_MX": "1",
+    "ROCKE_EXP_MX_SWZ": "0",
+    "ROCKE_EXP_MX_SCALE_MC": "0",
+    "ROCKE_EXP_MX_KFENCE": "1",
+    "ROCKE_EXP_MX_SCALE_NOCLIP": "1",
+    "ROCKE_EXP_MC_SOLO0": "1"
+  },
+  "variants": [
+    {
+      "name": "mx",
+      "env": {}
+    }
+  ],
+  "arms": [
+    {
+      "name": "t64x32x512_c4x2",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "64,32,512,2,2"
+      },
+      "cluster": "4,2"
+    },
+    {
+      "name": "t64x32x512_c4x2_pad32",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "64,32,512,2,2",
+        "ROCKE_EXP_SWEEP_LDS_PAD": "32"
+      },
+      "cluster": "4,2"
+    },
+    {
+      "name": "t64x32x512_c4x2_pad16",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "64,32,512,2,2",
+        "ROCKE_EXP_SWEEP_LDS_PAD": "16"
+      },
+      "cluster": "4,2"
+    },
+    {
+      "name": "t32x64x512_c4x2",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "32,64,512,2,2"
+      },
+      "cluster": "4,2"
+    },
+    {
+      "name": "t32x64x512_c4x2_pad32",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "32,64,512,2,2",
+        "ROCKE_EXP_SWEEP_LDS_PAD": "32"
+      },
+      "cluster": "4,2"
+    },
+    {
+      "name": "t32x64x512_c4x2_pad16",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "32,64,512,2,2",
+        "ROCKE_EXP_SWEEP_LDS_PAD": "16"
+      },
+      "cluster": "4,2"
+    },
+    {
+      "name": "t64x64x256_c4x2",
+      "env": {
+        "ROCKE_EXP_SWEEP_TILE": "64,64,256,2,2"
+      },
+      "cluster": "4,2"
+    }
+  ],
+  "shapes": [
+    [
+      256,
+      2048,
+      2048
+    ]
+  ],
+  "rounds": 5,
+  "warmup": 50,
+  "repeat": 100
+}
