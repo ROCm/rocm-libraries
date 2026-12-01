@@ -516,6 +516,7 @@ set(_HIPTENSOR_HOST_TESTS
   elementwise_op_test
   hiptensor_options_test
   logger_test
+  plan_cache_api_test
   operator_validation_test
   plan_cache_key_test
   reduction_cpu_impl_test
