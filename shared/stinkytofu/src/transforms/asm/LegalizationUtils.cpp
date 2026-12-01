@@ -23,9 +23,13 @@
 
 #include "stinkytofu/transforms/asm/LegalizationUtils.hpp"
 
+#include <algorithm>
+#include <cassert>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <regex>
+#include <vector>
 
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/GfxIsa.hpp"
@@ -650,6 +654,42 @@ void legalizeReadWriteSources(StinkyInstruction* inst) {
         }
         if (!present) inst->addSrcReg(rw);
     }
+}
+
+void assertReadWriteSourcesPresent([[maybe_unused]] const StinkyInstruction* inst) {
+#ifndef NDEBUG
+    if (inst == nullptr) return;
+    const HwInstDesc* desc = inst->getHwInstDesc();
+    if (desc == nullptr) return;
+
+    const std::vector<StinkyRegister>& destRegs = inst->getDestRegs();
+    const std::vector<StinkyRegister>& srcRegs = inst->getSrcRegs();
+    size_t destIdx = 0;
+    for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields) {
+        if (!field.isDest) continue;
+        const size_t slot = destIdx++;
+        if (!readsDestination(*inst, slot)) continue;
+
+        if (slot >= destRegs.size()) {
+            std::cerr << "Read-write operand missing from destRegs\n"
+                      << "  Instruction: " << desc->mnemonic << ": ";
+            inst->dump(std::cerr);
+            assert(false && "Read-write operand missing from destRegs");
+            continue;
+        }
+
+        const StinkyRegister& reg = destRegs[slot];
+        if (!reg.isRegister()) continue;
+        if (std::find(srcRegs.begin(), srcRegs.end(), reg) == srcRegs.end()) {
+            std::cerr << "Read-write operand missing from srcRegs\n"
+                      << "  Instruction: " << desc->mnemonic << ": ";
+            inst->dump(std::cerr);
+            std::cerr << "  Register: ";
+            reg.dump(std::cerr);
+            assert(false && "Read-write operand missing from srcRegs");
+        }
+    }
+#endif
 }
 
 }  // namespace stinkytofu
