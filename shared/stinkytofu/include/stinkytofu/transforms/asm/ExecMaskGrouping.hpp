@@ -59,4 +59,12 @@ STINKYTOFU_EXPORT void expandExecMaskedGroups(BasicBlock& bb);
 STINKYTOFU_EXPORT std::unordered_set<const StinkyInstruction*> execMaskedInstructions(
     const BasicBlock& bb, uint32_t wavefrontSize, bool* unmatched = nullptr);
 
+/// The instructions that issue while EXEC is narrow: those
+/// execMaskedInstructions covers, and also the exec writes inside a span that
+/// close it or narrow it further, which issue before they change the mask. An
+/// instruction inserted before one of these runs under a narrow mask; one
+/// inserted before any other instruction of \p bb runs under the full mask.
+STINKYTOFU_EXPORT std::unordered_set<const StinkyInstruction*> issuedUnderNarrowExec(
+    const BasicBlock& bb, uint32_t wavefrontSize);
+
 }  // namespace stinkytofu

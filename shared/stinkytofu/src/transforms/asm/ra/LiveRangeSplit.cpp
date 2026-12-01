@@ -408,7 +408,7 @@ std::string legality(const SplitFacts& facts, const SplitAdvice& advice, const C
         return blockName(narrowed) +
                " ends with EXEC narrowed, so no copy can tell which lanes to move";
     if (candidate.anchor != nullptr &&
-        execMaskedInstructions(predecessor, wavefrontSizeOf(facts.function))
+        issuedUnderNarrowExec(predecessor, wavefrontSizeOf(facts.function))
             .contains(candidate.anchor))
         return "the end of " + blockName(&predecessor) + " is under a narrowed EXEC";
     if (insideClause(predecessor, candidate.anchor))
@@ -843,8 +843,10 @@ std::string localCopiesAt(const SplitFacts& facts, const SplitAdvice& advice,
     if (const BasicBlock* narrowed = blockEndingNarrowed(facts.function))
         return blockName(narrowed) +
                " ends with EXEC narrowed, so no copy can tell which lanes to move";
+    // A copy runs under the mask in force before its anchor, which is still
+    // narrow at the write that closes a span.
     const std::unordered_set<const StinkyInstruction*> masked =
-        execMaskedInstructions(where, wavefrontSizeOf(facts.function));
+        issuedUnderNarrowExec(where, wavefrontSizeOf(facts.function));
     const SSAArena& arena = facts.function.ssaArena();
     std::sort(points.begin(), points.end(),
               [](const LocalPoint& a, const LocalPoint& b) { return a.slot < b.slot; });

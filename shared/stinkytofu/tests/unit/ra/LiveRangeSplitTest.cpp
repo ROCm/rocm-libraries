@@ -164,6 +164,13 @@ void narrowExec(BasicBlock* bb) {
     mov->addSrcReg(StinkyRegister("s", 9, 1));
 }
 
+void restoreExec(BasicBlock* bb) {
+    AsmIRBuilder builder(*bb, kRaTestArch);
+    StinkyInstruction* mov = builder.create(getMCIDByUOp(GFX::s_mov_b32, kRaTestArch));
+    mov->addDestReg(StinkyRegister::getEXECRegister(32));
+    mov->addSrcReg(StinkyRegister(-1));
+}
+
 class LiveRangeSplitTest : public ::testing::Test {
    protected:
     void SetUp() override {
@@ -734,6 +741,64 @@ TEST_F(LiveRangeSplitTest, ALocalCopyIsNotPlacedUnderANarrowedEXEC) {
 
     EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
     EXPECT_TRUE(contains(split.refusal, "would be under a narrowed EXEC")) << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, ALocalCopyIsNotPlacedBeforeTheWriteThatRestoresEXEC) {
+    // x is defined under the full mask and last read inside the span, so the
+    // copy of y after the meeting goes before the write that restores EXEC,
+    // where the mask is still narrow.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    const StinkyInstruction* x = vMov(entry, 2);
+    narrowExec(entry);
+    readLane(entry, 4, 2);
+    restoreExec(entry);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+    EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
+    EXPECT_TRUE(contains(split.refusal, "would be under a narrowed EXEC")) << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, ALocalCopyIsNotPlacedBeforeAWriteThatNarrowsEXECFurther) {
+    // The same, with the copy's place at a write that opens a span inside the
+    // first one.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    const StinkyInstruction* x = vMov(entry, 2);
+    narrowExec(entry);
+    readLane(entry, 4, 2);
+    narrowExec(entry);
+    restoreExec(entry);
+    restoreExec(entry);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+    EXPECT_FALSE(split.ready()) << describeSplitPlan(split);
+    EXPECT_TRUE(contains(split.refusal, "would be under a narrowed EXEC")) << split.refusal;
+}
+
+TEST_F(LiveRangeSplitTest, ALocalSplitAfterASpanClosesIsPlaced) {
+    // A span earlier in the block leaves the mask full again by the meeting, so
+    // both copies of y run under it.
+    BasicBlock* entry = block("entry");
+    const StinkyInstruction* y = vMov(entry, 3);
+    narrowExec(entry);
+    vMov(entry, 8);
+    restoreExec(entry);
+    const StinkyInstruction* x = vMov(entry, 2);
+    readLane(entry, 4, 2);
+    readLane(entry, 5, 3);
+    ASSERT_TRUE(liftForAllocation(*func));
+    AllocationSetup setup(*func);
+    const SplitPlan split = planWith(setup, adviceFor(idOf(x), {{0, {idOf(y)}}}), true);
+
+    EXPECT_TRUE(split.ready()) << describeSplitPlan(split);
+    EXPECT_EQ(split.where, entry);
 }
 
 TEST_F(LiveRangeSplitTest, TheNextBaseDecidesWhenTheClosestNeedsTwoKinds) {
