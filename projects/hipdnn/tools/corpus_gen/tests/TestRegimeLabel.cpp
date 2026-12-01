@@ -457,6 +457,33 @@ TEST(TestRegimeFocus, AnUnservedRegimeCostsOnlyTheProbe)
     EXPECT_LE(found.proposed, static_cast<int64_t>(combinations.size()) * request.probeBudget);
 }
 
+TEST(TestRegimeFocus, ASearchThatSpendsItsQueryLimitStopsAndSaysSo)
+{
+    // A NAIVE engine's focus ran past 12 hours: each lane is bounded, nothing bounded their sum.
+    // An engine that serves about one point in 47 keeps a walk asking far past the limit.
+    const auto metadata = shippedSdpa();
+    std::string error;
+    const auto focus = compileRegimeFocus(metadata, "decode_long_mha", error);
+    ASSERT_TRUE(focus.has_value()) << error;
+    int64_t calls = 0;
+    const ProblemOracle servesRarely = [&calls](const ProblemPoint& point) {
+        ++calls;
+        const auto batch = std::get<int64_t>(point.at("batch"));
+        const auto seqlenK = std::get<int64_t>(point.at("seqlen_k"));
+        return (batch * 31 + seqlenK) % 47 == 0;
+    };
+    auto request = focusRequest();
+    request.focusQueryLimit = 300;
+
+    const auto found = exploreRegime(metadata, *focus, request, 10000, servesRarely, {}, {});
+
+    EXPECT_LE(calls, 300);
+    EXPECT_EQ(found.queries, calls);
+    EXPECT_TRUE(found.queryLimitReached);
+    EXPECT_LT(found.problems.size(), 10000U);
+    EXPECT_FALSE(found.saturated);
+}
+
 TEST(TestRegimeFocus, EveryLabelTheFacetsCanSpellIsListedAndCompiles)
 {
     // `--regime-floor`'s list: each facet's labels and `otherwise`, crossed; every label compiles

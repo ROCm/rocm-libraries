@@ -176,6 +176,20 @@ pack-coverage engine adds its entry there on its branch.
   reports a regime the engine does not serve as short, without failing. A regime is reported
   `saturated` only when the search proved it holds no more problems; a focused search that stops
   without that proof reports the regime `not reached`, and a quota left short then exits 3.
+- `--focus-queries n` (default 1000000; 0 is unlimited) bounds the engine queries an
+  operation's focused searches (quotas and floors) spend together, split evenly over the
+  regimes still to search, what one leaves unspent carried to the next. At 2-4 ms a query the
+  default is about 35-70 minutes; each lane was bounded but not their sum, and a NAIVE conv
+  engine's floors ran past 12 hours. A regime it stops is reported short, with
+  `focus_queries` and `focus_query_limit_reached` in `reports.regime_quota.<operation>.<regime>`;
+  a quota left short exits 3 as any other does.
+- Convolution exploration proposes filters up to 11 (11 deep), strides and dilations up to 8,
+  padding up to the dilated filter's extent less one, and a stride no longer than that extent
+  except on an axis the filter is one tap wide. Larger real layers -- RepLKNet's 31x31
+  depthwise, the 14x14 and 16x16 patch projections, DeepLab's atrous rates 12 and 18, the
+  Conformer's 31-wide convolution -- come from archetypes only. A 1-D layer (Conformer,
+  wav2vec 2.0, Whisper) is an archetype one row high. Convolution `dtype` is `fp32`, `fp16` and
+  `bf16`: no convolution engine serves fp8 or int8.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
   `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
   then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its
