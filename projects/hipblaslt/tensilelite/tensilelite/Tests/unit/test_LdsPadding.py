@@ -476,7 +476,7 @@ def test_even_dword_filter_rejects_an_odd_dword_pad():
 def test_fp32_search_without_a_candidate_uses_no_padding(monkeypatch):
     _L._compute_fp32_config.cache_clear()
     monkeypatch.setattr(_L, "_search_padding", lambda *_args, **_kwargs: None)
-    assert _L._compute_fp32_config(32, 1, 2, 2, 2, 1, _K_B32, _TDM) == {
+    assert _L._compute_fp32_config(32, 1, 2, 2, 2, 1, _K_B32, _TDM, lrvwTile=1) == {
         "perBlock": 0,
         "pad": 0,
     }

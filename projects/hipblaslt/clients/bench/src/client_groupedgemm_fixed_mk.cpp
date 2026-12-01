@@ -1004,13 +1004,11 @@ int test_hipblaslt(hipDataType                 in_datatype,
                         std::nullopt,
                         roc::hostnumerics::GemmBackend::Automatic);
                     EpilogueOptions options(ScalarType::Float32);
-                    options.inputScale
-                        = Tensor::scalar(ScalarType::Float32, static_cast<float>(alpha[i]));
+                    options.inputScale = Tensor(alpha[i]);
                     if(beta[i] != 0)
                     {
-                        options.addend = c;
-                        options.addendScale
-                            = Tensor::scalar(ScalarType::Float32, static_cast<float>(beta[i]));
+                        options.addend      = c;
+                        options.addendScale = Tensor(beta[i]);
                     }
                     options.activation = toHostNumericsActivation(actType[i]);
                     if(enable_bias[i])

@@ -675,14 +675,29 @@ class TestPurposeHierarchy:
         groups = self._groups()
 
         # The reference GEMM is one group even though it is called from two different places.
-        assert {"cpu_reference_gemm", "solve_cpu_fast", "pre_solution_listener.ReferenceValidator",
-                "cpu_reference_gemm_per_solution_inputs_changed"} <= self._names(groups[G_REFERENCE])
+        assert {"cpu_reference_gemm", "solve_cpu_reference", "pre_solution_listener.ReferenceValidator",
+                "cpu_reference_gemm_per_solution_inputs_changed",
+                "solve_cpu_reference_per_solution_inputs_changed"} <= self._names(groups[G_REFERENCE])
         assert "cpu_data_init" in self._names(groups[G_INPUT])
         assert "pre_solution_listener.DataInitialization" in self._names(groups[G_INPUT])
         assert "validate_warmups_listener.SynchronizerValidator" in self._names(groups[G_VALIDATION])
         # The warmup sync wait belongs to kernel execution, although it is called from validation.
         assert "validate_warmups_listener.BenchmarkTimer" in self._names(groups[G_KERNEL])
         assert "hip_initialization" in self._names(groups[G_LAUNCH])
+
+    @pytest.mark.parametrize("solver", ["solve_cpu_fast", "solve_cpu_slow"])
+    def test_older_solver_timers_stay_under_reference_gemm(self, solver):
+        timings = {
+            "python_benchmark_problems": [15.0], "python_client_execution": [15.0],
+            "pre_problem": [10.0], "cpu_reference_gemm": [10.0], solver: [9.0],
+            "pre_solution": [5.0], "pre_solution_listener.ReferenceValidator": [5.0],
+            "cpu_reference_gemm_per_solution": [5.0], f"{solver}_per_solution": [4.0],
+        }
+        tree = timings_to_tree(timings)
+        assert not tree["unknown_categories"]
+        groups = {g.name: g for g in build_purpose_hierarchy(timings)}
+        assert {solver, f"{solver}_per_solution"} <= self._names(groups[G_REFERENCE])
+        assert groups[G_REFERENCE].total_ms == pytest.approx(15.0)
 
     def test_containers_get_no_row_and_every_category_is_shown_once(self):
         groups = self._groups()

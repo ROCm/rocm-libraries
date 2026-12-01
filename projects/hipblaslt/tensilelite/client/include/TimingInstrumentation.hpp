@@ -22,11 +22,8 @@ namespace TensileLite
         // Single-threaded — no atomic needed.
         inline double g_calibratedPerCallOverheadMs = 0;
 
-        // Set while the per-solution CPU reference recompute runs, so the SolveCPU timers
-        // ("solve_cpu_fast"/"solve_cpu_slow") are reported under per-solution names and
-        // do not get attributed to the per-problem cpu_reference_gemm timer. The kind says
-        // whether the MX inputs actually changed since the reference was last computed, which
-        // separates necessary recomputes from redundant ones.
+        // Attribute a per-solution reference recompute to the input change or reuse check
+        // that triggered it.
         enum class PerSolutionRefKind
         {
             None,

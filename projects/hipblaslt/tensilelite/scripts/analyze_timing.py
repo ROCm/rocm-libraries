@@ -107,6 +107,8 @@ TIMING_HIERARCHY = {
                 "cpu_data_init": {},
                 "cpu_reference_gemm": {
                     "solve_cpu_reference": {},
+                    "solve_cpu_fast": {},
+                    "solve_cpu_slow": {},
                 },
             },
             "validate_warmups": {
@@ -179,6 +181,8 @@ TIMING_HIERARCHY = {
                     # Older logs (before the changed/unchanged split).
                     "cpu_reference_gemm_per_solution": {
                         "solve_cpu_reference_per_solution": {},
+                        "solve_cpu_fast_per_solution": {},
+                        "solve_cpu_slow_per_solution": {},
                     },
                 },
                 "pre_solution_listener.DataInitialization": {

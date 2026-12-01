@@ -142,9 +142,9 @@ jobs:
             -DHOSTNUMERICS_SOURCE_DIR="${GITHUB_WORKSPACE}/shared/hostnumerics" \
             -DHOSTNUMERICS_ENABLE_FETCH=${{ matrix.fetch }} \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/hostnumerics-install" \
-            -DCMAKE_DISABLE_FIND_PACKAGE_BLAS=TRUE \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE
+            -DCMAKE_DISABLE_FIND_PACKAGE_BLAS=TRUE
           cmake --build "${RUNNER_TEMP}/hostnumerics-core-package-test" --parallel "$(nproc)"
+          "${RUNNER_TEMP}/hostnumerics-core-package-test/hostnumerics-core-package-test"
           ctest --test-dir "${RUNNER_TEMP}/hostnumerics-package-test" \
             --no-tests=error --output-on-failure
 
