@@ -1008,7 +1008,7 @@ any other diff. The rows below follow the TheRock commit that
 |---|---|---|---|---|
 | `therock-multi-arch-ci.yml` | a pull request or push that changes any path outside TheRock CI plumbing (rocKE, the provider, any other source), and a manual dispatch, which has no diff | standard: the pull-request gate | 4 | yes |
 | `therock-multi-arch-ci.yml` | a pull request or push whose every changed path, docs aside, is TheRock CI plumbing: the `.github/workflows/therock*` workflows, `.github/actions/ci-env/`, the project-discovery and shared CI scripts under `.github/scripts/`, `.github/repos-config.json` or `shared/ctest/` (`EXTERNAL_REPO_CI_PATTERNS` in TheRock's `configure_ci_path_filters.py`) | quick | 1 | yes |
-| `therock-multi-arch-ci-nightly.yml` | the nightly schedule | comprehensive | 4 | no: it passes no `extra_cmake_options`, so the comprehensive tier runs nowhere (AICK-3471) |
+| `therock-multi-arch-ci-nightly.yml` | the nightly schedule | comprehensive | 4 | no (below) |
 | `hipdnn-superbuild-ci.yml` | a pull request that changes hipDNN or provider files other than docs, and its own nightly schedule | `full`, then entries without a tier label | n/a (one job per OS) | yes |
 
 A `test_filter:<tier>` label on the pull request, or in a manual dispatch's
