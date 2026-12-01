@@ -2639,9 +2639,6 @@ class Solution(collections.abc.Mapping):
         # store is enabled for eligible fp4 subtile kernels even though the rest
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
-        # A logic entry without TDMStoreLdsPad predates it, so its staged D tile, if any, is unpadded.
-        if state.get("TDMStoreLdsPad", 0) == -1:
-          state["TDMStoreLdsPad"] = 0
         return
     state["AssignedDerivedParameters"] = False
 
@@ -7918,11 +7915,13 @@ class Solution(collections.abc.Mapping):
       half_wave_size = state["WavefrontSize"] // 2
       amaxBPE = int(state["ProblemType"]["DataTypeAmaxD"].numBytes())
       ldsAmaxDBytes = 4 * (num_workItems // half_wave_size) * amaxBPE
-    # TDMStoreLdsPad -1 resolves here, as LdsPadA -1 does: to the first pad of tdmStoreLdsPads, stepping down that list
-    # while the padded tile alone takes the kernel past MaxLDS, so a derived pad never rejects a kernel that fits
-    # without one. An explicit pad is kept as given.
-    tdmStorePads = tdmStoreLdsPads(state) if state.get("TDMStoreLdsPad", -1) == -1 else [state["TDMStoreLdsPad"]]
-    state["TDMStoreLdsPad"] = tdmStorePads[0]
+    # _TDMStoreLdsPad, the pad of the staged D tile, is fixed at codegen and no parameter sets it: the first pad of
+    # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
+    # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
+    state.pop("_TDMStoreLdsPad", None)
+    tdmStorePads = tdmStoreLdsPads(state)
+    if state["TDMStoreInst"]:
+      state["_TDMStoreLdsPad"] = tdmStorePads[0]
     tdmStoreBytes = tdmStoreLdsBytes(state)
     assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
     liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
@@ -7931,7 +7930,7 @@ class Solution(collections.abc.Mapping):
     for pad in tdmStorePads[1:]:
       if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
         break
-      state["TDMStoreLdsPad"] = pad
+      state["_TDMStoreLdsPad"] = pad
       tdmStoreBytes = tdmStoreLdsBytes(state)
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 

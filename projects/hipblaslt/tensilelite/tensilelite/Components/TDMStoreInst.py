@@ -45,9 +45,9 @@ globalWriteElements hands a final-D store to generateBetaModules as one block wh
 holds, and generateBetaModules picks the TDM blocks of a cascade with tdmStoreBlocks; Solution checks a configuration
 with tdmStoreRejectReason and its store vectors with tdmStoreVectorRejectReason, and reserves the staged tile with
 tdmStoreLdsBytes, at _TDMStoreLdsOffset after the epilogue vectors, over the main-loop buffers. Its columns are
-tdmStorePitch elements apart: MacroTile0 and the TDMStoreLdsPad pad rows, which lie outside the tensor, so the TDM
-store drops them and the C load fills them with zeros. TDMStoreLdsPad -1 asks Solution for the pad tdmStoreLdsPads
-derives from the kernel.
+tdmStorePitch elements apart: MacroTile0 and the pad rows of _TDMStoreLdsPad, which lie outside the tensor, so the
+TDM store drops them and the C load fills them with zeros. Solution derives that pad from the kernel with
+tdmStoreLdsPads, as it derives _TailFolding: no parameter sets it.
 """
 
 from math import log2
@@ -136,17 +136,12 @@ def tdmStoreRejectReason(state):
   StoreRemapVectorWidth applies to the blocks that keep buffer_store; a TDM block stages D itself and
   skips the remap. In a block whose stores run in the CompactLoopStore loop, the block sets up the staged tile and loads C
   before the loop, steps the staged tile's base by each iteration's rows and stores the tile after the loop.
-  The descriptors hold the pitch of the staged tile in data_size units (tile_dim0) and the columns of a wave
-  (tile_dim1) in 16 bits. A TDMStoreLdsPad needs TDMStoreInst and a pad of whole DWORDs, or 1 with a 16-bit D, which
-  starts the odd columns at 2 mod 4 bytes; -1, which Solution resolves to a pad of tdmStoreLdsPads, and 0 always pass.
-  The pad moves column c of the staged tile by c * TDMStoreLdsPad elements, so
-  a pad whose bytes are not a multiple of the widest DS access of a staged vector, min(its bytes, 16), leaves that
-  access below its native alignment. It is then correct only in the UNALIGNED SH_MEM_CONFIG.alignment_mode, which the
-  KFD sets for the queues it creates, since the other modes clear the low address bits.
+  The descriptors hold the pitch of the staged tile in data_size units (tile_dim0), MacroTile0 and the pad Solution
+  derives with tdmStoreLdsPads, and the columns of a wave (tile_dim1) in 16 bits.
   The store vectors the block stages are checked by tdmStoreVectorRejectReason, once their widths are final.
   """
   if not state["TDMStoreInst"]:
-    return "TDMStoreLdsPad requires TDMStoreInst" if state.get("TDMStoreLdsPad", 0) > 0 else None
+    return None
 
   pt = state["ProblemType"]
   sixteenBit = pt["DestDataType"].isBFloat16() or pt["DestDataType"].isHalf()
@@ -188,9 +183,6 @@ def tdmStoreRejectReason(state):
     return "TDMStoreInst requires one free index per operand, not packed free indices"
   if _tileDim0(state) > TDM_TILE_DIM_MAX or _waveColumns(state) > TDM_TILE_DIM_MAX:
     return "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"
-  pad = state.get("TDMStoreLdsPad", 0)
-  if pad != -1 and (pad < 0 or pad * int(pt["DestDataType"].numBytes()) % 4 and not (sixteenBit and pad == 1)):
-    return "TDMStoreLdsPad requires -1 (derived) or a non-negative pad of whole DWORDs (TDMStoreLdsPad times the bytes of D a multiple of 4) or 1 with 16-bit D"
   return None
 
 
@@ -252,9 +244,10 @@ def _dataUnits(bpe):
 
 
 def tdmStoreLdsPads(state):
-  """The pads, in elements of D, that TDMStoreLdsPad -1 may resolve to, best first. Solution gives the kernel the first
-  one and steps down the list while the padded tile alone takes the kernel past MaxLDS, so a derived pad never rejects
-  a kernel that fits without it; an explicit TDMStoreLdsPad is kept as given and checked by tdmStoreRejectReason.
+  """The pads, in elements of D, that Solution may give the staged D tile as _TDMStoreLdsPad, best first. The pad is
+  fixed at codegen and no parameter sets it: Solution gives every TDMStoreInst kernel the first pad and steps down the
+  list while the padded tile alone takes the kernel past MaxLDS, so the pad never rejects a kernel that fits without
+  one. The pad rows lie outside the tensor: the TDM store drops them and the C load fills them with zeros.
 
   The LDS has 64 banks of 4 bytes, so a staging store serializes on the lanes that write different dwords of one bank.
   A pad of P bytes per column moves column c of the staged tile by c * P bytes. The unpadded pitch, MacroTile0 * bpe
@@ -281,9 +274,11 @@ def tdmStoreLdsPads(state):
   DWORDs separates them, so above a VectorWidthB of 2 the pad is 0, as it is when a lane stages more than 2 bytes and
   without TDMStoreInst.
 
-  Every pad is a whole number of DWORDs, and a pad that would take tile_dim0 past 16 bits is left out. A pad of 8 bytes
-  leaves the 16-byte staging stores of odd columns 8-byte aligned, which is correct in the UNALIGNED alignment mode
-  only (tdmStoreRejectReason)."""
+  Every pad is a whole number of DWORDs, and a pad that would take tile_dim0 past 16 bits is left out. A pad whose
+  bytes are not a multiple of the widest DS access of a staged vector, min(its bytes, 16), leaves that access below its
+  native alignment: the pad of 8 bytes leaves the 16-byte staging stores of odd columns 8-byte aligned, and its 4-byte
+  fallback 4-byte aligned. That is correct only in the UNALIGNED SH_MEM_CONFIG.alignment_mode, which the KFD sets for
+  the queues it creates, since the other modes clear the low address bits."""
   if not state["TDMStoreInst"]:
     return [0]
   bpe = int(state["ProblemType"]["DestDataType"].numBytes())
@@ -300,9 +295,9 @@ def tdmStoreLdsPads(state):
 
 
 def tdmStorePitch(kernel):
-  """The elements from one column of the staged tile to the next: MacroTile0 and the TDMStoreLdsPad pad rows. -1, a
-  pad Solution has yet to resolve, counts as 0, the least it resolves to."""
-  return kernel["MacroTile0"] + max(kernel.get("TDMStoreLdsPad", 0), 0)
+  """The elements from one column of the staged tile to the next: MacroTile0 and the pad rows of _TDMStoreLdsPad, which
+  Solution derives for a TDMStoreInst kernel; a kernel without it has none."""
+  return kernel["MacroTile0"] + kernel.get("_TDMStoreLdsPad", 0)
 
 
 def _tileDim0(kernel):
@@ -576,7 +571,7 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
 
   Each wave covers ceil(MacroTile1/numWaves) consecutive columns: tile tdmStorePitch x those columns, M-contiguous
   from the LDS address of its first column, global address Srd<tc> (SrdTD for the reduced tile of MultipleBufferSingleKernel) + (column*Stride<tc> + wg0*MT0)*bpe,
-  and tensor_dim0/1 the part of the tile inside SizeI and SizeJ, with a TDMStoreLdsPad tensor_dim0 at most MT0 so
+  and tensor_dim0/1 the part of the tile inside SizeI and SizeJ, with a _TDMStoreLdsPad tensor_dim0 at most MT0 so
   that the pad rows lie outside the tensor. The first of the two tmp SGPRs is left
   at the first column of the wave. When MacroTile1 is not a multiple of the number of waves, the columns
   of the last waves reach past the tile, so tensor_dim1 ends at the column bound min(SizeJ, (wg1+1)*MT1),
@@ -659,8 +654,8 @@ def emitTDMStoreLoadC(gwb) -> Module:
   Each wave loads the columns it stores. tensor_dim0/1 clip the load at the end of C, so no load
   reads past it; a wave whose columns all lie at or past the column bound skips its load. Each thread then
   reads its C elements where it stages their D, so only the barrier after the loads is needed. The
-  load carries C's cache hints, as the buffer loads of C would. With a TDMStoreLdsPad it shares the store's
-  descriptor, pad rows included, and writes zeros to them, TDMStoreLdsPad / MacroTile0 of its LDS writes: pad_enable,
+  load carries C's cache hints, as the buffer loads of C would. With a _TDMStoreLdsPad it shares the store's
+  descriptor, pad rows included, and writes zeros to them, _TDMStoreLdsPad / MacroTile0 of its LDS writes: pad_enable,
   which inserts whole DWORDs, could skip them for some pads only, and the store cannot skip them at all.
   """
   from .TensorDataMover import TensorDataMoverStore

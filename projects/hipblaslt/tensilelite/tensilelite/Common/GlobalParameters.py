@@ -549,7 +549,6 @@ defaultBenchmarkCommonParameters = [
     {"LdsPadB": [-1]},
     {"LdsPadMXSB": [ -1 ] },
     {"LdsPadMetadata": [-1]},
-    {"TDMStoreLdsPad": [-1]},
     {"LdsBlockSizePerPadA": [-1]},
     {"LdsBlockSizePerPadMXSA": [ -1 ] },
     {"LdsBlockSizePerPadB": [-1]},

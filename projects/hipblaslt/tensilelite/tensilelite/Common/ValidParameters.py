@@ -1333,22 +1333,6 @@ validParameters = { # we need to make sure this matches develop
     # one store path per beta, with no edge checks. With those outputs the edge cascade stays.
     # Off by default.
     "TDMStoreInst": [False, True],
-    # Elements added to the pitch of the D tile TDMStoreInst stages in LDS, MacroTile0 + TDMStoreLdsPad, so that the
-    # staging stores of neighbouring columns fall in different LDS banks. The pad rows lie outside the tensor: the TDM
-    # store drops them and the C load fills them with zeros. -1, the default as for LdsPadA and LdsPadB, lets Solution
-    # derive the pad from the kernel (tdmStoreLdsPads in Components/TDMStoreInst.py). Neighbouring lanes of a staging
-    # store write columns VectorWidthB apart without SourceSwap, so the pad is 16 bytes per column at an odd
-    # VectorWidthB when each lane stages its vector in 16-byte stores and 8 bytes otherwise; with SourceSwap the two
-    # half-waves write columns 8 * VectorWidthB apart, so when a lane stages at most 2 bytes (StoreVectorWidth * bpe)
-    # the pad is 4 bytes at a VectorWidthB of 1 or 2 and 0 above 2: at 4 that pad would separate the half-waves as well
-    # but did not change the time when timed, and at 8 no pad of whole DWORDs separates them. It is 0 when a lane stages
-    # more and without TDMStoreInst, and less while the padded tile would not fit the LDS. 0 keeps the pitch at
-    # MacroTile0. Any other pad requires TDMStoreInst and whole DWORDs, or 1 with a 16-bit D, a probe of the LDS
-    # alignment mode. A pad that is not a multiple of a staged vector's widest DS access, min(its bytes, 16), is correct
-    # only when the driver sets SH_MEM_CONFIG.alignment_mode to UNALIGNED, as the KFD does for the queues it creates:
-    # with bf16 at StoreVectorWidth 8 that is every pad below 8: the derived 4, its fallback 2, and 1. On even M, 1 is
-    # slower than 0 there, and also with SourceSwap 1 at StoreVectorWidth 1.
-    "TDMStoreLdsPad": [-1, 0, 1, 2, 4, 8, 16],
     # StinkyTofu module-option overrides, e.g. {WmmaBatchSize: 2}. Tuning-only:
     # Solution moves it to the internal _StinkyTofuParameters, which tags the kernel name
     # (only when set) and is dropped from the solution before the logic yaml is written.

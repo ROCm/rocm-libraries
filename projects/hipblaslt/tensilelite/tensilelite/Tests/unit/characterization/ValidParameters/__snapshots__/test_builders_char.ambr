@@ -1523,7 +1523,6 @@
     'TDMPlusLdsBuf',
     'TDMSplit',
     'TDMStoreInst',
-    'TDMStoreLdsPad',
     'TailloopInNll',
     'TemporalHint',
     'TemporalHintA',
@@ -2918,15 +2917,6 @@
         True,
       ]),
       'len': 2,
-      'type': 'list',
-    }),
-    'TDMStoreLdsPad': dict({
-      'head': list([
-        -1,
-        0,
-        1,
-      ]),
-      'len': 7,
       'type': 'list',
     }),
     'TailloopInNll': dict({
