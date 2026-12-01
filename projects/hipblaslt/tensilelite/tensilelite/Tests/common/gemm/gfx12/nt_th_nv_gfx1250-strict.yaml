@@ -75,9 +75,6 @@ BenchmarkProblems:
             - NonTemporalD: [0, 1, 2, 3]
               TemporalHintD: [0, 1, 4, 7]
               NonVolatileD: [0, 1]
-            - NonTemporalWS: [0, 1, 2, 3]
-              TemporalHintWS: [0, 1, 4, 7]
-              NonVolatileWS: [0, 1]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
