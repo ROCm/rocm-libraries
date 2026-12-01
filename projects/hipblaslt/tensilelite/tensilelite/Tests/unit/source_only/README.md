@@ -1,20 +1,18 @@
 # Source-only unit tests
 
-This directory is collected recursively by source-tree CI and excluded as one
-unit from the installed test artifact. The audit for the installed-wheel split
-classified these checkout dependencies here:
+Source-tree CI collects this directory recursively. The installed test
+artifact excludes it as a unit, because these tests need the source
+checkout rather than the installed `tensilelite` wheel.
 
-- release inputs and wheel construction: `test_bump_version_script.py`,
-  `test_packaging_metadata.py`, `test_release_metadata.py`, and
-  `test_release_wheel_contents.py`;
-- developer Invoke workflows: `test_install_task.py`;
-- checkout-only developer scripts: `test_aggregate_timing.py`, `test_analyze_timing.py`,
-  `test_check_no_absolute_imports.py`, `test_lcov_dir_summary.py`, `test_memwatch.py` and
-  `test_precommit_affected_tests.py`;
-- source/AST and cross-component inspection: `test_canonical_imports.py`,
-  `test_client_header_resolution.py`, `test_EnableESM2TrackValuVsrc.py`,
-  `test_PlaceholderMerge.py`, and `test_specs_amdsmi.py`.
+A test belongs here when it needs any of:
 
-Production-behavior tests remain in the parent unit directory. Their
-installed-artifact adaptations land with the corresponding artifact behavior
-changes.
+- files the wheel does not ship: `scripts/`, `tasks.py`, the build and
+  packaging inputs (`setup.py`, `pyproject.toml`, `release_metadata.py`,
+  `packaging_backend/`, hipBLASLt's `cmake/`), or C++ sources and headers;
+- a git checkout, for example to resolve the source revision;
+- another component's sources, such as the hipBLASLt client scripts;
+- a module's source text, read by path for AST or text inspection rather
+  than imported.
+
+Tests that check behavior by importing `tensilelite` stay in the parent
+unit directory, so the installed artifact runs them.
