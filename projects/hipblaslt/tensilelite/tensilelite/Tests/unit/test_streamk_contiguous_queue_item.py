@@ -28,8 +28,6 @@ from rocisa.instruction import (
 from tensilelite.Component import Component
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid
 
-from streamk5_test_helpers import FakePool
-
 pytestmark = pytest.mark.unit
 
 _NUM_QUEUES = 8
@@ -39,11 +37,26 @@ _KERNEL = {"WorkGroupMappingXCC": -1, "WavefrontSize": 64}
 _STRATEGIES = (StreamKDynamic, StreamKHybrid)
 
 
+class _Pool:
+    def __init__(self):
+        self._next = 60
+        self.out = set()
+
+    def checkOut(self, size, tag="", preventOverflow=True):
+        idx = self._next
+        self._next += size
+        self.out.add(idx)
+        return idx
+
+    def checkIn(self, idx):
+        self.out.remove(idx)
+
+
 def _writer():
     counter = itertools.count()
     return SimpleNamespace(
         labels=SimpleNamespace(getNameInc=lambda n: "%s_%d" % (n, next(counter))),
-        sgprPool=FakePool(),
+        sgprPool=_Pool(),
     )
 
 
@@ -195,7 +208,7 @@ def test_tile_identity_reads_the_renumbered_item(monkeypatch):
                         lambda self, w, k, sidx: _marker("renumber s%d" % sidx))
     monkeypatch.setattr(StreamKHybrid, "computeTotalTiles", lambda self, w, k, dst: _marker("total tiles"))
     w = _writer()
-    w.vgprPool = FakePool()
+    w.vgprPool = _Pool()
     w.sgprPool.out.add(_ITEM)  # the caller's popped item, checked in by the helper
     text = str(StreamKHybrid()._computeNextTileIdentity(w, _KERNEL, _ITEM))
     assert text.index("renumber s%d" % _ITEM) < text.index("total tiles")
@@ -209,7 +222,7 @@ def test_dynamic_decode_sites_read_the_renumbered_item(monkeypatch, site):
     monkeypatch.setattr(StreamKDynamic, "computeTotalTiles", lambda self, w, k, dst: _marker("total tiles"))
     monkeypatch.setattr("tensilelite.Components.StreamK.BranchIfNotZero", lambda *a, **k: _marker("alpha"))
     w = _writer()
-    w.vgprPool = FakePool()
+    w.vgprPool = _Pool()
     w.longBranchScc0 = lambda label, posNeg=0: _marker("branch")
     w.sgprPool.out.add(_ITEM)  # the caller's popped item
     kernel = dict(_KERNEL, ProblemType={"ComputeDataType": SimpleNamespace(toEnum=lambda: 0)})

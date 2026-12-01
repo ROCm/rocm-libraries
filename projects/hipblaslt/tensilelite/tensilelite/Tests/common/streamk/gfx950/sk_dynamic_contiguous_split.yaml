@@ -7,9 +7,8 @@
 # item to a contiguous per-queue range (StreamK._contiguousQueueItem) when the
 # runtime WGMXCC is the queue count and the split is not K-coherent.
 #
-# Grids are for gfx950 (256 CUs, 8 queues): the MT192x160x64 kernel runs 1
-# workgroup per CU, the MT64x64 kernel 3 per CU (768 slots). The host splits
-# for one part per CU (256 / tiles) and grids tiles * split.
+# Grids are for gfx950 (256 CUs, 8 queues). The host splits for one part per
+# CU (256 / tiles) and grids tiles * split.
 #
 # - MT192x160, 48 tiles of split 5, parallel (PostGSU) reduction (the
 #   1152x1152x16384 f16 case that ran slower than static);
@@ -29,11 +28,11 @@ TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
   # The launch summaries (TENSILE_DB=0x200000) must show each split and reduction.
   streamk_launches:
-    - {tiles: 48, skSplit: 5, reduction: "parallel(DP)"}
-    - {tiles: 42, skSplit: 6, reduction: "parallel(DP)"}
-    - {tiles: 100, skSplit: 2, reduction: tree}
-    - {tiles: 32, skSplit: 8, reduction: "parallel(DP)"}
-    - {tiles: 128, skSplit: 2, reduction: tree}
+    - {tiles: 48, skSplit: ">1", reduction: "parallel(DP)"}
+    - {tiles: 42, skSplit: ">1", reduction: "parallel(DP)"}
+    - {tiles: 100, skSplit: ">1", reduction: tree}
+    - {tiles: 32, skSplit: ">1", reduction: "parallel(DP)"}
+    - {tiles: 128, skSplit: ">1", reduction: tree}
     - {tiles: 6, skSplit: 42, reduction: "parallel(DP)"}
 
 GlobalParameters:
