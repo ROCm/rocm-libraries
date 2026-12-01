@@ -1142,7 +1142,7 @@ def schedLocalWrite(writer, kernel, numLocalWriteModPerIter, numLocalWritesPerSc
                             reads = reads + readsInc
                             if reads > readCnt * readsInc:
                                 break
-                            if kernel["ExpertSchedulingMode"] > 0:
+                            if writer.states.esmOn:
                                 imodList.append(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
                             # PK and StoreCUnroll is removed so you cannot find any HolderContainer in s_waitcnt
                             hasHolder, wcList = hasHolderInWaitCnt(itemGR)
