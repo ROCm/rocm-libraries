@@ -264,6 +264,9 @@ enable_testing()
 if(TARGET tensilelite-client)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/TensileLiteIdentityTests.cmake")
     hipblaslt_add_tensilelite_identity_tests()
+    # The TensileLiteClient.* tests run the client binary, so building tensilelite-tests
+    # builds it too and `cmake --build --target tensilelite-tests` is enough to run ctest.
+    add_dependencies(tensilelite-tests tensilelite-client)
 endif()
 
 #################################################
@@ -272,6 +275,8 @@ endif()
 
 set(CPU_GEMM_TEST_NAMES "")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CPUGemmTests.cmake")
+# The CPU GEMM tests run cpu-gemm-driver; same reason as the client dependency above.
+add_dependencies(tensilelite-tests cpu-gemm-driver)
 
 # Default test sizes. Non-tile-aligned to stress remainder handling.
 # f32, f64, and f16/bf16 use different sizes to increase coverage diversity.
