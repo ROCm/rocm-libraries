@@ -874,7 +874,7 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
     EXPECT_EQ(argValue<uint32_t>(a, "MagicShiftSizeAlg1"), shift);
     EXPECT_TRUE(hasArg(a, "RR_WorkgroupMapping"));
     EXPECT_TRUE(hasArg(a, "RR_MagicShiftAndSignWgmMainBlock"));
-    EXPECT_TRUE(hasArg(a, "internalArgs"));
+    EXPECT_TRUE(hasArg(a, "InternalArgs"));
     EXPECT_TRUE(hasArg(a, "TensileInternalArg1"));
     // Grid: 2 x 1 tiles x 2 batches of 256 threads.
     EXPECT_EQ(call.numWorkGroups.x, 2u);
