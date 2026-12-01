@@ -13,6 +13,8 @@ using CPU_hipoc_workgroup_limit_NONE = testing::TestWithParam<int>;
 
 TEST_P(CPU_hipoc_workgroup_limit_NONE, arch_limits)
 {
+    using miopen::GetMaxWorkgroupsYZ;
+
     EXPECT_EQ(GetMaxWorkgroupsYZ("gfx1201"), 65536u);
     EXPECT_EQ(GetMaxWorkgroupsYZ("gfx1200"), 65536u);
     EXPECT_EQ(GetMaxWorkgroupsYZ("gfx1250"), 65535u);
