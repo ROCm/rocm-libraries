@@ -119,6 +119,7 @@ void ComputeCPUBNBwd(DLModule& dl_module)
                                     dl_module.bnScale,
                                     dl_module.dScale_ref,
                                     dl_module.dBias_ref,
+                                    dl_module.epsilon,
                                     dl_module.savedMean,
                                     dl_module.savedInvVar);
     }
