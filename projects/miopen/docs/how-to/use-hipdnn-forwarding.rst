@@ -185,7 +185,6 @@ What changes when a call is forwarded
   errors.
 * **Some calls are declined.** MIOpen doesn't pass these calls to hipDNN, so they fail:
 
-  * transposed convolution
   * grouped convolution whose channel counts don't match the group count: the input channels must
     be the group count times the weight channels, and the output channels must divide by the
     group count
@@ -199,8 +198,8 @@ What changes when a call is forwarded
     ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
   * ``alpha`` other than 1 or ``beta`` other than 0
 
-  ``miopenConvolutionBiasActivationForward`` also fails for ``alpha1`` other than 1, ``alpha2``
-  other than 0, and any activation other than ReLU.
+  ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
+  other than 1, ``alpha2`` other than 0, and any activation other than ReLU.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
 * **Workspace.** If the workspace you pass is too small for hipDNN, MIOpen allocates its own with
   ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator

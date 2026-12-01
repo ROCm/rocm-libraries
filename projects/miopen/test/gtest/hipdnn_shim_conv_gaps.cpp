@@ -169,13 +169,12 @@ void RunDirections(const std::string& problem,
     }
 }
 
-// With must_serve, both modes must serve what this runs.
+// Both modes must serve what this runs.
 void RunQueriedDirections(const std::string& problem,
                           miopenConvolutionMode_t mode,
                           const std::vector<std::size_t>& x_lengths,
                           const std::vector<std::size_t>& w_lengths,
                           const ConvGeometry& geometry,
-                          bool must_serve,
                           const std::vector<int>& output_pads        = {},
                           std::optional<miopenTensorLayout_t> layout = std::nullopt)
 {
@@ -193,16 +192,8 @@ void RunQueriedDirections(const std::string& problem,
     std::vector<std::size_t> y_lengths;
     ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, y_lengths));
 
-    RunDirections(problem,
-                  conv.handle,
-                  mode,
-                  x_lengths,
-                  w_lengths,
-                  y_lengths,
-                  geometry,
-                  false,
-                  must_serve,
-                  layout);
+    RunDirections(
+        problem, conv.handle, mode, x_lengths, w_lengths, y_lengths, geometry, false, true, layout);
 }
 
 } // namespace
@@ -214,20 +205,19 @@ TEST(GPU_HipdnnShimConvGrouped_FP32, MatchesCpuReference)
 {
     ConvGeometry grouped;
     grouped.groups = 2;
-    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
-        "grouped", miopenConvolution, {2, 4, 8, 8}, {4, 2, 3, 3}, grouped, true));
+    ASSERT_NO_FATAL_FAILURE(
+        RunQueriedDirections("grouped", miopenConvolution, {2, 4, 8, 8}, {4, 2, 3, 3}, grouped));
 
     ConvGeometry depthwise;
     depthwise.groups = 4;
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
-        "depthwise", miopenConvolution, {2, 4, 8, 8}, {4, 1, 3, 3}, depthwise, true));
+        "depthwise", miopenConvolution, {2, 4, 8, 8}, {4, 1, 3, 3}, depthwise));
 
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("grouped-nhwc",
                                                  miopenConvolution,
                                                  {2, 4, 8, 8},
                                                  {4, 2, 3, 3},
                                                  grouped,
-                                                 true,
                                                  {},
                                                  miopenTensorNHWC));
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("depthwise-nhwc",
@@ -235,7 +225,6 @@ TEST(GPU_HipdnnShimConvGrouped_FP32, MatchesCpuReference)
                                                  {2, 4, 8, 8},
                                                  {4, 1, 3, 3},
                                                  depthwise,
-                                                 true,
                                                  {},
                                                  miopenTensorNHWC));
 
@@ -248,27 +237,47 @@ TEST(GPU_HipdnnShimConvGrouped_FP32, MatchesCpuReference)
                                  {2, 4, 5, 5, 5},
                                  {4, 2, 3, 3, 3},
                                  grouped_3d,
-                                 true,
                                  {},
                                  layout));
     }
 }
 
-// Gap: the forwarded path declines transposed convolution. Output padding needs a stride above
-// 1 to add anything.
-TEST(GPU_HipdnnShimConvTransposed_FP32, MatchesCpuReferenceWhenServed)
+// Transposed convolution in every direction. Output padding needs a stride above 1 to add
+// anything, and the weight is (input channels, output channels per group, ...).
+TEST(GPU_HipdnnShimConvTransposed_FP32, MatchesCpuReference)
 {
-    ASSERT_NO_FATAL_FAILURE(
-        RunQueriedDirections("transposed", miopenTranspose, {2, 4, 8, 8}, {4, 4, 3, 3}, {}, false));
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
+        "transposed", miopenTranspose, {2, 4, 8, 8}, {4, 4, 3, 3}, ConvGeometry{}));
 
     const ConvGeometry strided{{1, 1}, {2, 2}, {1, 1}};
-    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-output-padding",
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
+        "transposed-output-padding", miopenTranspose, {2, 4, 8, 8}, {4, 4, 3, 3}, strided, {1, 1}));
+
+    // Grouped, as in PyTorch's ConvTranspose with groups.
+    const ConvGeometry strided_grouped{{1, 1}, {2, 2}, {1, 1}, 2};
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-grouped-output-padding",
+                                                 miopenTranspose,
+                                                 {2, 4, 8, 8},
+                                                 {4, 2, 3, 3},
+                                                 strided_grouped,
+                                                 {1, 1}));
+
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-nhwc",
                                                  miopenTranspose,
                                                  {2, 4, 8, 8},
                                                  {4, 4, 3, 3},
                                                  strided,
-                                                 false,
-                                                 {1, 1}));
+                                                 {1, 1},
+                                                 miopenTensorNHWC));
+
+    const ConvGeometry strided_3d{{1, 1, 1}, {2, 2, 2}, {1, 1, 1}};
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-ncdhw",
+                                                 miopenTranspose,
+                                                 {2, 4, 4, 4, 4},
+                                                 {4, 4, 3, 3, 3},
+                                                 strided_3d,
+                                                 {1, 1, 1},
+                                                 miopenTensorNCDHW));
 }
 
 // Not a gap: MIOpen fails every 1-D and 4-D call and the forwarded path declines them. A pad of

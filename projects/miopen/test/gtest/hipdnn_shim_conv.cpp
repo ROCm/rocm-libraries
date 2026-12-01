@@ -164,9 +164,13 @@ class GPU_HipdnnShimConvSolutionApi_FP32 : public HipdnnShimConvFwd
 class GPU_HipdnnShimConvDeclined_FP32 : public HipdnnShimConvFwd
 {
 protected:
-    // Runs the fused entry point on the fixture's problem. z is always passed because the
-    // entry point needs a valid descriptor, even when alpha2 = 0 drops it.
-    void RunFused(const float* alpha2, miopenActivationMode_t mode, CallResult& result)
+    // Runs the fused entry point on the fixture's problem, or with another convolution
+    // descriptor. z is always passed because the entry point needs a valid descriptor, even
+    // when alpha2 = 0 drops it.
+    void RunFused(const float* alpha2,
+                  miopenActivationMode_t mode,
+                  CallResult& result,
+                  miopenConvolutionDescriptor_t conv_desc = nullptr)
     {
         tensor<float> bias{1, 4, 1, 1};
         tensor<float> z{y.desc.GetLengths()};
@@ -185,7 +189,8 @@ protected:
                                                           x_dev.get(),
                                                           &w.desc,
                                                           w_dev.get(),
-                                                          conv.handle,
+                                                          conv_desc != nullptr ? conv_desc
+                                                                               : conv.handle,
                                                           miopenConvolutionFwdAlgoImplicitGEMM,
                                                           nullptr,
                                                           0ull,
@@ -1003,13 +1008,14 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
+        // Plain transposed convolution is served. The fused entry point has no transposed form,
+        // because its graph is a forward convolution.
         OwnedConvDescriptor transposed;
         ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(transposed, miopenTranspose));
-        std::vector<std::size_t> transposed_lengths;
-        ASSERT_NO_FATAL_FAILURE(OutputLengths(transposed.handle, x, w, transposed_lengths));
-        tensor<float> transposed_y{transposed_lengths};
-        expect_declined_because(forward(&kOne, &kZero, x, w, transposed.handle, transposed_y),
-                                "transposed convolution is not forwarded");
+        CallResult transposed_fused;
+        ASSERT_NO_FATAL_FAILURE(
+            RunFused(&kZero, miopenActivationRELU, transposed_fused, transposed.handle));
+        expect_declined_because(transposed_fused, "transposed fused convolution");
     }
 
     struct AttributeCase

@@ -265,10 +265,6 @@ const char* CheckSupported(const ConvProblem& problem)
         return "only 2-D and 3-D convolutions are forwarded to hipDNN";
     if(const char* reason = CheckGroupCount(problem))
         return reason;
-    // A transposed convolution is not a forward-convolution op: it maps to the
-    // backward-data node and is a different graph.
-    if(conv.mode == miopenTranspose)
-        return "transposed convolution is not forwarded to hipDNN";
     // hipDNN has no setting for these, so a forwarded call would ignore them. Any
     // non-default value is declined: whether it changes the result depends on the
     // data type and device, and copying MIOpen's rules for that here would drift.
@@ -435,6 +431,32 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         workspaceSize);
 }
 
+// MIOpen runs a transposed convolution as the ordinary one with forward and backward data
+// exchanged (convolution_api.cpp): the transposed forward is the ordinary backward data with x
+// as dy and y as dx, the transposed backward data is the ordinary forward with dy as x and dx as
+// y, and the transposed backward weights is the ordinary backward weights with x and dy
+// exchanged. The weight tensor, (C, K/groups, ...), is already the ordinary one. Output padding
+// only makes the transposed result larger than the tight size, by less than the stride, and
+// hipDNN's shape rule for the ordinary node divides by the stride rounding down, so it accepts
+// that. The mode is reset afterwards so a transposed call and the ordinary call with the same
+// graph share one cached plan.
+//
+// Returns whether the node's two inputs were exchanged, so the caller exchanges their data too.
+bool ToOrdinaryRoles(ConvProblem& problem)
+{
+    if(problem.conv.mode != miopenTranspose)
+        return false;
+    problem.conv.mode = miopenConvolution;
+    switch(problem.kind)
+    {
+    case GraphKind::ConvFprop: problem.kind = GraphKind::ConvDgrad; return false;
+    case GraphKind::ConvDgrad: problem.kind = GraphKind::ConvFprop; return false;
+    case GraphKind::ConvWgrad: std::swap(problem.tensors[0], problem.tensors[1]); return true;
+    case GraphKind::ConvBiasActivation: break;
+    }
+    return false;
+}
+
 // Shared tail of the three plain convolution entry points. `a`, `b` and `out`
 // are the node's inputs and result in node order.
 miopenStatus_t ForwardConvolution(miopenHandle_t handle,
@@ -462,6 +484,11 @@ miopenStatus_t ForwardConvolution(miopenHandle_t handle,
        ReadTensor(outDesc, problem.tensors[2]) != miopenStatusSuccess ||
        ReadConvolution(convDesc, problem.conv) != miopenStatusSuccess)
         return RecordFailure(miopenStatusBadParm, "could not read the MIOpen descriptors");
+
+    // From here on the problem is in the roles of the ordinary convolution, so the checks and
+    // the graph never see a transposed one.
+    if(ToOrdinaryRoles(problem))
+        std::swap(aData, bData);
 
     // MIOpen reads alpha and beta as the output tensor's type. Its own 2-D
     // convolution returns the same status.
@@ -615,6 +642,11 @@ miopenStatus_t ConvolutionBiasActivationForward(miopenHandle_t handle,
     if(!ScalarEquals(alpha2, miopenFloat, 0.0))
         return RecordFailure(miopenStatusUnsupportedOp,
                              "hipDNN fused convolution supports only alpha2=0");
+
+    // The fused graph is a forward convolution, and ToOrdinaryRoles has no fused case.
+    if(problem.conv.mode == miopenTranspose)
+        return RecordFailure(miopenStatusUnsupportedOp,
+                             "a transposed fused convolution is not forwarded to hipDNN");
 
     if(const char* reason = CheckSupported(problem))
         return RecordFailure(miopenStatusUnsupportedOp, reason);
