@@ -219,7 +219,7 @@ Pinned blocks go first, so a freely placed block sees the registers it cannot mo
 | `in a class this run is not colouring` | class outside `AllocationScope::classes()` | this is how one class moves while the rest stay put |
 | `outside the region this run is colouring` | live range not contained in `AllocationScope::regionCut()` | this is how `regionEnd` keeps the remainder byte-identical |
 | `in a register this run is holding` | a register named by `pinRegisters` | keeps the value lifted into it and takes no other |
-| `in a register an operand with no VGPR bank selector names` | `holdUnbankableOperands`, under `unbankable=hold` or the second attempt of `unbankable=auto` | the producer's choice is known reachable; under `unbankable=allocate` these are placed under a ceiling instead |
+| `in a register an operand with no VGPR bank selector names` | `holdUnbankableOperands`, under `unbankable=hold` or the first attempt of `unbankable=auto` | the producer's choice is known reachable; under `unbankable=allocate` these are placed under a ceiling instead |
 
 One pinned member fixes the whole block, since members sit at fixed offsets from each other. A pinned block that cannot take its base refuses the function, and the message says which case it is:
 
@@ -295,7 +295,7 @@ The lowest such base wins. Occupants are unbound, counted, and requeued.
 
 Termination needs more than the ordering. Work only ever moves to a block the policy ranks lower, but a requeued block can displace a third one, so a per-block cap plus a global budget of `blocks × kMaxEvictionsPerBlock + 1` bounds the total number of evictions.
 
-With no evictable base the function is refused. The allocator neither splits nor spills; under `split=merges`, `RegisterAllocationPass` may split and colour again ([live-range splitting](register-allocation-live-range-splitting.md)):
+With no evictable base the function is refused. The allocator neither splits nor spills; under `split=merges` or `split=all`, `RegisterAllocationPass` may split and colour again ([live-range splitting](register-allocation-live-range-splitting.md)):
 
 ```text
 @kernel: no v register is free for %41 and the 3 register(s) tied to it (...);
