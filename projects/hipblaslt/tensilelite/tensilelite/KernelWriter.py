@@ -13255,15 +13255,30 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.setOverflowedResources(kernel, 10)
       return
 
-    for owner, entries in barriersByOwner.values():
-      items = list(owner.items())
-      for pos, _order, tokens, prefix in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
-        syncComments = ", ".join([f"sync LDS{token}" for token in tokens])
-        barrier = SBarrier(comment=f"{prefix}, {syncComments}")
-        barrier.setMemToken(MemTokenData(tokens))
-        items.insert(pos, barrier)
-        insertedCount += 1
-      owner.setItems(items)
+    # logical-IR migration (Phase 3, [D] post-mainloop barrier): the SBarrier
+    # this pass inserts is the last rocisa barrier left in the datapath. Flip
+    # each inserted barrier to a LogicalLeaf (the SBarrier oracle is already
+    # proven by P3-7's syncThreads-barrier flip). This pass runs on the mixed
+    # rocisa/logical tree *before* toStinkyTofuModule, so the eager leaf lowers
+    # through the same createLogicalFromRocisa path the lazy converter would use
+    # -> byte-identical. The memToken is set *before* maybe_logical_leaf so the
+    # eager lowering captures it (same requirement as the ds_load flip). flip
+    # only fires inside a logical_region on gfx1250+trial; subtile keeps pure
+    # rocisa (own emitter/scheduler, never opens a region), so guard the region
+    # on not-subtile exactly like the other epilogue flips.
+    barrierRegion = (logical_region("postMainLoopBarrier")
+                     if not kernel["UseSubtileImpl"] else contextlib.nullcontext())
+    with barrierRegion:
+      for owner, entries in barriersByOwner.values():
+        items = list(owner.items())
+        for pos, _order, tokens, prefix in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
+          syncComments = ", ".join([f"sync LDS{token}" for token in tokens])
+          barrier = SBarrier(comment=f"{prefix}, {syncComments}")
+          barrier.setMemToken(MemTokenData(tokens))
+          barrier = maybe_logical_leaf(barrier)
+          items.insert(pos, barrier)
+          insertedCount += 1
+        owner.setItems(items)
 
     print2(f"[postMainLoopBarrierCheckAndReset] removed {removedCount} barriers, inserted {insertedCount} barriers")
     return
