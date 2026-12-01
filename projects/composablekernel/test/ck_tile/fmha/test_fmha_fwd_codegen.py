@@ -337,10 +337,13 @@ class _CompiledDispatcher:
                 return getattr(kernel.F_tile, "F_" + name)
             if name == "pipeline":
                 return kernel.F_pipeline.tag
+            if name == "persistent":
+                return kernel.F_tile.F_persistent
             return getattr(kernel.F_pipeline, "F_" + name)
 
         # Unless a field says otherwise, expect the base-feature variant.
-        fields = {**_BASE_FEATURES, **fields}
+        # (not the persistent option's instances: test_persistent_dispatch)
+        fields = {**_BASE_FEATURES, "persistent": False, **fields}
         # qr_tdm_pingpong's bias / ALiBi, sink tokens and FP8 descales but per-tensor come
         # with the sequence padding only (qr_tdm_pingpong_tile_takes), which serves aligned
         # lengths too
@@ -1577,7 +1580,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
             pingpong = [
                 k
                 for k in kernels
-                if k.F_pipeline.tag == "qr_tdm_pingpong" and _has_base_features(k)
+                if k.F_pipeline.tag == "qr_tdm_pingpong"
+                and _has_base_features(k)
+                and not k.F_tile.F_persistent  # test_persistent_dispatch
             ]
             self.assertEqual({k.F_tile.F_bm0 for k in pingpong}, {16, 64, 128})
             self.assertEqual({k.F_mode for k in pingpong}, {"batch", "group"})
@@ -2959,6 +2964,45 @@ int main() {
     def test_d128_big_grid_dispatches_to_pingpong_but_mx(self):
         self.check_d128_grid_dispatch(small=False)
 
+    def test_persistent_dispatch(self):
+        # qr_tdm_pingpong's persistent option: d64 group mode, one query tile a batch, up to
+        # 512 keys a batch on average (the 32-key tile up to 32), no logical length pointers
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"],
+            "fmha_fwd_d64_bf16_group_*_nlogits_nbias_nmask_nlse_ndropout_nskip_*_nsink*",
+            0,
+            [64],
+            "simplified",
+        )
+        persistent = [k for k in kernels if k.F_tile.F_persistent]
+        self.assertEqual({k.F_tile.F_bn0 for k in persistent}, {32, 64})
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        ids = {
+            k.F_tile.F_bn0: i for k, i in dispatch.kernel_ids if k.F_tile.F_persistent
+        }
+        shape = dict(group=1, hdim_q=64, hdim_v=64, seqlen_q=128, batch=1152, nhead_q=2)
+        shape["nhead_k"] = 2
+        for keys, expected in (
+            (1, ids[32]),
+            (32, ids[32]),
+            (33, ids[64]),
+            (512, ids[64]),
+        ):
+            with self.subTest(keys=keys):
+                self.assertEqual(
+                    dispatch.run(seqlen_k=keys * 1152, **shape), [expected]
+                )
+        plain = set(ids.values())
+        for changes in (
+            dict(seqlen_k=513 * 1152),  # past 512 keys a batch
+            dict(seqlen_k=200 * 1152, seqlen_q=129),  # two query tiles a batch
+            dict(seqlen_k=200 * 1152, has_sk_ptr=1),  # logical key lengths
+        ):
+            with self.subTest(**changes):
+                (selected,) = dispatch.run(**{**shape, **changes})
+                self.assertGreater(selected, 0)
+                self.assertNotIn(selected, plain)
+
     def test_group_mode_skip_dispatches_to_pingpong_skip_instances(self):
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
@@ -2981,6 +3025,7 @@ int main() {
                 if k.F_mode == "group"
                 and k.F_pipeline.F_skip == "f"
                 and k.F_pipeline.tag == "qr_tdm_pingpong"
+                and not k.F_tile.F_persistent  # the persistent option has no skip
             },
         )
         dispatch = _CompiledDispatcher(self, pool, kernels)
@@ -3207,8 +3252,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # head dim and input type, its split-KV, qr_tdm_fp8_sched). Upper bounds allow
         # further pruning while catching instance growth.
         for mask, total in (
-            ("simplified", 28840),
-            ("generic", 36720),
+            ("simplified", 28848),
+            ("generic", 36728),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
