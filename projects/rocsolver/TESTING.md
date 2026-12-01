@@ -1,9 +1,7 @@
 # rocSOLVER Testing
 
 This document describes how rocSOLVER is tested today, which signals gate a
-merge, and how to run each part of the suite yourself. It follows the ROCm-wide
-TESTING.md template and is written as a description of the current state rather
-than an aspirational one.
+merge, and how to run each part of the suite yourself.
 
 ## Component Overview
 
