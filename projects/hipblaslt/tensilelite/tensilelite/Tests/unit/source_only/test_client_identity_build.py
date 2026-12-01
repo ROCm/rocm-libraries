@@ -414,6 +414,8 @@ def test_fixed_revision_wheel_rebuilds_only_for_its_inputs(project):
         (package / "packaging_backend/_tensilelite_build_backend.py", True),
         (package / "LICENSE.md", True),
     ]:
+        # Staging omits the test tree, so an edit there may create the file.
+        path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
             stream.write("\n# edited\n")
         current = publication()

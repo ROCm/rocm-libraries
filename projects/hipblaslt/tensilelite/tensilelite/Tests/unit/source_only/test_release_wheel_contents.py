@@ -68,6 +68,11 @@ def test_release_source_staging_excludes_shared_build_state(tmp_path):
         (source / ignored_directory / "local-state").write_text("stale", encoding="utf-8")
     (source / ".coverage").write_text("stale", encoding="utf-8")
     (source / "package/_build_info.py").write_text("stale", encoding="utf-8")
+    test_trees = ("tests", "tensilelite/Tests")
+    nested_namesakes = ("package/tests", "tensilelite/package/Tests")
+    for directory in test_trees + nested_namesakes:
+        (source / directory).mkdir(parents=True)
+        (source / directory / "file.py").write_text("content", encoding="utf-8")
 
     stager = runpy.run_path(str(_STAGER))
     stager["stage_source"](source, destination)
@@ -79,6 +84,10 @@ def test_release_source_staging_excludes_shared_build_state(tmp_path):
     assert not (destination / "package/_build_info.py").exists()
     for ignored_directory in ignored_directories:
         assert not (destination / ignored_directory).exists()
+    for directory in test_trees:
+        assert not (destination / directory).exists()
+    for directory in nested_namesakes:
+        assert (destination / directory / "file.py").is_file()
 
 
 def _validate_cli(wheel, source_root, *extra):
