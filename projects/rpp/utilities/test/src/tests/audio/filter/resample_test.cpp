@@ -58,7 +58,7 @@ struct ResampleParams {
     }
 };
 
-// The windowed-sinc table the legacy suite and MIVisionX build: a Hann-windowed sinc with `lobes`
+// The windowed-sinc table the legacy suite builds: a Hann-windowed sinc with `lobes`
 // zero crossings each side. HOST reads lookup, HIP reads lookupPinned.
 class ResamplingWindow {
    public:
