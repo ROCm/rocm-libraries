@@ -2652,6 +2652,64 @@ def test_thin_first_runs_with_a_k_split_and_a_stagger(_gp_gfx1250, gfx1250_iim, 
     assert errs == [0] and asm, errs
 
 
+
+def _thickFillZeroesAndRebaseReads(asm):
+    """SGPRs the thick fill past the end of K zeroes, and the SGPRs removeStagger multiplies by."""
+    sets, zeroed, reads = {}, set(), set()
+
+    def num(name, off):
+        value = sets.get(name)
+        while value is not None and not value.isdigit():
+            alias = re.fullmatch(r"(sgpr\w+)(?:\+(\d+))?", value)
+            if not alias:
+                return None
+            off += int(alias.group(2) or 0)
+            value = sets.get(alias.group(1))
+        return None if value is None else int(value) + off
+
+    for line in asm.splitlines():
+        m = re.match(r"\s*\.set\s+(sgpr\w+),\s*(\S+)", line)
+        if m:
+            sets[m.group(1)] = m.group(2)
+            continue
+        code = line.split("//")[0]
+        m = re.match(r"\s*s_cmov_b32 s\[(sgpr\w+)(?:\+(\d+))?\], 0\s*$", code)
+        if m and "no further thick advance" in line:
+            zeroed.add(num(m.group(1), int(m.group(2) or 0)))
+        elif "start offset S in bytes" in line:
+            reads |= {num(n, int(o or 0)) for n, o in re.findall(r"s\[(sgpr\w+)(?:\+(\d+))?\]", code)}
+    return zeroed - {None}, reads - {None}
+
+
+_TWO_WAVES = {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 4, 2, 1], "WorkGroup": [32, 2, 1]}
+
+
+@pytest.mark.parametrize("pgrA, pgrB, overrides", [
+    # The double-buffered set advances by the tensor's own GlobalReadIncs.
+    pytest.param(1, 2, {"TDMFuse": 1, "ProblemType": _UNSCALED}, id="no-scales-A-single"),
+    pytest.param(2, 1, {"TDMFuse": 1, "ProblemType": _UNSCALED}, id="no-scales-B-single"),
+    pytest.param(1, 2, {"TDMFuse": 1, "ProblemType": {"MXBlockB": 0}}, id="scale-on-A-only"),
+    pytest.param(2, 1, {"TDMFuse": 1, "ProblemType": {"MXBlockA": 0}}, id="scale-on-B-only"),
+    pytest.param(1, 2, {"TDMFuse": 2}, id="riding-scales-A-single"),
+    pytest.param(2, 1, {"TDMFuse": 3}, id="riding-scales-B-single"),
+    pytest.param(1, 2, dict(_TWO_WAVES, TDMFuse=2), id="two-wave-stash-A-single"),
+    pytest.param(2, 1, dict(_TWO_WAVES, TDMFuse=3), id="two-wave-stash-B-single"),
+    # It advances by a per-set increment: the paired sets, and the scales riding the double-buffered set.
+    pytest.param(1, 2, {"TDMFuse": 1}, id="paired-sets"),
+    pytest.param(1, 2, {"TDMFuse": 3}, id="riding-scales-double-buffered"),
+])
+def test_thin_first_rebases_the_k_tail_from_an_increment_the_thick_fill_keeps(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, overrides):
+    """The fill past the end of K zeroes the double-buffered set's increment; removeStagger must not read it."""
+    sol, out = _derive(gfx1250_iim, assembler, capsys, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       StaggerU=32, ClusterDim=[1, 1], **overrides)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+    zeroed, reads = _thickFillZeroesAndRebaseReads(asm)
+    assert zeroed and reads, "needs both the thick fill past the end of K and the stagger removal"
+    assert not zeroed & reads, "removeStagger rebases the K tail by an increment the thick fill zeroed"
+
 # ---------------------------------------------------------------------------
 # Divergent configurations the thin-first schedule does not cover yet, by test (a whole function or one
 # parameter set). Strict: a test that passes once its class lands fails until its entry goes.

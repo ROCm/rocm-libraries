@@ -498,6 +498,7 @@ class Stub:
                      "tdmSeparateABDescriptors", "tdmSetupIncrementWaveSeparated",
                      "tdmDescriptorSetOwner", "tdmLastIterDisableSgprs", "defineTdmSgprs",
                      "_dcpTokenSide", "_dcpCurrentToken", "_dcpTdmIssueTokens",
+                     "_dcpDivergent", "_dcpThickFillIncs", "_dcpThickZeroesOwnIncs",
                      "tdmPairOnEveryWave", "removeStaggerCopies", "tdmHalfPlrReenableSgprs",
                      "removeStaggerIncs", "graIncrementMask", "releaseGlobalReadIncsSgprsAfterTdmWaveSep",
                      "hplrMasksLoopIncrement", "hplrLastIterCompare",

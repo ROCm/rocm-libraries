@@ -1685,8 +1685,9 @@ class KernelWriterAssembly(KernelWriter):
          and not tdmSharedScaleSetActive(kernel):
         module.add(self.defineSgpr("tdmMXSAMXSBIncs", 1))
 
-    # HalfPLR's last-iteration mask zeroes the GlobalReadIncs of a set that advances by its
-    # own increment; removeStagger rebases that set for the K tail from this intact copy.
+    # HalfPLR's last-iteration mask, or a divergent pair's thick fill past the end of K, zeroes the
+    # GlobalReadIncs of a set that advances by its own increment; removeStagger rebases that set
+    # for the K tail from this intact copy.
     for tc in self.removeStaggerCopies(kernel):
       module.add(self.defineSgpr("tdmRemoveStaggerIncs%s" % tc, 1))
     # Single-wave (NumWaves == 1): descriptors are independent, so TDMSplit
@@ -6906,8 +6907,10 @@ class KernelWriterAssembly(KernelWriter):
 
     if loopIdx == self.states.unrollIdx and not self.states.globalReadIncsUseVgpr \
         and tc in self.removeStaggerCopies(kernel):
+      halfPlr = tc in (tdmHalfPlrMaskedIncs(kernel) if kernel["NumWaves"] > 1 else ())
       module.add(SMovB32(dst=sgpr("tdmRemoveStaggerIncs%s" % tc), src=self.globalReadIncsOperand(tc, loopIdx),
-                         comment="HalfPLR's mask zeroes GlobalReadIncs%s; removeStagger reads this copy" % tc))
+                         comment="%s zeroes GlobalReadIncs%s; removeStagger reads this copy"
+                                 % ("HalfPLR's mask" if halfPlr else "the thick fill past K", tc)))
     return Module("graIncrements (Empty)") if self.dontAppendCode else module
 
   ##############################################################################
@@ -8398,18 +8401,22 @@ class KernelWriterAssembly(KernelWriter):
   def removeStaggerCopies(self, kernel) -> tuple:
     """Tensors that keep an intact increment copy for removeStagger.
 
-    tdmHalfPlrMaskedIncs on more than one wave, in kernels that emit removeStagger at all
-    (staggerUCode). One-wave kernels read GlobalReadIncs.
+    In kernels that emit removeStagger at all (staggerUCode): tdmHalfPlrMaskedIncs on more than
+    one wave (one-wave kernels read GlobalReadIncs there), and the double-buffered tensor of a
+    divergent pair whose fill past the end of K zeroes its own GlobalReadIncs.
     """
-    if not self.states.staggerUCode or kernel["NumWaves"] <= 1:
+    if not self.states.staggerUCode:
       return ()
-    return tdmHalfPlrMaskedIncs(kernel)
+    copies = tdmHalfPlrMaskedIncs(kernel) if kernel["NumWaves"] > 1 else ()
+    thickTc = self._dcpThickZeroesOwnIncs(kernel)
+    return copies + (thickTc,) if thickTc and thickTc not in copies else copies
 
   def removeStaggerIncs(self, kernel, tc: str) -> str:
     """The SGPR removeStagger rebases tc's descriptor with for the K tail.
 
-    HalfPLR's last-iteration mask zeroes the GlobalReadIncs of a tensor that advances by its own
-    increment, so that tensor reads the copy graIncrements primed before the main loop.
+    HalfPLR's last-iteration mask, or a divergent pair's thick fill past the end of K, zeroes the
+    GlobalReadIncs of a tensor that advances by its own increment, so that tensor reads the copy
+    graIncrements primed before the main loop.
     """
     if tc in self.removeStaggerCopies(kernel):
       return "tdmRemoveStaggerIncs%s" % tc
@@ -15475,30 +15482,45 @@ class KernelWriterAssembly(KernelWriter):
     decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
     return decoupled and numLdsBlkA != numLdsBlkB
 
+  def _dcpThickFillIncs(self, kernel, check=False):
+    """(thick tensor, the increment SGPR its fill past the end of K zeroes).
+
+    With `check`, assert what the fill needs of that increment.
+    """
+    thickTc = dcpThickTensor(kernel)
+    if self.tdmFusePaired(kernel):
+      # Under TDMFuse=1 with both scales the A/B call advances A's set, the scale call B's.
+      assert not check or 0 in tdmWavePartition(kernel, "A")[1], \
+        "the thin-first schedule needs A's data on wave 0 of the paired descriptor sets"
+      return thickTc, tdmPairIncsName("A", "B") if thickTc == "A" else tdmPairIncsName("MXSA", "MXSB")
+    if tdmSharedScaleSetActive(kernel):
+      # The scale's set advances by its per-wave increment, the other data tensor's set by its own.
+      owner, _ = tdmSharedSetOrder(kernel, "A", "B")
+      assert not check or thickTc == owner or not self.useConstSgprGlobalReadIncsForTc(thickTc), \
+        "the thin-first schedule needs an increment register for the double-buffered set"
+      return thickTc, tdmPairIncsName("A", "B") if thickTc == owner else "GlobalReadIncs%s" % thickTc
+    # A and B on a set each on every wave: the double-buffered set advances by its own increment.
+    assert not check or (tdmPairOnEveryWave(kernel, "A", "B") and not self.useConstSgprGlobalReadIncsForTc(thickTc)), \
+      "the thin-first schedule needs a set per side on every wave with an increment register"
+    return thickTc, "GlobalReadIncs%s" % thickTc
+
+  def _dcpThickZeroesOwnIncs(self, kernel):
+    """The thick tensor when its fill past the end of K zeroes its own GlobalReadIncs, else None."""
+    if not (self._dcpDivergent(kernel) and dcpThinFirst(kernel)):
+      return None
+    thickTc, incs = self._dcpThickFillIncs(kernel)
+    return thickTc if incs == "GlobalReadIncs%s" % thickTc else None
+
   def _dcpThickFillPastK(self, kernel, fill, limit):
     """`fill` through a NULL descriptor and with no advance once LoopCounterL <= `limit`.
 
     Its tile would then be past the end of K. A NULL descriptor moves nothing, but the load
     still issues and retires on tensorcnt, so every derived gate keeps its value. Without the
     advance the thick descriptor stops at the thin one's tile, where the K tail loop resumes.
+    When that increment is the tensor's own GlobalReadIncs, removeStagger rebases the tail from
+    the copy in removeStaggerCopies.
     """
-    thickTc = dcpThickTensor(kernel)
-    if self.tdmFusePaired(kernel):
-      # Under TDMFuse=1 with both scales the A/B call advances A's set, the scale call B's.
-      assert 0 in tdmWavePartition(kernel, "A")[1], \
-        "the thin-first schedule needs A's data on wave 0 of the paired descriptor sets"
-      incs = tdmPairIncsName("A", "B") if thickTc == "A" else tdmPairIncsName("MXSA", "MXSB")
-    elif tdmSharedScaleSetActive(kernel):
-      # The scale's set advances by its per-wave increment, the other data tensor's set by its own.
-      owner, _ = tdmSharedSetOrder(kernel, "A", "B")
-      assert thickTc == owner or not self.useConstSgprGlobalReadIncsForTc(thickTc), \
-        "the thin-first schedule needs an increment register for the double-buffered set"
-      incs = tdmPairIncsName("A", "B") if thickTc == owner else "GlobalReadIncs%s" % thickTc
-    else:
-      # A and B on a set each on every wave: the double-buffered set advances by its own increment.
-      assert tdmPairOnEveryWave(kernel, "A", "B") and not self.useConstSgprGlobalReadIncsForTc(thickTc), \
-        "the thin-first schedule needs a set per side on every wave with an increment register"
-      incs = "GlobalReadIncs%s" % thickTc
+    thickTc, incs = self._dcpThickFillIncs(kernel, check=True)
     word = sgpr("tdm%sGroup0+0" % thickTc)
     mod = Module("DCP thick fill, NULL past the end of K")
     mod.add(SCmpLeU32(src0=self.loopCounter(kernel, self.states.unrollIdx), src1=limit,
