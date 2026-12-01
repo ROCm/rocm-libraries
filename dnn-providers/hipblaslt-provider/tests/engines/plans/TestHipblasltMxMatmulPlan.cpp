@@ -552,8 +552,8 @@ TEST_F(TestGpuMxMatmulPlan, DefaultLayoutTransposesOnlyTheAScale)
 
 // On gfx950 the provider selects the Tensile format for fp4 x fp4 and e4m3 x e4m3 with
 // K-contiguous A and B, and natural scales (rocRoller) for everything else. The builder
-// builds its plan in the selected format, as createMxMatmulPlan() resolves it (after
-// the fallback when hipBLASLt has no Tensile kernel).
+// must keep the selected format: hipBLASLt has a gfx950 Tensile kernel for this K_K
+// graph, so a plan that falls back to rocRoller fails.
 TEST_F(TestGpuMxMatmulPlan, SelectsScaleFormatByProblemOnGfx950)
 {
     if(!onGfx950())
@@ -570,18 +570,10 @@ TEST_F(TestGpuMxMatmulPlan, SelectsScaleFormatByProblemOnGfx950)
         const auto [xA, xB] = mxInputs(graph);
         EXPECT_EQ(selectMxScaleFormat(_handle, xA, xB), expected) << toString(layout);
 
-        const auto attrs = getMxNodeAttrs(graph);
-        const auto reference = createMxMatmulPlan(
-            _handle, attrs.deqA, attrs.deqB, attrs.matmul, graph.getTensorMap(), expected);
         HipdnnEnginePluginExecutionContext ctx;
         builder.buildPlan(_handle, graph, ctx);
-        EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(),
-                  reference->scaleFormat())
+        EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(), expected)
             << toString(layout);
-        if(layout == MxOperandLayout::K_K)
-        {
-            RecordProperty("k_k_reference_format", toString(reference->scaleFormat()));
-        }
     }
 }
 
@@ -1268,6 +1260,8 @@ TEST_F(TestGpuMxMatmulPlanExecute, PreparesScalesByFormat)
 // gfx950's Tensile kernels read 32x8 pre-swizzled scales, which only the relayout kernel
 // writes, padding included (MN_PADDED_SHAPE). Every scale order is swizzled into the
 // same bytes, so C matches the host reference and is bitwise equal across them.
+// hipBLASLt has a gfx950 Tensile kernel for both shapes, so a plan that falls back to
+// rocRoller fails.
 TEST_F(TestGpuMxMatmulPlanExecute, Gfx950SwizzledScalesAnyScaleOrder)
 {
     if(!onGfx950())
@@ -1275,8 +1269,6 @@ TEST_F(TestGpuMxMatmulPlanExecute, Gfx950SwizzledScalesAnyScaleOrder)
         GTEST_SKIP() << "gfx950-only check";
     }
     const MxStorage reference{true, true, true, true};
-    std::string fellBack;
-    size_t ran = 0;
     for(const auto& shape : {EXEC_SHAPE, MN_PADDED_SHAPE})
     {
         const auto inputs = randomInputs(shape);
@@ -1284,12 +1276,11 @@ TEST_F(TestGpuMxMatmulPlanExecute, Gfx950SwizzledScalesAnyScaleOrder)
                            + std::to_string(shape.n) + "x" + std::to_string(shape.k);
         const auto swizzled
             = execute(_handle, reference, inputs, false, MxScaleFormat::SWIZZLED_GFX950);
+        EXPECT_EQ(swizzled.format, MxScaleFormat::SWIZZLED_GFX950) << label;
         if(swizzled.format != MxScaleFormat::SWIZZLED_GFX950)
         {
-            fellBack += label + "; ";
             continue;
         }
-        ++ran;
         expectMatchesHostReference(swizzled, inputs, label);
         expectDisjointAlignedRegions(swizzled, label);
 
@@ -1303,13 +1294,5 @@ TEST_F(TestGpuMxMatmulPlanExecute, Gfx950SwizzledScalesAnyScaleOrder)
             EXPECT_EQ(actual.format, MxScaleFormat::SWIZZLED_GFX950) << name;
             EXPECT_TRUE(actual.c == swizzled.c) << name << " gives a different C";
         }
-    }
-    if(!fellBack.empty())
-    {
-        RecordProperty("shapes_without_tensile_kernel", fellBack);
-    }
-    if(ran == 0)
-    {
-        GTEST_SKIP() << "hipBLASLt selected no gfx950 Tensile kernel for " << fellBack;
     }
 }
