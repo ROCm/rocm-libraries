@@ -3831,6 +3831,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(label_nonEarlyStop)
     return module
 
+  @_logical_region_method("disableWmmaArbStall")
   def disableWmmaArbStall(self, kernel) -> Module:
     mod = Module()
     bitPos = self.states.archCaps["WmmaArbStallBitOffset"]
