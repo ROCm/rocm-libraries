@@ -237,39 +237,36 @@ set_target_properties(
 )
 
 if(NOT HIPDNN_SKIP_TESTS)
-    # Optional: YAML-driven CTest test categorization for TheRock CI's test_runner.py.
+    # YAML-driven CTest test categorization for TheRock CI's test_runner.py.
     # Must be configured before add_subdirectory(tests)/add_subdirectory(integration_tests)
     # below: add_unit_test_target()/add_integration_test_target() check
     # DNN_PROVIDER_CTEST_CATEGORIES_YAML at registration time and skip their
     # legacy, unlabeled ctest entry in favor of the tiered suites generated
-    # further down. Skipped when shared/ctest is not present (e.g. standalone
-    # hipblaslt-provider or a sparse checkout that doesn't include
-    # rocm-libraries/shared/), in which case we fall back to the project's own
-    # install_provider_ctest_files() below.
+    # further down.
     set(HIPBLASLTPROVIDER_GTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories.yaml")
     set(HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_external.yaml")
     set(HIPBLASLTPROVIDER_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_integration.yaml")
     set(HIPBLASLTPROVIDER_GRAPH_CAPTURE_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_graph_capture.yaml")
     set(HIPBLASLTPROVIDER_CTEST_INSTALL_FILE "")
-    set(HIPBLASLTPROVIDER_YAML_CATEGORIZATION_ENABLED FALSE)
-    if(EXISTS "${HIPBLASLTPROVIDER_GTEST_CATEGORIES_YAML}"
-       AND EXISTS "${HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML}"
-       AND EXISTS "${HIPBLASLTPROVIDER_INTEGRATION_CATEGORIES_YAML}"
-       AND EXISTS "${HIPBLASLTPROVIDER_GRAPH_CAPTURE_CATEGORIES_YAML}"
-       AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
-        include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
-        set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML}")
-        set(DNN_PROVIDER_TEST_CATEGORY_YAMLS
-            "${HIPBLASLTPROVIDER_GTEST_CATEGORIES_YAML}"
-            "${HIPBLASLTPROVIDER_INTEGRATION_CATEGORIES_YAML}"
-            "${HIPBLASLTPROVIDER_GRAPH_CAPTURE_CATEGORIES_YAML}"
-            "${HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML}"
-        )
-        set(HIPBLASLTPROVIDER_YAML_CATEGORIZATION_ENABLED TRUE)
-        message(STATUS "hipblaslt-provider: YAML-based CTest categorization enabled")
-    else()
-        message(STATUS "hipblaslt-provider: shared/ctest or test category YAML not found, using legacy CTest labels")
-    endif()
+    foreach(_required_file "${HIPBLASLTPROVIDER_GTEST_CATEGORIES_YAML}"
+                           "${HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML}"
+                           "${HIPBLASLTPROVIDER_INTEGRATION_CATEGORIES_YAML}"
+                           "${HIPBLASLTPROVIDER_GRAPH_CAPTURE_CATEGORIES_YAML}"
+                           "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
+        if(NOT EXISTS "${_required_file}")
+            message(FATAL_ERROR "hipblaslt-provider: required test category file not found: "
+                                "${_required_file}")
+        endif()
+    endforeach()
+    include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
+    set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML}")
+    set(DNN_PROVIDER_TEST_CATEGORY_YAMLS
+        "${HIPBLASLTPROVIDER_GTEST_CATEGORIES_YAML}"
+        "${HIPBLASLTPROVIDER_INTEGRATION_CATEGORIES_YAML}"
+        "${HIPBLASLTPROVIDER_GRAPH_CAPTURE_CATEGORIES_YAML}"
+        "${HIPBLASLTPROVIDER_CTEST_CATEGORIES_YAML}"
+    )
+    set(HIPBLASLTPROVIDER_YAML_CATEGORIZATION_ENABLED TRUE)
 
     add_subdirectory(tests)
     add_subdirectory(integration_tests)
@@ -413,19 +410,12 @@ if(NOT HIPDNN_SKIP_TESTS)
         message(STATUS "hipdnn_integration_tests not found - skipping external-integration-check")
     endif()
 
-    # Install the ctest files. When YAML-based categorization is active, install the
-    # generated install_CTestTestfile.cmake to bin/hipblaslt_plugin/ so TheRock CI's
+    # Install the generated install_CTestTestfile.cmake to bin/hipblaslt_plugin/ so TheRock CI's
     # test_runner.py can drive `ctest -L quick` (etc.) from the artifact's install tree.
-    # Otherwise, fall back to the project's own install_provider_ctest_files() which
-    # emits an unlabeled CTestTestfile.cmake.
-    if(HIPBLASLTPROVIDER_CTEST_INSTALL_FILE)
-        install(FILES "${HIPBLASLTPROVIDER_CTEST_INSTALL_FILE}"
-                DESTINATION "${CMAKE_INSTALL_BINDIR}/hipblaslt_plugin"
-                RENAME "CTestTestfile.cmake"
-        )
-    else()
-        install_provider_ctest_files("hipblaslt_plugin")
-    endif()
+    install(FILES "${HIPBLASLTPROVIDER_CTEST_INSTALL_FILE}"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/hipblaslt_plugin"
+            RENAME "CTestTestfile.cmake"
+    )
 endif()
 
 install(TARGETS hipblaslt_plugin EXPORT hipblaslt-plugin
