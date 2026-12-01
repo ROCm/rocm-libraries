@@ -43,6 +43,7 @@ from rocke.runtime.launcher import (
     retain_for_stream,
     wait_stream_and_release,
 )
+from rocke.runtime.torch_interop import capture_without_gc
 
 from kernels.common.attention_dense_kv_split import max_segments_for_extent
 
@@ -5189,7 +5190,7 @@ def _run_3d_graph(
         wait_stream_and_release(int(stream))
         refs = []
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
+        with capture_without_gc(graph):
             capture_stream = int(torch.cuda.current_stream().cuda_stream)
             with no_fence():
                 _run_3d_tiled_on_stream(
@@ -5617,7 +5618,7 @@ def _run_2d_graphed(
     with no_fence():
         _do()
     graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
+    with capture_without_gc(graph):
         with no_fence():
             _do()
     _2D_GRAPHS[graph_key] = graph
