@@ -60,6 +60,8 @@ constexpr int64_t R2_UID = 5;
 constexpr int64_t Y_UID = 6;
 // Intermediates: the convolution output, then one per step but the last.
 constexpr int64_t CONV_OUT_UID = 10;
+// The output of a second reader of the first step's output.
+constexpr int64_t EXTRA_UID = 30;
 
 /// One pointwise step after the convolution.
 enum class Step
@@ -96,12 +98,16 @@ struct GraphSpec
     bool operandFirst = false;
     /// The dtype of the intermediates; FLOAT unless set.
     std::optional<data_objects::DataType> intermediateDtype;
-    /// The convolution output is stored too.
-    bool convOutStored = false;
+    /// The intermediate also stored: 0 the convolution output, i the output of the i-th step.
+    std::optional<size_t> storedIntermediate;
+    /// A second node reads the first step's output.
+    bool extraReader = false;
     std::optional<std::vector<int64_t>> residualDims;
     std::optional<data_objects::DataType> residualDtype;
     bool residualOtherLayout = false;
     bool residualVirtual = false;
+    /// The residual has the output's dims but a batch stride twice the packed one.
+    bool residualNotPacked = false;
 };
 
 /// Strides of @p dims (NC-spatial order) packed channels-first or channels-last.
@@ -154,7 +160,11 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     const auto wStrides = packedStrides(wDims, spec.channelsLast);
     const auto yStrides = packedStrides(yDims, spec.channelsLast);
     const auto bStrides = packedStrides(bDims, spec.channelsLast);
-    const auto rStrides = packedStrides(rDims, spec.channelsLast != spec.residualOtherLayout);
+    auto rStrides = packedStrides(rDims, spec.channelsLast != spec.residualOtherLayout);
+    if(spec.residualNotPacked)
+    {
+        rStrides[0] *= 2;
+    }
     const auto intermediate = spec.intermediateDtype.value_or(data_objects::DataType::FLOAT);
     const auto rDtype = spec.residualDtype.value_or(spec.dtype);
 
@@ -174,7 +184,7 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         builder, Y_UID, nullptr, spec.dtype, &yStrides, &yDims));
     for(size_t i = 0; i < spec.steps.size(); ++i)
     {
-        const bool stored = i == 0 && spec.convOutStored;
+        const bool stored = spec.storedIntermediate == i;
         tensors.push_back(
             data_objects::CreateTensorAttributesDirect(builder,
                                                        CONV_OUT_UID + static_cast<int64_t>(i),
@@ -183,6 +193,11 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                                        &yStrides,
                                                        &yDims,
                                                        !stored));
+    }
+    if(spec.extraReader)
+    {
+        tensors.push_back(data_objects::CreateTensorAttributesDirect(
+            builder, EXTRA_UID, nullptr, spec.dtype, &yStrides, &yDims));
     }
 
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
@@ -233,6 +248,20 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
             data_objects::CreateNodeDirect(builder,
                                            ("pointwise" + std::to_string(i)).c_str(),
                                            compute,
+                                           data_objects::NodeAttributes::PointwiseAttributes,
+                                           node.Union()));
+    }
+    if(spec.extraReader)
+    {
+        data_objects::PointwiseAttributesBuilder attributes(builder);
+        attributes.add_operation(data_objects::PointwiseMode::RELU_FWD);
+        attributes.add_in_0_tensor_uid(CONV_OUT_UID + 1);
+        attributes.add_out_0_tensor_uid(EXTRA_UID);
+        auto node = attributes.Finish();
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           "extra_reader",
+                                           data_objects::DataType::FLOAT,
                                            data_objects::NodeAttributes::PointwiseAttributes,
                                            node.Union()));
     }
@@ -355,6 +384,10 @@ TEST(TestHipConvFwdResidualFmaIgemmRdnaGraphMatcher, RefusesWhatItCannotServe)
     otherLayout.residualOtherLayout = true;
     EXPECT_FALSE(matches(otherLayout)) << "a residual of another layout";
 
+    GraphSpec notPacked;
+    notPacked.residualNotPacked = true;
+    EXPECT_FALSE(matches(notPacked)) << "a residual of the output's dims but other strides";
+
     GraphSpec otherDtype;
     otherDtype.residualDtype = data_objects::DataType::HALF;
     EXPECT_FALSE(matches(otherDtype)) << "a residual of another dtype";
@@ -363,9 +396,17 @@ TEST(TestHipConvFwdResidualFmaIgemmRdnaGraphMatcher, RefusesWhatItCannotServe)
     virtualResidual.residualVirtual = true;
     EXPECT_FALSE(matches(virtualResidual)) << "a virtual residual";
 
-    GraphSpec stored;
-    stored.convOutStored = true;
-    EXPECT_FALSE(matches(stored)) << "a stored convolution output";
+    // The default chain: conv -> ADD(bias) -> ADD(residual) -> ReLU.
+    for(size_t i = 0; i < 3; ++i)
+    {
+        GraphSpec stored;
+        stored.storedIntermediate = i;
+        EXPECT_FALSE(matches(stored)) << "stored intermediate " << i;
+    }
+
+    GraphSpec extraReader;
+    extraReader.extraReader = true;
+    EXPECT_FALSE(matches(extraReader)) << "an intermediate read by another node too";
 
     GraphSpec mul;
     mul.addMode = data_objects::PointwiseMode::MUL;

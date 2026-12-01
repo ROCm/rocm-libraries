@@ -398,10 +398,12 @@ const std::vector<ResidualCase>& cases()
             }
             all.push_back(shaped);
         }
-        // Every chain in every dtype and layout on one graph, with ReLU; both operand orders.
+        // Every chain in every dtype and layout on one graph, with ReLU. The operand order flips
+        // with the layout and again with the dtype, so each chain and layout runs both orders.
         const auto& sweepShape = shapes[0]; // F32Pad1
         for(const auto& chain : allChains)
         {
+            bool flip = false;
             for(const auto& [dtype, prefix] : {std::pair{F32, "SweepF32"},
                                                std::pair{F16, "SweepF16"},
                                                std::pair{BF16, "SweepBf16"}})
@@ -411,13 +413,14 @@ const std::vector<ResidualCase>& cases()
                     auto swept = sweepShape;
                     swept.dtype = dtype;
                     swept.channelsLast = channelsLast;
-                    swept.operandFirst = channelsLast;
+                    swept.operandFirst = channelsLast != flip;
                     swept.steps = chain.steps;
                     swept.activation = acts[0];
                     swept.name
                         = std::string(prefix) + (channelsLast ? "Nhwc" : "Nchw") + chain.name;
                     all.push_back(swept);
                 }
+                flip = !flip;
             }
         }
         return all;
