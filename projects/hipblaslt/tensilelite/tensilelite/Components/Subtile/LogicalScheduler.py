@@ -5506,12 +5506,10 @@ class LogicalScheduler:
         # holding it longer would keep the store's source registers live across more
         # of the loop for no extra cover.
         pendingDrain = None
-        write_floor = {}
         body_mfma_base = 0
         if schedule and label == "MAINLOOP_C0" and self._scaleShadowPlan:
             # Entry scales are preloop-seeded. Drop those rereads before
-            # placement so data reads can take the early shadows, and hand
-            # the placer the C1-derived overwrite floor for what remains.
+            # placement so data reads can take the early shadows.
             emitted_3d = copy.deepcopy(emitted_3d)
             dropEntryScaleReads(
                 emitted_3d,
@@ -5519,7 +5517,6 @@ class LogicalScheduler:
                     entry["canonicalVgpr"]
                     for entry in self._scaleShadowPlan["entry"]
                 })
-            write_floor = self._scaleShadowPlan.get("writeFloor", {})
         elif (schedule and self._scaleShadowPlan
                 and label in self._entryScalesRefreshedBefore):
             # An exit body that consumes the C0 entry scales after the tail of
@@ -5527,7 +5524,6 @@ class LogicalScheduler:
             # preloop seeds every entry scale on its skip paths.
             emitted_3d = copy.deepcopy(emitted_3d)
             dropEntryScaleReads(emitted_3d, self._entryScalesRefreshedBefore[label])
-            write_floor = self._scaleShadowPlan.get("writeFloor", {})
         if schedule and label.startswith("MAINLOOP"):
             self._mainLoopOrigins.update(
                 (id(inst), (label, em.opType, em.source.tensor,
@@ -5591,7 +5587,6 @@ class LogicalScheduler:
                         partModule.add(instructionScheduleHalf(
                             group_lists,
                             minGapDsReadToWait=minGapDsReadToWait,
-                            earliestWriteShadow=write_floor,
                             mfmaBase=body_mfma_base,
                             scaleShadows=(
                                 shadow_entries if pi in shadow_tail else None),
@@ -5606,7 +5601,6 @@ class LogicalScheduler:
                         multiDU=self._is_multi_du(),
                         minGapDsReadToWait=minGapDsReadToWait,
                         partitionPrefetch=self.config.prefetchNextPartition,
-                        earliestWriteShadow=write_floor,
                         mfmaBase=body_mfma_base,
                         halfDisjoint=self.halfDisjoint,
                         scaleShadows=(
@@ -5698,12 +5692,12 @@ class LogicalScheduler:
                 finalPartitionMfmas)
             assert placed is not None, \
                 "scale shadowing could not place C1 tail refreshes"
-            leftovers, c1Mfmas = placed
+            leftovers = placed
             # NGLL_C1 follows this tail like the next C0 does, so it drops every
             # entry read and takes the same spills.
             self._entryScalesRefreshedBefore["NGLL_C1"] = {
                 entry["canonicalVgpr"] for entry in self._scaleShadowPlan["entry"]}
-            self._ngllC1Spill = (leftovers, c1Mfmas)
+            self._ngllC1Spill = leftovers
             self._c1ScaleOperands = _mfmaScaleOperands(module)
             if leftovers:
                 # spillC0ScaleRefreshes MUTATES _mainloopC0Schedule (it inserts
@@ -5711,7 +5705,7 @@ class LogicalScheduler:
                 # `python -O`; an `assert` would strip the spill and silently drop
                 # those refreshes. Call it, then raise on failure.
                 if not spillC0ScaleRefreshes(
-                        self._mainloopC0Schedule, leftovers, c1Mfmas):
+                        self._mainloopC0Schedule, leftovers):
                     raise RuntimeError(
                         "scale shadowing could not spill C1 tail refreshes")
         if self._scaleShadowPlan and label == "NGLL_C0":
@@ -5728,7 +5722,7 @@ class LogicalScheduler:
                     for r in map(self._partition_tile_range, shadow_tail))
                 placed = appendC1ScaleShadowReads(module, entries, finalPartitionMfmas)
                 if placed is not None:
-                    entries = placed[0]
+                    entries = placed
                 self._entryScalesRefreshedBefore["NLL_C0"] = {
                     entry["canonicalVgpr"] for entry in self._scaleShadowPlan["entry"]}
             for entry in entries:
@@ -5834,12 +5828,12 @@ class LogicalScheduler:
                 readInOpeningBarrierGap(self._mainloopC0Schedule, self._mainloopC0DataReads)
                 keepValuBehindLeader(self._mainloopC0Schedule)
         if label == "NGLL_C1" and self._ngllC1Spill is not None:
-            self._placeNgllC1Spill(module, *self._ngllC1Spill)
+            self._placeNgllC1Spill(module, self._ngllC1Spill)
             if self.halfDisjoint:
                 keepValuBehindLeader(module)
         return module
 
-    def _placeNgllC1Spill(self, module, leftovers, c1Mfmas):
+    def _placeNgllC1Spill(self, module, leftovers):
         """Re-read in NGLL_C1 the entry scales C1's tail could not refresh.
 
         Spilled as in the next C0 when NGLL_C1 runs C0's MFMA order, which
@@ -5852,7 +5846,7 @@ class LogicalScheduler:
             return
         mainC0 = self._mainloopC0Schedule
         if (mainC0 is not None and _mfmaScaleOperands(module) == _mfmaScaleOperands(mainC0)
-                and spillC0ScaleRefreshes(module, leftovers, c1Mfmas)):
+                and spillC0ScaleRefreshes(module, leftovers)):
             return
         items = list(module.flatitems())
         first = next(k for k, inst in enumerate(items) if _isMfma(inst))
