@@ -238,7 +238,8 @@ kernel then crashes, hangs or corrupts memory beyond what a bad table explains. 
 The oracle is checked before the engine.
 
 0. Run each selected op's baseline pairwise rows under both references (`HIPDNN_TEST_VERIFICATION_MODE=gpu` and `cpu`) and join them by
-   case id: a row that passes under one and is WRONG or UNEXERCISED under the other is a reference problem. List each in
+   case id **and axis values** (repair rows, ids above the base rows, are drawn from each run's outcomes and differ between runs; join only
+   rows whose `samples.jsonl` axes are identical): a row that passes under one and is WRONG or UNEXERCISED under the other is a reference problem. List each in
    `R/CALIBRATION.md` and file it as a finding (`tolerance`, `conditioning` or `harness-gap`) with the row, both outcomes and the cause.
    Calibrate each selected op's baseline too (`--filter '^<Op>/Default$'`, with `--spaces-dir` for a baseline built this round):
    failures there are oracle noise until proven otherwise, and they decide what the baseline may draw.
