@@ -185,6 +185,32 @@ unchanged, so the result is bit-for-bit the in-kernel split's.
 - On the smallest layers the extra launch is visible; the ranking keeps the
   plain kernel there.
 
+## The reference library's TF32 forward kernel
+
+The reference library reaches its TF32 forward kernels only inside a tuning
+process (its tuned configuration carries no compute type, so a later process
+resolves the fp32 kernel). Run there on fresh tuning databases and checked
+against an fp64 reference on its own inputs:
+
+- It computes the same BF16x3 recipe: each fp32 operand fragment is split into
+  a rounded bf16 `big` and a `small` remainder and three BF16 MFMAs
+  (`small*big`, `big*small`, `big*big`) share one fp32 accumulator; the
+  `32x32x16` / `16x16x32` BF16 atoms stand in for the XF32 instruction gfx950
+  lacks. Its error matches a three-pass emulation of the same inputs and is
+  far inside the TF32 verify bound. It is not faster by computing less.
+- The split is done per fragment read (the emulated-lowering form), with
+  256-thread workgroups and 16-deep K tiles.
+- Against the pre-split kernels it is slower on the large 3x3 and 3-D layers
+  and ahead only on large memory-bound pointwise layers, where its block-to-tile
+  map keeps the N tiles of one M tile on one XCD (the input refetch of the
+  section above). There the `chiplet_swizzle` twin of the best kernels removes
+  the refetch but gains little and only on some kernels: see below.
+
+Fewer passes: dropping either cross term leaves an error of the order of a
+single bf16 pass (the dropped term is as large as the rounding of a bf16
+operand), so only three passes meet the TF32 bound and two passes are not a
+useful middle point. A one-pass mode would be plain BF16 accuracy.
+
 ## Not taken
 
 - A row pad of 4 (conflict-free `32x32x16` fragment reads): no gain.
@@ -202,6 +228,25 @@ unchanged, so the result is bit-for-bit the in-kernel split's.
 - Async DMA kernels keep the emulated path: the tile lands in LDS without a
   register stop to split it in.
 - The both-operand global pre-split twin in the AOT grid (see above).
+- Splitting by truncation (`big` = the top half of the fp32 word, `small` the
+  exact remainder rounded): drops the two saturation clamps per lane pair and
+  costs one bit of the remainder; no gain on the large layers (slower on one),
+  so the split stays the lowering's.
+- Channel-chunk-outer, tap-inner K order (consecutive K tiles of a 3x3 layer
+  read shifted copies of the same input rows): slower.
+- LDS alias scopes (`lds_alias_scopes`) on the async-DMA kernels: no change;
+  those kernels are held back by the emulated split, not by the DMA waits.
+- `chiplet_swizzle` and the pointwise fast path (`is_pointwise`) as twins of
+  the best pointwise kernels: small gains on some layers, losses on others;
+  not built.
+- On the large pointwise layers the K loop, not only the memory traffic, sets
+  the time: probes with the output stores removed, and with the global reads
+  replaced by synthesised values, both stay far above the MFMA and memory
+  bounds. A short K (a few tiles per output tile) leaves the per-tile
+  prologue, the barriers and one exposed load latency per tile unhidden; a
+  kernel that streams several output tiles per workgroup (prefetching the next
+  tile's operands under the current tile's MFMAs and stores) is the lever
+  left there.
 
 ## Replay
 
