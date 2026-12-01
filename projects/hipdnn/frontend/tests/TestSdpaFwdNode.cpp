@@ -547,6 +547,39 @@ TEST(TestSdpaFwdNode, PreValidateSucceedsDropoutWithSeedAndOffset)
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
 }
 
+// The forward node checks neither the data type nor the shape of seed and offset (the backward
+// node does), so every forward dropout graph that sets both tensors keeps validating. Each spec
+// fails one axis of the backward rule alone: a forward rejection by data type, by rank or by
+// element count fails the matching row.
+TEST(TestSdpaFwdNode, PreValidateAcceptsAnySeedOffsetTypeAndShape)
+{
+    struct SeedOffsetSpec
+    {
+        DataType dataType;
+        std::vector<int64_t> dims;
+    };
+
+    for(const auto& spec : {SeedOffsetSpec{DataType::FLOAT, {1, 1, 1, 1}},
+                            SeedOffsetSpec{DataType::INT64, {1, 1, 1, 1, 1}},
+                            SeedOffsetSpec{DataType::INT64, {2}},
+                            SeedOffsetSpec{DataType::FLOAT, {2, 1, 1, 1, 1}}})
+    {
+        const auto makePhilox = [&spec]() {
+            auto t = std::make_shared<TensorAttributes>();
+            t->set_dim(spec.dims).set_data_type(spec.dataType);
+            return t;
+        };
+
+        auto attrs = makeDropoutAttrs();
+        attrs.set_dropout(0.1f, makePhilox(), makePhilox());
+
+        const auto err = preValidateDropout(std::move(attrs));
+        EXPECT_EQ(err.code, error_code_t::OK)
+            << err.err_msg << " (data type " << static_cast<int>(spec.dataType) << ", rank "
+            << spec.dims.size() << ", dims[0] " << spec.dims[0] << ")";
+    }
+}
+
 TEST(TestSdpaFwdNode, PreValidateSucceedsZeroDropoutWithoutSeed)
 {
     auto attrs = makeDropoutAttrs();
