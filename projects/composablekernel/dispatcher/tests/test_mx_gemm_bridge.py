@@ -1395,7 +1395,8 @@ class TestPaddedK(unittest.TestCase):
     def test_library_run_k(self):
         # dispatcher_mx_run_k of built libraries (host code, no device): FP6 comp_tdm takes every
         # K of whole packs; an FP6 comp_tdm_scheduled instance with tile_k 256 and tail_steps 1
-        # takes a K whose tail is 1 to 128 values; gfx1250 comp_async takes whole 128-wide tiles.
+        # takes a K whose tail is 1 to 128 values; gfx1250 comp_async takes whole 128-wide tiles;
+        # an FP6 comp_tdm_ring instance without a K tail takes whole periods of 2048, 8 K tiles.
         fp6 = dict(datatype="fp6", gpu_target="gfx1250", warp_tile_m=16, warp_tile_n=16)
         cases = {
             "tdm": (
@@ -1416,6 +1417,16 @@ class TestPaddedK(unittest.TestCase):
             "async": (
                 default_fp8_config("gfx1250", "comp_async"),
                 {24: 128, 520: 640, 1840: 1920},
+            ),
+            "ring": (
+                MxGemmKernelConfig(
+                    pipeline="comp_tdm_ring",
+                    c_datatype="bf16",
+                    tile_k=256,
+                    tuning={"cluster_dim": (1, 1)},
+                    **fp6,
+                ),
+                {24: 2048, 1000: 2048, 2048: 2048, 2064: 4096},
             ),
         }
         with tempfile.TemporaryDirectory() as tmp:
