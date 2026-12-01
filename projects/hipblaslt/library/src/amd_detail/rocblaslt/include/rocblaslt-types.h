@@ -188,6 +188,8 @@ typedef enum rocblaslt_epilogue_
     ROCBLASLT_EPILOGUE_SIGMOID            = 1024,
     ROCBLASLT_EPILOGUE_SWISH_EXT          = 65536,
     ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT     = 65540,
+    ROCBLASLT_EPILOGUE_SWISH_AUX_EXT      = 65664,
+    ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT = 65668,
     ROCBLASLT_EPILOGUE_CLAMP_EXT          = 131072,
     ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT     = 131076,
     ROCBLASLT_EPILOGUE_CLAMP_AUX_EXT      = 131200,
@@ -272,7 +274,8 @@ typedef enum rocblaslt_status_
     rocblaslt_status_not_initialized         = 10, /**< descriptor has not been initialized. */
     rocblaslt_status_type_mismatch           = 11, /**< index types do not match. */
     rocblaslt_status_requires_sorted_storage = 12, /**< sorted storage required. */
-    rocblaslt_status_continue                = 13  /**< nothing preventing function to proceed. */
+    rocblaslt_status_continue                = 13, /**< nothing preventing function to proceed. */
+    rocblaslt_status_not_supported           = 14  /**< no algorithm supports the problem. */
 } rocblaslt_status;
 
 /*! \ingroup types_module
@@ -321,7 +324,47 @@ typedef enum rocblaslt_compute_type_
     = 106, /**< 32-bit input can use fp8 for A and bf8 for B compute */
     rocblaslt_compute_f32_fast_bf8f8
     = 107, /**< 32-bit input can use bf8 for A and fp8 for B compute */
+    rocblaslt_compute_f64_emulated_fixedpoint
+    = 200, /**< FP64 GEMM emulated with INT8 fixed-point arithmetic (Ozaki Scheme II).
+                Must match HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT. */
+    rocblaslt_compute_f32_emulated_fixedpoint
+    = 201, /**< FP32 GEMM emulated with INT8 fixed-point arithmetic (Ozaki Scheme II).
+                Must match HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT. */
 } rocblaslt_compute_type;
+
+/*! \brief Internal emulation strategy.
+ *
+ *  Mirrors ``hipblasEmulationStrategy_t``, which only exists in hipblas-common >= 1.5.0. The
+ *  library uses this enum so that it builds, and emulation still works (through the
+ *  environment variables and the ``int32_t`` strategy attribute), against older
+ *  hipblas-common releases. */
+typedef enum rocblaslt_emulation_strategy_
+{
+    rocblaslt_emulation_strategy_default
+    = 0, /**< Use the process-wide default. Must match HIPBLAS_EMULATION_STRATEGY_DEFAULT. */
+    rocblaslt_emulation_strategy_performant
+    = 1, /**< Emulate only when predicted faster. Must match HIPBLAS_EMULATION_STRATEGY_PERFORMANT. */
+    rocblaslt_emulation_strategy_eager
+    = 2, /**< Always emulate when supported. Must match HIPBLAS_EMULATION_STRATEGY_EAGER. */
+} rocblaslt_emulation_strategy;
+
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+static_assert(static_cast<int>(rocblaslt_compute_f64_emulated_fixedpoint)
+                  == static_cast<int>(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT),
+              "rocblaslt_compute_f64_emulated_fixedpoint out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_compute_f32_emulated_fixedpoint)
+                  == static_cast<int>(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT),
+              "rocblaslt_compute_f32_emulated_fixedpoint out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_default)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_DEFAULT),
+              "rocblaslt_emulation_strategy_default out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_performant)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_PERFORMANT),
+              "rocblaslt_emulation_strategy_performant out of sync with hipblas-common");
+static_assert(static_cast<int>(rocblaslt_emulation_strategy_eager)
+                  == static_cast<int>(HIPBLAS_EMULATION_STRATEGY_EAGER),
+              "rocblaslt_emulation_strategy_eager out of sync with hipblas-common");
+#endif
 
 /*! \ingroup types_module
  *  \brief Specify the additional attributes of a matrix descriptor
@@ -412,6 +455,7 @@ typedef enum rocblaslt_matmul_desc_attributes_
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,
 #endif
+    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR           = 109,
     ROCBLASLT_MATMUL_DESC_MAX,
 } rocblaslt_matmul_desc_attributes;
 
@@ -543,6 +587,8 @@ struct RocblasltContractionProblem
         Block_128_F16_ZP,
         // E8M0 per 32 K elements, shuffled in 128-row by 4-K-block tiles.
         Block_32_UE8M0_128_4_EXT,
+        // E8M0 per 128 elements along K (1x128 blocks), packed like Block_32_UE8M0.
+        Block_128_UE8M0,
     };
 
     hipblasOperation_t trans_a;
@@ -757,7 +803,7 @@ struct RocblasltContractionProblem
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
 // Fields of hipblasLtFusionDescriptor, flattened for this layer.
-struct RocblasltFusedEpilogueInfo
+struct RocblasltFusionInfo
 {
     enum class Mode
     {
@@ -781,23 +827,23 @@ struct RocblasltFusedEpilogueInfo
 };
 
 // Returns false when both descriptors are nullptr.
-bool rocblaslt_resolve_fused_epilogue(const struct hipblasLtFusionDescriptor* epilogue,
-                                      const struct hipblasLtFusionDescriptor* prologue,
-                                      RocblasltFusedEpilogueInfo&             out);
+bool rocblaslt_resolve_fusion(const struct hipblasLtFusionDescriptor* epilogue,
+                              const struct hipblasLtFusionDescriptor* prologue,
+                              RocblasltFusionInfo&                    out);
 
 // Returns false unless prob requests a fused all-to-all.
 inline bool rocblaslt_resolve_fused_a2a(const RocblasltContractionProblem& prob,
-                                        RocblasltFusedEpilogueInfo&        out)
+                                        RocblasltFusionInfo&               out)
 {
-    return rocblaslt_resolve_fused_epilogue(prob.fused_epilogue, prob.fused_prologue, out)
-           && out.mode != RocblasltFusedEpilogueInfo::Mode::Disabled;
+    return rocblaslt_resolve_fusion(prob.fused_epilogue, prob.fused_prologue, out)
+           && out.mode != RocblasltFusionInfo::Mode::Disabled;
 }
 
 // Every rejection is reported as rocblaslt_status_invalid_value.
-rocblaslt_status rocblaslt_validate_fused_epilogue_dispatch(rocblaslt_handle        handle,
-                                                            rocblaslt_matmul_desc   matmulDesc,
-                                                            rocblaslt_matrix_layout matB,
-                                                            rocblaslt_matrix_layout matD);
+rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        handle,
+                                                    rocblaslt_matmul_desc   matmulDesc,
+                                                    rocblaslt_matrix_layout matB,
+                                                    rocblaslt_matrix_layout matD);
 #endif
 
 namespace rocblaslt
