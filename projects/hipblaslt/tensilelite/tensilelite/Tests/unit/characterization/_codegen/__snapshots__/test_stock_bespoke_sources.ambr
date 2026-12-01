@@ -7669,3 +7669,11 @@
     }),
   })
 # ---
+# name: test_stock_no_tail_loop_source
+  dict({
+    'name': 'Cijk_Alik_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT160x7XHFF_ANZ18-rTweGAV_b24NL3ROyKIlLDscULhcrKk=',
+    'source': dict({
+      'sha256': '2750bbf13d4a318cf8dc5728d9d45ec1dc35866c664dd81aa66f61c663b801d5',
+    }),
+  })
+# ---

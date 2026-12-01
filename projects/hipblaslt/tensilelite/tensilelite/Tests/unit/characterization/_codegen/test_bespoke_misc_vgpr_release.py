@@ -6,9 +6,9 @@ Feature: stock returns the misc VGPRs (global read offsets, local write and
 read addresses) to the pool at the end of a one-iteration (mEnd == 1) tail
 loop. BespokeNarrowing removes that tail loop for an asserted K and must keep
 the release. Losing it leaves the registers unavailable for the whole epilogue.
-Preservation: DirectToLds kernels with mEnd > 1 keep the range reserved in both
-arms. Stock emitted source is pinned by test_stock_bespoke_sources.py
-(sk_fixup, and bf16_streamk_dtl equal to the bf16_bias_streamk golden).
+Preservation: DirectToLds kernels with mEnd > 1 and prefetch-across-persistent
+kernels keep the range reserved. Stock emitted source, including a keyless
+NoTailLoop variant, is pinned by test_stock_bespoke_sources.py.
 """
 import pytest
 
@@ -94,3 +94,29 @@ def test_direct_to_lds_multi_iter_keeps_misc_reserved(dtl_pair):
     for arm in ("stock", "bespoke"):
         assert all(r["misc"] and r["misc_unavailable"] == r["misc"] for r in dtl_pair[arm]), \
             f"{arm}: DirectToLds mEnd=2 misc address range was released"
+
+
+def test_prefetch_across_persistent_keeps_misc_reserved(tmp_path):
+    # Pass: exclude PAP from the bespoke release. Fail: remove that exclusion.
+    base = {"BespokeNarrowing": True, "AssertSizeEqual": {0: 5120, 1: 2048, 2: 1, 3: 8192},
+            "AssertFree0ElementMultiple": 256, "AssertFree1ElementMultiple": 256,
+            "AssertSummationElementMultiple": 256, "1LDSBuffer": 0}
+    for prefetch in (0, 1):
+        path = logic_variant(STORE_DATA / "f32_streamk_fixup.yaml",
+                             tmp_path / f"pap{prefetch}.yaml", problem=NARROW_PROBLEM,
+                             solution={**base, "PrefetchAcrossPersistent": prefetch})
+        (solution,) = H.solutions_from_logic(path)
+        assert solution["Valid"] and solution["NoTailLoop"]
+        assert solution["BespokeNarrowing"] is True
+        assert solution["_PrefetchAcrossPersistentEnabled"] is bool(prefetch)
+        assert not solution["ReuseAcrossPersistent"] and not solution["TailloopInNll"]
+        assert not any(solution[key] for key in ("DirectToLdsA", "DirectToLdsB",
+                                                "DirectToVgprA", "DirectToVgprB"))
+        records = fixup_pools(path)
+        assert all(r["misc"] for r in records)
+        if prefetch:
+            assert all(r["misc_unavailable"] == r["misc"] for r in records), \
+                "prefetch-across-persistent misc address range was released"
+        else:
+            assert all(not r["misc_unavailable"] for r in records), \
+                "positive control did not release its dead misc address range"

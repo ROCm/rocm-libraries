@@ -91,6 +91,19 @@ def test_stock_store_sources(recipe, changes, tmp_path, snapshot):
     assert main_source(path) == snapshot
 
 
+def test_stock_no_tail_loop_source(tmp_path, snapshot):
+    # Pass: keep the added misc release bespoke-only. Fail: remove that gate.
+    path = logic_variant(STORE_DATA / "f32_streamk_fixup.yaml", tmp_path / "stock.yaml",
+                         solution={"AssertSummationElementMultiple": 256})
+    (solution,) = H.solutions_from_logic(path)
+    assert solution["Valid"] and solution["NoTailLoop"]
+    assert "BespokeNarrowing" not in solution
+    assert not solution["TailloopInNll"]
+    assert not any(solution[key] for key in ("DirectToLdsA", "DirectToLdsB",
+                                            "DirectToVgprA", "DirectToVgprB"))
+    assert main_source(path) == snapshot
+
+
 @pytest.mark.parametrize("parent", list(PARENTS))
 def test_stock_store_boundary_sources(parent, tmp_path, snapshot):
     request = make_request(tmp_path / "request", parent, "both")
