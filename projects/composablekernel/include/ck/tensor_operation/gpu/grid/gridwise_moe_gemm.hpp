@@ -1632,208 +1632,221 @@ struct GridwiseMoeGemm : public GridwiseGemm_xdl_cshuffle_base<
         const index_t m1 = get_warp_local_1d_id() / NWave;
         const index_t m3 = threadIdx.x % get_warp_size() / MPerXdl;
 
-        if(HasScales && p_sorted_weights_0 != nullptr && p_scale_b != nullptr)
+        const bool use_scales = HasScales && p_sorted_weights_0 != nullptr && p_scale_b != nullptr;
+        if constexpr(HasScales)
         {
-            if constexpr(PerTokenQuant)
+            if(use_scales)
             {
-                constexpr index_t scale_stride = (IsInputGemm ? 2 : 1);
-                thread_scale_n_begin           = block_n_id * NPerBlock +
-                                       get_warp_local_1d_id() % NWave * NPerXdl +
-                                       threadIdx.x % NPerXdl;
-                p_scale_b += expert_id * problem.N * scale_stride + thread_scale_n_begin;
-            }
-            else
-            {
-                p_scale_b += expert_id;
-            }
+                if constexpr(PerTokenQuant)
+                {
+                    constexpr index_t scale_stride = (IsInputGemm ? 2 : 1);
+                    thread_scale_n_begin           = block_n_id * NPerBlock +
+                                           get_warp_local_1d_id() % NWave * NPerXdl +
+                                           threadIdx.x % NPerXdl;
+                    p_scale_b += expert_id * problem.N * scale_stride + thread_scale_n_begin;
+                }
+                else
+                {
+                    p_scale_b += expert_id;
+                }
 
-            vector_type<int32_t, M4> scale_token_ids;
-            vector_type<float, M4> topk_weights;
-            static_for<0, NXdlPerWave, 1>{}([&](auto n0) {
-                const float scale_b =
-                    p_scale_b[clamped_scale_n_offset(n0 * NWave * NPerXdl) * PerTokenQuant];
-                static_for<0, MXdlPerWave, 1>{}([&](auto m0) { // MXDLPerWave
-                    static_for<0, M2, 1>{}([&](auto m2) {      // m_inst_num_groups_per_blk
-                        const index_t m_pos = block_m_id * MPerBlock + m0 * M1 * M2 * M3 * M4 +
-                                              m1 * M2 * M3 * M4 + m2 * M3 * M4 + m3 * M4;
-                        if constexpr(PerTokenQuant)
-                        {
-                            scale_token_ids =
-                                *c_style_pointer_cast<const vector_type<int32_t, M4>*>(
-                                    p_sorted_token_ids + m_pos);
-                        }
-                        if constexpr(MulRoutedWeight)
-                        {
-                            topk_weights = *c_style_pointer_cast<const vector_type<float, M4>*>(
-                                p_ds_grid[I2] + m_pos);
-                        }
-                        static_for<0, M4, 1>{}([&](auto m4) { // m_inst_group_size
-                            float scale_a = [&]() {
-                                if constexpr(PerTokenQuant)
+                vector_type<int32_t, M4> scale_token_ids;
+                vector_type<float, M4> topk_weights;
+                static_for<0, NXdlPerWave, 1>{}([&](auto n0) {
+                    const float scale_b =
+                        p_scale_b[clamped_scale_n_offset(n0 * NWave * NPerXdl) * PerTokenQuant];
+                    static_for<0, MXdlPerWave, 1>{}([&](auto m0) { // MXDLPerWave
+                        static_for<0, M2, 1>{}([&](auto m2) {      // m_inst_num_groups_per_blk
+                            const index_t m_pos = block_m_id * MPerBlock + m0 * M1 * M2 * M3 * M4 +
+                                                  m1 * M2 * M3 * M4 + m2 * M3 * M4 + m3 * M4;
+                            if constexpr(PerTokenQuant)
+                            {
+                                scale_token_ids =
+                                    *c_style_pointer_cast<const vector_type<int32_t, M4>*>(
+                                        p_sorted_token_ids + m_pos);
+                            }
+                            if constexpr(MulRoutedWeight)
+                            {
+                                topk_weights = *c_style_pointer_cast<const vector_type<float, M4>*>(
+                                    p_ds_grid[I2] + m_pos);
+                            }
+                            static_for<0, M4, 1>{}([&](auto m4) { // m_inst_group_size
+                                float scale_a = [&]() {
+                                    if constexpr(PerTokenQuant)
+                                    {
+                                        index_t fused_token =
+                                            scale_token_ids.template AsType<index_t>()[m4];
+                                        const index_t token_offset = fused_token & 0xffffff;
+                                        return token_offset < problem.NumTokens
+                                                   ? p_sorted_weights_0[IsInputGemm
+                                                                            ? token_offset
+                                                                            : token_offset *
+                                                                                      problem.TopK +
+                                                                                  (fused_token >>
+                                                                                   24)]
+                                                   : 0.0;
+                                    }
+                                    else
+                                    {
+                                        return p_sorted_weights_0[0];
+                                    }
+                                }();
+                                constexpr index_t c_offset =
+                                    blockwise_gemm_pipeline.GetCThreadDesc().CalculateOffset(
+                                        make_tuple(m0, n0, m2 * M4 + m4));
+                                constexpr auto cidx = Number<c_offset>{};
+                                if constexpr(IsInputGemm) // gu fusion
                                 {
-                                    index_t fused_token =
-                                        scale_token_ids.template AsType<index_t>()[m4];
-                                    const index_t token_offset = fused_token & 0xffffff;
-                                    return token_offset < problem.NumTokens
-                                               ? p_sorted_weights_0[IsInputGemm
-                                                                        ? token_offset
-                                                                        : token_offset *
-                                                                                  problem.TopK +
-                                                                              (fused_token >> 24)]
-                                               : 0.0;
+                                    if constexpr(ActivationOperation == Activation::silu_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        if constexpr(RuntimeSwigluLimit)
+                                            clamp_gate_up(gate, up, problem.SwigluLimit);
+                                        tensor_operation::element_wise::Silu{}(gate, gate);
+                                        c_thread_buf_fp32(cidx) = gate * up;
+                                    }
+                                    else if(ActivationOperation == Activation::gelu_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        tensor_operation::element_wise::Gelu{}(gate, gate);
+                                        c_thread_buf_fp32(cidx) = gate * up;
+                                    }
+                                    else if(ActivationOperation == Activation::gelu_tanh_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        gate                    = fast_gelu_tanh(gate);
+                                        c_thread_buf_fp32(cidx) = gate * up;
+                                    }
+                                    else if constexpr(ActivationOperation ==
+                                                      Activation::swiglustep_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        c_thread_buf_fp32(cidx) =
+                                            apply_swiglustep_activation(gate, up);
+                                    }
+                                    else if constexpr(ActivationOperation ==
+                                                      Activation::swiglu_oai_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        c_thread_buf_fp32(cidx) = apply_swiglu_oai_activation(
+                                            gate,
+                                            up,
+                                            RuntimeSwigluLimit ? problem.SwigluLimit
+                                                               : kSwiGluOaiLimit);
+                                    }
+                                    else if constexpr(ActivationOperation == Activation::relu2)
+                                    {
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                        }
+                                        gate                    = math::max(gate, 0.0f);
+                                        c_thread_buf_fp32(cidx) = gate * gate;
+                                    }
                                 }
                                 else
                                 {
-                                    return p_sorted_weights_0[0];
-                                }
-                            }();
-                            constexpr index_t c_offset =
-                                blockwise_gemm_pipeline.GetCThreadDesc().CalculateOffset(
-                                    make_tuple(m0, n0, m2 * M4 + m4));
-                            constexpr auto cidx = Number<c_offset>{};
-                            if constexpr(IsInputGemm) // gu fusion
-                            {
-                                if constexpr(ActivationOperation == Activation::silu_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    if constexpr(RuntimeSwigluLimit)
-                                        clamp_gate_up(gate, up, problem.SwigluLimit);
-                                    tensor_operation::element_wise::Silu{}(gate, gate);
-                                    c_thread_buf_fp32(cidx) = gate * up;
-                                }
-                                else if(ActivationOperation == Activation::gelu_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    tensor_operation::element_wise::Gelu{}(gate, gate);
-                                    c_thread_buf_fp32(cidx) = gate * up;
-                                }
-                                else if(ActivationOperation == Activation::gelu_tanh_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    gate                    = fast_gelu_tanh(gate);
-                                    c_thread_buf_fp32(cidx) = gate * up;
-                                }
-                                else if constexpr(ActivationOperation ==
-                                                  Activation::swiglustep_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    c_thread_buf_fp32(cidx) = apply_swiglustep_activation(gate, up);
-                                }
-                                else if constexpr(ActivationOperation ==
-                                                  Activation::swiglu_oai_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    c_thread_buf_fp32(cidx) = apply_swiglu_oai_activation(
-                                        gate,
-                                        up,
-                                        RuntimeSwigluLimit ? problem.SwigluLimit : kSwiGluOaiLimit);
-                                }
-                                else if constexpr(ActivationOperation == Activation::relu2)
-                                {
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                    }
-                                    gate                    = math::max(gate, 0.0f);
-                                    c_thread_buf_fp32(cidx) = gate * gate;
-                                }
-                            }
-                            else
-                            {
-                                c_thread_buf_fp32(cidx) = scale_a * scale_b * c_thread_buf[cidx];
-                                if constexpr(MulRoutedWeight)
-                                {
                                     c_thread_buf_fp32(cidx) =
-                                        c_thread_buf_fp32(cidx) *
-                                        topk_weights.template AsType<float>()[m4];
+                                        scale_a * scale_b * c_thread_buf[cidx];
+                                    if constexpr(MulRoutedWeight)
+                                    {
+                                        c_thread_buf_fp32(cidx) =
+                                            c_thread_buf_fp32(cidx) *
+                                            topk_weights.template AsType<float>()[m4];
+                                    }
                                 }
-                            }
+                            });
                         });
                     });
                 });
-            });
+            }
         }
-        else
+        if(!use_scales)
         {
             vector_type<float, M4> topk_weights; // for gemm2 only
             static_for<0, NXdlPerWave, 1>{}([&](auto n0) {
@@ -2284,208 +2297,221 @@ struct GridwiseMoeGemm : public GridwiseGemm_xdl_cshuffle_base<
         const index_t m1 = get_warp_local_1d_id() / NWave;
         const index_t m3 = threadIdx.x % get_warp_size() / MPerXdl;
 
-        if(HasScales && p_sorted_weights_0 != nullptr && p_scale_b != nullptr)
+        const bool use_scales = HasScales && p_sorted_weights_0 != nullptr && p_scale_b != nullptr;
+        if constexpr(HasScales)
         {
-            if constexpr(PerTokenQuant)
+            if(use_scales)
             {
-                constexpr index_t scale_stride = (IsInputGemm ? 2 : 1);
-                thread_scale_n_begin           = block_n_id * NPerBlock +
-                                       get_warp_local_1d_id() % NWave * NPerXdl +
-                                       threadIdx.x % NPerXdl;
-                p_scale_b += expert_id * problem.N * scale_stride + thread_scale_n_begin;
-            }
-            else
-            {
-                p_scale_b += expert_id;
-            }
+                if constexpr(PerTokenQuant)
+                {
+                    constexpr index_t scale_stride = (IsInputGemm ? 2 : 1);
+                    thread_scale_n_begin           = block_n_id * NPerBlock +
+                                           get_warp_local_1d_id() % NWave * NPerXdl +
+                                           threadIdx.x % NPerXdl;
+                    p_scale_b += expert_id * problem.N * scale_stride + thread_scale_n_begin;
+                }
+                else
+                {
+                    p_scale_b += expert_id;
+                }
 
-            vector_type<int32_t, M4> scale_token_ids;
-            vector_type<float, M4> topk_weights;
-            static_for<0, NXdlPerWave, 1>{}([&](auto n0) {
-                const float scale_b =
-                    p_scale_b[clamped_scale_n_offset(n0 * NWave * NPerXdl) * PerTokenQuant];
-                static_for<0, MXdlPerWave, 1>{}([&](auto m0) { // MXDLPerWave
-                    static_for<0, M2, 1>{}([&](auto m2) {      // m_inst_num_groups_per_blk
-                        const index_t m_pos = block_m_id * MPerBlock + m0 * M1 * M2 * M3 * M4 +
-                                              m1 * M2 * M3 * M4 + m2 * M3 * M4 + m3 * M4;
-                        if constexpr(PerTokenQuant)
-                        {
-                            scale_token_ids =
-                                *c_style_pointer_cast<const vector_type<int32_t, M4>*>(
-                                    p_sorted_token_ids + m_pos);
-                        }
-                        if constexpr(MulRoutedWeight)
-                        {
-                            topk_weights = *c_style_pointer_cast<const vector_type<float, M4>*>(
-                                p_ds_grid[I2] + m_pos);
-                        }
-                        static_for<0, M4, 1>{}([&](auto m4) { // m_inst_group_size
-                            float scale_a = [&]() {
-                                if constexpr(PerTokenQuant)
+                vector_type<int32_t, M4> scale_token_ids;
+                vector_type<float, M4> topk_weights;
+                static_for<0, NXdlPerWave, 1>{}([&](auto n0) {
+                    const float scale_b =
+                        p_scale_b[clamped_scale_n_offset(n0 * NWave * NPerXdl) * PerTokenQuant];
+                    static_for<0, MXdlPerWave, 1>{}([&](auto m0) { // MXDLPerWave
+                        static_for<0, M2, 1>{}([&](auto m2) {      // m_inst_num_groups_per_blk
+                            const index_t m_pos = block_m_id * MPerBlock + m0 * M1 * M2 * M3 * M4 +
+                                                  m1 * M2 * M3 * M4 + m2 * M3 * M4 + m3 * M4;
+                            if constexpr(PerTokenQuant)
+                            {
+                                scale_token_ids =
+                                    *c_style_pointer_cast<const vector_type<int32_t, M4>*>(
+                                        p_sorted_token_ids + m_pos);
+                            }
+                            if constexpr(MulRoutedWeight)
+                            {
+                                topk_weights = *c_style_pointer_cast<const vector_type<float, M4>*>(
+                                    p_ds_grid[I2] + m_pos);
+                            }
+                            static_for<0, M4, 1>{}([&](auto m4) { // m_inst_group_size
+                                float scale_a = [&]() {
+                                    if constexpr(PerTokenQuant)
+                                    {
+                                        index_t fused_token =
+                                            scale_token_ids.template AsType<index_t>()[m4];
+                                        const index_t token_offset = fused_token & 0xffffff;
+                                        return token_offset < problem.NumTokens
+                                                   ? p_sorted_weights_0[IsInputGemm
+                                                                            ? token_offset
+                                                                            : token_offset *
+                                                                                      problem.TopK +
+                                                                                  (fused_token >>
+                                                                                   24)]
+                                                   : 0.0;
+                                    }
+                                    else
+                                    {
+                                        return p_sorted_weights_0[0];
+                                    }
+                                }();
+                                constexpr index_t c_offset =
+                                    blockwise_gemm_pipeline.GetCThreadDesc().CalculateOffset(
+                                        make_tuple(m0, n0, m2 * M4 + m4));
+                                constexpr auto cidx = Number<c_offset>{};
+                                if constexpr(IsInputGemm) // gu fusion
                                 {
-                                    index_t fused_token =
-                                        scale_token_ids.template AsType<index_t>()[m4];
-                                    const index_t token_offset = fused_token & 0xffffff;
-                                    return token_offset < problem.NumTokens
-                                               ? p_sorted_weights_0[IsInputGemm
-                                                                        ? token_offset
-                                                                        : token_offset *
-                                                                                  problem.TopK +
-                                                                              (fused_token >> 24)]
-                                               : 0.0;
+                                    if constexpr(ActivationOperation == Activation::silu_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        if constexpr(RuntimeSwigluLimit)
+                                            clamp_gate_up(gate, up, problem.SwigluLimit);
+                                        tensor_operation::element_wise::Silu{}(gate, gate);
+                                        c_thread_buf_fp32(cidx) = gate * up;
+                                    }
+                                    else if(ActivationOperation == Activation::gelu_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        tensor_operation::element_wise::Gelu{}(gate, gate);
+                                        c_thread_buf_fp32(cidx) = gate * up;
+                                    }
+                                    else if(ActivationOperation == Activation::gelu_tanh_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        gate                    = fast_gelu_tanh(gate);
+                                        c_thread_buf_fp32(cidx) = gate * up;
+                                    }
+                                    else if constexpr(ActivationOperation ==
+                                                      Activation::swiglustep_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        c_thread_buf_fp32(cidx) =
+                                            apply_swiglustep_activation(gate, up);
+                                    }
+                                    else if constexpr(ActivationOperation ==
+                                                      Activation::swiglu_oai_and_mul)
+                                    {
+                                        const float scale_up =
+                                            p_scale_b[(clamped_scale_n_offset(n0 * NWave *
+                                                                              NPerXdl) +
+                                                       problem.N) *
+                                                      PerTokenQuant];
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        float up   = scale_a * scale_up * c_thread_buf_up[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                            up   = up * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                            up *= 16;
+                                        }
+                                        c_thread_buf_fp32(cidx) = apply_swiglu_oai_activation(
+                                            gate,
+                                            up,
+                                            RuntimeSwigluLimit ? problem.SwigluLimit
+                                                               : kSwiGluOaiLimit);
+                                    }
+                                    else if constexpr(ActivationOperation == Activation::relu2)
+                                    {
+                                        float gate = scale_a * scale_b * c_thread_buf[cidx];
+                                        if constexpr(MulRoutedWeight)
+                                        {
+                                            gate = gate * topk_weights.template AsType<float>()[m4];
+                                        }
+                                        if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
+                                        {
+                                            gate *= 16;
+                                        }
+                                        gate                    = math::max(gate, 0.0f);
+                                        c_thread_buf_fp32(cidx) = gate * gate;
+                                    }
                                 }
                                 else
                                 {
-                                    return p_sorted_weights_0[0];
-                                }
-                            }();
-                            constexpr index_t c_offset =
-                                blockwise_gemm_pipeline.GetCThreadDesc().CalculateOffset(
-                                    make_tuple(m0, n0, m2 * M4 + m4));
-                            constexpr auto cidx = Number<c_offset>{};
-                            if constexpr(IsInputGemm) // gu fusion
-                            {
-                                if constexpr(ActivationOperation == Activation::silu_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    if constexpr(RuntimeSwigluLimit)
-                                        clamp_gate_up(gate, up, problem.SwigluLimit);
-                                    tensor_operation::element_wise::Silu{}(gate, gate);
-                                    c_thread_buf_fp32(cidx) = gate * up;
-                                }
-                                else if(ActivationOperation == Activation::gelu_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    tensor_operation::element_wise::Gelu{}(gate, gate);
-                                    c_thread_buf_fp32(cidx) = gate * up;
-                                }
-                                else if(ActivationOperation == Activation::gelu_tanh_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    gate                    = fast_gelu_tanh(gate);
-                                    c_thread_buf_fp32(cidx) = gate * up;
-                                }
-                                else if constexpr(ActivationOperation ==
-                                                  Activation::swiglustep_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    c_thread_buf_fp32(cidx) = apply_swiglustep_activation(gate, up);
-                                }
-                                else if constexpr(ActivationOperation ==
-                                                  Activation::swiglu_oai_and_mul)
-                                {
-                                    const float scale_up =
-                                        p_scale_b[(clamped_scale_n_offset(n0 * NWave * NPerXdl) +
-                                                   problem.N) *
-                                                  PerTokenQuant];
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    float up   = scale_a * scale_up * c_thread_buf_up[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                        up   = up * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                        up *= 16;
-                                    }
-                                    c_thread_buf_fp32(cidx) = apply_swiglu_oai_activation(
-                                        gate,
-                                        up,
-                                        RuntimeSwigluLimit ? problem.SwigluLimit : kSwiGluOaiLimit);
-                                }
-                                else if constexpr(ActivationOperation == Activation::relu2)
-                                {
-                                    float gate = scale_a * scale_b * c_thread_buf[cidx];
-                                    if constexpr(MulRoutedWeight)
-                                    {
-                                        gate = gate * topk_weights.template AsType<float>()[m4];
-                                    }
-                                    if constexpr(is_same_v<remove_cvref_t<BDataType>, pk_i4_t>)
-                                    {
-                                        gate *= 16;
-                                    }
-                                    gate                    = math::max(gate, 0.0f);
-                                    c_thread_buf_fp32(cidx) = gate * gate;
-                                }
-                            }
-                            else
-                            {
-                                c_thread_buf_fp32(cidx) = scale_a * scale_b * c_thread_buf[cidx];
-                                if constexpr(MulRoutedWeight)
-                                {
                                     c_thread_buf_fp32(cidx) =
-                                        c_thread_buf_fp32(cidx) *
-                                        topk_weights.template AsType<float>()[m4];
+                                        scale_a * scale_b * c_thread_buf[cidx];
+                                    if constexpr(MulRoutedWeight)
+                                    {
+                                        c_thread_buf_fp32(cidx) =
+                                            c_thread_buf_fp32(cidx) *
+                                            topk_weights.template AsType<float>()[m4];
+                                    }
                                 }
-                            }
+                            });
                         });
                     });
                 });
-            });
+            }
         }
-        else
+        if(!use_scales)
         {
             vector_type<float, M4> topk_weights; // for gemm2 only
             static_for<0, NXdlPerWave, 1>{}([&](auto n0) {
