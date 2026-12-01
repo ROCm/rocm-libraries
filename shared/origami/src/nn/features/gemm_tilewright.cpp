@@ -283,8 +283,7 @@ void build_interaction(const problem_t& p,
           static_cast<std::size_t>(mi_m),
           static_cast<std::size_t>(mi_n),
           static_cast<std::size_t>(mi_k),
-          p.mi_dtype)) /
-      std::max(hw.parallel_mi_cu, 1.0);
+          p.mi_dtype));
   const double n_mi = std::ceil(mt_m / mi_m) * std::ceil(mt_n / mi_n) * std::ceil(mt_k / mi_k);
   const double L_MT = n_mi * L_MI;
   const double ai_tile =
