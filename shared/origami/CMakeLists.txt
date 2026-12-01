@@ -96,6 +96,47 @@ target_sources(
 
 target_link_libraries(origami PRIVATE hip::host)
 
+# Windows VERSIONINFO for the shipped origami DLL and test binary. Each binary is stamped where it
+# is created, and the check at the end of this file fails configure, on every platform, if a DLL/EXE
+# target here has no version resource. The sparse checkout for the Python install in README.md
+# includes the shared module; checkouts without it, such as an sdist, skip version resources.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/modules/rocm_libraries_version_resource.cmake"
+        OPTIONAL RESULT_VARIABLE _origami_version_resource_module)
+if(NOT _origami_version_resource_module AND WIN32)
+    message(WARNING "Origami: cmake/modules/rocm_libraries_version_resource.cmake is not in this checkout; "
+                    "origami.dll will be built without a version resource. Add cmake/modules to a sparse "
+                    "checkout to embed it.")
+endif()
+set(ORIGAMI_VERSION_COMMIT_ID "unknown")
+if(WIN32 AND GIT)
+    execute_process(
+        COMMAND "${GIT}" rev-parse HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _origami_git_commit_id
+        RESULT_VARIABLE _origami_git_result
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(_origami_git_result EQUAL 0 AND _origami_git_commit_id)
+        set(ORIGAMI_VERSION_COMMIT_ID "${_origami_git_commit_id}")
+    endif()
+endif()
+
+# Stamp TARGET with origami's version resource. Does nothing without the shared module, or for a
+# static library, which has no PE image of its own.
+function(origami_add_version_resource TARGET DESCRIPTION)
+    get_target_property(type ${TARGET} TYPE)
+    if(NOT _origami_version_resource_module OR type STREQUAL "STATIC_LIBRARY")
+        return()
+    endif()
+    rocm_libraries_add_version_resource(${TARGET} "${TARGET}" "${DESCRIPTION}"
+        VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}"
+        PRODUCT_NAME "AMD ROCm Origami ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR} (${PROJECT_VERSION_TWEAK})"
+        COMMENTS "Git commit: ${ORIGAMI_VERSION_COMMIT_ID}")
+endfunction()
+
+origami_add_version_resource(origami
+    "AMD Origami - Analytical GEMM Kernel Configuration Selection Library for GPU Computing")
+
 if(ORIGAMI_ENABLE_PYTHON)
     add_subdirectory(python)
 endif()
@@ -166,48 +207,9 @@ if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
     rocm_install(TARGETS origami-tests COMPONENT tests)
 endif()
 
-# Windows VERSIONINFO for the shipped origami DLL and test binary. The check below
-# fails configure, on every platform, if a DLL/EXE target here has no version resource.
-# The sparse checkout for the Python install in README.md includes the shared module.
-# Checkouts without it, such as an sdist, skip version resources.
-include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/modules/rocm_libraries_version_resource.cmake"
-        OPTIONAL RESULT_VARIABLE _origami_version_resource_module)
-if(NOT _origami_version_resource_module AND WIN32)
-    message(WARNING "Origami: cmake/modules/rocm_libraries_version_resource.cmake is not in this checkout; "
-                    "origami.dll will be built without a version resource. Add cmake/modules to a sparse "
-                    "checkout to embed it.")
-elseif(_origami_version_resource_module)
-    set(ORIGAMI_VERSION_COMMIT_ID "unknown")
-    if(WIN32 AND GIT)
-        execute_process(
-            COMMAND "${GIT}" rev-parse HEAD
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            OUTPUT_VARIABLE _origami_git_commit_id
-            RESULT_VARIABLE _origami_git_result
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET)
-        if(_origami_git_result EQUAL 0 AND _origami_git_commit_id)
-            set(ORIGAMI_VERSION_COMMIT_ID "${_origami_git_commit_id}")
-        endif()
-    endif()
-    set(_origami_version "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
-    set(_origami_product_name
-        "AMD ROCm Origami ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR} (${PROJECT_VERSION_TWEAK})")
-    get_target_property(_origami_type origami TYPE)
-    if(_origami_type STREQUAL "SHARED_LIBRARY")
-        rocm_libraries_add_version_resource(origami "origami"
-            "AMD Origami - Analytical GEMM Kernel Configuration Selection Library for GPU Computing"
-            VERSION "${_origami_version}"
-            PRODUCT_NAME "${_origami_product_name}"
-            COMMENTS "Git commit: ${ORIGAMI_VERSION_COMMIT_ID}")
-    endif()
-    if(TARGET origami-tests)
-        rocm_libraries_add_version_resource(origami-tests "origami-tests" "AMD Origami Tests"
-            VERSION "${_origami_version}"
-            PRODUCT_NAME "${_origami_product_name}"
-            COMMENTS "Git commit: ${ORIGAMI_VERSION_COMMIT_ID}")
-    endif()
-    # The Python extension installs as a Python package, not to bin/.
+# Every DLL/EXE target defined here needs origami_add_version_resource where it is created. The
+# Python extension is excluded because it installs as a Python package, not to bin/.
+if(_origami_version_resource_module)
     rocm_libraries_check_version_resources(
         DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         EXCLUDE _pyorigami)

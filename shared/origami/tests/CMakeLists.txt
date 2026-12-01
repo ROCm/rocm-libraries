@@ -15,6 +15,7 @@ if(NOT Catch2_FOUND)
 endif()
 
 add_executable(origami-tests)
+origami_add_version_resource(origami-tests "AMD Origami Tests")
 
 target_sources(
     origami-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test_attention.cpp"
