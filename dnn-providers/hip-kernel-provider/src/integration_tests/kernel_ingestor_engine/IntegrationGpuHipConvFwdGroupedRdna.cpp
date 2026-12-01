@@ -31,11 +31,13 @@
 // Each case pins the engine, builds one grouped conv-forward graph (2 to 15 input channels per
 // group, fewer than 16 output channels per group) and checks it against the CPU reference graph
 // executor. The cases cover every built input-channel count per group, every dtype x layout,
-// output channels per group a multiple of the input count (one, two, three and seven chunks),
-// 1-D (rank 3, and as H = 1), 2-D and 3-D, stride, padding, asymmetric padding, dilation,
-// non-square, pointwise and 5x5 / 7x7 filters, a group count below the groups a workgroup covers,
-// weights that do not fit the fast path's groups per workgroup in LDS (fewer groups per
-// workgroup), and several workgroups per group. Depthwise graphs, 16 or more channels per group,
+// output channels per group a multiple of the input count (one, two, three, four and seven
+// chunks), 1-D (rank 3, and as H = 1), 2-D and 3-D, stride, padding, asymmetric padding,
+// dilation, non-square, pointwise and 5x5 / 7x7 filters, a single group, a group count below the
+// groups a workgroup covers, the 16-bit channels-last builds of 5 to 7 channels per group (whose
+// store carries a compiler workaround), weights that do not fit the fast path's groups per
+// workgroup in LDS (fewer groups per workgroup), and several workgroups per group. Depthwise
+// graphs, 16 or more channels per group,
 // output channels per group that are not a multiple of the input count, and weights beyond LDS
 // must be declined.
 
@@ -199,16 +201,20 @@ const std::vector<ConvCase>& cases()
         {"F16NchwCg2Chunks7",      F16, false, 1,   8,  56,  4, {9, 9},       {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F16NchwCg3Dil2",         F16, false, 1,  12,  12,  4, {17, 17},     {3, 3},    {2, 2},    {2, 2},    {1, 1},    {2, 2}},
         {"F16NhwcCg3S2",           F16, true,  2,  30,  30, 10, {15, 13},     {3, 3},    {1, 1},    {1, 1},    {2, 2},    {1, 1}},
+        {"F32NchwCg3OneGroup",     F32, false, 1,   3,  12,  1, {16, 16},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F16NhwcCg3OneGroupS2",   F16, true,  2,   3,  12,  1, {17, 17},     {3, 3},    {1, 1},    {1, 1},    {2, 2},    {1, 1}},
         {"Bf16NchwCg4",            BF16, false, 1, 32,  32,  8, {14, 14},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"Bf16NhwcCg4Chunks2",     BF16, true, 1,  16,  32,  4, {11, 11},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F32NchwCg4N8",           F32, false, 8,  32,  32,  8, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F32NchwCg5Asym",         F32, false, 1,  20,  20,  4, {10, 20},     {1, 5},    {0, 2},    {0, 1},    {1, 2},    {1, 1}},
         {"F32NchwCg5Chunks3",      F32, false, 1,  10,  30,  2, {8, 8},       {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F32NhwcCg5K5x5",         F32, true,  1,  30,  30,  6, {12, 12},     {5, 5},    {2, 2},    {2, 2},    {1, 1},    {1, 1}},
+        {"F16NhwcCg5",             F16, true,  2,  20,  20,  4, {11, 13},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F16NchwCg6Conv1dNcl",    F16, false, 2,  12,  12,  2, {300},        {7},       {3},       {3},       {2},       {1}},
         {"F16NhwcCg6Conv1dH1",     F16, true,  1,  24,  24,  4, {1, 200},     {1, 5},    {0, 2},    {0, 2},    {1, 1},    {1, 1}},
         {"Bf16NchwCg7Conv3d",      BF16, false, 1, 14,  14,  2, {5, 9, 9},    {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}},
         {"Bf16NdhwcCg7Conv3dS2",   BF16, true, 1,  28,  28,  4, {6, 9, 11},   {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {2, 2, 2}, {1, 1, 1}},
+        {"F16NhwcCg7Chunks2",      F16, true,  1,  14,  28,  2, {10, 12},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F32NchwCg8",             F32, false, 2,  64,  64,  8, {14, 14},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F32NhwcCg8Groups3",      F32, true,  1,  24,  24,  3, {16, 16},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F16NhwcCg8Groups32S2",   F16, true,  1, 256, 256, 32, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {2, 2},    {1, 1}},

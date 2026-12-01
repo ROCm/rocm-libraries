@@ -253,6 +253,8 @@ TEST(TestHipConvFwdGroupedRdnaGraphMatcher, AcceptsEveryServedShape)
     EXPECT_TRUE(matches(bfloat));
     EXPECT_TRUE(matches(threeD(GraphSpec{})));
     EXPECT_TRUE(matches(threeD(nhwc)));
+    EXPECT_TRUE(matches(channels(GraphSpec{}, 3, 12, 1)))
+        << "one group, 3 input and 12 output channels";
 
     // Rank 3 (NCL / NLC), the 1-D form some frontends send instead of H = 1.
     GraphSpec rank3;
@@ -272,7 +274,7 @@ TEST(TestHipConvFwdGroupedRdnaGraphMatcher, RefusesWhatTheKernelCannotServe)
     EXPECT_FALSE(matches(channels(GraphSpec{}, 8, 8, 8))) << "depthwise";
     EXPECT_FALSE(matches(channels(GraphSpec{}, 8, 16, 8))) << "one input channel per group";
     EXPECT_FALSE(matches(channels(GraphSpec{}, 32, 32, 2))) << "16 channels per group";
-    EXPECT_FALSE(matches(channels(GraphSpec{}, 32, 32, 1))) << "no groups";
+    EXPECT_FALSE(matches(channels(GraphSpec{}, 32, 32, 1))) << "32 channels in one group";
     EXPECT_FALSE(matches(channels(GraphSpec{}, 32, 48, 4)))
         << "12 output channels per group on 8 input channels";
     EXPECT_FALSE(matches(channels(GraphSpec{}, 32, 64, 4))) << "16 output channels per group";

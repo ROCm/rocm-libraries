@@ -45,9 +45,10 @@
  *
  * The engine serves a graph of exactly one conv-forward node on the gfx11 and gfx12 RDNA targets
  * whose groups are narrow: 2 to 15 input channels per group and fewer than 16 output channels per
- * group, a multiple of the input count. These are the grouped convolutions
+ * group, a multiple of the input count. These are the convolutions
  * `hip_conv_fwd_fma_igemm_rdna` declines (fewer than 16 output channels per group) other than
- * depthwise ones (one input channel per group). 1-D, 2-D and 3-D, packed NC[D][H]W or N[D][H]WC,
+ * depthwise ones (one input channel per group), a single group included (2 to 15 input
+ * channels, such as an RGB stem with few outputs). 1-D, 2-D and 3-D, packed NC[D][H]W or N[D][H]WC,
  * FLOAT / HALF / BFLOAT16, any stride, dilation and padding, fp32 compute.
  *
  * kernels/ConvFwdGrouped.cpp is a direct kernel: each thread computes one output position x one
