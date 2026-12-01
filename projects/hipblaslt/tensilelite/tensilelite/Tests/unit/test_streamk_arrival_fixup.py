@@ -239,7 +239,8 @@ def test_internal_args_support_state_emits_the_flag_only_when_set(capability, fi
 
 _HYBRID_SPLIT_CONFIG = os.path.join(os.path.dirname(__file__), os.pardir, "common", "streamk",
                                     "gfx950", "sk_hybrid_dynamic_split.yaml")
-_DYNAMIC_CAPABILITIES = ("SupportStreamKArrivalFixup", "SupportStreamKDynamicUnevenParts")
+_DYNAMIC_CAPABILITIES = ("SupportStreamKArrivalFixup", "SupportStreamKDynamicUnevenParts",
+                         "SupportStreamKDynamicParallel")
 
 
 def test_already_derived_solution_derives_the_dynamic_capabilities(gfx950_iim, assembler):

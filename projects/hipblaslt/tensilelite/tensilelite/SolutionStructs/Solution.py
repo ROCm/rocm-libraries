@@ -587,7 +587,7 @@ def _supportStreamKDynamicParallel(state):
               and not isCustomKernelConfig(state)
               and usesStreamKDynamicParallel(state.get("DebugStreamK", 0),
                                              state.get("StreamKAtomic", 0),
-                                             state.get("_PrefetchAcrossPersistentEnabled", False)))
+                                             _prefetchAcrossPersistentEnabled(state)))
 
 
 def _supportOccupancyProbe(state):
@@ -2773,12 +2773,14 @@ class Solution(collections.abc.Mapping):
   @staticmethod
   def assignStreamKDynamicSupportParams(state, isaInfoMap):
     """Fully derived like SupportStreamKPerTileExtraIters: only the generator knows
-    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange)."""
+    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange,
+    StreamKHybrid.usesDynamicParallel)."""
     isa = tuple(state["ISA"])
     support = state["InternalSupportParams"]
     support["SupportStreamKArrivalFixup"] = \
         _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
     support["SupportStreamKDynamicUnevenParts"] = _supportStreamKDynamicUnevenParts(state)
+    support["SupportStreamKDynamicParallel"] = _supportStreamKDynamicParallel(state)
 
   ########################################
   # OutputPeerD feasibility: what a solution with a second D store must not use
@@ -9035,9 +9037,6 @@ class Solution(collections.abc.Mapping):
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
-    # Same for the dynamic parallel reduction (StreamKHybrid.usesDynamicParallel).
-    state["InternalSupportParams"]["SupportStreamKDynamicParallel"] = \
-        _supportStreamKDynamicParallel(state)
     state["AssignedDerivedParameters"] = True
 
     # Set E
