@@ -845,12 +845,12 @@ TEST(GPU_HipdnnShimConvMixedTypeApi_I8, Int8InputMatchesCpuReference)
     ASSERT_NO_FATAL_FAILURE(RunInt8Case<float>("int8-in-float-out"));
 }
 
-// One call per check the forwarded path makes before building a graph. Forwarding only, since
-// natively several of these problems are malformed or crash. The reason is checked, not just
-// the status, because a hipDNN decline for lack of an engine would hide a missing check. The
-// data-type check has no case: no type the public API can describe reaches it.
-// hipdnn_shim_conv_gaps.cpp runs the alpha/beta, grouped, transposed and rank problems in both
-// modes.
+// One call per check the forwarded path makes before building a graph, plus one decline by the
+// MIOpen provider (a non-packed grouped tensor). Forwarding only, since natively several of
+// these problems are malformed or crash. The reason is checked, not just the status, because a
+// hipDNN decline for lack of an engine would hide a missing check. The data-type check has no
+// case: no type the public API can describe reaches it. hipdnn_shim_conv_gaps.cpp runs the
+// alpha/beta, grouped, transposed and rank problems in both modes.
 TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason)
 {
     if(!ForwardingEnabled())
@@ -863,8 +863,8 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
         ExpectForwardedDecline(result, reason);
     };
 
-    // The declines happen before any hipDNN object is built, so no workspace is needed to
-    // reach them.
+    // The wrapper's declines happen before any hipDNN object is built, so no workspace is needed
+    // to reach them.
     auto forward = [&](const float* alpha,
                        const float* beta,
                        tensor<float>& in,

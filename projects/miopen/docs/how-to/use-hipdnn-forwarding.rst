@@ -186,8 +186,6 @@ What changes when a call is forwarded
 * **Some calls are declined.** MIOpen doesn't pass these calls to hipDNN, so they fail:
 
   * grouped convolution whose channel counts don't fit the group count
-  * backward data and backward weights of a grouped convolution on tensors that aren't tightly
-    packed
   * vectorized tensor layouts
   * tensors with a cast type (``miopenSetTensorCastType``)
   * dimensions or strides above ``INT_MAX``. This is a current limit: MIOpen has no public 64-bit
@@ -201,6 +199,9 @@ What changes when a call is forwarded
 
   ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
   other than 1, ``alpha2`` other than 0, and any activation other than ReLU.
+
+  A grouped convolution on tensors that aren't tightly packed also fails. The call reaches hipDNN,
+  and the MIOpen provider declines it.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
 * **Workspace.** If the workspace you pass is too small for hipDNN, MIOpen allocates its own with
   ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator

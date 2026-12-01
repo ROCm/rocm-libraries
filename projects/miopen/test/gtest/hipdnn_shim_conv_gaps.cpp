@@ -1,10 +1,10 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Problems MIOpen serves in every direction. Grouped, depthwise and transposed convolution must be
-// served in both modes. The alpha/beta test is a gap and records what each mode did, as one
-// known-divergence entry in the parity run. The rank test checks that both modes decline what
-// MIOpen cannot run.
+// Grouped, depthwise and transposed convolution must be served in both modes, in every direction.
+// The alpha/beta test is a gap and records what each mode did, as one known-divergence entry in
+// the parity run. The rank test covers calls MIOpen cannot run: a mode may decline them, and a
+// served result must match the CPU reference.
 //
 // Every call runs Find first, because natively grouped, depthwise and transposed calls fail
 // without it. Find's status is not asserted: Find is never forwarded, and for some of these

@@ -781,6 +781,7 @@ MIOPEN_EXPORT miopenStatus_t miopenSetTensorCastType(miopenTensorDescriptor_t te
  *  @param tensorDesc Tensor descriptor type (input)
  *  @param isSet      True when a cast type is set (output)
  *  @param cast_type  The cast type, left unchanged when none is set (output)
+ *  @return           miopenStatus_t
  */
 MIOPEN_EXPORT miopenStatus_t miopenGetTensorCastType(miopenTensorDescriptor_t tensorDesc,
                                                      bool* isSet,
