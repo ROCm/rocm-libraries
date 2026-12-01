@@ -235,9 +235,9 @@ else()
 endif()
 list(APPEND FMHA_BWD_PRIVATE_COMPILE_OPTIONS -fgpu-flush-denormals-to-zero)
 
-# The gfx1250 cluster entries of the split-KV decode instances take the arguments their
-# prologue reads first as leading scalars (FmhaFwdSplitKVKernel::PreloadKargs): preload
-# them into SGPRs. Kernel entries whose first argument is a struct are not affected.
+# The gfx1250 entries of the split-KV decode instances that combine in the kernel take the
+# arguments their prologue reads first as leading scalars (FmhaFwdSplitKVKernel::PreloadKargs):
+# preload them into SGPRs. Kernel entries whose first argument is a struct are not affected.
 if("gfx1250" IN_LIST INST_TARGETS)
   check_cxx_compiler_flag("-mllvm -amdgpu-kernarg-preload-count=15" HAS_KERNARG_PRELOAD_COUNT)
   if(HAS_KERNARG_PRELOAD_COUNT)

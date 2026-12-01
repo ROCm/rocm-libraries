@@ -1178,11 +1178,12 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                       p_drop,
                                                       num_splits);
         // The fp8bf16 d128 decode instances combine up to a cluster of splits themselves
-        // (FmhaFwdSplitKVKernel::ClusterCombine), so they take no more splits than a cluster
+        // (FmhaFwdSplitKVKernel::kClusterCombine), so they take no more splits than a cluster
         // holds, a power of two. With S the splits of a 256-workgroup grid, the paged instances
         // take:
         // - up to S tiles: a split a tile from four tiles on (fewer run faster as one split,
-        //   which writes the output itself), rounded up to a power of two;
+        //   which writes the output itself), rounded up to a power of two (the splits past
+        //   the last tile are empty);
         // - up to 2 S tiles: S / 2 splits, and beyond S splits. Splits of three tiles and more
         //   run every warp on tiles of its own, which is the faster the fewer tiles a warp has;
         // - 512 workgroups while a split has 10 to 72 tiles (longer splits are bound by
@@ -2938,7 +2939,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 diff_result = same ? "same" : "differ";
                 // The paged and the linear instances take different pipelines. Both round P to
                 // fp8, the paged one against the row max of a share of the keys (its warps run
-                // tiles of their own on long ranges), so the two outputs differ by that
+                // tiles of their own from three tiles on), so the two outputs differ by that
                 // rounding: a small part of the largest output, where keys read from a wrong
                 // page would change it whole.
                 if(!same)

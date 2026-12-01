@@ -826,12 +826,13 @@ struct FmhaFwdSplitKVKernel
     CK_TILE_DEVICE void operator()(Kargs kargs) const { Run<false>(kargs); }
 
     // The arguments the decode prologue reads ahead of its first loads (the sequence length, Q,
-    // the page ids). The cluster entries take a copy of them as leading scalar words, which the
-    // compiler preloads into SGPRs (-amdgpu-kernarg-preload-count, scalars ahead of the first
-    // aggregate only): a wave then issues those loads without the round trip to the argument
-    // buffer. kPreloadWords 64-bit words is what gfx1250 preloads. These entries are for
-    // seqlen_q == 1 (see ClusterCombine) without a sink: seqlen_q and its mdiv2 are constants
-    // in them, and sink_ptr is not read.
+    // the page ids). The entries that combine in the kernel (kClusterCombine: one split, one
+    // cluster or several) take a copy of them as leading scalar words, which the compiler
+    // preloads into SGPRs (-amdgpu-kernarg-preload-count, scalars ahead of the first aggregate
+    // only): a wave then issues those loads without the round trip to the argument buffer.
+    // kPreloadWords 64-bit words is what gfx1250 preloads. These entries are launched with
+    // seqlen_q == 1 and no sink: seqlen_q and its mdiv2 are constants in them, and sink_ptr
+    // is not read. Every field of PreloadKargs must be listed in ForEachPreloadKarg.
     static constexpr index_t kPreloadWords = 15;
     struct PreloadKargs
     {

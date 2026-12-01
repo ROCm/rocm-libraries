@@ -1185,6 +1185,8 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
             !Problem::kDoFp8StaticQuant,
         "qr_tdm_pingpong split-kv supports paged kv only in the vectorized layout, and neither "
         "sink nor fp8 static quant");
+    // operator() takes the split count with the host's magic numbers, which group mode has not
+    static_assert(!Problem::kIsGroupMode, "qr_tdm_pingpong split-kv is batch mode only");
 
     // the paged instances run their own main loop, with its own LDS layout
     using DecodePagedKV =

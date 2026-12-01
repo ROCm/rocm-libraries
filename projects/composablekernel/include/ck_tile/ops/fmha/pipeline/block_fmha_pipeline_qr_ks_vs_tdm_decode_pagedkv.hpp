@@ -156,7 +156,8 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         store_tile(lse_acc_dram_window, lse_acc);
     }
 
-    // The wave-split main loop, for long ranges: every warp runs whole kN0-key tiles on its
+    // The wave-split main loop, for ranges of kWaveSplitMinTiles tiles and more: every warp
+    // runs whole kN0-key tiles on its
     // own, tile (kNumWarps * j + warp) of the range in its trip j, with its own softmax state
     // and its own K / V buffers, so the loop has no barrier. At the end the warps exchange
     // their O and row statistics through LDS and combine them into the block's o_acc,

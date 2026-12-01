@@ -144,6 +144,37 @@ TEST(FmhaFwdSplitKVMask, SlidingWindowDecodeSplitsStartOnTiles)
     SweepSlidingWindowDecode(number<kWideTileWidth>{}, kMaxWideNumTiles, kMaxWideNumSplits);
 }
 
+// A split count with the host's magic numbers (SplitCountMdiv) gives the ranges of the plain
+// count.
+TEST(FmhaFwdSplitKVMask, SplitCountMdivGivesTheSameRanges)
+{
+    constexpr auto height = number<1>{};
+    constexpr auto width  = number<kTileWidth>{};
+    for(index_t num_splits = 1; num_splits <= 128; ++num_splits)
+    {
+        const SplitCountMdiv with_mdiv{num_splits, mdiv2{static_cast<uint32_t>(num_splits)}};
+        for(const index_t x_total : {0, 1, 63, 64, 65, 129, 1000, 2049, 8191, 73728, 1 << 20})
+            for(const index_t left : {index_t{-1}, index_t{2047}})
+            {
+                const auto mask = make_generic_attention_mask_from_lr_window<CausalMask>(
+                    left, 0, 0, 1, x_total, false);
+                for(index_t i_split = 0; i_split < num_splits; ++i_split)
+                {
+                    const SplitKVAttentionMask<CausalMask, true> plain{mask, num_splits, i_split};
+                    const SplitKVAttentionMask<CausalMask, true, SplitCountMdiv> magic{
+                        mask, with_mdiv, i_split};
+                    const auto [start, end] = plain.GetTileRangeAlongX(0, height, width);
+                    const auto [magic_start, magic_end] =
+                        magic.GetTileRangeAlongX(0, height, width);
+                    ASSERT_EQ(start, magic_start)
+                        << "split " << i_split << " of " << num_splits << ", x_total " << x_total;
+                    ASSERT_EQ(end, magic_end)
+                        << "split " << i_split << " of " << num_splits << ", x_total " << x_total;
+                }
+            }
+    }
+}
+
 // The kernel's one tile of unmerged rows (i_y 0) over queries of 1, 5 and 16 rows, whose rows
 // reach different keys under a bottom-right causal or sliding window mask.
 TEST(FmhaFwdSplitKVMask, UnmergedRowTileSplitsStartOnTiles)
