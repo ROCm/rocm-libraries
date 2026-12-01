@@ -710,6 +710,7 @@ namespace
         bool                shared   = false; // input extras: one copy on device 0
         hipDataType         typeAB   = HIP_R_16F;
         hipDataType         typeD    = HIP_R_16F; // also C, bias and aux
+        hipblasComputeType_t compute  = HIPBLAS_COMPUTE_32F;
     };
 
     bool hasBias(hipblasLtEpilogue_t mode)
@@ -892,6 +893,7 @@ namespace
         int64_t              m = 256, n = 192, k = 128, batch, sa, sb, sd, se, biasLen;
         std::vector<uint8_t> a, b, cmat, bias, aux, alphaV, scaleA, scaleB;
         float                alpha = 1.f, beta = 0.5f, scaleC = 0.75f, scaleD = 1.25f;
+        half_t               alphaH = half_t(1.f), betaH = half_t(0.5f); // f16 compute
     };
 
     // One copy of every tensor of a problem on one device.
@@ -931,8 +933,10 @@ namespace
             in.setB(b);
             in.setC(c);
             in.setD(d);
-            in.setAlpha(&p.alpha);
-            in.setBeta(&p.beta);
+            // Host alpha and beta have the width of the compute type.
+            const bool f16 = p.c.compute == HIPBLAS_COMPUTE_16F;
+            in.setAlpha(f16 ? static_cast<const void*>(&p.alphaH) : &p.alpha);
+            in.setBeta(f16 ? static_cast<const void*>(&p.betaH) : &p.beta);
             if(hasBias(p.c.mode))
                 in.setBias(biasIsOutput(p.c.mode) ? bias : extras.bias);
             if(hasAux(p.c.mode))
@@ -972,18 +976,12 @@ namespace
         const auto& c = p.c;
         EXPECT_EQ(hipSetDevice(device), hipSuccess);
         DeviceBuf       ws(device, Partitions::kWorkspace);
-        Gemm            gemm(handle,
-                  HIPBLAS_OP_T,
-                  HIPBLAS_OP_N,
-                  c.typeAB,
-                  c.typeAB,
-                  c.typeD,
-                  c.typeD,
-                  HIPBLAS_COMPUTE_32F);
+        Gemm            gemm(
+            handle, HIPBLAS_OP_T, HIPBLAS_OP_N, c.typeAB, c.typeAB, c.typeD, c.typeD, c.compute);
         GemmEpilogue    epilogue = p.epilogue();
         GemmInputs      inputs   = copy.inputs(p, copy);
         GemmProblemType type(
-            HIPBLAS_OP_T, HIPBLAS_OP_N, c.typeAB, c.typeAB, c.typeD, c.typeD, HIPBLAS_COMPUTE_32F);
+            HIPBLAS_OP_T, HIPBLAS_OP_N, c.typeAB, c.typeAB, c.typeD, c.typeD, c.compute);
         EXPECT_EQ(gemm.setProblem(p.m,
                                   p.n,
                                   p.k,
@@ -1087,7 +1085,7 @@ TEST_P(partitioned_gemm_ext_epilogue_multi_gpu, MatchesGemm)
                          c.typeAB,
                          c.typeD,
                          c.typeD,
-                         HIPBLAS_COMPUTE_32F);
+                         c.compute);
     ASSERT_EQ(gemm.setProblem(p.m,
                               p.n,
                               p.k,
@@ -1350,7 +1348,44 @@ INSTANTIATE_TEST_SUITE_P(
                 1,
                 false,
                 HIP_R_4F_E2M1,
-                HIP_R_16BF}),
+                HIP_R_16BF},
+        // An f16 compute type: scaleAlphaVec and vector scales are widened to f32.
+        ExtCase{"M_AlphaVec_Compute16F",
+                SplitDim::M,
+                HIPBLASLT_EPILOGUE_DEFAULT,
+                true,
+                kNoScale,
+                false,
+                false,
+                1,
+                false,
+                HIP_R_16F,
+                HIP_R_16F,
+                HIPBLAS_COMPUTE_16F},
+        ExtCase{"M_VectorScales_Compute16F",
+                SplitDim::M,
+                HIPBLASLT_EPILOGUE_DEFAULT,
+                false,
+                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
+                false,
+                false,
+                1,
+                false,
+                HIP_R_16F,
+                HIP_R_16F,
+                HIPBLAS_COMPUTE_16F},
+        ExtCase{"N_VectorScales_Compute16F",
+                SplitDim::N,
+                HIPBLASLT_EPILOGUE_DEFAULT,
+                false,
+                HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F,
+                false,
+                false,
+                1,
+                false,
+                HIP_R_16F,
+                HIP_R_16F,
+                HIPBLAS_COMPUTE_16F}),
     [](::testing::TestParamInfo<ExtCase> const& info) { return std::string(info.param.name); });
 
 namespace
@@ -1449,12 +1484,14 @@ TEST(pre_checkin_partitioned_gemm_ext, RefusesWhatCannotBeSliced)
                         HIPBLAS_COMPUTE_32F);
     EXPECT_EQ(opN.setProblem(kM, kN, kK, 1, kM, kK, kLdc, kLdd, 0, 0, 0, 0, SplitDim::M, mx, in),
               HIPBLAS_STATUS_NOT_SUPPORTED);
-    // The 128x4 shuffle depends on the row count; the 32x8 layout is gfx950's.
+    // 128x4 needs an order a PartitionedGemm cannot set, for every split; the 32x8 layout is
+    // gfx950's.
     GemmEpilogue tiled;
     tiled.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT);
     tiled.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT);
     EXPECT_EQ(setWithEpilogue(gemm, SplitDim::M, tiled, in), HIPBLAS_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(setWithEpilogue(gemm, SplitDim::N, tiled, in), HIPBLAS_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::Batch, tiled, in, 4), HIPBLAS_STATUS_NOT_SUPPORTED);
     GemmEpilogue gfx950;
     gfx950.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
     gfx950.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
@@ -1499,4 +1536,33 @@ TEST(pre_checkin_partitioned_gemm_ext, SubByteSlicesStartOnAByte)
     ASSERT_EQ(gemm.getSlice(1, offset, size), HIPBLAS_STATUS_SUCCESS);
     EXPECT_EQ(offset % 2, 0);
     EXPECT_EQ(offset + size, m);
+}
+
+// The aux leading dimension and batch stride default to m and m * n when left 0; smaller ones
+// are rejected.
+TEST(pre_checkin_partitioned_gemm_ext, AuxDimensionsDefaultToTheFullProblem)
+{
+    SKIP_UNLESS_GFX1250();
+    auto              parts = onDeviceZero(2);
+    auto              gemm  = makeGemm(parts);
+    Operands          op;
+    ReplicatedBuffers buffers(parts, op);
+    DeviceBuf         aux(0, size_t(kM) * kN * 2 * 4), bias(0, kM * 2);
+    auto              in = toGemmInputs(buffers.inputs());
+    for(auto& g : in)
+    {
+        g.setAux(aux.get());
+        g.setBias(bias.get());
+    }
+    GemmEpilogue epilogue;
+    epilogue.setMode(HIPBLASLT_EPILOGUE_GELU_AUX_BIAS);
+    for(SplitDim dim : {SplitDim::M, SplitDim::N})
+        EXPECT_EQ(setWithEpilogue(gemm, dim, epilogue, in), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::Batch, epilogue, in, 4), HIPBLAS_STATUS_SUCCESS);
+
+    epilogue.setAuxLeadingDimension(int(kM - 1));
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::N, epilogue, in), HIPBLAS_STATUS_INVALID_VALUE);
+    epilogue.setAuxLeadingDimension(int(kM));
+    epilogue.setAuxBatchStride(int(kM * kN - 1));
+    EXPECT_EQ(setWithEpilogue(gemm, SplitDim::N, epilogue, in), HIPBLAS_STATUS_INVALID_VALUE);
 }

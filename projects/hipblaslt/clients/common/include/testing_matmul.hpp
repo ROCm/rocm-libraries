@@ -1359,6 +1359,16 @@ inline std::string partitioned_unsupported_reason(const Arguments& arg,
         return "partitions do not support a bias per batch (bias_stride)";
     if(isW4A16Scaling(arg.scaleA))
         return "partitions do not support int4 group scales (w4a16)";
+    if(arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT
+       || arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT)
+        return "partitions do not support BLK32_UE8M0_128_4 scales (they need an order"
+               " PartitionedGemm cannot set)";
+    // gatherOutputs() reduces amaxD over the partitions in the bench's alpha type.
+    const hipDataType Talpha = (TiA == HIP_C_32F || TiA == HIP_C_64F)
+                                   ? TiA
+                                   : computeTypeToRealDataType(arg.compute_type);
+    if(arg.amaxD && Talpha != HIP_R_32F && Talpha != HIP_R_64F)
+        return "partitions reduce amaxD over the partitions in f32 or f64 only";
     if(arg.swizzle_a || arg.swizzle_b)
         return "partitions do not support swizzled A or B";
     if(arg.rotating != 0)
@@ -2398,8 +2408,8 @@ struct PartitionedExtras
     bool        biasOut      = false; // a bias gradient
     bool        auxOut       = false;
     size_t      biasElem = 0, auxElem = 0;
-    int64_t     biasLen = 0, lde = 0, strideE = 0;
-    bool        biasAlongN = false;
+    int64_t     lde = 0, strideE = 0;
+    hipDataType amaxType = HIP_R_32F;
 
     // The matrix (A, B, C, D) whose placement extra `t` follows; -1: one per partition.
     int follows(int t) const
@@ -2698,22 +2708,30 @@ public:
         // Each partition wrote the amax of its own slice; NaN (an unwritten sentinel) wins.
         if(m_extras.ptr[X::AmaxD] != nullptr && m_streams.size() > 1)
         {
-            if(m_extras.bytes[X::AmaxD] < sizeof(float))
-                throw std::runtime_error("--partitions: amaxD needs an FP32 amax");
-            float amax = 0.f;
-            check(hipMemcpy(&amax, m_extras.ptr[X::AmaxD], sizeof(float), hipMemcpyDefault),
-                  "hipMemcpy");
+            const bool f64  = m_extras.amaxType == HIP_R_64F;
+            auto       read = [&](const void* p) {
+                double v = 0;
+                float  f = 0;
+                check(hipMemcpy(f64 ? static_cast<void*>(&v) : static_cast<void*>(&f),
+                                p,
+                                f64 ? sizeof(double) : sizeof(float),
+                                hipMemcpyDefault),
+                      "hipMemcpy");
+                return f64 ? v : double(f);
+            };
+            double amax = read(m_extras.ptr[X::AmaxD]);
             for(void* replica : m_extraReplica[X::AmaxD])
             {
-                float v = 0.f;
-                check(hipMemcpy(&v, replica, sizeof(float), hipMemcpyDefault), "hipMemcpy");
-                amax = std::isnan(amax) || std::isnan(v) ? std::nanf("") : std::max(amax, v);
+                const double v = read(replica);
+                amax = std::isnan(amax) || std::isnan(v) ? std::nan("") : std::max(amax, v);
             }
-            check(hipMemcpy(const_cast<void*>(m_extras.ptr[X::AmaxD]),
-                            &amax,
-                            sizeof(float),
-                            hipMemcpyDefault),
-                  "hipMemcpy");
+            const float amaxF = float(amax);
+            check(
+                hipMemcpy(const_cast<void*>(m_extras.ptr[X::AmaxD]),
+                          f64 ? static_cast<const void*>(&amax) : static_cast<const void*>(&amaxF),
+                          f64 ? sizeof(double) : sizeof(float),
+                          hipMemcpyDefault),
+                "hipMemcpy");
         }
     }
 
@@ -6598,6 +6616,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 extras.alphaScalar = arg.device_scalar_alpha;
                 if(arg.amaxD)
                     put(X::AmaxD, dAmaxD);
+                extras.amaxType = Talpha; // f32 or f64 (partitioned_unsupported_reason)
                 const hipblasStatus_t partStatus
                     = partitionedRun->setProblem(M[0],
                                                  N[0],
