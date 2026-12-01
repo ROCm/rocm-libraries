@@ -661,7 +661,7 @@ lane checks its own engine.
 | Outcome | When | Output |
 |---|---|---|
 | Pass, stage `ranked_list` | The ranked-engine query resolved (`OK` or `GRAPH_NOT_SUPPORTED`) and the engine is not in the ranked list. | `[ VERIFIER ] rejected(ranked_list): <bundle path>` |
-| Pass, stage `plan_build_declined` | The engine is ranked, but plan build (`create_execution_plans`, `check_support`, `build_plans`) declines. | `[ VERIFIER ] rejected(plan_build_declined): <bundle path>` |
+| Pass, stage `plan_build_declined` | The engine is ranked, but plan build (`create_execution_plan_ext` for that engine only, `check_support`, `build_plans`) declines. | `[ VERIFIER ] rejected(plan_build_declined): <bundle path>` |
 | Pass, stage `plan_build_failed` | The engine is ranked, but plan build fails. | `[ VERIFIER ] rejected(plan_build_failed): <bundle path>` |
 | **Fail** | The plans build. | `Engine X accepted expected-rejection bundle <path>: it is ranked and its plans build` |
 | **Fail** | The ranked query did not resolve. Acceptance is unknown, so the bundle cannot pass. | The test fails. |

@@ -89,18 +89,24 @@ public:
                                    const std::optional<LoadedEngine>& engineUnderTest)
         = 0;
 
-    /// create_execution_plans + check_support + build_plans, pinned to
-    /// `engineUnderTest` when one was named.
+    /// Creates, checks and builds the plans. With `engineUnderTest` named, only that
+    /// engine's plan is created, so its failure is never hidden by another engine's
+    /// plan.
     virtual EngineOpResult buildPlans(GraphSession& session,
                                       const std::optional<LoadedEngine>& engineUnderTest)
         = 0;
 
-    /// buildPlans(), then allocate the workspace and execute into `variantPack`.
+    /// buildPlans(), then executeBuilt().
     /// Non-const because hipdnn_frontend::graph::Graph::execute() takes it that way.
     virtual EngineOpResult execute(GraphSession& session,
                                    const std::optional<LoadedEngine>& engineUnderTest,
                                    VariantPack& variantPack)
         = 0;
+
+    /// Allocates the workspace and executes the plan a successful buildPlans() built
+    /// into `variantPack`, without building again, so every failure it reports
+    /// happened at execute.
+    virtual EngineOpResult executeBuilt(GraphSession& session, VariantPack& variantPack) = 0;
 
     /// Times the engine of the plan execute() built, on `variantPack`, with
     /// Graph::autotune(). Called only after the outputs of execute() were verified.

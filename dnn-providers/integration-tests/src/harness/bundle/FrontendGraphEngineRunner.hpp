@@ -15,9 +15,12 @@ namespace hipdnn_integration_tests::bundle
 /// them:
 ///   - openGraph()  — one from_binary, then the single get_ranked_engine_ids()
 ///                    query whose answer becomes GraphSession::engines.
-///   - buildPlans() — create_execution_plans / check_support / build_plans, with a
-///                    late decline returned as an answer rather than thrown.
-///   - execute()    — builds plans if needed, then runs the graph on a variant pack.
+///   - buildPlans() — create_execution_plan_ext for the engine under test (or
+///                    create_execution_plans when none is named) / check_support /
+///                    build_plans, with a late decline returned as an answer rather
+///                    than thrown.
+///   - execute()    — buildPlans(), then executeBuilt().
+///   - executeBuilt() — runs the plan buildPlans() built on a variant pack.
 ///   - benchmark()  — times the plan execute() built (--benchmark only).
 ///   - captureReplay() — captures the plan execute() built into a HIP graph and
 ///                    replays it (--graph-capture only).
@@ -38,6 +41,8 @@ public:
     EngineOpResult execute(GraphSession& session,
                            const std::optional<LoadedEngine>& engineUnderTest,
                            VariantPack& variantPack) override;
+
+    EngineOpResult executeBuilt(GraphSession& session, VariantPack& variantPack) override;
 
     hipdnn_frontend::AutotuneResult benchmark(GraphSession& session,
                                               VariantPack& variantPack,

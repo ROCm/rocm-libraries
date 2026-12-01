@@ -720,7 +720,7 @@ golden data. The outcome depends on the run:
 
 | Run | Outcome |
 |---|---|
-| Lane pinned with `--test-engine X` (every CI lane pins one) | **Pass** when the ranked-engine query resolved (`OK` or `GRAPH_NOT_SUPPORTED`) and X is not in the ranked list, or when X is ranked but plan build (`create_execution_plans`, `check_support`, `build_plans`) declines or fails. **Fail** with `Engine X accepted expected-rejection bundle <path>: it is ranked and its plans build` when the plans build. **Fail** when the ranked query did not resolve (acceptance is unknown, so the bundle cannot pass). **Fail** when graph deserialization (`from_binary`) failed: `expected-rejection bundle never reached an engine`. |
+| Lane pinned with `--test-engine X` (every CI lane pins one) | **Pass** when the ranked-engine query resolved (`OK` or `GRAPH_NOT_SUPPORTED`) and X is not in the ranked list, or when X is ranked but plan build (`create_execution_plan_ext` for X only, `check_support`, `build_plans`) declines or fails. **Fail** with `Engine X accepted expected-rejection bundle <path>: it is ranked and its plans build` when the plans build. **Fail** when the ranked query did not resolve (acceptance is unknown, so the bundle cannot pass). **Fail** when graph deserialization (`from_binary`) failed: `expected-rejection bundle never reached an engine`. |
 | No `--test-engine` | **Skip** as unverifiable: `expected_rejection requires --test-engine`. |
 
 Every lane pins its own engine, so the per-lane runs together cover every

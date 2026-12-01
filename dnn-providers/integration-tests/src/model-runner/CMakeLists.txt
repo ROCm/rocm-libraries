@@ -10,6 +10,7 @@ add_library(hipdnn_model_runner_core STATIC
     CaseScope.cpp
     Coverage.cpp
     EngineConfig.cpp
+    EngineStages.cpp
     Envelope.cpp
     Fuzz.cpp
     Generator.cpp

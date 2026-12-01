@@ -16,8 +16,9 @@ namespace hipdnn_integration_tests
 
 /// Allocates the workspace that the built plan of `graph` needs. On failure,
 /// returns std::nullopt and sets `error`.
-inline std::optional<hipdnn_data_sdk::utilities::Workspace<>>
-    allocatePlanWorkspace(hipdnn_frontend::graph::Graph& graph, std::string& error)
+template <typename GraphT = hipdnn_frontend::graph::Graph>
+std::optional<hipdnn_data_sdk::utilities::Workspace<>> allocatePlanWorkspace(GraphT& graph,
+                                                                             std::string& error)
 {
     int64_t workspaceSize = 0;
     if(auto status = graph.get_workspace_size(workspaceSize); !status.is_good())

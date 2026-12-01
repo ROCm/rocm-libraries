@@ -36,8 +36,8 @@
 #include "harness/tolerance/ConvFwdDynamicTolerance.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 #include "model-runner/CaseScope.hpp"
+#include "model-runner/EngineStages.hpp"
 #include "model-runner/SplitMix64.hpp"
-#include "model-runner/Verdict.hpp"
 #include "model-runner/detail/NonFinite.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -295,20 +295,10 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             out.probed = true;
             return out;
         }
-        const itb::EngineOpResult plans = s.runner.buildPlans(session, s.engine);
-        if(plans.declined)
+        if(!buildCasePlans(s.runner, session, s.engine, out))
         {
-            out.declineReason = "plan build: " + plans.message;
-            out.declineStage = CaseOutcome::DeclineStage::PlanBuild;
             return out;
         }
-        if(!plans.ok)
-        {
-            recordEngineFailure(
-                out, CaseOutcome::DeclineStage::PlanBuild, plans.code, plans.message);
-            return out;
-        }
-        out.accepted = true;
         if(s.options.probe == ProbeStage::Plan)
         {
             out.probed = true;
@@ -430,18 +420,8 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         }
         else
         {
-            const itb::EngineOpResult result = s.runner.execute(session, s.engine, pack);
-            if(result.declined)
+            if(!executeCasePlans(s.runner, session, pack, out))
             {
-                out.accepted = false;
-                out.declineStage = CaseOutcome::DeclineStage::Execute;
-                out.declineReason = "execute: " + result.message;
-                return out;
-            }
-            if(!result.ok)
-            {
-                recordEngineFailure(
-                    out, CaseOutcome::DeclineStage::Execute, result.code, result.message);
                 return out;
             }
         }
