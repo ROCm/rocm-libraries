@@ -271,9 +271,15 @@ class TestRegisterAdmission(unittest.TestCase):
             refused.kernel_name(), build_register_refused_gdn_decode(refused).name
         )
         with self.assertRaisesRegex(
-            ValueError, "fits its registers on gfx950; build it with build_gdn_decode"
+            ValueError,
+            "expected a spec whose registers do not fit on gfx950; build this one "
+            "with build_gdn_decode",
         ):
             build_register_refused_gdn_decode(GdnDecodeSpec())
+        with self.assertRaisesRegex(
+            ValueError, "simple=True, expected the warp-tiled path"
+        ):
+            build_register_refused_gdn_decode(dc.replace(refused, simple=True))
         with self.assertRaisesRegex(ValueError, "invalid gdn_decode spec for gfx950"):
             build_register_refused_gdn_decode(dc.replace(refused, head_k_dim=100))
 
@@ -587,7 +593,12 @@ class TestEmission(unittest.TestCase):
         no scratch, within the budget and at no fewer registers than the
         estimate counts: the default tile, a dk256 single wave streaming its
         rows, a single wave over two V blocks at DK = DV = 128, and the
-        head_k_dim 192 f32 fallback tile (1, 2, 2)."""
+        head_k_dim 192 f32 fallback tile (1, 2, 2).
+
+        ``.vgpr_count`` at the budget pins what the compiler does with a spec it
+        cannot fit (ROCm 7.1 and CI's LLVM 24 both fill the wave). The test
+        compiles 13 kernels in worker processes: about 6 s on four cores with
+        LLVM 24."""
         require_hsaco_tools()
         heads = dict(num_k_heads=16, num_v_heads=16)
         hkd192 = dc.replace(GdnDecodeSpec(), head_k_dim=192)

@@ -157,7 +157,6 @@ __all__ = [
     "register_demand",
     "register_budget",
     "register_error",
-    "build_register_refused_gdn_decode",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -487,10 +486,9 @@ def register_demand(spec: "GdnDecodeSpec") -> int:
 
     It counts the values the algorithm keeps, not the working copies and
     addresses the compiler adds, nor the fused path's convolution and norm
-    values, so a spec over its budget cannot fit (every refusal is a kernel
-    that spills), while a spec within it can still spill.
-    test_gdn_decode_spec.py compiles refused and admitted specs and checks both
-    against the code object.
+    values, so it undercounts: a spec within its budget can still spill.
+    test_gdn_decode_spec.py compiles a sample of refused and admitted specs and
+    checks that each refused one fills its wave's registers and spills.
     """
     k_cols = spec.head_k_dim // spec.warp_threads_k
     qk = (3 if spec.gate_kind == "kda" else 2) * k_cols
@@ -516,7 +514,9 @@ def register_budget(spec: "GdnDecodeSpec", arch: str = "gfx950") -> int:
 def register_error(spec: "GdnDecodeSpec", arch: str = "gfx950") -> str | None:
     """Why ``spec``'s registers cannot fit a wave on ``arch``
     (:func:`register_demand` over :func:`register_budget`), or None when they
-    can or the spec is the reference path, which is not modelled."""
+    can or the spec is the reference path, which is not modelled. ``spec``
+    must pass every other check of :func:`is_valid_spec` (a zero
+    ``warp_threads_k`` would divide by zero here)."""
     if spec.simple:
         return None
     demand, budget = register_demand(spec), register_budget(spec, arch)
@@ -1137,18 +1137,26 @@ def build_gdn_decode(spec: GdnDecodeSpec, arch: str = "gfx950") -> KernelDef:
 def build_register_refused_gdn_decode(
     spec: GdnDecodeSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of a spec that ``is_valid_spec`` refuses for its registers
+    """A measurement hook, not a kernel entry point (it is not in ``__all__``):
+    build the IR of a spec that ``is_valid_spec`` refuses for its registers
     alone, so its code object can be measured against the estimate
     (:func:`register_demand`). Raises ``ValueError`` for a spec refused for
-    any other reason, or not refused at all (build that with
+    any other reason, for the reference path, which the estimate does not
+    model, and for a spec that is not refused (build that with
     :func:`build_gdn_decode`)."""
     why = _spec_error(spec, arch)
     if why is not None:
         raise ValueError(f"invalid gdn_decode spec for {arch}: {why}")
+    if spec.simple:
+        raise ValueError(
+            "build_register_refused_gdn_decode failed - simple=True, expected the "
+            "warp-tiled path: the register estimate does not model the reference path"
+        )
     if register_error(spec, arch) is None:
         raise ValueError(
-            f"build_register_refused_gdn_decode failed - {spec.kernel_name()} fits "
-            f"its registers on {arch}; build it with build_gdn_decode"
+            "build_register_refused_gdn_decode failed - "
+            f"spec={spec.kernel_name()}, expected a spec whose registers do not fit "
+            f"on {arch}; build this one with build_gdn_decode"
         )
     return _build_warp_tiled(spec)
 
