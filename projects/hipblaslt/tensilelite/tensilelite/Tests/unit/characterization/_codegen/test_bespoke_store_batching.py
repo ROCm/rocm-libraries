@@ -34,7 +34,7 @@ RECIPES = (
     ("bf16_mt256x128.yaml", "8e1cce2c4de9", (256, 128), (4096, 2048), 16),
 )
 PATHS = ((0, "NonEdge"), (1, "NonEdge"), (0, "Then"), (1, "Then"))
-# Independently observed stock layout on c4a20925321: beta zero has more VGPRs
+# Stock layout, independently observed in the emitted stock kernels: beta zero has more VGPRs
 # available on the non-edge path; beta nonzero and edge keep the 6-element cap.
 STOCK_BATCHES = {
     "001a4ad86324": {(0, "NonEdge"): (8, 7), (1, "NonEdge"): (6, 6, 3),
