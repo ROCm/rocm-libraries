@@ -328,8 +328,12 @@ namespace rocwmma
               || ((bool)TestTraits::BlockSizes::isBlockMN16 && (BlockK >= 16u)
                   && (BlockK % 16u == 0u)),
 
+            F32BlockSizeTest = !(bool)TestTraits::InputType::IsFloat32
+                               || ((bool)TestTraits::BlockSizes::isBlockMN16 && BlockK >= 2u
+                                   && BlockK % 2u == 0u),
+
             Enable = (ArchTest && WaveSizeTest && TBlockTest && InputTypesTest && I8BlockSizeTest
-                      && F16BlockSizeTest)
+                      && F16BlockSizeTest && F32BlockSizeTest)
         };
 
 #if !NDEBUG
@@ -342,6 +346,8 @@ namespace rocwmma
             std::cout << "InputTypesTest: " << (bool)Gfx12Predicates::InputTypesTest << std::endl;
             std::cout << "I8BlockSizeTest: " << (bool)Gfx12Predicates::I8BlockSizeTest << std::endl;
             std::cout << "F16BlockSizeTest: " << (bool)Gfx12Predicates::F16BlockSizeTest
+                      << std::endl;
+            std::cout << "F32BlockSizeTest: " << (bool)Gfx12Predicates::F32BlockSizeTest
                       << std::endl;
             std::cout << "Enable: " << (bool)Gfx12Predicates::Enable << std::endl;
         }
