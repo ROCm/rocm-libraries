@@ -47,6 +47,7 @@
 #include "stinkytofu/transforms/asm/FlattenCFGPass.hpp"
 #include "stinkytofu/transforms/asm/Gfx1250XnackHazardPass.hpp"
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
+#include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
@@ -131,6 +132,7 @@ const std::vector<PassInfo> availablePasses = {
      }},
     {"StinkyRemoveNopPass", [](const auto&) { return createStinkyRemoveNopPass(); }},
     {"GirFencePlacementPass", [](const auto&) { return createGirFencePlacementPass(); }},
+    {"GirFrameDumpPass", [](const auto&) { return createGirFrameDumpPass("-"); }},
     {"RemoveDscntPass", [](const auto&) { return createRemoveDscntPass(); }},
     {"StinkyWaitCntInsertionPass",
      [](const std::vector<std::string>& args) {

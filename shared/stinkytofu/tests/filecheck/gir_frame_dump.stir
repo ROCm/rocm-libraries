@@ -1,0 +1,99 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFrameDumpPass
+#
+# The backend half of the GIR frame differential. GirFrameDumpPass states what StinkyTofu derived
+# from the contract -- each block's anchor, the anchor-to-anchor transitions, the frames and the
+# hazards -- and echoes the contract in the producer's numbering, for the frontend to compare.
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+gen 0  ring=2 entry=0
+incoming dst=1 src=0 gen=0 value=0
+incoming dst=1 src=1 gen=0 value=1 relative=1
+incoming dst=11 src=10 gen=0 value=0
+incoming dst=11 src=11 gen=0 value=1 relative=1
+}
+
+#
+# A ring-2 loop: one transition into it, one around it, both ring phases inside it, and the
+# contract back exactly as written.
+#
+# CHECK-LABEL: gir-frame-dump side=backend function=gir_frame_dump_ring_two_loop num_waves=2 action_tag_count=-1
+# CHECK-NEXT: block label=entry anchor=0 anchors=0 actions=0 succ=loop
+# CHECK-NEXT: block label=loop anchor=1 anchors=1 actions=1,2 succ=loop,exit
+# CHECK-NEXT: block label=exit anchor=- anchors=- actions=- succ=-
+# CHECK-NEXT: transition src=0 dst=1 back=0
+# CHECK-NEXT: transition src=1 dst=1 back=1
+# CHECK-NEXT: action id=0 insts=1
+# CHECK-NEXT: action id=1 insts=1
+# CHECK-NEXT: action id=2 insts=1
+# CHECK-NEXT: frame block=entry phases=0:0
+# CHECK-NEXT: frame block=loop phases=0:0
+# CHECK-NEXT: frame block=loop phases=0:1
+# CHECK-DAG: hazard kind=RAW prod=0 cons=1 gap=1 cross=1 storage=0 prod_block=entry cons_block=loop
+# CHECK-DAG: hazard kind=WAR prod=1 cons=2 gap=1 cross=1 storage=1 prod_block=loop cons_block=loop
+# CHECK: contract-begin
+# CHECK-NEXT: gir-frame-contract
+# CHECK-NEXT: gen 0 ring=2 entry=0
+# CHECK-NEXT: incoming dst=1 src=0 gen=0 value=0
+# CHECK-NEXT: incoming dst=1 src=1 gen=0 value=1 relative=1
+# CHECK-NEXT: incoming dst=11 src=10 gen=0 value=0
+# CHECK-NEXT: incoming dst=11 src=11 gen=0 value=1 relative=1
+# CHECK-NEXT: contract-end
+
+st.func @gir_frame_dump_ring_two_loop() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 1, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 2, anchor = 1, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+}
+
+#
+# Two physical copies of one GIR block, the second entered from the first without a back edge.
+# The second copy starts the block over -- it realizes the anchor action again -- so the dump
+# states a transition from the anchor to itself with back=0: no GIR edge looks like that, and the
+# frame does not advance across it.
+#
+# CHECK-LABEL: gir-frame-dump side=backend function=gir_frame_dump_second_copy_of_one_anchor
+# CHECK: block label=copy0 anchor=11 anchors=11 actions=11 succ=copy1
+# CHECK-NEXT: block label=copy1 anchor=11 anchors=11 actions=11 succ=copy0,exit
+# CHECK: transition src=10 dst=11 back=0
+# CHECK-NEXT: transition src=11 dst=11 back=0
+# CHECK-NEXT: transition src=11 dst=11 back=1
+# CHECK-NEXT: action id=10 insts=1
+# CHECK-NEXT: action id=11 insts=2
+
+st.func @gir_frame_dump_second_copy_of_one_anchor() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 10, anchor = 10, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.s_branch"("copy0")
+  Successors: ^copy0
+^copy0:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 11, anchor = 11, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.s_branch"("copy1")
+  Successors: ^copy1
+^copy1:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 11, anchor = 11, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("copy0", SCC0)
+  Successors: ^copy0, ^exit
+^exit:
+}
+
+#
+# Two GIR blocks' actions in one physical block. The analysis keys the block on the larger action
+# id; the dump lists every anchor present so the frontend can refuse it.
+#
+# CHECK-LABEL: gir-frame-dump side=backend function=gir_frame_dump_two_anchors_in_one_block
+# CHECK-NEXT: block label=entry anchor=21 anchors=20,21 actions=20,21 succ=-
+
+st.func @gir_frame_dump_two_anchors_in_one_block() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 20, anchor = 20, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 1, access0_abs = 0, access0_cross = 1 } }
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 21, anchor = 21, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 1, access0_abs = 0, access0_cross = 1 } }
+^exit:
+}

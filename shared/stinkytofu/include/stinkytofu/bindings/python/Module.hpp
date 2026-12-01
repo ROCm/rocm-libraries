@@ -75,6 +75,9 @@
  * On by default. Turn it off, so every instruction is given its whole word,
  * from TensileLite through `StinkyTofuModuleOptions` or `StinkyTofuParameters`,
  * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
+ * @note GirFrameDumpPath: when set under EnableGirFramePipeline, append the
+ * backend half of the GIR frame differential to this file (Tensile
+ * `StinkyTofuGirFrameDumpDir`; see GirFrameDumpPass.hpp).
  */
 #define MODULE_OPTIONS_LIST(X)                    \
     X(DebugLevel, int)                            \
@@ -111,6 +114,7 @@
     X(EnableLoopCarriedTokenDeps, bool)           \
     X(EnableGirFramePipeline, bool)               \
     X(EnableGirFrameWaitCntInsertion, bool)       \
+    X(GirFrameDumpPath, std::string)              \
     X(EnableESM2, bool)                           \
     X(EnableESM2TrackValuVsrc, bool)              \
     X(VgprMsbMode, int)                           \

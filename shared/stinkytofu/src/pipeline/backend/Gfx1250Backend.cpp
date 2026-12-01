@@ -49,6 +49,7 @@
 #include "stinkytofu/transforms/asm/Gfx1250XnackHazardPass.hpp"
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameContractImportPass.hpp"
+#include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
@@ -102,8 +103,12 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
     pm.addPass(createStinkyIRVerifierPass());
 
     pm.addPass(createCFGBuilderPass());
-    if (module.getModuleOptions().EnableGirFramePipeline)
+    if (module.getModuleOptions().EnableGirFramePipeline) {
         pm.addPass(createGirFrameContractImportPass(module));
+        // Before any pass edits the region, so the dump states the contract as imported.
+        if (!module.getModuleOptions().GirFrameDumpPath.empty())
+            pm.addPass(createGirFrameDumpPass(module));
+    }
     // Removal and insertion are separable: keeping the incoming waits lets a producer that already
     // derived them hand them over, and insertion CREDITS them (`observedWaitDrains`) rather than
     // duplicating.  Insertion still covers every edge the producer did not name.
