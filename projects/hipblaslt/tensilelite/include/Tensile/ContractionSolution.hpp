@@ -908,6 +908,22 @@ namespace TensileLite
             return internalArgsSupport.persistentLoopArgsVersion == 2;
         }
 
+        // Whether this launch packs skTiles = 0 because uniform summation order
+        // keeps a static two-tile StreamK grid below the tile count (see
+        // StreamK::Static::uniformOrderDataParallel). The grid snap, kernel-arg
+        // packers, workspace sizing, flag-region clamp and uniform-summation-order
+        // gate all call this on the final grid so they agree the launch is
+        // all data-parallel. effectiveDynamicHint is the resolved static or
+        // dynamic arm of a hybrid WorkAssignment when the caller has one; null
+        // resolves it only if needed.
+        // Spatial-cluster StreamK and handwritten custom kernels keep their own
+        // splits and always return false.
+        bool streamKUniformOrderDataParallel(Problem const&  problem,
+                                             Hardware const& hardware,
+                                             size_t          tiles,
+                                             size_t          grid,
+                                             bool const*     effectiveDynamicHint) const;
+
         void printPersistentLaunchSummary(std::ostream& os, Problem const& problem,
                                           PersistentLaunchSettings const& launch) const;
 
@@ -1014,6 +1030,13 @@ namespace TensileLite
                             KA&                      args,
                             PersistentLaunchSettings const&   launch,
                             size_t                   resolvedGlobalAccumulation) const;
+
+        // calculateInternalArgs() shifts the stagger group (StaggerU in bits [7:0], the stride
+        // shift in [12:8], the mapping in [15:13]) into internalArg0 bits [31:16], so StaggerU is
+        // internalArg0 bits [23:16]. The kernel decodes the same bits in
+        // tensilelite/tensilelite/KernelWriterAssembly.py.
+        static constexpr uint32_t kInternalArg0StaggerUShift = 16;
+        static constexpr uint32_t kInternalArg0StaggerUMask  = 0xFF;
 
         template <bool T_Debug>
         void calculateInternalArgs(uint32_t&                           internalArg0,
@@ -1302,6 +1325,12 @@ namespace TensileLite
                                                                   Hardware const* hardware,
                                                                   uint32_t        skgrid,
                                                                   int32_t         autoWGM) const;
+        // The one StaggerU a grouped launch packs. A group with any problem under
+        // uniform summation order packs StaggerU off.
+        std::tuple<size_t, size_t, size_t>
+            calculateGroupedAutoStaggerU(std::vector<Problem> const& problems,
+                                         Hardware const*             hardware,
+                                         int32_t                     autoWGM) const;
         uint32_t calculateAutoGSU(Problem const& problem, Hardware const* hardware) const;
 
         double calculateDimensionM(Problem const&  problem) const;

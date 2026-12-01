@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "LastErrorTestUtils.hpp"
 #include "descriptors/DescriptorTestUtils.hpp"
 #include "descriptors/ScopedBackendDescriptor.hpp"
 #include "descriptors/mocks/MockDescriptor.hpp"
@@ -16,7 +17,6 @@
 #include <hip/hip_runtime.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/execution_plan_generated.h>
 
-#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -37,20 +37,13 @@ auto reportDevice(int device)
     return DoAll(SetArgPointee<0>(device), Return(hipSuccess));
 }
 
-std::string takeLastErrorString()
-{
-    std::array<char, HIPDNN_ERROR_STRING_MAX_LENGTH> buffer{};
-    hipdnnGetLastErrorString(buffer.data(), buffer.size());
-    return buffer.data();
-}
-
 std::vector<uint8_t> makeSerializedPlan()
 {
     flatbuffers::FlatBufferBuilder builder;
     const std::vector<int64_t> tensorUids{1};
     const std::vector<int64_t> tensorAlignments{16};
     const std::vector<uint8_t> pluginPayload{1, 2, 3};
-    auto plan = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
+    const auto plan = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
         builder,
         2,
         ENGINE_ID,
@@ -111,12 +104,13 @@ protected:
     // Finalizes _planWrapper from a graph whose handle is _buildHandle.
     void finalizePlan()
     {
-        auto graph
+        const auto graph
             = MockDescriptorUtility::asDescriptorUnsafe<MockGraphDescriptor>(_graphWrapper.get());
-        auto engine
+        const auto engine
             = MockDescriptorUtility::asDescriptorUnsafe<MockEngineDescriptor>(_engineWrapper.get());
-        auto engineConfig = MockDescriptorUtility::asDescriptorUnsafe<MockEngineConfigDescriptor>(
-            _engineConfigWrapper.get());
+        const auto engineConfig
+            = MockDescriptorUtility::asDescriptorUnsafe<MockEngineConfigDescriptor>(
+                _engineConfigWrapper.get());
 
         EXPECT_CALL(*graph, getHandle()).WillRepeatedly(Return(&_buildHandle));
         EXPECT_CALL(*graph, getSerializedGraph())
