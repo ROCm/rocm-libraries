@@ -436,6 +436,34 @@ static int make_cfg_gps(int idx, rocke_dgrad_conv_spec_t* spec, const char** arc
     return 0;
 }
 
+/* zero_flag (the in-kernel dX clear of the atomic split-K kernel). Mirrors
+ * _zf_spec() in conv_implicit_gemm_dgrad_emit.py.
+ *  101: config 83 (TF32, stride 2: tilde records, split_k=2, cshuffle)
+ *  102: config 89 (pre-split TF32, stride 2, split_k=2, cshuffle)
+ *  103: config 84 (fp32, stride 1: the folded record) on the uniform-decode
+ *       loop, groups=2, split_k=4, the atomic default epilogue
+ *  104: config 82 (split_k=1): rejected by both engines */
+static int make_cfg_zf(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    static const int base[] = {83, 89, 84, 82};
+    const int rc = make_cfg_f32_storage_kouter(base[idx - 101], spec, arch);
+    if(rc != 0)
+        return rc;
+    if(idx == 103)
+    {
+        spec->problem.groups = 2;
+        spec->tap_outer_k = false;
+        spec->uniform_k_decode = true;
+        spec->pipeline = "mem";
+        spec->epilogue = "default";
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 1;
+        spec->split_k = 4;
+    }
+    spec->zero_flag = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -464,6 +492,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_3d_whalo(idx, spec, arch);
     if(idx >= 93 && idx <= 100)
         return make_cfg_gps(idx, spec, arch);
+    if(idx >= 101 && idx <= 104)
+        return make_cfg_zf(idx, spec, arch);
 
     switch(idx)
     {

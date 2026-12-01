@@ -320,6 +320,48 @@ static void _dgrad_store_staged(rocke_ir_builder_t* b,
                                           pre_split);
 }
 
+/* The target whose split-K dgrad kernels can clear dX in-kernel
+ * (zero_flag). Mirrors Python _DGRAD_ZERO_FLAG_ARCHES. */
+#define ROCKE_DGRAD_ZERO_FLAG_ARCH "gfx950"
+
+/* Python _dgrad_zero_flag_conflict(spec, arch): false + reason when
+ * zero_flag cannot be honoured (reasons verbatim). validate() passes arch
+ * NULL. */
+static bool _dgrad_zero_flag_ok(const rocke_dgrad_conv_spec_t* s,
+                                const char* arch,
+                                char* reason,
+                                size_t reason_cap)
+{
+    if(!s->zero_flag)
+        return true;
+    const char* why = NULL;
+    char dbuf[96];
+    const char* dtype_d = s->dtype_d ? s->dtype_d : "fp16";
+    if(s->split_k <= 1)
+        why = "zero_flag clears dX for the atomic split-K reduction; split_k is not > 1";
+    else if(strcmp(dtype_d, "fp32") != 0)
+    {
+        snprintf(dbuf, sizeof(dbuf), "zero_flag needs an fp32 dX (got dtype_d='%s')", dtype_d);
+        why = dbuf;
+    }
+    else if(s->problem.is_3d)
+        why = "zero_flag is implemented for 2-D dgrad only";
+    else if(s->patch)
+        why = "zero_flag is not supported with patch";
+    else if(s->chiplet_swizzle)
+        why = "zero_flag needs the plain launch order: slice 0 of a tile must precede the "
+              "slices that wait for it";
+    else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        why = "zero_flag is not supported with the wavelet pipeline";
+    else if(s->wave_size != 64 || (arch != NULL && strcmp(arch, ROCKE_DGRAD_ZERO_FLAG_ARCH) != 0))
+        why = "zero_flag is evaluated on ['gfx950'] (wave64 MFMA) only";
+    if(why == NULL)
+        return true;
+    if(reason && reason_cap)
+        snprintf(reason, reason_cap, "%s", why);
+    return false;
+}
+
 /* Python _dgrad_tf32_global_presplit_reason: false + reason when
  * tf32_global_presplit_{a,b} cannot be honoured (reasons verbatim). */
 static bool _dgrad_tf32_global_presplit_ok(const rocke_dgrad_conv_spec_t* s,
@@ -553,6 +595,9 @@ rocke_status_t
      * TF32 kernel with a 16-bit one (Python flag "tf32"). */
     if(rocke_conv_data_is_tf32(s->mma_dtype))
         ROCKE_DGRAD_NAME_APPEND("_tf32");
+    /* The in-kernel dX clear (Python flag "zf"). */
+    if(s->zero_flag)
+        ROCKE_DGRAD_NAME_APPEND("_zf");
 #undef ROCKE_DGRAD_NAME_APPEND
     return ROCKE_OK;
 }
@@ -1087,6 +1132,8 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(!_dgrad_dy_halo_ok(s, reason, reason_cap))
         return false;
     if(!_dgrad_tf32_global_presplit_ok(s, reason, reason_cap))
+        return false;
+    if(!_dgrad_zero_flag_ok(s, arch, reason, reason_cap))
         return false;
 
     /* wavelet-specific checks (Python: spec.pipeline == "wavelet" block). */
@@ -2155,6 +2202,153 @@ static void _magic_divmod(rocke_ir_builder_t* b,
 // ===========================================================================
 // Tilde atomic epilogue (Python _emit_dgrad_tilde_atomic_epilogue)
 // ===========================================================================
+
+/* Python _emit_dgrad_zero_flag_clear: K slice 0 (blockIdx.z 0) stores zeros
+ * over every dX element its tile's atomic epilogue covers (the tilde record
+ * mapping and bounds of _emit_dgrad_tilde_atomic_epilogue), releases them,
+ * and thread 0 writes the token's high then low ready word. Each
+ * subexpression is bound to a temp in Python's left-to-right order. The
+ * values the epilogue wait reuses come back through the out-parameters. */
+typedef struct
+{
+    rocke_value_t* slice;
+    rocke_value_t* w_lo;
+    rocke_value_t* w_hi;
+    rocke_value_t* c0;
+} dgrad_zero_flag_wait_t;
+
+static dgrad_zero_flag_wait_t _emit_dgrad_zero_flag_clear(rocke_ir_builder_t* b,
+                                                          const rocke_dgrad_conv_spec_t* spec,
+                                                          rocke_value_t* zf_flags,
+                                                          rocke_value_t* tok_lo,
+                                                          rocke_value_t* tok_hi,
+                                                          rocke_value_t* p_groups,
+                                                          rocke_value_t* dx_ptr,
+                                                          rocke_value_t* tid,
+                                                          rocke_value_t* block_m_off,
+                                                          rocke_value_t* block_n_off,
+                                                          rocke_value_t* gemm_m,
+                                                          rocke_value_t* gemm_n,
+                                                          const dgrad_magic_div_t* hw_tilde,
+                                                          const dgrad_magic_div_t* w_tilde_slice,
+                                                          rocke_value_t* d_h_stride,
+                                                          rocke_value_t* d_h_offset,
+                                                          rocke_value_t* d_w_stride,
+                                                          rocke_value_t* d_w_offset,
+                                                          rocke_value_t* c_Hi,
+                                                          rocke_value_t* c_Wi,
+                                                          rocke_value_t* c_C,
+                                                          rocke_value_t* c_group_base)
+{
+    dgrad_zero_flag_wait_t w;
+    rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    const int tile_m = spec->tile_m;
+    const int tile_n = spec->tile_n;
+    rocke_value_t* slice_id = rocke_b_block_id_z(b);
+    rocke_value_t* bx = rocke_b_block_id_x(b);
+    rocke_value_t* bxg = rocke_b_mul(b, bx, p_groups);
+    rocke_value_t* by = rocke_b_block_id_y(b);
+    rocke_value_t* tile_idx = rocke_b_add(b, bxg, by);
+    rocke_value_t* c2 = rocke_b_const_i32(b, 2);
+    rocke_value_t* w_lo = rocke_b_to_sgpr_u32(b, rocke_b_mul(b, tile_idx, c2));
+    rocke_value_t* c1 = rocke_b_const_i32(b, 1);
+    rocke_value_t* w_hi = rocke_b_to_sgpr_u32(b, rocke_b_add(b, w_lo, c1));
+    rocke_value_t* is_first = rocke_b_cmp_eq(b, slice_id, c0);
+    rocke_if_t first = rocke_b_scf_if(b, is_first);
+    rocke_b_region_enter(b, first.then_region);
+    {
+        const int elems = tile_m * tile_n;
+        rocke_value_t* c_elems = rocke_b_const_i32(b, elems);
+        rocke_value_t* c_bs = rocke_b_const_i32(b, rocke_dgrad_conv_spec_block_size(spec));
+        rocke_for_t loop = rocke_b_scf_for(b, c0, c_elems, c_bs, "zf_e");
+        rocke_b_region_enter(b, loop.body);
+        {
+            rocke_value_t* e = rocke_b_add(b, loop.iv, tid);
+            rocke_value_t* c_tn = rocke_b_const_i32(b, tile_n);
+            rocke_value_t* m = rocke_b_div(b, e, c_tn);
+            rocke_value_t* c_m = rocke_b_add(b, block_m_off, m);
+            rocke_value_t* c_tn2 = rocke_b_const_i32(b, tile_n);
+            rocke_value_t* n = rocke_b_mod(b, e, c_tn2);
+            rocke_value_t* c_n = rocke_b_add(b, block_n_off, n);
+            rocke_value_t* n_val;
+            rocke_value_t* m_rem;
+            rocke_value_t* htl;
+            rocke_value_t* wtl;
+            _magic_divmod(b, c_m, hw_tilde, &n_val, &m_rem);
+            _magic_divmod(b, m_rem, w_tilde_slice, &htl, &wtl);
+            rocke_value_t* hi = rocke_b_add(b, rocke_b_mul(b, htl, d_h_stride), d_h_offset);
+            rocke_value_t* wi = rocke_b_add(b, rocke_b_mul(b, wtl, d_w_stride), d_w_offset);
+            rocke_value_t* c_el = rocke_b_const_i32(b, elems);
+            rocke_value_t* e_ok = rocke_b_cmp_lt(b, e, c_el);
+            rocke_value_t* m_ok = rocke_b_cmp_lt(b, c_m, gemm_m);
+            rocke_value_t* n_ok = rocke_b_cmp_lt(b, c_n, gemm_n);
+            rocke_value_t* mn_ok = rocke_b_land(b, m_ok, n_ok);
+            rocke_value_t* emn_ok = rocke_b_land(b, e_ok, mn_ok);
+            rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, c0);
+            rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, c_Hi);
+            rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
+            rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, c0);
+            rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, c_Wi);
+            rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+            rocke_value_t* hw_ok = rocke_b_land(b, hi_ok, wi_ok);
+            rocke_value_t* ok = rocke_b_land(b, emn_ok, hw_ok);
+            rocke_if_t st = rocke_b_scf_if(b, ok);
+            rocke_b_region_enter(b, st.then_region);
+            {
+                rocke_value_t* c_n_off = c_group_base ? rocke_b_add(b, c_n, c_group_base) : c_n;
+                rocke_value_t* t0 = rocke_b_mul(b, n_val, c_Hi);
+                rocke_value_t* t1 = rocke_b_add(b, t0, hi);
+                rocke_value_t* t2 = rocke_b_mul(b, t1, c_Wi);
+                rocke_value_t* t3 = rocke_b_add(b, t2, wi);
+                rocke_value_t* t4 = rocke_b_mul(b, t3, c_C);
+                rocke_value_t* off = rocke_b_add(b, t4, c_n_off);
+                rocke_value_t* zero = rocke_b_const_f32(b, 0.0);
+                rocke_b_global_store(b, dx_ptr, off, zero, 4);
+            }
+            rocke_b_region_leave(b);
+        }
+        rocke_b_region_leave(b);
+        rocke_b_fence(b, "agent", "release");
+        rocke_b_sync(b);
+        rocke_value_t* t0 = rocke_b_cmp_eq(b, tid, c0);
+        rocke_if_t one = rocke_b_scf_if(b, t0);
+        rocke_b_region_enter(b, one.then_region);
+        rocke_b_global_flag_store(b, zf_flags, w_hi, tok_hi, "agent", "monotonic");
+        rocke_b_global_flag_store(b, zf_flags, w_lo, tok_lo, "agent", "release");
+        rocke_b_region_leave(b);
+    }
+    rocke_b_region_leave(b);
+    w.slice = slice_id;
+    w.w_lo = w_lo;
+    w.w_hi = w_hi;
+    w.c0 = c0;
+    return w;
+}
+
+/* The epilogue half of Python _emit_dgrad_zero_flag_clear (its _wait). */
+static void _emit_dgrad_zero_flag_wait(rocke_ir_builder_t* b,
+                                       const rocke_dgrad_conv_spec_t* spec,
+                                       const dgrad_zero_flag_wait_t* w,
+                                       rocke_value_t* zf_flags,
+                                       rocke_value_t* tok_lo,
+                                       rocke_value_t* tok_hi,
+                                       rocke_value_t* tid)
+{
+    rocke_value_t* waiter = rocke_b_cmp_ne(b, w->slice, w->c0);
+    rocke_if_t wi = rocke_b_scf_if(b, waiter);
+    rocke_b_region_enter(b, wi.then_region);
+    {
+        rocke_value_t* c_wave = rocke_b_const_i32(b, spec->wave_size);
+        rocke_value_t* wave0 = rocke_b_cmp_lt(b, tid, c_wave);
+        rocke_if_t p = rocke_b_scf_if(b, wave0);
+        rocke_b_region_enter(b, p.then_region);
+        rocke_b_global_flag_wait_eq_ordered(b, zf_flags, w->w_lo, tok_lo, "agent", "monotonic");
+        rocke_b_global_flag_wait_eq_ordered(b, zf_flags, w->w_hi, tok_hi, "agent", "monotonic");
+        rocke_b_region_leave(b);
+        rocke_b_sync(b);
+    }
+    rocke_b_region_leave(b);
+}
 
 static void _emit_dgrad_tilde_atomic_epilogue(rocke_ir_builder_t* b,
                                               const rocke_dgrad_conv_spec_t* spec,
@@ -3265,6 +3459,7 @@ struct DgradPtrDecl
     const rocke_param_opts_t* ro_opts;
     const rocke_param_opts_t* d_opts;
     const rocke_param_opts_t* buf_opts;
+    const rocke_param_opts_t* zf_opts; /* zero_flag's ready words */
 };
 
 static rocke_value_t* dgrad_declare_ptr(rocke_ir_builder_t* b,
@@ -3281,7 +3476,12 @@ static rocke_value_t* dgrad_declare_ptr(rocke_ir_builder_t* b,
     case ROCKE_CONV_ARG_D:
         return rocke_b_param(b, name, d->d_type, d->d_opts);
     case ROCKE_CONV_ARG_I32_PTR:
-        return rocke_b_param(b, name, rocke_ptr_type(b, rocke_i32(), "global"), d->buf_opts);
+        /* zero_flag's ready words are stored and polled; the record table
+         * is read-only. */
+        return rocke_b_param(b,
+                             name,
+                             rocke_ptr_type(b, rocke_i32(), "global"),
+                             strcmp(name, "zf_flags") == 0 ? d->zf_opts : d->buf_opts);
     default:
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "dgrad: unexpected pointer kind for %s", name);
@@ -3351,6 +3551,13 @@ static rocke_kernel_def_t*
     buf_opts.readonly_set = true;
     buf_opts.align = 4;
     buf_opts.align_set = true;
+    // zf_flags: zero_flag's ready words (stored and polled)
+    rocke_param_opts_t zf_opts;
+    memset(&zf_opts, 0, sizeof(zf_opts));
+    zf_opts.noalias = true;
+    zf_opts.noalias_set = true;
+    zf_opts.align = 4;
+    zf_opts.align_set = true;
 
     /* ---- the whole kernarg list ----
      * Emitted from the ordered ABI list, as the Python builder emits from
@@ -3366,6 +3573,9 @@ static rocke_kernel_def_t*
     rocke_value_t* dX_bytes = NULL;
     rocke_value_t* sub_gemm_buf = NULL;
     rocke_value_t* num_sub_gemms_param = NULL;
+    rocke_value_t* zf_flags = NULL;
+    rocke_value_t* zf_tok_lo = NULL;
+    rocke_value_t* zf_tok_hi = NULL;
     rocke_conv_build_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
     /* 3-D (Python _3d_conflict): the kernarg list gains the depth extents and
@@ -3383,6 +3593,7 @@ static rocke_kernel_def_t*
         ptrs.ro_opts = &ro_opts;
         ptrs.d_opts = &d_opts;
         ptrs.buf_opts = &buf_opts;
+        ptrs.zf_opts = &zf_opts;
         const rocke_conv_param_slot_t slots[] = {
             {"dY", &dY},
             {"W", &W},
@@ -3434,9 +3645,14 @@ static rocke_kernel_def_t*
             {"p_num_pid_n", &ctx.p_num_pid_n},
             {"sub_gemm_buf", &sub_gemm_buf},
             {"num_sub_gemms", &num_sub_gemms_param},
+            {"zf_flags", &zf_flags},
+            {"zf_tok_lo", &zf_tok_lo},
+            {"zf_tok_hi", &zf_tok_hi},
         };
         rocke_conv_arg_list_t abi;
         rocke_conv_arg_names("dgrad", is_3d, /*two_stage=*/false, &abi);
+        if(spec->zero_flag)
+            rocke_conv_wgrad_append_zero_flag(&abi);
         if(!rocke_conv_emit_param_block(
                b, &abi, dgrad_declare_ptr, &ptrs, slots, (int)(sizeof(slots) / sizeof(slots[0]))))
         {
@@ -3825,6 +4041,34 @@ static rocke_kernel_def_t*
         depth_v.c_Di = c_Di;
         depth = &depth_v;
     }
+
+    /* In-kernel dX clear (zero_flag): slice 0 clears the tile and publishes
+     * the launch token; the other slices wait for it before their atomics. */
+    dgrad_zero_flag_wait_t zf_wait;
+    memset(&zf_wait, 0, sizeof(zf_wait));
+    if(spec->zero_flag)
+        zf_wait = _emit_dgrad_zero_flag_clear(b,
+                                              spec,
+                                              zf_flags,
+                                              zf_tok_lo,
+                                              zf_tok_hi,
+                                              ctx.p_groups,
+                                              dX,
+                                              tid,
+                                              block_m_off_v,
+                                              block_n_off_v,
+                                              rec_gemm_m,
+                                              c_dg_N,
+                                              &hw_div,
+                                              &w_div,
+                                              rec_d_h_stride,
+                                              rec_d_h_offset,
+                                              rec_d_w_stride,
+                                              rec_d_w_offset,
+                                              c_Hi,
+                                              c_Wi,
+                                              c_C,
+                                              c_group_base);
 
     // ---- LDS ----
     rocke_conv_lds_layout_t lds_layout = _dgrad_effective_lds_layout(spec);
@@ -5475,6 +5719,8 @@ static rocke_kernel_def_t*
     // ---- accumulator epilogue ----
     rocke_value_t* epi_accs[ROCKE_CONV_MAX_ACCS];
     rocke_conv_apply_accumulator_epilogue(b, &spec->acc_epilogue, final_accs, num_final, epi_accs);
+    if(spec->zero_flag)
+        _emit_dgrad_zero_flag_wait(b, spec, &zf_wait, zf_flags, zf_tok_lo, zf_tok_hi, tid);
 
     // ---- epilogue dispatch ----
     dispatch_dgrad_epilogue(epi_accs, num_final);

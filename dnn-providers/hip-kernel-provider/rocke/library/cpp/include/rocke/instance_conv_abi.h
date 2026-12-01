@@ -82,8 +82,8 @@ bool rocke_conv_arg_names_ex(const char* direction,
                              const char* streamk,
                              rocke_conv_arg_list_t* out);
 
-/* Append the wgrad zero_flag extras (Python conv_arg_names(zero_flag=True)):
- * zf_flags (i32*), zf_tok_lo, zf_tok_hi. */
+/* Append the wgrad / dgrad zero_flag extras (Python
+ * conv_arg_names(zero_flag=True)): zf_flags (i32*), zf_tok_lo, zf_tok_hi. */
 void rocke_conv_wgrad_append_zero_flag(rocke_conv_arg_list_t* out);
 
 /* Direct grouped conv ABI ("fwd", "dgrad" or "wgrad"); false for any other

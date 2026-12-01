@@ -1256,6 +1256,8 @@ def _spec(idx: int):
         return _whalo_spec(idx)
     if 93 <= idx <= 100:
         return _gps_spec(idx)
+    if 101 <= idx <= 104:
+        return _zf_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1676,6 +1678,30 @@ def _gps_spec(idx: int):
     if idx == 99:
         flags = dict(flags, vector_size_a=2, vector_size_b=1)
     return dc_replace(spec, **flags), arch
+
+
+# zero_flag (the in-kernel dX clear of the atomic split-K kernel). Keep in
+# lockstep with make_cfg_zf() in conv_implicit_gemm_dgrad_emit.c.
+#  101: config 83 (TF32, stride 2: tilde records, split_k=2, cshuffle)
+#  102: config 89 (pre-split TF32, stride 2, split_k=2, cshuffle)
+#  103: config 84 (fp32, stride 1: the folded record) on the uniform-decode
+#       loop, groups=2, split_k=4, the atomic default epilogue
+#  104: config 82 (split_k=1): rejected by both engines
+def _zf_spec(idx: int):
+    base = {101: 83, 102: 89, 103: 84, 104: 82}[idx]
+    spec, arch = _f32_storage_kouter_spec(base)
+    if idx == 103:
+        spec = dc_replace(
+            spec,
+            problem=dc_replace(spec.problem, groups=2),
+            tap_outer_k=False,
+            uniform_k_decode=True,
+            pipeline="mem",
+            epilogue="default",
+            vector_size_c=1,
+            split_k=4,
+        )
+    return dc_replace(spec, zero_flag=True), arch
 
 
 def main() -> int:

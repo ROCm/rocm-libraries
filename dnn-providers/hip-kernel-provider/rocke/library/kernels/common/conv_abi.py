@@ -336,12 +336,15 @@ def conv_arg_names(
     kernel without stream-K. Stream-K partitions K itself, so it excludes the
     two-stage split-K variant.
 
-    ``zero_flag`` (wgrad atomic split-K only) appends the in-kernel dW clear's
-    ready-word buffer and launch token.
+    ``zero_flag`` (wgrad / dgrad atomic split-K only) appends the in-kernel
+    dW / dX clear's ready-word buffer and launch token.
     """
-    if zero_flag and (direction != "wgrad" or two_stage or streamk is not None):
+    if zero_flag and (
+        direction not in ("wgrad", "dgrad") or two_stage or streamk is not None
+    ):
         raise ValueError(
-            "zero_flag is a wgrad atomic split-K variant (not two-stage or stream-K)"
+            "zero_flag is a wgrad / dgrad atomic split-K variant "
+            "(not two-stage or stream-K)"
         )
     if two_stage and direction not in ("wgrad", "fwd"):
         raise ValueError(
@@ -366,7 +369,12 @@ def conv_arg_names(
             is_3d=is_3d, two_stage=two_stage, streamk=streamk, zero_flag=zero_flag
         )
     if direction == "dgrad":
-        return _dgrad_arg_names(is_3d=is_3d)
+        out = _dgrad_arg_names(is_3d=is_3d)
+        if zero_flag:
+            # The in-kernel dX clear's ready words and launch token, appended
+            # last like wgrad's.
+            out += [("zf_flags", "i32*"), ("zf_tok_lo", "i32"), ("zf_tok_hi", "i32")]
+        return out
     raise ValueError(
         f"unknown direction {direction!r}; expected 'fwd', 'wgrad' or 'dgrad'"
     )

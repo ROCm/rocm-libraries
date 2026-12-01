@@ -976,32 +976,54 @@ def _dgrad_run_inprocess(
     rt.memcpy_h2d(sg_d, raw, ctypes.sizeof(raw))
 
     # The tilde record buffer is part of the dgrad ABI, not an extension.
-    sig = conv_args_signature(dtype, direction="dgrad", is_3d=p.is_3d)
+    zero_flag = getattr(spec, "zero_flag", False)
+    sig = conv_args_signature(
+        dtype, direction="dgrad", is_3d=p.is_3d, zero_flag=zero_flag
+    )
     launcher = KernelLauncher(
         hsaco=artifact.hsaco, kernel_name=artifact.kernel_name, signature=sig
     )
-    launcher(
-        ConvArgs.from_problem(
-            p, direction="dgrad", tile_m=spec.tile_m, tile_n=spec.tile_n
-        ).to_launch_values(
-            int(dY_d),
-            int(W_d),
-            int(dX_d),
-            dY.nbytes,
-            W.nbytes,
-            dX.nbytes,
-            sub_gemm_buf=int(sg_d),
-            num_sub_gemms=len(sub_gemms),
-        ),
-        config=LaunchConfig(
-            grid=(sub_gemms[-1].block_end, p.groups, spec.split_k),
-            block=(spec.launch_block_size, 1, 1),
-            fence=True,
-        ),
+    values = ConvArgs.from_problem(
+        p, direction="dgrad", tile_m=spec.tile_m, tile_n=spec.tile_n
+    ).to_launch_values(
+        int(dY_d),
+        int(W_d),
+        int(dX_d),
+        dY.nbytes,
+        W.nbytes,
+        dX.nbytes,
+        sub_gemm_buf=int(sg_d),
+        num_sub_gemms=len(sub_gemms),
     )
+    config = LaunchConfig(
+        grid=(sub_gemms[-1].block_end, p.groups, spec.split_k),
+        block=(spec.launch_block_size, 1, 1),
+        fence=True,
+    )
+    bufs = [dY_d, W_d, dX_d, sg_d]
+    if zero_flag:
+        # The in-kernel clear: dX and the ready words start as garbage, and a
+        # second launch (next token) finds the first one's words and a filled
+        # dX -- it must clear, not add.
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            dgrad_zero_flag_workspace_nbytes,
+        )
+        from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
+
+        zf_bytes = dgrad_zero_flag_workspace_nbytes(
+            sub_gemms, spec.tile_m, spec.tile_n, p.groups
+        )
+        zf = rt.alloc(zf_bytes)
+        bufs.append(zf)
+        rt.memset(zf, 0xA5, zf_bytes)
+        rt.memset(dX_d, 0x7F, dX.nbytes)
+        for tok in zero_flag_tokens(2):
+            launcher(dict(values, zf_flags=int(zf), **tok), config=config)
+    else:
+        launcher(values, config=config)
     out = torch.empty_like(dX)
     rt.memcpy_d2h(_u8(out), dX_d, dX.nbytes)
-    for d in (dY_d, W_d, dX_d, sg_d):
+    for d in bufs:
         rt.free(d)
     if return_inputs:
         return out, dY, W

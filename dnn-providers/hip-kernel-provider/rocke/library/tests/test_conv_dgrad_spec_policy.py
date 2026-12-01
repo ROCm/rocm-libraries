@@ -433,6 +433,7 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "xcd_tile_order",
             "tf32_global_presplit_a",
             "tf32_global_presplit_b",
+            "zero_flag",
         ):
             del fields[name]
         del fields["streamk"], fields["streamk_reduction"]
@@ -1254,12 +1255,26 @@ class TestAotSplitKCoverF32(unittest.TestCase):
             jobs = list(
                 aj._dgrad_jobs("gfx950", dtype, 64, "mma", target, 64, geometries=geos)
             )
-            # The TF32 global pre-split twins (gpsb) copy split kernels.
+            # The TF32 global pre-split twins (gpsb) copy split kernels, and
+            # so do the in-kernel dX clear twins (zero_flag, fp32 dX).
             split = [
                 j.identity
                 for j in jobs
-                if j.identity.split_k > 1 and not j.identity.tf32_global_presplit_b
+                if j.identity.split_k > 1
+                and not j.identity.tf32_global_presplit_b
+                and not j.identity.zero_flag
             ]
+            zf = [j.identity for j in jobs if j.identity.zero_flag]
+            if dtype != "fp16":
+                with self.subTest(dtype=dtype, twins="zero_flag"):
+                    self.assertEqual(
+                        sorted(dc_replace(i, zero_flag=False).label() for i in zf),
+                        sorted(
+                            j.identity.label()
+                            for j in jobs
+                            if j.identity.split_k > 1 and not j.identity.zero_flag
+                        ),
+                    )
             with self.subTest(dtype=dtype):
                 if dtype == "fp16":
                     self.assertFalse(

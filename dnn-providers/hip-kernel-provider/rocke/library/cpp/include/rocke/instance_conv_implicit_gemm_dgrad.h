@@ -203,6 +203,17 @@ typedef struct rocke_dgrad_conv_spec
      * default false. Name tags "_gpsa", "_gpsb". Appended last. */
     bool tf32_global_presplit_a;
     bool tf32_global_presplit_b;
+
+    /* zero_flag: the atomic split-K kernel clears dX itself (Python
+     * DgradConvSpec.zero_flag). K slice 0 of each tile stores zeros over the
+     * dX elements its atomic epilogue covers, releases them and writes the
+     * launch token (zf_tok_lo / zf_tok_hi kernargs) into the tile's ready
+     * words in zf_flags; the other slices wait for both words (relaxed
+     * polls) before their atomics. 2-D, fp32 dX, ROCKE_DGRAD_ZERO_FLAG_ARCH
+     * (wave64 MFMA); not with patch, chiplet_swizzle or wavelet. Default
+     * false: every existing config emits byte-identical IR. Name tag "_zf".
+     * Appended last. */
+    bool zero_flag;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

@@ -1652,6 +1652,14 @@ def zero_flag_tokens(n: int) -> List[Dict[str, int]]:
     consecutive launches on one ready-word buffer) always differ; the high
     word is drawn at random once per process, so no data pattern a reused
     buffer may hold lands on a token. Both are signed i32 kernargs.
+
+    Callers must draw a token for every launch: a launch that replays an
+    earlier launch's token on the same ready words (a captured graph replayed
+    with frozen kernargs, one packed argument buffer launched twice in a row)
+    lets the waiting slices skip the wait and race the clear. And two
+    launches in flight at the same time must not share a ready-word buffer:
+    the later token can overwrite the earlier one before its waiters read it.
+    Shared by the wgrad and dgrad (DgradConvSpec.zero_flag) kernels.
     """
     import secrets
 

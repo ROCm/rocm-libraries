@@ -55,7 +55,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace as dc_replace
 from math import gcd as _gcd
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
     BF16,
@@ -1157,6 +1157,24 @@ class DgradConvSpec:
     # (the default) emits none of this; tags the name ``gpsa`` / ``gpsb``.
     tf32_global_presplit_a: bool = False
     tf32_global_presplit_b: bool = False
+    # In-kernel dX clear for the atomic split-K kernel (no separate memset),
+    # the dgrad twin of WgradConvSpec.zero_flag. K slice 0 of every output
+    # tile stores zeros over the tile, releases them and sets the tile's ready
+    # word pair in ``zf_flags`` to the launch token (``zf_tok_lo``,
+    # ``zf_tok_hi``); the other slices wait for that pair before their
+    # atomics. The words need no clearing: every launch passes a token no
+    # earlier launch on the buffer used (see
+    # :func:`dgrad_zero_flag_workspace_nbytes`). Slice 0 rides blockIdx.z 0,
+    # so it precedes the other slices of its tile in launch order and waits on
+    # nothing: the waits complete without co-residency. The clear covers what
+    # the records store, so a launch needs records that store every dX pixel
+    # (the dispatcher's ``_dx_fully_written``; a strided problem whose filter
+    # misses a residue needs the memset). 2-D, fp32 dX (fp32 / TF32), gfx950 wave64
+    # MFMA; not with patch.
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name. Tagged ``zf``.
+    zero_flag: bool = False
 
     @property
     def block_size(self) -> int:
@@ -1488,6 +1506,9 @@ class DgradConvSpec:
                 # its shape with the bf16 one, so the cache would otherwise
                 # collide an fp32-storage TF32 kernel with a 16-bit one.
                 "tf32": self.data.is_tf32,
+                # A clear prologue, an epilogue wait and three more kernargs;
+                # only tagged when set.
+                "zf": self.zero_flag,
             },
         )
 
@@ -1611,6 +1632,9 @@ class DgradConvSpec:
         _gps_why = _dgrad_tf32_global_presplit_reason(self)
         if _gps_why:
             raise ValueError(_gps_why)
+        _zf_why = _dgrad_zero_flag_conflict(self)
+        if _zf_why:
+            raise ValueError(_zf_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -1844,6 +1868,58 @@ def _dy_halo_conflict(spec: DgradConvSpec) -> str:
 # (see xcd_tile_order_xcds), and the XCD count of each. Evaluated on gfx950
 # only. Mirrors ROCKE_DGRAD_XCD_TILE_ORDER_ARCH.
 _XCD_TILE_ORDER_ARCHES = {"gfx950": 8}
+
+
+def _dgrad_zero_flag_conflict(spec: "DgradConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.zero_flag`` cannot be honoured, or ``""`` if it can.
+
+    ``validate`` calls it arch-free, ``is_valid_dgrad_spec`` with the arch.
+    """
+    if not spec.zero_flag:
+        return ""
+    if spec.split_k <= 1:
+        return "zero_flag clears dX for the atomic split-K reduction; split_k is not > 1"
+    if spec.data.dtype_d != "fp32":
+        return f"zero_flag needs an fp32 dX (got dtype_d={spec.data.dtype_d!r})"
+    if spec.problem.is_3d:
+        return "zero_flag is implemented for 2-D dgrad only"
+    if spec.patch:
+        return "zero_flag is not supported with patch"
+    if spec.chiplet_swizzle:
+        return (
+            "zero_flag needs the plain launch order: slice 0 of a tile must "
+            "precede the slices that wait for it"
+        )
+    if spec.pipeline == "wavelet":
+        return "zero_flag is not supported with the wavelet pipeline"
+    if spec.wave_size != 64 or (arch is not None and arch not in _DGRAD_ZERO_FLAG_ARCHES):
+        return f"zero_flag is evaluated on {sorted(_DGRAD_ZERO_FLAG_ARCHES)} (wave64 MFMA) only"
+    return ""
+
+
+# Targets whose split-K dgrad kernels can clear dX in-kernel
+# (DgradConvSpec.zero_flag). Mirrors ROCKE_DGRAD_ZERO_FLAG_ARCH.
+_DGRAD_ZERO_FLAG_ARCHES = ("gfx950",)
+
+
+def dgrad_zero_flag_workspace_nbytes(
+    sub_gemms: Sequence["SubGemmParams"], tile_m: int, tile_n: int, groups: int
+) -> int:
+    """Bytes of the ``zf_flags`` buffer of a ``zero_flag`` dgrad kernel.
+
+    One pair of i32 ready words per output tile: the launch's flat tile
+    ``blockIdx.x`` (every record's tiles, as the launch grid counts them)
+    times the group ``blockIdx.y``, word pair ``blockIdx.x * groups +
+    blockIdx.y``. Same contract as the wgrad buffer
+    (:func:`kernels.common.conv_implicit_gemm_wgrad.wgrad_zero_flag_workspace_nbytes`):
+    never cleared; every launch takes a fresh token from
+    :func:`kernels.common.conv_implicit_gemm_wgrad.zero_flag_tokens`, and two
+    launches in flight at once must not share the buffer.
+    """
+    blocks = sum(
+        -(-sg.gemm_m // tile_m) * -(-sg.gemm_n // tile_n) for sg in sub_gemms
+    )
+    return max(1, blocks) * max(1, groups) * 8
 
 
 def xcd_tile_order_xcds(spec: DgradConvSpec, arch: str) -> int:
@@ -2287,6 +2363,9 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _gps_why = _dgrad_tf32_global_presplit_reason(spec)
     if _gps_why:
         return False, _gps_why
+    _zf_why = _dgrad_zero_flag_conflict(spec, arch)
+    if _zf_why:
+        return False, _zf_why
     if spec.pipeline == "wavelet":
         if spec.num_load_waves < 1:
             return False, "pipeline='wavelet' requires num_load_waves >= 1"
@@ -2697,7 +2776,7 @@ def _build_tilde_dgrad(
     magic_fields = _MAGIC_FIELDS_3D if is_3d else _MAGIC_FIELDS
     params = emit_param_block(
         b,
-        conv_arg_names(direction="dgrad", is_3d=is_3d),
+        conv_arg_names(direction="dgrad", is_3d=is_3d, zero_flag=spec.zero_flag),
         declare_ptr=lambda name, kind: (
             b.param(
                 name,
@@ -2725,12 +2804,17 @@ def _build_tilde_dgrad(
                         align=16,
                     )
                     if kind == "d"
-                    else b.param(
-                        name,
-                        PtrType(I32, "global"),
-                        noalias=True,
-                        readonly=True,
-                        align=4,
+                    else (
+                        # zero_flag's ready words: stored and polled.
+                        b.param(name, PtrType(I32, "global"), noalias=True, align=4)
+                        if name == "zf_flags"
+                        else b.param(
+                            name,
+                            PtrType(I32, "global"),
+                            noalias=True,
+                            readonly=True,
+                            align=4,
+                        )
                     )
                 )
             )
@@ -3021,6 +3105,32 @@ def _build_tilde_dgrad(
             d_d_stride=rec_d_d_stride,
             d_d_offset=rec_d_d_offset,
             c_Di=c_Di,
+        )
+
+    # In-kernel dX clear (zero_flag): slice 0 clears the tile and publishes
+    # the launch token; the other slices wait for it before their atomics.
+    zf_wait = None
+    if spec.zero_flag:
+        zf_wait = _emit_dgrad_zero_flag_clear(
+            b,
+            spec,
+            params,
+            dX,
+            tid,
+            block_m_off_v,
+            block_n_off_v,
+            rec_gemm_m,
+            c_dg_N,
+            hw_div,
+            w_div,
+            rec_d_h_stride,
+            rec_d_h_offset,
+            rec_d_w_stride,
+            rec_d_w_offset,
+            c_Hi,
+            c_Wi,
+            c_C,
+            c_group_base,
         )
 
     # LDS allocation.
@@ -4405,9 +4515,103 @@ def _build_tilde_dgrad(
     # Within each leaf: wmma vs mfma selects the accumulator-layout helper,
     # and epilogue="cshuffle" vs "default" selects LDS-staged vs scalar stores.
     final_accs = _apply_accumulator_epilogue(b, spec.acc_epilogue, final_accs)
+    if zf_wait is not None:
+        zf_wait()
     _dispatch_dgrad_epilogue(final_accs)
 
     return b.kernel
+
+
+def _emit_dgrad_zero_flag_clear(
+    b: IRBuilder,
+    spec: DgradConvSpec,
+    params: Dict[str, Value],
+    dx_ptr: Value,
+    tid: Value,
+    block_m_off: Value,
+    block_n_off: Value,
+    gemm_m: Value,
+    gemm_n: Value,
+    hw_tilde: _MagicDiv,
+    w_tilde_slice: _MagicDiv,
+    d_h_stride: Value,
+    d_h_offset: Value,
+    d_w_stride: Value,
+    d_w_offset: Value,
+    c_Hi: Value,
+    c_Wi: Value,
+    c_C: Value,
+    c_group_base: Optional[Value],
+) -> Callable[[], None]:
+    """Clear this workgroup's dX tile in-kernel (``DgradConvSpec.zero_flag``).
+
+    The dgrad twin of the wgrad clear (``_emit_wgrad_zero_flag_clear``). K
+    slice 0 (``blockIdx.z`` 0) stores zeros over every dX element its tile's
+    atomic epilogue covers -- the same record mapping and bounds as
+    :func:`_emit_dgrad_tilde_atomic_epilogue` -- releases them at agent
+    scope, and after a workgroup barrier thread 0 writes the launch token
+    into the tile's ready words (high word, then the releasing low word).
+    Returns the epilogue half: every other slice has one wave poll both words
+    with relaxed loads, then a barrier, before its atomics (agent-scope
+    atomics are performed past the L2 the release wrote the zeros back from,
+    so no acquire is needed; see the wgrad case study).
+    """
+    zf_flags = params["zf_flags"]
+    tok_lo = params["zf_tok_lo"]
+    tok_hi = params["zf_tok_hi"]
+    c0 = b.const_i32(0)
+    tile_m, tile_n = spec.tile_m, spec.tile_n
+    slice_id = b.block_id_z()
+    # Ready-word pair of the tile: flat tile (every record's) x group.
+    tile_idx = b.add(b.mul(b.block_id_x(), params["p_groups"]), b.block_id_y())
+    w_lo = b.to_sgpr_u32(b.mul(tile_idx, b.const_i32(2)))
+    w_hi = b.to_sgpr_u32(b.add(w_lo, b.const_i32(1)))
+    is_first = b.cmp_eq(slice_id, c0)
+    with b.scf_if(is_first):
+        elems = tile_m * tile_n
+        loop = b.scf_for(
+            c0, b.const_i32(elems), b.const_i32(spec.block_size), iv_name="zf_e"
+        )
+        with loop as e0:
+            e = b.add(e0, tid)
+            c_m = b.add(block_m_off, b.div(e, b.const_i32(tile_n)))
+            c_n = b.add(block_n_off, b.mod(e, b.const_i32(tile_n)))
+            n_val, m_rem = _magic_divmod(b, c_m, hw_tilde)
+            htl, wtl = _magic_divmod(b, m_rem, w_tilde_slice)
+            hi = b.add(b.mul(htl, d_h_stride), d_h_offset)
+            wi = b.add(b.mul(wtl, d_w_stride), d_w_offset)
+            ok = b.land(
+                b.land(
+                    b.cmp_lt(e, b.const_i32(elems)),
+                    b.land(b.cmp_lt(c_m, gemm_m), b.cmp_lt(c_n, gemm_n)),
+                ),
+                b.land(
+                    b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, c_Hi)),
+                    b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, c_Wi)),
+                ),
+            )
+            with b.scf_if(ok):
+                c_n_off = b.add(c_n, c_group_base) if c_group_base is not None else c_n
+                off = b.add(
+                    b.mul(b.add(b.mul(b.add(b.mul(n_val, c_Hi), hi), c_Wi), wi), c_C),
+                    c_n_off,
+                )
+                b.global_store(dx_ptr, off, b.const_f32(0.0), align=4)
+        b.fence(scope="agent", ordering="release")
+        b.sync()
+        with b.scf_if(b.cmp_eq(tid, c0)):
+            # High word first, then the releasing low word the waiters poll.
+            b.global_flag_store(zf_flags, w_hi, tok_hi, ordering="monotonic")
+            b.global_flag_store(zf_flags, w_lo, tok_lo)
+
+    def _wait() -> None:
+        with b.scf_if(b.cmp_ne(slice_id, c0)):
+            with b.scf_if(b.cmp_lt(tid, b.const_i32(spec.wave_size))):
+                b.global_flag_wait_eq(zf_flags, w_lo, tok_lo, ordering="monotonic")
+                b.global_flag_wait_eq(zf_flags, w_hi, tok_hi, ordering="monotonic")
+            b.sync()
+
+    return _wait
 
 
 def _emit_dgrad_tilde_atomic_epilogue(

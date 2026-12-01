@@ -2286,6 +2286,18 @@ def _wgrad_prefetch_addr(arch: str, cfg: dict) -> bool:
     )
 
 
+def _dgrad_zero_flag_twin(arch: str, wave_size: int, dtype_d: str) -> bool:
+    """Whether the atomic split-K dgrad kernels get an in-kernel dX clear
+    twin (DgradConvSpec.zero_flag): fp32 dX (fp32 / TF32) on its targets."""
+    from kernels.common.conv_implicit_gemm_dgrad import _DGRAD_ZERO_FLAG_ARCHES
+
+    return (
+        arch in _DGRAD_ZERO_FLAG_ARCHES
+        and wave_size == 64
+        and storage_dtype(dtype_d) == "fp32"
+    )
+
+
 def _dgrad_m_outer_twin(dtype_b: str, lds_k_outer: bool) -> bool:
     """Whether an fp32 / TF32 dgrad kernel whose B tile defaults to K-outer
     also gets its M-outer (uniform-decode) twin."""
@@ -2520,8 +2532,13 @@ def _dgrad_jobs(
                     if epilogue == "cshuffle"
                     else vec_c,
                 }
-                for gps_set in gps_sets:
-                    gcfg = {**skcfg, **gps_set}
+                # The in-kernel dX clear twin (fp32 dX): one launch instead
+                # of a memset plus the kernel.
+                zf_sets = ({}, {"zero_flag": True}) if (
+                    _dgrad_zero_flag_twin(arch, wave_size, dd)
+                ) else ({},)
+                for gps_set, zf_set in itertools.product(gps_sets, zf_sets):
+                    gcfg = {**skcfg, **gps_set, **zf_set}
                     yield BuildJob(
                         identity=KernelIdentity(
                             arch=arch,
@@ -2871,7 +2888,7 @@ def count_jobs(
     Counted per direction rather than once over a shared grid: wgrad walks a
     wider one (see :func:`_grid_axes`).
     """
-    da, db, _ = dtype_triple(dtype)
+    da, db, dd = dtype_triple(dtype)
     mma_family = "wmma" if target.wave_size == 32 else "mma"
     vecs = len(_VECS) * len(_VECS)
     layouts = len(_layout_caps())
@@ -3048,7 +3065,8 @@ def count_jobs(
                 if (4 if f32s else 8) in _VECS:
                     # The split-K (atomic dX) variants of the widest kernel.
                     w = 4 if f32s else 8
-                    total += (1 + _gps_n(w)) * sum(
+                    zf = 2 if _dgrad_zero_flag_twin(target.gfx, wave_size, dd) else 1
+                    total += (1 + _gps_n(w)) * zf * sum(
                         len(
                             _dgrad_split_ks(
                                 target.gfx,

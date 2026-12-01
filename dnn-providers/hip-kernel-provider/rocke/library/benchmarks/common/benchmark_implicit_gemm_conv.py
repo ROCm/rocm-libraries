@@ -5938,7 +5938,10 @@ def _signature_for_identity(ident, dtype):
         )
     if ident.direction == "dgrad":
         return conv_args_signature(
-            storage_dtype(dtype), direction="dgrad", is_3d=ident.is_3d
+            storage_dtype(dtype),
+            direction="dgrad",
+            is_3d=ident.is_3d,
+            zero_flag=getattr(ident, "zero_flag", False),
         )
     return conv_args_signature(
         storage_dtype(dtype), is_3d=ident.is_3d, two_stage=ident.two_stage
@@ -6765,7 +6768,7 @@ def _cached_bind(
     )
     run = launcher.bind(values, config=cfg)
     if "zf_flags" in extras:
-        # In-kernel dW clear: no memset. Every launch passes a token that
+        # In-kernel dW / dX clear: no memset. Every launch passes a token that
         # differs from the previous launch's on these ready words, so two
         # pre-packed launches alternate (zero_flag_tokens).
         from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
@@ -6962,6 +6965,28 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             -(-sg.gemm_m // ident.tile_m) * -(-sg.gemm_n // ident.tile_n)
             for sg in sub_gemms
         )
+        if getattr(ident, "zero_flag", False):
+            # The in-kernel dX clear covers what the records store, so the
+            # records must store every dX pixel (else the memset kernel runs).
+            from builders.common.convolution_backward_data import _dx_fully_written
+            from kernels.common.conv_implicit_gemm_dgrad import (
+                dgrad_zero_flag_workspace_nbytes,
+            )
+
+            if not _dx_fully_written(problem, sub_gemms, False):
+                raise ValueError(
+                    "zero_flag: the tilde records leave dX pixels unwritten "
+                    "(a strided filter misses a residue); needs the memset"
+                )
+            # The ready words: never cleared, by contract; filled with a
+            # pattern once so a launch cannot lean on zeros.
+            zf_bytes = dgrad_zero_flag_workspace_nbytes(
+                sub_gemms, ident.tile_m, ident.tile_n, problem.groups
+            )
+            zf = rt.alloc(zf_bytes)
+            rt.memset(zf, 0xA5, zf_bytes)
+            extras["zf_flags"] = zf
+            extras["zf_bytes"] = zf_bytes
         # The flat tile count is per group; the kernel reads its conv group
         # from blockIdx.y, as in the dispatcher's _dgrad_grid.
         return extras, (blocks, max(1, problem.groups), max(1, ident.split_k))
