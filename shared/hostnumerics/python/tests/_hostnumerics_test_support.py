@@ -135,7 +135,6 @@ def bounded_mx_fp4_oracle(
 
     physical_raw = [0] * (leading_dimension * columns)
     scale_raw = bytearray(scale_count)
-    scale_indices = np.empty(dimensions, dtype=np.uint32)
     reference = np.empty(dimensions, dtype=np.float32)
     fp4_values = np.asarray(
         [
@@ -194,13 +193,11 @@ def bounded_mx_fp4_oracle(
                 data_raw, scale_value, minimum, maximum
             )
             physical_raw[row + column * leading_dimension] = data_raw
-            scale_indices[row, column] = scale_index
             reference[row, column] = np.float32(fp4_values[data_raw] * scale_value)
 
     return (
         pack_bits(physical_raw, 4),
         bytes(scale_raw),
-        scale_indices,
         reference,
     )
 

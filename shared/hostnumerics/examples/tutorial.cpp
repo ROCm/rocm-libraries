@@ -142,8 +142,8 @@ void matrixMultiplication() {
           "Zero-reduction matmul is not the additive identity.");
 }
 
-// Step 5: MX generation returns packed data, natural block scales, a scale map,
-// and decoded reference values together.
+// Step 5: Generate packed data and natural block scales. Decode them when a
+// floating-point reference is needed.
 void blockScaledMxGeneration() {
     const GenerationRecipe recipe = GenerationRecipe::realOnly(
         GenerationRecipe::uniformReal({.lower = -1.0, .upper = 1.0}), 47, LastDimensionFastest{});
@@ -159,7 +159,7 @@ void blockScaledMxGeneration() {
     };
     const MxTensor mx = generateMx(Shape{32, 2}, data, options);
     check(mx.data.type() == ScalarType::Float4E2M1 && mx.scales.shape() == Shape{2, 1} &&
-              mx.scaleIndices.shape() == mx.data.shape() && mx.reference.shape() == mx.data.shape(),
+              mx.dequantize().shape() == mx.data.shape(),
           "MXFP4 generation result mismatch.");
 }
 

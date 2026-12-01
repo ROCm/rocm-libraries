@@ -2086,20 +2086,16 @@ TEST_P(TensileMxBlockScaleGranularity, BlockSharesOneScale)
     ASSERT_EQ(generated.scales.elementCount(), (K / mxBlock) * M);
 
     const std::array<double, 8>          grid{0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0};
-    const roc::hostnumerics::Permutation order{0, 1};
+    const auto                           decoded = generated.dequantize();
     for(size_t m = 0; m < M; ++m)
         for(size_t k = 0; k < K; ++k)
         {
-            const auto index = generated.scaleIndices.loadAs<uint32_t>({k, m}, truncateAndWrap);
-            const auto blockStart
-                = generated.scaleIndices.loadAs<uint32_t>({k - k % mxBlock, m}, truncateAndWrap);
-            ASSERT_EQ(index, blockStart) << "k=" << k << " m=" << m;
-            const std::array<size_t, 1> selected{index};
-            const double scale = generated.scales.copySelectedElements(selected, order)
-                                     .loadAs<double>({0}, truncateAndWrap);
+            const double scale = generated.scales.loadAs<double>({m, k / mxBlock}, truncateAndWrap);
+            EXPECT_EQ(decoded.loadAs<double>({k, m}, truncateAndWrap),
+                      scale * generated.data.loadAs<double>({k, m}, truncateAndWrap));
             ASSERT_GT(scale, 0.0);
             const double quotient
-                = std::abs(generated.reference.loadAs<double>({k, m}, truncateAndWrap)) / scale;
+                = std::abs(decoded.loadAs<double>({k, m}, truncateAndWrap)) / scale;
             EXPECT_TRUE(std::ranges::any_of(
                 grid, [&](double value) { return std::abs(quotient - value) <= 1e-6; }))
                 << quotient << " at k=" << k << " m=" << m;
@@ -2803,6 +2799,7 @@ TEST(TensileMxGenerationTranslation, IndependentDataMatchesOrdinaryInitializatio
                     toHostNumericsScalarType(rocisa::DataType::E8),
                     Layout(Shape{scaleRows, scaleCols}, {1, static_cast<ptrdiff_t>(scaleRows)}, 0),
                     expectedScale);
+                const auto decoded = generated.dequantize();
                 for(size_t row = 0; row < 8; ++row)
                     for(size_t col = 0; col < 12; ++col)
                     {
@@ -2816,8 +2813,7 @@ TEST(TensileMxGenerationTranslation, IndependentDataMatchesOrdinaryInitializatio
                         EXPECT_EQ(
                             generated.scales.loadAs<float>({scaleCol, scaleRow}, truncateAndWrap),
                             scale);
-                        EXPECT_EQ(generated.reference.loadAs<float>({row, col}, truncateAndWrap),
-                                  data * scale);
+                        EXPECT_EQ(decoded.loadAs<float>({row, col}, truncateAndWrap), data * scale);
                     }
             }
 }
@@ -3062,7 +3058,7 @@ TEST(TensileMafInitialization, LogicalBroadcastAndMxTailScales)
         EXPECT_EQ(mx.scales.type(), ScalarType::E8M0);
         EXPECT_EQ(mx.scales.elementCount(), 8);
         EXPECT_EQ(mx.data.loadAs<double>({1, 0}, truncateAndWrap), 1.0);
-        EXPECT_EQ(mx.reference.loadAs<double>({1, 0}, truncateAndWrap), 0.5);
+        EXPECT_EQ(mx.dequantize().loadAs<double>({1, 0}, truncateAndWrap), 0.5);
     }
 }
 

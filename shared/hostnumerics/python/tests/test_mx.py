@@ -56,13 +56,13 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 self.assertEqual(first.scales.storage, second.scales.storage)
 
                 data = hv.to_numpy(first.data)
-                scales = hv.to_numpy(first.scales).reshape(-1)
-                scale_indices = hv.to_numpy_as(first.scale_indices, np.uint32)
-                reference = hv.to_numpy(first.reference)
+                scales = hv.to_numpy(first.scales)
+                reference = hv.to_numpy(first.dequantize())
                 expected = np.empty(dimensions, dtype=np.float32)
                 for row in range(dimensions[0]):
                     for column in range(dimensions[1]):
-                        scale_index = scale_indices[row, column]
+                        scale_index = ((column, row // options.block_size) if block_axis == 0
+                                       else (column // options.block_size, row))
                         expected[row, column] = data[row, column] * scales[scale_index]
                 np.testing.assert_array_equal(reference, expected)
 
@@ -99,7 +99,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 )
 
                 observed = hv.generate_mx(dimensions, data_generation, options)
-                expected_data, expected_scales, expected_indices, expected_reference = (
+                expected_data, expected_scales, expected_reference = (
                     bounded_mx_fp4_oracle(
                         dimensions,
                         leading_dimension,
@@ -112,18 +112,12 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 )
                 self.assertEqual(observed.data.storage, expected_data)
                 self.assertEqual(observed.scales.storage, expected_scales)
-                np.testing.assert_array_equal(
-                    hv.to_numpy_as(observed.scale_indices, np.uint32),
-                    expected_indices,
-                )
-                np.testing.assert_array_equal(
-                    hv.to_numpy_as(observed.reference, np.float32),
-                    expected_reference,
-                )
+                decoded = hv.to_numpy(observed.dequantize())
+                np.testing.assert_array_equal(decoded, expected_reference)
                 self.assertTrue(
                     np.all(
-                        (hv.to_numpy(observed.reference) >= minimum)
-                        & (hv.to_numpy(observed.reference) <= maximum)
+                        (decoded >= minimum)
+                        & (decoded <= maximum)
                     )
                 )
 

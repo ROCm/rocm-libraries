@@ -53,7 +53,7 @@ TEST(HostUnitMafInitialization, IndependentCodesScalesAndTailBlocks)
                                          client::MatrixRole::A);
     EXPECT_EQ(tensor.scales.elementCount(), 8);
     EXPECT_EQ(tensor.data.loadAs<double>({1, 0}, truncateAndWrap), 1.0);
-    EXPECT_EQ(tensor.reference.loadAs<double>({1, 0}, truncateAndWrap), 0.5);
+    EXPECT_EQ(tensor.dequantize().loadAs<double>({1, 0}, truncateAndWrap), 0.5);
     auto unit = client::generateMxData(HIP_R_4F_E2M1,
                                        HIP_R_8F_E4M3,
                                        hn::Shape{32, 3},
@@ -152,13 +152,14 @@ TEST(HostUnitMafInitialization, EveryMxFormatHasIndependentScales)
                 };
                 auto mx = client::maf::generateMx(
                     hn::Shape{40, 48}, options, client::maf::Mode::Maf2, 1, 2);
+                const auto decoded = mx.dequantize();
                 for(size_t j = 0; j < 48; ++j)
                     for(size_t i = 0; i < 40; ++i)
                     {
                         const auto scaleIndex = axis == 0
                                                     ? std::vector<size_t>{j, i / options.blockSize}
                                                     : std::vector<size_t>{j / options.blockSize, i};
-                        EXPECT_EQ(mx.reference.loadAs<double>({i, j}, truncateAndWrap),
+                        EXPECT_EQ(decoded.loadAs<double>({i, j}, truncateAndWrap),
                                   mx.data.loadAs<double>({i, j}, truncateAndWrap)
                                       * mx.scales.loadAs<double>(scaleIndex, truncateAndWrap));
                     }

@@ -55,8 +55,8 @@ bool sameStorage(const Tensor& first, const Tensor& second) {
 
 bool sameResult(const MxTensor& first, const MxTensor& second) {
     return sameStorage(first.data, second.data) && sameStorage(first.scales, second.scales) &&
-           sameStorage(first.scaleIndices, second.scaleIndices) &&
-           sameStorage(first.reference, second.reference);
+           first.blockAxis == second.blockAxis && first.blockSize == second.blockSize &&
+           sameStorage(first.dequantize(), second.dequantize());
 }
 
 size_t expectedScaleCount(const MxCase& problem) {
@@ -76,8 +76,7 @@ size_t expectedScaleIndex(const MxCase& problem, size_t row, size_t column) {
 void checkReference(const MxCase& problem, const MxTensor& result) {
     const Tensor data = result.data;
     const Tensor scales = result.scales;
-    const Tensor scaleIndices = result.scaleIndices;
-    const Tensor reference = result.reference;
+    const Tensor reference = result.dequantize();
     const size_t rows = problem.shape[0];
     const size_t columns = problem.shape[1];
     const size_t scaleCount = expectedScaleCount(problem);
@@ -89,15 +88,13 @@ void checkReference(const MxCase& problem, const MxTensor& result) {
                     problem.shape[0]};
     require(scales.shape() == expectedScaleShape, "MX scale shape mismatch.");
     const Tensor flatScales = scales.reshapeSharingStorage(Shape{scaleCount});
-    require(scaleIndices.shape() == problem.shape, "MX scale-index shape mismatch.");
+    require(result.blockAxis == problem.blockAxis && result.blockSize == problem.blockSize,
+            "MX block geometry mismatch.");
     require(reference.shape() == problem.shape, "MX reference shape mismatch.");
 
     for (size_t column = 0; column < columns; ++column) {
         for (size_t row = 0; row < rows; ++row) {
-            const size_t scaleIndex = scaleIndices.loadAs<uint32_t>({row, column}, truncateAndWrap);
-            require(scaleIndex == expectedScaleIndex(problem, row, column),
-                    "MX scale-index mapping mismatch.");
-            require(scaleIndex < scaleCount, "MX scale index exceeds scale storage.");
+            const size_t scaleIndex = expectedScaleIndex(problem, row, column);
             const float expected = data.loadAs<float>({row, column}, truncateAndWrap) *
                                    flatScales.loadAs<float>({scaleIndex}, truncateAndWrap);
             const float observed = reference.loadAs<float>({row, column}, truncateAndWrap);
@@ -303,7 +300,7 @@ TEST(MxGeneration, Behavior) {
         const MxTensor result = generateMx(empty);
         checkReference(empty, result);
         require(result.data.elementCount() == 0 && result.scales.elementCount() == 0 &&
-                    result.scaleIndices.elementCount() == 0 && result.reference.elementCount() == 0,
+                    result.dequantize().elementCount() == 0,
                 "MX generation did not preserve a zero extent as empty work.");
     }
 
@@ -338,11 +335,11 @@ TEST(MxGeneration, Behavior) {
         const MxTensor result = generateMx(problem);
         checkReference(problem, result);
         if (recipeIndex == 13) {
+            const auto decoded = result.dequantize();
             for (size_t column = 0; column < problem.shape[1]; ++column)
                 for (size_t row = 0; row < problem.shape[0]; ++row)
-                    require(
-                        std::isnan(result.reference.loadAs<float>({row, column}, truncateAndWrap)),
-                        "MX NaN mode produced a finite reference value.");
+                    require(std::isnan(decoded.loadAs<float>({row, column}, truncateAndWrap)),
+                            "MX NaN mode produced a finite reference value.");
         }
     }
 
@@ -374,8 +371,9 @@ TEST(MxGeneration, Behavior) {
     require(std::ranges::all_of(zeroScaled.scales.rawEncodedBackingStorage(),
                                 [](std::byte value) { return value == std::byte{0}; }),
             "E8M0Zero minimum scale did not use its zero encoding.");
-    for (size_t index = 0; index < zeroScaled.reference.elementCount(); ++index)
-        require(zeroScaled.reference.loadAs<float>({index % 8, index / 8}, truncateAndWrap) == 0.0f,
+    const auto decodedZero = zeroScaled.dequantize();
+    for (size_t index = 0; index < decodedZero.elementCount(); ++index)
+        require(decodedZero.loadAs<float>({index % 8, index / 8}, truncateAndWrap) == 0.0f,
                 "E8M0Zero minimum scale did not produce a zero reference.");
 
     const std::array constantScaleModes{
@@ -473,26 +471,24 @@ TEST(MxGeneration, Behavior) {
     }
 
     auto refreshed = generateMx(stochasticCases.front());
+    const Tensor original = refreshed.dequantize();
+    const Tensor snapshot = original.deepCopy();
     generate(refreshed.scales,
              GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 2.0}), 0,
                                         LastDimensionFastest{}));
-    refreshed.refreshReference();
+    const auto decoded = refreshed.dequantize();
     refreshed.data.shape().forEachCoordinateLastDimensionFastest(
         IndexRange::all(refreshed.data.shape().elementCount()),
         [&](size_t, std::span<const size_t> index) {
-            require(refreshed.reference.loadAs<float>(index, truncateAndWrap) ==
+            require(decoded.loadAs<float>(index, truncateAndWrap) ==
                         2.0f * refreshed.data.loadAs<float>(index, truncateAndWrap),
-                    "MX reference refresh used stale scales.");
+                    "MX decoding used stale scales.");
         });
-    refreshed.scaleIndices.storeFrom({0, 0}, static_cast<uint32_t>(refreshed.scales.elementCount()),
-                                     truncateAndWrap);
-    bool invalidScale = false;
-    try {
-        refreshed.refreshReference();
-    } catch (const std::runtime_error&) {
-        invalidScale = true;
-    }
-    require(invalidScale, "MX reference refresh accepted an invalid scale index.");
+    EXPECT_TRUE(sameStorage(original, snapshot));
+    refreshed.blockSize = 0;
+    EXPECT_THROW((void)refreshed.dequantize(), std::runtime_error);
+    refreshed.blockSize = 1;
+    EXPECT_THROW((void)refreshed.dequantize(), std::runtime_error);
 }
 
 TEST(MxGeneration, LeadingDimensionDefaultsToContiguousColumns) {

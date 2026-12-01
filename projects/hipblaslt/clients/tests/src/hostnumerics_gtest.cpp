@@ -358,7 +358,7 @@ TEST(HostNumericsMxGenerationBridge, MapsScaleLayoutsAndGeneratesTypedData)
                                               MatrixRole::A);
     EXPECT_EQ(generated.data.type(), ScalarType::Float4E2M1);
     EXPECT_EQ(generated.scales.type(), ScalarType::E8M0);
-    EXPECT_EQ(generated.reference.shape(), (Shape{8, 4}));
+    EXPECT_EQ(generated.dequantize().shape(), (Shape{8, 4}));
 }
 
 TEST(HostNumericsDataInitializationBridge, GeneratesComplexTrigonometricValues)
@@ -1853,7 +1853,7 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_values_are_exact_w
                                                       isMatrixA ? MatrixRole::A : MatrixRole::B);
                 const auto  data      = generated.data.rawEncodedBackingStorage();
                 const auto  scale     = generated.scales.rawEncodedBackingStorage();
-                const auto& ref       = generated.reference;
+                const auto  ref       = generated.dequantize();
                 ASSERT_EQ(ref.shape().elementCount(), rows * cols);
                 bool sawLargeScale = false, sawUnitScale = false, sawNegative = false;
                 for(size_t idx = 0; idx < rows * cols; ++idx)
@@ -1960,7 +1960,7 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_swizzled_reference
                             scalesForDevice.rawEncodedBackingStorage().size(),
                             plan);
                         const auto  data = generated.data.rawEncodedBackingStorage();
-                        const auto& ref  = generated.reference;
+                        const auto  ref  = generated.dequantize();
                         ASSERT_EQ(ref.shape().elementCount(), rows * cols);
                         for(size_t idx = 0; idx < rows * cols; idx++)
                         {

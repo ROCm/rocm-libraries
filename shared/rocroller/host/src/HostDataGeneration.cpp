@@ -403,7 +403,13 @@ namespace rocRoller::hostnumerics
             Tensor     scales      = result.scales.shareStorageWithLayout(scaleLayout);
             std::optional<Tensor> reference;
             if(includeReference)
-                reference = result.reference.shareStorageWithLayout(hostTensorLayout(descriptor));
+            {
+                const auto shape  = Shape(descriptor.sizes());
+                const auto layout = contiguousDimension == 0
+                                        ? Layout::contiguousFirstDimensionFastest(shape)
+                                        : Layout::contiguousLastDimensionFastest(shape);
+                reference         = result.dequantize().shareStorageWithLayout(layout);
+            }
             return {std::move(data), std::move(scales), std::move(reference)};
         }
     }

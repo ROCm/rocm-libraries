@@ -83,32 +83,17 @@ struct MxGenerationOptions {
 };
 
 struct MxTensor {
-    // Example for shape {2, 64}, blockAxis 1, and blockSize 32:
-    //
-    //   data.shape()         == Shape{2, 64}
-    //   scales.shape()       == Shape{2, 2}
-    //   scaleIndices.shape() == Shape{2, 64}
-    //   reference.shape()    == Shape{2, 64}
-    //
-    // scales[block, row] stores one scale for each 32-column block of a row.
-    // The first row of scaleIndices contains 32 zeroes followed by 32 twos;
-    // the second contains 32 ones followed by 32 threes. Each reference value
-    // is the decoded data value multiplied by scales[scaleIndices[row, col]].
-
-    // Packed data with the requested leading dimension.
+    // Packed values and their natural block scales. For a data coordinate
+    // (row, column), the scale coordinate is (column, row / blockSize) when
+    // blockAxis is 0, or (column / blockSize, row) when blockAxis is 1.
     Tensor data;
-
-    // Rank-two scales in natural row-major [slow, fast] block order.
     Tensor scales;
+    size_t blockAxis;
+    size_t blockSize;
 
-    // UInt32 tensor mapping every logical data element to its entry in scales.
-    Tensor scaleIndices;
-
-    // Contiguous Float32 tensor equal to decoded data * selected scale.
-    Tensor reference;
-
-    // Recompute decoded data * scales after updating the scale tensor.
-    void refreshReference() const;
+    // Decode the current data and scales into an independent Float32 tensor
+    // with compact columns. Padding in the packed operand is skipped.
+    [[nodiscard]] Tensor dequantize() const;
 };
 
 MxTensor generateMx(Shape shape, MxDataGeneration generation, const MxGenerationOptions& options);

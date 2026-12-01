@@ -203,8 +203,7 @@ class GenerationPrecisionTests(unittest.TestCase):
             index_order=hv.LastDimensionFastest(),
         )
         hv.generate_tensor(tensor.scales, constant, options())
-        tensor.refresh_reference()
-        actual = np.asarray(tensor.reference.values).reshape(40, 4)
+        actual = np.asarray(tensor.dequantize().values).reshape(40, 4)
         magnitudes = np.asarray([0, 0.5, 1, 1.5, 2, 3, 4, 6])
         phases = np.arange(160).reshape(4, 40).T
         source = np.sin(phases)

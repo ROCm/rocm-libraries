@@ -72,12 +72,13 @@ namespace
                                                client::mxDefaultSeed,
                                                role,
                                                batch);
+        const auto         decoded = mx.dequantize();
         Generated          g;
         g.data   = bytesOf(mx.data);
         g.scales = bytesOf(mx.scales);
         for(uint64_t j = 0; j < cols; j++)
             for(uint64_t i = 0; i < rows; i++)
-                g.ref.push_back(mx.reference.loadAs<float>({i, j}, truncateAndWrap));
+                g.ref.push_back(decoded.loadAs<float>({i, j}, truncateAndWrap));
         EXPECT_EQ(g.scales.size(), cols * rows / block);
         return g;
     }

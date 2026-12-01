@@ -499,7 +499,6 @@ namespace TensileLite::Client
                                           scales.rawEncodedBackingStorage(),
                                           true,
                                           {seed, 0});
-        generated.refreshReference();
     }
 
     double hostnumericsDoubleValue(InitMode mode, DataInitializationKey key, double freeValue)

@@ -141,6 +141,7 @@ namespace
                 SCOPED_TRACE(describe(l, batch));
                 const size_t count = l.rows * l.cols;
                 const auto   mx    = generate(HIP_R_8F_E4M3, HIP_R_8F_UE8M0, l, block, batch);
+                const auto   decoded = mx.dequantize();
                 const auto   data  = mx.data.rawEncodedBackingStorage();
                 ASSERT_EQ(data.size(), count);
                 for(uint64_t j = 0; j < l.cols; j++)
@@ -151,7 +152,7 @@ namespace
                             = nearestCode(trig(l.isMatrixA, idx), decodeE4M3, 0x80, 0x7E);
                         ASSERT_EQ(std::to_integer<uint8_t>(data[i + j * l.rows]), expected)
                             << "i " << i << " j " << j;
-                        ASSERT_EQ(mx.reference.loadAs<float>({i, j}, truncateAndWrap),
+                        ASSERT_EQ(decoded.loadAs<float>({i, j}, truncateAndWrap),
                                   float(0.5 * decodeE4M3(expected)))
                             << "i " << i << " j " << j;
                     }
@@ -187,6 +188,7 @@ namespace
                     const size_t count = l.rows * l.cols;
                     const auto   mx    = generate(
                         static_cast<hipDataType>(HIP_R_4F_E2M1), f.type, l, f.block, batch);
+                    const auto decoded = mx.dequantize();
                     const auto data = mx.data.rawEncodedBackingStorage();
                     ASSERT_EQ(data.size(), count / 2);
                     for(uint64_t j = 0; j < l.cols; j++)
@@ -199,7 +201,7 @@ namespace
                             const uint8_t code
                                 = (std::to_integer<uint8_t>(data[o / 2]) >> (4 * (o % 2))) & 0xF;
                             ASSERT_EQ(code, expected) << "i " << i << " j " << j;
-                            ASSERT_EQ(mx.reference.loadAs<float>({i, j}, truncateAndWrap),
+                            ASSERT_EQ(decoded.loadAs<float>({i, j}, truncateAndWrap),
                                       float(0.5 * decodeE2M1(expected)))
                                 << "i " << i << " j " << j;
                         }

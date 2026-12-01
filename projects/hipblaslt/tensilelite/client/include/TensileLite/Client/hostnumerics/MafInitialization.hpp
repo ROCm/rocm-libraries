@@ -198,7 +198,6 @@ namespace hipblaslt::hostnumerics::maf
                                             seed(operand, batch, true),
                                             roc::hostnumerics::LastDimensionFastest{}),
                  conversion());
-        generated.refreshReference();
         return generated;
     }
 }

@@ -28,7 +28,6 @@ def expected_mx(case):
 
     physical_raw = [0] * (leading_dimension * columns)
     scale_raw = [0] * scale_count
-    scale_indices = np.empty((rows, columns), dtype=np.uint32)
     reference = np.empty((rows, columns), dtype=np.float32)
 
     for scale_index in range(scale_count):
@@ -59,7 +58,6 @@ def expected_mx(case):
                 ) % len(finite_data_candidates)
                 data_raw = finite_data_candidates[candidate_index]
                 physical_raw[physical_index] = data_raw
-                scale_indices[row, column] = scale_index
                 with np.errstate(over="ignore", invalid="ignore"):
                     reference[row, column] = np.float32(
                         decoded_data[data_raw] * scale_value
@@ -121,7 +119,6 @@ def expected_mx(case):
                 )
 
             physical_raw[physical_index] = data_raw
-            scale_indices[row, column] = scale_index
             with np.errstate(over="ignore", invalid="ignore"):
                 reference[row, column] = np.float32(
                     decoded_data[data_raw] * scale_value
@@ -130,7 +127,6 @@ def expected_mx(case):
     return ExpectedMx(
         data_storage=pack_little_endian(physical_raw, format_spec.storage_bits),
         scale_storage=bytes(scale_raw),
-        scale_indices=scale_indices,
         reference=reference,
     )
 

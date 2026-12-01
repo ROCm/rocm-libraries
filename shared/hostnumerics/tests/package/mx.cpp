@@ -22,5 +22,5 @@ TEST(Package, Mx) {
     };
     const MxTensor result = generateMx(shape, generation, options);
     EXPECT_EQ(result.data.shape(), shape);
-    EXPECT_EQ(result.reference.shape(), shape);
+    EXPECT_EQ(result.dequantize().shape(), shape);
 }

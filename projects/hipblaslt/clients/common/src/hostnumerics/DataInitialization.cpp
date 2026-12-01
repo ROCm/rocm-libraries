@@ -665,7 +665,6 @@ namespace hipblaslt::hostnumerics
                 GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}),
                                            scaleSeed,
                                            roc::hostnumerics::LastDimensionFastest{}));
-            generated.refreshReference();
         }
         return generated;
     }

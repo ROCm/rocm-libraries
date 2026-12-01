@@ -2898,7 +2898,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                   if(!scaleStorage.empty())
                       std::memcpy(scaleOutput.data(), scaleStorage.data(), scaleStorage.size());
 
-                  return generated.reference;
+                  return generated;
               };
         size_t scaleA_row = ((transA == HIPBLAS_OP_T) ? blockSize(arg.scaleA) : 1);
         size_t scaleA_col = ((transA == HIPBLAS_OP_T) ? 1 : blockSize(arg.scaleA));
@@ -2972,7 +2972,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                     problem.a.logicalBatchLayout(HIPBLAS_OP_N, static_cast<size_t>(b), false));
                 auto scaleOutputA
                     = mxScaleBatchOutput(hScaleA[i], b * scaleBatchBytesA, scaleBatchBytesA);
-                refAAll.emplace_back(generateMxBatch(
+                auto generated = generateMxBatch(
                     TiA,
                     scaleDataType(arg.scaleA),
                     dataOutputA,
@@ -2987,7 +2987,9 @@ void testing_matmul_with_bias(const Arguments&                                  
                     matrixSeed(hipblaslt::hostnumerics::MatrixRole::A,
                                problem.a.batchStride() == 0 ? 0 : static_cast<size_t>(b)),
                     hipblaslt::hostnumerics::MatrixRole::A,
-                    problem.a.batchStride() == 0 ? 0 : static_cast<size_t>(b)));
+                    problem.a.batchStride() == 0 ? 0 : static_cast<size_t>(b));
+                if(numericalValidation)
+                    refAAll.emplace_back(generated.dequantize());
             }
             refA.emplace_back(std::move(refAAll));
             CHECK_HIP_ERROR(copyHostInputToDevice(dA[i], hA[i], problem.a));
@@ -3072,7 +3074,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                     problem.b.logicalBatchLayout(HIPBLAS_OP_N, static_cast<size_t>(b), false));
                 auto scaleOutputB
                     = mxScaleBatchOutput(hScaleB[i], b * scaleBatchBytesB, scaleBatchBytesB);
-                refBAll.emplace_back(generateMxBatch(
+                auto generated = generateMxBatch(
                     TiB,
                     scaleDataType(arg.scaleB),
                     dataOutputB,
@@ -3087,7 +3089,9 @@ void testing_matmul_with_bias(const Arguments&                                  
                     matrixSeed(hipblaslt::hostnumerics::MatrixRole::B,
                                problem.b.batchStride() == 0 ? 0 : static_cast<size_t>(b)),
                     hipblaslt::hostnumerics::MatrixRole::B,
-                    problem.b.batchStride() == 0 ? 0 : static_cast<size_t>(b)));
+                    problem.b.batchStride() == 0 ? 0 : static_cast<size_t>(b));
+                if(numericalValidation)
+                    refBAll.emplace_back(generated.dequantize());
             }
             refB.emplace_back(std::move(refBAll));
             CHECK_HIP_ERROR(copyHostInputToDevice(dB[i], hB[i], problem.b));
@@ -3208,8 +3212,6 @@ void testing_matmul_with_bias(const Arguments&                                  
                     freivaldsC[i] = batches(hC[i], problem.c);
             }
 
-            // The MX path already produced reference values and the
-            // kernel-ready scale layout for both A and B.
             if(arg.dump_matrix)
             {
                 for(int batchId = 0; batchId < problem.batchCount; batchId++)

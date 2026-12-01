@@ -195,8 +195,7 @@ class HostNumericsTutorial(unittest.TestCase):
 
         self.assertEqual(mx.data.type, hn.ScalarType.Float4E2M1)
         self.assertEqual(mx.scales.shape, [2, 1])
-        self.assertEqual(mx.scale_indices.shape, mx.data.shape)
-        self.assertEqual(mx.reference.shape, mx.data.shape)
+        self.assertEqual(mx.dequantize().shape, mx.data.shape)
 
     def test_06_use_reductions_normalization_and_sparsity(self):
         values = hn.from_numpy(np.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32))

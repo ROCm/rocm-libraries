@@ -58,9 +58,9 @@ void registerMxBindings(nb::module_& module) {
     nb::class_<MxTensor>(module, "MxTensor")
         .def_ro("data", &MxTensor::data)
         .def_ro("scales", &MxTensor::scales)
-        .def_ro("scale_indices", &MxTensor::scaleIndices)
-        .def_ro("reference", &MxTensor::reference)
-        .def("refresh_reference", &MxTensor::refreshReference);
+        .def_ro("block_axis", &MxTensor::blockAxis)
+        .def_ro("block_size", &MxTensor::blockSize)
+        .def("dequantize", &MxTensor::dequantize);
 
     module.def(
         "generate_mx",

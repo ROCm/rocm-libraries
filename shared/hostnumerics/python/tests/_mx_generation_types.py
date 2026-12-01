@@ -203,7 +203,6 @@ class MxCase:
 class ExpectedMx:
     data_storage: bytes
     scale_storage: bytes
-    scale_indices: np.ndarray
     reference: np.ndarray
 
 

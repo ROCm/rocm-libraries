@@ -19,11 +19,9 @@
 #include "detail/generation_recipe_access.hpp"
 #include "detail/generation_values.hpp"
 #include "detail/index_iteration.hpp"
-#include "detail/layout_analysis.hpp"
 #include "detail/mx_packing.hpp"
 #include "detail/runtime_tensor_io.hpp"
 #include "detail/small_float_dispatch.hpp"
-#include "detail/tensor_storage.hpp"
 #include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
@@ -57,11 +55,11 @@ struct ScaleBlocking {
     size_t blockCount;
     size_t scaleCount;
 
-    explicit ScaleBlocking(const MxGenerationInvocation& problem)
-        : blockAxis(problem.blockAxis),
-          blockSize(problem.blockSize),
-          blockedExtent(problem.shape[problem.blockAxis]),
-          freeExtent(problem.shape[1 - problem.blockAxis]),
+    ScaleBlocking(const Shape& shape, size_t axis, size_t size)
+        : blockAxis(axis),
+          blockSize(size),
+          blockedExtent(shape[axis]),
+          freeExtent(shape[1 - axis]),
           blockCount(detail::ceilDivide(blockedExtent, blockSize)),
           scaleCount(detail::checkedMultiply(blockCount, freeExtent, "MX scale count overflow.")) {}
 
@@ -113,10 +111,6 @@ bool isSupportedTypePair(ScalarType dataType, ScalarType scaleType) {
 
 uint8_t dataRawForValue(ScalarType type, double value) {
     return static_cast<uint8_t>(detail::encodeSmallFloatCode(type, static_cast<float>(value)));
-}
-
-double dataValueForRaw(ScalarType type, uint8_t raw) {
-    return detail::decodeSmallFloatCode(type, raw);
 }
 
 uint8_t scaleRawForValue(ScalarType type, double value) {
@@ -228,7 +222,7 @@ std::vector<double> decodedDataValues(ScalarType dataType) {
     const uint32_t count = 1U << bits;
     std::vector<double> values(count);
     for (uint32_t raw = 0; raw < count; ++raw)
-        values[raw] = dataValueForRaw(dataType, static_cast<uint8_t>(raw));
+        values[raw] = detail::decodeSmallFloatCode(dataType, raw);
     return values;
 }
 
@@ -258,15 +252,12 @@ uint8_t constrainDataRawToInterval(ScalarType dataType, uint8_t raw, double scal
 }
 
 void generateUnbounded(const MxGenerationInvocation& problem, const ScaleBlocking& blocking,
-                       std::vector<uint8_t>& dataRawValues, std::vector<uint8_t>& scaleRawValues,
-                       std::vector<uint32_t>& scaleIndexValues, std::vector<float>& referenceValues,
+                       std::vector<uint8_t>& dataRawValues, std::vector<std::byte>& scaleRawValues,
                        int threadCount) {
-    const std::vector<double> dataValues = decodedDataValues(problem.dataType);
     const std::optional<uint8_t> fixedScale = explicitScaleRaw(problem);
     const std::vector<ScaleCandidate> scaleCandidates =
         fixedScale ? std::vector<ScaleCandidate>{}
                    : finiteNonzeroScaleCandidates(problem.scaleType);
-    const size_t rows = problem.shape.dimensions()[0];
     const size_t leadingDimension = problem.physicalLeadingDimension();
     const detail::PreparedRawGenerator generator =
         detail::prepareRawGenerator(problem.data.recipe(), problem.dataType, problem.shape);
@@ -284,38 +275,34 @@ void generateUnbounded(const MxGenerationInvocation& problem, const ScaleBlockin
                                                                    scaleIndex) %
                                              scaleCandidates.size()]
                                  .raw;
-            scaleRawValues[scaleIndex] = scaleRaw;
-            const double scaleValue = scaleValueForRaw(problem.scaleType, scaleRaw);
+            scaleRawValues[scaleIndex] = static_cast<std::byte>(scaleRaw);
 
             for (size_t offset = 0; offset < blocking.blockElementCount(block); ++offset) {
                 const auto [row, column] = blocking.dataCoordinates(block, freeCoordinate, offset);
                 const std::array<size_t, 2> indices{row, column};
                 const size_t recipeIndex = recipeIndexing(row, column);
-                const size_t logicalIndex = row + column * rows;
                 const size_t physicalIndex = row + column * leadingDimension;
                 const uint8_t dataRaw =
                     static_cast<uint8_t>(generator(indices, problem.shape, recipeIndex)) & dataMask;
                 dataRawValues[physicalIndex] = dataRaw;
-                scaleIndexValues[logicalIndex] = static_cast<uint32_t>(scaleIndex);
-                referenceValues[logicalIndex] =
-                    static_cast<float>(dataValues[dataRaw] * scaleValue);
             }
         }
     });
 }
 
 void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlocking& blocking,
-                       std::vector<uint8_t>& dataRawValues, std::vector<uint8_t>& scaleRawValues,
-                       std::vector<uint32_t>& scaleIndexValues, std::vector<float>& referenceValues,
+                       std::vector<uint8_t>& dataRawValues, std::vector<std::byte>& scaleRawValues,
                        int threadCount) {
-    const size_t rows = problem.shape.dimensions()[0];
     const size_t leadingDimension = problem.physicalLeadingDimension();
 
     const std::optional<uint8_t> fixedScale = explicitScaleRaw(problem);
     const std::vector<ScaleCandidate> scaleCandidates =
         fixedScale ? std::vector<ScaleCandidate>{}
                    : finiteNonzeroScaleCandidates(problem.scaleType);
-    const std::vector<double> dataValues = decodedDataValues(problem.dataType);
+    const std::vector<double> dataValues =
+        problem.data.quantization() == MxDataQuantization::PreserveRange
+            ? decodedDataValues(problem.dataType)
+            : std::vector<double>{};
     const double maximumDataValue = detail::typeMaximum(problem.dataType);
     const detail::PreparedNumericalGenerator generator =
         detail::prepareNumericalGenerator(problem.data.recipe(), problem.dataType, problem.shape);
@@ -363,11 +350,10 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
                         .raw;
             }
 
-            scaleRawValues[scaleIndex] = scaleRaw;
+            scaleRawValues[scaleIndex] = static_cast<std::byte>(scaleRaw);
             const double scaleValue = scaleValueForRaw(problem.scaleType, scaleRaw);
             for (size_t offset = 0; offset < blockElementCount; ++offset) {
                 const auto [row, column] = blocking.dataCoordinates(block, freeCoordinate, offset);
-                const size_t logicalIndex = row + column * rows;
                 const size_t physicalIndex = row + column * leadingDimension;
                 double sourceValue;
                 if (fixedScale || problem.scale == MxScaleGenerationMode::RandomFinite) {
@@ -386,9 +372,6 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
                         problem.data.representedValueRange()->lower,
                         problem.data.representedValueRange()->upper, dataValues);
                 dataRawValues[physicalIndex] = dataRaw;
-                scaleIndexValues[logicalIndex] = static_cast<uint32_t>(scaleIndex);
-                referenceValues[logicalIndex] =
-                    static_cast<float>(dataValues[dataRaw] * scaleValue);
             }
         }
     };
@@ -426,79 +409,72 @@ MxTensor generateMx(Shape shape, MxDataGeneration generation, const MxGeneration
     (void)detail::validatedIndexOrder(
         problem.shape.rank(),
         detail::axesOf(problem.data.recipe().indexOrder(problem.shape.rank())));
-    const size_t rows = problem.shape.dimensions()[0];
     const size_t columns = problem.shape.dimensions()[1];
     const size_t leadingDimension = problem.physicalLeadingDimension();
     const size_t physicalElementCount =
         detail::checkedMultiply(leadingDimension, columns, "MX physical element count overflow.");
-    const size_t logicalElementCount =
-        detail::checkedMultiply(rows, columns, "MX logical element count overflow.");
     if (leadingDimension > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
         throw std::runtime_error("MX leading dimension exceeds ptrdiff_t.");
 
-    const ScaleBlocking blocking(problem);
-    if (blocking.scaleCount > std::numeric_limits<uint32_t>::max())
-        throw std::runtime_error("MX scale count exceeds UInt32 scale-index storage.");
+    const ScaleBlocking blocking(problem.shape, problem.blockAxis, problem.blockSize);
     std::vector<uint8_t> dataRawValues(physicalElementCount, 0);
-    std::vector<uint8_t> scaleRawValues(blocking.scaleCount, 0);
-    std::vector<uint32_t> scaleIndexValues(logicalElementCount, 0);
-    std::vector<float> referenceValues(logicalElementCount, 0.0f);
-    const int threadCount =
-        detail::operationThreadCount(std::max(logicalElementCount, physicalElementCount), 4096);
+    std::vector<std::byte> scaleRawValues(blocking.scaleCount);
+    const int threadCount = detail::operationThreadCount(physicalElementCount, 4096);
 
     if (problem.data.quantization() == MxDataQuantization::PreserveGeneratedEncoding)
-        generateUnbounded(problem, blocking, dataRawValues, scaleRawValues, scaleIndexValues,
-                          referenceValues, threadCount);
+        generateUnbounded(problem, blocking, dataRawValues, scaleRawValues, threadCount);
     else
-        generateQuantized(problem, blocking, dataRawValues, scaleRawValues, scaleIndexValues,
-                          referenceValues, threadCount);
+        generateQuantized(problem, blocking, dataRawValues, scaleRawValues, threadCount);
 
     std::vector<std::byte> dataStorage = detail::packRawValues(
         dataRawValues, scalarTypeInfo(problem.dataType).storageBits, threadCount);
     Tensor data = Tensor::takeOwnershipOfEncodedBackingStorage(
         problem.dataType, Layout(problem.shape, {1, static_cast<ptrdiff_t>(leadingDimension)}, 0),
         std::move(dataStorage));
-    std::vector<std::byte> scaleStorage(scaleRawValues.size());
-    if (!scaleRawValues.empty())
-        std::memcpy(scaleStorage.data(), scaleRawValues.data(), scaleRawValues.size());
     Tensor scales = Tensor::takeOwnershipOfEncodedBackingStorage(
         problem.scaleType, Layout::contiguousLastDimensionFastest(blocking.naturalScaleShape()),
-        std::move(scaleStorage));
-    Tensor scaleIndices =
-        Tensor::copyNativeStorage(Layout(problem.shape, {1, static_cast<ptrdiff_t>(rows)}, 0),
-                                  std::span<const uint32_t>(scaleIndexValues));
-    Tensor reference =
-        Tensor::copyNativeStorage(Layout(problem.shape, {1, static_cast<ptrdiff_t>(rows)}, 0),
-                                  std::span<const float>(referenceValues));
-    return {std::move(data), std::move(scales), std::move(scaleIndices), std::move(reference)};
+        std::move(scaleRawValues));
+    return {std::move(data), std::move(scales), problem.blockAxis, problem.blockSize};
 }
-void MxTensor::refreshReference() const {
-    if (data.shape() != scaleIndices.shape() || data.shape() != reference.shape() ||
-        scales.shape().rank() != 2 || scaleIndices.type() != ScalarType::UInt32 ||
-        reference.type() != ScalarType::Float32)
+
+Tensor MxTensor::dequantize() const {
+    if (data.shape().rank() != 2 || blockAxis > 1 || blockSize == 0)
         throw std::runtime_error(
-            "MX reference requires matching data/index/output shapes and rank-two scales.");
-    if (!detail::hasProvablyDistinctElementOffsets(reference.layout()))
-        throw std::runtime_error("MX reference output must have distinct element offsets.");
-    for (const auto* source : {&data, &scales, &scaleIndices})
-        if (detail::byteRangesOverlap(source->rawEncodedBackingStorage(),
-                                      reference.rawEncodedBackingStorage()))
-            throw std::runtime_error("MX reference output overlaps an input.");
-    const detail::RuntimeTensorReader<uint32_t> indexReader(scaleIndices);
-    const detail::RuntimeTensorReader<float> dataReader(data);
-    const detail::RuntimeMatrixReader<float> scaleReader(scales);
-    const detail::RuntimeTensorWriter<float> writer(reference);
-    const size_t scaleCount = scales.elementCount();
-    const size_t fast = scales.shape().dimensions()[1];
-    data.shape().forEachCoordinateLastDimensionFastest(
-        IndexRange::all(data.shape().elementCount()), [&](size_t, std::span<const size_t> index) {
-            if (indexReader(index) >= scaleCount)
-                throw std::runtime_error("MX scale index exceeds scale count.");
-        });
-    data.shape().forEachCoordinateLastDimensionFastest(
-        IndexRange::all(data.shape().elementCount()), [&](size_t, std::span<const size_t> index) {
-            const size_t scale = indexReader(index);
-            writer.store(index, dataReader(index) * scaleReader(scale / fast, scale % fast));
-        });
+            "MX decoding requires a rank-two operand and a valid block axis and size.");
+    const ScaleBlocking blocking(data.shape(), blockAxis, blockSize);
+    if (scales.shape() != blocking.naturalScaleShape() ||
+        !isSupportedTypePair(data.type(), scales.type()))
+        throw std::runtime_error(
+            "MX scales must match the operand's block shape and scalar format.");
+
+    Tensor decoded = Tensor::allocateUninitialized(
+        ScalarType::Float32, Layout::contiguousFirstDimensionFastest(data.shape()));
+    const auto values = decodedDataValues(data.type());
+    const auto bits = scalarTypeInfo(data.type()).storageBits;
+    const auto packed = data.rawEncodedBackingStorage();
+    const auto output = decoded.rawEncodedBackingStorage();
+    const auto& layout = data.layout();
+    const size_t rows = data.shape()[0];
+    const detail::RuntimeMatrixReader<float> readScale(scales);
+    const size_t scaleColumns = scales.shape()[1];
+    const int threads = detail::operationThreadCount(data.elementCount(), 4096);
+    forEachScaleRange(blocking.scaleCount, threads, [&](size_t first, size_t last) {
+        for (size_t i = first; i < last; ++i) {
+            const auto [block, freeCoordinate] = blocking.blockAndFreeCoordinate(i);
+            const float scale = readScale(i / scaleColumns, i % scaleColumns);
+            for (size_t offset = 0; offset < blocking.blockElementCount(block); ++offset) {
+                const auto [row, column] = blocking.dataCoordinates(block, freeCoordinate, offset);
+                const auto source = layout.offset() +
+                                    static_cast<ptrdiff_t>(row) * layout.stride(0) +
+                                    static_cast<ptrdiff_t>(column) * layout.stride(1);
+                const auto raw =
+                    detail::readPackedCode(packed, static_cast<uint64_t>(source) * bits, bits);
+                const float value = static_cast<float>(values[raw] * scale);
+                std::memcpy(output.data() + (column * rows + row) * sizeof(float), &value,
+                            sizeof(value));
+            }
+        }
+    });
+    return decoded;
 }
 }  // namespace roc::hostnumerics

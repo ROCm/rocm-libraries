@@ -385,6 +385,43 @@ namespace
                 "E8M0 scale type translation mismatch.");
     }
 
+    void testPaddedMxReference()
+    {
+        for(bool firstDimensionContiguous : {true, false})
+        {
+            TensorDescriptor descriptor
+                = firstDimensionContiguous ? TensorDescriptor(DataType::FP4, {33, 2}, {1, 40}, 0)
+                                           : TensorDescriptor(DataType::FP4, {2, 33}, {40, 1}, 0);
+            size_t const blocked = firstDimensionContiguous ? 0 : 1;
+            auto const   generated
+                = generateHostTensor(descriptor,
+                                     DataInitialization{DataInitializationMode::Bounded},
+                                     BlockScaleGeneration{DataType::E8M0, blocked, 32},
+                                     -4.0f,
+                                     4.0f,
+                                     31415u,
+                                     true);
+            require(generated.scales && generated.reference, "Missing requested MX reference.");
+            auto const& reference = *generated.reference;
+            require(reference.rawEncodedBackingStorage().size() == 66 * sizeof(float),
+                    "The decoded MX reference must skip padding.");
+            for(size_t row = 0; row < descriptor.size(0); ++row)
+            {
+                for(size_t column = 0; column < descriptor.size(1); ++column)
+                {
+                    size_t const free = firstDimensionContiguous ? column : row;
+                    size_t const k    = firstDimensionContiguous ? row : column;
+                    float const  scale
+                        = generated.scales->loadAs<float>({free, k / 32}, truncateAndWrap);
+                    require(
+                        reference.loadAs<float>({row, column}, truncateAndWrap)
+                            == generated.data.loadAs<float>({row, column}, truncateAndWrap) * scale,
+                        "Padded MX reference mapped a value or a scale to the wrong coordinate.");
+                }
+            }
+        }
+    }
+
     void testUnscaledF8ModeSemantics()
     {
         auto       settings = Settings::getInstance();
@@ -445,6 +482,7 @@ int main()
     testPackedStorageBytes();
     testPaddedOrdinaryStorage();
     testScaledTypeBlockAndNaturalOrder();
+    testPaddedMxReference();
     testUnscaledF8ModeSemantics();
     return 0;
 }

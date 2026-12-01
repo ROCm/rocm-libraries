@@ -33,14 +33,12 @@ class MxGenerationOracleTests(unittest.TestCase):
         self.assertEqual(observed.scales.shape, list(expected_scale_shape))
         self.assertEqual(observed.data.storage, expected.data_storage)
         self.assertEqual(observed.scales.storage, expected.scale_storage)
-        self.assertEqual(observed.scale_indices.strides, [1, rows])
-        self.assertEqual(observed.reference.strides, [1, rows])
-        np.testing.assert_array_equal(
-            hv.to_numpy_as(observed.scale_indices, np.uint32),
-            expected.scale_indices,
-        )
+        self.assertEqual(observed.block_axis, case.block_axis)
+        self.assertEqual(observed.block_size, case.block_size)
+        decoded = observed.dequantize()
+        self.assertEqual(decoded.strides, [1, rows])
         self.assert_float_values_equal(
-            hv.to_numpy_as(observed.reference, np.float32),
+            hv.to_numpy_as(decoded, np.float32),
             expected.reference,
         )
         return observed, expected
@@ -317,8 +315,7 @@ class MxGenerationOracleTests(unittest.TestCase):
         empty = hv.generate_mx(*make_problem(MxCase(**(base | {"shape": (0, 3)}))))
         self.assertEqual(empty.data.size, 0)
         self.assertEqual(empty.scales.size, 0)
-        self.assertEqual(empty.scale_indices.size, 0)
-        self.assertEqual(empty.reference.size, 0)
+        self.assertEqual(empty.dequantize().size, 0)
 
         invalid_cases = (
             ("rank", MxCase(**(base | {"shape": (3,)})), RuntimeError),
