@@ -230,7 +230,6 @@
   "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_i8is.yaml]": 102,
   "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_i8is_sb.yaml]": 97,
   "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_all.yaml]": 117,
-  "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_f16_transposes.yaml]": 40,
   "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_gl2prefetch.yaml]": 26,
   "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_iteratemode.yaml]": 11,
   "test_config[tensilelite/Tests/common/sparse/gfx1250/spmm_tdm_ldspadding.yaml]": 18,
