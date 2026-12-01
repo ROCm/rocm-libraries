@@ -52,10 +52,23 @@ times, then A/B on base with a variant space restricted to the failing family (s
 
 ## Judgeability (applies to every graded space)
 
-A graph goes into a graded space only if a fixed tolerance can judge its correct answer: the answer must be stable to the rounding
-of its own inputs. The rules are in `dnn-providers/integration-tests/docs/running-tests.md`, "Writing a space the oracle can
+A graph a fixed tolerance cannot judge (its correct answer is not stable to the rounding of its own inputs) still runs in a baseline;
+its failures are reference problems (*Reference problems* above). In a graded SDPA backward space it stays out, as follows. The rules are in `dnn-providers/integration-tests/docs/running-tests.md`, "Writing a space the oracle can
 judge". For SDPA backward: `|scale| x dqk x mag^2 (+ |bias|) <= atol/10 x 2^24`. A family the engine may accept never runs at
 `buildable` enforcement. Anything else goes to a probe with judgeable inputs, or is `unreachable`.
+
+## Reference problems
+
+The GPU reference is the default oracle and the CPU reference the second opinion (RUNBOOK *Fuzz*). Reference problems are fixed by
+people, so they are reported, not hidden:
+
+- Every failure caused by a reference, its tolerance or the fill is a finding (`tolerance`, `conditioning` or `harness-gap`) with the
+  row, both references' outcomes, the numbers (max difference against the tolerance in force) and the cause as `path:line`.
+- They get their own list, **Reference problems to fix**, at the top of `FINDINGS.md` and in the chat summary, one line each with the
+  file to change.
+- Do not narrow a space, drop an axis value or switch oracle to make them disappear. A space constraint is only for what the host
+  cannot fill or hold, an extent beyond the API's int range, or a graph that cannot be built.
+- If the two references disagree, neither is assumed right: the float64 recompute decides ([lanes/group.md](lanes/group.md)).
 
 ## Decisions for the user
 

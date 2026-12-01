@@ -13,6 +13,10 @@ the change exposes, older bug, fuzzer noise).
 **Ask the PR author to:** numbered list, one line each, each linking its finding. **Not for the PR author (yet):** what needs
 more evidence, and fuzzer noise. **How much was tested:** cases, executed vs declined, spaces, GPUs, wall time, crashes.
 
+## Reference problems to fix
+| # | ID | What the reference gets wrong (one line) | GPU ref / CPU ref outcome | File to change |
+One row per `tolerance`, `conditioning` or `harness-gap` finding caused by a reference or the fill ([policy.md](policy.md) *Reference problems*). Empty: say so.
+
 ## Findings at a glance
 | # | ID | Plain description (one line, no jargon) | Sev | Arch | How sure | PR-related |
 One row per finding, worst first, ID linking to its section. Start with a one-paragraph key (kinds in one line each) and the row
@@ -66,7 +70,7 @@ it. A WRONG with no failure folder is listed under Missing with a regenerated `r
 
 Short, for the user:
 1. One line: what ran (engine, arch, PR, rounds) and the headline (defects found or not).
-2. The findings table (ID, kind, severity, verdict, one-line what), worst first.
+2. The findings table (ID, kind, severity, verdict, one-line what), worst first, then the **Reference problems to fix** list.
 3. Transitions base vs PR, when there is a baseline.
 4. What could not be reached, and what was not run (arches, spaces, ops).
    Baselines built or extended this round, with the folder holding them (`R/stage/baselines/`) and a note that they are not in the repository.

@@ -77,9 +77,11 @@ It never stops to ask.
    rank, activation or fusion form, optional input or output that no axis or derived value can draw. Take the op's legal domain
    from the frontend and the API (the attribute list in the engine brief, `projects/hipdnn/frontend` and `data_sdk`) and from the
    quick bundle templates under `integration-test-bundles/quick/<Op>/`; start from the closest existing space (a sibling op's
-   baseline, or the stale one) and add the axes it lacks. Keep it legal and judgeable: draw only graphs the API allows, and keep
-   sizes and reductions below what the oracle can grade and the host can fill ([policy.md](policy.md) *Judgeability*); anything
-   beyond that is a probe space, not part of the baseline. Time box: 10 minutes per op, the *Spaces* rules apply.
+   baseline, or the stale one) and add the axes it lacks. Keep it legal: draw only graphs the API allows. Do **not** narrow an axis because the
+   reference may not judge the graph (a long reduction, a wide data range, a tolerance below one output ulp): run it, and a
+   failure that is the reference's fault is surfaced as a reference problem ([policy.md](policy.md) *Reference problems*).
+   Constrain only for hard limits: the host cannot fill or hold the tensor, an extent overflows the API's int range, or the
+   graph cannot be built at all. Time box: 10 minutes per op, the *Spaces* rules apply.
 3. Write the new or extended file as `<Op>.space.json` into a scratch directory next to `gauntlet/spaces/`
    (`gauntlet/scratch_baselines/`; `make_variant_space.py` can copy and adjust one) and run the *Spaces* render check with
    `--spaces-dir gauntlet/scratch_baselines`. Every later run of that op's baseline uses the same `--spaces-dir`. Do not commit.
@@ -233,7 +235,10 @@ kernel then crashes, hangs or corrupts memory beyond what a bad table explains. 
 
 The oracle is checked before the engine.
 
-0. Calibrate each selected op's baseline too (`--filter '^<Op>/Default$'`, with `--spaces-dir` for a baseline built this round):
+0. Run each selected op's baseline pairwise rows under both references (`HIPDNN_TEST_VERIFICATION_MODE=gpu` and `cpu`) and join them by
+   case id: a row that passes under one and is WRONG or UNEXERCISED under the other is a reference problem. List each in
+   `R/CALIBRATION.md` and file it as a finding (`tolerance`, `conditioning` or `harness-gap`) with the row, both outcomes and the cause.
+   Calibrate each selected op's baseline too (`--filter '^<Op>/Default$'`, with `--spaces-dir` for a baseline built this round):
    failures there are oracle noise until proven otherwise, and they decide what the baseline may draw.
 1. `python $SKILL/scripts/calibration_rows.py --filter '^<Op>/<Engine>' --out R/cal_rows` (from the fuzz checkout's
    `dnn-providers/integration-tests`): the fewest executing pairwise rows that show every axis value once.
@@ -256,6 +261,11 @@ The oracle is checked before the engine.
 **Machines.** For each arch, a GPU of that arch and a way to run commands on it (SKILL.md *Entry contract*). Name the SKU:
 `gfx942` can mean MI300X, MI325X or MI308X. Prefer one-shot commands that free the GPU on exit over held machines. Ask for the
 time the run needs: several short jobs often start sooner than one long job. Run base and PR as separate jobs. One driver per GPU.
+
+**Oracle.** Every run sets `HIPDNN_TEST_VERIFICATION_MODE=gpu`: the GPU reference is the default oracle (`auto` is not used, so a
+run never silently changes oracle). The CPU reference is the second opinion: *Calibrate*, *Triage* and any WRONG row compare against
+it. A disagreement between the two, or a row only one of them can judge, is a reference problem ([policy.md](policy.md) *Reference
+problems*): surface it, never route around it. Run as many rows as the budget allows; do not trim spaces to keep the run clean.
 
 **Runs.** One driver per space: `--filter '^<Op>/<Space>$'`, its own `--work-dir`, its own GPU, a fresh directory per run
 (`<tag>_base`, `<tag>_pr`). With several GPUs on one machine, select one per driver with `HIP_VISIBLE_DEVICES=<n>` only (do not
