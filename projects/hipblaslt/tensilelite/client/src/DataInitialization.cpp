@@ -361,24 +361,11 @@ namespace TensileLite
             return p;
         }
 
-        void initGPUBatchedInput(void*                      base,
-                                 void**                     array,
-                                 TensorDescriptor const&    tensor,
-                                 const std::vector<size_t>& batchIdx)
+        std::vector<uint8_t*> DataInitialization::batchedPointers(BatchedPointersKey const& key)
         {
-            std::vector<size_t> batchSizes;
-            std::vector<size_t> batchStrides;
-            for(auto& idx : batchIdx)
-            {
-                batchSizes.push_back(tensor.sizes().at(idx));
-                batchStrides.push_back(tensor.strides().at(idx));
-            }
-            std::vector<size_t> coord(batchSizes.size(), 0);
-            size_t              elementBytes
-                = static_cast<size_t>(std::ceil(std::max(1.0f, tensor.elementBytes())));
-
-            auto      count    = CoordCount(batchSizes.begin(), batchSizes.end());
-            uint8_t** cpuArray = (uint8_t**)std::malloc(count * sizeof(void*));
+            std::vector<size_t>   coord(key.batchSizes.size(), 0);
+            auto                  count = CoordCount(key.batchSizes.begin(), key.batchSizes.end());
+            std::vector<uint8_t*> pointers(count);
             for(size_t idx = 0; idx < count; idx++)
             {
                 CoordNumbered(
@@ -1116,6 +1103,7 @@ namespace TensileLite
                                       pUnit.cpuInput.valid.get(),
                                       multiplyElementSize(pUnit.maxElements, dataTypeSize),
                                       hipMemcpyHostToDevice));
+                        pUnit.swizzlePadsTo64Bytes.reset();
                         pUnit.gpuValidEpoch    = m_inputEpoch;
                         pUnit.gpuValidElements = pUnit.maxElements;
                     }
@@ -2071,6 +2059,8 @@ namespace TensileLite
                     if(gpuScaleStorage.size() > scaleDesc.totalAllocatedBytes())
                         throw std::invalid_argument(
                             "TensileLite MX physical scale storage exceeds its allocation.");
+                    invalidateGPUValid(pristineScale);
+                    m_mxSwizzledDescriptor.erase(scaleTensorEnum);
                     HIP_CHECK_EXC(hipMemcpy(pristineScale.gpuInput.valid.get(),
                                             gpuScaleStorage.data(),
                                             gpuScaleStorage.size(),

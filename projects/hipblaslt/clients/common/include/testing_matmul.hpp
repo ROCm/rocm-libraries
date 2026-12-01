@@ -780,10 +780,16 @@ void testing_matmul(Arguments arg)
 
     for(const auto& problem : matmulProblems)
     {
-        if(isBlockScaling(arg.scaleA) && problem.a.leadingDimension() != problem.a.rows())
-            throw std::runtime_error("MX scales require lda equal to the rows stored");
-        if(isBlockScaling(arg.scaleB) && problem.b.leadingDimension() != problem.b.rows())
-            throw std::runtime_error("MX scales require ldb equal to the rows stored");
+        if(isBlockScaling(arg.scaleA) && problem.a.leadingDimension() < problem.a.rows())
+            throw std::runtime_error("MX scales require lda at least the rows stored");
+        if(isBlockScaling(arg.scaleA) && arg.swizzle_a
+           && problem.a.leadingDimension() != problem.a.rows())
+            throw std::runtime_error("Swizzled MX operand A requires lda equal to the rows stored");
+        if(isBlockScaling(arg.scaleB) && problem.b.leadingDimension() < problem.b.rows())
+            throw std::runtime_error("MX scales require ldb at least the rows stored");
+        if(isBlockScaling(arg.scaleB) && arg.swizzle_b
+           && problem.b.leadingDimension() != problem.b.rows())
+            throw std::runtime_error("Swizzled MX operand B requires ldb equal to the rows stored");
         const bool kAlongColumns
             = (arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT
                && transA == HIPBLAS_OP_N)
@@ -2886,7 +2892,6 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                  leadingDimension * bits / 8, 0, 1);
                     uniform_check_fill_cols_host(generated.scales.rawEncodedBackingStorage().data(),
                                                  1, rows / blockRows, columns, rows / blockRows, 0, 1);
-                    generated.refreshReference();
                 }
                 dataOutput.copyLogicalElementsFrom(generated.data);
 
@@ -6352,7 +6357,7 @@ void testing_matmul_with_bias(const Arguments&                                  
             if(placedWorkspace)
                 workspacePtr
                     = placedWorkspace->straddle(heuristicResult[sol].workspaceSize, workspace_size);
-            if(verifiesOutputs)
+            if(verifiesOutputs || ucRows || ucCols)
                 fillOutputsWithSentinel();
             if((arg.unit_check || arg.norm_check || arg.allclose_check) && firstProblem.cEqualsD)
             {

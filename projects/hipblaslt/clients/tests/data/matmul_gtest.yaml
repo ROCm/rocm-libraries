@@ -296,8 +296,6 @@ Tests:
 # dimension (AssertStrideCEqual {0: 1}). Alpha is small so C dominates D and a wrong ldc is visible
 # to norm_check. Routing ignores the leading dimensions and both shapes
 # (5120x2x8192 and 4x10240x5120) are ExactLogic keys, so both still route to the skinny kernels.
-# Padded lda/ldb is not exercised: the client requires lda and ldb equal to the stored rows for MX
-# scales; the stride-multiple predicates are covered by the Predicates and Python unit tests.
 - name: matmul_skinny_mxfp8_tn_alpha_beta_padded_ldc
   category: pre_checkin
   function:
@@ -467,6 +465,28 @@ Tests:
   norm_check: 1
   unit_check: 0
   gpu_arch: '1250'
+
+# Scale storage follows the logical K blocks even when A and B have different padding.
+- name: matmul_mx_tn_padded_leading_dimensions
+  category: quick
+  function:
+    matmul:
+      - {a_type: f4_r, b_type: f4_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scale_type: f32_r, scaleA: 1001, scaleB: 1001}
+      - {a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scale_type: f32_r, scaleA: 1001, scaleB: 1001}
+  transA: T
+  transB: N
+  matrix_size:
+    - {M: 256, N: 256, K: 1024, lda: 1152, ldb: 1024, ldc: 256, ldd: 256}
+    - {M: 256, N: 256, K: 1024, lda: 1024, ldb: 1280, ldc: 256, ldd: 256}
+    - {M: 256, N: 256, K: 1024, lda: 1152, ldb: 1280, ldc: 304, ldd: 320}
+  batch_count: 2
+  alpha: 1
+  beta: 0
+  initialization: hpl
+  c_equal_d: false
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
 
 - name: matmul_one
   category: quick

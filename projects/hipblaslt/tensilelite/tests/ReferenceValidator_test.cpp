@@ -354,7 +354,11 @@ TEST_F(ReferenceValidatorTest, EachDeviceUsesItsOwnReferenceAndBoundsMode)
         ReferenceValidator                          validator(args);
         validator.setDevices(&devices);
         validator.setReporter(reporter);
+        forEachDevice(devices,
+                      [&](DeviceContext& context) { context.dataInit->preProblem(problem); });
         validator.preProblem(problem);
+        forEachDevice(devices,
+                      [&](DeviceContext& context) { context.dataInit->preSolution(&solution); });
         validator.preSolution(&solution);
         size_t index = 0;
         forEachDevice(devices, [&](DeviceContext& context) {

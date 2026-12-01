@@ -1933,11 +1933,12 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_swizzled_reference
                         const bool   kMajor = isA == transpose;
                         const size_t rows = kMajor ? K : mn, cols = kMajor ? mn : K;
                         const size_t blocks = K / 32;
+                        const size_t ld     = rows + (mn == 80 ? 7 : 0);
                         const auto   generated
                             = generateMxData(type,
                                              HIP_R_8F_UE8M0,
                                              Shape{rows, cols},
-                                             rows,
+                                             ld,
                                              kMajor ? 0 : 1,
                                              32,
                                              hipblaslt_initialization::integer_exact,
@@ -1987,7 +1988,8 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_swizzled_reference
                                          * 2
                                      + (m / 16) % 2;
                             }
-                            const uint8_t code      = std::to_integer<uint8_t>(data[idx]);
+                            const uint8_t code
+                                = std::to_integer<uint8_t>(data[(idx / rows) * ld + idx % rows]);
                             const uint8_t magnitude = code & 0x7f;
                             const uint8_t one       = type == HIP_R_8F_E4M3 ? 0x38 : 0x3c;
                             ASSERT_TRUE(magnitude == 0 || magnitude == one || magnitude == 0x40);

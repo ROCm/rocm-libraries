@@ -615,7 +615,7 @@ namespace
         arg.alpha                   = 1;
         arg.beta                    = 0;
         arg.unit_check              = 0;
-        arg.fast_check              = 0;
+        arg.freivalds               = 0;
         arg.uniform_summation_order = uso;
         arg.uniform_check           = direction;
         arg.uniform_check_inject    = 1;
@@ -737,7 +737,7 @@ namespace
             arg, "GFX950 scales with K along the columns require K to be a multiple of 32, got 33");
     }
 
-    TEST(PreswizzledScaleLayout, smoke_rejects_padded_lda)
+    TEST(PreswizzledScaleLayout, smoke_rejects_short_lda)
     {
         Arguments arg{};
         arg.init();
@@ -748,16 +748,14 @@ namespace
         arg.M[0]   = 32;
         arg.N[0]   = 32;
         arg.K[0]   = 64;
-        arg.lda[0] = 128; // A_row is K = 64
+        arg.lda[0] = 32; // A_row is K = 64
         arg.ldb[0] = 64;
         arg.ldc[0] = arg.ldd[0] = 32;
         arg.freivalds           = 0;
-        // The generator sizes its scales from the stride it is handed, so a padded lda
-        // writes past the buffer allocated from the logical extent.
-        expect_preswizzled_layout_error(arg, "MX scales require lda equal to the rows stored");
+        expect_preswizzled_layout_error(arg, "MX scales require lda at least the rows stored");
     }
 
-    TEST(PreswizzledScaleLayout, smoke_rejects_padded_ldb)
+    TEST(PreswizzledScaleLayout, smoke_rejects_short_ldb)
     {
         Arguments arg{};
         arg.init();
@@ -768,10 +766,10 @@ namespace
         arg.N[0]                = 32;
         arg.K[0]                = 64;
         arg.lda[0]              = 64; // correct, so it cannot mask a missing B check
-        arg.ldb[0]              = 128; // B_row is K = 64
+        arg.ldb[0]              = 32; // B_row is K = 64
         arg.ldc[0] = arg.ldd[0] = 32;
         arg.freivalds           = 0;
-        expect_preswizzled_layout_error(arg, "MX scales require ldb equal to the rows stored");
+        expect_preswizzled_layout_error(arg, "MX scales require ldb at least the rows stored");
     }
 
     TEST(FreivaldsMx_pre_checkin, unsupported_transpose_layouts_are_refused)
