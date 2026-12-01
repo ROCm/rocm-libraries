@@ -116,6 +116,11 @@ struct ExplorationRequest
     /// to. Hitting it is a search limit, reported as such.
     int64_t budgetGrowthLimit = 64;
 
+    /// Engine queries one focused regime search (exploreRegime) may make; 0 is unlimited. The
+    /// generator hands each regime its share of `--focus-queries`. A search that spends it stops
+    /// short and says so (RegimeSearchResult::queryLimitReached).
+    int64_t focusQueryLimit = 0;
+
     /// Scales the archetype and neighbourhood quotas with @ref corpusTarget instead of fixing
     /// them at the mixture's share of the combination's first-pass count: each combination's
     /// anchored quota is the mixture share of max(its first-pass count, corpusTarget / the
