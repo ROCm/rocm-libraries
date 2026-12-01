@@ -311,14 +311,14 @@ inline void resolvePatternEdge(const PatternNode& node,
             message += kind;
             message += " '";
             message += edge.name;
-            message += "'";
+            message += '\'';
             if(findEdgeSchema(operand ? schema.results : schema.operands, edge.name) != nullptr)
             {
                 message += "; it is ";
                 message += otherKind;
                 message += ", so it belongs under '";
                 message += otherSection;
-                message += "'";
+                message += '\'';
             }
             fail(message);
         }

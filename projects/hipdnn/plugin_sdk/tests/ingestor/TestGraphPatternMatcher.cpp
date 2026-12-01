@@ -556,7 +556,7 @@ TEST(TestGraphPatternMatcher, UndoesAnAssignmentThatStrandsALaterNode)
 
 TEST(TestGraphPatternMatcher, DeclinesAndWarnsWhenTheSearchExceedsItsBudget)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
     // Ten interchangeable unary nodes. If the last graph node is binary, no complete
