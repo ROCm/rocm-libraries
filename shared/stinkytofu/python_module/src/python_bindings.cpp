@@ -190,7 +190,8 @@ NB_MODULE(_stinkytofu, m) {
         .value("BeforeRegionPasses", PipelineExtensionPoint::BeforeRegionPasses)
         .value("InnerRegionBegin", PipelineExtensionPoint::InnerRegionBegin)
         .value("InnerRegionEnd", PipelineExtensionPoint::InnerRegionEnd)
-        .value("AfterRegionPasses", PipelineExtensionPoint::AfterRegionPasses);
+        .value("AfterRegionPasses", PipelineExtensionPoint::AfterRegionPasses)
+        .value("EndOfPipeline", PipelineExtensionPoint::EndOfPipeline);
 
     // ------------------------------------------------------------------------
     // Bind GirFrameContract: the GIR facts that belong to NO instruction -- the generation table,
@@ -764,12 +765,14 @@ NB_MODULE(_stinkytofu, m) {
             "Set MUBUF modifiers (offen, offset, glc, slc, nt, scope, th, is_store, nv, lds, caps)")
         .def(
             "set_smem",
-            [](LogicalInstruction& inst, bool glc, bool nv, int offset, bool hasSCOPEModifier) {
-                inst.smem = SMEMModifiers(glc, nv, offset, hasSCOPEModifier);
+            [](LogicalInstruction& inst, bool glc, bool nv, int offset, bool hasSCOPEModifier,
+               int scope) {
+                inst.smem = SMEMModifiers(glc, nv, offset, hasSCOPEModifier,
+                                          static_cast<MUBUFScope>(scope));
             },
             nb::arg("glc") = false, nb::arg("nv") = false, nb::arg("offset") = 0,
-            nb::arg("has_scope_modifier") = false,
-            "Set SMEM modifiers (glc, nv, offset, has_scope_modifier)")
+            nb::arg("has_scope_modifier") = false, nb::arg("scope") = 0,
+            "Set SMEM modifiers (glc, nv, offset, has_scope_modifier, scope)")
         .def(
             "set_tensor",
             [](LogicalInstruction& inst, int scope, int th, bool nv, bool isStore) {
@@ -1028,6 +1031,20 @@ NB_MODULE(_stinkytofu, m) {
         nb::arg("group0"), nb::arg("group1"), nb::arg("group2") = std::nullopt,
         nb::arg("group3") = std::nullopt, nb::arg("comment") = "",
         "Create a TensorLoadToLds instruction");
+
+    // TensorStoreFromLds - Higher-level tensor store operation
+    m.def(
+        "TensorStoreFromLds",
+        [](const StinkyRegister& group0, const StinkyRegister& group1,
+           std::optional<StinkyRegister> group2, std::optional<StinkyRegister> group3,
+           const std::string& comment) {
+            return makeLogicalInstructionShared(
+                TensorStoreFromLds(group0, group1, group2 ? &(*group2) : nullptr,
+                                   group3 ? &(*group3) : nullptr, comment));
+        },
+        nb::arg("group0"), nb::arg("group1"), nb::arg("group2") = std::nullopt,
+        nb::arg("group3") = std::nullopt, nb::arg("comment") = "",
+        "Create a TensorStoreFromLds instruction");
 
     // Label - Control flow label
     m.def(

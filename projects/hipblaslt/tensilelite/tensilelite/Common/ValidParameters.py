@@ -611,11 +611,14 @@ validParameters = { # we need to make sure this matches develop
     # A paired store fills half of each 128B line; with this on, two paired stores that
     # hold the two halves of the same lines are blended in place so each store writes
     # full lines, which removes the partial-line write traffic. It applies to the plain
-    # post-loop store's guard-free interior body and to the staged fused store, and is
-    # a no-op on kernels and store paths where it cannot apply.
+    # post-loop store's guard-free interior body and to the staged and woven fused
+    # stores, and is a no-op on kernels and store paths where it cannot apply. On by
+    # default.
     "StoreCachelineAlign": [False, True],
     # FusedA2A=A2AGemm: K sub-rounds per peer shard, each with its own flag.
     "A2ASubRounds": [1, 2, 4],
+    # FusedA2A=A2AGemm: cap on the peer groups of a batch; 0 = ceil(count / ceil(count / (W-1))).
+    "A2APeerGroups": list(range(8)),
     # Load options:
     # (GRO = Global Read Offset)
     # BufferLoad=0:
@@ -1040,6 +1043,10 @@ validParameters = { # we need to make sure this matches develop
     # Used as a co-tenant load kernel for contended-perf benchmarking.
     # Termination is via process death. Requires StreamK = 3.
     "DebugPersistentKernelLoopForever": [False, True],
+    # Timing-only debug: comment out instruction classes (results are wrong).
+    #   1 = matrix (v_wmma/v_mfma), 2 = global loads, 4 = global stores,
+    #   8 = LDS loads, 16 = LDS stores. Bits combine.
+    "DebugDisableInstrMask": list(range(32)),
     # Controls desired width (#elements) for loads from global memory -> LDS.
     # and eliminates the pointer unshift logic
     # -1 : Set GlobalReadVectorWidth =  VectorWidth
@@ -1321,6 +1328,13 @@ validParameters = { # we need to make sure this matches develop
     # wave issues the deferrable one. Handled by the StinkyTofu TDMLoadWaveSyncPass;
     # gfx1250 / ScheduleIterAlg=4 path only, off by default.
     "TDMLoadWaveSync": [False, True],
+    # Store D through LDS with tensor_store_from_lds in place of buffer_store in the epilogue
+    # store paths (Components/TDMStoreInst.py). gfx1250 only.
+    # Off keeps the buffer_store epilogue. On stores every tile of a final-D store through
+    # the TDM block, bounded by tensor_dim. Without per-element outputs beyond C and D that is
+    # one store path per beta, with no edge checks. With those outputs the edge cascade stays.
+    # Off by default.
+    "TDMStoreInst": [False, True],
     # StinkyTofu module-option overrides, e.g. {WmmaBatchSize: 2}. Tuning-only:
     # Solution moves it to the internal _StinkyTofuParameters, which tags the kernel name
     # (only when set) and is dropped from the solution before the logic yaml is written.

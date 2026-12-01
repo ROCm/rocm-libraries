@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import hashlib
+import importlib.util
 import logging
 import sys
 import uuid
@@ -86,6 +87,14 @@ from .lgbm_to_flatbuffer import (
     SPLIT_LEAF,
     convert,
     resolve_training_date,
+)
+from .model_families import (
+    FAMILIES,
+    LIGHTGBM,
+    XGBOOST,
+    export_family,
+    model_summary,
+    train_family,
 )
 from .optional import feature_name, safe_signature
 from .promote import add_promote_arguments, run_promote
@@ -471,6 +480,20 @@ def _add_train_arguments(parser: argparse.ArgumentParser) -> None:
         "family (default: rellin.DEFAULT_MIN_ROWS)",
     )
     parser.add_argument(
+        "--model-family",
+        choices=FAMILIES,
+        default=LIGHTGBM,
+        dest="model_family",
+        help=(
+            "Library that fits the ensemble (default: lightgbm). Every family is written "
+            "as the same tree_data artifact (--adapter tree_data only); xgboost needs the "
+            "optional xgboost package. --group-by-feature, --keep-lgbm and an explicit "
+            "--early-exit schedule are LightGBM only. A non-LightGBM model is always "
+            "written as node_arrays with exact float64 leaves and no early-exit schedule, "
+            "so --model-encoding and --leaf-precision apply to LightGBM only."
+        ),
+    )
+    parser.add_argument(
         "--training-arches",
         nargs="+",
         dest="training_arches",
@@ -747,6 +770,25 @@ def _resolve_linear_score(args: argparse.Namespace, immediate: bool) -> None:
     args.objective = args.objective or "max"
 
 
+def _require_rows_provenance(recorded: dict, measured: dict, what: str) -> None:
+    """`recorded`, a provenance snapshot, must name the contract the rows were measured
+    under (`hard_provenance`). Their `codegen_revision` is the rows' own: a snapshot that
+    records another one is warned about."""
+    from .provenance import CODEGEN_REVISION, hard_provenance
+
+    if hard_provenance(recorded) != hard_provenance(measured):
+        raise ValueError(f"{what} differs from immediate engine binding")
+    codegen = recorded.get(CODEGEN_REVISION)
+    if codegen is not None and codegen != measured.get(CODEGEN_REVISION):
+        logger.warning(
+            "%s records %s %r, the rows were measured with %r; the model records the rows'",
+            what,
+            CODEGEN_REVISION,
+            codegen,
+            measured.get(CODEGEN_REVISION),
+        )
+
+
 def _immediate_training_rows(
     args: argparse.Namespace, input_path: Path
 ) -> tuple[pd.DataFrame, dict, dict]:
@@ -769,7 +811,9 @@ def _immediate_training_rows(
             f"--group-by-feature is not supported for {ROLE}: a grouped "
             "artifact has no engine-level (per-row) scoring contract"
         )
-    df, binding = training_binding(read_corpus(input_path), args.engine)
+    df, binding, warning = training_binding(read_corpus(input_path), args.engine)
+    if warning:
+        logger.warning("%s", warning)
     # RFC 0019 §13.2: a pick checked wrong is never a label; null is unknown.
     wrong = known_wrong(df)
     if wrong.any():
@@ -785,21 +829,19 @@ def _immediate_training_rows(
         )
     trained_against = binding["trained_against"]
     if args.provenance:
-        recorded = validate_provenance(
-            json.loads(Path(args.provenance).read_text(encoding="utf-8"))
+        _require_rows_provenance(
+            validate_provenance(
+                json.loads(Path(args.provenance).read_text(encoding="utf-8"))
+            ),
+            trained_against,
+            "recorded provenance",
         )
-        if recorded != trained_against:
-            raise ValueError(
-                "recorded provenance differs from immediate engine binding"
-            )
     elif args.descriptor_tree:
-        recorded = snapshot_provenance(
-            Path(args.descriptor_tree), args.engine, args.arch
+        _require_rows_provenance(
+            snapshot_provenance(Path(args.descriptor_tree), args.engine, args.arch),
+            trained_against,
+            "descriptor provenance",
         )
-        if recorded != trained_against:
-            raise ValueError(
-                "descriptor provenance differs from immediate engine binding"
-            )
     if args.group_by is not None and args.group_by != ["benchmark", "device"]:
         raise ValueError(
             "L1 training groups must be benchmark device, never engine/candidate rows"
@@ -837,11 +879,15 @@ def _catalog_training_rows(
     Rows with no measurement, a collection error or a pick checked wrong are dropped, as
     `evaluate` and `knobs` drop them, so the tools agree on which rows exist."""
     from .immediate import LABEL_STATISTIC
-    from .provenance import snapshot_provenance, validate_provenance
+    from .provenance import hard_provenance, snapshot_provenance, validate_provenance
 
     if args.provenance:
-        trained_against = validate_provenance(
-            json.loads(Path(args.provenance).read_text(encoding="utf-8"))
+        # An L2 ranker records no codegen revision (RFC 0019.13): a snapshot copied from a
+        # runtime binding carries one, which would make the UHD 1.2.
+        trained_against = hard_provenance(
+            validate_provenance(
+                json.loads(Path(args.provenance).read_text(encoding="utf-8"))
+            )
         )
     elif args.descriptor_tree:
         arch = (
@@ -1020,7 +1066,7 @@ def _fit_trees(
     groups: list | None,
     categorical_encoding: dict,
 ):
-    """The LightGBM fit of tree_data: layer 1, and layer 2 when the model is grouped.
+    """The tree_data fit: layer 1, and layer 2 when the model is a grouped LightGBM one.
     Returns the layer-1 model, the group feature's slot (-1 if none), the group models, and
     the early-exit schedule with what the manifest records about it."""
     # Layer 1 ranks groups, so fit it on one row per (problem, group) with that
@@ -1050,6 +1096,21 @@ def _fit_trees(
         )
 
     early_exit = _early_exit_request(args, groups)
+    if args.model_family != LIGHTGBM:
+        # A single ensemble over every row (--group-by-feature is refused for these
+        # families), written without an early-exit schedule.
+        model = train_family(
+            args.model_family,
+            layer_one_df,
+            names,
+            args.target,
+            groups,
+            num_boost_round=args.num_boost_round,
+            early_stopping_rounds=args.early_stopping,
+            categorical_encoding=categorical_encoding,
+            feature_matrix=layer_one_matrix,
+        )
+        return model, -1, [], ([], {"schedule": [], "chosen": False})
     cross_validation: list | None = [] if early_exit == "auto" else None
     model = train_model(
         layer_one_df,
@@ -1087,6 +1148,15 @@ def _early_exit_request(args: argparse.Namespace, groups: list | None):
     from .immediate import ROLE
 
     text = (args.early_exit or "auto").strip()
+    if args.model_family != LIGHTGBM:
+        # The schedule is chosen and checked against LightGBM boosters and written by
+        # lgbm_to_flatbuffer; the other families' export carries none.
+        if text not in ("auto", "none"):
+            raise ValueError(
+                f"--early-exit {text!r} needs --model-family {LIGHTGBM}: "
+                f"--model-family {args.model_family} writes no early-exit schedule"
+            )
+        return []
     if text == "none":
         return []
     if text != "auto":
@@ -1301,7 +1371,7 @@ def _fit_mlp(
 
 
 def _run_train(args: argparse.Namespace) -> int:
-    from .provenance import record_feature_semantics
+    from .provenance import minimum_uhd_version, record_feature_semantics
     from .immediate import ROLE, check_signature_evaluates, validate_signature
 
     immediate = args.role == ROLE
@@ -1315,6 +1385,21 @@ def _run_train(args: argparse.Namespace) -> int:
             args.descriptor_name
         ).name != args.descriptor_name or args.descriptor_name in ("", ".", ".."):
             raise ValueError("--descriptor-name must be a file stem, not a path")
+        if args.model_family != LIGHTGBM and args.adapter != "tree_data":
+            raise ValueError(
+                f"--model-family {args.model_family} fits a tree_data ensemble, not "
+                f"--adapter {args.adapter}"
+            )
+        if args.model_family != LIGHTGBM and (args.group_by_feature or args.keep_lgbm):
+            raise ValueError(
+                f"--model-family {args.model_family} fits a single ensemble: "
+                "--group-by-feature and --keep-lgbm are LightGBM only"
+            )
+        if args.model_family == XGBOOST and importlib.util.find_spec("xgboost") is None:
+            raise ValueError(
+                f"--model-family {XGBOOST} needs the optional xgboost package: "
+                'pip install -e ".[xgboost]" in projects/hipdnn/tools/uhd_gen'
+            )
         # Settled before data preparation or fitting, never stamped later.
         _resolve_score(args, immediate)
         if immediate:
@@ -1486,6 +1571,19 @@ def _run_train(args: argparse.Namespace) -> int:
             model_version=args.model_version,
             training_date=training_date,
         )
+    elif args.model_family != LIGHTGBM:
+        # Written in the node_arrays encoding with float64 leaves, which is what keeps the
+        # export bit-exact against the library; --model-encoding and --leaf-precision
+        # apply to LightGBM models only.
+        model_sha256 = export_family(
+            model,
+            features_hash,
+            fb_path,
+            num_training_samples=len(df),
+            training_arches=args.training_arches,
+            model_version=args.model_version,
+            training_date=training_date,
+        )
     else:
         lgbm_path = output_dir / "model.lgbm"
         model.save_model(str(lgbm_path))
@@ -1506,8 +1604,7 @@ def _run_train(args: argparse.Namespace) -> int:
         if not args.keep_lgbm:
             lgbm_path.unlink()
     descriptor = {
-        # Slot provenance (`slot`, or `kmds` for a slotted engine's L1 model) is a 1.1 feature.
-        "version": "1.1" if {"slot", "kmds"} & set(trained_against) else "1.0",
+        "version": minimum_uhd_version(trained_against),
         "id": uhd_id,
         "name": args.name,
         "adapter": args.adapter,
@@ -1577,15 +1674,8 @@ def _run_train(args: argparse.Namespace) -> int:
                 {"adapter": "mlp_data", "mlp_fit": mlp_fit}
                 if args.adapter == "mlp_data"
                 else {
-                    "num_trees": model.num_trees(),
-                    "feature_importance": {
-                        name: {"gain": float(gain), "split": int(split)}
-                        for name, gain, split in zip(
-                            names,
-                            model.feature_importance(importance_type="gain"),
-                            model.feature_importance(importance_type="split"),
-                        )
-                    },
+                    "model_family": args.model_family,
+                    **model_summary(model, names),
                 }
             )
         ),
@@ -1597,6 +1687,7 @@ def _run_train(args: argparse.Namespace) -> int:
         **(
             {
                 "training_options": {
+                    "model_family": args.model_family,
                     "num_boost_round": args.num_boost_round,
                     "early_stopping_rounds": args.early_stopping,
                 },
