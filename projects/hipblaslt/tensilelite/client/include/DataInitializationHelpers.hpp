@@ -8,7 +8,7 @@
 #include "SwizzleStaging.hpp"
 #include "TensorDataManipulation.hpp"
 #include <mxDataGen.hpp>                          // hipDataType, generateMXInput
-#include <mxDataGenerator/PreSwizzle.hpp>         // DGen::preSwizzleScalesGFX1250
+#include <mxDataGenerator/PreSwizzle.hpp>         // DGen::preSwizzleScalesGFX950 / GFX1250
 #include <mxDataGenerator/dataTypeInfo.hpp>       // DGen::toFloat / toFloatPacked
 #include <mxDataGenerator/ocp_e2m1_mxfp4.hpp>     // DGen::ocp_e2m1_mxfp4
 #include <mxDataGenerator/ocp_e2m3_mxfp6.hpp>     // DGen::ocp_e2m3_mxfp6
@@ -191,9 +191,9 @@ namespace TensileLite
             //  naturalMXScaleFromCanonical : inverse of restrideMXScaleBufferKFast.
             //                Recovers the scales generateMXInput emits for one
             //                batch (unpadded, pre-swizzle) from the canonical copy.
-            //  swizzleNaturalMXScale : the gfx1250 swizzle generateMXInput applies to
-            //                those scales; rows/cols are the data
-            //                tensor's sizes()[0] / sizes()[1].
+            //  swizzleNaturalMXScaleGFX1250 : the swizzle generateMXInput applies to
+            //                those scales on gfx1250; rows/cols are the data tensor's
+            //                sizes()[0] / sizes()[1].
             // ----------------------------------------------------------------
             inline std::vector<uint8_t> naturalMXScaleFromCanonical(uint8_t const* canonical,
                                                                     size_t         naturalBytes,
@@ -218,13 +218,13 @@ namespace TensileLite
                 }
                 return natural;
             }
-            inline std::vector<uint8_t> swizzleNaturalMXScale(std::vector<uint8_t> const& natural,
-                                                              MXScaleLayout               layout,
-                                                              size_t                      rows,
-                                                              size_t                      cols,
-                                                              size_t                      mxBlock)
+            inline std::vector<uint8_t>
+                swizzleNaturalMXScaleGFX1250(std::vector<uint8_t> const& natural,
+                                             size_t                      rows,
+                                             size_t                      cols,
+                                             size_t                      mxBlock)
             {
-                if(layout == MXScaleLayout::GFX1250 && mxBlock > 0)
+                if(mxBlock > 0)
                     return DGen::preSwizzleScalesGFX1250(
                         natural, cols, (rows + mxBlock - 1) / mxBlock, mxBlock);
                 return natural;
