@@ -152,13 +152,75 @@ TEST(HostUnitSolutionIndexCase, smoke_SizePredicatesMoveTheShape)
     EXPECT_EQ(arg.N[0], 1);
     // Eight blocks per split would be 1024; the predicate needs 512 * 4.
     EXPECT_EQ(arg.K[0], 2048);
+}
 
-    // A size check under Or has no single bound to aim for.
+TEST(HostUnitSolutionIndexCase, smoke_SkinnyGemmSizeAlternatives)
+{
+    namespace C = Predicates::Contraction;
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    // AssertAnySizeLessThan emits this predicate for the gfx950 skinny kernels.
+    auto skinny = std::make_shared<Predicates::Or<Problem>>(
+        std::vector<std::shared_ptr<Predicates::Predicate<Problem>>>{
+            std::make_shared<C::SizeLessThan>(0, 5), std::make_shared<C::SizeLessThan>(1, 5)});
+
+    requireSizes(solution, {skinny, std::make_shared<C::SizeEqual>(0, 64)});
+    auto arg = made(solution);
+    EXPECT_EQ(arg.M[0], 64);
+    EXPECT_EQ(arg.N[0], 4);
+
+    requireSizes(solution, {skinny, std::make_shared<C::SizeEqual>(1, 128)});
+    arg = made(solution);
+    EXPECT_EQ(arg.M[0], 4);
+    EXPECT_EQ(arg.N[0], 128);
+
+    requireSizes(
+        solution,
+        {skinny, std::make_shared<C::SizeEqual>(0, 64), std::make_shared<C::SizeEqual>(1, 128)});
+    EXPECT_EQ(unsupported(solution), "no candidate found for the solution's size predicates");
+}
+
+TEST(HostUnitSolutionIndexCase, smoke_UnsupportedPredicateDiagnostics)
+{
+    namespace C = Predicates::Contraction;
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    requireSizes(
+        solution,
+        {std::make_shared<Predicates::Not<Problem>>(std::make_shared<C::SizeEqual>(1, 1))});
+    EXPECT_EQ(unsupported(solution), "unsupported size predicate under Or or Not: SizeEqual");
+
+    requireSizes(solution, {std::make_shared<C::MaxProblemSizeGreaterThan>(1)});
+    EXPECT_EQ(unsupported(solution), "unsupported size predicate: MaxProblemSizeGreaterThan");
+
+    solution.problemType.aType = rocisa::DataType::Int4;
+    auto scale32               = std::make_shared<C::ScaleBlockSizeA>(32);
+    requireSizes(solution, {scale32});
+    EXPECT_EQ(unsupported(solution), "W4A16 scale blocks for A are not supported");
+
     requireSizes(solution,
                  {std::make_shared<Predicates::Or<Problem>>(
                      std::vector<std::shared_ptr<Predicates::Predicate<Problem>>>{
-                         std::make_shared<C::SizeEqual>(1, 1)})});
-    EXPECT_EQ(unsupported(solution), "size predicates under Or or Not");
+                         scale32, std::make_shared<C::ScaleBlockSizeA>(64)})});
+    EXPECT_EQ(unsupported(solution), "W4A16 scale blocks for A are not supported");
+}
+
+TEST(HostUnitSolutionIndexCase, smoke_SynchronizerCapacityValidatesBatch)
+{
+    namespace C = Predicates::Contraction;
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    solution.sizeMapping.globalSplitU = 2;
+    solution.problemType.groupedGemm  = true;
+    // One tile and one synchronizer entry per batch per grouped member.
+    auto sync
+        = std::make_shared<C::SynchronizerSizeCheck>(0, std::array<int, 6>{64, 128, 1, 1, 1, 2});
+    auto const limit = TensileLite::GsuSynchronizerElements;
+    requireSizes(solution, {sync, std::make_shared<C::BatchSizeEqual>(0, limit)});
+    EXPECT_EQ(made(solution).batch_count, limit);
+
+    requireSizes(solution, {sync, std::make_shared<C::BatchSizeEqual>(0, limit + 1)});
+    EXPECT_EQ(unsupported(solution), "no candidate found for the solution's size predicates");
 }
 
 // MX scale modes follow the scale type and the in-device layout; the gfx950
@@ -258,18 +320,20 @@ TEST(HostUnitSolutionIndexCase, smoke_InvalidSizesAreUnsupported)
     {
         SCOPED_TRACE(check->type());
         requireSizes(solution, {check});
-        EXPECT_FALSE(unsupported(solution).empty());
+        EXPECT_EQ(unsupported(solution), "no candidate found for the solution's size predicates");
     }
 
     requireSizes(solution, {});
     SolutionCaseOptions options;
-    for(int64_t blocks : {int64_t{0}, int64_t{-1}, maxSize})
+    for(int64_t blocks : {int64_t{0}, int64_t{-1}})
     {
         options.reductionBlocks = blocks;
-        EXPECT_FALSE(unsupported(solution, options).empty());
+        EXPECT_EQ(unsupported(solution, options), "invalid case options");
     }
+    options.reductionBlocks = maxSize;
+    EXPECT_EQ(unsupported(solution, options), "invalid or overflowing reduction size");
     solution.sizeMapping.depthU = 0;
-    EXPECT_FALSE(unsupported(solution).empty());
+    EXPECT_EQ(unsupported(solution), "invalid or overflowing reduction size");
 }
 
 // A grouped solution gets two equal members; mixed A/B storage goes through

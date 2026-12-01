@@ -23,26 +23,28 @@ namespace hipblaslt_client
         double  beta            = 0;
     };
 
-    // A solution whose case the client cannot express, and why.
+    // Why the client could not express a case or the bounded size search
+    // could not find a candidate.
     struct UnsupportedSolution
     {
         std::string reason;
     };
 
-    // Build a small workload for an already-selected solution: translate its
+    // Build client Arguments for an already-selected solution. Translate its
     // types, layouts and required outputs, then choose dimensions accepted by
-    // its size predicates. This constructs client Arguments; it does not run
-    // the workload or choose a kernel.
+    // the supported size predicates.
     //
     // Prefer one macro tile of output and options.reductionBlocks complete
     // DepthU blocks of K per split (two splits for automatic split-K, none for
-    // persistent schedules). Predicate bounds and multiples supply alternative
-    // dimensions. Grouped solutions get two equal members. Data is packed;
-    // norm and allclose checks validate the outputs.
+    // persistent schedules). Predicate bounds, multiples and disjunctions of
+    // upper bounds supply alternative dimensions. SynchronizerSizeCheck only
+    // validates candidates. Grouped solutions get two equal members. The
+    // Arguments use packed data and enable norm and allclose output checks.
     //
-    // This is one candidate, not a general constraint solver or proof of device
-    // eligibility. The caller must run the normal client checks against the
-    // matching library and device. Unsupported cases carry a reason.
+    // The caller must run the normal client checks against the library build
+    // that supplied the solution and the target device. A solution index is
+    // local to that library build. Callers that need to confirm the dispatch
+    // identity can verify it against solution.kernelName.
     std::variant<Arguments, UnsupportedSolution>
         solutionIndexCase(TensileLite::ContractionSolution const& solution,
                           SolutionCaseOptions const&              options = {});

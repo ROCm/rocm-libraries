@@ -14,12 +14,15 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <string>
+#include <variant>
 #include <vector>
 
 namespace
@@ -183,53 +186,74 @@ namespace
                || type == rocisa::DataType::Float6 || type == rocisa::DataType::BFloat6;
     }
 
-    using ProblemPredicate
-        = TensileLite::Predicates::Predicate<TensileLite::ContractionProblemGemm>;
+    namespace P             = TensileLite::Predicates;
+    namespace C             = P::Contraction;
+    using Problem           = TensileLite::ContractionProblemGemm;
+    using ProblemPredicate  = P::Predicate<Problem>;
+    using ProblemPredicates = std::vector<std::shared_ptr<ProblemPredicate>>;
 
-    bool isSizePredicate(ProblemPredicate const& predicate)
+    bool isSizeCheck(std::string const& type)
     {
-        auto const type = predicate.type();
-        return type.find("Size") != std::string::npos || type == "GlobalSplitUCheckMinK";
+        static auto const types = std::array{C::SizeEqual::Type(),
+                                             C::ProblemSizeEqual::Type(),
+                                             C::SizeGreaterThan::Type(),
+                                             C::SizeLessThan::Type(),
+                                             C::SizeInRange::Type(),
+                                             C::SizeMultiple::Type(),
+                                             C::Free0SizeMultiple::Type(),
+                                             C::Free1SizeMultiple::Type(),
+                                             C::BatchSizeMultiple::Type(),
+                                             C::BatchSizeEqual::Type(),
+                                             C::BoundSizeMultiple::Type(),
+                                             C::LeadingFree0SizesGreaterOrEqual::Type(),
+                                             C::LeadingFree1SizesGreaterOrEqual::Type(),
+                                             C::GlobalSplitUCheckMinK::Type(),
+                                             C::SynchronizerSizeCheck::Type()};
+        return std::find(types.begin(), types.end(), type) != types.end();
     }
 
-    // The solution's dimension checks, or nullopt when one sits under Or or Not,
-    // where a single bound cannot be chosen.
-    std::optional<std::vector<std::shared_ptr<ProblemPredicate>>>
-        sizePredicates(std::shared_ptr<ProblemPredicate> const& predicate)
+    std::optional<std::string> collectSizeChecks(std::shared_ptr<ProblemPredicate> const& predicate,
+                                                 ProblemPredicates&                       checks,
+                                                 bool conjunctive = true)
     {
-        using Problem = TensileLite::ContractionProblemGemm;
-        std::vector<std::shared_ptr<ProblemPredicate>> result;
-        if(auto all = std::dynamic_pointer_cast<TensileLite::Predicates::And<Problem>>(predicate))
+        if(!predicate)
+            return std::nullopt;
+        if(auto all = std::dynamic_pointer_cast<P::And<Problem>>(predicate))
         {
             for(auto const& child : all->value)
-            {
-                auto sizes = sizePredicates(child);
-                if(!sizes)
-                    return std::nullopt;
-                result.insert(result.end(), sizes->begin(), sizes->end());
-            }
-            return result;
+                if(auto reason = collectSizeChecks(child, checks, conjunctive))
+                    return reason;
+            return std::nullopt;
         }
-        if(auto any = std::dynamic_pointer_cast<TensileLite::Predicates::Or<Problem>>(predicate))
+        if(auto any = std::dynamic_pointer_cast<P::Or<Problem>>(predicate))
         {
-            for(auto const& child : any->value)
-            {
-                auto sizes = sizePredicates(child);
-                if(!sizes || !sizes->empty())
-                    return std::nullopt;
-            }
-            return result;
+            // AssertAnySizeLessThan emits an Or of upper bounds.
+            if(conjunctive && !any->value.empty()
+               && std::all_of(any->value.begin(), any->value.end(), [](auto const& child) {
+                      return dynamic_cast<C::SizeLessThan const*>(child.get()) != nullptr;
+                  }))
+                checks.push_back(predicate);
+            else
+                for(auto const& child : any->value)
+                    if(auto reason = collectSizeChecks(child, checks, false))
+                        return reason;
+            return std::nullopt;
         }
-        if(auto none = std::dynamic_pointer_cast<TensileLite::Predicates::Not<Problem>>(predicate))
+        if(auto none = std::dynamic_pointer_cast<P::Not<Problem>>(predicate))
+            return collectSizeChecks(none->value, checks, false);
+
+        auto const type = predicate->type();
+        if(type == C::ScaleBlockSizeA::Type())
+            return "W4A16 scale blocks for A are not supported";
+        if(type == C::MaxProblemSizeGreaterThan::Type())
+            return "unsupported size predicate: " + type;
+        if(isSizeCheck(type))
         {
-            auto inner = sizePredicates(none->value);
-            if(!inner || !inner->empty())
-                return std::nullopt;
-            return result;
+            if(!conjunctive)
+                return "unsupported size predicate under Or or Not: " + type;
+            checks.push_back(predicate);
         }
-        if(predicate && isSizePredicate(*predicate))
-            result.push_back(predicate);
-        return result;
+        return std::nullopt;
     }
 
     struct Sizes
@@ -253,12 +277,11 @@ namespace
     // Try the preferred shape and nearby predicate bounds, aligned to required
     // multiples. Return the first shape accepted by the native size predicates;
     // finding an optimal shape is not needed to exercise the selected solution.
-    std::optional<Sizes> chooseSizes(TensileLite::ContractionSolution const&               solution,
-                                     std::vector<std::shared_ptr<ProblemPredicate>> const& checks,
-                                     Sizes   preferred,
-                                     int64_t kMultiple)
+    std::optional<Sizes> chooseSizes(TensileLite::ContractionSolution const& solution,
+                                     ProblemPredicates const&                checks,
+                                     Sizes                                   preferred,
+                                     int64_t                                 kMultiple)
     {
-        namespace C   = TensileLite::Predicates::Contraction;
         auto const& p = solution.problemType;
         // Problem size order: free0 (M), free1 (N), batch, bound (K).
         std::array<int64_t, 4>              want{preferred.m, preferred.n, 1, preferred.k};
@@ -273,6 +296,13 @@ namespace
         auto factor = [&](size_t index, size_t value) {
             return index < multiple.size() && includeMultiple(multiple[index], value);
         };
+        auto upperBound = [&](C::SizeLessThan const& check) {
+            return check.index < hints.size()
+                   && (check.value == 0
+                       || hint(
+                           check.index,
+                           std::min<size_t>(check.value - 1, std::numeric_limits<int64_t>::max())));
+        };
         for(auto const& check : checks)
         {
             bool valid = true;
@@ -284,10 +314,16 @@ namespace
                 valid = c->value < std::numeric_limits<int64_t>::max()
                         && hint(c->index, c->value + 1);
             else if(auto c = std::dynamic_pointer_cast<C::SizeLessThan>(check))
-                valid
-                    = c->value != 0
-                      && hint(c->index,
-                              std::min<size_t>(c->value - 1, std::numeric_limits<int64_t>::max()));
+                valid = upperBound(*c);
+            else if(auto any = std::dynamic_pointer_cast<P::Or<Problem>>(check))
+            {
+                // Each alternative can suggest a dimension. The original Or
+                // checks the resulting shape alongside the other predicates.
+                valid = std::all_of(any->value.begin(), any->value.end(), [&](auto const& child) {
+                    auto bound = dynamic_cast<C::SizeLessThan const*>(child.get());
+                    return bound && upperBound(*bound);
+                });
+            }
             else if(auto c = std::dynamic_pointer_cast<C::SizeInRange>(check))
             {
                 valid = c->value.min < c->value.max && hint(c->index, c->value.min);
@@ -387,7 +423,6 @@ namespace
                     }
         return std::nullopt;
     }
-
 }
 
 std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
@@ -428,6 +463,10 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     if((conjA && !p.transA) || (conjB && !p.transB))
         return unsupported("conjugation without transpose");
 
+    ProblemPredicates checks;
+    if(auto reason = collectSizeChecks(solution.problemPredicate, checks))
+        return unsupported(*reason);
+
     auto a   = hipType(p.aType);
     auto b   = hipType(p.bType);
     auto c   = hipType(p.cType);
@@ -458,17 +497,14 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
             return unsupported("overflowing aligned reduction size");
         preferredK += multiple - remainder;
     }
-    auto checks = sizePredicates(solution.problemPredicate);
-    if(!checks)
-        return unsupported("size predicates under Or or Not");
     auto sizes = chooseSizes(solution,
-                             *checks,
+                             checks,
                              {static_cast<int64_t>(mapping.macroTile.x),
                               static_cast<int64_t>(mapping.macroTile.y),
                               preferredK},
                              multiple);
     if(!sizes)
-        return unsupported("no size satisfies the solution's size predicates");
+        return unsupported("no candidate found for the solution's size predicates");
     int64_t const m = sizes->m, n = sizes->n, k = sizes->k;
 
     Arguments arg{};
