@@ -5,11 +5,23 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "model-runner/Model.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
+
+namespace detail
+{
+struct YamlNode;
+}
+
+enum class RuleSource
+{
+    Model,
+    Envelope
+};
 
 // <exe_dir>/../lib/integration-test-bundles/models/<op dir>. The op dir is the op name with each
 // '_' after the first character replaced by '-' (sdpa_fwd -> sdpa-fwd, _selftest -> _selftest).
@@ -20,5 +32,15 @@ Model loadModel(const std::filesystem::path& dir);
 
 // Parses model YAML text. `where` names the source in error messages.
 Model parseModel(const std::string& text, const std::string& where);
+
+// Reads one entry of a rules list and appends its forbid rules to `out`. An entry gives exactly
+// one of `forbid`, `requires` (with `when` and `then`) and, in an envelope file only, `only`.
+// In an envelope file, `requires` can omit `when`, and a `gpus` key is allowed (the caller reads
+// it). Throws std::runtime_error for another form.
+void readRule(const Model& model,
+              const detail::YamlNode& rule,
+              const std::string& where,
+              RuleSource source,
+              std::vector<ForbidRule>& out);
 
 } // namespace hipdnn_integration_tests::model_runner

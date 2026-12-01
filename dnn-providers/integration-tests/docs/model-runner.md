@@ -45,8 +45,8 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick --generator plan \
   i mod N = k.
 
 The runner prints one `MR` line per case and a summary at the end. With `--report-dir` it also
-writes `records.jsonl` (one JSON object per case) and `ledger-delta.json`. The exit code is not
-zero when a case fails.
+writes `records.jsonl` (one JSON object per case) and, except in a `--probe` run,
+`ledger-delta.json`. The exit code is not zero when a case fails.
 
 ## Fuzzing
 
@@ -99,12 +99,13 @@ they write no ledger delta.
 | Case | Engine accepts | Engine declines |
 |---|---|---|
 | The graph does not build | FAIL | FAIL |
-| The oracle supports it | PASS or FAIL from the comparison | PASS. FAIL when the ledger lists the key, or a pin names the engine |
-| The oracle does not support it | FAIL, or SKIPPED by a `cause = "reference"` skip | PASS |
-| Too large for `--oracle cpu` | NOT_CHECKED_SIZE | PASS |
+| The oracle supports it | PASS or FAIL from the comparison | PASS. FAIL when the ledger lists the key, a pin names the engine, or the case is inside the engine's envelope |
+| The oracle does not support it | FAIL, or SKIPPED by a `cause = "reference"` skip | As in the row above |
+| Too large for `--oracle cpu` | NOT_CHECKED_SIZE | As in the row above |
 | A `[[defect_skips]]` entry matches | SKIPPED | SKIPPED |
 
-The runner checks the skips first. A skipped case does not run. Each record names the cell in
+An envelope, `models/<op>/envelopes/<engine>.yaml`, holds the cases that an engine claims to
+accept on each GPU that it lists. The runner checks the skips first. A skipped case does not run. Each record names the cell in
 its `cause` field, for example `accepted`, `declined` or `mismatch`. The summary counts the
 verdicts (`MR-SUMMARY`) and the causes (`MR-CAUSE`).
 

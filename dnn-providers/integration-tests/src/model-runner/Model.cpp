@@ -118,11 +118,8 @@ void assignDtypeAxis(Model& model)
     }
 }
 
-void addRequiresRule(Model& model,
-                     const std::string& id,
-                     std::vector<std::pair<int, std::vector<bool>>> when,
-                     int axis,
-                     const std::vector<bool>& allowed)
+ForbidRule
+    requiresRule(const std::string& id, Condition when, int axis, const std::vector<bool>& allowed)
 {
     std::vector<bool> forbidden(allowed.size());
     for(std::size_t v = 0; v < allowed.size(); ++v)
@@ -130,7 +127,7 @@ void addRequiresRule(Model& model,
         forbidden[v] = !allowed[v];
     }
     when.emplace_back(axis, std::move(forbidden));
-    model.rules.push_back({id, std::move(when)});
+    return {id, std::move(when)};
 }
 
 namespace

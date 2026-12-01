@@ -176,13 +176,10 @@ Case completeFromPlainBase(const Model& model, const Case& partial, const std::s
 // Sets dtypeAxis from the axis ids.
 void assignDtypeAxis(Model& model);
 
-// Adds a "requires" rule as a forbid rule: when every `when` term matches, `axis` must hold
-// a value marked in `allowed`.
-void addRequiresRule(Model& model,
-                     const std::string& id,
-                     std::vector<std::pair<int, std::vector<bool>>> when,
-                     int axis,
-                     const std::vector<bool>& allowed);
+// A "requires" rule as a forbid rule: when every `when` term matches, `axis` must hold a value
+// marked in `allowed`. With an empty `when`, the rule applies whenever the case holds `axis`.
+ForbidRule
+    requiresRule(const std::string& id, Condition when, int axis, const std::vector<bool>& allowed);
 
 // Fills the derived fields. Throws std::runtime_error on a parent cycle or an invalid base.
 void finalizeModel(Model& model);

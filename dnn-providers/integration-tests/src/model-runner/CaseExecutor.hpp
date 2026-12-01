@@ -124,6 +124,9 @@ private:
     std::unique_ptr<State> _state;
 };
 
+// The GPU architecture name of device 0, for example gfx942; "unknown" when HIP cannot tell.
+std::string currentGpuArch();
+
 // The data seed of a case: the same case key and run seed give the same input data.
 std::uint32_t caseDataSeed(std::uint64_t key, std::uint64_t dataSeed);
 

@@ -1,0 +1,298 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
+
+#include "model-runner/Envelope.hpp"
+#include "model-runner/Generator.hpp"
+#include "model-runner/Model.hpp"
+#include "model-runner/ModelLoader.hpp"
+
+namespace mr = hipdnn_integration_tests::model_runner;
+
+using ::testing::HasSubstr;
+
+namespace
+{
+
+const char* const GENERATORS[] = {"plan", "poc", "random"};
+
+// `extraDtype` adds one value to the dtype axis. `rules` replaces the rules section.
+std::string unitModel(const std::string& extraDtype = "", const std::string& rules = "")
+{
+    return std::string(R"MODEL(
+operation: Unit
+axes:
+  - id: dtype
+    base: bf16
+    values: [{id: bf16, usage: common}, {id: fp16, usage: common}, {id: fp32, usage: rare})MODEL")
+           + extraDtype + R"MODEL(]
+  - id: layout
+    base: bhsd
+    values: [{id: bhsd, usage: common}, {id: bshd, usage: common}, {id: sbhd, usage: fringe}]
+  - id: mask
+    base: absent
+    values: [{id: absent, usage: common}, {id: present, usage: common}]
+  - id: mask_kind
+    parent: {mask: present}
+    base: causal
+    values: [{id: causal, usage: common}, {id: band, usage: rare}]
+  - id: heads
+    base: many
+    values: [{id: one, usage: common}, {id: many, usage: common}]
+rules:
+)MODEL"
+           + (rules.empty() ? "  - id: R-FP32-LAYOUT\n    forbid: {dtype: fp32, layout: sbhd}\n"
+                            : rules)
+           + R"MODEL(data_types: {bf16: bfloat16, fp16: half, fp32: float, fp8: float}
+variables:
+  H: {by: heads, values: {one: "1", many: "4"}}
+  perm: {by: layout, values: {bhsd: "1234", bshd: "1324", sbhd: "3124"}}
+tensors:
+  - {id: Q, uid: 0, dims: ["2", H, "8", "16"], strides: "strides(perm, 0, 1)", dtype: dtype}
+tiers: {quick: 10, standard: 20, comprehensive: 30, full: 40}
+generation: {seed: 7, generator_version: 3}
+)MODEL";
+}
+
+const char* const ENVELOPE = R"YAML(
+engine: "unit:Engine"
+gpus: [gfx942, gfx950]
+rules:
+  - id: E-DTYPES
+    only: {dtype: [bf16, fp16]}
+  - id: E-CAUSAL-ONLY
+    requires: {then: {mask_kind: causal}}
+  - id: E-NO-SBHD
+    forbid: {layout: sbhd}
+  - id: E-GFX950-ONE-HEAD
+    gpus: [gfx950]
+    forbid: {heads: one}
+)YAML";
+
+// Sets the named axes of the plain base.
+mr::Case caseWith(const mr::Model& model,
+                  const std::vector<std::pair<std::string, std::string>>& values)
+{
+    mr::Case partial(model.axes.size(), mr::INACTIVE);
+    for(const auto& [axisId, valueId] : values)
+    {
+        const int a = model.axisIndex(axisId);
+        const mr::Axis& axis = model.axes[static_cast<std::size_t>(a)];
+        for(std::size_t v = 0; v < axis.values.size(); ++v)
+        {
+            if(axis.values[v].id == valueId)
+            {
+                partial[static_cast<std::size_t>(a)] = static_cast<int>(v);
+            }
+        }
+    }
+    return mr::completeFromPlainBase(model, partial, "test case");
+}
+
+template <typename Load>
+std::string errorOf(Load load)
+{
+    try
+    {
+        load();
+    }
+    catch(const std::runtime_error& e)
+    {
+        return e.what();
+    }
+    return "no error";
+}
+
+std::vector<mr::Case> generate(const mr::Model& model, const std::string& name, int n)
+{
+    auto generator = mr::makeGenerator(name, model, model.baseCase());
+    std::vector<mr::Case> out;
+    mr::Case c;
+    for(int i = 0; i < n && generator->next(c); ++i)
+    {
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(TestModelRunnerEnvelope, InsideMeansNoRuleOfTheGpuIsBroken)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, ENVELOPE, "envelope");
+    EXPECT_EQ(envelope.engine, "unit:Engine");
+    EXPECT_TRUE(envelope.covers("gfx942"));
+    EXPECT_FALSE(envelope.covers("gfx90a"));
+    const auto gfx942 = envelope.rulesFor("gfx942");
+    EXPECT_TRUE(mr::insideEnvelope(gfx942, model.baseCase()));
+    EXPECT_FALSE(
+        mr::insideEnvelope(gfx942, caseWith(model, {{"layout", "sbhd"}, {"mask", "present"}})));
+    EXPECT_FALSE(mr::insideEnvelope(gfx942, caseWith(model, {{"dtype", "fp32"}})));
+}
+
+TEST(TestModelRunnerEnvelope, PerGpuRuleAppliesOnlyOnItsGpu)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, ENVELOPE, "envelope");
+    const mr::Case oneHead = caseWith(model, {{"heads", "one"}});
+    EXPECT_TRUE(mr::insideEnvelope(envelope.rulesFor("gfx942"), oneHead));
+    EXPECT_FALSE(mr::insideEnvelope(envelope.rulesFor("gfx950"), oneHead));
+    EXPECT_EQ(envelope.rulesFor("gfx942").size() + 1, envelope.rulesFor("gfx950").size());
+}
+
+TEST(TestModelRunnerEnvelope, OnlyRefusesUnlistedValuesIncludingValuesAddedLater)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const auto rules = mr::parseEnvelope(model, ENVELOPE, "envelope").rulesFor("gfx942");
+    EXPECT_TRUE(mr::insideEnvelope(rules, caseWith(model, {{"dtype", "fp16"}})));
+    EXPECT_FALSE(mr::insideEnvelope(rules, caseWith(model, {{"dtype", "fp32"}})));
+
+    const mr::Model grown = mr::parseModel(unitModel(", {id: fp8, usage: rare}"), "unit");
+    const auto grownRules = mr::parseEnvelope(grown, ENVELOPE, "envelope").rulesFor("gfx942");
+    EXPECT_TRUE(mr::insideEnvelope(grownRules, caseWith(grown, {{"dtype", "bf16"}})));
+    EXPECT_FALSE(mr::insideEnvelope(grownRules, caseWith(grown, {{"dtype", "fp8"}})));
+}
+
+TEST(TestModelRunnerEnvelope, UnconditionalRequiresAppliesWhenTheAxisIsHeld)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const auto rules = mr::parseEnvelope(model, ENVELOPE, "envelope").rulesFor("gfx942");
+    EXPECT_TRUE(mr::insideEnvelope(rules, caseWith(model, {{"mask", "absent"}})));
+    EXPECT_TRUE(mr::insideEnvelope(rules, caseWith(model, {{"mask", "present"}})));
+    EXPECT_FALSE(
+        mr::insideEnvelope(rules, caseWith(model, {{"mask", "present"}, {"mask_kind", "band"}})));
+}
+
+TEST(TestModelRunnerEnvelope, EnvelopeFormsInAModelFileAreLoadErrors)
+{
+    EXPECT_THAT(errorOf([] {
+                    mr::parseModel(unitModel("", "  - id: R-ONLY\n    only: {dtype: [bf16]}\n"),
+                                   "unit");
+                }),
+                HasSubstr("accepted only in envelope files"));
+    EXPECT_THAT(errorOf([] {
+                    mr::parseModel(
+                        unitModel("", "  - id: R-THEN\n    requires: {then: {mask: present}}\n"),
+                        "unit");
+                }),
+                HasSubstr("accepted only in envelope files"));
+    EXPECT_THAT(errorOf([] {
+                    mr::parseModel(unitModel("",
+                                             "  - id: R-GPU\n    gpus: [gfx942]\n"
+                                             "    forbid: {layout: sbhd}\n"),
+                                   "unit");
+                }),
+                HasSubstr("accepted only in envelope files"));
+}
+
+TEST(TestModelRunnerEnvelope, MalformedEnvelopesAreRefused)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    EXPECT_THAT(errorOf([&] {
+                    mr::parseEnvelope(model,
+                                      "engine: e\ngpus: [gfx942]\nrules:\n  - id: X\n"
+                                      "    gpus: [gfx950]\n    forbid: {layout: sbhd}\n",
+                                      "envelope");
+                }),
+                HasSubstr("is not in the envelope's gpus"));
+    EXPECT_THAT(errorOf([&] { mr::parseEnvelope(model, "engine: e\ngpus: []\nrules: []\n", "e"); }),
+                HasSubstr("gpus must be a non-empty list"));
+    EXPECT_THAT(errorOf([&] {
+                    mr::parseEnvelope(model,
+                                      "engine: e\ngpus: [gfx942]\nrules:\n  - id: X\n"
+                                      "    only: {dtype: [bf16]}\n    forbid: {layout: sbhd}\n",
+                                      "envelope");
+                }),
+                HasSubstr("give exactly one of forbid, requires and only"));
+    EXPECT_THAT(errorOf([&] {
+                    mr::parseEnvelope(model,
+                                      "engine: e\ngpus: [gfx942]\nrules:\n  - id: X\n"
+                                      "    only: {dtype: [int8]}\n",
+                                      "envelope");
+                }),
+                HasSubstr("int8"));
+}
+
+TEST(TestModelRunnerEnvelope, EnvelopeFileIsNamedAfterTheEngine)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(), "model_runner_envelope");
+    const std::filesystem::path dir = scratch.path();
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    EXPECT_EQ(mr::envelopePath(dir, "unit:Engine"), dir / "envelopes" / "unit_Engine.yaml");
+    EXPECT_FALSE(mr::loadEnvelope(model, dir, "unit:Engine").has_value());
+
+    std::filesystem::create_directories(dir / "envelopes");
+    {
+        std::ofstream out(dir / "envelopes" / "unit_Engine.yaml", std::ios::binary);
+        out << ENVELOPE;
+    }
+    const auto envelope = mr::loadEnvelope(model, dir, "unit:Engine");
+    ASSERT_TRUE(envelope.has_value());
+    EXPECT_EQ(envelope->rules.size(), 4U);
+    {
+        std::ofstream out(dir / "envelopes" / "other.yaml", std::ios::binary);
+        out << ENVELOPE;
+    }
+    EXPECT_THAT(errorOf([&] { mr::loadEnvelope(model, dir, "other"); }),
+                HasSubstr("engine is 'unit:Engine', not 'other'"));
+}
+
+TEST(TestModelRunnerEnvelope, NarrowingEmitsOnlyInsideCasesAndIsDeterministic)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const auto rules = mr::parseEnvelope(model, ENVELOPE, "envelope").rulesFor("gfx950");
+    const mr::Model narrowed = mr::narrowModel(model, rules);
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        const std::vector<mr::Case> cases = generate(narrowed, name, 20);
+        ASSERT_FALSE(cases.empty());
+        for(const mr::Case& c : cases)
+        {
+            EXPECT_TRUE(mr::insideEnvelope(rules, c)) << mr::caseValues(narrowed, c);
+            EXPECT_EQ(mr::firstViolatedRule(model, c), -1);
+        }
+        EXPECT_EQ(cases, generate(narrowed, name, 20));
+    }
+}
+
+TEST(TestModelRunnerEnvelope, PlainGenerationWithAnEnvelopeStillEmitsOutsideCases)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const auto rules = mr::parseEnvelope(model, ENVELOPE, "envelope").rulesFor("gfx950");
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        std::size_t outside = 0;
+        for(const mr::Case& c : generate(model, name, 20))
+        {
+            outside += mr::insideEnvelope(rules, c) ? 0 : 1;
+        }
+        EXPECT_GT(outside, 0U);
+    }
+}
+
+TEST(TestModelRunnerEnvelope, NarrowingRefusesABaseOutsideTheEnvelope)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const auto rules = mr::parseEnvelope(model,
+                                         "engine: e\ngpus: [gfx942]\nrules:\n  - id: E-NO-BF16\n"
+                                         "    forbid: {dtype: bf16}\n",
+                                         "envelope")
+                           .rulesFor("gfx942");
+    EXPECT_THAT(errorOf([&] { mr::narrowModel(model, rules); }), HasSubstr("E-NO-BF16"));
+}

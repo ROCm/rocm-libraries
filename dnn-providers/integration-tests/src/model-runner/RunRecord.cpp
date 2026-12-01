@@ -86,6 +86,10 @@ std::string toJsonLine(const CaseRecord& record)
     {
         appendField(out, "probe", record.probe);
     }
+    if(!record.envelope.empty())
+    {
+        appendField(out, "envelope", record.envelope);
+    }
     if(!record.detail.empty())
     {
         appendField(out, "detail", record.detail);
@@ -121,11 +125,15 @@ std::string mrLine(const CaseRecord& record)
     return out;
 }
 
-void RunSummary::add(const std::string& verdict, const std::string& cause)
+void RunSummary::add(const std::string& verdict,
+                     const std::string& cause,
+                     const std::string& envelope)
 {
     ++_counts[verdict];
     ++_causes[cause];
     ++_total;
+    _inside += envelope == "inside" ? 1 : 0;
+    _outside += envelope == "outside" ? 1 : 0;
 }
 
 std::uint64_t RunSummary::count(const std::string& verdict) const
@@ -151,6 +159,10 @@ void RunSummary::print(std::ostream& out) const
         out << "MR-CAUSE " << cause << "=" << n << "\n";
     }
     out << "MR-SUMMARY total=" << _total << "\n";
+    out << "MR-SUMMARY envelope_inside=" << _inside << " envelope_outside=" << _outside << "\n";
+    out << "MR-SUMMARY late_decline=" << causeCount("late_decline") << "\n";
+    out << "MR-SUMMARY unclaimed_support="
+        << causeCount("unclaimed_support") + causeCount("unclaimed_support_mismatch") << "\n";
 }
 
 } // namespace hipdnn_integration_tests::model_runner

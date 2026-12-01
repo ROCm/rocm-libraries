@@ -13,20 +13,24 @@ namespace hipdnn_integration_tests::model_runner
 
 // verdict: PASS, FAIL, SKIPPED or NOT_CHECKED_SIZE.
 // cause: the cell of the verdict table that gave the verdict:
-//   accepted                PASS: the engine accepted the case and the outputs match
-//   declined                PASS: the engine declined the case at ranking or plan build
-//   execute_declined        PASS: the engine built a plan and declined the case at execute
-//   probe_accepted          PASS: a probe run stopped after the engine accepted the case
-//   mismatch                FAIL: the outputs do not match the oracle
-//   builder_rejected        FAIL: the graph does not build
-//   ledger_declined         FAIL: the engine declined a case that the ledger lists
-//   pin_declined            FAIL: the engine declined a pin that names it
-//   reference_unsupported   FAIL: the engine accepted a case that the oracle does not support
-//   engine_error            FAIL: plan build or execution failed
-//   reference_error         FAIL: the oracle failed
-//   harness_error           FAIL: input fill or comparison failed
-//   over_size               NOT_CHECKED_SIZE: too large for the CPU oracle
-//   defect_skip             SKIPPED: a [[defect_skips]] entry matches
+//   accepted                    PASS: the engine accepted the case and the outputs match
+//   unclaimed_support           PASS: as accepted, for a case outside the envelope
+//   declined                    PASS: the engine declined the case at ranking
+//   late_decline                PASS: the engine ranked the case, then declined it at plan build
+//                               or execute. FAIL for a case inside the envelope
+//   probe_accepted              PASS: a probe run stopped after the engine accepted the case
+//   mismatch                    FAIL: the outputs do not match the oracle
+//   unclaimed_support_mismatch  FAIL: as mismatch, for a case outside the envelope
+//   envelope_declined           FAIL: the engine declined a case inside the envelope at ranking
+//   builder_rejected            FAIL: the graph does not build
+//   ledger_declined             FAIL: the engine declined a case that the ledger lists
+//   pin_declined                FAIL: the engine declined a pin that names it
+//   reference_unsupported       FAIL: the engine accepted a case that the oracle does not support
+//   engine_error                FAIL: plan build or execution failed
+//   reference_error             FAIL: the oracle failed
+//   harness_error               FAIL: input fill or comparison failed
+//   over_size                   NOT_CHECKED_SIZE: too large for the CPU oracle
+//   defect_skip                 SKIPPED: a [[defect_skips]] entry matches
 struct VerdictResult
 {
     std::string verdict;
@@ -42,7 +46,19 @@ struct VerdictContext
     bool inLedger = false;
     // The case is a pin that names this engine.
     bool pinRequiresEngine = false;
+    // Where the case lies against the engine's envelope for this GPU. None when the engine has no
+    // envelope for this GPU.
+    enum class Envelope
+    {
+        None,
+        Inside,
+        Outside
+    };
+    Envelope envelope = Envelope::None;
 };
+
+// inside or outside; empty for VerdictContext::Envelope::None.
+std::string envelopeSideName(VerdictContext::Envelope side);
 
 // ranking, plan_build or execute; empty for DeclineStage::None.
 std::string declineStageName(CaseOutcome::DeclineStage stage);

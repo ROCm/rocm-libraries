@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <sstream>
+
 #include "model-runner/RunRecord.hpp"
 #include "model-runner/Verdict.hpp"
 
@@ -52,6 +54,15 @@ void expectVerdict(const mr::VerdictResult& result,
 const mr::VerdictContext NONE{};
 const mr::VerdictContext IN_LEDGER{true, false};
 const mr::VerdictContext PIN_NAMES_ENGINE{false, true};
+const mr::VerdictContext INSIDE{false, false, mr::VerdictContext::Envelope::Inside};
+const mr::VerdictContext OUTSIDE{false, false, mr::VerdictContext::Envelope::Outside};
+
+mr::CaseOutcome declinedAt(mr::CaseOutcome::DeclineStage stage)
+{
+    mr::CaseOutcome outcome = declined();
+    outcome.declineStage = stage;
+    return outcome;
+}
 
 } // namespace
 
@@ -147,12 +158,21 @@ TEST(TestModelRunnerVerdict, AcceptedCaseWithoutOutputFails)
     expectVerdict(mr::verdictOf(accepted, NONE), "FAIL", "no_output", true);
 }
 
-TEST(TestModelRunnerVerdict, DeclineAtExecuteHasItsOwnCause)
+TEST(TestModelRunnerVerdict, LateDeclineHasItsOwnCause)
 {
-    mr::CaseOutcome late = declined();
-    late.declineStage = mr::CaseOutcome::DeclineStage::Execute;
-    expectVerdict(mr::verdictOf(late, NONE), "PASS", "execute_declined", false);
-    expectVerdict(mr::verdictOf(late, IN_LEDGER), "FAIL", "ledger_declined", true);
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    {
+        SCOPED_TRACE(mr::declineStageName(stage));
+        expectVerdict(mr::verdictOf(declinedAt(stage), NONE), "PASS", "late_decline", false);
+        expectVerdict(mr::verdictOf(declinedAt(stage), IN_LEDGER), "FAIL", "ledger_declined", true);
+        expectVerdict(
+            mr::verdictOf(declinedAt(stage), PIN_NAMES_ENGINE), "FAIL", "pin_declined", true);
+    }
+    expectVerdict(mr::verdictOf(declinedAt(mr::CaseOutcome::DeclineStage::Ranking), NONE),
+                  "PASS",
+                  "declined",
+                  false);
 }
 
 TEST(TestModelRunnerVerdict, ProbeAcceptsPassWithoutOracle)
@@ -174,7 +194,10 @@ TEST(TestModelRunnerVerdict, ProbeDeclinesFollowTheDeclineRules)
         mr::CaseOutcome probe = declined();
         probe.declineStage = stage;
         SCOPED_TRACE(mr::declineStageName(stage));
-        expectVerdict(mr::verdictOf(probe, NONE), "PASS", "declined", false);
+        expectVerdict(mr::verdictOf(probe, NONE),
+                      "PASS",
+                      stage == mr::CaseOutcome::DeclineStage::Ranking ? "declined" : "late_decline",
+                      false);
         expectVerdict(mr::verdictOf(probe, IN_LEDGER), "FAIL", "ledger_declined", true);
         expectVerdict(mr::verdictOf(probe, PIN_NAMES_ENGINE), "FAIL", "pin_declined", true);
     }
@@ -212,4 +235,119 @@ TEST(TestModelRunnerVerdict, RecordCarriesDeclineStageAndProbe)
     const std::string line = mr::toJsonLine(record);
     EXPECT_NE(line.find(R"("decline_stage":"plan_build")"), std::string::npos);
     EXPECT_NE(line.find(R"("probe":"plan")"), std::string::npos);
+}
+
+TEST(TestModelRunnerVerdict, EnvelopeTableInside)
+{
+    expectVerdict(mr::verdictOf(acceptedAndCompared(), INSIDE), "PASS", "accepted", false);
+
+    mr::CaseOutcome mismatch = acceptedAndCompared();
+    mismatch.mismatches = {"uid=3 differs"};
+    expectVerdict(mr::verdictOf(mismatch, INSIDE), "FAIL", "mismatch", true);
+
+    const mr::VerdictResult ranking
+        = mr::verdictOf(declinedAt(mr::CaseOutcome::DeclineStage::Ranking), INSIDE);
+    expectVerdict(ranking, "FAIL", "envelope_declined", true);
+    EXPECT_NE(ranking.detail.find("inside the envelope"), std::string::npos);
+
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    {
+        SCOPED_TRACE(mr::declineStageName(stage));
+        expectVerdict(mr::verdictOf(declinedAt(stage), INSIDE), "FAIL", "late_decline", true);
+    }
+}
+
+TEST(TestModelRunnerVerdict, EnvelopeTableOutside)
+{
+    expectVerdict(
+        mr::verdictOf(acceptedAndCompared(), OUTSIDE), "PASS", "unclaimed_support", false);
+
+    mr::CaseOutcome mismatch = acceptedAndCompared();
+    mismatch.mismatches = {"uid=3 differs"};
+    expectVerdict(mr::verdictOf(mismatch, OUTSIDE), "FAIL", "unclaimed_support_mismatch", true);
+
+    expectVerdict(mr::verdictOf(declinedAt(mr::CaseOutcome::DeclineStage::Ranking), OUTSIDE),
+                  "PASS",
+                  "declined",
+                  false);
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    {
+        SCOPED_TRACE(mr::declineStageName(stage));
+        expectVerdict(mr::verdictOf(declinedAt(stage), OUTSIDE), "PASS", "late_decline", false);
+    }
+}
+
+TEST(TestModelRunnerVerdict, EngineErrorsFailInsideAndOutside)
+{
+    mr::CaseOutcome engine = acceptedAndCompared();
+    engine.engineErrored = true;
+    engine.engineError = "execute: fault";
+    for(const auto& context : {NONE, INSIDE, OUTSIDE})
+    {
+        expectVerdict(mr::verdictOf(engine, context), "FAIL", "engine_error", true);
+    }
+}
+
+TEST(TestModelRunnerVerdict, LedgerAndPinKeepADeclineFailingOutsideTheEnvelope)
+{
+    for(const auto stage : {mr::CaseOutcome::DeclineStage::Ranking,
+                            mr::CaseOutcome::DeclineStage::PlanBuild,
+                            mr::CaseOutcome::DeclineStage::Execute})
+    {
+        SCOPED_TRACE(mr::declineStageName(stage));
+        for(const auto side :
+            {mr::VerdictContext::Envelope::Inside, mr::VerdictContext::Envelope::Outside})
+        {
+            const mr::VerdictContext ledger{true, false, side};
+            const mr::VerdictContext pin{false, true, side};
+            expectVerdict(
+                mr::verdictOf(declinedAt(stage), ledger), "FAIL", "ledger_declined", true);
+            expectVerdict(mr::verdictOf(declinedAt(stage), pin), "FAIL", "pin_declined", true);
+        }
+    }
+}
+
+TEST(TestModelRunnerVerdict, ProbeAcceptsPassInsideAndOutside)
+{
+    mr::CaseOutcome probe;
+    probe.graphBuilt = true;
+    probe.accepted = true;
+    probe.probed = true;
+    expectVerdict(mr::verdictOf(probe, INSIDE), "PASS", "probe_accepted", false);
+    expectVerdict(mr::verdictOf(probe, OUTSIDE), "PASS", "probe_accepted", false);
+}
+
+TEST(TestModelRunnerVerdict, EnvelopeSideNames)
+{
+    EXPECT_EQ(mr::envelopeSideName(mr::VerdictContext::Envelope::None), "");
+    EXPECT_EQ(mr::envelopeSideName(mr::VerdictContext::Envelope::Inside), "inside");
+    EXPECT_EQ(mr::envelopeSideName(mr::VerdictContext::Envelope::Outside), "outside");
+}
+
+TEST(TestModelRunnerVerdict, RecordCarriesTheEnvelopeSide)
+{
+    mr::CaseRecord record;
+    EXPECT_EQ(mr::toJsonLine(record).find("envelope"), std::string::npos);
+    record.envelope = "outside";
+    EXPECT_NE(mr::toJsonLine(record).find(R"("envelope":"outside")"), std::string::npos);
+}
+
+TEST(TestModelRunnerVerdict, SummaryCountsEnvelopeSidesLateDeclinesAndUnclaimedSupport)
+{
+    mr::RunSummary summary;
+    summary.add("PASS", "accepted", "inside");
+    summary.add("FAIL", "late_decline", "inside");
+    summary.add("PASS", "late_decline", "outside");
+    summary.add("PASS", "unclaimed_support", "outside");
+    summary.add("FAIL", "unclaimed_support_mismatch", "outside");
+    summary.add("PASS", "declined", "");
+    std::ostringstream out;
+    summary.print(out);
+    const std::string text = out.str();
+    EXPECT_NE(text.find("MR-SUMMARY envelope_inside=2 envelope_outside=3\n"), std::string::npos);
+    EXPECT_NE(text.find("MR-SUMMARY late_decline=2\n"), std::string::npos);
+    EXPECT_NE(text.find("MR-SUMMARY unclaimed_support=2\n"), std::string::npos);
+    EXPECT_NE(text.find("MR-SUMMARY total=6\n"), std::string::npos);
 }

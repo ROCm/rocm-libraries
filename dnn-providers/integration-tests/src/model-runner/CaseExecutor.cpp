@@ -51,17 +51,6 @@ using TensorAttributeMap
 
 const std::string GPU_REF = "GPU_REF";
 
-std::string deviceArch()
-{
-    hipDeviceProp_t props{};
-    if(hipGetDeviceProperties(&props, 0) != hipSuccess)
-    {
-        return "unknown";
-    }
-    std::string arch = props.gcnArchName;
-    return arch.substr(0, arch.find(':'));
-}
-
 // Writes the unwritten marker to each floating-point output.
 void markOutputsUnwritten(itb::OutputTensors& outputs, const TensorAttributeMap& tensors)
 {
@@ -94,6 +83,17 @@ std::uint64_t elementCount(const TensorAttributeMap& tensors)
 }
 
 } // namespace
+
+std::string currentGpuArch()
+{
+    hipDeviceProp_t props{};
+    if(hipGetDeviceProperties(&props, 0) != hipSuccess)
+    {
+        return "unknown";
+    }
+    std::string arch = props.gcnArchName;
+    return arch.substr(0, arch.find(':'));
+}
 
 struct CaseExecutor::State
 {
@@ -167,7 +167,7 @@ CaseExecutor::CaseExecutor(const Model& model,
         }
         s.engine = *found;
     }
-    s.arch = deviceArch();
+    s.arch = currentGpuArch();
 }
 
 CaseExecutor::~CaseExecutor()

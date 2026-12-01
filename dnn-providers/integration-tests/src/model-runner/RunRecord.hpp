@@ -37,6 +37,8 @@ struct CaseRecord
     std::string declineStage;
     // ranking or plan in a probe run.
     std::string probe;
+    // inside or outside the engine's envelope for this GPU; empty when there is no envelope.
+    std::string envelope;
 };
 
 // One JSON object on one line, without the trailing newline.
@@ -51,20 +53,26 @@ std::string mrLine(const CaseRecord& record);
 class RunSummary
 {
 public:
-    void add(const std::string& verdict, const std::string& cause);
+    // `envelope` is inside, outside or empty.
+    void
+        add(const std::string& verdict, const std::string& cause, const std::string& envelope = "");
 
     std::uint64_t count(const std::string& verdict) const;
 
     std::uint64_t causeCount(const std::string& cause) const;
 
     // One "MR-SUMMARY <verdict>=<n>" line per verdict seen and one "MR-CAUSE <cause>=<n>" line per
-    // cause seen, each in alphabetical order, then the total.
+    // cause seen, each in alphabetical order, then the total. Then the cases inside and outside
+    // the envelope, the late declines, and the unclaimed_support cases with or without a
+    // mismatch.
     void print(std::ostream& out) const;
 
 private:
     std::map<std::string, std::uint64_t> _counts;
     std::map<std::string, std::uint64_t> _causes;
     std::uint64_t _total = 0;
+    std::uint64_t _inside = 0;
+    std::uint64_t _outside = 0;
 };
 
 } // namespace hipdnn_integration_tests::model_runner

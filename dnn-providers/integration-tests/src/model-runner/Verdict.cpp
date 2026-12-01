@@ -57,8 +57,23 @@ std::string declineStageName(CaseOutcome::DeclineStage stage)
     }
 }
 
+std::string envelopeSideName(VerdictContext::Envelope side)
+{
+    switch(side)
+    {
+    case VerdictContext::Envelope::Inside:
+        return "inside";
+    case VerdictContext::Envelope::Outside:
+        return "outside";
+    default:
+        return "";
+    }
+}
+
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context)
 {
+    const bool inside = context.envelope == VerdictContext::Envelope::Inside;
+    const bool outside = context.envelope == VerdictContext::Envelope::Outside;
     if(!outcome.graphBuilt)
     {
         return failed("builder_rejected", "builder rejected: " + outcome.graphError);
@@ -75,9 +90,18 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
             return failed("pin_declined",
                           "declined a pin that names this engine: " + outcome.declineReason);
         }
+        const bool late = outcome.declineStage == CaseOutcome::DeclineStage::PlanBuild
+                          || outcome.declineStage == CaseOutcome::DeclineStage::Execute;
+        if(inside)
+        {
+            return late ? failed("late_decline",
+                                 "declined late a case inside the envelope: "
+                                     + outcome.declineReason)
+                        : failed("envelope_declined",
+                                 "declined a case inside the envelope: " + outcome.declineReason);
+        }
         return {"PASS",
-                outcome.declineStage == CaseOutcome::DeclineStage::Execute ? "execute_declined"
-                                                                           : "declined",
+                late ? "late_decline" : "declined",
                 firstLine(outcome.declineReason),
                 "",
                 false};
@@ -110,7 +134,7 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
     }
     if(!outcome.mismatches.empty())
     {
-        VerdictResult result = failed("mismatch", "");
+        VerdictResult result = failed(outside ? "unclaimed_support_mismatch" : "mismatch", "");
         result.detail = joinedLines(outcome.mismatches.front());
         return result;
     }
@@ -118,7 +142,7 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
     {
         return failed("no_output", "the graph has no output to compare");
     }
-    return {"PASS", "accepted", "", "", false};
+    return {"PASS", outside ? "unclaimed_support" : "accepted", "", "", false};
 }
 
 VerdictResult skippedVerdict(const SkipHit& hit)

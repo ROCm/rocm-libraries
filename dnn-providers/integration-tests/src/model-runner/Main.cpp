@@ -29,6 +29,7 @@
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/Coverage.hpp"
 #include "model-runner/EngineConfig.hpp"
+#include "model-runner/Envelope.hpp"
 #include "model-runner/Fuzz.hpp"
 #include "model-runner/Generator.hpp"
 #include "model-runner/Ledger.hpp"
@@ -74,6 +75,8 @@ struct Options
     mr::ShardSpec split;
     // ranking or plan for a probe run; empty otherwise.
     std::string probeName;
+    // Generate only cases inside the envelope of the engine for the device's GPU.
+    bool narrow = false;
 };
 
 std::set<std::uint64_t> parseCheckpoints(const std::string& text)
@@ -144,6 +147,9 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--no-validate").flag().help("do not call validate() after from_binary()");
     parser.add_argument("--probe").help(
         "ranking or plan: stop after engine selection or plan build; no data, no oracle");
+    parser.add_argument("--narrow")
+        .flag()
+        .help("generate only cases inside the --engine envelope for the GPU of the device");
     parser.add_argument("--report-dir").help("directory for records.jsonl and ledger-delta.json");
 
     try
@@ -259,6 +265,13 @@ std::optional<Options> parseOptions(int argc, char** argv)
     if(!options.probeName.empty() && (options.fuzz || options.list || options.tier.empty()))
     {
         std::cerr << "--probe needs --tier and does not take --fuzz or --list\n";
+        return std::nullopt;
+    }
+    options.narrow = parser.get<bool>("--narrow");
+    if(options.narrow
+       && (options.fuzz || options.list || options.tier.empty() || options.executor.engine.empty()))
+    {
+        std::cerr << "--narrow needs --tier and --engine and does not take --fuzz or --list\n";
         return std::nullopt;
     }
     const bool fuzzOnlyUsed = parser.is_used("--seed") || parser.is_used("--data-mode")
@@ -580,6 +593,18 @@ public:
         , _ledger(mr::Ledger::load(
               dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))
     {
+        if(const auto envelope = mr::loadEnvelope(model, dir, options.executor.engine);
+           envelope && envelope->covers(gpuArch()))
+        {
+            _envelopeRules = envelope->rulesFor(gpuArch());
+            _envelopeFile = mr::envelopePath(dir, options.executor.engine).filename().string();
+        }
+    }
+
+    // The envelope file name, or "none" when the engine has no envelope for this GPU.
+    std::string envelopeName() const
+    {
+        return _envelopeFile.empty() ? "none" : _envelopeFile;
     }
 
     const std::string& gpuArch() const
@@ -611,6 +636,14 @@ public:
         record.pin = pin;
         record.values = mr::caseValues(_model, c);
         record.probe = _options.probeName;
+        mr::VerdictContext context;
+        if(!_envelopeFile.empty())
+        {
+            context.envelope = mr::insideEnvelope(_envelopeRules, c)
+                                   ? mr::VerdictContext::Envelope::Inside
+                                   : mr::VerdictContext::Envelope::Outside;
+        }
+        record.envelope = mr::envelopeSideName(context.envelope);
         mr::VerdictResult verdict;
         if(const auto hit = _config.findSkip(c, gpuArch(), _platform))
         {
@@ -619,7 +652,6 @@ public:
         else
         {
             const mr::CaseOutcome outcome = _executor.run(c, key, record.name);
-            mr::VerdictContext context;
             context.inLedger = _ledger.contains(record.key);
             context.pinRequiresEngine = pinRequiresEngine;
             verdict = mr::verdictOf(outcome, context);
@@ -630,7 +662,8 @@ public:
             {
                 ++_referenceUnsupported;
             }
-            if(_trackLedgerDelta && verdict.cause == "accepted")
+            if(_trackLedgerDelta
+               && (verdict.cause == "accepted" || verdict.cause == "unclaimed_support"))
             {
                 _ledger.noteAcceptedCorrect(record.key);
             }
@@ -646,7 +679,7 @@ public:
         record.wallMs
             = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
                   .count();
-        _summary.add(verdict.verdict, verdict.cause);
+        _summary.add(verdict.verdict, verdict.cause, record.envelope);
         _anyFailed = _anyFailed || verdict.fails;
         std::cout << mr::mrLine(record) << "\n" << std::flush;
         if(_records.is_open())
@@ -677,6 +710,8 @@ private:
     mr::CaseExecutor _executor;
     std::string _platform;
     mr::Ledger _ledger;
+    std::vector<mr::ForbidRule> _envelopeRules;
+    std::string _envelopeFile;
     mr::RunSummary _summary;
     std::uint64_t _validateRefused = 0;
     std::uint64_t _referenceUnsupported = 0;
@@ -837,6 +872,40 @@ int runFuzz(const Options& options)
     return runner.anyFailed() ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
+// The model with the rules of the engine's envelope for the device's GPU added. Removes the pins
+// outside the envelope. Throws std::runtime_error when there is no envelope for the GPU or the
+// base is outside it.
+mr::Model narrowedModel(const Options& options,
+                        const mr::Model& model,
+                        const std::filesystem::path& dir,
+                        const mr::Case& base,
+                        std::vector<mr::Pin>& pins)
+{
+    const std::string gpu = mr::currentGpuArch();
+    const std::string& engine = options.executor.engine;
+    const std::optional<mr::Envelope> envelope = mr::loadEnvelope(model, dir, engine);
+    if(!envelope || !envelope->covers(gpu))
+    {
+        throw std::runtime_error("--narrow: no envelope for " + engine + " on " + gpu + " ("
+                                 + mr::envelopePath(dir, engine).string() + ")");
+    }
+    const std::vector<mr::ForbidRule> rules = envelope->rulesFor(gpu);
+    if(!mr::insideEnvelope(rules, base))
+    {
+        throw std::runtime_error("--narrow: the base case is outside the envelope of " + engine
+                                 + " on " + gpu);
+    }
+    const std::size_t pinCount = pins.size();
+    pins.erase(
+        std::remove_if(pins.begin(),
+                       pins.end(),
+                       [&](const mr::Pin& pin) { return !mr::insideEnvelope(rules, pin.values); }),
+        pins.end());
+    std::cout << "MR-NARROW gpu=" << gpu << " rules=" << rules.size()
+              << " pins_kept=" << pins.size() << " pins_dropped=" << pinCount - pins.size() << "\n";
+    return mr::narrowModel(model, rules);
+}
+
 int run(const Options& options)
 {
     if(options.fuzz)
@@ -848,14 +917,16 @@ int run(const Options& options)
         return runBenchmark(options);
     }
     const std::filesystem::path dir = mr::modelDirectory(options.op);
-    const mr::Model model = mr::loadModel(dir);
-    mr::checkFingerprint(model, dir);
-    const std::vector<mr::Pin> pins = mr::loadPins(model, dir);
+    const mr::Model loaded = mr::loadModel(dir);
+    mr::checkFingerprint(loaded, dir);
+    std::vector<mr::Pin> pins = mr::loadPins(loaded, dir);
+    const mr::EngineConfig config = loadEngineConfig(options, loaded);
+    const mr::Case base = loaded.baseCase(config.base());
+    const mr::Model model
+        = options.narrow ? narrowedModel(options, loaded, dir, base, pins) : loaded;
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
     const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection);
-    const mr::EngineConfig config = loadEngineConfig(options, model);
-    const mr::Case base = model.baseCase(config.base());
 
     if(options.list)
     {
@@ -902,7 +973,12 @@ int run(const Options& options)
     std::cout << "MR-RUN op=" << options.op << " tier=" << options.tier
               << " generator=" << options.generator << " engine=" << options.executor.engine
               << " gpu=" << runner.gpuArch()
-              << " base=" << (config.base().empty() ? "plain" : config.base());
+              << " base=" << (config.base().empty() ? "plain" : config.base())
+              << " envelope=" << runner.envelopeName();
+    if(options.narrow)
+    {
+        std::cout << " narrow";
+    }
     if(probe)
     {
         std::cout << " probe=" << options.probeName;

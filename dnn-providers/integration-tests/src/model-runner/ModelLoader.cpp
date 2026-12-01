@@ -514,47 +514,12 @@ void readTensors(Model& model, const YamlNode& node, const std::string& where)
 
 void readRules(Model& model, const YamlNode& node, const std::string& where)
 {
+    std::vector<ForbidRule> rules;
     for(const YamlNode& rule : node.seq)
     {
-        const std::string id = rule.at("id", where).asScalar(where + ".id");
-        const std::string ruleWhere = where + " (" + id + ")";
-        const YamlNode* forbid = rule.find("forbid");
-        const YamlNode* requiresNode = rule.find("requires");
-        if((forbid == nullptr) == (requiresNode == nullptr))
-        {
-            throw std::runtime_error(ruleWhere + ": give exactly one of forbid and requires");
-        }
-        if(forbid != nullptr)
-        {
-            if(forbid->isSeq())
-            {
-                for(const YamlNode& item : forbid->seq)
-                {
-                    model.rules.push_back({id, readCondition(model, item, ruleWhere)});
-                }
-            }
-            else
-            {
-                model.rules.push_back({id, readCondition(model, *forbid, ruleWhere)});
-            }
-            continue;
-        }
-        Condition when
-            = readCondition(model, requiresNode->at("when", ruleWhere), ruleWhere + ".when");
-        const YamlNode& then = requiresNode->at("then", ruleWhere);
-        if(!then.isMap() || then.map.size() != 1)
-        {
-            throw std::runtime_error(ruleWhere + ": then must name one axis");
-        }
-        const int axis = requireAxis(model, then.map[0].first, ruleWhere + ".then");
-        addRequiresRule(model,
-                        id,
-                        std::move(when),
-                        axis,
-                        valueMask(model.axes[static_cast<std::size_t>(axis)],
-                                  then.map[0].second,
-                                  ruleWhere + ".then"));
+        readRule(model, rule, where, RuleSource::Model, rules);
     }
+    model.rules.insert(model.rules.end(), rules.begin(), rules.end());
 }
 
 std::vector<NamedBase> readBases(const Model& model, const YamlNode& node, const std::string& where)
@@ -648,6 +613,89 @@ void checkNames(const Model& model, const std::string& where)
 }
 
 } // namespace
+
+void readRule(const Model& model,
+              const YamlNode& rule,
+              const std::string& where,
+              RuleSource source,
+              std::vector<ForbidRule>& out)
+{
+    const std::string id = rule.at("id", where).asScalar(where + ".id");
+    const std::string ruleWhere = where + " (" + id + ")";
+    const bool envelope = source == RuleSource::Envelope;
+    const YamlNode* forbid = rule.find("forbid");
+    const YamlNode* requiresNode = rule.find("requires");
+    const YamlNode* only = rule.find("only");
+    if(!envelope && (only != nullptr || rule.find("gpus") != nullptr))
+    {
+        throw std::runtime_error(ruleWhere + ": only and gpus are accepted only in envelope files");
+    }
+    const int forms = (forbid != nullptr ? 1 : 0) + (requiresNode != nullptr ? 1 : 0)
+                      + (only != nullptr ? 1 : 0);
+    if(forms != 1)
+    {
+        throw std::runtime_error(ruleWhere
+                                 + (envelope ? ": give exactly one of forbid, requires and only"
+                                             : ": give exactly one of forbid and requires"));
+    }
+    if(forbid != nullptr)
+    {
+        if(forbid->isSeq())
+        {
+            for(const YamlNode& item : forbid->seq)
+            {
+                out.push_back({id, readCondition(model, item, ruleWhere)});
+            }
+        }
+        else
+        {
+            out.push_back({id, readCondition(model, *forbid, ruleWhere)});
+        }
+        return;
+    }
+    if(only != nullptr)
+    {
+        if(!only->isMap() || only->map.empty())
+        {
+            throw std::runtime_error(ruleWhere
+                                     + ": only must be a non-empty map of axis to values");
+        }
+        for(const auto& [axisId, values] : only->map)
+        {
+            const int axis = requireAxis(model, axisId, ruleWhere + ".only");
+            out.push_back(requiresRule(id,
+                                       {},
+                                       axis,
+                                       valueMask(model.axes[static_cast<std::size_t>(axis)],
+                                                 values,
+                                                 ruleWhere + ".only")));
+        }
+        return;
+    }
+    Condition when;
+    if(const YamlNode* whenNode = requiresNode->find("when"); whenNode != nullptr)
+    {
+        when = readCondition(model, *whenNode, ruleWhere + ".when");
+    }
+    else if(!envelope)
+    {
+        throw std::runtime_error(ruleWhere
+                                 + ": requires needs when; a requires without when is accepted "
+                                   "only in envelope files");
+    }
+    const YamlNode& then = requiresNode->at("then", ruleWhere);
+    if(!then.isMap() || then.map.size() != 1)
+    {
+        throw std::runtime_error(ruleWhere + ": then must name one axis");
+    }
+    const int axis = requireAxis(model, then.map[0].first, ruleWhere + ".then");
+    out.push_back(requiresRule(id,
+                               std::move(when),
+                               axis,
+                               valueMask(model.axes[static_cast<std::size_t>(axis)],
+                                         then.map[0].second,
+                                         ruleWhere + ".then")));
+}
 
 std::filesystem::path modelDirectory(const std::string& op)
 {
