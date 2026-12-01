@@ -45,9 +45,11 @@
 #include "tensile_host.hpp"
 #include "utility.hpp"
 #endif
+#include "hipBuffer.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
 #include <limits>
+#include <regex>
 
 void testing_aux_handle_init_bad_arg(const Arguments& arg)
 {
@@ -759,6 +761,28 @@ void testing_aux_matmul_set_get_attr(const Arguments& arg)
                           HIPBLAS_STATUS_SUCCESS);
 
     ASSERT_TRUE(scale_mode_b_r == scale_mode_b); // validate
+
+    // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT reads back on A and B, through the
+    // descriptor and through the extension API's GemmEpilogue.
+    const hipblasLtMatmulMatrixScale_t scale_mode_vec128
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+    for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+    {
+        hipblasLtMatmulMatrixScale_t scale_mode_r = HIPBLASLT_MATMUL_MATRIX_SCALE_END;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulDescSetAttribute(matmul, attr, &scale_mode_vec128, sizeof(uint32_t)),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatmulDescGetAttribute(
+                                  matmul, attr, &scale_mode_r, sizeof(uint32_t), &sizeWritten),
+                              HIPBLAS_STATUS_SUCCESS);
+        ASSERT_TRUE(scale_mode_r == scale_mode_vec128); // validate
+    }
+
+    hipblaslt_ext::GemmEpilogue epilogue_vec128;
+    epilogue_vec128.setScalingAType(scale_mode_vec128);
+    epilogue_vec128.setScalingBType(scale_mode_vec128);
+    ASSERT_TRUE(epilogue_vec128.getScalingAType() == scale_mode_vec128); // validate
+    ASSERT_TRUE(epilogue_vec128.getScalingBType() == scale_mode_vec128); // validate
 
     scale_mode_a = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
     scale_mode_b = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
@@ -2431,6 +2455,75 @@ void testing_aux_mat_copy(const Arguments& arg)
     CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmul_dest));
 }
 
+inline void testing_aux_matmul_swish(const Arguments& arg)
+{
+    hipblaslt_local_handle        handle{arg};
+    hipblaslt_local_matrix_layout mat(128, 128, 128, HIP_R_32F);
+    hipblaslt_local_matmul_descr  desc(HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F);
+    HipDeviceBuffer               buffer(HIP_R_32F, 128 * 128);
+    CHECK_HIP_ERROR(buffer.memcheck());
+    void*       data  = buffer.buf();
+    const float alpha = 1.0f, beta = 0.0f;
+
+    for(auto mode : {HIPBLASLT_EPILOGUE_SWISH_AUX_EXT, HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT})
+    {
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+            desc, HIPBLASLT_MATMUL_DESC_EPILOGUE, &mode, sizeof(mode)));
+        hipblasLtEpilogue_t retrieved = HIPBLASLT_EPILOGUE_DEFAULT;
+        size_t              written   = 0;
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescGetAttribute(
+            desc, HIPBLASLT_MATMUL_DESC_EPILOGUE, &retrieved, sizeof(retrieved), &written));
+        EXPECT_EQ(retrieved, mode);
+        EXPECT_EQ(written, sizeof(mode));
+        CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+            desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &data, sizeof(data)));
+
+        struct AuxLayout
+        {
+            void*   pointer;
+            int64_t ld;
+            int64_t stride;
+        };
+        const AuxLayout invalid[] = {
+            {nullptr, 128, 128 * 128}, // Missing AUX pointer.
+            {data, 127, 128 * 128}, // Leading dimension below M.
+            {data, 128, 128 * 128 - 1}, // Batch stride below M * N.
+        };
+        for(auto layout : invalid)
+        {
+            CHECK_HIPBLASLT_ERROR(
+                hipblasLtMatmulDescSetAttribute(desc,
+                                                HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER,
+                                                &layout.pointer,
+                                                sizeof(layout.pointer)));
+            CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, &layout.ld, sizeof(layout.ld)));
+            CHECK_HIPBLASLT_ERROR(
+                hipblasLtMatmulDescSetAttribute(desc,
+                                                HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE,
+                                                &layout.stride,
+                                                sizeof(layout.stride)));
+            EXPECT_HIPBLAS_STATUS(hipblasLtMatmul(handle,
+                                                  desc,
+                                                  &alpha,
+                                                  data,
+                                                  mat,
+                                                  data,
+                                                  mat,
+                                                  &beta,
+                                                  data,
+                                                  mat,
+                                                  data,
+                                                  mat,
+                                                  nullptr,
+                                                  nullptr,
+                                                  0,
+                                                  nullptr),
+                                  HIPBLAS_STATUS_INVALID_VALUE);
+        }
+    }
+}
+
 #ifdef CODE_COVERAGE
 inline void testing_aux_auxiliary_func(const Arguments& arg)
 {
@@ -2516,6 +2609,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_FAST_16BF) == "f32_bf16_r");
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_PEDANTIC)
                 == "non-supported compute type");
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+                == std::string("f64_emulated_fixedpoint_r"));
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT)
+                == std::string("f32_emulated_fixedpoint_r"));
+#endif
 
     // Test string_to_hip_datatype
     ASSERT_TRUE(string_to_hip_datatype("f8_fnuz_r") == HIP_R_8F_E4M3_FNUZ);
@@ -2543,6 +2642,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(string_to_hipblas_computetype("i32_r") == HIPBLAS_COMPUTE_32I);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_f16_r") == HIPBLAS_COMPUTE_32F_FAST_16F);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_bf16_r") == HIPBLAS_COMPUTE_32F_FAST_16BF);
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(string_to_hipblas_computetype("f64_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+    ASSERT_TRUE(string_to_hipblas_computetype("f32_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
+#endif
     ASSERT_TRUE(string_to_hipblas_computetype("") == HIPBLASLT_COMPUTE_TYPE_INVALID);
 
     // Test string_to_hipblas_computetype_assert
@@ -2578,6 +2683,10 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
                 == HIPBLASLT_EPILOGUE_SWISH_EXT);
     ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT")
                 == HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT);
+    ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_SWISH_AUX_EXT")
+                == HIPBLASLT_EPILOGUE_SWISH_AUX_EXT);
+    ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT")
+                == HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT);
     ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_CLAMP_EXT")
                 == HIPBLASLT_EPILOGUE_CLAMP_EXT);
     ASSERT_TRUE(string_to_epilogue_type("HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT")
@@ -3326,6 +3435,11 @@ inline void testing_aux_rocblaslt_utility_func(const Arguments& arg)
                 == "EPILOGUE_SWISH_EXT");
     ASSERT_TRUE(std::string_view{rocblaslt_epilogue_to_string(ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT)}
                 == "EPILOGUE_SWISH_BIAS_EXT");
+    ASSERT_TRUE(std::string_view{rocblaslt_epilogue_to_string(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT)}
+                == "EPILOGUE_SWISH_AUX_EXT");
+    ASSERT_TRUE(
+        std::string_view{rocblaslt_epilogue_to_string(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT)}
+        == "EPILOGUE_SWISH_AUX_BIAS_EXT");
     ASSERT_TRUE(std::string_view{rocblaslt_epilogue_to_string(static_cast<rocblaslt_epilogue>(999))}
                 == "Invalid epilogue");
 
@@ -3686,6 +3800,12 @@ inline void testing_aux_rocblaslt_utility_func(const Arguments& arg)
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_DRELU_BGRAD) == true);
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_EXT) == true);
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT) == true);
+    ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT));
+    ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT));
+    ASSERT_TRUE(is_e_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT));
+    ASSERT_TRUE(is_e_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT));
+    ASSERT_FALSE(is_bias_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_EXT));
+    ASSERT_TRUE(is_bias_enabled(ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT));
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_CLAMP_EXT) == true);
     ASSERT_TRUE(is_act_enabled(ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT) == true);
     // Test all epilogue values that should return false (activation disabled)
@@ -3739,6 +3859,8 @@ inline void testing_aux_hipblaslt_func(const Arguments& arg)
                 == HIPBLAS_STATUS_INVALID_VALUE);
     ASSERT_TRUE(RocBlasLtStatusToHIPStatus(rocblaslt_status_arch_mismatch)
                 == HIPBLAS_STATUS_ARCH_MISMATCH);
+    ASSERT_TRUE(RocBlasLtStatusToHIPStatus(rocblaslt_status_not_supported)
+                == HIPBLAS_STATUS_NOT_SUPPORTED);
 
     // Test default case - should throw HIPBLAS_STATUS_INVALID_ENUM
     bool            exception_thrown = false;

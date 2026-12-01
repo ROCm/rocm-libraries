@@ -34,20 +34,32 @@ Geometry (a wave owns 16 query rows of one head-dim shard; no role split, unlike
 
 Schedule policy: the sweep's initial policy (register-pressure skeletons of this kernel's loop), one
 row per rung: (shards Qs, num_waves, block_n). Every row is re-measured on the real objects and may change; `num_waves` and `block_n` are gfx1201's measured prior re-expressed for v16 operands, not confirmed for performance.
+A row may carry a fourth element, `sched_strategy`, the LLVM `amdgpu-sched-strategy` its rung builds with; an absent element leaves the option unset,
+and no row carries it unless its rung measured a gain. It is not a pin.
 `waves_per_eu` 2, `kt_lds_layout` scalar and `lpt_tile_order` on are gfx1201's defaults.
 """
 
 from dataclasses import dataclass
 
 LADDER = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
+MFMA16_LADDER = LADDER + (
+    512,
+)  # hd 257..512 rides one padded 512 rung on gfx90a / gfx942
+# gfx12-generic only: the wide rungs for head dims 257..512. gfx11-generic stops at `LADDER`.
+GFX12_ARCH = "gfx12-generic"
+WIDE_RUNGS = (320, 384, 448, 512)
+GFX12_LADDER = LADDER + WIDE_RUNGS
 LDS_CAP_BYTES = 65536
 ROWS_PER_WAVE = 16
-WARP_SIZE = 32
+WARP_SIZE = 32  # WMMA targets; MFMA16 (`MFMA16_ARCHES`) is wave64
+MFMA16_WARP_SIZE = 64
+MFMA16_ARCHES = ("gfx942", "gfx90a")
+RED_LANE_F32 = 256  # lanes x accumulator elements of one 16-kv tile: 32 x 8 (WMMA) = 64 x 4 (MFMA16)
 ELEM_BYTES = 2
 LDS_PAD = 4  # K, V and K^T row padding (elements): K_STRIDE = tile + 4, KT_STRIDE = block_n + 4
 MAX_WAVES = 16  # a 512-thread workgroup; the register-pressure skeletons stop here
 
-# tile -> (contraction_shards, num_waves, block_n)
+# tile -> (contraction_shards, num_waves, block_n[, sched_strategy])
 POLICY = {
     16: (1, 16, 32),
     32: (1, 8, 32),
@@ -65,7 +77,48 @@ POLICY = {
     224: (2, 16, 16),
     256: (4, 16, 16),
 }
+# gfx12-generic: rows measured on gfx1201 against AOTriton's gfx1201 split kernels (whole-sample J4 timing); one row serves the exact (padded=0) and the padded
+# keys of a rung. Tuples are (contraction_shards, num_waves, block_n[, sched_strategy]); the 4th field is the LLVM `amdgpu-sched-strategy` of the rung. The knobs
+# that are not policy fields (`waves_per_eu`, `kt_lds_layout`, `lpt_tile_order`; at 80, 160, 192 and 512) are spelled in every key of the rung.
+POLICY_GFX12 = {
+    **POLICY,
+    160: (1, 4, 16),
+    192: (1, 16, 32),
+    256: (2, 16, 16),
+    320: (4, 8, 16),
+    384: (4, 8, 16, "max-memory-clause"),
+    448: (4, 8, 16),
+    512: (4, 12, 16),
+}
+# MFMA16 (wave64): a 16-column Q / dO pack is 2 VGPRs and an accumulator 4, so no rung to 256 needs the contraction shards; 4 waves = 256 threads.
+# (contraction_shards, num_waves, block_n): measured on gfx90a with the dK/dV policy (the dQ kernel moves the total by 2-3 %: block_n 16 at
+# hd 128, 8 waves with block_n 32 at hd >= 160; the 4-wave block_n 32 default holds at hd <= 64); 80-96 follow hd 128, 160-224 follow hd 256.
+POLICY_MFMA16 = {
+    16: (1, 4, 32),
+    32: (1, 4, 32),
+    48: (1, 4, 32),
+    64: (1, 4, 32),
+    80: (1, 4, 16),
+    96: (1, 4, 16),
+    128: (1, 4, 16),
+    160: (1, 8, 32),
+    192: (1, 8, 32),
+    224: (1, 8, 32),
+    256: (1, 8, 32),
+    512: (2, 8, 16),
+}
 DEFAULT_WAVES_PER_EU = 2
+# The values of a policy row's `sched_strategy`: `max-memory-clause` (AOTriton's value at hd 512) and the dK/dV knob's
+# `SCHED_STRATEGIES` (held equal by `tests/test_bwd_layout_model.py`). LLVM ignores an unknown value silently, so a row is checked here.
+# `default` leaves the option unset, as it does for dK/dV.
+SCHED_STRATEGIES = (
+    "max-memory-clause",
+    "max-ilp",
+    "iterative-ilp",
+    "iterative-minreg",
+    "iterative-maxocc",
+    "default",
+)
 DEFAULT_KT_LDS_LAYOUT = "scalar"
 KT_LDS_LAYOUTS = ("scalar", "staged")
 BIAS_STAGES = (
@@ -115,10 +168,14 @@ class BwdDqKnobsGfx11:
     why: str  # the broken rule when `legal` is False, else ""
     bias_f32: bool = False  # the bias (and the dB store) are FLOAT; bias builds only
     u2: str = ""  # "dq": V heads (`num_head_v` kernarg); "" otherwise
+    # The LLVM `amdgpu-sched-strategy` of the build; "" leaves the option unset.
+    sched_strategy: str = ""
 
     @property
     def block_size(self):
-        return self.num_waves * WARP_SIZE
+        return self.num_waves * (
+            MFMA16_WARP_SIZE if self.arch in MFMA16_ARCHES else WARP_SIZE
+        )
 
     @property
     def num_s_accs(self):
@@ -127,15 +184,15 @@ class BwdDqKnobsGfx11:
 
 def lds_bytes(tile, num_waves, shards, block_n, kt_lds_layout):
     """Workgroup LDS of the kernel: the K and V tiles (row-major, `tile + 4` per row), the staged K^T tile (`kt_lds_layout == "staged"`), the
-    cross-shard S/dP reduction buffer. The reduction buffer holds one private slot of `2 * (block_n / 16) * 8` f32 per
-    lane per wave; it lives in the V tile's storage when it fits there (V is dead once GEMM2 is done and K is not), else after the other
+    cross-shard S/dP reduction buffer. The reduction buffer holds one private slot of `2 * (block_n / 16) * RED_LANE_F32` f32
+    (256 per wave: 8 per lane on 32 lanes, 4 per lane on 64) per wave; it lives in the V tile's storage when it fits there (V is dead once GEMM2 is done and K is not), else after the other
     regions. No reduction (one shard) allocates none."""
     k_tile = block_n * (tile + LDS_PAD)
     v_tile = block_n * (tile + LDS_PAD)
     kt_tile = tile * (block_n + LDS_PAD) if kt_lds_layout == "staged" else 0
     red = 0
     if shards > 1:
-        red_bytes = num_waves * 2 * (block_n // 16) * 8 * WARP_SIZE * 4
+        red_bytes = num_waves * 2 * (block_n // 16) * RED_LANE_F32 * 4
         red = 0 if red_bytes <= v_tile * ELEM_BYTES else red_bytes
     return (k_tile + v_tile + kt_tile) * ELEM_BYTES + red
 
@@ -148,7 +205,7 @@ def reduction_aliases_v(tile, num_waves, shards, block_n):
     """Whether the cross-shard reduction buffer shares the V tile's storage (`shards == 1` has no reduction, trivially True)."""
     return (
         shards == 1
-        or num_waves * 2 * (block_n // 16) * 8 * WARP_SIZE * 4
+        or num_waves * 2 * (block_n // 16) * RED_LANE_F32 * 4
         <= block_n * (tile + LDS_PAD) * ELEM_BYTES
     )
 
@@ -159,15 +216,32 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
     if bad:
         raise TypeError(f"unknown dq knob pin(s) {sorted(bad)}; the knobs are {_PINS}")
     why = []
-    if not arch.startswith(("gfx11", "gfx12")):
-        why.append(f"arch {arch!r} is not a gfx11/gfx12 target")
+    if not arch.startswith(("gfx11", "gfx12")) and arch not in MFMA16_ARCHES:
+        why.append(f"arch {arch!r} is not a gfx11/gfx12/MFMA16 target")
     if dtype not in ("f16", "bf16"):
         why.append(f"dtype {dtype!r} is not f16 or bf16")
-    if tile not in LADDER:
-        why.append(f"tile {tile} is not a rung of {LADDER}")
+    ladder = (
+        MFMA16_LADDER
+        if arch in MFMA16_ARCHES
+        else GFX12_LADDER if arch == GFX12_ARCH else LADDER
+    )
+    if tile not in ladder:
+        why.append(f"tile {tile} is not a rung of {ladder}")
     if cls not in ("plain", "causal", "bias"):
         why.append(f"class {cls!r}")
-    base = POLICY.get(tile, (1, 8, 32))
+    policy = (
+        POLICY_MFMA16
+        if arch in MFMA16_ARCHES
+        else POLICY_GFX12 if arch == GFX12_ARCH else POLICY
+    )
+    base = policy.get(tile, (1, 8, 32))
+    sched_strategy = base[3] if len(base) > 3 else ""
+    if sched_strategy not in ("", *SCHED_STRATEGIES):
+        raise ValueError(
+            f"sched_strategy {sched_strategy!r} of the {arch} dQ policy row {tile} is not one of {SCHED_STRATEGIES}"
+        )
+    if sched_strategy == "default":
+        sched_strategy = ""
     shards = int(pins.get("contraction_shards", base[0]))
     if shards < 1 or shards & (shards - 1):
         why.append(f"contraction_shards {shards} is not a power of two")
@@ -243,4 +317,5 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
         why="; ".join(why),
         bias_f32=bias_f32,
         u2=u2,
+        sched_strategy=sched_strategy,
     )

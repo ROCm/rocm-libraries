@@ -22,7 +22,9 @@ sys.path.insert(0, str(FLYDSL))
 from generators import _instances  # noqa: E402
 from generators import _sdpa_bwd_cdna_build as build  # noqa: E402
 from generators import _sdpa_bwd_nondet as nondet  # noqa: E402
-from generators._sdpa_bwd_spec import Spec  # noqa: E402
+from generators._sdpa_bwd_spec import Spec, family  # noqa: E402
+
+pytestmark = pytest.mark.quick
 
 DATA = FLYDSL / "tests" / "data"
 PLAIN = "dq,f16,64,causal,bk,0,1,tail,32,1"
@@ -62,7 +64,7 @@ def write_rows(path: Path, *rows: dict[str, str]) -> Path:
     ("field", "value", "match"),
     [
         ("kind", "flaky", "kind"),
-        ("arch", "gfx90a", "arch"),
+        ("arch", "gfx1100", "arch"),
         ("pin_sha256", "abc", "pin_sha256"),
         ("variant_sha256s", sha("a") + ";short", "not a sha256"),
         ("hash", "0" * 12, "not the spec's"),
@@ -74,6 +76,25 @@ def test_a_row_that_breaks_the_schema_is_refused(tmp_path, field, value, match) 
     csv_row[field] = value
     with pytest.raises(nondet.NondeterministicListError, match=match):
         nondet.read(write_rows(tmp_path / "list.csv", csv_row))
+
+
+def test_a_gfx12_generic_row_is_a_valid_row_of_the_list(tmp_path) -> None:
+    """gfx12-generic is a listed arch (D4: a spec that flips under an unchanged source is listed with its variants and ships its pin)."""
+    assert set(nondet.ARCHES) == {
+        "gfx950",
+        "gfx11-generic",
+        "gfx12-generic",
+        "gfx942",
+        "gfx90a",
+    }
+    spec = "dq,f16,64,causal,bk,0,1,g1,32,1;arch=gfx12-generic"
+    listed = row(
+        spec, arch="gfx12-generic", kind="variants", variant_sha256s=(sha("v"),)
+    )
+    path = write_rows(tmp_path / "list.csv", listed.csv_row())
+    assert nondet.read(path, "gfx12-generic") == {listed.hash: listed}
+    assert nondet.read(path, "gfx11-generic") == {}
+    nondet.check([listed], reference(listed), combined)
 
 
 def test_a_list_with_a_duplicate_hash_or_other_columns_is_refused(tmp_path) -> None:
@@ -118,11 +139,15 @@ def test_the_in_tree_list_matches_the_pins_and_the_hash_reader_of_the_instance_t
     for arch, csv_name in (
         ("gfx950", "sdpa_bwd_reference.csv"),
         ("gfx11-generic", "sdpa_bwd_gfx11_reference.csv"),
+        ("gfx942", "sdpa_bwd_gfx942_reference.csv"),
+        ("gfx90a", "sdpa_bwd_gfx90a_reference.csv"),
     ):
         mine = [r for r in rows if r.arch == arch]
         with (DATA / csv_name).open(newline="", encoding="utf-8") as fh:
             pins = {r["hash"]: r for r in csv.DictReader(fh)}
-        nondet.check(mine, pins, lambda s: arch == "gfx950" and combined(s))
+        nondet.check(
+            mine, pins, lambda s: family(arch, s.dtype) == "cdna" and combined(s)
+        )
     assert _instances._sdpa_bwd_nondeterministic_hashes() == {
         r.hash for r in rows if r.arch == "gfx950"
     }

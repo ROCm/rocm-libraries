@@ -111,16 +111,15 @@ namespace TensileLite
                         if(pe != hipSuccess && pe != hipErrorPeerAccessAlreadyEnabled)
                             HIP_CHECK_EXC(pe);
                     }
-                    const uint32_t node        = sdmaNodeIdForDevice(deviceId);
-                    const uint32_t xgmiEngines = sdmaXgmiEngineCount(node);
+                    const uint32_t node   = sdmaNodeIdForDevice(deviceId);
+                    size_t         remote = 0;
                     for(int peer : sdmaPeers)
-                    {
-                        const uint32_t engine = sdmaSelectEngine(node, sdmaNodeIdForDevice(peer));
                         sdmaQueues.push_back(std::make_shared<SdmaQueue>(
                             node,
-                            peer == deviceId ? engine
-                                             : sdmaRotateEngine(engine, sdmaRotate, xgmiEngines)));
-                    }
+                            sdmaQueueEngine(node,
+                                            sdmaNodeIdForDevice(peer),
+                                            peer == deviceId ? 0 : remote++,
+                                            sdmaRotate)));
 #else
                     throw std::runtime_error(
                         "DeviceContext: SDMA queues requested, but this client was built without "
@@ -216,7 +215,7 @@ namespace TensileLite
             const size_t   channel = launch % kCommChannels;
 
             scratch = dynamic_cast<ContractionInputs const&>(*devices[rank]->inputArr[slot]);
-            scratch.fusedA2APeers.clear();
+            scratch.fusedA2APeers = {};
 #ifdef TENSILELITE_ENABLE_SDMA
             for(size_t j = 0; j < world; j++)
             {
@@ -232,14 +231,14 @@ namespace TensileLite
                     = dynamic_cast<ContractionInputs const&>(*devices[j]->inputArr[slot]);
                 auto const&             queue = *devices[rank]->sdmaQueues[j];
                 const HsaQueueResource& q     = queue.queueResource();
-                scratch.fusedA2APeers.push_back(
-                    {(char*)devices[j]->commFlags + channel * FUSED_A2A_FLAG_BLOCK_BYTES,
-                     mode == FusedA2A::GemmA2A || j == rank ? peer.a2aBuf
-                                                            : const_cast<void*>(peer.b),
-                     queue.ringBase(),
-                     (void*)q.Queue_read_ptr_aql,
-                     (void*)q.Queue_write_ptr_aql,
-                     (void*)q.Queue_DoorBell_aql});
+                scratch.fusedA2APeers[j]
+                    = {(char*)devices[j]->commFlags + channel * FUSED_A2A_FLAG_BLOCK_BYTES,
+                       mode == FusedA2A::GemmA2A || j == rank ? peer.a2aBuf
+                                                              : const_cast<void*>(peer.b),
+                       queue.ringBase(),
+                       (void*)q.Queue_read_ptr_aql,
+                       (void*)q.Queue_write_ptr_aql,
+                       (void*)q.Queue_DoorBell_aql};
             }
 #endif
             scratch.fusedA2ACounter = scratch.Synchronizer;
