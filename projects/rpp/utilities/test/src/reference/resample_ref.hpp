@@ -56,7 +56,8 @@ Notes
   - When inRate == outRate the sample is copied unchanged.
   - Frames past the input's ends contribute nothing (zero padding).
   - The window is an input: lookup, scale, center and lobes come from the
-    RpptResamplingWindow the test builds.
+    RpptResamplingWindow the test builds. Like RpptResamplingWindow, the
+    lookup index is clamped to [0, lookupSize - 2].
   - outLength is computed in float, as both backends do, since it sizes the
     destination and decides which frames are padding.
 */
@@ -67,8 +68,9 @@ inline Rpp32s resampled_length(Rpp32s length, Rpp32f inRate, Rpp32f outRate) {
 
 inline double resampling_window_weight(const RpptResamplingWindow& window, double x) {
     const double pos = x * window.scale + window.center;
-    const Rpp32s i = static_cast<Rpp32s>(std::floor(pos));
-    const double frac = pos - i;
+    const Rpp32s floor = static_cast<Rpp32s>(std::floor(pos));
+    const double frac = pos - floor;
+    const Rpp32s i = std::clamp(floor, 0, window.lookupSize - 2);
     return window.lookup[i] + frac * (window.lookup[i + 1] - window.lookup[i]);
 }
 
