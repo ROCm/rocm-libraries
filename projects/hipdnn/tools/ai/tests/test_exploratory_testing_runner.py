@@ -39,7 +39,13 @@ jobs.mkdir(exist_ok=True)
 if cmd == "describe":
     print("arch: gfx942\\napproval: per-cycle")
 elif cmd == "prepare":
-    print(f"{{rest[0][:12]}}-{{rest[1]}}")
+    install = f"{{rest[0][:12]}}-{{rest[1]}}"
+    marker = root / ("install-" + install)
+    if not marker.exists():
+        marker.write_text("")
+        job = "prep-" + install
+        (jobs / job).write_text(json.dumps({{"run": os.environ["XT_RUN_ID"], "state": "done", "out": ""}}))
+    print(install)
 elif cmd == "submit":
     job = "job-" + uuid.uuid4().hex[:8]
     (jobs / job).write_text(json.dumps({{"run": os.environ["XT_RUN_ID"], "state": "running", "out": rest[1]}}))
@@ -270,29 +276,59 @@ def test_envelope_row_is_required_unless_the_runner_needs_no_approval(
     assert not (free / "c1" / "ENVELOPE.md").exists()
 
 
-def test_prepare_counts_against_the_chosen_share(xr, xs, tmp_path, fake, capsys):
+def prepare(xr, run, share="orchestrator"):
+    return xr.main(
+        ["prepare", str(run), "alpha", "--share", share, "0123456789abcdef", "default"]
+    )
+
+
+def test_prepare_records_the_jobs_it_adds_and_counts_each_once(
+    xr, xs, tmp_path, fake, capsys
+):
     run = make_run(tmp_path, fake, at_once=1)
-    for _ in range(2):
-        assert (
-            xr.main(
-                [
-                    "prepare",
-                    str(run),
-                    "alpha",
-                    "--share",
-                    "orchestrator",
-                    "0123456789abcdef",
-                    "default",
-                ]
-            )
-            == 0
-        )
-    assert capsys.readouterr().out.split() == ["0123456789ab-default"] * 2
-    assert counters(xs, run) == (0, 2)
-    assert sorted(p.name for p in (run / "c1" / "jobs").iterdir() if p.is_dir()) == [
-        "prepare-0123456789ab-default-1",
-        "prepare-0123456789ab-default-2",
+    assert prepare(xr, run) == 0
+    assert capsys.readouterr().out.split() == ["0123456789ab-default"]
+    assert [p.name for p in (run / "c1" / "jobs").iterdir() if p.is_dir()] == [
+        "prep-0123456789ab-default"
     ]
+    assert counters(xs, run) == (0, 1)
+    meta = xs.parse_pin(
+        (run / "c1" / "jobs" / "prep-0123456789ab-default" / "JOB").read_text()
+    )
+    assert (meta["runner"], meta["share"], meta["state"]) == (
+        "alpha",
+        "orchestrator",
+        "submitted",
+    )
+    # The runner lists the job, so reconcile finds nothing unlisted.
+    xg = fx.load_xt("xt_gate")
+    assert xg.main(["reconcile", str(run), "alpha"]) == 0
+    assert capsys.readouterr().out == "ok\n"
+    # An idempotent prepare adds no job: nothing recorded, nothing counted.
+    assert prepare(xr, run) == 0
+    assert capsys.readouterr().out.split() == ["0123456789ab-default"]
+    assert counters(xs, run) == (0, 1)
+    assert len([p for p in (run / "c1" / "jobs").iterdir() if p.is_dir()]) == 1
+
+
+def test_prepare_lists_before_and_after_and_keeps_argv(xr, tmp_path, fake):
+    run = make_run(tmp_path, fake)
+    assert prepare(xr, run) == 0
+    assert [c["argv"][2:] for c in calls(fake)] == [
+        ["list"],
+        ["prepare", "0123456789abcdef", "default"],
+        ["list"],
+    ]
+    assert {c["run_id"] for c in calls(fake)} == {RUN_NAME}
+
+
+def test_prepare_refused_past_the_share_does_not_call_the_runner(
+    xr, tmp_path, fake, capsys
+):
+    run = make_run(tmp_path, fake, orch=0)
+    assert prepare(xr, run) == 1
+    assert "share of alpha spent" in capsys.readouterr().err
+    assert calls(fake) == []
 
 
 def test_fetch_validates_and_copies_outcomes(xr, tmp_path, fake, capsys):

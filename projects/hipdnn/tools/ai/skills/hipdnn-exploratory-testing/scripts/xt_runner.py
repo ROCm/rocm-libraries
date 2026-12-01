@@ -26,7 +26,7 @@ line in `PIN.md` says `approval=none`; its jobs are recorded but not counted.
 
 Writes only `c<N>/ENVELOPE.md` counters and `c<N>/jobs/<job>/`: `JOB` (key: value lines
 `runner`, `share`, `state`, `submitted`, `out`) and, after `fetch`, a copy of `outcomes.tsv`.
-`prepare` waits for the install and records the install id it prints as a finished job named `prepare-<install-id>-<n>`.
+`prepare` calls the runner's `list` before and after the runner's `prepare` and records each job that newly appears (state from `list`) as `jobs/<job>/`, counting one per job; a `prepare` that adds no job records and counts nothing.
 """
 
 import argparse
@@ -178,34 +178,62 @@ def admit(ctx, share):
     return row, rows
 
 
+def record_job(ctx, share, job, state, out=""):
+    ctx.write_job(
+        job,
+        {
+            "runner": ctx.name,
+            "share": share,
+            "state": state,
+            "submitted": ctx.now.strftime(xs.TIME_FMT),
+            "out": out,
+        },
+    )
+
+
+def count_jobs(ctx, share, row, rows, n):
+    if row is not None and n:
+        row[f"{SHARES[share]}_used"] += n
+        xs.atomic_write(ctx.envelope, xs.write_envelope(rows))
+
+
+def listed_jobs(ctx):
+    """(job id, state or '') of each line of the runner's `list`."""
+    out = []
+    for line in ctx.call("list").splitlines():
+        parts = line.split()
+        if parts:
+            out.append((job_name(parts[0]), parts[1] if len(parts) > 1 else ""))
+    return out
+
+
 def counted_call(ctx, share, command, *args, out="", state="submitted"):
     """Admit, call the runner, record the job and count it; print the runner's output."""
     with ctx.lock():
         row, rows = admit(ctx, share)
         stdout = ctx.call(command, *args)
         job = job_name(stdout)
-        if (
-            command == "prepare"
-        ):  # idempotent: the same install id can be prepared again
-            n = 1
-            while ctx.job_file(f"prepare-{job}-{n}").exists():
-                n += 1
-            job = f"prepare-{job}-{n}"
-        elif ctx.job_file(job).exists():
+        if ctx.job_file(job).exists():
             raise xs.XtError(f"job {job} is already recorded in c{ctx.cycle}/jobs")
-        ctx.write_job(
-            job,
-            {
-                "runner": ctx.name,
-                "share": share,
-                "state": state,
-                "submitted": ctx.now.strftime(xs.TIME_FMT),
-                "out": out,
-            },
-        )
-        if row is not None:
-            row[f"{SHARES[share]}_used"] += 1
-            xs.atomic_write(ctx.envelope, xs.write_envelope(rows))
+        record_job(ctx, share, job, state, out)
+        count_jobs(ctx, share, row, rows, 1)
+    sys.stdout.write(stdout)
+
+
+def prepare_call(ctx, share, head, variant):
+    """Admit, call the runner's `prepare` and record each job it newly lists; print its output."""
+    with ctx.lock():
+        row, rows = admit(ctx, share)
+        before = {j for j, _ in listed_jobs(ctx)}
+        stdout = ctx.call("prepare", head, variant)
+        new = [
+            (j, s)
+            for j, s in listed_jobs(ctx)
+            if j not in before and not ctx.job_file(j).exists()
+        ]
+        for j, s in new:
+            record_job(ctx, share, j, s or "submitted")
+        count_jobs(ctx, share, row, rows, len(new))
     sys.stdout.write(stdout)
 
 
@@ -215,9 +243,9 @@ def cmd_describe(a):
 
 
 def cmd_prepare(a):
-    """Make an install through the runner; counts as one job."""
+    """Make an install through the runner; counts one job per job it newly lists."""
     ctx = Context(a.run_dir, a.runner, a.cycle, a.now)
-    counted_call(ctx, a.share, "prepare", a.head, a.variant, state="done")
+    prepare_call(ctx, a.share, a.head, a.variant)
 
 
 def cmd_submit(a):
