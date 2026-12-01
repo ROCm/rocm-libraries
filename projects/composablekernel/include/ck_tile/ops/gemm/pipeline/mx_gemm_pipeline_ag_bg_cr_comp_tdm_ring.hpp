@@ -13,6 +13,7 @@
 namespace ck_tile {
 
 namespace mx_tdm_ring {
+/// Instantiating this with a reason other than Ok fails, and the compiler names the reason.
 template <MxTdmRingReason R>
 struct InvalidTuning;
 template <>
@@ -31,13 +32,14 @@ struct InvalidTuning<MxTdmRingReason::Ok>
  * The roles are those of MxGemmPipelineAgBgCrCompTDMScheduled with the ring's walk: TdmLoader
  * (each wave loads one part, half of A's or B's rows, even waves of B and odd waves of A; one
  * descriptor per part for its lines, in iterate mode over its 16 groups of rows, and one for its
- * scale tiles, each load patching its LDS slot, global address and extent), Gl2Prefetcher (each refill prefetches
- * the line kGl2PrefetchDistance ahead, and a scale refill the next scale tile, for the whole
- * cluster), RingReader (fixed lane bases and constant offsets per K step), TileCompute (K step
- * s + 1 read during K step s, B in halves read late: scales and A, then B's first half after the
- * first half's WMMAs, then B's second half after the second half's) and the walk's events in each
- * K step: the TDM wait before the next K step's reads, the cluster signal once a slot's last reads
- * are issued, and the refill of the slot in the next K step.
+ * scale tiles, each load patching its LDS slot, global address and extent), Gl2Prefetcher (each
+ * refill prefetches the line kGl2PrefetchDistance ahead, and a scale refill the next scale tile,
+ * for the whole cluster), RingReader (fixed lane bases and constant offsets per K step),
+ * TileCompute (K step s + 1 read during K step s, B in halves read late: scales and A, then B's
+ * first half after the first half's WMMAs, then B's second half after the second half's, or with
+ * the first in a K step that signals) and the walk's events in each K step: the TDM wait before
+ * the next K step's reads, the cluster signal once a slot's last reads have landed, and the refill
+ * of the slot in the next K step.
  *
  * The WMMAs and accumulators are the tile pipeline's block GEMM; the ring replaces its LDS
  * buffers and reads. Each K step is a sequence of scheduling regions (Step): the reads of a region
@@ -66,6 +68,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     using AElementWise   = remove_cvref_t<typename Problem::AElementWise>;
     using BElementWise   = remove_cvref_t<typename Problem::BElementWise>;
 
+    // Protects every instance from a Problem the ring's layout, walk and reads do not cover.
     static_assert(mx_tdm_ring::InvalidTuning<Policy::template GetReason<Problem>()>::value,
                   "comp_tdm_ring: the Problem breaks a rule of the policy's GetReason");
 
@@ -136,11 +139,10 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     static constexpr bool kHasCluster          = TilePolicy::template HasCluster<Problem>();
     static constexpr index_t kClusterX         = BlockGemmShape::kclusterN;
     static constexpr index_t kClusterY         = BlockGemmShape::kclusterM;
-    static_assert(BlockGemmShape::kclusterK == 1, "comp_tdm_ring: the cluster spans no K");
-    static constexpr index_t kGl2Distance = Policy::kGl2PrefetchDistance;
-    static constexpr index_t kPeriod      = Policy::kPeriod;
-    static constexpr index_t kPeriodK     = Policy::kPeriodK;
-    static constexpr auto kLayout         = Policy::template GetLayout<Problem>();
+    static constexpr index_t kGl2Distance      = Policy::kGl2PrefetchDistance;
+    static constexpr index_t kPeriod           = Policy::kPeriod;
+    static constexpr index_t kPeriodK          = Policy::kPeriodK;
+    static constexpr auto kLayout              = Policy::template GetLayout<Problem>();
     // Protects the part and lane maps: a wave reads one A part and one B part, each its kRm
     // (kRn) repeats of one group per lane.
     static_assert(kRm == kLayout.group_rows[0] && kRn == kLayout.group_rows[1] &&
@@ -150,8 +152,15 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     /// A K step's ds_loads: scales and A (the head), and half of B's fragments.
     static constexpr index_t kHeadReads =
         kLayout.scale_reads(true) + kLayout.scale_reads(false) + kRm * Policy::kReadsPerFragment;
-    static constexpr index_t kBHalfReads = kHalf * Policy::kReadsPerFragment;
-    static constexpr auto kTdmWaits      = Policy::GetTdmWaits();
+    static constexpr auto kTdmWaits = Policy::GetTdmWaits();
+    // Protects the loop, whose K steps wait GetTdmWaits' counts in every period: the counts repeat
+    // from the first period on, operator() issues the prologue in GetTdmWaits' order (line 0,
+    // scale tile 0, line 1, scale tile 1), and the last K step's signal pairs with the next
+    // period's first refill.
+    static_assert(kTdmWaits.periodic && Policy::GetLineFirstStep(1) > 0 &&
+                      Policy::GetLineFirstStep(1) < Policy::kScaleSteps &&
+                      Policy::HasRefill(kPeriod) == Policy::HasRefill(0),
+                  "comp_tdm_ring: the walk repeats every period");
 
     static constexpr int32_t kAluMayCross =
         LLVMSchedGroupMask::VALU | LLVMSchedGroupMask::SALU | LLVMSchedGroupMask::TRANS;
@@ -165,9 +174,15 @@ struct MxGemmPipelineAgBgCrCompTDMRing
     using AFrag      = typename BlockGemm::AFrag;
     using BFrag      = typename BlockGemm::BFrag;
     using Vec4       = ext_vector_t<int32_t, 4>;
+    // Protects Fragment: its kReadsPerFragment 16-byte reads fill exactly one WMMA operand.
     static_assert(sizeof(AFrag) == Policy::kReadsPerFragment * sizeof(Vec4) &&
                       sizeof(BFrag) == Policy::kReadsPerFragment * sizeof(Vec4),
                   "comp_tdm_ring: a fragment is its lane's three 16-byte reads");
+    // Protects ReadHead and SwapScales: a K step's A and B scales are one word per repeat.
+    static_assert(
+        remove_cvref_t<decltype(std::declval<ATile&>().as)>::get_thread_buffer_size() == kRm &&
+            remove_cvref_t<decltype(std::declval<ATile&>().bs)>::get_thread_buffer_size() == kRn,
+        "comp_tdm_ring: the scales are a word per repeat");
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return kLayout.lds_bytes; }
 
@@ -221,7 +236,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             reason = R::WideD;
         else if(long_index_t{M > N ? M : N} * k_steps * 4 > (1ll << 31))
             reason = R::ScaleSpan;
-        return mx_tdm_ring_reason_message(reason);
+        return reason == R::Ok ? nullptr : mx_tdm_ring_reason_message(reason);
     }
 
     template <typename ADramWindow,
@@ -422,18 +437,14 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         /// Without a K tail, past the row's end one of the row's last two lines is loaded again,
         /// into a slot no K step reads any more. With one (Traits::kHasTail), the line's bytes past
         /// the row's end are out of the load's extent, and the TDM fills them with zeros: the last
-        /// period's K steps past K multiply zeros.
+        /// period's K steps past K multiply zeros. A line wholly past the end is a load of extent
+        /// zero at the row's end, which fills its box with zeros.
         CK_TILE_DEVICE void IssueLine(index_t k0, index_t line) const
         {
-            const index_t byte = integer_divide_nonnegative<4>(k0) * 3 + line * Policy::kLine;
-            const index_t at   = [&] {
-                if constexpr(Traits::kHasTail)
-                    return min(byte, packed_k);
-                else
-                    return byte < packed_k ? byte
-                                             : packed_k - (Policy::kPitch - line % 2 * Policy::kLine);
-            }();
-            TDMGroups g = data;
+            const index_t byte  = integer_divide_nonnegative<4>(k0) * 3 + line * Policy::kLine;
+            const index_t again = packed_k - (Policy::kPitch - line % 2 * Policy::kLine);
+            const index_t at    = byte < packed_k ? byte : (Traits::kHasTail ? packed_k : again);
+            TDMGroups g         = data;
             g.g0 =
                 TDM_GROUP0{data_lds + static_cast<uint32_t>(line % Policy::kSlots * Policy::kLine),
                            data_global + static_cast<uint32_t>(at),
@@ -449,17 +460,12 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         {
             constexpr index_t steps = Policy::kScaleSteps;
             const index_t k_step    = integer_divide_nonnegative<Policy::kAtomK>(k0) + tile * steps;
-            const index_t at        = [&] {
-                if constexpr(Traits::kHasTail)
-                    return min(k_step, k_atoms);
-                else
-                    return k_step < k_atoms ? k_step
-                                                   : k_atoms - steps * (Policy::kScaleSlots - tile % 2);
-            }();
-            TDMGroups g = scale;
-            g.g0        = TDM_GROUP0{
+            const index_t again     = k_atoms - steps * (Policy::kScaleSlots - tile % 2);
+            const index_t at = k_step < k_atoms ? k_step : (Traits::kHasTail ? k_atoms : again);
+            TDMGroups g      = scale;
+            g.g0             = TDM_GROUP0{
                 scale_lds + static_cast<uint32_t>(tile % Policy::kScaleSlots * scale_tile_bytes),
-                scale_global + static_cast<uint32_t>(at * scale_stride),
+                scale_global + static_cast<uint32_t>(at) * static_cast<uint32_t>(scale_stride),
                 0,
                 0};
             g.g1.tensorDim1(static_cast<uint32_t>(k_atoms - at));
@@ -537,8 +543,12 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                     const index_t row = k_step + integer_divide_nonnegative<lines_per_row>(index);
                     const index_t offset =
                         mn0 * 4 + integer_modulo_nonnegative<lines_per_row>(index) * kLine;
-                    return (is_a ? a_scale_bytes : b_scale_bytes) +
-                           static_cast<uint32_t>(row * row_bytes + offset);
+                    index_t element = row * row_bytes + offset;
+                    // A scale tile past the last K step (fewer K steps than a tile): its lines
+                    // past the end are clamped to the last byte of the scales.
+                    if constexpr(Traits::kHasTail)
+                        element = min(element, k_atoms * row_bytes - 1);
+                    return (is_a ? a_scale_bytes : b_scale_bytes) + static_cast<uint32_t>(element);
                 }
             };
 
@@ -674,7 +684,8 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         /// Q + 1's reads; K step Q + 1's scales and A; half 0's WMMAs; the refill of K step Q; B's
         /// first half of K step Q + 1; half 1's WMMAs; B's second half of K step Q + 1, the GL2
         /// prefetch of the refill and the cluster signal. The reads of each part issue together
-        /// and land while the next part's WMMAs run.
+        /// and land while the next part's WMMAs run. A K step that signals issues B's second half
+        /// with its first, so that its reads have landed by the signal.
         template <index_t Q>
         CK_TILE_DEVICE void Step(AccTile& acc, ATile& head, BTile& b_tile, index_t k0) const
         {
@@ -683,6 +694,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             constexpr index_t line = Policy::GetRefillLine(Q);
             constexpr index_t tile = Policy::GetRefillScales(Q);
             constexpr bool refill  = line >= 0;
+            constexpr bool signal  = kHasCluster && Policy::HasSignal(Q);
             // Protects the refill below: the walk refills a scale tile only with a line.
             static_assert(line >= 0 || tile < 0, "comp_tdm_ring: a scale refill has a line refill");
             const ATile cur            = SwapScales(head);
@@ -703,9 +715,10 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             __builtin_amdgcn_sched_barrier(0);
             if constexpr(refill)
             {
-                // Every wave of the cluster has read the slots; this wave's reads of them have
-                // drained (only K step Q + 1's head, which reads other slots, may be in flight),
-                // and the workgroup barrier publishes every wave's.
+                // Every workgroup of the cluster has read the slots (its reads of them landed
+                // before it arrived); this wave's reads of them have drained (only K step Q + 1's
+                // head, which reads other slots, may be in flight), and the workgroup barrier
+                // publishes every wave's.
                 sched_fence<kBarrierFence>();
                 if constexpr(kHasCluster)
                     cluster_barrier_wait();
@@ -718,19 +731,24 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                 sched_fence<kAluMayCross>();
             }
             ReadBHalf<0, next>(b_tile);
+            if constexpr(signal)
+                ReadBHalf<kHalf, next>(b_tile);
             __builtin_amdgcn_sched_barrier(0);
             block_gemm.template Run<kHalf, kHalf, true, 0, kRm * kHalf>(acc, cur, cur_b);
             __builtin_amdgcn_sched_barrier(0);
-            ReadBHalf<kHalf, next>(b_tile);
+            if constexpr(!signal)
+                ReadBHalf<kHalf, next>(b_tile);
             __builtin_amdgcn_sched_barrier(0);
             // The GL2 prefetch of the refill where the fewest registers are live.
             if constexpr(refill && kGl2Distance != 0)
                 Prefetch<(tile >= 0)>(k0, line + kGl2Distance, tile + 1);
-            if constexpr(kHasCluster && Policy::HasSignal(Q))
+            if constexpr(signal)
             {
-                // K step Q + 1's reads are issued by every wave of the workgroup: the workgroup
-                // arrives at the cluster barrier that K step Q + 1's refill waits for.
+                // K step Q + 1's reads, the last of the slots its refill overwrites, have landed in
+                // every wave: the workgroup arrives at the cluster barrier that refill waits for,
+                // so no workgroup's multicast refill overwrites a slot this one still reads.
                 sched_fence<kBarrierFence>();
+                s_wait_dscnt_pinned<0>();
                 cluster_barrier_arrive();
                 sched_fence<kBarrierFence>();
             }
@@ -799,9 +817,16 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                                    index_t num_loop,
                                    void* p_smem) const
     {
+        // Protects the TDM loads, which copy A and B into LDS as stored.
         static_assert(std::is_same_v<AElementFunction, element_wise::PassThrough> &&
                           std::is_same_v<BElementFunction, element_wise::PassThrough>,
                       "comp_tdm_ring reads A and B as stored");
+        // Protects the windows' first tensors, the only ones read: the ring runs single A and B.
+        static_assert(std::tuple_size_v<AsDramBlockWindowTmp> == 1 &&
+                          std::tuple_size_v<BsDramBlockWindowTmp> == 1 &&
+                          std::tuple_size_v<ScaleADramBlockWindowTmp> == 1 &&
+                          std::tuple_size_v<ScaleBDramBlockWindowTmp> == 1,
+                      "comp_tdm_ring runs single A and B tensors");
         ignore = num_loop;
         CBlockTile c_block_tile;
 #if defined(__gfx125__)

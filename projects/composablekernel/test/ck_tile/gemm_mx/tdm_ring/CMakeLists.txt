@@ -9,6 +9,9 @@ add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_host test_mx_gemm_tdm_ring_ho
 # problems in the smoke test, the rest a regression test (test/CMakeLists.txt).
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_smoke test_mx_gemm_tdm_ring_smoke.cpp)
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring test_mx_gemm_tdm_ring.cpp)
+# Every regression case compiled for gfx1250 and checked as a problem its instance runs, without a
+# launch.
+add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_cases test_mx_gemm_tdm_ring.cpp)
 # Operands past 2^31 bytes, checked on sampled rows (a regression test too).
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_large_cases test_mx_gemm_tdm_ring_large_cases.cpp)
 # The scheduling options of example 56, which builds the ring's instances too: expert scheduling
@@ -18,10 +21,16 @@ set(MX_TDM_RING_SCHED_OPTIONS "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
                               "SHELL:-mllvm -enable-post-misched=false"
                               "SHELL:-mllvm -greedy-regclass-priority-trumps-globalness")
 foreach(test_target test_ck_tile_mx_gemm_tdm_ring_host test_ck_tile_mx_gemm_tdm_ring_smoke
-                    test_ck_tile_mx_gemm_tdm_ring test_ck_tile_mx_gemm_tdm_ring_large_cases)
+                    test_ck_tile_mx_gemm_tdm_ring test_ck_tile_mx_gemm_tdm_ring_cases
+                    test_ck_tile_mx_gemm_tdm_ring_large_cases)
     if(TARGET ${test_target})
         target_compile_options(${test_target} PRIVATE ${TEST_MX_GEMM_COMPILE_OPTIONS}
                                                       ${MX_TDM_RING_SCHED_OPTIONS})
+        # The ring tests share comp_tdm_scheduled's test helpers (tdm_scheduled/...).
+        target_include_directories(${test_target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
         ck_tile_restrict_archs(${test_target} "^gfx125")
     endif()
 endforeach()
+if(TARGET test_ck_tile_mx_gemm_tdm_ring_cases)
+    target_compile_definitions(test_ck_tile_mx_gemm_tdm_ring_cases PRIVATE MX_TDM_SCHEDULED_DRY_RUN)
+endif()

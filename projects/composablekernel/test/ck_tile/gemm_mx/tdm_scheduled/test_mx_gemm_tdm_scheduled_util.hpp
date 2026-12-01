@@ -186,17 +186,16 @@ uint8_t sparse_code(std::mt19937& rng)
     return static_cast<uint8_t>((sign << 7) | (exponent << bits) | mantissa);
 }
 
-/// The sparse inputs of A and B types A and B (pk_fp4_t, pk_fp6x16_t, fp8_t or bf8_t).
+/// The sparse inputs of A and B types A and B (pk_fp4_t, pk_fp6x16_t, fp8_t or bf8_t), nonzero in
+/// the 128-K steps `steps`, the codes and scales drawn from rng.
 template <typename A, typename B>
-Inputs make_inputs(index_t M,
-                   index_t N,
-                   long_index_t K,
-                   index_t tile_k,
-                   int scale_shift = kSparseScaleShift,
-                   uint32_t seed   = 0x5BA6)
+Inputs make_inputs_at(index_t M,
+                      index_t N,
+                      long_index_t K,
+                      const std::vector<long_index_t>& steps,
+                      std::mt19937& rng,
+                      int scale_shift = kSparseScaleShift)
 {
-    std::mt19937 rng(seed);
-    const auto steps = sparse_steps(K, tile_k, rng);
     Inputs in;
     auto operand = [&](auto type, index_t rows) {
         using T                      = decltype(type);
@@ -221,6 +220,20 @@ Inputs make_inputs(index_t M,
     in.a_scale = scales(M);
     in.b_scale = scales(N);
     return in;
+}
+
+/// The sparse inputs of A and B types A and B, nonzero in the steps sparse_steps picks.
+template <typename A, typename B>
+Inputs make_inputs(index_t M,
+                   index_t N,
+                   long_index_t K,
+                   index_t tile_k,
+                   int scale_shift = kSparseScaleShift,
+                   uint32_t seed   = 0x5BA6)
+{
+    std::mt19937 rng(seed);
+    const auto steps = sparse_steps(K, tile_k, rng);
+    return make_inputs_at<A, B>(M, N, K, steps, rng, scale_shift);
 }
 
 /// The packed kernel arguments of a comp_tdm_scheduled run (k_batch 1, strides K for A and B, N for

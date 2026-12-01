@@ -1,16 +1,15 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// comp_tdm_ring with operands past 2^31 bytes (the wide A and E address paths), checked bit for
-// bit on sampled rows: the first and last tile of rows and random ones. Needs a gfx1250 device with
-// about 5 GB free.
-
-#include <set>
+// comp_tdm_ring with operands past 2^31 bytes (the wide A, B and E address paths), checked bit for
+// bit on sampled rows (the first and last tile of rows and random ones) or, for B, on its first and
+// last N tiles. Needs a gfx1250 device with about 5 GB free.
 
 #include "test_mx_gemm_tdm_ring_util.hpp"
 
 namespace {
 
+using namespace mx_tdm_scheduled_test;
 using namespace mx_tdm_ring_test;
 using ck_tile::bf16_t;
 using ck_tile::long_index_t;
@@ -36,9 +35,11 @@ void check_sampled(index_t M, index_t N, index_t K)
     using O        = typename Pipeline::ODataType;
     SCOPED_TRACE(Kernel::GetName() + " M" + std::to_string(M) + " N" + std::to_string(N) + " K" +
                  std::to_string(K));
-    const Inputs in = make_kernel_inputs<Kernel>(M, N, K);
-    const auto got  = run_device<Kernel>(in, M, N, K);
-#ifndef MX_TDM_SCHEDULED_DRY_RUN
+    std::mt19937 rng(0x5BA6);
+    const auto steps = ring_steps(K, rng);
+    const Inputs in  = make_inputs_at<typename Pipeline::ADataType, typename Pipeline::BDataType>(
+        M, N, K, steps, rng, kSparseScaleShift);
+    const auto got               = run_device<Kernel>(in, M, N, K);
     const auto rows              = sample_rows(M, Pipeline::kTileM);
     const auto want              = run_reference<Kernel>(in, M, N, K, &rows);
     const long_index_t row_bytes = static_cast<long_index_t>(N) * sched::out_bytes<O>();
@@ -46,7 +47,6 @@ void check_sampled(index_t M, index_t N, index_t K)
     for(std::size_t i = 0; i < rows.size(); ++i)
         std::memcpy(got_rows.data() + i * row_bytes, got.data() + rows[i] * row_bytes, row_bytes);
     EXPECT_EQ(first_mismatch<O>(got_rows, want, N), "");
-#endif
 }
 
 // A past 2^31 bytes: 65536 x 45056 FP6 (2.06 GiB), 22 periods of K, on a 2x2 cluster.
@@ -55,10 +55,45 @@ TEST(MxGemmTdmRingLargeCases, WideA)
     check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<false, true>>>(65536, 256 * 2, 22 * 2048);
 }
 
-// E past 2^31 bytes: 32768 x 33024 bf16 (2.02 GiB), with a K tail.
+// B past 2^31 bytes: 11008 x 262144 FP6 (2.02 GiB), its last N tile a copy of its first and every
+// B scale the same, so E's last N tile (B rows past 2^31 bytes) equals its first, which is checked
+// against the reference of those 256 columns.
+TEST(MxGemmTdmRingLargeCases, WideB)
+{
+    using Kernel        = Ring<bf16_t, 1, 1, 4, RingTraits<false, false, false, true>>;
+    using Pipeline      = typename Kernel::GemmPipeline;
+    using B             = typename Pipeline::BDataType;
+    using O             = typename Pipeline::ODataType;
+    constexpr index_t M = 256, N = 11008, K = 128 * 2048, tile_n = Pipeline::kTileN;
+    std::mt19937 rng(0x5BA6);
+    const auto steps = ring_steps(K, rng);
+    Inputs in        = make_inputs_at<typename Pipeline::ADataType, B>(M, N, K, steps, rng);
+    const long_index_t row_bytes = sched::row_bytes<B>(K);
+    const uint8_t scale          = static_cast<uint8_t>(127 + kSparseScaleShift);
+    std::memcpy(in.b.data() + (N - tile_n) * row_bytes, in.b.data(), tile_n * row_bytes);
+    std::fill(in.b_scale.begin(), in.b_scale.end(), scale);
+    const Inputs first{in.a,
+                       std::vector<uint8_t>(in.b.begin(), in.b.begin() + tile_n * row_bytes),
+                       in.a_scale,
+                       std::vector<uint8_t>(in.b_scale.size() / N * tile_n, scale)};
+    const auto got      = run_device<Kernel>(in, M, N, K);
+    const auto want     = run_reference<Kernel>(first, M, tile_n, K);
+    const index_t bytes = sched::out_bytes<O>();
+    for(const index_t n0 : {index_t{0}, N - tile_n})
+    {
+        std::vector<uint8_t> tile(want.size());
+        for(index_t m = 0; m < M; ++m)
+            std::memcpy(tile.data() + static_cast<long_index_t>(m) * tile_n * bytes,
+                        got.data() + (static_cast<long_index_t>(m) * N + n0) * bytes,
+                        tile_n * bytes);
+        EXPECT_EQ(first_mismatch<O>(tile, want, tile_n), "") << "N tile at column " << n0;
+    }
+}
+
+// E past 2^31 bytes: 32768 x 33280 bf16 (2.03 GiB), with a K tail, on a 2x2 cluster.
 TEST(MxGemmTdmRingLargeCases, WideDKTail)
 {
-    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true, false, true>>>(32768, 33024, 2048 + 48);
+    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true, false, true>>>(32768, 33280, 2048 + 48);
 }
 
 } // namespace

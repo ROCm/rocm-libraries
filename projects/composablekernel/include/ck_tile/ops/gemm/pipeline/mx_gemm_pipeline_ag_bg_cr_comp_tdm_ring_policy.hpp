@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/gemm/pipeline/gemm_pipeline_ag_bg_cr_scheduler.hpp"
 #include "ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_scheduled_policy.hpp"
 
 namespace ck_tile {
@@ -22,6 +23,9 @@ enum class MxTdmRingReason : int
     Traits,
     Scheduler,
     LdsCapacity,
+    Gl2Distance,
+    ClusterDim,
+    ClusterSize,
     ShapePositive,
     MTile,
     NTile,
@@ -48,6 +52,9 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_code(MxTdmRingReaso
     case MxTdmRingReason::Traits: return "traits";
     case MxTdmRingReason::Scheduler: return "scheduler";
     case MxTdmRingReason::LdsCapacity: return "lds_capacity";
+    case MxTdmRingReason::Gl2Distance: return "gl2_distance";
+    case MxTdmRingReason::ClusterDim: return "cluster_dim";
+    case MxTdmRingReason::ClusterSize: return "cluster_size";
     case MxTdmRingReason::ShapePositive: return "shape";
     case MxTdmRingReason::MTile: return "m_tile";
     case MxTdmRingReason::NTile: return "n_tile";
@@ -67,7 +74,7 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
 {
     switch(r)
     {
-    case MxTdmRingReason::Ok: return nullptr;
+    case MxTdmRingReason::Ok: return "ok";
     case MxTdmRingReason::DataType: return "comp_tdm_ring runs FP6 A and B (pk_fp6x16_t)";
     case MxTdmRingReason::OutType: return "E must be fp8, fp16 or bf16";
     case MxTdmRingReason::Tile:
@@ -78,9 +85,13 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
         return "comp_tdm_ring has no edge paths (EdgeM, EdgeN off) and its TailSteps is 0 or 1";
     case MxTdmRingReason::Scheduler: return "comp_tdm_ring is an intrawave loop";
     case MxTdmRingReason::LdsCapacity: return "the ring's LDS exceeds the workgroup's";
+    case MxTdmRingReason::Gl2Distance:
+        return "the GL2 prefetch distance must be 0 (off) to 8 lines";
+    case MxTdmRingReason::ClusterDim: return "cluster_dim must be a positive (x, y, z) triple";
+    case MxTdmRingReason::ClusterSize: return "cluster_dim must be 2D with at most 16 workgroups";
     case MxTdmRingReason::ShapePositive: return "M, N and K must be positive";
-    case MxTdmRingReason::MTile: return "M must be a multiple of 256 (the ring's tile_m)";
-    case MxTdmRingReason::NTile: return "N must be a multiple of 256 (the ring's tile_n)";
+    case MxTdmRingReason::MTile: return "M must be a multiple of tile_m (the ring has no M edge)";
+    case MxTdmRingReason::NTile: return "N must be a multiple of tile_n (the ring has no N edge)";
     case MxTdmRingReason::KPeriod:
         return "K must be a multiple of 2048 (the loop runs whole periods of the ring): needs a "
                "K tail instance";
@@ -100,13 +111,14 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
  * A and B stay row-major (K-contiguous). The tile's four parts (A's two halves of tile_m rows,
  * then B's of tile_n; part p is one TDM component, loaded by one wave) each keep two 256-byte line
  * slots per row: line L of a row's K bytes (bytes 256 L .. 256 L + 255) lands in slot L % 2, so
- * byte x of a row sits at x % 512 of the row's 512 bytes, and every TDM load is a whole, aligned
- * 256-byte line. 16 bytes follow every group of a wave's repeats (8 rows of a 256 tile, 4 of a
- * 128): a lane group's 16 lanes read rows a group apart, and each pad moves the next group to the
- * next 16-byte bank group (Layout). A K step reads 96
- * bytes of each row, so the slot offsets repeat every kPeriod (16) K steps, 2048 K values or six
- * lines: the K loop runs whole periods, each K step's offsets compile-time constants. Line L + 2
- * goes into slot L % 2 in the K step that last reads line L, once the cluster has read it.
+ * byte x of a row sits at x % 512 of the row's 512 bytes, and every TDM load is a whole 256-byte
+ * line, a whole GL2 line when a row's bytes are a multiple of 256 (always without a K tail). 16
+ * bytes follow every group of a wave's repeats (8 rows of a 256 tile, 4 of a 128): a lane group's
+ * 16 lanes read rows a group apart, and each pad moves the next group to the next 16-byte bank
+ * group (Layout). A K step reads 96 bytes of each row, so the slot offsets repeat every kPeriod
+ * (16) K steps, 2048 K values or six lines: the K loop runs whole periods, each K step's offsets
+ * compile-time constants. Line L + 2 goes into slot L % 2 in the K step that last reads line L,
+ * once the cluster has read it.
  *
  * Scales: per part a ring of kScaleSlots (2) tiles of kScaleSteps (8) K steps, 4 bytes a row and
  * step with 16 bytes of pad after every 256; tile t + 2 goes into tile t's slot in the K step that
@@ -118,10 +130,10 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
  * same permutation of K on A and B, so only the scales' 32-value groups 1 and 2 swap
  * (GetScaleSwapSelector).
  *
- * The Problem's traits: WideA, WideB and WideD take 64-bit offsets for operands past 2^31 bytes;
- * TailSteps 1 runs any K that is a multiple of 16, the last period zero-filled past K (the TDM
- * fills the bytes and scale steps past the end with zeros), 0 only whole periods. EdgeM and EdgeN
- * are not supported.
+ * The Problem's traits: WideA, WideB and WideD take 64-bit offsets for operands past 2^31 bytes.
+ * TailSteps is a flag here (comp_tdm_scheduled counts a tail's K steps): 1 runs any K that is a
+ * multiple of 16, the last period zero-filled past K (the TDM fills the bytes and scale steps past
+ * the end with zeros), 0 only whole periods. EdgeM and EdgeN are not supported.
  *
  * Gl2PrefetchDistance: lines (one scale tile) ahead of each refill that go to GL2 with it.
  */
@@ -133,10 +145,14 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
     using TilePolicy = MxGemmPipelineAgBgCrCompTDMScheduledPolicy<>;
 
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
-    static constexpr index_t kAtomK               = TilePolicy::kAtomK;
-    static constexpr index_t kWaveSize            = TilePolicy::kWaveSize;
-    static constexpr index_t kLdsCapacityBytes    = TilePolicy::kLdsCapacityBytes;
-    static constexpr index_t kGl2LineBytes        = TilePolicy::kGl2LineBytes;
+    /// The largest GL2 prefetch distance, in lines.
+    static constexpr index_t kGl2DistanceMax = 8;
+    /// Workgroups of a cluster at most (the multicast mask's 16 bits).
+    static constexpr index_t kClusterMax       = 16;
+    static constexpr index_t kAtomK            = TilePolicy::kAtomK;
+    static constexpr index_t kWaveSize         = TilePolicy::kWaveSize;
+    static constexpr index_t kLdsCapacityBytes = TilePolicy::kLdsCapacityBytes;
+    static constexpr index_t kGl2LineBytes     = TilePolicy::kGl2LineBytes;
 
     /// The K tile of a ring instance (its kernel's K tile; the loop runs periods of K).
     static constexpr index_t kTileK = 256;
@@ -173,12 +189,14 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
     static constexpr index_t kLaneGroupBytes   = kStepBytes / kLaneGroups;
     static constexpr index_t kReadBytes        = 16;
     static constexpr index_t kReadsPerFragment = kLaneGroupBytes / kReadBytes;
+    // Protects GetLaneRead and the pipeline's Fragment: a lane group's bytes are whole 16-byte
+    // reads, and a read never crosses the 512 bytes of a row.
     static_assert(kLaneGroupBytes % kReadBytes == 0 && kPitch % kReadBytes == 0,
                   "comp_tdm_ring: a lane group's bytes are whole 16-byte reads that never cross "
                   "a row's 512 bytes");
 
     /// The v_perm_b32 selector that swaps bytes 1 and 2 of a scale word (see the class comment).
-    static constexpr uint32_t GetScaleSwapSelector() { return 0x03010200u; }
+    CK_TILE_HOST_DEVICE static constexpr uint32_t GetScaleSwapSelector() { return 0x03010200u; }
 
     /// The LDS layout of a ring of a tile_m x tile_n tile with 2x2 waves of 16x16 atoms. A part is
     /// one wave's A (B) rows, tile / 2: kGroups groups of `group_rows` rows (the wave's repeats,
@@ -292,11 +310,13 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
 
     /// The s_wait_tensorcnt counts of the walk: `prologue` before K step 0's reads, and step[q] in
     /// K step q of a period, before the reads of K step q + 1 (-1: nothing new to wait for). Each
-    /// wave issues the same loads for its part, so the counts hold for every wave.
+    /// wave issues the same loads for its part, so the counts hold for every wave. `periodic`:
+    /// the first three periods wait the same counts.
     struct TdmWaits
     {
         index_t prologue = -1;
         index_t step[kPeriod]{};
+        bool periodic = true;
     };
     CK_TILE_HOST_DEVICE static constexpr TdmWaits GetTdmWaits()
     {
@@ -347,7 +367,10 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
         w.prologue = count(0);
         for(index_t q = 0; q < 3 * kPeriod; ++q)
         {
-            w.step[q % kPeriod] = count(q + 1);
+            const index_t wait = count(q + 1);
+            if(q >= kPeriod && wait != w.step[q % kPeriod])
+                w.periodic = false;
+            w.step[q % kPeriod] = wait;
             if(GetRefillLine(q) >= 0)
                 issued[n++] = Load{0, GetRefillLine(q)};
             if(GetRefillScales(q) >= 0)
@@ -405,12 +428,18 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy
         if(WarpTile::at(number<0>{}) != 16 || WarpTile::at(number<1>{}) != 16 ||
            WarpTile::at(number<2>{}) != kAtomK)
             return MxTdmRingReason::Mma;
-        if(Traits::kEdgeM || Traits::kEdgeN || Traits::kTailSteps > 1)
+        if(Traits::kEdgeM || Traits::kEdgeN || Traits::kTailSteps < 0 || Traits::kTailSteps > 1)
             return MxTdmRingReason::Traits;
         if(Problem::Scheduler != GemmPipelineScheduler::Intrawave)
             return MxTdmRingReason::Scheduler;
         if(GetLayout<Problem>().lds_bytes > kLdsCapacityBytes)
             return MxTdmRingReason::LdsCapacity;
+        if(kGl2PrefetchDistance < 0 || kGl2PrefetchDistance > kGl2DistanceMax)
+            return MxTdmRingReason::Gl2Distance;
+        if(Shape::kclusterN < 1 || Shape::kclusterM < 1 || Shape::kclusterK < 1)
+            return MxTdmRingReason::ClusterDim;
+        if(Shape::kclusterK != 1 || Shape::kclusterN * Shape::kclusterM > kClusterMax)
+            return MxTdmRingReason::ClusterSize;
         return MxTdmRingReason::Ok;
     }
 

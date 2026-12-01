@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // comp_tdm_ring on the host: the problems the ring rejects (one case per run-time reason), the
-// instances its policy rejects (one per compile-time reason), the LDS layout and the walk of a
-// period (refills, TDM waits, cluster signals, the lanes' reads). No device work.
+// instances its policy rejects (one per compile-time reason but LdsCapacity, which no ring tile
+// reaches), kernel names, the LDS layout and the walk of a period (refills, TDM waits, cluster
+// signals, the lanes' reads). No device work.
 
 #include <string>
 
@@ -11,6 +12,7 @@
 
 namespace {
 
+using namespace mx_tdm_scheduled_test;
 using namespace mx_tdm_ring_test;
 using ck_tile::bf16_t;
 using ck_tile::fp8_t;
@@ -45,15 +47,26 @@ TEST(MxGemmTdmRingHost, Rejects)
     EXPECT_EQ((why<P>(256, 256, 2048 + 128)), message(R::KPeriod));
     EXPECT_EQ((why<P>(256, 256, 1024)), message(R::KPeriod));
     EXPECT_EQ((why<P>(256, 256, 16)), message(R::KPeriod));
-    // A 4x4 cluster on 2 x 2 tiles, and on 4 M tiles by 2 N tiles.
-    EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(512, 512, 2048)), message(R::ClusterGrid));
+    // A 4x4 cluster on 4 M tiles by 2 N tiles (N fails), and on 2 M tiles by 4 N tiles (M fails);
+    // the 2x4 cluster (2 N tiles by 4 M tiles) each way.
     EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(1024, 512, 2048)), message(R::ClusterGrid));
+    EXPECT_EQ((why<RingPipeline<bf16_t, 4, 4>>(512, 1024, 2048)), message(R::ClusterGrid));
+    EXPECT_EQ((why<RingPipeline<bf16_t, 2, 4>>(1024, 512, 2048)), "");
+    EXPECT_EQ((why<RingPipeline<bf16_t, 2, 4>>(512, 1024, 2048)), message(R::ClusterGrid));
+    EXPECT_EQ((why<RingPipeline<bf16_t, 2, 4>>(1024, 768, 2048)), message(R::ClusterGrid));
+    // A 128x128 instance runs M and N multiples of 128.
+    using T128 = RingPipeline<bf16_t, 1, 1, 4, RingTraits<>, 128, 128>;
+    EXPECT_EQ((why<T128>(384, 256, 2048)), "");
+    EXPECT_EQ((why<T128>(192, 128, 2048)), message(R::MTile));
+    EXPECT_EQ((why<T128>(128, 192, 2048)), message(R::NTile));
     // A of 11008 rows: just under 2^31 bytes at K = 127 periods, past it at 128.
     EXPECT_EQ((why<P>(11008, 256, 2048 * 127)), "");
     EXPECT_EQ((why<P>(11008, 256, 2048 * 128)), message(R::WideA));
     EXPECT_EQ((why<P>(256, 11008, 2048 * 128)), message(R::WideB));
-    // E: 32768 x 33024 bf16 is past 2^31 bytes, with A and B under it.
+    // E: 32768 x 33024 bf16 is past 2^31 bytes, with A and B under it; exactly 2^31 bytes runs
+    // (its last byte's offset, 2^31 - 1, is 32-bit).
     EXPECT_EQ((why<P>(32768, 33024, 2048)), message(R::WideD));
+    EXPECT_EQ((why<P>(32768, 32768, 2048)), "");
     EXPECT_EQ((why<RingPipeline<fp8_t, 1, 1>>(32768, 33024, 2048)), "");
 }
 
@@ -94,6 +107,42 @@ TEST(MxGemmTdmRingHost, PolicyRules)
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 128, 128, 256, 2, 2, 16, 16>>()), R::Ok);
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 64, 256, 2, 2, 16, 16>>()),
               R::Tile);
+    EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 64, 256, 256, 2, 2, 16, 16>>()),
+              R::Tile);
+    using Interwave = ck_tile::MxGemmTdmScheduledProblem<
+        Fp6,
+        Fp6,
+        bf16_t,
+        ck_tile::ClusterTileGemmShape<ck_tile::sequence<1, 1, 1>,
+                                      ck_tile::sequence<256, 256, 256>,
+                                      ck_tile::sequence<2, 2, 1>,
+                                      ck_tile::sequence<16, 16, 128>>,
+        ck_tile::MxTdmScheduledGemmTraits<>,
+        ck_tile::GemmPipelineScheduler::Interwave>;
+    EXPECT_EQ(Policy::GetReason<Interwave>(), R::Scheduler);
+    // The GL2 prefetch distance (0 to 8 lines) and the cluster (2D, 1 to 16 workgroups).
+    using P256 = Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 2, 2, 16, 16>;
+    EXPECT_EQ(ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<0>::GetReason<P256>(), R::Ok);
+    EXPECT_EQ(ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<8>::GetReason<P256>(), R::Ok);
+    EXPECT_EQ(ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<9>::GetReason<P256>(), R::Gl2Distance);
+    EXPECT_EQ(ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<-1>::GetReason<P256>(),
+              R::Gl2Distance);
+    auto cluster_reason = [](auto cluster) {
+        using C = decltype(cluster);
+        return Policy::GetReason<ck_tile::MxGemmTdmScheduledProblem<
+            Fp6,
+            Fp6,
+            bf16_t,
+            ck_tile::ClusterTileGemmShape<C,
+                                          ck_tile::sequence<256, 256, 256>,
+                                          ck_tile::sequence<2, 2, 1>,
+                                          ck_tile::sequence<16, 16, 128>>,
+            ck_tile::MxTdmScheduledGemmTraits<>>>();
+    };
+    EXPECT_EQ(cluster_reason(ck_tile::sequence<4, 4, 1>{}), R::Ok);
+    EXPECT_EQ(cluster_reason(ck_tile::sequence<0, 1, 1>{}), R::ClusterDim);
+    EXPECT_EQ(cluster_reason(ck_tile::sequence<4, 8, 1>{}), R::ClusterSize);
+    EXPECT_EQ(cluster_reason(ck_tile::sequence<2, 2, 2>{}), R::ClusterSize);
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 512, 2, 2, 16, 16>>()),
               R::Tile);
     EXPECT_EQ((Policy::GetReason<Problem<Fp6, Fp6, bf16_t, 256, 256, 256, 4, 1, 16, 16>>()),
@@ -131,6 +180,18 @@ TEST(MxGemmTdmRingHost, TraitsRun)
     // 12 GiB of A (scales 512 MiB) runs; past 48 GiB of A its scales pass 2^31 bytes.
     EXPECT_EQ((why<WideA>(65536, 256, 2048 * 64 * 2)), "");
     EXPECT_EQ((why<WideA>(262144, 256, 2048 * 140)), message(R::ScaleSpan));
+}
+
+TEST(MxGemmTdmRingHost, KernelNames)
+{
+    EXPECT_EQ((RingPipeline<bf16_t, 4, 4>::GetKernelName()),
+              "mx_gemm_tdm_ring_mxfp6_t256x256x256_c4x4_bf16");
+    EXPECT_EQ((RingPipeline<bf16_t, 2, 4>::GetKernelName()),
+              "mx_gemm_tdm_ring_mxfp6_t256x256x256_c2x4_bf16");
+    EXPECT_EQ((RingPipeline<half_t, 2, 2, 0>::GetKernelName()),
+              "mx_gemm_tdm_ring_mxfp6_t256x256x256_c2x2_pf0_fp16");
+    EXPECT_EQ((RingPipeline<fp8_t, 1, 1, 4, RingTraits<true, true>, 128, 128>::GetKernelName()),
+              "mx_gemm_tdm_ring_mxfp6_t128x128x256_c1x1_wide_tail");
 }
 
 TEST(MxGemmTdmRingHost, Layout)
