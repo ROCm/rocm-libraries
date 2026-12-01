@@ -37,7 +37,8 @@ Each engine declares its model ids in `MiopenContainer.cpp`, keyed by architectu
 ranking metric:
 
 - One `tflops` id per architecture (`gfx90a`, `gfx942`, `gfx950`, `gfx1030`, `gfx1100`,
-  `gfx1101`, `gfx1102`, `gfx1150`, `gfx1151`, `gfx1201`) for the model the provider ships.
+  `gfx1101`, `gfx1102`, `gfx1150`, `gfx1151`, `gfx1201`, `gfx1250`) for the model the provider
+  ships.
   `uhd_gen promote --descriptor-tree dnn-providers/miopen-provider/descriptors` writes a model
   under `heuristics/<engine>/predict_engine/<arch>/<metric>/` there; the build stages that
   tree beside the plugin under `arch_content/miopen-provider/` and installs it there, and the

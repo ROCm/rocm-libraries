@@ -60,7 +60,8 @@ const std::map<std::string, std::string> MIOPEN_ENGINE_ARCH_L1_MODELS{
     {"gfx1102", "87680169-d235-4cc4-b16f-b5c64eade127"},
     {"gfx1150", "4433424e-bedb-47fc-a9fe-c6e5f5bc1ba9"},
     {"gfx1151", "3bc76e29-8d28-4b0f-a3b6-cde608c4d888"},
-    {"gfx1201", "67ee5363-adfa-4ed2-b799-161665b36af3"}};
+    {"gfx1201", "67ee5363-adfa-4ed2-b799-161665b36af3"},
+    {"gfx1250", "420a9516-6437-40fd-9d91-3eabb0798fab"}};
 const std::map<std::string, std::string> MIOPEN_ENGINE_DETERMINISTIC_L1_MODELS{
     {"tflops", "2d95f8e7-16c4-4b03-a8f1-7be25390c4da"},
     {"time", "8ae8a348-8d47-4ad8-992f-2114d722f7cb"}};
@@ -74,7 +75,8 @@ const std::map<std::string, std::string> MIOPEN_ENGINE_DETERMINISTIC_ARCH_L1_MOD
     {"gfx1102", "96751fcc-7c94-47f5-9f99-2dab4f2578d1"},
     {"gfx1150", "5209c94e-e028-4d32-9096-cf448a80ed0a"},
     {"gfx1151", "cea5aef1-0468-4e88-9a9b-e974facaabff"},
-    {"gfx1201", "e45cafb6-3b9b-4511-8d69-7e8c63a54df2"}};
+    {"gfx1201", "e45cafb6-3b9b-4511-8d69-7e8c63a54df2"},
+    {"gfx1250", "de779d30-4054-43e4-a55f-1261493477a1"}};
 
 L1ModelIds declaredL1Models(const std::map<std::string, std::string>& byMetric,
                             const std::map<std::string, std::string>& byArch)
