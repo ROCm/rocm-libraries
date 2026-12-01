@@ -84,6 +84,12 @@ def girTagLdsRead(writer, inst, tc, token) -> None:
   inst.setGirActionData(0, 0, GirActionKind.Ds, [_access(writer, tc, False, token)])
 
 
+def girNamesStorage(inst) -> bool:
+  """Whether `inst` carries an LDS access declared to the frame contract."""
+  data = inst.getGirActionData() if hasattr(inst, "getGirActionData") else None
+  return data is not None and len(data["accesses"]) > 0
+
+
 def girTagBranch(writer, inst, targetLabelName) -> None:
   """Declare `inst` the source of an edge into `targetLabelName` that may change the phase."""
   if not _girActive(writer):
@@ -125,6 +131,9 @@ def finalizeGirContract(module, ring, edgeTargets):
     kind = GirActionKind(data["kind"]) if data else GirActionKind.Other
     accesses = data["accesses"] if data else []
     item.setGirActionData(nextId, nextId, kind, accesses)
+    if accesses:
+      # The frame graph orders this access now; a static token would add its own edges and waits.
+      item.setMemToken(None)
     if kind == GirActionKind.Ds and not accesses[0]["is_write"]:
       readTokens.append((position, accesses[0]["gdelta"]))
     if data and data["anchor_action"] >= _EDGE_KEY_BASE:
