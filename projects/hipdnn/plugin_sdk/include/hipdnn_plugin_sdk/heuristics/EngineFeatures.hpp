@@ -866,12 +866,15 @@ inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& g
         {
             continue;
         }
-        for(const auto& [paged, uid] : {std::pair{extent->pagedK, op->k_tensor_uid()},
-                                        std::pair{extent->pagedV, op->v_tensor_uid()}})
+        for(const auto& [paged, cacheUid] : {std::pair{extent->pagedK, op->k_tensor_uid()},
+                                             std::pair{extent->pagedV, op->v_tensor_uid()}})
         {
+            // A plain copy: a lambda cannot capture a structured binding by name before C++20,
+            // and an init-capture named like the binding shadows it (-Wshadow).
+            const auto uid = cacheUid;
             const auto* cache = tensor(graph, uid);
             if(!paged || !shaped(cache, 4) || cache->dims()->size() != 4
-               || std::any_of(declared.begin(), declared.end(), [uid = uid](const auto& entry) {
+               || std::any_of(declared.begin(), declared.end(), [uid](const auto& entry) {
                       return entry.first == uid;
                   }))
             {
