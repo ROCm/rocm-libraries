@@ -165,6 +165,17 @@ inline RocRollerSelectionProblem selectionProblemKeptFor(const RocblasltContract
     return stored;
 }
 
+// TensileDataGemm::selectionProblem. The stored problem is the one from
+// create. The tensile problem can be given a uniform-summation request after
+// that, and the selector has to read the later value.
+inline RocblasltContractionProblem
+    selectionProblemWithUniformSummation(const RocRollerSelectionProblem& stored, bool requested)
+{
+    RocblasltContractionProblem p = stored.get();
+    p.uniform_summation_order     = requested ? 1 : 0;
+    return p;
+}
+
 // Same rejects and the same rank order as getRocRollerBestSolutions.
 // Implemented by calling chooseSolutionIndexParameters. A problem with an
 // operand of 4 GiB or more gets no tiles: rocRoller refuses it at every tile.
