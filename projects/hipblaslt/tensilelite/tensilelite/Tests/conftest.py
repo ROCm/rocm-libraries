@@ -75,6 +75,34 @@ def pytest_addoption(parser):
              "With --build-only: compressed build outputs are written here. "
              "With --use-cache: previously built artifacts are read from here. "
              "Required when either --build-only or --use-cache is set.")
+    parser.addoption("--require-gpu", action="store_true", default=False,
+        help="Fail the run up front when hip-python or a GPU is missing, instead of skipping "
+             "every gpu-marked unit test (TheRock's standard, comprehensive and full tiers set it)")
+
+
+def pytest_configure(config):
+    """``--require-gpu``: fail the run up front when hip-python or a GPU is missing.
+
+    Registered here, in the conftest every run under ``Tests`` loads, so the flag works
+    with any path argument (``Tests``, ``Tests/unit`` or one file). Checked only in the
+    controller: a usage error raised on a pytest-xdist worker becomes an INTERNALERROR
+    that hides the message.
+    """
+    if hasattr(config, "workerinput") or not config.getoption("--require-gpu"):
+        return
+    from gpu_detection import detect_gpu_target, hip_available
+
+    if not hip_available():
+        raise pytest.UsageError(
+            "--require-gpu: hip-python is not importable; install requirements-test.txt")
+    try:
+        found = detect_gpu_target()
+    except RuntimeError as error:
+        raise pytest.UsageError(f"--require-gpu: {error}") from None
+    if found is None:
+        raise pytest.UsageError(
+            "--require-gpu: HIP reports no GPU (hipErrorNoDevice); check that rocminfo lists "
+            "one and that HIP_VISIBLE_DEVICES does not hide it")
 
 @pytest.fixture(scope="session")
 def timing_path(pytestconfig, tmpdir_factory):
@@ -107,53 +135,14 @@ def builddir(pytestconfig, tmpdir_factory):
 @pytest.fixture(scope="session")
 def worker_gpu_id(worker_id):
     """
-    Computes the GPU token this xdist worker is pinned to via
-    HIP_VISIBLE_DEVICES, mirroring the modulo-wrapping logic in
-    assign_gpu_to_worker(). The returned token also doubles as a stable
-    per-physical-GPU key for worker_lock_path. Returns None when there is no
-    xdist worker, or when running under the FFM emulator (where each worker
-    gets its own emulator instance instead of sharing a physical GPU).
+    The GPU token this xdist worker is pinned to via HIP_VISIBLE_DEVICES (see
+    gpu_detection.pinned_gpu, which the GPU probe also uses). The token doubles as a
+    stable per-physical-GPU key for worker_lock_path. None when there is no xdist
+    worker, or under the FFM emulator (each worker gets its own emulator instance).
     """
-    if not worker_id or worker_id == "master":
-        return None
-    if os.environ.get("HSA_MODEL_MEMFILE"):
-        return None
+    from gpu_detection import pinned_gpu
 
-    import re
-    from tensilelite.ParallelExecution import detectAvailableGpus
-
-    match = re.search(r'\d+', worker_id)
-    if not match:
-        return None
-    worker_num = int(match.group())
-
-    # amd-smi (used by detectAvailableGpus) enumerates every physical GPU on
-    # the system via the driver layer, ignoring ROCR_VISIBLE_DEVICES/
-    # HIP_VISIBLE_DEVICES (HSA-runtime-level restrictions that scope what
-    # HIP/HSA applications may use). Honor an existing restriction instead of
-    # amd-smi's system-wide count so workers only wrap onto devices the caller
-    # actually allowed.
-    #
-    # ROCR and HIP live in different index spaces, so the pinned token is
-    # derived differently:
-    #   * HIP_VISIBLE_DEVICES values are the ids HIP ultimately consumes (into
-    #     the ROCR-filtered set, if ROCR is also set, otherwise the physical
-    #     set), so assign the selected id itself, not a bare ordinal.
-    #   * ROCR_VISIBLE_DEVICES filters at the HSA layer and HIP re-indexes the
-    #     survivors from 0, so the token is the 0-based ordinal into that set.
-    def _parse(var):
-        value = os.environ.get(var)
-        return [d.strip() for d in value.split(",") if d.strip()] if value else []
-
-    hip_devices = _parse("HIP_VISIBLE_DEVICES")
-    if hip_devices:
-        return hip_devices[worker_num % len(hip_devices)]
-
-    rocr_devices = _parse("ROCR_VISIBLE_DEVICES")
-    if rocr_devices:
-        return str(worker_num % len(rocr_devices))
-
-    return str(worker_num % detectAvailableGpus())
+    return pinned_gpu(worker_id)
 
 @pytest.fixture(scope="session")
 def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id):
