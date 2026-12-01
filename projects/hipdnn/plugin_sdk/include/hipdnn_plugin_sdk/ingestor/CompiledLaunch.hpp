@@ -1003,7 +1003,7 @@ inline std::string launchReferenceError(const CompiledLaunch& launch,
 
     for(const auto& path : launch.references())
     {
-        if(auto reason = published.unresolved(path); !reason.empty())
+        if(const auto reason = published.unresolved(path); !reason.empty())
         {
             std::string message = "reads $";
             message += path;

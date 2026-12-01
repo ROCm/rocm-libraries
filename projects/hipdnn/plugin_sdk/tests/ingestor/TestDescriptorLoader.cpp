@@ -2129,7 +2129,7 @@ TEST(TestDescriptorLoader, DropsTheIdWhenTwoUmdsInOneRootDifferOnlyInCriteria)
     {
         SCOPED_TRACE(std::string("a/ admits ") + first + ", b/ admits " + second);
         const ScopedSymbols symbols;
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
         const hipdnn_test_sdk::utilities::ScopedDirectory dir(
             uniqueDirectory(std::string("criteria_same_root_") + first));
@@ -2151,7 +2151,7 @@ TEST(TestDescriptorLoader, DropsTheIdWhenTwoUmdsInOneRootDifferOnlyInCriteria)
 TEST(TestDescriptorLoader, CollapsesUmdCopiesWithIdenticalCriteria)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("criteria_identical"));
     auto documents = pointwiseCriteriaSet("test:criteria_identical", "ADD");
@@ -2171,7 +2171,7 @@ TEST(TestDescriptorLoader, CollapsesUmdCopiesWithIdenticalCriteria)
 TEST(TestDescriptorLoader, RefusesALaterRootsUmdDifferingOnlyInCriteria)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("criteria_roots"));
     auto documents = pointwiseCriteriaSet("test:criteria_roots", "ADD");
@@ -2264,7 +2264,7 @@ TEST(TestDescriptorLoader, RefusesAUddWithBothOrNeitherOfDispatchSymbolAndALaunc
     for(const bool both : {true, false})
     {
         SCOPED_TRACE(both ? "both arms" : "neither arm");
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
         const hipdnn_test_sdk::utilities::ScopedDirectory dir(
             uniqueDirectory(both ? "udd_both_arms" : "udd_no_arm"));
@@ -2302,7 +2302,7 @@ TEST(TestDescriptorLoader, RefusesAnAuthoredDispatchSymbolInTheReservedNamespace
             {reserved, true}, {reserved + ".v1", true}, {reserved + "_custom", false}})
     {
         SCOPED_TRACE(symbol);
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
         const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("reserved_symbol"));
         auto documents = makeSetDocuments('1', "test:reserved_symbol");
@@ -2324,7 +2324,7 @@ TEST(TestDescriptorLoader, RefusesAnAuthoredDispatchSymbolInTheReservedNamespace
 /// A sibling pack of the same engine on a native UDD still loads.
 TEST(TestDescriptorLoader, DropsOnlyThePackWhoseLaunchReferenceDoesNotResolve)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unresolved_launch"));
     auto documents = makeSetDocuments('1', "test:unresolved_launch");
@@ -2369,7 +2369,7 @@ TEST(TestDescriptorLoader, DropsOnlyThePackWhoseLaunchReferenceDoesNotResolve)
 /// only there poison the id.
 TEST(TestDescriptorLoader, DropsTheIdWhenTwoUddsInOneRootDifferOnlyInFormulas)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("launch_same_root"));
     auto documents = pointwiseLaunchSet("test:launch_same_root", 64);
@@ -3016,7 +3016,7 @@ TEST(TestDescriptorLoader, LoadsDeclarativeCriteriaPairedWithADeclarativePattern
 /// the UMD alone cannot say which pairing to correct.
 TEST(TestDescriptorLoader, NamesEveryPartyToAnUnresolvedCriteriaReference)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("unresolved_criteria"));
     auto documents = makeSetDocuments('1', "test:unresolved_criteria");

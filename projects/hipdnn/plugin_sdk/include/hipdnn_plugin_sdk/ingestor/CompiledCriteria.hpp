@@ -542,7 +542,7 @@ inline std::string criteriaReferenceError(const CompiledCriteria& criteria,
 
     for(const auto& path : criteria.references())
     {
-        if(auto reason = published.unresolved(path); !reason.empty())
+        if(const auto reason = published.unresolved(path); !reason.empty())
         {
             std::string message = "read $";
             message += path;

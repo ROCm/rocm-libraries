@@ -2229,7 +2229,7 @@ TEST(TestKernelIngestorStateManager, AttachesTheDeclarativeLaunchToEveryKernelOf
 /// EMBEDDED_SOURCE kernel under it is dropped alone, and its sibling still serves.
 TEST(TestKernelIngestorStateManager, DropsAnEmbeddedSourceKernelUnderADeclarativeLaunch)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const auto definitions = definitionsUnderDeclarativeLaunch(
@@ -2257,7 +2257,7 @@ TEST(TestKernelIngestorStateManager, DropsAKernelWhoseSignatureDisagreesWithTheD
     for(const auto& [label, signature] : mismatches)
     {
         SCOPED_TRACE(label);
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
         const auto definitions = definitionsUnderDeclarativeLaunch(
@@ -2277,7 +2277,7 @@ TEST(TestKernelIngestorStateManager, DropsAKernelWhoseSignatureDisagreesWithTheD
 /// kind and size alone. The launch's only argument is named `ws`.
 TEST(TestKernelIngestorStateManager, DropsAKernelWhoseNamedSignatureDisagreesWithTheLaunchsNames)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const auto definitions = definitionsUnderDeclarativeLaunch(
