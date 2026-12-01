@@ -92,7 +92,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .GirContract import girTagTensorLoads, girTagBranch
+from .GirContract import girTagTensorLoads, girTagBranch, GIR_SINGLE_TILE_GUARD
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmABShareOneLoad, tdmFusePaired, tdmGroupPartner, \
                                 tdmSeparateABDescriptors, tdmWaveSeparated, \
                                 tdmSharedScaleSetOwner, tdmSetOwner, tdmSetGroup, \
@@ -11312,11 +11312,17 @@ class KernelWriterAssembly(KernelWriter):
               src1=hex(1), \
               comment="LoopCounter%s == 1 (PGR>=2, not Suppress: single-loop -> toPGR1)"%(loopChar) ))
           toPGR1 = Label.getFormatting(self.rapGetName("toPGR1"))
+          # Taken exactly when the prologue skipped its second load (same counter test).
+          singleTile = {GIR_SINGLE_TILE_GUARD: [1]}
+          severalTiles = {GIR_SINGLE_TILE_GUARD: [0]}
           if self._needsSingleLoopPGRSync(kernel):
             continueLabel = Label(self.labels.getUniqueNamePrefix("AfterSingleLoopPGRSync"), "")
-            module.add(SCBranchSCC0(
+            skipSync = SCBranchSCC0(
                 labelName=continueLabel.getLabelName(),
-                comment="more than 1 loop, skip single-loop PGR synchronization"))
+                comment="more than 1 loop, skip single-loop PGR synchronization")
+            girTagBranch(self, skipSync, continueLabel.getLabelName(),
+                         requires=severalTiles, fallthroughRequires=singleTile)
+            module.add(skipSync)
             module.add(self._wait(
                 kernel, tPA, tPB, 0, -1, -1,
                 "wait for single-loop PGR TDM loads"))
@@ -11328,7 +11334,8 @@ class KernelWriterAssembly(KernelWriter):
             module.add(continueLabel)
           else:
             skipToPGR1 = SCBranchSCC1(labelName=toPGR1, comment="PGR=2 but only 1 loop, toPGR1")
-            girTagBranch(self, skipToPGR1, toPGR1)
+            girTagBranch(self, skipToPGR1, toPGR1, requires=singleTile,
+                         fallthroughRequires=severalTiles)
             module.add(skipToPGR1)
         if kernel["PrefetchGlobalRead"] >= 3:
           # early exit 1 (2<=loopCounter<=PGR-1) to second NGLL (no need GR Inc)
@@ -23721,7 +23728,10 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       return self.a2aPrefetchSegment(kernel, tPA, tPB, idxPgr, skipPGRn)
     imod.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
-    imod.add(SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
+    skipLoad = SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr))
+    if kernel["PrefetchGlobalRead"] == 2 and idxPgr == 1:
+      girTagBranch(self, skipLoad, skipPGRn.getLabelName(), sets={GIR_SINGLE_TILE_GUARD: 1})
+    imod.add(skipLoad)
     return imod
 
   def closePrefetchGlobalRead2orMore(self, kernel, tensorParametersA, tensorParametersB, idxPgr):

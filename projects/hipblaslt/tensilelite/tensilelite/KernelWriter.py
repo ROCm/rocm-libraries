@@ -7946,7 +7946,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
       girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
-                                        self.girEdgeTargets) \
+                                        self.girEdges) \
         if self.girContractActive() else None
       if girContract is not None:
         stinky_module_options["EnableGirFramePipeline"] = True
@@ -8631,7 +8631,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.useGirFrame = girFrameApplies(kernel, self.states.version,
                                               self.states.numLDSBlk, self.states.dcpTokenGate)
     # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
-    self.girEdgeTargets = []
+    self.girEdges = []
 
     # NamedTuple is immutable
     class intermediateTPValues(NamedTuple):
