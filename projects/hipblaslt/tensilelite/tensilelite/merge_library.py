@@ -505,8 +505,10 @@ def copyClaimingSolutionUids(srcFile: str, outputFile: str, data: list | dict) -
     Each solution is claimed against the others in the same file. A unique
     non-zero UID is kept; a missing, zero, malformed, or duplicate UID is
     replaced. When nothing changes, the file is copied byte for byte.
-    Otherwise it is written the way merged files are written, so a legacy
-    list-format file comes out in dict format.
+    Otherwise it is written the way merged files are written: a legacy
+    list-format file comes out in dict format, ``normalizeDictLibraryLayout``
+    drops any ``Library`` block, and ``writeLogicYAML`` writes the
+    LibraryLogic layout.
 
     Args:
         srcFile: Incremental logic YAML with no matching base file.
@@ -537,6 +539,7 @@ def copyClaimingSolutionUids(srcFile: str, outputFile: str, data: list | dict) -
         shutil.copyfile(srcFile, outputFile)
         return 0
 
+    normalizeDictLibraryLayout(data)
     writeLogicYAML(outputFile, data)
     return numClaimed
 

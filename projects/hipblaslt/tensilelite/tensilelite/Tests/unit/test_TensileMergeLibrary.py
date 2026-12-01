@@ -1349,6 +1349,38 @@ class TestAvoidRegressions:
 
         assert (out_dir / "new_logic.yaml").read_bytes() == inc_path.read_bytes()
 
+    def test_incremental_only_file_with_library_block_is_normalized(
+        self, dict_logic: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """A rewritten copy gets the merged-file layout, without ``Library``.
+
+        Args:
+            dict_logic: Dict-format logic fixture.
+            tmp_path: Pytest temporary-directory fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the copy keeps ``Library`` or the wrong type.
+        """
+        orig_dir, inc_dir, out_dir = (tmp_path / d for d in ("orig", "inc", "out"))
+        orig_dir.mkdir()
+        inc_dir.mkdir()
+        logic = deepcopy(dict_logic)
+        logic["Library"] = {"distance": "Equality"}
+        logic["LibraryType"] = "GridBased"
+        for solution in logic["Solutions"]:
+            solution.pop("SolutionUID", None)
+        LibraryIO.writeLogicYAML(str(inc_dir / "new_logic.yaml"), logic)
+
+        avoidRegressions(str(orig_dir), str(inc_dir), str(out_dir), forceMerge=False)
+
+        copied = LibraryIO.readYAML(str(out_dir / "new_logic.yaml"))
+        assert "Library" not in copied
+        assert copied["LibraryType"] == "Equality"
+        assert all(s.get("SolutionUID") for s in copied["Solutions"])
+
     def test_incremental_only_list_file_is_written_as_dict_with_uids(
         self, list_logic: list[Any], tmp_path: Path
     ) -> None:
