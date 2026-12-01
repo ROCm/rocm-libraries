@@ -135,53 +135,14 @@ def builddir(pytestconfig, tmpdir_factory):
 @pytest.fixture(scope="session")
 def worker_gpu_id(worker_id):
     """
-    Computes the GPU token this xdist worker is pinned to via
-    HIP_VISIBLE_DEVICES, mirroring the modulo-wrapping logic in
-    assign_gpu_to_worker(). The returned token also doubles as a stable
-    per-physical-GPU key for worker_lock_path. Returns None when there is no
-    xdist worker, or when running under the FFM emulator (where each worker
-    gets its own emulator instance instead of sharing a physical GPU).
+    The GPU token this xdist worker is pinned to via HIP_VISIBLE_DEVICES (see
+    gpu_detection.pinned_gpu, which the GPU probe also uses). The token doubles as a
+    stable per-physical-GPU key for worker_lock_path. None when there is no xdist
+    worker, or under the FFM emulator (each worker gets its own emulator instance).
     """
-    if not worker_id or worker_id == "master":
-        return None
-    if os.environ.get("HSA_MODEL_MEMFILE"):
-        return None
+    from gpu_detection import pinned_gpu
 
-    import re
-    from tensilelite.ParallelExecution import detectAvailableGpus
-
-    match = re.search(r'\d+', worker_id)
-    if not match:
-        return None
-    worker_num = int(match.group())
-
-    # amd-smi (used by detectAvailableGpus) enumerates every physical GPU on
-    # the system via the driver layer, ignoring ROCR_VISIBLE_DEVICES/
-    # HIP_VISIBLE_DEVICES (HSA-runtime-level restrictions that scope what
-    # HIP/HSA applications may use). Honor an existing restriction instead of
-    # amd-smi's system-wide count so workers only wrap onto devices the caller
-    # actually allowed.
-    #
-    # ROCR and HIP live in different index spaces, so the pinned token is
-    # derived differently:
-    #   * HIP_VISIBLE_DEVICES values are the ids HIP ultimately consumes (into
-    #     the ROCR-filtered set, if ROCR is also set, otherwise the physical
-    #     set), so assign the selected id itself, not a bare ordinal.
-    #   * ROCR_VISIBLE_DEVICES filters at the HSA layer and HIP re-indexes the
-    #     survivors from 0, so the token is the 0-based ordinal into that set.
-    def _parse(var):
-        value = os.environ.get(var)
-        return [d.strip() for d in value.split(",") if d.strip()] if value else []
-
-    hip_devices = _parse("HIP_VISIBLE_DEVICES")
-    if hip_devices:
-        return hip_devices[worker_num % len(hip_devices)]
-
-    rocr_devices = _parse("ROCR_VISIBLE_DEVICES")
-    if rocr_devices:
-        return str(worker_num % len(rocr_devices))
-
-    return str(worker_num % detectAvailableGpus())
+    return pinned_gpu(worker_id)
 
 @pytest.fixture(scope="session")
 def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id):

@@ -21,7 +21,10 @@ the rules below fails there instead of quietly not running:
   ``def _on_950(): return gpu_is("gfx950")`` followed by a skip is caught.
 - At most one ``gpu`` mark per test across module, class, function and param, with arch
   strings only. ``-m "not gpu"`` deselects before ``conftest.py`` checks the marks at
-  setup, so without this a bad mark only shows up on a GPU lane.
+  setup, so without this a bad mark only shows up on a GPU lane. The count comes from
+  pytest's own collection of ``unit/`` (``test_collected_gpu_marks_are_well_formed``), so
+  inherited ``pytestmark``, aliases and ``getattr(pytest.mark, "gpu")`` are all seen; the
+  static check below keeps a quick count for the common spellings.
 - A test without a ``gpu`` mark does not call ``run_on_gpu`` or the HIP runtime, and
   its own body does not branch on the values above. On a pull request the CPU lanes run
   such a test without a GPU and TheRock's ``standard`` tier does not select it, so its
@@ -52,13 +55,18 @@ _HELPERS = _UNIT_DIR / "gpu_test_helpers.py"
 # from the hardware whether the test runs, which only its gpu mark should decide. Prefix
 # match for HAS_GFX950 etc.
 _PRODUCERS = {"GFX_TARGET", "HIP_AVAILABLE", "hip", "gpu_is", "detect_gpu_target",
-              "hip_available", "get_available_archs", "has_arch"}
+              "hip_available", "get_available_archs", "has_arch",
+              # tensilelite.GpuArch's detectors, and torch's device query.
+              "detect_gpu_arch", "detect_gpu_archs", "cuda"}
 _PRODUCER_PREFIXES = ("HAS_GFX", "ON_GFX", "IS_GFX")
 # Strings a test could check instead of asking HIP: the device nodes and the variables that
 # hide devices. Tools that list GPUs count only as the argument of ``which``: tests of the
 # detection code compare fake ``amd-smi`` commands.
-_PRODUCER_STRINGS = ("/dev/kfd", "/dev/dri", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+_PRODUCER_STRINGS = ("/dev/kfd", "/dev/dri", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+                     "TENSILE_GPU_TARGET")
 _GPU_TOOLS = ("rocminfo", "amd-smi", "rocm-smi", "amdgpu-arch")
+# Calls whose arguments name a tool to find or run.
+_RUNS_TOOL = {"which", "run", "check_output", "check_call", "call", "Popen", "getoutput"}
 # The conftest.py that turns gpu marks into skips, and this file. Every other file under
 # unit/ is checked: gpu_test_helpers.py, and the conftest.py files of its subdirectories.
 _EXEMPT = {_UNIT_DIR / "conftest.py", Path(__file__).resolve()}
@@ -111,9 +119,10 @@ def _referenced_names(expr, aliases, seen=None):
     names = set()
     for node in ast.walk(expr):
         if isinstance(node, ast.Call) and getattr(
-                node.func, "attr", getattr(node.func, "id", None)) == "which":
-            names |= {a.value for a in node.args
-                      if isinstance(a, ast.Constant) and a.value in _GPU_TOOLS}
+                node.func, "attr", getattr(node.func, "id", None)) in _RUNS_TOOL:
+            # which("rocminfo"), or subprocess.run(["rocminfo", ...]) and the like.
+            names |= {c.value for a in node.args for c in ast.walk(a)
+                      if isinstance(c, ast.Constant) and c.value in _GPU_TOOLS}
         if isinstance(node, ast.Name):
             names.add(node.id)
             if node.id not in seen:
@@ -434,6 +443,80 @@ def test_no_arch_skip_in_unit_tests():
         "Use @pytest.mark.gpu(\"gfxNNN\"), not a skip:\n  " + "\n  ".join(found))
 
 
+# Loaded into the nested collection by test_collected_gpu_marks_are_well_formed: applies the
+# same check conftest.py runs at setup to every collected test, and writes the failures.
+_COLLECTOR = """
+import json, os
+
+import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    from gpu_detection import check_gpu_marks
+
+    problems = []
+    for item in items:
+        try:
+            check_gpu_marks(item)
+        except pytest.UsageError as error:
+            problems.append(str(error))
+    with open(os.environ["GPU_MARK_REPORT"], "w") as report:
+        json.dump({"checked": len(items), "problems": problems}, report)
+"""
+
+
+def _collect_gpu_mark_problems(tmp_path, target, cwd):
+    """Collect ``target`` in a child pytest with ``_COLLECTOR`` loaded; return its report."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    plugin_dir = tmp_path / "collector"
+    plugin_dir.mkdir()
+    (plugin_dir / "gpu_mark_collector.py").write_text(_COLLECTOR)
+    report = tmp_path / "report.json"
+    path = [str(plugin_dir), str(_UNIT_DIR.parent), os.environ.get("PYTHONPATH")]
+    env = dict(os.environ, GPU_MARK_REPORT=str(report),
+               PYTHONPATH=os.pathsep.join(filter(None, path)),
+               # Collection must not ask HIP for the device; any target will do.
+               TENSILE_GPU_TARGET="gfx942")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+         "-p", "no:xdist", "-p", "gpu_mark_collector", "--continue-on-collection-errors",
+         str(target)],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=600, check=False)
+    assert report.is_file(), f"the nested collection wrote no report:\n{result.stdout[-2000:]}"
+    return json.loads(report.read_text())
+
+
+def test_collected_gpu_marks_are_well_formed(tmp_path):
+    """Every unit test's gpu marks pass ``check_gpu_marks``, as pytest itself collects them."""
+    data = _collect_gpu_mark_problems(tmp_path, _UNIT_DIR, _UNIT_DIR.parents[2])
+    assert data["checked"] > 1000, f"collected only {data['checked']} tests"
+    assert not data["problems"], "\n  ".join(["gpu mark problems:"] + data["problems"])
+
+
+def test_collection_check_sees_what_the_static_check_misses(tmp_path):
+    """The four stackings from review that the static count missed, each a setup error."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "test_stacked.py").write_text(
+        "import pytest\n"
+        "class Base:\n    pytestmark = pytest.mark.gpu('gfx942')\n"
+        "@pytest.mark.gpu('gfx950')\nclass TestSubclass(Base):\n    def test_a(self): pass\n"
+        "class TestMethod(Base):\n    @pytest.mark.gpu('gfx950')\n    def test_b(self): pass\n"
+        "_PARAM_MARKS = [pytest.mark.gpu('gfx950')]\n_FUNCTION_MARK = pytest.mark.gpu('gfx942')\n"
+        "@_FUNCTION_MARK\n@pytest.mark.parametrize('x', [pytest.param(1, marks=_PARAM_MARKS)])\n"
+        "def test_c(x): pass\n"
+        "@getattr(pytest.mark, 'gpu')('gfx950')\n@pytest.mark.gpu('gfx942')\n"
+        "def test_d(): pass\n")
+    data = _collect_gpu_mark_problems(tmp_path, scratch, scratch)
+    flagged = {problem.split("::")[-1].split(":")[0] for problem in data["problems"]}
+    assert flagged == {"test_a", "test_b", "test_c[1]", "test_d"}, data["problems"]
+
+
 def test_gpu_marks_are_well_formed():
     aliases = _helper_mark_aliases()
     found = [hit for path in _unit_test_files()
@@ -487,11 +570,23 @@ def test_gpu_marks_are_well_formed():
     "@pytest.mark.xfail(not gpu_is('gfx950'), run=False, reason='x')\ndef test_a(): pass\n",
     "import pytest\nfrom other_helpers import ON_GFX950\n"
     "@pytest.mark.skipif(not ON_GFX950, reason='x')\ndef test_a(): pass\n",
+    # The four probes from review that got past the guard.
+    "import os, pytest\n"
+    "@pytest.mark.skipif(os.environ.get('TENSILE_GPU_TARGET') != 'gfx950', reason='x')\n"
+    "def test_a(): pass\n",
+    "import subprocess, pytest\n"
+    "def test_a():\n    if 'gfx950' not in subprocess.check_output(['rocminfo'], text=True):\n"
+    "        pytest.skip('x')\n",
+    "import pytest\nfrom tensilelite.GpuArch import detect_gpu_arch\n"
+    "@pytest.mark.skipif(detect_gpu_arch() != 'gfx950', reason='x')\ndef test_a(): pass\n",
+    "import pytest, torch\n"
+    "@pytest.mark.skipif(not torch.cuda.is_available(), reason='x')\ndef test_a(): pass\n",
 ], ids=["aliased-gpu_is", "from-pytest-skip", "importorskip-hip", "if-not-hip",
         "GFX_TARGET", "detect_gpu_target", "local-alias", "skip-in-else", "early-return",
         "continue-in-arch-loop", "string-condition", "try-import-hip", "flag-set-in-module-try",
         "helper-predicate", "dev-kfd", "which-rocminfo", "unittest-skipIf", "skipTest",
-        "xfail-run-false", "ON_GFX-flag"])
+        "xfail-run-false", "ON_GFX-flag", "TENSILE_GPU_TARGET", "subprocess-rocminfo",
+        "GpuArch-detect", "torch-cuda"])
 def test_arch_skips_are_found(source):
     assert arch_skips(source)
 
@@ -515,7 +610,7 @@ _FAKE_DETECTION = (
     # A helper may choose a code path by arch; only a test returning early is a gate.
     "from gpu_detection import gpu_is\ndef _pick():\n    if gpu_is('gfx950'):\n        return 1\n"
     "    return 2\ndef test_a():\n    assert _pick() in (1, 2)\n",
-    # A tool name is a producer only as the argument of ``which``.
+    # A tool name is a producer only as an argument of ``which`` or a subprocess call.
     "def test_a():\n    def fake(cmd):\n        if cmd[0] == 'amd-smi':\n            return 1\n"
     "    assert fake(['amd-smi']) == 1\n",
     _FAKE_DETECTION,
@@ -622,3 +717,83 @@ def test_check_gpu_marks_accepts(item):
 def test_check_gpu_marks_rejects(item, message):
     with pytest.raises(pytest.UsageError, match=message):
         check_gpu_marks(item)
+
+
+class _Probe:
+    """Stand-in for the probe's child process: records its env, returns canned output."""
+
+    def __init__(self, stdout, returncode=0):
+        self.stdout, self.returncode, self.env = stdout, returncode, None
+
+    def __call__(self, cmd, **kwargs):
+        import types
+
+        self.env = kwargs.get("env")
+        return types.SimpleNamespace(stdout=self.stdout, stderr="", returncode=self.returncode)
+
+
+@pytest.fixture
+def probe(monkeypatch):
+    """detect_gpu_target with hip-python present and the child process replaced."""
+    import gpu_detection
+
+    monkeypatch.delenv("TENSILE_GPU_TARGET", raising=False)
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    monkeypatch.setattr(gpu_detection, "_hip", lambda: object())
+    gpu_detection.detect_gpu_target.cache_clear()
+
+    def run(stdout, returncode=0):
+        fake = _Probe(stdout, returncode)
+        monkeypatch.setattr(gpu_detection.subprocess, "run", fake)
+        gpu_detection.detect_gpu_target.cache_clear()
+        return gpu_detection.detect_gpu_target(), fake
+
+    yield run
+    gpu_detection.detect_gpu_target.cache_clear()
+
+
+@pytest.mark.parametrize("stdout, returncode, expected", [
+    ("GPU_ARCH=gfx942:sramecc+:xnack-\n", 0, "gfx942"),
+    ("GPU_ARCH=gfx1250-strict\n", 0, "gfx1250-strict"),
+    # A sitecustomize banner before the answer is ignored.
+    ("site banner\nGPU_ARCH=gfx950\n", 0, "gfx950"),
+    # A sanitizer's exit-time report after a valid answer is not a HIP error.
+    ("GPU_ARCH=gfx942\n", 1, "gfx942"),
+    # No answer and exit 0: the probe found no device.
+    ("site banner\n", 0, None),
+    ("", 0, None),
+], ids=["features", "stepping", "banner", "exit-after-answer", "banner-only", "no-device"])
+def test_probe_reads_only_its_answer_line(probe, stdout, returncode, expected):
+    assert probe(stdout, returncode)[0] == expected
+
+
+@pytest.mark.parametrize("stdout, returncode", [
+    ("", 1),  # a HIP error or crash with no answer
+    ("GPU_ARCH=banner\n", 0),  # an answer that is not an arch
+], ids=["error-without-answer", "not-an-arch"])
+def test_probe_fails_loudly(probe, stdout, returncode):
+    with pytest.raises(RuntimeError):
+        probe(stdout, returncode)
+
+
+def test_probe_sees_the_workers_pinned_gpu(probe, monkeypatch):
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw2")
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "4,5,6")
+    _, fake = probe("GPU_ARCH=gfx942\n")
+    assert fake.env["HIP_VISIBLE_DEVICES"] == "6"
+
+
+@pytest.mark.parametrize("worker, environ, expected", [
+    ("gw5", {"HIP_VISIBLE_DEVICES": "2,3"}, "3"),  # HIP ids are kept as ids
+    ("gw5", {"ROCR_VISIBLE_DEVICES": "2,3"}, "1"),  # ROCR survivors are re-indexed from 0
+    ("master", {"HIP_VISIBLE_DEVICES": "2,3"}, None),
+    ("gw1", {"HSA_MODEL_MEMFILE": "/tmp/m", "HIP_VISIBLE_DEVICES": "2,3"}, None),
+], ids=["hip-ids", "rocr-ordinals", "controller", "emulator"])
+def test_pinned_gpu(monkeypatch, worker, environ, expected):
+    from gpu_detection import pinned_gpu
+
+    for var in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HSA_MODEL_MEMFILE"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in environ.items():
+        monkeypatch.setenv(var, value)
+    assert pinned_gpu(worker) == expected
