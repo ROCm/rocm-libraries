@@ -51,8 +51,6 @@ inline constexpr const char* kSkipList[] = {
 
     // ---- known kernel defects ---------------------------------------------------
     "Audio_Arithmetic/ToDecibelsTest.Correctness/HIP_*_ref2",
-    // Intermittent race (missing barrier), can hit any HIP case.
-    "Audio_Statistical/NonSilentRegionDetectionTest.Correctness/HIP_*",
     "Audio_Spectrogram/SpectrogramTest.Correctness/HIP_*_NFT_*",
     "Image_Color/ColorCastTest.Correctness/*",
     "Image_Color/ColorJitterTest.Correctness/HOST_*_PLN1_*",
