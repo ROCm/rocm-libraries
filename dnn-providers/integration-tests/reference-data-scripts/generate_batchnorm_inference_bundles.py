@@ -340,7 +340,7 @@ def _quick():
     S = P.shape_S
     for r in P.RANKS:
         for lay, dt in P.PAIRS:
-            yield S("S1", r, xl=lay, xt=dt, add=("F7", "F13"))
+            yield S("S1", r, xl=lay, xt=dt, add=("F1", "F6", "F7", "F13"))
     for r in P.RANKS:
         yield S("S1", r, xl="cf", xt="half", yt="float")
         yield S("S1", r, xl="cl", xt="bfloat16", yt="float")
@@ -348,7 +348,7 @@ def _quick():
     yield S("S1", 2, np="np_row")
     for r in P.RANKS:
         for lay, dt in P.PAIRS:
-            yield S("S1", r, topo="relu", xl=lay, xt=dt, add=("F7", "F13"))
+            yield S("S1", r, topo="relu", xl=lay, xt=dt, add=("F1", "F6", "F7", "F13"))
     for ri, r in enumerate(P.RANKS):
         for k, act in enumerate(P.CLIPS):
             lay, dt = pair(ri * len(P.CLIPS) + k)
