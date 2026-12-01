@@ -102,6 +102,7 @@ def library_record(derived):
         "debugKernel": solution.debugKernel,
         "libraryLogicIndex": solution.libraryLogicIndex,
         "index": index,
+        "solutionUid": solution.solutionUid,
         "ideals": {int(key): float(value) for key, value in solution.ideals.items()},
         "linearModel": _linear_model(solution.linearModel),
     }
@@ -398,6 +399,33 @@ def test_record_holds_every_solution_state_key():
     # The predicate trees are compared through <name>.predicates.yaml.
     trees = {"problemPredicate", "taskPredicate", "hardwarePredicate"}
     assert {renamed.get(key, key) for key in Solution.StateKeys} == set(record) | trees
+
+
+@pytest.mark.parametrize(
+    "stored, uid",
+    [
+        ("0uR2wCMAxx2r", 366142972527246757),
+        ("0UR2wCMAxx2r", 366142972527246757),
+        ("0uLygHa16AHYF", (1 << 64) - 1),
+    ],
+)
+def test_state_holds_the_stored_solution_uid(stored: str, uid: int) -> None:
+    """The library metadata carries the UID the logic YAML stores, not a new one.
+
+    Args:
+        stored: The SolutionUID text of the state.
+        uid: The value it decodes to.
+    """
+    derived = derived_state("gfx950-plain")
+    derived["SolutionUID"] = stored
+    assert state(_built(derived))["solutionUid"] == uid
+
+
+def test_state_draws_a_solution_uid_when_none_is_stored() -> None:
+    """A state without a SolutionUID gets a new, non-zero one."""
+    derived = derived_state("gfx950-plain")
+    del derived["SolutionUID"]
+    assert state(_built(derived))["solutionUid"] != 0
 
 
 @pytest.mark.parametrize(
