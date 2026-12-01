@@ -581,6 +581,55 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
         f32 = list(aj._fwd_jobs("gfx950", "fp32", 64, "mma", target, geometries=f32_geo))
         self.assertFalse(any(j.identity.tf32_global_presplit_b for j in f32))
 
+    def test_aot_twins_wide_default(self):
+        from rocke.core.arch import ArchTarget
+
+        from kernels.conv import aot_jobs as aj
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        target = ArchTarget.from_gfx("gfx950")
+        atom = target.mma.select_largest_k(
+            family="mma", a_dtype="tf32", b_dtype="tf32", c_dtype="fp32", m=32, n=32
+        )
+        geo = [(256, 256, 32, 4, 4, 32, "mem", "default", atom)]
+        jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
+        plain = [
+            j.identity
+            for j in jobs
+            if not j.identity.tf32_global_presplit_b
+            and not j.identity.prefetch_global_regs
+            and not j.identity.async_dma
+            and not j.identity.unroll_k
+            and j.identity.vector_size_a == 4
+        ]
+        self.assertTrue(plain)
+        want = {replace(i, tf32_global_presplit_b=True) for i in plain} | {
+            replace(i, tf32_global_presplit_b=True, prefetch_global_regs=True)
+            for i in plain
+        }
+        # The 256 x 256 tiles have no cshuffle form: the default-epilogue
+        # plain-loop kernels get the filter pre-split twins of the plain and
+        # the register-prefetch loop, and no other variant.
+        twins = {j.identity for j in jobs if j.identity not in set(plain)}
+        twins -= {
+            j.identity
+            for j in jobs
+            if j.identity.async_dma
+            or j.identity.unroll_k
+            or j.identity.vector_size_a != 4
+        }
+        self.assertEqual(twins, want)
+        for job in [j for j in jobs if j.identity in want][:4]:
+            self.assertIn("-gpsb-", job.identity.label())
+            self.assertEqual(KernelIdentity.from_label(job.identity.label()), job.identity)
+            self.assertEqual(aj.job_for_identity(job.identity), job)
+        # A narrower default-epilogue tile keeps no twins.
+        narrow = [(128, 128, 32, 2, 2, 32, "mem", "default", atom)]
+        jobs = list(
+            aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=narrow)
+        )
+        self.assertFalse(any(j.identity.tf32_global_presplit_b for j in jobs))
+
     def test_rejections(self):
         for kw, needle in (
             ({"data": ConvDataSpec("fp32", "fp32", "fp32"), "warp_tile_k": 4}, "TF32"),

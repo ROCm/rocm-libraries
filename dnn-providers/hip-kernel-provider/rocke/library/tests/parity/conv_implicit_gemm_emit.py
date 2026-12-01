@@ -624,7 +624,7 @@ def _spec_raw(idx: int):
         return _pgr_spec(idx)
     if 106 <= idx <= 112:
         return _ukd_spec(idx)
-    if 113 <= idx <= 121:
+    if 113 <= idx <= 122:
         return _gps_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1098,6 +1098,8 @@ def _ukd_spec(idx: int):
 #  119: config 94 (lds_k_pad=4, not pre-split), A: rejected by both engines
 #  120: config 86 (fp32), B: rejected by both engines
 #  121: config 54 with 2-wide loads, A and B: the one-word unpack
+#  122: config 55 (TF32 32x32x16, compv4/default) with the register-prefetch
+#       loop, B only: the default-epilogue twin of the wide tiles
 
 
 def _gps_spec(idx: int):
@@ -1111,14 +1113,17 @@ def _gps_spec(idx: int):
         119: (_tf32_presplit_spec, 94),
         120: (_fp32_k_pack_spec, 86),
         121: (_tf32_spec, 54),
+        122: (_tf32_spec, 55),
     }[idx]
     spec, arch = make(base)
     if idx == 121:
         spec = replace(spec, vector_size_a=2, vector_size_b=2)
+    if idx == 122:
+        spec = replace(spec, prefetch_global_regs=True)
     return (
         replace(
             spec,
-            tf32_global_presplit_a=idx not in (115, 118, 120),
+            tf32_global_presplit_a=idx not in (115, 118, 120, 122),
             tf32_global_presplit_b=idx not in (116, 119),
         ),
         arch,

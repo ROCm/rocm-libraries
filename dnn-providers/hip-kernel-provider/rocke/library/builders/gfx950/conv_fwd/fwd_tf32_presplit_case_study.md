@@ -184,6 +184,14 @@ unchanged, so the result is bit-for-bit the in-kernel split's.
   variant, split-K included). The spec and identity still take both.
 - On the smallest layers the extra launch is visible; the ranking keeps the
   plain kernel there.
+- The 256 x 256 tiles have no cshuffle form (the C tile does not fit the
+  LDS), so their default-epilogue kernels had no twins at all. A full-cache
+  sweep of the large 3x3 layers (256 channels) found them competitive there
+  with the pre-split filter, and their filter pre-split twins (plain and
+  register-prefetch loop, `_fwd_wide_default`) beat the 128-wide cshuffle
+  tiles on the largest layers, where the tile count fills the GPU evenly;
+  elsewhere the ranking keeps the narrower tiles. Parity config 122 covers
+  the default epilogue with the register-prefetch loop and a pre-split filter.
 
 ## The reference library's TF32 forward kernel
 

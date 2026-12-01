@@ -1284,6 +1284,34 @@ def _fwd_gps_twins(variants: List[dict]) -> List[dict]:
     return [dict(v, **t) for v in variants for t in _FWD_GPS_TWINS]
 
 
+def _fwd_wide_default(
+    mma_family: str,
+    dtype_a: str,
+    epilogue: str,
+    vec_ab: int,
+    unroll_k: bool,
+    tile: Tuple[int, int, int],
+    arch: str,
+) -> bool:
+    """Whether a forward kernel is a plain-loop TF32 256 x 256 default-epilogue
+    kernel that gets the filter pre-split twins (with and without the
+    register-prefetch loop).
+
+    The 256 x 256 tiles have no cshuffle form (its C tile does not fit the
+    LDS), so :func:`_fwd_store_variants` built no twins for them; on the
+    largest 3x3 layers their pre-split twins beat the 128-wide cshuffle tiles.
+    """
+    tile_m, tile_n, _ = tile
+    return (
+        mma_family == "mma"
+        and _fwd_gps(arch, dtype_a)
+        and epilogue == "default"
+        and vec_ab == 4
+        and not unroll_k
+        and tile_m * tile_n == 256 * 256
+    )
+
+
 def _fwd_store_variants(
     mma_family: str,
     dtype_a: str,
@@ -1303,9 +1331,15 @@ def _fwd_store_variants(
     with large fp32 outputs and is not built where it cannot apply. On TF32
     the register-prefetch loop is also built next to the ``unroll_k`` kernels
     of the wide 32-deep tiles (``_fwd_pgr_unroll``): the overlapped loop that
-    splits the next tile under the current tile's MFMAs.
+    splits the next tile under the current tile's MFMAs. The TF32 256 x 256
+    default-epilogue kernels get only the filter pre-split twins of the plain
+    and the register-prefetch loop (:func:`_fwd_wide_default`).
     """
-    if async_dma or not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
+    if async_dma:
+        return []
+    if _fwd_wide_default(mma_family, dtype_a, epilogue, vec_ab, unroll_k, tile, arch):
+        return _fwd_gps_twins([{}, dict(prefetch_global_regs=True)])
+    if not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
         return []
     out = []
     pgr = not unroll_k or _fwd_pgr_unroll(dtype_a, tile)
