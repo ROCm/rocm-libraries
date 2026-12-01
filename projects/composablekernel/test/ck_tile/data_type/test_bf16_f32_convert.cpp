@@ -250,12 +250,12 @@ TEST(Bf16F32Convert, ConvertFloatToBf16Pairs_InfInputs)
 
             if(std::isinf(big_f))
             {
-                // When big is ±inf, small must be 0 so big+small is ±inf, not NaN.
+                // When big is +/-inf, small must be 0 so big+small is +/-inf, not NaN.
                 EXPECT_EQ(small_f, 0.0f) << "input=" << host_in[i] << " big=" << big_f
                                          << ": small should be 0 when big is inf, got " << small_f;
                 float reconstructed = big_f + small_f;
                 EXPECT_TRUE(std::isinf(reconstructed))
-                    << "input=" << host_in[i] << ": big+small should be ±inf, got "
+                    << "input=" << host_in[i] << ": big+small should be +/-inf, got "
                     << reconstructed;
             }
         }
