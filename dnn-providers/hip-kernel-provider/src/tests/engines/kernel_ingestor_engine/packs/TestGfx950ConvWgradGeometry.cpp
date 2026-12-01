@@ -133,6 +133,38 @@ TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
     }
 }
 
+TEST(TestGfx950ConvWgradGeometry, DisablingThe16BitAtomicRefusesOnlySingleStageSplitK)
+{
+    size_t refused = 0;
+    size_t twoStageKept = 0;
+    for(const auto& row : vectors::servedMatrix())
+    {
+        const auto problem = catalog::toProblem(row.problem);
+        const auto geometry = wgrad::deriveGeometry(problem);
+        if(!geometry)
+        {
+            continue;
+        }
+        for(const auto& entry : catalog::catalog(row.dtype))
+        {
+            if(entry.isHelper() || !entry.instance->implicit)
+            {
+                continue;
+            }
+            const auto& instance = *entry.instance->implicit;
+            const bool admitted = wgrad::implicitAdmits(problem, *geometry, instance, true);
+            const bool atomicSplit = instance.splitK > 1 && !instance.twoStage;
+            EXPECT_EQ(wgrad::implicitAdmits(problem, *geometry, instance, false),
+                      admitted && !atomicSplit)
+                << entry.text("instance_id") << " on " << describe(problem) << " " << row.dtype;
+            refused += (admitted && atomicSplit) ? 1 : 0;
+            twoStageKept += (admitted && instance.twoStage) ? 1 : 0;
+        }
+    }
+    EXPECT_GT(refused, 0U) << "no single-stage split-K instance served a golden problem";
+    EXPECT_GT(twoStageKept, 0U) << "no two-stage instance served a golden problem";
+}
+
 TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
 {
     const auto& implicit = catalog::firstEntry(

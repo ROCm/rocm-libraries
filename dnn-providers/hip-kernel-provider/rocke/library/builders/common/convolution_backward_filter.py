@@ -1513,7 +1513,10 @@ def gfx950_conv_wgrad_aot_split_k(
 
 
 def _implicit_plan(
-    spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
+    spec: Gfx950ConvWgradAotSpec,
+    problem: Gfx950ConvWgradProblem,
+    *,
+    allow_16bit_atomic_split_k: bool = True,
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
     """rocKE's offer for an implicit-GEMM wgrad binary
     (``identity_supports_problem``) plus the launch bounds the 32-bit launch
@@ -1522,6 +1525,10 @@ def _implicit_plan(
     (:func:`_implicit_two_stage_plan`)."""
     from kernels.conv.kernel_identity import identity_supports_problem
 
+    if not allow_16bit_atomic_split_k and spec.split_k > 1 and not spec.two_stage:
+        # Every catalog dtype is fp16 or bf16, so a single-stage split-K
+        # instance always reduces through the packed 16-bit atomic.
+        return None, "16-bit atomic split-K disabled"
     identity = spec.to_identity()
     p = problem.to_problem()
     ok, why = identity_supports_problem(identity, p, llvm_flavor=identity.llvm_flavor)
@@ -1760,7 +1767,10 @@ def _direct_plan(
 
 
 def gfx950_conv_wgrad_aot_plan(
-    spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
+    spec: Gfx950ConvWgradAotSpec,
+    problem: Gfx950ConvWgradProblem,
+    *,
+    allow_16bit_atomic_split_k: bool = True,
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
     """The launch of instance ``spec`` on ``problem``, or ``(None, why)`` when
     the instance does not compute it.
@@ -1773,6 +1783,10 @@ def gfx950_conv_wgrad_aot_plan(
     plans a real Stage 1 + Stage 2 launch (:func:`_implicit_two_stage_plan`);
     every other instance that ``supports_gfx950_conv_wgrad_aot`` accepts
     either plans here or is refused with a reason naming rocKE's own rule.
+
+    ``allow_16bit_atomic_split_k=False`` refuses the single-stage split-K
+    instances (packed 16-bit atomic into dW), as the provider does under
+    ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``; the two-stage ones still split.
     """
     error = _problem_error(problem)
     if error:
@@ -1784,7 +1798,9 @@ def gfx950_conv_wgrad_aot_plan(
     try:
         if spec.is_direct:
             return _direct_plan(spec, problem)
-        return _implicit_plan(spec, problem)
+        return _implicit_plan(
+            spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
+        )
     except (AssertionError, KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 

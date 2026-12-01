@@ -465,17 +465,24 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-/// taps/reduceWsReplicas the plan's helper steps need, read off the matched instance (0 when
-/// it is not folded / not two-stage -- those steps never occur then).
-std::pair<int64_t, int64_t> helperExtras(const wgrad::AotInstance& instance)
+/// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
+/// not folded / not two-stage -- those steps never occur then). The per-channel families'
+/// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
+/// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
+/// matcher and prepare must both read it here: a fold helper of the wrong tap count (the
+/// pack also carries the depthwise KH*KW one) launches and sums the partitions misaligned.
+std::pair<int64_t, int64_t> helperExtras(const wgrad::Problem& problem,
+                                         const wgrad::AotInstance& instance)
 {
     int64_t taps = 0;
     if(instance.direct && instance.isFolded())
     {
-        const auto perChannel = wgrad::isPerChannelFold(instance.direct->variant);
-        taps = perChannel ? instance.direct->filterH * instance.direct->filterW // cpg folded in
-                                                                                // by the caller
-                          : instance.direct->filterH * instance.direct->filterW;
+        taps = instance.direct->filterH * instance.direct->filterW;
+        if(wgrad::isPerChannelFold(instance.direct->variant))
+        {
+            const auto geometry = wgrad::deriveGeometry(problem);
+            taps = geometry ? taps * geometry->cpg : 0;
+        }
     }
     const auto reduceWsReplicas
         = instance.implicit ? (instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
@@ -499,22 +506,7 @@ std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched, const Ke
     {
         return std::nullopt;
     }
-    // Fold taps: the per-channel families' real tap count needs the live problem's cpg,
-    // which directPlan already folded into the workspace sizing -- recomputed here only to
-    // find the right helper kernel, from the SAME filterH/filterW/cpg directPlan read.
-    int64_t taps = 0;
-    if(prepared.instance->direct && prepared.instance->isFolded())
-    {
-        const auto geometry = wgrad::deriveGeometry(matched.problem);
-        const auto perChannel = wgrad::isPerChannelFold(prepared.instance->direct->variant);
-        taps = geometry
-                   ? (perChannel ? geometry->cpg * prepared.instance->direct->filterH
-                                       * prepared.instance->direct->filterW
-                                 : prepared.instance->direct->filterH
-                                       * prepared.instance->direct->filterW)
-                   : 0;
-    }
-    const auto [_, reduceWsReplicas] = helperExtras(*prepared.instance);
+    const auto [taps, reduceWsReplicas] = helperExtras(matched.problem, *prepared.instance);
     for(const auto& step : plan->steps)
     {
         if(step.kernel != wgrad::PlanKernel::SELF
@@ -771,7 +763,7 @@ public:
         requireBindings(bound, matched->binding);
         AotPrepared scratch;
         const auto& prepared = preparedOf(kernel, scratch);
-        const auto [taps, reduceWsReplicas] = helperExtras(*prepared.instance);
+        const auto [taps, reduceWsReplicas] = helperExtras(matched->problem, *prepared.instance);
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
