@@ -1194,6 +1194,13 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/tools/test_make_pyenv.py",
     ),
+    _SOURCE_CHECKOUT.waiting(
+        "platform/tests/portable_ir/test_portable_ir.py",
+        "it carries the integration marker, which the installed entries deselect "
+        "with -m 'not integration'; run_all.py runs it",
+        _PLATFORM,
+        node="test_parity_matrix",
+    ),
     *_waiting(
         _SOURCE_CHECKOUT,
         "every test carries the integration marker (pytestmark), which the installed "
@@ -1210,6 +1217,7 @@ PENDING: tuple[PendingTest, ...] = (
         "runs them",
         _PLATFORM,
         "platform/python/rocke/portable_ir/tests/test_freshness.py",
+        "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_dtypes.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_issuable_pairs.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_issue.py",

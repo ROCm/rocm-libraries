@@ -26,6 +26,7 @@ from rocke.portable_ir.src.recording_builder import (
     RecordingIRBuilder,
     kernel_to_recipe,
 )
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 
 # --------------------------------------------------------------------------
@@ -666,7 +667,12 @@ class TestRecordCoverage(unittest.TestCase):
         from rocke.portable_ir.drivers import record_coverage
 
         if not record_coverage._PARITY_DIRS:
-            self.skipTest("parity emitter dirs not present")
+            skip_until(
+                SOURCE_TREE,
+                reason="needs the parity emitters of a source tree "
+                "(platform/tests/instances/parity), which the installed test "
+                "tree omits",
+            )
         paths = sorted(
             os.path.join(d, f)
             for d in record_coverage._PARITY_DIRS
