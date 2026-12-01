@@ -395,6 +395,7 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         # forward TF32 global pre-split operands, off
         del fields["tf32_global_presplit_a"], fields["tf32_global_presplit_b"]
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
+        del fields["zero_flag"]  # in-kernel dW / dX clear, off
         legacy = hashlib.sha1(
             json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
