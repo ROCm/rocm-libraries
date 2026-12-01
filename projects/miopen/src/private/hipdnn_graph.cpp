@@ -19,6 +19,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -96,6 +97,28 @@ std::unordered_map<miopenHandle_t, std::unique_ptr<HandleState>>& HandleMap()
 {
     static std::unordered_map<miopenHandle_t, std::unique_ptr<HandleState>> handles;
     return handles;
+}
+
+std::mutex& HandleDeviceMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+// The device current when each handle was created through the miopenCreate stubs.
+std::unordered_map<miopenHandle_t, int>& HandleDevices()
+{
+    static std::unordered_map<miopenHandle_t, int> devices;
+    return devices;
+}
+
+std::optional<int> RecordedHandleDevice(miopenHandle_t handle)
+{
+    const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
+    const auto found = HandleDevices().find(handle);
+    if(found == HandleDevices().end())
+        return std::nullopt;
+    return found->second;
 }
 
 class ScopedDevice
@@ -444,13 +467,19 @@ miopenStatus_t RunCachedGraph(miopenHandle_t handle,
         return RecordFailure(miopenStatusInternalError,
                              "could not read the MIOpen handle's stream");
 
-    // MIOpen makes the handle's device current before each launch. Doing the same
-    // here puts the workspace, event and hipDNN handle on that device. A null
-    // stream reports the current device, so a handle on the null stream runs on
-    // whichever device the caller has current.
-    hipDevice_t device = 0;
+    // MIOpen makes the handle's creation device current before each launch; do the same so
+    // the workspace, event and hipDNN handle land on it. The stream cannot say which device
+    // that is, because a null stream reports the current one. A handle made without the
+    // miopenCreate stubs has no record, so its stream decides.
+    int device = 0;
+    if(const auto recorded = RecordedHandleDevice(handle))
+        device = *recorded;
+    else if(hipStreamGetDevice(stream, &device) != hipSuccess)
+        return RecordFailure(miopenStatusInternalError,
+                             "could not find the MIOpen handle's device");
+
     ScopedDevice scopedDevice;
-    if(hipStreamGetDevice(stream, &device) != hipSuccess || !scopedDevice.Set(device))
+    if(!scopedDevice.Set(device))
         return RecordFailure(miopenStatusInternalError,
                              "could not make the MIOpen handle's device current");
 
@@ -486,6 +515,22 @@ bool IsAvailable()
     return available;
 }
 
+void RecordHandleDevice(miopenHandle_t handle) noexcept
+{
+    int device = 0;
+    if(hipGetDevice(&device) != hipSuccess)
+        return;
+    try
+    {
+        const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
+        HandleDevices().insert_or_assign(handle, device);
+    }
+    catch(...)
+    {
+        // miopenCreate must still succeed. The handle then falls back to its stream's device.
+    }
+}
+
 void ReleaseHandle(miopenHandle_t handle) noexcept
 {
     try
@@ -493,6 +538,11 @@ void ReleaseHandle(miopenHandle_t handle) noexcept
         {
             const std::lock_guard<std::mutex> lock(PlanMutex());
             PlanCache().EraseIf([handle](const PlanKey& key) { return key.handle == handle; });
+        }
+
+        {
+            const std::lock_guard<std::mutex> lock(HandleDeviceMutex());
+            HandleDevices().erase(handle);
         }
 
         EraseDestroyingOutsideLock(HandleMap(), HandleMapMutex(), handle);
