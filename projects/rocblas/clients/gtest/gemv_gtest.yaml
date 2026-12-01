@@ -605,7 +605,7 @@ Tests:
   transA: [ N, T, C ]
   alpha_beta: *alpha_beta_range_small
   pointer_mode_host: false
-  atomics_mode: 1 # the double buffered kernels need atomics
+  atomics_mode: [0, 1] # the double buffered kernels need atomics
   function:
     - gemv_batched: *single_precision
     - gemv_strided_batched: *single_precision

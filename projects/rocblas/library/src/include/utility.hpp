@@ -189,6 +189,7 @@ __forceinline__ __device__ __host__ T*
 // memory for every batch, and their reductions end without a barrier. Call this at the top of
 // the batch loop so that no thread writes shared memory for the next batch while other threads
 // of the block are still reading it for the previous one. The first batch needs no barrier.
+// The loop must start at batch = blockIdx.z.
 __forceinline__ __device__ void rocblas_batch_loop_barrier(uint32_t batch)
 {
     if(batch != blockIdx.z)

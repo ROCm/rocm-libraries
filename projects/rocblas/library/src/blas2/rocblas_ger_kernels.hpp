@@ -55,7 +55,8 @@ rocblas_ger_kernel(rocblas_int    m,
                    rocblas_int    batch_count)
 {
     // xdata alternates between two buffers from one batch to the next, so row 0 can store the
-    // next batch's x while the other rows are still reading the current one.
+    // next batch's x while the other rows are still reading the current one. This avoids the
+    // extra barrier of the rocblas_batch_loop_barrier pattern used by the other batch loops.
     __shared__ T xdata[2][DIM_X];
     __shared__ T ydata[DIM_Y * WIN];
 
