@@ -269,6 +269,12 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         if(!out.accepted)
         {
             out.declineReason = "the GPU reference does not support this graph";
+            out.declineStage = CaseOutcome::DeclineStage::Ranking;
+            return out;
+        }
+        if(s.options.probe != ProbeStage::None)
+        {
+            out.probed = true;
             return out;
         }
     }
@@ -279,12 +285,20 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             out.declineReason = "engine not in the ranked list ("
                                 + std::to_string(session.engines.rankedIds.size())
                                 + " ranked engine(s))";
+            out.declineStage = CaseOutcome::DeclineStage::Ranking;
+            return out;
+        }
+        if(s.options.probe == ProbeStage::Ranking)
+        {
+            out.accepted = true;
+            out.probed = true;
             return out;
         }
         const itb::EngineOpResult plans = s.runner.buildPlans(session, s.engine);
         if(plans.declined)
         {
             out.declineReason = "plan build: " + plans.message;
+            out.declineStage = CaseOutcome::DeclineStage::PlanBuild;
             return out;
         }
         out.accepted = true;
@@ -292,6 +306,11 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         {
             out.engineErrored = true;
             out.engineError = "plan build: " + plans.message;
+            return out;
+        }
+        if(s.options.probe == ProbeStage::Plan)
+        {
+            out.probed = true;
             return out;
         }
     }
@@ -414,7 +433,7 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             if(result.declined)
             {
                 out.accepted = false;
-                out.declinedAtExecute = true;
+                out.declineStage = CaseOutcome::DeclineStage::Execute;
                 out.declineReason = "execute: " + result.message;
                 return out;
             }
@@ -440,7 +459,7 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
     catch(const ReferenceCapabilityError& e)
     {
         out.accepted = false;
-        out.declinedAtExecute = true;
+        out.declineStage = CaseOutcome::DeclineStage::Execute;
         out.declineReason = std::string("GPU reference execute: ") + e.what();
         return out;
     }

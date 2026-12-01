@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "model-runner/RunRecord.hpp"
 #include "model-runner/Verdict.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
@@ -149,7 +150,66 @@ TEST(TestModelRunnerVerdict, AcceptedCaseWithoutOutputFails)
 TEST(TestModelRunnerVerdict, DeclineAtExecuteHasItsOwnCause)
 {
     mr::CaseOutcome late = declined();
-    late.declinedAtExecute = true;
+    late.declineStage = mr::CaseOutcome::DeclineStage::Execute;
     expectVerdict(mr::verdictOf(late, NONE), "PASS", "execute_declined", false);
     expectVerdict(mr::verdictOf(late, IN_LEDGER), "FAIL", "ledger_declined", true);
+}
+
+TEST(TestModelRunnerVerdict, ProbeAcceptsPassWithoutOracle)
+{
+    mr::CaseOutcome probe;
+    probe.graphBuilt = true;
+    probe.accepted = true;
+    probe.probed = true;
+    expectVerdict(mr::verdictOf(probe, NONE), "PASS", "probe_accepted", false);
+    expectVerdict(mr::verdictOf(probe, IN_LEDGER), "PASS", "probe_accepted", false);
+    expectVerdict(mr::verdictOf(probe, PIN_NAMES_ENGINE), "PASS", "probe_accepted", false);
+}
+
+TEST(TestModelRunnerVerdict, ProbeDeclinesFollowTheDeclineRules)
+{
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::Ranking, mr::CaseOutcome::DeclineStage::PlanBuild})
+    {
+        mr::CaseOutcome probe = declined();
+        probe.declineStage = stage;
+        SCOPED_TRACE(mr::declineStageName(stage));
+        expectVerdict(mr::verdictOf(probe, NONE), "PASS", "declined", false);
+        expectVerdict(mr::verdictOf(probe, IN_LEDGER), "FAIL", "ledger_declined", true);
+        expectVerdict(mr::verdictOf(probe, PIN_NAMES_ENGINE), "FAIL", "pin_declined", true);
+    }
+}
+
+TEST(TestModelRunnerVerdict, ProbeEngineErrorFails)
+{
+    mr::CaseOutcome planError;
+    planError.graphBuilt = true;
+    planError.accepted = true;
+    planError.engineErrored = true;
+    planError.engineError = "plan build: launch";
+    expectVerdict(mr::verdictOf(planError, NONE), "FAIL", "engine_error", true);
+
+    planError.probed = true;
+    expectVerdict(mr::verdictOf(planError, NONE), "FAIL", "engine_error", true);
+}
+
+TEST(TestModelRunnerVerdict, DeclineStageNames)
+{
+    EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::None), "");
+    EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::Ranking), "ranking");
+    EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::PlanBuild), "plan_build");
+    EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::Execute), "execute");
+}
+
+TEST(TestModelRunnerVerdict, RecordCarriesDeclineStageAndProbe)
+{
+    mr::CaseRecord record;
+    EXPECT_EQ(record.declineStage, "");
+    EXPECT_EQ(mr::toJsonLine(record).find("decline_stage"), std::string::npos);
+    EXPECT_EQ(mr::toJsonLine(record).find("probe"), std::string::npos);
+    record.declineStage = "plan_build";
+    record.probe = "plan";
+    const std::string line = mr::toJsonLine(record);
+    EXPECT_NE(line.find(R"("decline_stage":"plan_build")"), std::string::npos);
+    EXPECT_NE(line.find(R"("probe":"plan")"), std::string::npos);
 }

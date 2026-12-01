@@ -78,6 +78,14 @@ std::string toJsonLine(const CaseRecord& record)
     {
         out += ",\"validate_refused\":true";
     }
+    if(!record.declineStage.empty())
+    {
+        appendField(out, "decline_stage", record.declineStage);
+    }
+    if(!record.probe.empty())
+    {
+        appendField(out, "probe", record.probe);
+    }
     if(!record.detail.empty())
     {
         appendField(out, "detail", record.detail);

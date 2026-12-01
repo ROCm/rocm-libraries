@@ -42,6 +42,21 @@ VerdictResult failed(const char* cause, const std::string& detail)
 
 } // namespace
 
+std::string declineStageName(CaseOutcome::DeclineStage stage)
+{
+    switch(stage)
+    {
+    case CaseOutcome::DeclineStage::Ranking:
+        return "ranking";
+    case CaseOutcome::DeclineStage::PlanBuild:
+        return "plan_build";
+    case CaseOutcome::DeclineStage::Execute:
+        return "execute";
+    default:
+        return "";
+    }
+}
+
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context)
 {
     if(!outcome.graphBuilt)
@@ -61,10 +76,15 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
                           "declined a pin that names this engine: " + outcome.declineReason);
         }
         return {"PASS",
-                outcome.declinedAtExecute ? "execute_declined" : "declined",
+                outcome.declineStage == CaseOutcome::DeclineStage::Execute ? "execute_declined"
+                                                                           : "declined",
                 firstLine(outcome.declineReason),
                 "",
                 false};
+    }
+    if(outcome.probed && !outcome.engineErrored)
+    {
+        return {"PASS", "probe_accepted", "", "", false};
     }
     switch(outcome.oracle)
     {

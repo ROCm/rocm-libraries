@@ -24,6 +24,17 @@ enum class OracleKind
     Cpu
 };
 
+// The step after which a probe run stops. A probe fills no input data and runs no kernel and no
+// oracle.
+enum class ProbeStage
+{
+    None,
+    // Stop when the engine is in the ranked list.
+    Ranking,
+    // Stop when the engine has built its plan.
+    Plan
+};
+
 struct ExecutorOptions
 {
     // An engine name, or GPU_REF to run the GPU reference as the engine under test.
@@ -41,11 +52,20 @@ struct ExecutorOptions
     // With NanInf, each one-element floating-point input also gets one non-finite value.
     bool nanInfOneElement = false;
     bool validate = true;
+    ProbeStage probe = ProbeStage::None;
 };
 
 // The facts of one executed case.
 struct CaseOutcome
 {
+    enum class DeclineStage
+    {
+        None,
+        Ranking,
+        PlanBuild,
+        Execute
+    };
+
     enum class Oracle
     {
         NotRun,
@@ -61,8 +81,9 @@ struct CaseOutcome
     std::string validateError;
     bool accepted = false;
     std::string declineReason;
-    // The engine built a plan and then declined at execute time.
-    bool declinedAtExecute = false;
+    DeclineStage declineStage = DeclineStage::None;
+    // A probe run accepted the case and stopped before input data.
+    bool probed = false;
     bool engineRan = false;
     bool engineErrored = false;
     std::string engineError;

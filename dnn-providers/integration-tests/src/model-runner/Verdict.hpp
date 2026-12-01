@@ -14,7 +14,9 @@ namespace hipdnn_integration_tests::model_runner
 // verdict: PASS, FAIL, SKIPPED or NOT_CHECKED_SIZE.
 // cause: the cell of the verdict table that gave the verdict:
 //   accepted                PASS: the engine accepted the case and the outputs match
-//   declined                PASS: the engine declined the case
+//   declined                PASS: the engine declined the case at ranking or plan build
+//   execute_declined        PASS: the engine built a plan and declined the case at execute
+//   probe_accepted          PASS: a probe run stopped after the engine accepted the case
 //   mismatch                FAIL: the outputs do not match the oracle
 //   builder_rejected        FAIL: the graph does not build
 //   ledger_declined         FAIL: the engine declined a case that the ledger lists
@@ -41,6 +43,9 @@ struct VerdictContext
     // The case is a pin that names this engine.
     bool pinRequiresEngine = false;
 };
+
+// ranking, plan_build or execute; empty for DeclineStage::None.
+std::string declineStageName(CaseOutcome::DeclineStage stage);
 
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context);
 

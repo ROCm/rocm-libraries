@@ -70,6 +70,8 @@ struct Options
     std::string statePath;
     bool resume = false;
     mr::ShardSpec split;
+    // ranking or plan for a probe run; empty otherwise.
+    std::string probeName;
 };
 
 std::set<std::uint64_t> parseCheckpoints(const std::string& text)
@@ -135,6 +137,8 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .scan<'u', std::uint64_t>()
         .help("seed of the input data (default 0)");
     parser.add_argument("--no-validate").flag().help("do not call validate() after from_binary()");
+    parser.add_argument("--probe").help(
+        "ranking or plan: stop after engine selection or plan build; no data, no oracle");
     parser.add_argument("--report-dir").help("directory for records.jsonl and ledger-delta.json");
 
     try
@@ -201,6 +205,18 @@ std::optional<Options> parseOptions(int argc, char** argv)
         options.executor.dataSeed = parser.get<std::uint64_t>("--data-seed");
     }
     options.executor.validate = !parser.get<bool>("--no-validate");
+    if(parser.is_used("--probe"))
+    {
+        const std::string probe = parser.get<std::string>("--probe");
+        if(probe != "ranking" && probe != "plan")
+        {
+            std::cerr << "--probe must be ranking or plan\n";
+            return std::nullopt;
+        }
+        options.executor.probe
+            = probe == "ranking" ? mr::ProbeStage::Ranking : mr::ProbeStage::Plan;
+        options.probeName = probe;
+    }
     if(parser.is_used("--report-dir"))
     {
         options.reportDir = parser.get<std::string>("--report-dir");
@@ -226,6 +242,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
     options.fuzz = parser.get<bool>("--fuzz");
     options.resume = parser.get<bool>("--resume");
+    if(!options.probeName.empty() && (options.fuzz || options.list || options.tier.empty()))
+    {
+        std::cerr << "--probe needs --tier and does not take --fuzz or --list\n";
+        return std::nullopt;
+    }
     const bool fuzzOnlyUsed = parser.is_used("--seed") || parser.is_used("--data-mode")
                               || parser.is_used("--nan-inf-one-element")
                               || parser.is_used("--state") || options.resume
@@ -575,6 +596,7 @@ public:
         record.position = j;
         record.pin = pin;
         record.values = mr::caseValues(_model, c);
+        record.probe = _options.probeName;
         mr::VerdictResult verdict;
         if(const auto hit = _config.findSkip(c, gpuArch(), _platform))
         {
@@ -587,6 +609,7 @@ public:
             context.inLedger = _ledger.contains(record.key);
             context.pinRequiresEngine = pinRequiresEngine;
             verdict = mr::verdictOf(outcome, context);
+            record.declineStage = mr::declineStageName(outcome.declineStage);
             record.validateRefused = outcome.validateRefused;
             _validateRefused += outcome.validateRefused ? 1 : 0;
             if(outcome.oracle == mr::CaseOutcome::Oracle::Unsupported)
@@ -852,7 +875,8 @@ int run(const Options& options)
     }
 
     std::ofstream records = openRecords(options.reportDir, false);
-    CaseRunner runner(options, model, dir, config, records, true);
+    const bool probe = !options.probeName.empty();
+    CaseRunner runner(options, model, dir, config, records, !probe);
     std::map<std::string, bool> pinNamesEngine;
     for(const mr::Pin& pin : pins)
     {
@@ -863,7 +887,12 @@ int run(const Options& options)
     std::cout << "MR-RUN op=" << options.op << " tier=" << options.tier
               << " generator=" << options.generator << " engine=" << options.executor.engine
               << " gpu=" << runner.gpuArch()
-              << " base=" << (config.base().empty() ? "plain" : config.base()) << "\n";
+              << " base=" << (config.base().empty() ? "plain" : config.base());
+    if(probe)
+    {
+        std::cout << " probe=" << options.probeName;
+    }
+    std::cout << "\n";
     const bool complete
         = forEachSelected(options,
                           model,
@@ -875,6 +904,10 @@ int run(const Options& options)
                               runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin]);
                           });
     runner.printSummary();
+    if(probe)
+    {
+        return complete && !runner.anyFailed() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     const mr::Ledger& ledger = runner.ledger();
     std::cout << "MR-LEDGER add=" << ledger.addedCount() << " remove=" << ledger.removedCount()
               << "\n";
