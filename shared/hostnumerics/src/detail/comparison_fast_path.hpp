@@ -145,90 +145,68 @@ inline std::optional<ComparisonReport> exactEncodedComparisonReport(
     return result;
 }
 
+enum class MismatchCount { All, Any };
+
 template <typename Tag>
-ComparisonReport compareAllCloseOnlyKnown(const Tensor& observed, const Tensor& expected,
-                                          const ComparisonInvocation& options) {
+size_t countAllCloseMismatches(const Tensor& observed, const Tensor& expected,
+                               const ComparisonInvocation& options, MismatchCount mode) {
     const auto observedStorage = observed.rawEncodedBackingStorage();
     const auto expectedStorage = expected.rawEncodedBackingStorage();
     const auto run = [&]<typename Predicate>(Predicate predicate) {
-        ComparisonReport result;
-        result.allCloseEvaluated = true;
-        const bool selectsContiguousPrefix = options.firstContiguousIndex == size_t{0};
-        if ((options.indicesCount == observed.elementCount() || selectsContiguousPrefix) &&
-            observed.shape().rank() != 0) {
-            const Shape& shape = observed.shape();
-            const size_t selectedTotal = options.indicesCount;
-            if (selectedTotal == 0) return result;
+        const auto closeAt = [&](ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
+            if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex) {
+                const auto observedValue =
+                    loadComparisonValueKnown<Tag>(observedStorage, observedOffset);
+                const auto expectedValue =
+                    loadComparisonValueKnown<Tag>(expectedStorage, expectedOffset);
+                if (options.complexComparisonMode == ComplexComparisonMode::Magnitude)
+                    return compareComplexMagnitude(observedValue, expectedValue, options).close;
+                return predicate(observedValue.real, expectedValue.real) &&
+                       predicate(observedValue.imaginary, expectedValue.imaginary);
+            } else {
+                return predicate(loadFastComparisonReal<Tag>(observedStorage, observedOffset),
+                                 loadFastComparisonReal<Tag>(expectedStorage, expectedOffset));
+            }
+        };
+        const auto countRange = [&](size_t first, size_t last) {
+            size_t mismatches = 0;
+            forEachLayoutOffsetPairRange(
+                observed.layout(), expected.layout(), options.indicesOrder, first, last,
+                [&](size_t, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
+                    mismatches += !closeAt(observedOffset, expectedOffset);
+                });
+            return mismatches;
+        };
+        if (options.firstContiguousIndex && options.indicesCount != 0) {
             constexpr size_t minimumElementsPerThread = 500'000;
-            const size_t partitionCount =
-                static_cast<size_t>(operationThreadCount(selectedTotal, minimumElementsPerThread));
-            result.mismatches = transformReduceParallelIndices(
-                partitionCount, selectedTotal, true, minimumElementsPerThread, size_t{0},
+            const size_t total = options.indicesCount;
+            const size_t partitions = operationThreadCount(total, minimumElementsPerThread);
+            const size_t mismatches = transformReduceParallelIndices(
+                partitions, total, true, minimumElementsPerThread, size_t{0},
                 [&](size_t partition) {
-                    size_t mismatches = 0;
-                    const auto [first, pastLast] =
-                        evenlyPartitionedRange(selectedTotal, partitionCount, partition);
-                    forEachLayoutOffsetPairRange(
-                        observed.layout(), expected.layout(), options.indicesOrder, first, pastLast,
-                        [&](size_t, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                            bool close = false;
-                            if constexpr (scalarTypeInfo(Tag::type).category ==
-                                          ScalarCategory::Complex) {
-                                const ComparisonValue observedValue =
-                                    loadComparisonValueKnown<Tag>(observedStorage, observedOffset);
-                                const ComparisonValue expectedValue =
-                                    loadComparisonValueKnown<Tag>(expectedStorage, expectedOffset);
-                                if (options.complexComparisonMode ==
-                                    ComplexComparisonMode::Magnitude) {
-                                    close = compareComplexMagnitude(observedValue, expectedValue,
-                                                                    options)
-                                                .close;
-                                } else {
-                                    close = predicate(observedValue.real, expectedValue.real);
-                                    close = close && predicate(observedValue.imaginary,
-                                                               expectedValue.imaginary);
-                                }
-                            } else {
-                                close = predicate(
-                                    loadFastComparisonReal<Tag>(observedStorage, observedOffset),
-                                    loadFastComparisonReal<Tag>(expectedStorage, expectedOffset));
-                            }
-                            mismatches += static_cast<size_t>(!close);
-                        });
-                    return mismatches;
+                    auto [first, last] = evenlyPartitionedRange(total, partitions, partition);
+                    first += *options.firstContiguousIndex;
+                    last += *options.firstContiguousIndex;
+                    if (mode == MismatchCount::All) return countRange(first, last);
+                    // Test a block at a time so the inner count can still be vectorized.
+                    constexpr size_t blockSize = 4096;
+                    while (first < last) {
+                        const size_t end = first + std::min(blockSize, last - first);
+                        if (countRange(first, end) != 0) return size_t{1};
+                        first = end;
+                    }
+                    return size_t{0};
                 },
                 std::plus<>{});
-            result.compared = selectedTotal;
-            result.allClosePassed = result.mismatches == 0;
-            return result;
+            return mode == MismatchCount::Any ? size_t(mismatches != 0) : mismatches;
         }
-
-        forEachSelectedOffsetPair(
-            observed.layout(), expected.layout(), options,
-            [&](size_t, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                ++result.compared;
-                bool close = false;
-                if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex) {
-                    const ComparisonValue observedValue =
-                        loadComparisonValueKnown<Tag>(observedStorage, observedOffset);
-                    const ComparisonValue expectedValue =
-                        loadComparisonValueKnown<Tag>(expectedStorage, expectedOffset);
-                    if (options.complexComparisonMode == ComplexComparisonMode::Magnitude) {
-                        close =
-                            compareComplexMagnitude(observedValue, expectedValue, options).close;
-                    } else {
-                        close = predicate(observedValue.real, expectedValue.real);
-                        close =
-                            close && predicate(observedValue.imaginary, expectedValue.imaginary);
-                    }
-                } else {
-                    close = predicate(loadFastComparisonReal<Tag>(observedStorage, observedOffset),
-                                      loadFastComparisonReal<Tag>(expectedStorage, expectedOffset));
-                }
-                result.mismatches += static_cast<size_t>(!close);
-            });
-        result.allClosePassed = result.mismatches == 0;
-        return result;
+        size_t mismatches = 0;
+        forEachSelectedOffsetPair(observed.layout(), expected.layout(), options,
+                                  [&](size_t, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
+                                      if (mode == MismatchCount::All || mismatches == 0)
+                                          mismatches += !closeAt(observedOffset, expectedOffset);
+                                  });
+        return mismatches;
     };
 
     if (!options.equalNaNs && options.absoluteTolerance == 0.0 && options.relativeTolerance == 0.0)

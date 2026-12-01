@@ -191,6 +191,13 @@ TEST(HostNumericsMatmulValidation, NormOnlyPreservesNonFiniteConsistencyCheck)
     mismatching.outputs.push_back(scalarComparison(infinity, 1.0f));
 
     EXPECT_FALSE(validateMatmulOutputs({.compareNorm = true}, std::span(&mismatching, 1)).passed);
+    const MatmulValidationOptions search{.compareNorm = true, .searchAllClose = true};
+    EXPECT_FALSE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
+    mismatching.outputs.front() = scalarComparison(infinity, infinity);
+    EXPECT_TRUE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
+    const float nan             = std::numeric_limits<float>::quiet_NaN();
+    mismatching.outputs.front() = scalarComparison(nan, nan);
+    EXPECT_FALSE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
 }
 
 // Norm and all-close failures are recorded without assertNorm, so a benchmark can count them.

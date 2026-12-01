@@ -137,9 +137,14 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
     }
 
     if (observed.type() == expected.type() && detail::allCloseOnlyComparison(options)) {
-        ComparisonReport result = visitScalarType(observed.type(), [&]<typename Tag>() {
-            return detail::compareAllCloseOnlyKnown<Tag>(observed, expected, options);
+        ComparisonReport result;
+        result.allCloseEvaluated = true;
+        result.compared = options.indicesCount;
+        result.mismatches = visitScalarType(observed.type(), [&]<typename Tag>() {
+            return detail::countAllCloseMismatches<Tag>(observed, expected, options,
+                                                        detail::MismatchCount::All);
         });
+        result.allClosePassed = result.mismatches == 0;
         const bool needsSamples = options.maxReportedMismatches != 0 &&
                                   (options.reportMatchingElements || result.mismatches != 0);
         if (!needsSamples) return result;
@@ -324,12 +329,26 @@ static std::optional<ComparisonTolerance> findTolerance(
     const Tensor& observed, const Tensor& expected, std::span<const double> absoluteCandidates,
     std::span<const double> relativeCandidates, ComparisonOptions options, const Indices& indices,
     const Permutation& order) {
+    if (absoluteCandidates.empty() || relativeCandidates.empty()) return std::nullopt;
+    detail::ComparisonInvocation invocation(options, observed.shape(), indices, order);
+    detail::validateComparisonOptions(invocation);
+    const bool onlyAllClose = observed.type() == expected.type() &&
+                              observed.shape() == expected.shape() &&
+                              detail::allCloseOnlyComparison(invocation);
+    if (onlyAllClose && detail::exactEncodedComparisonReport(observed, expected, invocation))
+        return ComparisonTolerance{absoluteCandidates.front(), relativeCandidates.front()};
+    const auto passesCandidate = [&] {
+        if (!onlyAllClose) return compareBound(observed, expected, invocation).passed();
+        return visitScalarType(observed.type(), [&]<typename Tag>() {
+            return detail::countAllCloseMismatches<Tag>(observed, expected, invocation,
+                                                        detail::MismatchCount::Any) == 0;
+        });
+    };
     for (double absolute : absoluteCandidates) {
         for (double relative : relativeCandidates) {
-            options.absoluteTolerance = absolute;
-            options.relativeTolerance = relative;
-            if (compare(observed, expected, options, indices, order).passed())
-                return ComparisonTolerance{absolute, relative};
+            invocation.absoluteTolerance = absolute;
+            invocation.relativeTolerance = relative;
+            if (passesCandidate()) return ComparisonTolerance{absolute, relative};
         }
     }
     return std::nullopt;

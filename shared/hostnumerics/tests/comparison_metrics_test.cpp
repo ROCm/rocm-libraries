@@ -273,6 +273,27 @@ void testComparisonMetrics() {
     require(tolerance && tolerance->absolute == 1e-4 && tolerance->relative == 0.0,
             "Allclose tolerance search selected the wrong candidate.");
 
+    std::vector<float> samples(10004, 0.0f);
+    const auto zeros = Tensor::copyNativeStorage(std::span(samples));
+    samples.front() = samples.back() = std::numeric_limits<float>::quiet_NaN();
+    samples[2] = 0.25f;
+    samples[samples.size() - 2] = 2.0f;
+    const auto withErrors = Tensor::copyNativeStorage(std::span(samples));
+    const IndexRange interior(1, samples.size() - 1, 1);
+    auto elementwise = allCloseComparisonOptions(0.0, 0.0, false);
+    elementwise.computeElementwiseStatistics = false;
+    elementwise.computeFrobenius = false;
+    elementwise.maxReportedMismatches = 0;
+    const auto errors = compare(withErrors, zeros, elementwise, interior, LastDimensionFastest{});
+    require(errors.compared == interior.count() && errors.mismatches == 2,
+            "A comparison report must count every mismatch in the selected range.");
+    const std::array<double, 3> inPreferenceOrder{1.0, 3.0, 2.0};
+    const auto firstPassing =
+        findAllCloseTolerance(withErrors, zeros, inPreferenceOrder, relativeCandidates, elementwise,
+                              interior, Permutation::identity(1));
+    require(firstPassing && firstPassing->absolute == 3.0,
+            "Tolerance search must check the whole selection and preserve candidate order.");
+
     const std::array<std::complex<double>, 1> complexSearchObserved{
         std::complex<double>(0.09, 0.09)};
     const std::array<std::complex<double>, 1> complexSearchExpected{std::complex<double>(0.0, 0.0)};

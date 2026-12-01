@@ -160,27 +160,6 @@ namespace hipblaslt::hostnumerics
             ComparisonEvidence result;
             const auto order = roc::hostnumerics::Permutation::reverse(expected.shape().rank());
 
-            if(validation.compareAllClose || specialValueConsistency)
-            {
-                ComparisonOptions options;
-                if(validation.compareAllClose)
-                    options = tolerance ? allCloseComparisonOptions(
-                                  tolerance->absolute, tolerance->relative, true)
-                                        : unitComparisonOptions(expected.type());
-                else
-                    options.allClose = false;
-                options.computeElementwiseStatistics = specialValueConsistency;
-                options.computeFrobenius             = false;
-                options.maxReportedMismatches        = validation.compareAllClose ? 10 : 0;
-
-                result.comparison
-                    = compare(observed,
-                              expected,
-                              options,
-                              roc::hostnumerics::IndexRange::all(observed.elementCount()),
-                              order);
-            }
-
             if(computeUlp)
             {
                 ComparisonOptions options;
@@ -260,6 +239,28 @@ namespace hipblaslt::hostnumerics
                 if(!result.allCloseTolerance)
                     result.allCloseFailure = describeAllCloseFailure(expected, observed, order);
             }
+            // A passing componentwise tolerance already rejects NaNs and unequal infinities.
+            if(validation.compareAllClose || (specialValueConsistency && !result.allCloseTolerance))
+            {
+                ComparisonOptions options;
+                if(validation.compareAllClose)
+                    options = tolerance ? allCloseComparisonOptions(
+                                  tolerance->absolute, tolerance->relative, true)
+                                        : unitComparisonOptions(expected.type());
+                else
+                    options.allClose = false;
+                options.computeElementwiseStatistics = specialValueConsistency;
+                options.computeFrobenius             = false;
+                options.maxReportedMismatches        = validation.compareAllClose ? 10 : 0;
+
+                result.comparison
+                    = compare(observed,
+                              expected,
+                              options,
+                              roc::hostnumerics::IndexRange::all(observed.elementCount()),
+                              order);
+            }
+
             return result;
         }
     } // namespace
