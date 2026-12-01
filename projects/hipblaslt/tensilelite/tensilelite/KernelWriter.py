@@ -61,8 +61,9 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
-from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
-from .Components.TDMFuse import tdmWavePartition
+from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, DCP_THICK_GATE_TOKENS
+from .Common.Utilities import clusterBarrierSplitWaveLoop
+from .Components.DecouplePGR import dcpThickTensor, dcpThinFirst, dcpThinFirstStinkyTofuOptions, dcpRidingScale
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
@@ -110,13 +111,6 @@ def _needsPreLoopLocalReadDrain(kernel, numItersPLR, preLoopLocalReadDrainEmitte
   # already emitted one; ForceUnrollSubIter does not change that dependency.
   return bool(numItersPLR and kernel["UseCustomMainLoopSchedule"]
               and not preLoopLocalReadDrainEmitted)
-
-
-def clusterBarrierSplitWaveLoop(kernel):
-  # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
-  # loop has to stay off or that clone cannot cover the accumulators.
-  return bool(kernel.get("HalfPLR", 0) and kernel.get("ClusterBarrier", False)
-              and kernel.get("InitCIterWmma", 0) != 1)
 
 
 def duplicateLabels(module):
@@ -552,6 +546,8 @@ class StateValues:
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
   dcpTokenGate: bool                     = False
+  # Thin-first (thin, thick) refills, held until _loopBody reaches their sub-iteration.
+  dcpThinFirstFills: tuple               = None
   # Number of WaveIdx bits packed from ArgType bit 8.
   tdmWaveIdBitsInArgType: int            = 0
   scheduleGROverBarrier: bool            = False
@@ -907,7 +903,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self._dcpScheduleSingleBufferedFillLate(kernel)
 
   def _dcpThickThinIssueOrder(self, kernel, tensorParametersA="A", tensorParametersB="B"):
-    """(thick, thin) of the pair handed in, as the wave assignment sees it."""
+    """The pair handed in, in fill issue order: a divergent pair's single-buffered tensor first."""
     return tdmWaveIssueOrder(kernel, tensorParametersA, tensorParametersB)
 
   # Move the complete single-buffered fill group after its final local read.
@@ -929,21 +925,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     assert 0 < lateIter < kernel["LoopIters"], \
       "decoupled PGR: no sub-iteration between the last local read and the pre-read sync"
 
-    doubleTc, singleTc = self._dcpThickThinIssueOrder(kernel)
-    # Wave assignment comes from the grouping table, not the tensor name.
-    _, singleWaves = tdmWavePartition(kernel, singleTc)
-    singleIsEven = singleWaves[0] % 2 == 0
-    # The parity check leaves SCC set on odd waves.
-    skipEarly = SCBranchSCC0 if singleIsEven else SCBranchSCC1
-    skipLate  = SCBranchSCC1 if singleIsEven else SCBranchSCC0
-
-    def parityCheck(mod):
-      if self.isTdmWaveIdxLive(kernel):
-        self._emitTdmWaveParitySCC(mod, kernel, comment="check wave parity")
-      else:
-        with self.allocTmpSgpr(1, tag="dcpLateFill_waveIdx") as tmp:
-          self._emitTdmWaveParitySCC(mod, kernel, tmp.idx, "check wave parity")
-
+    # The sides by block count; the single-buffered side issues first.
+    doubleTc = dcpThickTensor(kernel)
+    singleTc = "B" if doubleTc == "A" else "A"
     late = Module("TDM decoupled late fill %s" % singleTc)
     incNames = dcpLateFillIncrements(kernel, singleTc)
     pinThinFence = (incNames is not None
@@ -965,37 +949,26 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         else:
           kept.append(item)
       thick = Module("TDM decoupled early fill set %s" % doubleTc)
-      thick.setItems(self._dcpHalfPlrMasks(kernel, singleFill, late.findNamedItem("globalReadIncrementA")) + kept)
+      # HalfPLR's last-trip masks lead the first fill of a trip, the single-buffered refill.
+      incA = late.findNamedItem("globalReadIncrementA") or next(
+        (item for item in kept if getattr(item, "name", None) == "globalReadIncrementA"), None)
+      masks = self._dcpHalfPlrMasks(kernel, self.codes.globalReadA, incA)
+      if masks:
+        items = late.items()
+        at = items.index(singleFill)
+        late.setItems(items[:at] + masks + items[at:])
+      thick.setItems(kept)
       # Keep the thick fill inside the InitCIterWmma clone region.
       thick.add(Label(self.labels.getNameInc("DcpEarlyFill%sEnd" % doubleTc), ""))
-      src.setItems([thick])
-      self.codes.perIterGlobalRead[lateIter].add(late)
+      self._dcpHoldThinFirstFills(kernel, src, late, thick, doubleTc)
       return
-
-    lblLate = Label(self.labels.getNameInc("DcpLateFill%sEnd" % singleTc), "")
-    parityCheck(late)
-    late.add(skipLate(labelName=lblLate.getLabelName(),
-                      comment="%s is double-buffered, its fill stays at the top" % doubleTc))
-    lateFill = deepcopy(src)
-    late.add(lateFill)
-    late.add(lblLate)
-
-    early = Module("TDM decoupled early fill %s" % doubleTc)
-    lblEarly = Label(self.labels.getNameInc("DcpEarlyFill%sEnd" % doubleTc), "")
-    parityCheck(early)
-    early.add(skipEarly(labelName=lblEarly.getLabelName(),
-                        comment="%s is single-buffered, its fill moves late" % singleTc))
-    early.add(src)
-    early.add(lblEarly)
-    self.codes.unrollLoopHeader = early
-
-    self.codes.perIterGlobalRead[lateIter].add(late)
+    raise AssertionError("the thin-first schedule moves the single-buffered set with its own increments")
 
   def _dcpHalfPlrMasks(self, kernel, fill, inc):
-    """HalfPLR's last-trip masks, taken out of a set that moves late.
+    """HalfPLR's last-trip masks, taken out of A's fill header and A's increment module.
 
     A's fill header zeroes every set's TDM enable word and A's increment module zeroes the
-    increments; the double-buffered fill and increment that stay early must follow both.
+    increments; every fill and increment of the trip must follow both.
     """
     if not kernel["HalfPLR"]:
       return []
@@ -1012,7 +985,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     return masks
 
   def _dcpTokenSide(self, tc):
-    return dcpLdsSide(tc)
+    return dcpLdsSide(tc, self.states.kernel)
 
   def _dcpCurrentToken(self, kind, tc):
     side = self._dcpTokenSide(tc)
@@ -1027,59 +1000,92 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       current = getattr(self.states, attr)
       setattr(self.states, attr, stages[1] if current == stages[0] else stages[0])
 
-  def _dcpRelaxThickTextGate(self, kernel, asm):
-    """Relax a shared-token DCP gate in emitted assembly.
+  def _dcpNextTileReadTokenSet(self, kernel, u, localWriteEndIter):
+    """Under the thin-first schedule every next-tile sub-iteration reads the same LDS blocks, so the
+    read tokens advance once per tile, on the first of them. A second advance would point the later
+    sub-iterations at the block the double-buffered refill is writing, and gate them on that refill."""
+    return dcpThinFirst(kernel) and u > localWriteEndIter + 1
 
-    s_wait_tensorcnt N permits N outstanding operations; token-separated DCP is
-    handled by wait-count insertion.
+  def _dcpHoldThinFirstFills(self, kernel, src, late, thick, thickTc):
+    """Hold both refills for _loopBody: the thin one between the two sides' reads, the thick
+    one after the write-descriptor swap.
+
+    Both thick blocks are primed in the prologue, so the thick refill writes the block this
+    trip has just read, two tiles ahead, and is first read two trips later.
     """
-    gate = decoupledThickGateRelaxation(kernel)
-    if gate is None:
-      return asm
-    if gate.mechanism != DCP_THICK_GATE_TEXT:
-      return asm
+    assert self.states.dcpThinFirstFills is None, "thin-first schedule: the previous refills were never placed"
+    thickFill = self.codes.globalReadA if thickTc == "A" else self.codes.globalReadB
+    assert any(item is thickFill for item in thick.items()), "thin-first schedule: the thick fill left its set"
+    # Under a cluster barrier a block boundary ahead of the thick refill keeps StinkyTofu's one handshake a trip on
+    # the thin refill: the thick refill's trigger then has nothing to lead its cluster signal over.
+    lead = [Label(self.labels.getNameInc("DcpThickFill"), "")] if kernel["ClusterBarrier"] else []
+    thick.setItems(lead + [SWaitCnt(dscnt=0, comment="TDM decoupled: all ds_reads done before %s refill" % thickTc)]
+                   + [self._dcpThickFillPastK(kernel, item, 2) if item is thickFill else item
+                      for item in thick.items()])
+    # A block boundary keeps the thick reads after the thin refill, so its ds wait covers the thin reads only.
+    late.add(Label(self.labels.getNameInc("DcpThinFillEnd"), ""))
+    self.states.dcpThinFirstFills = (late, thick)
+    src.setItems([])
 
-    lines = asm.splitlines(keepends=True)
-    _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
-    # Only the thick fill is labelled; derive its marker from issue order.
-    thickTc = tdmWaveIssueOrder(kernel, "A", "B")[0]
-    marker = "DcpEarlyFill%s" % thickTc
-    relaxed = gate.tensorcnt
+  def _dcpThinRefillAtTripEnd(self, kernel):
+    """True when HalfPLR halves the single-buffered tensor.
 
-    accepted = set()
-    for i, line in enumerate(lines):
-      if marker not in line or not line.rstrip().endswith(":"):
-        continue
-      for j in range(i + 1, len(lines)):
-        candidate = lines[j]
-        if dcpIsFillLabel(candidate):
-          break
-        waitMatch = DCP_TENSORCNT_RE.match(candidate)
-        if not waitMatch:
-          continue
-        # Only the first gate belongs to the thick fill; the next drains the thin refill.
-        count = int(waitMatch.group(1))
-        if count == 0:
-          lines[j] = re.sub(r"^(s_wait_tensorcnt\s+)0(\s|$)",
-                            r"\g<1>%u\2" % relaxed, candidate, count=1)
-          accepted.add(j)
-        elif count <= relaxed:
-          accepted.add(j)
-        break
+    Half of its reads of the refill sub-iteration then come after the first matrix instructions,
+    so its refill goes with the thick one, after the write-descriptor swap.
+    """
+    thickTc = dcpThickTensor(kernel)
+    return bool(kernel["HalfPLR"] & (2 if thickTc == "A" else 1))
 
-    # Reject output with no tensor-count gate; otherwise missing patterns pass vacuously.
-    if not any(DCP_TENSORCNT_RE.match(l) for l in lines):
-      self.states.overflowedResources = 11
-      return "".join(lines)
+  def _dcpThinFirstBetweenSides(self, kernel, u, refillIter, doNext):
+    """What sub-iteration `u` places between its thin and its thick reads, or None.
 
-    uncovered = dcpThickGateUncoveredSites(lines, marker, relaxed, accepted)
-    if uncovered:
-      printWarning(
-          "%s: uncovered decoupled-PGR thick wait for %s (%d/%d LDS blocks): %s"
-          % (getattr(self.states, "kernelName", "?"), thickTc, numLdsBlkA, numLdsBlkB,
-             "; ".join("line %d %s" % (i, why) for i, why in uncovered)))
-      self.states.overflowedResources = 11
-    return "".join(lines)
+    The refill sub-iteration issues the thin refill there. The next-tile reads follow one
+    gate for both sides, and the thick ones stay after the thin ones.
+    """
+    if not dcpThinFirst(kernel):
+      return None
+    if u == refillIter:
+      assert self.states.dcpThinFirstFills is not None, "thin-first schedule: no refills held for the loop body"
+      if self._dcpThinRefillAtTripEnd(kernel):
+        return None
+      return self.states.dcpThinFirstFills[0]
+    if doNext:
+      return SSchedulingFence(comment="DCP: next-tile thick reads stay after the thin ones")
+    return None
+
+  def _dcpPrimeSecondThickTile(self, kernel, tPA, tPB):
+    """Second thick tile into the second thick block, after the prologue's write-descriptor swap.
+
+    The loop swaps before each thick refill and advances after it, so this advance leaves the
+    third tile for the first refill. A one-tile K skips it; the labels end the basic block, so
+    the prologue gate stays below it.
+    """
+    thickTc = dcpThickTensor(kernel)
+    tP = tPA if thickTc == "A" else tPB
+    skip = Label(self.labels.getNameInc("DcpSkipSecondThickTile"), "")
+    end = Label(self.labels.getNameInc("DcpSecondThickTileEnd"), "")
+    mod = Module("DCP second thick tile %s" % thickTc)
+    mod.add(SCmpLeU32(src0=self.loopCounter(kernel, self.states.unrollIdx), src1=1,
+                      comment="one tile of K: no second thick tile"))
+    mod.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="one tile of K: no second thick tile"))
+    mod.add(self.globalReadDo(kernel, 0, tP))
+    if "MX" in tP:
+      mod.add(self.globalReadDo(kernel, 0, tP["MX"]))
+    inc = self.globalReadIncrementAB(kernel, tPA, tPB, self.states.unrollIdx, 0)
+    mod.add(inc.findNamedItem("globalReadIncrement%s" % thickTc))
+    mod.add(SBranch(labelName=end.getLabelName(), comment="second thick tile issued"))
+    mod.add(skip)
+    mod.add(end)
+    return mod
+
+  def _dcpLeadThickWrap(self, kernel, tPA, tPB):
+    """The thick refill runs one tile ahead of the thin one, so its wrap test fires one trip earlier."""
+    name = "globalReadIncrement%s" % dcpThickTensor(kernel)
+    lead = self.globalReadIncrementAB(kernel, tPA, tPB, self.states.unrollIdx, -1)
+    # The thick module keeps HalfPLR's last-trip mask; only its advance takes the lead.
+    dst = self.codes.globalReadIncrements.findNamedItem(name)
+    mask = dst.findNamedItem("graIncrementMask")
+    dst.setItems(([mask] if mask is not None else []) + lead.findNamedItem(name).items())
 
   ##############################################################################
   # packItemsConditional: pack src items into dst items until numPack or searchString is found
@@ -4193,11 +4199,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if ((hasLiveLdsData and doNext) or (self.states.numItersPLR == 0 and uIdx == 0)) and not self.states.lockLdsReadTokenSwap:
         # swap LR buffer token only when the LR buffer actually changes
         self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
-        if self.states.dcpTokenGate:
+        if self.states.dcpTokenGate and not self._dcpNextTileReadTokenSet(kernel, u, localWriteEndIter):
           self._dcpAdvanceTokens("Read")
       if isOptNLL and not self.states.lockLdsReadTokenSwap:
         # After entering OptNLL body, keep the read token fixed.
         self.states.lockLdsReadTokenSwap = True
+      # A scale riding the other data tensor's set is read with that set's side, before its refill.
+      ridingTc = dcpRidingScale(kernel) if dcpThinFirst(kernel) else None
       for iui in range(0,kernel["InnerUnroll"]):
         reverseLocalReadSides = self.states.localReadSideOrder[0] == "B"
         localReadsA = Module() if reverseLocalReadSides else localReads
@@ -4737,6 +4745,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if grBA==True or (kernel["DirectToVgpr%s"%tc2] and isDTVGRSecondBuf):
       # use second buffer
       g2lBufIdx2nd = 1
+    # The thin-first schedule's thick refill writes the block this trip has just read, so the tensor
+    # tokens advance before that fill is generated instead of after it.
+    dcpTokensAdvanced = self.states.dcpTokenGate and dcpThinFirst(kernel)
+    if dcpTokensAdvanced:
+      self._dcpAdvanceTokens("Tensor")
     self.codes.globalReadB = self.globalReadDo(kernel, 1, tensorParameters2nd, unrollLoopIdx=lc, g2lBufIdx=g2lBufIdx2nd, tPM=tPM)
 
     if self._dcpDivergent(kernel) and tc1 == "B":
@@ -4753,11 +4766,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # swap Tensor memToken after doing global read
       self.states.ldsTensorTokenIdx = \
           self._nextLdsToken(self.states.ldsTensorTokenIdx)
-      if self.states.dcpTokenGate:
+      if self.states.dcpTokenGate and not dcpTokensAdvanced:
         self._dcpAdvanceTokens("Tensor")
 
     # unrolled loop: increment global read addresses
     self.codes.globalReadIncrements = self.globalReadIncrementAB(kernel, tensorParametersA, tensorParametersB, self.states.unrollIdx, 0)
+    if dcpThinFirst(kernel):
+      self._dcpLeadThickWrap(kernel, tensorParametersA, tensorParametersB)
     globalReadIncACode  = self.codes.globalReadIncrements.findNamedItem("globalReadIncrementA")
     globalReadIncBCode  = self.codes.globalReadIncrements.findNamedItem("globalReadIncrementB")
 
@@ -5069,18 +5084,30 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if hasLiveLdsData and doNext and not self.states.lockLdsReadTokenSwap:
         # swap LR buffer
         self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
-        if self.states.dcpTokenGate:
+        if self.states.dcpTokenGate and not self._dcpNextTileReadTokenSet(kernel, u, localWriteEndIter):
           self._dcpAdvanceTokens("Read")
       if kernel["HalfPLR"]:
         self.states.halfPLRGroups = self.getHalfPLRGroups(kernel, lc, (u+pflr))
+      dcpBetweenSides = self._dcpThinFirstBetweenSides(kernel, u, localWriteEndIter, doNext)
+      if dcpThinFirst(kernel) and doNext:
+        # A block boundary keeps the gate of the next-tile reads in the shared tail, after the
+        # previous sub-iteration's matrix instructions.
+        localReads.add(Label(self.labels.getNameInc("DcpNextTileReads"), ""))
+      # A scale riding the other data tensor's set is read with that set's side, before its refill.
+      ridingTc = dcpRidingScale(kernel) if dcpThinFirst(kernel) else None
+      # With InnerUnroll > 1 every unroll step's single-buffered reads come first, then the refill, then
+      # the double-buffered reads: the refill overwrites the single-buffered block only after all its reads.
+      dcpSides = (Module("DCP first-side reads"), Module("DCP second-side reads")) \
+        if dcpThinFirst(kernel) and kernel["InnerUnroll"] > 1 else None
       for iui in range(0,kernel["InnerUnroll"]):
         reverseLocalReadSides = self.states.localReadSideOrder[0] == "B"
-        emittedReadsA = Module() if reverseLocalReadSides else localReads
-        emittedReadsB = Module() if reverseLocalReadSides else localReads
-        emittedReadsM = Module() if reverseLocalReadSides else localReads
-        emittedReadIncsA = Module() if reverseLocalReadSides else localReads
-        emittedReadIncsB = Module() if reverseLocalReadSides else localReads
-        emittedReadIncsM = Module() if reverseLocalReadSides else localReads
+        splitSides = reverseLocalReadSides or dcpSides is not None
+        emittedReadsA = Module() if splitSides else localReads
+        emittedReadsB = Module() if splitSides else localReads
+        emittedReadsM = Module() if splitSides else localReads
+        emittedReadIncsA = Module() if splitSides else localReads
+        emittedReadIncsB = Module() if splitSides else localReads
+        emittedReadIncsM = Module() if splitSides else localReads
         # use full prefetch only for next loop
         usePLRPackA = self.states.doFullPackCodePrefetch and (doNext or u == 0)
         usePLRPackB = self.states.doFullPackCodePrefetch and (doNext or kernel["ForceUnrollSubIter"])
@@ -5139,7 +5166,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             # DTV + pack or input conversion case, offset bufferIdx for local read packing instructions
             bufferIdx = plrIdxDTV*self.states.numIterPerCoalescedReadMXSA + vregSetIdxLR * kernel["LoopIters"]
           localReadCodeMXSA, packCodeMXSA, packPreMXSA = self.localReadDo(kernel, bufferIdx, iui*self.states.numReadsIterCoalescedMXSA, 0, tensorParametersA["MX"])
-          emittedReadsA.add(localReadCodeMXSA)
+          (emittedReadsB if ridingTc == "MXSA" else emittedReadsA).add(localReadCodeMXSA)
           localReadsMXSA.add(localReadCodeMXSA)
           pack[packStoreIdx*self.states.numIterPerCoalescedReadMXSA].add(packPreMXSA)
           pack[packStoreIdx*self.states.numIterPerCoalescedReadMXSA].add(packCodeMXSA)
@@ -5147,6 +5174,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             LRCodeAAllIters[uIdx].add(localReadCodeMXSA)
             PackCodeAAllIters[uIdx].add(packPreMXSA)
             PackCodeAAllIters[uIdx].add(packCodeMXSA)
+        if dcpBetweenSides is not None and not splitSides and ridingTc != "MXSB":
+          localReads.add(dcpBetweenSides)
         if doReadMXSB:
           emittedReadsB.addComment1("local read mxsb")
           bufferIdx = plrIdx*self.states.numIterPerCoalescedReadMXSB
@@ -5154,7 +5183,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             # DTV + pack or input conversion case, offset bufferIdx for local read packing instructions
             bufferIdx = plrIdxDTV*self.states.numIterPerCoalescedReadMXSB + vregSetIdxLR * kernel["LoopIters"]
           localReadCodeMXSB, packCodeMXSB, packPreMXSB = self.localReadDo(kernel, bufferIdx, iui*self.states.numReadsIterCoalescedMXSB, 0, tensorParametersB["MX"])
-          emittedReadsB.add(localReadCodeMXSB)
+          (emittedReadsA if ridingTc == "MXSB" else emittedReadsB).add(localReadCodeMXSB)
           localReadsMXSB.add(localReadCodeMXSB)
           pack[packStoreIdx*self.states.numIterPerCoalescedReadMXSB].add(packPreMXSB)
           pack[packStoreIdx*self.states.numIterPerCoalescedReadMXSB].add(packCodeMXSB)
@@ -5162,6 +5191,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             LRCodeAAllIters[uIdx].add(localReadCodeMXSB)
             PackCodeAAllIters[uIdx].add(packPreMXSB)
             PackCodeAAllIters[uIdx].add(packCodeMXSB)
+        if dcpBetweenSides is not None and not splitSides and ridingTc == "MXSB":
+          localReads.add(dcpBetweenSides)
         if doReadM:
           emittedReadsM.addComment1("local read metadata")
           plrIdxM = plrIdx*self.states.numIterPerCoalescedReadMetadata
@@ -5223,24 +5254,42 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             emittedReadIncsA.addComment1("local read increment a")
             emittedReadIncsA.add(self.localReadInc(kernel, iui, tensorParametersA))
           if doReadMXSA:
-            emittedReadIncsA.addComment1("local read increment mxsa")
-            emittedReadIncsA.add(self.localReadInc(kernel, iui, tensorParametersA["MX"]))
+            incMXSA = emittedReadIncsB if ridingTc == "MXSA" else emittedReadIncsA
+            incMXSA.addComment1("local read increment mxsa")
+            incMXSA.add(self.localReadInc(kernel, iui, tensorParametersA["MX"]))
           if doReadMXSB:
-            emittedReadIncsB.addComment1("local read increment mxsb")
-            emittedReadIncsB.add(self.localReadInc(kernel, iui, tensorParametersB["MX"]))
+            incMXSB = emittedReadIncsA if ridingTc == "MXSB" else emittedReadIncsB
+            incMXSB.addComment1("local read increment mxsb")
+            incMXSB.add(self.localReadInc(kernel, iui, tensorParametersB["MX"]))
           if doReadM:
             emittedReadIncsM.addComment1("local read increment metadata")
             emittedReadIncsM.add(self.localReadInc(kernel, iui, tPM))
           if doReadB:
             emittedReadIncsB.addComment1("local read increment b")
             emittedReadIncsB.add(self.localReadInc(kernel, iui, tensorParametersB))
-        if reverseLocalReadSides:
+        if dcpSides is not None:
+          sideA, sideB = Module(), Module()
+          for item in (emittedReadsA, emittedReadIncsA):
+            sideA.add(item)
+          for item in (emittedReadsB, emittedReadsM, emittedReadIncsB, emittedReadIncsM):
+            sideB.add(item)
+          first, second = (sideB, sideA) if reverseLocalReadSides else (sideA, sideB)
+          dcpSides[0].add(first)
+          dcpSides[1].add(second)
+        elif reverseLocalReadSides:
           localReads.add(emittedReadsB)
           localReads.add(emittedReadsM)
+          if dcpBetweenSides is not None:
+            localReads.add(dcpBetweenSides)
           localReads.add(emittedReadsA)
           localReads.add(emittedReadIncsB)
           localReads.add(emittedReadIncsM)
           localReads.add(emittedReadIncsA)
+      if dcpSides is not None:
+        localReads.add(dcpSides[0])
+        if dcpBetweenSides is not None:
+          localReads.add(dcpBetweenSides)
+        localReads.add(dcpSides[1])
 
       if kernel["PrefetchGlobalRead"]:
         # wait code for DirectToVgpr
@@ -5340,6 +5389,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if kernel["enableTDMMetadata"]:
               pointerLWCode.addComment1("tdm swap offsets metadata")
               pointerLWCode.add(self.tdmSwapLdsOffset(kernel, tPM))
+          if dcpThinFirst(kernel):
+            late, thick = self.states.dcpThinFirstFills
+            if self._dcpThinRefillAtTripEnd(kernel):
+              # The thin refill leads, after the halved thin reads, so the next-tile gate keeps the thick one in flight.
+              pointerLWCode.add(late)
+            # The swap pointed the thick descriptor at the block this trip has just read.
+            pointerLWCode.add(thick)
+            self.states.dcpThinFirstFills = None
 
         if isSwapLroIter: # ResetLroIter
           if kernel["ExpertSchedulingMode"] > 0:
@@ -5426,6 +5483,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       pack[packIdx] = Module()
       packPre[packPreIdx] = Module()
 
+    assert self.states.dcpThinFirstFills is None, "thin-first schedule: the loop body did not place its refills"
 
     if kernel["UseCustomMainLoopSchedule"]:
       optSchedule, numCodePath = customMainLoopSchedule(self, kernel, tensorParametersA, tensorParametersB, globalReadIncACode, globalReadIncBCode, \
@@ -6225,6 +6283,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         for idxPgr in range(0, kernel["PrefetchGlobalRead"] + 1):
           module.add(self.closePrefetchGlobalRead2orMore(kernel, tensorParametersA, tensorParametersB, idxPgr))
 
+      if dcpThinFirst(kernel):
+        module.add(self._dcpPrimeSecondThickTile(kernel, tensorParametersA, tensorParametersB))
+
       self.states.subTileIdx = 0
 
       # Init for 3LDSBlk. LRAddr related initialization
@@ -6278,16 +6339,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                   pack[plrIdx].add(packCodeA)
               if kernel["ProblemType"]["MXBlockA"] and not self.states.rapDropAResidentLoads:
                 if iui*self.states.numReadsIterCoalescedMXSA < kernel["InnerUnroll"]:
-                  prefetchReadsA.addComment1("local read prefetch mxsa")
+                  prefetchMXSA = prefetchReadsB if dcpThinFirst(kernel) and dcpRidingScale(kernel) == "MXSA" else prefetchReadsA
+                  prefetchMXSA.addComment1("local read prefetch mxsa")
                   localReadCodeMXSA, packCodeMXSA, packPreMXSA = self.localReadDo(kernel, plrIdx*self.states.numIterPerCoalescedReadMXSA, iui*self.states.numReadsIterCoalescedMXSA, espi, tensorParametersA["MX"])
-                  prefetchReadsA.add(localReadCodeMXSA)
+                  prefetchMXSA.add(localReadCodeMXSA)
                   pack[plrIdx].add(packPreMXSA)
                   pack[plrIdx].add(packCodeMXSA)
               if kernel["ProblemType"]["MXBlockB"]:
                 if iui*self.states.numReadsIterCoalescedMXSB < kernel["InnerUnroll"]:
-                  prefetchReadsB.addComment1("local read prefetch mxsb")
+                  prefetchMXSB = prefetchReadsA if dcpThinFirst(kernel) and dcpRidingScale(kernel) == "MXSB" else prefetchReadsB
+                  prefetchMXSB.addComment1("local read prefetch mxsb")
                   localReadCodeMXSB, packCodeMXSB, packPreMXSB = self.localReadDo(kernel, plrIdx*self.states.numIterPerCoalescedReadMXSB, iui*self.states.numReadsIterCoalescedMXSB, espi, tensorParametersB["MX"])
-                  prefetchReadsB.add(localReadCodeMXSB)
+                  prefetchMXSB.add(localReadCodeMXSB)
                   pack[plrIdx].add(packPreMXSB)
                   pack[plrIdx].add(packCodeMXSB)
               if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
@@ -6315,8 +6378,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 else:
                   pack[plrIdx].add(packCodeB)
               prefetchReadModules = {"A": prefetchReadsA, "B": prefetchReadsB}
-              module.add(prefetchReadModules[self.states.localReadSideOrder[0]])
-              module.add(prefetchReadModules[self.states.localReadSideOrder[1]])
+              sideOrder = self.states.localReadSideOrder
+              if dcpThinFirst(kernel):
+                thickTc = dcpThickTensor(kernel)
+                sideOrder = ("B" if thickTc == "A" else "A", thickTc)
+              module.add(prefetchReadModules[sideOrder[0]])
+              if dcpThinFirst(kernel):
+                # The first tile's thick reads stay after the thin ones, as the loop keeps the next tile's.
+                module.add(SSchedulingFence(comment="DCP: first-tile thick reads stay after the thin ones"))
+              module.add(prefetchReadModules[sideOrder[1]])
               if not kernel["ForceUnrollSubIter"] and (iui*self.states.numReadsIterCoalescedA < kernel["InnerUnroll"]):
                 module.addComment1("local read inc a")
                 module.add(self.localReadInc(kernel, iui, tensorParametersA))
@@ -7856,6 +7926,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         25 if kernel["ProblemType"]["DataTypeA"].numBytes() < 1 else 30
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
+      stinky_module_options.update(dcpThinFirstStinkyTofuOptions(kernel))
       # Tuning overrides from GlobalParameters win over the values above.
       stinky_module_options.update(globalParameters.get("StinkyTofuModuleOptions") or {})
 
@@ -7899,8 +7970,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if stModule is not None:
       t2_start = time.perf_counter()
       st_asm = stModule.emitAssembly()
-      st_asm = self._dcpRelaxThickTextGate(kernel, st_asm)
-      # Refresh errors after assembly post-processing.
+      # Refresh errors after the emission.
       error = self.states.overflowedResources
       t2_end = time.perf_counter()
       print2(f"StinkyTofu (2) emitAssembly: {t2_end - t2_start:.4f}s")
@@ -12522,11 +12592,23 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     def _crossesLoopBoundary(fromIdx, toIdx):
       return any(fromIdx < b <= toIdx for b in loopBoundaryIndices)
 
+    # The thin-first schedule hands both sides' tiles over at one gate: a thick read transition that
+    # follows the thin side's in the same basic block, with no access to the thick block in
+    # between, joins the thin side's barrier instead of adding a second one.
+    dcpThinTokens = dcpThickTokens = frozenset()
+    if self.states.dcpTokenGate and dcpThinFirst(kernel):
+      thickSide = self._dcpTokenSide(dcpThickTensor(kernel))
+      dcpThickTokens = frozenset(self.states.memTokenLdsDcp[thickSide])
+      dcpThinTokens = frozenset(self.states.memTokenLdsDcp["B" if thickSide == "A" else "A"])
+    # [index in plannedBarriers, tokens accessed since that barrier]
+    dcpGate = None
+
     for idx, (item, owner, pos) in enumerate(flatLeaves):
       if openGuards:
         openGuards = [guard for guard in openGuards if guard[0] > idx]
 
       if _isLabelDef(item):
+        dcpGate = None
         labelName = item.getLabelName()
         if _isOptNllEndLabelName(labelName) and labelName in branchTokenStateSnapshot:
           # recover token state from the snapshot
@@ -12579,6 +12661,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       if not isinstance(item, Instruction):
         continue
+      if isinstance(item, (BranchInstruction, SBarrier)):
+        dcpGate = None
 
       branchLabelName = getattr(item, "labelName", None)
       if isinstance(item, BranchInstruction) and branchLabelName is not None and \
@@ -12619,8 +12703,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       if barrierTokens:
         uniqueTokens = sorted(set(barrierTokens))
-        if not openGuards:
+        if (dcpGate is not None and not openGuards and access == "read"
+            and dcpGate[0] == len(plannedBarriers) - 1
+            and dcpThickTokens.issuperset(uniqueTokens) and not dcpGate[1].intersection(uniqueTokens)):
+          gateOwner, gatePos, gateTokens, gatePrefix = plannedBarriers[-1]
+          plannedBarriers[-1] = (gateOwner, gatePos, sorted(set(gateTokens) | set(uniqueTokens)), gatePrefix)
+        elif not openGuards:
           plannedBarriers.append((owner, pos, uniqueTokens, "auto token transition barrier"))
+          if access == "read" and dcpThinTokens.issuperset(uniqueTokens):
+            dcpGate = [len(plannedBarriers) - 1, set()]
         else:
           outer = openGuards[0]
           blockers = sorted(outer[4].intersection(uniqueTokens))
@@ -12639,6 +12730,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                  "the barrier for tokens %s cannot leave the wave-divergent region it "
                  "falls in, because %s" % (uniqueTokens, reason)))
 
+      if dcpGate is not None:
+        dcpGate[1].update(tokens)
       nextState = _accessPhase(access)
       for token in tokens:
         tokenState[token] = nextState
@@ -13183,6 +13276,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     Tokens outside the table (the metadata token) name no rotating buffer and are
     left out, so the caller's lookup falls back to identity for them.
     """
+    if self.states.dcpTokenGate and dcpThinFirst(self.states.kernel):
+      # The thick side reads the other of its two blocks on the next trip.
+      first, second = self.states.memTokenLdsDcp[self._dcpTokenSide(dcpThickTensor(self.states.kernel))]
+      return {first: second, second: first} if self.states.unrollLoopCopies % 2 else {}
     if self.states.kernel.get("TDMPlusLdsBuf", 0) != 1:
       return {}
     splitTable = self.states.memTokenLdsSplit

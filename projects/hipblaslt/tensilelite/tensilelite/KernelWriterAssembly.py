@@ -91,6 +91,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
+from .Components.DecouplePGR import dcpThickTensor, dcpThinFirst, dcpPersistentTailReset, dcpTailResetSecondCopy
 from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
                                 tdmSeparateABDescriptors, tdmWaveSeparated, \
                                 tdmSharedScaleSetOwner, tdmSetOwner, tdmSetGroup, \
@@ -265,6 +266,12 @@ class GlobalReadGprRecord:
 ################################################################################
 # Assembly Kernel
 ################################################################################
+def tdmPairIncsName(tcA, tcB):
+  """The increment SGPR of a two-member TDM call, named A side first whatever the call order."""
+  first, second = (tcA, tcB) if tcA.endswith("A") else (tcB, tcA)
+  return "tdm%s%sIncs" % (first, second)
+
+
 class KernelWriterAssembly(KernelWriter):
 
   ##############################################################################
@@ -580,7 +587,7 @@ class KernelWriterAssembly(KernelWriter):
       assert tdmKDimStepIsAddrInc(kernel, tcA) and tdmKDimStepIsAddrInc(kernel, tcB), \
         "%s/%s step K differently and not by bytes" % (tcA, tcB)
       with self.allocTmpSgpr(1, tag="tailFoldingShrinkTdmKDimStep") as tmpSgprRes:
-        module.add(SLShiftLeftB32(dst=sgpr(tmpSgprRes.idx), shiftHex=hex(16), src=sgpr("tdm%s%sIncs" % (tcA, tcB)),
+        module.add(SLShiftLeftB32(dst=sgpr(tmpSgprRes.idx), shiftHex=hex(16), src=sgpr(tdmPairIncsName(tcA, tcB)),
                                   comment="RAP: this wave's K step is its address increment"))
         module.add(SSubU32(dst=sgpr(group1), src0=sgpr(group1), src1=sgpr(tmpSgprRes.idx),
                            comment="RAP: K dim -= the k-tile the address just advanced"))
@@ -1678,8 +1685,9 @@ class KernelWriterAssembly(KernelWriter):
          and not tdmSharedScaleSetActive(kernel):
         module.add(self.defineSgpr("tdmMXSAMXSBIncs", 1))
 
-    # HalfPLR's last-iteration mask zeroes the GlobalReadIncs of a set that advances by its
-    # own increment; removeStagger rebases that set for the K tail from this intact copy.
+    # HalfPLR's last-iteration mask, or a divergent pair's thick fill past the end of K, zeroes the
+    # GlobalReadIncs of a set that advances by its own increment; removeStagger rebases that set
+    # for the K tail from this intact copy.
     for tc in self.removeStaggerCopies(kernel):
       module.add(self.defineSgpr("tdmRemoveStaggerIncs%s" % tc, 1))
     # Single-wave (NumWaves == 1): descriptors are independent, so TDMSplit
@@ -6899,8 +6907,10 @@ class KernelWriterAssembly(KernelWriter):
 
     if loopIdx == self.states.unrollIdx and not self.states.globalReadIncsUseVgpr \
         and tc in self.removeStaggerCopies(kernel):
+      halfPlr = tc in (tdmHalfPlrMaskedIncs(kernel) if kernel["NumWaves"] > 1 else ())
       module.add(SMovB32(dst=sgpr("tdmRemoveStaggerIncs%s" % tc), src=self.globalReadIncsOperand(tc, loopIdx),
-                         comment="HalfPLR's mask zeroes GlobalReadIncs%s; removeStagger reads this copy" % tc))
+                         comment="%s zeroes GlobalReadIncs%s; removeStagger reads this copy"
+                                 % ("HalfPLR's mask" if halfPlr else "the thick fill past K", tc)))
     return Module("graIncrements (Empty)") if self.dontAppendCode else module
 
   ##############################################################################
@@ -8394,18 +8404,22 @@ class KernelWriterAssembly(KernelWriter):
   def removeStaggerCopies(self, kernel) -> tuple:
     """Tensors that keep an intact increment copy for removeStagger.
 
-    tdmHalfPlrMaskedIncs on more than one wave, in kernels that emit removeStagger at all
-    (staggerUCode). One-wave kernels read GlobalReadIncs.
+    In kernels that emit removeStagger at all (staggerUCode): tdmHalfPlrMaskedIncs on more than
+    one wave (one-wave kernels read GlobalReadIncs there), and the double-buffered tensor of a
+    divergent pair whose fill past the end of K zeroes its own GlobalReadIncs.
     """
-    if not self.states.staggerUCode or kernel["NumWaves"] <= 1:
+    if not self.states.staggerUCode:
       return ()
-    return tdmHalfPlrMaskedIncs(kernel)
+    copies = tdmHalfPlrMaskedIncs(kernel) if kernel["NumWaves"] > 1 else ()
+    thickTc = self._dcpThickZeroesOwnIncs(kernel)
+    return copies + (thickTc,) if thickTc and thickTc not in copies else copies
 
   def removeStaggerIncs(self, kernel, tc: str) -> str:
     """The SGPR removeStagger rebases tc's descriptor with for the K tail.
 
-    HalfPLR's last-iteration mask zeroes the GlobalReadIncs of a tensor that advances by its own
-    increment, so that tensor reads the copy graIncrements primed before the main loop.
+    HalfPLR's last-iteration mask, or a divergent pair's thick fill past the end of K, zeroes the
+    GlobalReadIncs of a tensor that advances by its own increment, so that tensor reads the copy
+    graIncrements primed before the main loop.
     """
     if tc in self.removeStaggerCopies(kernel):
       return "tdmRemoveStaggerIncs%s" % tc
@@ -14131,17 +14145,26 @@ class KernelWriterAssembly(KernelWriter):
 
     #TDM Wave Separated
     if tdmA and tdmB and tPA and tPB and numWaves > 1:
+      # The thin-first schedule advances each set where its own fill issues, so an every-wave pair splits its advance.
+      splitPair = dcpThinFirst(kernel) and (tdmSharedScaleSetActive(kernel) or (
+        tdmPairOnEveryWave(kernel, "A", "B") and not ("MX" in tPA or "MX" in tPB)))
       incCodeA = imod.add(Module("globalReadIncrementA"))
       if kernel["HalfPLR"] and prefetchIndex == 0:
         incCodeA.add(self.graIncrementMask(kernel, tPA, tPB))
       incCodeA.add(self.tdmIncrementABWaveSperated(kernel, tPA, tPB, loopIdx, prefetchIndex,
-                                                  hoistedWrapUSel=self.tdmWrapUSelHoisted(kernel)))
+                                                  hoistedWrapUSel=self.tdmWrapUSelHoisted(kernel),
+                                                  sets=("A",) if splitPair else None))
       # makeSchedule expects both increment modules to exist. For non-MX wave-separated
       # TDM, B is intentionally empty because the A module advances the aliased A/B SRD.
       incCodeB = imod.add(Module("globalReadIncrementB"))
+      if splitPair:
+        incCodeB.add(self.tdmIncrementABWaveSperated(kernel, tPA, tPB, loopIdx, prefetchIndex, sets=("B",)))
       if "MX" in tPA or "MX" in tPB:
-        # The MX scale pair is never hoisted; it selects WrapUMXSA/WrapUMXSB in-loop.
-        incCodeB.add(self.tdmIncrementABWaveSperated(kernel, tPA.get("MX"), tPB.get("MX"), loopIdx, prefetchIndex,
+        # The MX scale pair is never hoisted; it selects WrapUMXSA/WrapUMXSB in-loop. Under the thin-first schedule
+        # a stashed scale advances with its set's side.
+        stashed = tdmStashedMembers(kernel) if splitPair else ()
+        incScale = incCodeA if stashed and dcpLdsSide(stashed[0], kernel) == "A" else incCodeB
+        incScale.add(self.tdmIncrementABWaveSperated(kernel, tPA.get("MX"), tPB.get("MX"), loopIdx, prefetchIndex,
                                                     hoistedWrapUSel=False))
       return imod
 
@@ -15594,11 +15617,60 @@ class KernelWriterAssembly(KernelWriter):
     decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
     return decoupled and numLdsBlkA != numLdsBlkB
 
+  def _dcpThickFillIncs(self, kernel, check=False):
+    """(thick tensor, the increment SGPR its fill past the end of K zeroes).
+
+    With `check`, assert what the fill needs of that increment.
+    """
+    thickTc = dcpThickTensor(kernel)
+    if self.tdmFusePaired(kernel):
+      # Under TDMFuse=1 with both scales the A/B call advances A's set, the scale call B's.
+      assert not check or 0 in tdmWavePartition(kernel, "A")[1], \
+        "the thin-first schedule needs A's data on wave 0 of the paired descriptor sets"
+      return thickTc, tdmPairIncsName("A", "B") if thickTc == "A" else tdmPairIncsName("MXSA", "MXSB")
+    if tdmSharedScaleSetActive(kernel):
+      # The scale's set advances by its per-wave increment, the other data tensor's set by its own.
+      owner, _ = tdmSharedSetOrder(kernel, "A", "B")
+      assert not check or thickTc == owner or not self.useConstSgprGlobalReadIncsForTc(thickTc), \
+        "the thin-first schedule needs an increment register for the double-buffered set"
+      return thickTc, tdmPairIncsName("A", "B") if thickTc == owner else "GlobalReadIncs%s" % thickTc
+    # A and B on a set each on every wave: the double-buffered set advances by its own increment.
+    assert not check or (tdmPairOnEveryWave(kernel, "A", "B") and not self.useConstSgprGlobalReadIncsForTc(thickTc)), \
+      "the thin-first schedule needs a set per side on every wave with an increment register"
+    return thickTc, "GlobalReadIncs%s" % thickTc
+
+  def _dcpThickZeroesOwnIncs(self, kernel):
+    """The thick tensor when its fill past the end of K zeroes its own GlobalReadIncs, else None."""
+    if not (self._dcpDivergent(kernel) and dcpThinFirst(kernel)):
+      return None
+    thickTc, incs = self._dcpThickFillIncs(kernel)
+    return thickTc if incs == "GlobalReadIncs%s" % thickTc else None
+
+  def _dcpThickFillPastK(self, kernel, fill, limit):
+    """`fill` through a NULL descriptor and with no advance once LoopCounterL <= `limit`.
+
+    Its tile would then be past the end of K. A NULL descriptor moves nothing, but the load
+    still issues and retires on tensorcnt, so every derived gate keeps its value. Without the
+    advance the thick descriptor stops at the thin one's tile, where the K tail loop resumes.
+    When that increment is the tensor's own GlobalReadIncs, removeStagger rebases the tail from
+    the copy in removeStaggerCopies.
+    """
+    thickTc, incs = self._dcpThickFillIncs(kernel, check=True)
+    word = sgpr("tdm%sGroup0+0" % thickTc)
+    mod = Module("DCP thick fill, NULL past the end of K")
+    mod.add(SCmpLeU32(src0=self.loopCounter(kernel, self.states.unrollIdx), src1=limit,
+                      comment="thick tile past the end of K?"))
+    mod.add(SCMovB32(dst=word, src=0, comment="NULL descriptor: issues and retires, moves nothing"))
+    mod.add(SCMovB32(dst=sgpr(incs), src=0, comment="and no further thick advance"))
+    mod.add(fill)
+    mod.add(SMovB32(dst=word, src=1, comment="thick enable word back on"))
+    return mod
+
 
   def _tdmDecoupledBlocks(self, kernel, tc):
     """(number of LDS copies, stride) for one tensor under the decoupled layout."""
     _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
-    if dcpLdsSide(tc) == "A":
+    if dcpLdsSide(tc, kernel) == "A":
       return numLdsBlkA, kernel["LdsOffsetBlkA"]
     return numLdsBlkB, kernel["LdsOffsetBlkB"]
 
@@ -15682,6 +15754,62 @@ class KernelWriterAssembly(KernelWriter):
         module.add(lblOdd)
         module.add(self._tdmDecoupledSwapArm(kernel, tcOdd, ldsAddrSgprName, tmpSgprIdx))
       module.add(lblEnd)
+    return module
+
+  def _tdmDecoupledResetArm(self, kernel, tc, ldsAddrSgprName, tmpSgprIdx) -> Module:
+    """Put a descriptor back on its tensor's first LDS copy, for the persistent tail of the thin-first schedule.
+
+    _tdmDecoupledSwapArm with the move below the second-copy base replaced by none, so a second application
+    leaves the address where the first put it. A single-buffered tensor has nothing to reset.
+    """
+    module = Module(f"TDM LDS tail reset {tc}")
+    plan = dcpTailResetSecondCopy(kernel, tc)
+    if plan is None:
+      module.addComment0(f"TDM decoupled tail reset {tc}: single-buffered, nothing to reset")
+      return module
+    secondCopyBase, stride = plan
+    numBlk, swapStride = self._tdmDecoupledBlocks(kernel, tc)
+    assert numBlk >= 2 and swapStride == stride and secondCopyBase == kernel[f"LdsOffset{tc}"] + stride, \
+      f"{tc}: the tail reset and the per-trip swap disagree on the second copy"
+    module.addComment0(f"TDM decoupled tail reset {tc}: stride={stride} secondCopyBase={secondCopyBase}")
+    module.add(SCmpLtU32(sgpr(ldsAddrSgprName), secondCopyBase,
+                         f"{tc}: below 2nd-copy base {secondCopyBase}?"))
+    module.add(SMovB32(sgpr(tmpSgprIdx), -stride, "Init as -blk"))
+    module.add(SCSelectB32(sgpr(tmpSgprIdx), 0, sgpr(tmpSgprIdx), "<: stay, >=: -blk"))
+    module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "back to the first copy"))
+    return module
+
+  def _tdmResetLdsOffsetDecoupled(self, kernel, ldsAddrSgprName, waveMember = None) -> Module:
+    """The persistent tail's LDS reset for a thin-first pair: the descriptor back on its first copy.
+
+    Resolves the set and its wave-parity members as _tdmSwapLdsOffsetDecoupled does. When the members are
+    wave-separated, the tail resets them in one region per member (waveMember), which only the waves holding
+    that member run, so each region gets that member's arm alone and the reset ahead of the tail's own loads
+    has nothing left to do. A set held whole by every wave is reset where it is called. A second application
+    leaves the address where the first put it.
+    """
+    assert ldsAddrSgprName.startswith("tdm") and "Group0" in ldsAddrSgprName, ldsAddrSgprName
+    tc = ldsAddrSgprName[len("tdm"):ldsAddrSgprName.index("Group0")]
+    owner = self.tdmDescriptorSetOwner(kernel, tc)
+    if owner != tc and tdmMemberIsLive(kernel, owner):
+      tc = owner
+    aliased = kernel["NumWaves"] > 1 and not kernel.get("UseSubtileImpl")
+    if tc in ("A", "B") and self.tdmSeparateABDescriptors(kernel) \
+       and not self.tdmFusePaired(kernel):
+      aliased = False
+    partner = self._tdmAliasPartner(kernel, tc) if (aliased and kernel["enableTDMB"]) else None
+    members = (tc,) if partner is None else self._tdmParityMembers(kernel, tc, partner)
+    module = Module("TDM reset tail LDS buffer %s (decoupled)" % "/".join(members))
+    if partner is not None and waveMember is None:
+      module.addComment0("TDM decoupled tail reset %s: done in the wave-separated tail regions" % "/".join(members))
+      return module
+    reset = tc if partner is None else waveMember
+    assert reset in members, (reset, members)
+    if dcpTailResetSecondCopy(kernel, reset) is None:
+      module.addComment0(f"TDM decoupled tail reset {reset}: single-buffered, nothing to reset")
+      return module
+    with self.allocTmpSgpr(1, tag="tdmResetTailDecoupled_tmpSgprRes") as tmpSgprRes:
+      module.add(self._tdmDecoupledResetArm(kernel, reset, ldsAddrSgprName, tmpSgprRes.idx))
     return module
 
   def tdmSwapLdsOffset(self, kernel, tP) -> Module:
@@ -26116,12 +26244,7 @@ class KernelWriterAssembly(KernelWriter):
   def _tdmMulticastMask(self, kernel, tc):
     """The multicast mask SGPR ClusterLoadTDM ORs into `tc`'s Group1 word 0, or None."""
     clusterComp = ClusterLoadTDM.find(self)
-    if not clusterComp or not (kernel["Multicast"] and clusterEnabled(kernel["ClusterDim"])):
-      return None
-    mask = clusterComp.maskSgprName(kernel, tc, waveSeparated=True)
-    if clusterComp.persistentDropsSelfOnlyMaskA(kernel) and mask == "MulticastMaskA":
-      return None
-    return mask
+    return clusterComp.descriptorMaskSgprName(kernel, tc, waveSeparated=True) if clusterComp else None
 
   def _tdmScaleFields(self, kernel, tP) -> dict:
     """The Group1 values a scale's descriptor holds that can differ from the other scale's.
@@ -26199,7 +26322,11 @@ class KernelWriterAssembly(KernelWriter):
       if self.tdmDescriptorSetOwner(kernel, tdmWaveResident(kernel, tc)) != owner:
         continue
       tP = self._tdmTp(tc)
-      comp.setMemToken([self.states.ldsTensorTokenIdx])
+      if self.states.dcpTokenGate:
+        # Token waits are per LDS side, so the stash carries the token of the side it fills.
+        comp.setMemToken([self._dcpCurrentToken("Tensor", tc)])
+      else:
+        comp.setMemToken([self.states.ldsTensorTokenIdx])
       if self.states.inTailLoop and not kernel["1LDSBuffer"] and isPersistent(kernel):
         ldsAddrSgprName = comp.getLdsAddrSgprName(f"tdm{tc}Group0")
         if self.isPrefetchAcrossPersistentEnabled(kernel):
@@ -26449,7 +26576,7 @@ class KernelWriterAssembly(KernelWriter):
 
     tcA: str = tPA["tensorChar"]
     tcB: str = tPB["tensorChar"]
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     group0Name = f"tdm{self._tdmPairedParityOrder(kernel, tPA, tPB)[0]['tensorChar']}Group0"
 
     # A shared scale set offsets its owner once; the other data tensor remains independent.
@@ -26534,7 +26661,7 @@ class KernelWriterAssembly(KernelWriter):
     mod = Module("TDM StreamK tail K-offset Wave Separated")
     tcA: str = tPA["tensorChar"]
     tcB: str = tPB["tensorChar"]
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     # (descriptor set, increment) per set this call moves, split as in
     # tdmApplyTileKOffsetWaveSeparated: tdmABIncs exists only for a set two tensors share.
     if self.tdmPairOnEveryWave(kernel, tPA, tPB):
@@ -26893,7 +27020,7 @@ class KernelWriterAssembly(KernelWriter):
                    comment="set TDM tail write bank opposite PAP"))
     return mod
 
-  def tdmResetTailLdsBuffer(self, kernel: Mapping, ldsAddrSgprName: str) -> Module:
+  def tdmResetTailLdsBuffer(self, kernel: Mapping, ldsAddrSgprName: str, waveMember = None) -> Module:
     # This has to be idempotent: under StreamK both resetTDMDescriptorForTail and the
     # tail globalReadDo normalize the same descriptor, so it is applied twice. Note
     # that subtracting LDSBufferWriteInc is not idempotent -- the second application
@@ -26930,6 +27057,9 @@ class KernelWriterAssembly(KernelWriter):
     # common multiple of either, so normalizing everything by LdsOffsetA_Blk would
     # land the second group inside the first group's allocation. Refuse instead.
     if self._dcpDivergent(kernel):
+      if dcpPersistentTailReset(kernel):
+        # Every descriptor goes back to its own side's first copy, with that side's stride.
+        return self._tdmResetLdsOffsetDecoupled(kernel, ldsAddrSgprName, waveMember)
       self.states.overflowedResources = 12
       return mod
     for blk in range(self.states.numLDSBlk - 1, 0, -1):
@@ -27168,7 +27298,7 @@ class KernelWriterAssembly(KernelWriter):
     return mod
 
   def tdmIncrementABWaveSperated(self, kernel, tPA, tPB, loopIdx=None, prefetchIndex=0,
-                                 hoistedWrapUSel=False) -> Module:
+                                 hoistedWrapUSel=False, sets=None) -> Module:
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     if tPA is None or tPB is None:
       mod = Module("TDMGlobalIncrementsWaveSeparated")
@@ -27187,7 +27317,7 @@ class KernelWriterAssembly(KernelWriter):
     tcA: str = tPA['tensorChar']
     tcB: str = tPB['tensorChar']
     mod = Module("TDMGlobalIncrementsWaveSeparated")
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     tdmGroup0 = f"tdm{self._tdmPairedParityOrder(kernel, tPA, tPB)[0]['tensorChar']}Group0"
 
     # Separate descriptors advance independently, each by its own GlobalReadIncs,
@@ -27204,24 +27334,29 @@ class KernelWriterAssembly(KernelWriter):
             mod.add(comp.incrementGlobalAddr(self, f"tdm{tc}Group0", f"GlobalReadIncs{tc}"))
         return mod
       tcA, tcB = tdmSharedSetOrder(kernel, tcA, tcB)
+      wanted = lambda tc: sets is None or tc in sets
       if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
         # Use the preselected WrapU for the shared owner and the independent
         # WrapU for the other data tensor.
-        self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
-                                       f"tdm{tcA}Group0", sgpr(incSgprName), f"WrapU{tcA}")
-        self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
-                                       f"tdm{tcB}Group0", sgpr(f"GlobalReadIncs{tcB}"),
-                                       f"WrapU{tcB}")
+        if wanted(tcA):
+          self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
+                                         f"tdm{tcA}Group0", sgpr(incSgprName), f"WrapU{tcA}")
+        if wanted(tcB):
+          self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex,
+                                         f"tdm{tcB}Group0", sgpr(f"GlobalReadIncs{tcB}"),
+                                         f"WrapU{tcB}")
       else:
-        mod.add(comp.incrementGlobalAddr(self, f"tdm{tcA}Group0", incSgprName))
-        mod.add(comp.incrementGlobalAddr(self, f"tdm{tcB}Group0", f"GlobalReadIncs{tcB}"))
+        if wanted(tcA):
+          mod.add(comp.incrementGlobalAddr(self, f"tdm{tcA}Group0", incSgprName))
+        if wanted(tcB):
+          mod.add(comp.incrementGlobalAddr(self, f"tdm{tcB}Group0", f"GlobalReadIncs{tcB}"))
       if kernel["enableTDMMetadata"]:
         self._tdmIncrementMetadataWaveSeparated(mod, kernel, tPA, tPB, loopIdx, prefetchIndex)
       return mod
 
     elif self.tdmPairOnEveryWave(kernel, tPA, tPB):
-      # Every wave advances both sets, each by its own increment and WrapU.
-      for tc in (tcA, tcB):
+      # Every wave advances both sets, each by its own increment and WrapU (`sets` limits it to one).
+      for tc in (sets or (tcA, tcB)):
         if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
           self._emitTdmSharedScaleWrappedInc(mod, kernel, prefetchIndex, f"tdm{tc}Group0",
                                          sgpr(f"GlobalReadIncs{tc}"), f"WrapU{tc}")
@@ -27367,7 +27502,7 @@ class KernelWriterAssembly(KernelWriter):
       return mod
     tcA: str = tpA["tensorChar"]
     tcB: str = tpB["tensorChar"]
-    incSgprName = f"tdm{tcA}{tcB}Incs"
+    incSgprName = tdmPairIncsName(tcA, tcB)
     # Each set of an every-wave pair advances by its own GlobalReadIncs.
     if self.tdmPairOnEveryWave(kernel, tpA, tpB):
       return mod
@@ -27426,7 +27561,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(SCSelectB32(sgpr(incSgprName), srcOdd, srcEven))
     return mod
 
-  def resetTDMDescriptorForTail(self, kernel: Mapping, tP: Mapping, tmpSgprWaveOffset = None) -> Module:
+  def resetTDMDescriptorForTail(self, kernel: Mapping, tP: Mapping, tmpSgprWaveOffset = None, waveMember = None) -> Module:
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     tc: str = tP['tensorChar']
     tlu: int = tP["tlu"]
@@ -27472,7 +27607,7 @@ class KernelWriterAssembly(KernelWriter):
                     self.states.numReadsIterCoalescedB > 1)
     if not kernel["1LDSBuffer"] and needLdsReset:
       mod.addComment("TDM tail: reset LDS write addr to buffer 0 (matches recalculated local-read ptr)")
-      mod.add(self.tdmResetTailLdsBuffer(kernel, comp.getLdsAddrSgprName(descSgprName(0))))
+      mod.add(self.tdmResetTailLdsBuffer(kernel, comp.getLdsAddrSgprName(descSgprName(0)), waveMember))
 
 
     if tP["tensorChar"] in tdmStashedMembers(kernel):
@@ -27612,7 +27747,7 @@ class KernelWriterAssembly(KernelWriter):
                                        f"wOffset={tcA} compId"))
         mod.add(SMulI32(sgpr(waveOfstSgprIdx), sgpr(waveOfstSgprIdx), int(du // numCompA),
                         "wOffset = wOffset * du // numpComp"))
-      mod.add(self.resetTDMDescriptorForTail(kernel, tPA, wOfstSgprId))
+      mod.add(self.resetTDMDescriptorForTail(kernel, tPA, wOfstSgprId, waveMember=tcA))
       mod.add(SBranch(tdmResetTailLblEnd.getLabelName()))
 
       mod.add(tdmResetTailLblB)
@@ -27622,7 +27757,7 @@ class KernelWriterAssembly(KernelWriter):
                                        f"wOffset={tcB} compId"))
         mod.add(SMulI32(sgpr(waveOfstSgprIdx), sgpr(waveOfstSgprIdx), int(du // numCompB),
                         "wOffset = wOffset * du // numpComp"))
-      mod.add(self.resetTDMDescriptorForTail(kernel, tPB, wOfstSgprId))
+      mod.add(self.resetTDMDescriptorForTail(kernel, tPB, wOfstSgprId, waveMember=tcB))
       mod.add(tdmResetTailLblEnd)
     return mod
   

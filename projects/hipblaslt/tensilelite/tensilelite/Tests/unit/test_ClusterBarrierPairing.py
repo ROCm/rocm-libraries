@@ -109,6 +109,8 @@ class _Writer:
             self.overflowedResources = 0
             # No fixture builds the three-buffer TDM path; the real method returns {}.
             self.kernel = {}
+            # No fixture runs a divergent decoupled PGR pair, so its token gate is off.
+            self.dcpTokenGate = False
 
     class _DebugConfig:
         printSolutionRejectionReason = False

@@ -23,8 +23,6 @@ from tensilelite.Components.DecouplePGR import (
     _ldsAlignedBytes,
     _macroTileFromState,
     DCP_MAX_LDS_BLOCKS_DIVERGENT,
-    DCP_THICK_GATE_SUPPORTED,
-    DCP_THICK_GATE_TEXT,
     DCP_THICK_GATE_TOKENS,
     dcpThickGateFromTokenPasses,
     decoupledSingleBuffered,
@@ -103,7 +101,7 @@ def _divergentSolution(**overrides):
         "PrefetchGlobalRead": 1,
         "PrefetchGlobalReadA": 1,
         "PrefetchGlobalReadB": 2,
-        "ScheduleIterAlg": 0,
+        "ScheduleIterAlg": 4,
         "PrefetchLocalRead": 1,
         "NumWaves": 4,
         "DepthU": 512,
@@ -124,7 +122,7 @@ def _divergentSolution(**overrides):
     [
         ({}, None),
         ({"PrefetchGlobalReadB": 3}, "divergent pairs support at most two LDS blocks per tensor"),
-        ({"ScheduleIterAlg": 3}, "ScheduleIterAlg=0"),
+        ({"ScheduleIterAlg": 3}, "ScheduleIterAlg=4"),
         ({"PrefetchLocalRead": 0}, "PrefetchLocalRead=0 leaves no late-fill slot"),
         ({"PrefetchLocalRead": 4}, "is a multiple of LoopIters=4"),
         ({"PrefetchLocalRead": 8}, "is a multiple of LoopIters=4"),
@@ -144,7 +142,7 @@ def test_divergent_pair_unsupported_reason(overrides, expected):
         assert reason is not None and expected in reason
 
 
-@pytest.mark.parametrize("scheduleIterAlg, accepted", [(0, True), (1, False), (2, False), (3, False), (4, True)])
+@pytest.mark.parametrize("scheduleIterAlg, accepted", [(0, False), (1, False), (2, False), (3, False), (4, True)])
 def test_divergent_pair_follows_derived_schedule_iter_alg(scheduleIterAlg, accepted):
     reason = divergentPairUnsupportedReason(_divergentSolution(ScheduleIterAlg=scheduleIterAlg))
     if accepted:
@@ -620,7 +618,7 @@ def _derive(gfx1250_iim, assembler, capsys, **overrides):
         "TDMInst": 3,
         "MXScaleFormat": "InMemorySwizzle",
         "LDSTrInst": True,
-        "TDMFuse": 0,
+        "TDMFuse": 1,
         "TDMSplit": False,
         "PrefetchGlobalRead": 2,
         "PrefetchGlobalReadA": 1,
@@ -728,7 +726,7 @@ def test_derived_valid_pair_also_emits(_gp_gfx1250, gfx1250_iim, assembler, caps
 
 # A divergent pair on StreamK needs the tail LDS normalization that
 # tdmResetTailLdsBuffer refuses on two block strides, so derivation refuses first.
-@pytest.mark.parametrize("tdmFuse", [0, 1])
+@pytest.mark.parametrize("tdmFuse", [1])
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
 def test_streamk_divergent_pair_never_derives_valid_without_emitting(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB):
@@ -745,79 +743,10 @@ def test_streamk_divergent_pair_never_derives_valid_without_emitting(
         "%d bytes of source" % (pgrA, pgrB, errs, len(asm)))
 
 
-# ---------------------------------------------------------------------------
-# Text-gate count = descriptor sets one fill issues (1 scale-less, 2 with MX).
-# ---------------------------------------------------------------------------
-_SCALE_LESS_PROBLEM = {"MacDataTypeA": "B", "MacDataTypeB": "B", "DataType": "B",
-                       "DestDataType": "B", "ComputeDataType": "s",
-                       "MXBlockA": 0, "MXBlockB": 0}
-
-
-def _scaleLessDivergent(pgrA, pgrB):
-    return dict(ProblemType=dict(_SCALE_LESS_PROBLEM),
-                MatrixInstruction=[16, 16, 32, 1, 1, 2, 2, 2, 2],
-                DepthU=256, MaxLDS=327680, LDSTrInst=False, TDMFuse=0,
-                PrefetchGlobalRead=max(pgrA, pgrB),
-                PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-
-
-def _thickGates(asm, thick):
-    """First s_wait_tensorcnt anywhere below each thick fill label, as production reads it."""
-    lines = asm.splitlines(keepends=True)
-    gates = []
-    for i, line in enumerate(lines):
-        if ("DcpEarlyFill%s" % thick) not in line or not line.rstrip().endswith(":"):
-            continue
-        gates.append(next((int(m.group(1)) for m in
-                           (DP.DCP_TENSORCNT_RE.match(c) for c in lines[i + 1:]) if m),
-                          None))
-    return gates
-
-
-@pytest.mark.parametrize("initCIterWmma", [0, 1])
-@pytest.mark.parametrize("pgrA, pgrB, thick", [(1, 2, "B"), (2, 1, "A")])
-def test_scale_less_divergent_pair_gates_on_its_single_fill(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, thick, initCIterWmma):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, InitCIterWmma=initCIterWmma,
-                       **_scaleLessDivergent(pgrA, pgrB))
-    assert sol.get("Valid") is True, out
-    gate = decoupledThickGateRelaxation(sol)
-    assert (gate.mechanism, gate.tensorcnt) == (DCP_THICK_GATE_TEXT, 1)
-
-    errs, asm = _emitDerived(sol, assembler)
-    assert errs == [0] and asm
-    prologue = asm.split("s_wait_tensorcnt", 1)[0]
-    assert prologue.count("tensor_load_to_lds") == 1, (
-        "the pre-loop fill issues %d tensor ops, so 1 is the wrong allowance"
-        % prologue.count("tensor_load_to_lds"))
-    gates = _thickGates(asm, thick)
-    assert gates and set(gates) == {1}, gates
-    assert "s_wait_tensorcnt 2" not in asm
-
-
-@pytest.mark.parametrize("initCIterWmma", [0, 1])
-@pytest.mark.parametrize("pgrA, pgrB, thick", [(1, 2, "B"), (2, 1, "A")])
-def test_mx_divergent_pair_still_gates_on_two(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, thick, initCIterWmma):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0,
-                       PrefetchGlobalRead=2, InitCIterWmma=initCIterWmma,
-                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-    assert sol.get("Valid") is True, out
-    gate = decoupledThickGateRelaxation(sol)
-    assert (gate.mechanism, gate.tensorcnt) == (DCP_THICK_GATE_TEXT, 2)
-
-    errs, asm = _emitDerived(sol, assembler)
-    assert errs == [0] and asm
-    prologue = asm.split("s_wait_tensorcnt", 1)[0]
-    assert prologue.count("tensor_load_to_lds") == 2
-    gates = _thickGates(asm, thick)
-    assert gates and set(gates) == {2}, gates
-
-
 def test_solution_rejects_a_plr_that_leaves_no_late_sub_iteration(
         _gp_gfx1250, gfx1250_iim, assembler, capsys):
     """KernelWriter asserts numItersPLR unconditionally; ClusterLocalRead must not skip this reject."""
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, DepthU=128,
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, DepthU=128,
                        ClusterLocalRead=0, PrefetchGlobalRead=2,
                        PrefetchGlobalReadA=1, PrefetchGlobalReadB=2)
     assert sol.get("Valid") is False, out
@@ -827,15 +756,14 @@ def test_solution_rejects_a_plr_that_leaves_no_late_sub_iteration(
 @pytest.mark.parametrize(
     "overrides, clause",
     [
-        ({"ClusterDim": [2, 1]}, "ClusterDim != [1, 1] is incompatible with divergent"),
         ({"ProblemType": {"Sparse": 1}}, "Sparse is not supported"),
         ({"1LDSBuffer": 1}, "1LDSBuffer=1 allows one LDS block per tensor"),
         ({"PrefetchGlobalRead": 1, "PrefetchGlobalReadA": 0, "PrefetchGlobalReadB": 1},
          "leave both tensors on one LDS block"),
         ({"PrefetchGlobalRead": 1, "PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 0},
          "leave both tensors on one LDS block"),
-        ({"ScheduleIterAlg": 3},
-         "leaves no complete fill group to re-slot"),
+        ({"ScheduleIterAlg": 3}, "needs ScheduleIterAlg=4"),
+        ({"ScheduleIterAlg": 0}, "needs ScheduleIterAlg=4"),
     ],
 )
 def test_solution_rejects_unsupported_decoupled_pgr(
@@ -849,6 +777,233 @@ def test_solution_cluster_allows_equal_pgr(_gp_gfx1250, gfx1250_iim, assembler, 
     sol, out = _derive(gfx1250_iim, assembler, capsys, ClusterDim=[2, 1],
                        PrefetchGlobalReadA=2, PrefetchGlobalReadB=2)
     assert sol.get("Valid") is True, out
+    assert sol["InternalSupportParams"]["SupportUserGSU"] is True
+
+
+# The double-buffered tensor's axis: ClusterDim[0] peers share B, ClusterDim[1] peers share A.
+_THICK_AXIS_CLUSTERS = [(1, 2, [2, 1]), (1, 2, [4, 1]), (2, 1, [1, 2]), (2, 1, [1, 4])]
+_CLUSTER_ARMS = [(0, 4), (1, 0), (1, 4), (2, 0), (2, 4), (3, 0), (3, 4)]
+# MXSA is live here, so A single-buffered at TDMFuse 3 is rejected under a cluster.
+_THICK_AXIS_CASES = [c + arm for c in _THICK_AXIS_CLUSTERS for arm in _CLUSTER_ARMS
+                     if not (c[0] < c[1] and arm[0] == 3)]
+
+
+# A scale riding the other data tensor's set (TDMFuse 2/3) and that set are shared along different cluster axes.
+_STASH_UNDER_A_CLUSTER = "needs ClusterDim [1, 1] while a stashed MX scale rides the other data tensor's set"
+_STASH_ON_THE_DOUBLE_BUFFERED_SET = ("needs four waves at TDMFuse=%d with MX scales on both tensors when the "
+                                     "double-buffered %s carries them")
+
+
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, tdmFuse, scheduleIterAlg", _THICK_AXIS_CASES)
+def test_solution_lets_the_double_buffered_tensor_multicast(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim, tdmFuse,
+        scheduleIterAlg):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse,
+                       ScheduleIterAlg=scheduleIterAlg, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    if tdmFuse == 0 or scheduleIterAlg != 4:
+        clause = "needs TDMFuse 1-3" if tdmFuse == 0 else "needs ScheduleIterAlg=4"
+        assert sol.get("Valid") is not True and clause in out, out
+        return
+    assert sol.get("Valid") is True, out
+    assert sol["Multicast"] and sol["ClusterBarrier"]
+    assert sol["InternalSupportParams"]["SupportUserGSU"] is True
+
+
+# (PrefetchGlobalReadA, PrefetchGlobalReadB, ClusterDim, single-buffered side)
+_CLUSTER_PAIRS = [(1, 2, [2, 1], "A"), (2, 1, [1, 2], "B")]
+
+
+# (PrefetchGlobalReadA, PrefetchGlobalReadB, MatrixInstruction, DepthU): the single-buffered tensor
+# spans all four waves, A on [4,1] and B on [1,4].
+_SEGMENT_INTERLEAVE_PAIRS = [(1, 2, [16, 16, 128, 1, 1, 1, 32, 4, 1], 256),
+                             (2, 1, [16, 16, 128, 1, 1, 4, 4, 1, 4], 512)]
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+@pytest.mark.parametrize("tdmFuse", [1])
+@pytest.mark.parametrize("pgrA, pgrB, mi, depthU", _SEGMENT_INTERLEAVE_PAIRS)
+def test_divergent_segment_interleave_puts_the_single_buffered_comps_around_a_block(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, depthU, tdmFuse, clustered):
+    thin, thick, first = ("A", "B", "MXSB") if pgrA < pgrB else ("B", "A", "A")
+    clusterDim = ([2, 1] if thin == "A" else [1, 2]) if clustered else [1, 1]
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, TDMFuse=tdmFuse,
+                       LDSTrInst=False, ClusterDim=clusterDim, LDSSegmentInterleave=1,
+                       InitCIterWmma=0 if clustered else -1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True, out
+    seg = sol["LDSSegInterleaveOffsets"]
+    assert sol["LDSSegmentInterleave"] == 1 and seg["activeTC"] == thin
+    assert all(sol["LdsOffset" + tc] == seg["ldsBase" + tc] for tc in ("A", "MXSA", "MXSB", "B")), seg
+    assert sol["LdsOffsetBlk" + thick] == seg["dcpThickStride"]
+    comp, jump, stride = seg["ldsBase" + first], seg["writeStrideBytes"], seg["dcpThickStride"]
+    block, scales = jump - comp, seg["ldsBaseMXS" + thin]
+    regions = sorted([(0, comp), (jump, jump + comp),
+                      (scales, scales + sol["LdsNumElementsAlignedMXS" + thin]),
+                      (comp, comp + block), (comp + stride, comp + stride + block)])
+    assert all(a[1] <= b[0] for a, b in zip(regions, regions[1:])), regions
+    last = seg["ldsBaseB"] + stride + sol["ldsNumBytesB"] if thick == "B" else comp + stride + block
+    assert last <= sol["LdsNumBytes"] <= sol["MaxLDS"], (last, sol["LdsNumBytes"])
+    assert jump // 65536 > (comp - 1) // 65536
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-2000:])
+
+
+# HalfPLR halves each wave tile, so A single-buffered on [4,1] (wave tile 1 along A) takes HalfPLR 2 only.
+_SEGMENT_INTERLEAVE_HALFPLR = [pair + (halfPLR,) for pair in _SEGMENT_INTERLEAVE_PAIRS
+                               for halfPLR in ((2,) if pair[0] < pair[1] else (1, 2, 3))]
+# A single-buffered on a wave tile of 2 along A, so it can halve A as well.
+_SEGMENT_INTERLEAVE_HALFPLR += [(1, 2, [16, 16, 128, 1, 1, 2, 16, 4, 1], 512, halfPLR) for halfPLR in (1, 2, 3)]
+_LR_SWAP_INIT = re.compile(r"v_add_nc_u32 v\[vgprLocalReadSwapAddr(\w+?)(?:-\d+)?\], (\d+), ")
+
+
+@pytest.mark.parametrize("tdmFuse", [1])
+@pytest.mark.parametrize("pgrA, pgrB, mi, depthU, halfPLR", _SEGMENT_INTERLEAVE_HALFPLR)
+def test_halfplr_divergent_segment_interleave_swaps_by_the_interleaved_stride(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, depthU, halfPLR, tdmFuse):
+    thin = "A" if pgrA < pgrB else "B"
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, TDMFuse=tdmFuse,
+                       LDSTrInst=False, LDSSegmentInterleave=1, HalfPLR=halfPLR,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and sol["LDSSegmentInterleave"] == 1, out
+    stride = sol["LDSSegInterleaveOffsets"]["dcpThickStride"]
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-2000:])
+    # Every swap, HalfPLR's tail fix-up included, xors with LocalReadSwapAddr.
+    side = {"A": "A", "MXSA": "A", "B": "B", "MXSB": "B"}
+    assert set(_LR_SWAP_INIT.findall(asm)) == {(tc, "0" if side[tc] == thin else str(stride)) for tc in side}
+    tail = asm[asm.index("HalfPLR: re-enable TDM"):asm.index("label_Skip_HPLR_Adjust:")]
+    assert len(re.findall(r"v_xor_b32 v\[vgprLocalReadAddr\w+(?:-\d+)?\], v\[vgprLocalReadSwapAddr", tail)) == 4
+
+
+_HALFPLR_MASK = re.compile(r"^\s*s_cmov_b32 s\[sgpr([\w+]+)\], 0\b")
+_HALFPLR_MASKED = re.compile(r"^\s*(?:tensor_load_to_lds s\[sgpr(tdm\w+Group0):"
+                             r"|s_cselect_b32 \S+, \S+, s\[sgpr(tdm\w+Incs)\])")
+_SGPR_SET = re.compile(r"^\.set sgpr(\w+), (\S+)", re.M)
+
+
+def _sgprRegister(asm):
+    """Resolve an SGPR name such as tdmMXSAGroup0+0 to one register through the kernel's .set aliases.
+
+    A scale riding another tensor's descriptor set has its group0 aliased to the set's, so a mask written through
+    either name disables the set's loads.
+    """
+    table = {}
+    for name, value in _SGPR_SET.findall(asm):
+        if value != "UNDEF":
+            table.setdefault(name, value)
+
+    def register(reg):
+        name, _, off = reg.partition("+")
+        off, seen = int(off or 0), set()
+        while name in table and name not in seen:
+            seen.add(name)
+            value = table[name]
+            if value.isdigit():
+                return int(value) + off
+            alias = re.fullmatch(r"sgpr(\w+)\+(\d+)", value)
+            if alias is None:
+                break
+            name, off = alias.group(1), off + int(alias.group(2))
+        return "%s+%d" % (name, off)
+    return register
+
+
+def _halfPlrUnmasked(asm):
+    """Main-loop TDM loads and increment selects not masked by the loop-counter test since the last use."""
+    register = _sgprRegister(asm)
+    lines = asm.splitlines()
+    begin = lines.index("label_LoopBeginL:")
+    end = next(i for i in range(begin, len(lines)) if re.search(r"s_cbranch_scc[01] label_LoopBeginL\b", lines[i]))
+    masked, unmasked, compare = set(), [], ""
+    for line in lines[begin:end]:
+        if re.match(r"\s*s_(?:bit)?cmp", line):
+            compare = line
+        mask = _HALFPLR_MASK.match(line)
+        if mask and "sgprLoopCounterL" in compare:
+            masked.add(register(mask.group(1)))
+            continue
+        use = _HALFPLR_MASKED.match(line)
+        if use:
+            reg = register(use.group(1) + "+0" if use.group(1) else use.group(2))
+            if reg not in masked:
+                unmasked.append(line.strip())
+            masked.discard(reg)
+    return unmasked
+
+
+def _withoutLoopMasks(asm):
+    """asm with every HalfPLR mask after label_LoopBeginL dropped, the positive control of _halfPlrUnmasked."""
+    lines = asm.splitlines()
+    begin = lines.index("label_LoopBeginL:")
+    return "\n".join("s_nop 0" if i > begin and _HALFPLR_MASK.match(line) else line for i, line in enumerate(lines))
+
+
+@pytest.mark.parametrize("pgrA, pgrB, halfPLR", [(1, 2, 1), (1, 2, 3), (2, 1, 2), (2, 1, 3)])
+def test_thin_first_refills_a_halved_single_buffered_tensor_at_the_end_of_the_trip(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, halfPLR):
+    thin, thick = ("A", "B") if pgrA < pgrB else ("B", "A")
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, HalfPLR=halfPLR,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-2000:])
+    assert _halfPlrUnmasked(asm) == []
+    # Both refills sit after the write-descriptor swap, the single-buffered one first.
+    loop = asm[asm.index("label_LoopBeginL:"):asm.index("label_LoopEndL:")]
+    fills = [m.group(1) for m in re.finditer(r"^tensor_load_to_lds s\[sgprtdm(A|B)Group0:", loop, re.M)]
+    assert fills[:2] == [thin, thick], fills
+
+
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim", [(1, 2, [2, 1]), (2, 1, [1, 2]), (1, 2, [2, 4])])
+def test_thin_first_with_halfplr_stays_rejected_under_a_cluster(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA,
+                                                                pgrB, clusterDim):
+    halfPLR = 2 if pgrA < pgrB else 1
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, HalfPLR=halfPLR, ClusterDim=clusterDim,
+                       InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is not True
+    assert "needs ClusterDim [1, 1] with HalfPLR=%d" % halfPLR in out, out
+
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_halfplr_masks_every_last_trip_fill_of_a_divergent_tdmfuse1_pair(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB):
+    # HalfPLR halves the double-buffered tensor: B (2) when A is single-buffered, A (1) otherwise.
+    halfPLR = 2 if pgrA < pgrB else 1
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, HalfPLR=halfPLR,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-2000:])
+    loop = asm[asm.index("label_LoopBeginL:"):asm.index("label_LoopEndL:")]
+    loads = re.findall(r"tensor_load_to_lds s\[sgpr(tdm\w+Group0):", loop)
+    assert sorted(set(loads)) == ["tdmAGroup0", "tdmBGroup0"], loads
+    assert _halfPlrUnmasked(asm) == []
+    assert _halfPlrUnmasked(asm.replace("s_cmov_b32 s[sgprtdmBGroup0+0], 0", "s_nop 0"))
+
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+@pytest.mark.parametrize("pgrA, pgrB, mi, depthU", _SEGMENT_INTERLEAVE_PAIRS)
+def test_thin_first_runs_with_the_divergent_segment_interleave(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, depthU, clustered):
+    thin = "A" if pgrA < pgrB else "B"
+    clusterDim = ([2, 1] if thin == "A" else [1, 2]) if clustered else [1, 1]
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, LDSTrInst=False,
+                       ClusterDim=clusterDim, LDSSegmentInterleave=1, InitCIterWmma=0 if clustered else -1,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and sol["LDSSegmentInterleave"] == 1 and DP.dcpThinFirst(sol), out
+    stride = sol["LDSSegInterleaveOffsets"]["dcpThickStride"]
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-2000:])
+    # The interleaved single-buffered tensor is still one transfer per wave and trip, beside the double-buffered one.
+    loop = asm[asm.index("label_LoopBeginL:"):asm.index("label_LoopEndL:")]
+    assert sorted(re.findall(r"^tensor_load_to_lds s\[sgpr(tdm\w+Group0):", loop, re.M)) == ["tdmAGroup0", "tdmBGroup0"]
+    # The double-buffered descriptor swaps between its blocks by the interleaved stride, in the prologue and the loop.
+    swaps = re.findall(r"^s_mov_b32 s\d+, -(\d+)\s+// Init as -blk", asm, re.M)
+    assert swaps and set(swaps) == {str(stride)}, (swaps, stride)
+
+def test_divergent_segment_interleave_names_why_it_cannot_apply(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, LDSTrInst=False, LDSSegmentInterleave=1)
+    assert sol.get("Valid") is not True and "interleaves both tensors" in out, out
 
 
 def test_solution_equal_one_degenerates_to_scalar(_gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -922,31 +1077,7 @@ def test_solution_per_tensor_values_win_over_the_legacy_scalar(
     assert decouplePGRBlocks(sol) == (True, expected[0], expected[1])
 
 
-# ---------------------------------------------------------------------------
-# _dcpRelaxThickTextGate on hand-written assembly (no toolchain).
-# ---------------------------------------------------------------------------
-class _ThickWaitWriter:
-    def __init__(self):
-        self.states = types.SimpleNamespace(overflowedResources=0)
-
-
-def _applyThickWait(kernel, asm):
-    from tensilelite.KernelWriter import KernelWriter
-
-    writer = _ThickWaitWriter()
-    return KernelWriter._dcpRelaxThickTextGate(writer, kernel, asm)
-
-
 DCP_THICK_WAIT_UNCOVERED = 11
-
-
-def _thickWaitRejects(kernel, asm):
-    """The overflowedResources code the pass set, or 0 if it accepted."""
-    from tensilelite.KernelWriter import KernelWriter
-
-    writer = _ThickWaitWriter()
-    KernelWriter._dcpRelaxThickTextGate(writer, kernel, asm)
-    return writer.states.overflowedResources
 
 
 def _thickWaitKernel(pgrA=1, pgrB=2, **overrides):
@@ -969,178 +1100,72 @@ def _thickWaitKernel(pgrA=1, pgrB=2, **overrides):
     return ks
 
 
-def _fillBlock(tc, body=0, wait="s_wait_tensorcnt 0", clone=False, paired=False):
-    """One fill block: unpaired `[label, body..., wait]`; paired `[body..., label]` (no wait)."""
-    name = "label_InitCIterWmma_label_DcpEarlyFill%sEnd_0" % tc if clone \
-        else "label_DcpEarlyFill%sEnd" % tc
-    fill = ["  tensor_load_to_lds %d" % i for i in range(body)]
-    if paired:
-        assert wait == "s_wait_tensorcnt 0", \
-            "the paired layout carries no wait inside the fill block"
-        return fill + ["%s:" % name]
-    lines = ["%s:" % name] + fill
-    if wait is not None:
-        lines.append(wait)
-    return lines
-
-
-def _asm(*blocks, **kwargs):
-    tail = kwargs.pop("tail", ["label_DcpLateFillAEnd:", "s_endpgm"])
-    assert not kwargs, kwargs
-    lines = ["label_LoopBeginL:"]
-    for block in blocks:
-        lines += block
-    lines += tail
-    return "".join(line + "\n" for line in lines)
-
-
-def test_thick_wait_retags_the_body_and_the_iter0_clone():
-    asm = _asm(_fillBlock("B", clone=True), _fillBlock("B"))
-    out = _applyThickWait(_thickWaitKernel(InitCIterWmma=1), asm)
-    assert out.count("s_wait_tensorcnt 2") == 2
-    assert "s_wait_tensorcnt 0" not in out
-
-
-def test_thick_wait_accepts_one_retag_when_iter0_is_not_cloned():
-    asm = _asm(_fillBlock("B"))
-    out = _applyThickWait(_thickWaitKernel(), asm)
-    assert out.count("s_wait_tensorcnt 2") == 1
-
-
-def test_thick_wait_ignores_header_copies_that_carry_no_tensorcnt_wait():
-    asm = _asm(_fillBlock("B", clone=True), _fillBlock("B"),
-               _fillBlock("B", wait=None))
-    out = _applyThickWait(_thickWaitKernel(InitCIterWmma=1), asm)
-    assert out.count("s_wait_tensorcnt 2") == 2
-
-
-def test_thick_wait_finds_the_wait_in_a_long_fill_block():
-    asm = _asm(_fillBlock("B", body=400, clone=True), _fillBlock("B", body=400))
-    out = _applyThickWait(_thickWaitKernel(InitCIterWmma=1), asm)
-    assert out.count("s_wait_tensorcnt 2") == 2
-
-
-@pytest.mark.parametrize("pgrA, pgrB, thick, thin", [(1, 2, "B", "A"), (2, 1, "A", "B")])
-def test_thick_wait_only_retags_the_double_buffered_tensor(pgrA, pgrB, thick, thin):
-    asm = _asm(_fillBlock(thick), _fillBlock(thin))
-    out = _applyThickWait(_thickWaitKernel(pgrA, pgrB), asm)
-    assert out.count("s_wait_tensorcnt 2") == 1
-    assert out.count("s_wait_tensorcnt 0") == 1
-
-
-def test_thick_wait_leaves_equal_pairs_untouched():
-    asm = _asm(_fillBlock("B"))
-    assert _applyThickWait(_thickWaitKernel(2, 2), asm) == asm
-
-
-def test_thick_wait_does_not_claim_a_wait_past_the_next_fill_label():
-    asm = _asm(_fillBlock("B", wait=None), tail=["label_DcpLateFillAEnd:",
-                                                 "s_wait_tensorcnt 0", "s_endpgm"])
-    assert _applyThickWait(_thickWaitKernel(), asm) == asm
-    assert _thickWaitRejects(_thickWaitKernel(), asm) == 0
-
-
-def test_thick_wait_accepts_a_schedule_that_merges_the_two_gates():
-    asm = _asm(_fillBlock("B", clone=True, wait=None), _fillBlock("B"))
-    out = _applyThickWait(_thickWaitKernel(InitCIterWmma=1), asm)
-    assert out.count("s_wait_tensorcnt 2") == 1
-    assert "s_wait_tensorcnt 0" not in out
-
-
-def test_thick_wait_shortfall_drops_one_kernel_instead_of_the_build():
-    asm = _asm(["label_DcpEarlyFillBEnd:",
-                "ds_load_b128 v[0:3], v[64] offset:128",
-                "s_wait_tensorcnt 0"], tail=["s_endpgm"])
-    assert _thickWaitRejects(_thickWaitKernel(), asm) == DCP_THICK_WAIT_UNCOVERED
-
-
-def test_thick_wait_refuses_to_walk_past_the_thick_gate_to_the_thin_drain():
-    asm = _asm(_fillBlock("B", wait="s_wait_tensorcnt 3"),
-               tail=["s_wait_tensorcnt 0", "s_endpgm"])
-    assert _thickWaitRejects(_thickWaitKernel(), asm) == DCP_THICK_WAIT_UNCOVERED
-
-
-@pytest.mark.parametrize("emitted", [1, 2], ids=["stronger", "exactly-relaxed"])
-def test_thick_wait_accepts_a_gate_already_strong_enough(emitted):
-    asm = _asm(_fillBlock("B", wait="s_wait_tensorcnt %d" % emitted),
-               tail=["s_wait_tensorcnt 0", "s_endpgm"])
-    assert _thickWaitRejects(_thickWaitKernel(), asm) == 0
-
-
 # ---------------------------------------------------------------------------
-# Paired arm: text pass is a no-op. Pin against `[body..., label]`.
+# The thin-first schedule: the thin side issues first; the sides are still named by blocks.
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("asmArgs, asmKwargs", [
-    # paired layout: [body..., label]
-    (((("B", 8, True),),), {}),
-    # across the InitCIterWmma region clone and a long fill body
-    (((("B", 400, True, True), ("B", 400, True)),), {}),
-    # a gate the wait-count insertion pass already emitted as 1, and a wider 2
-    (((("B", 4, True),),), {"tail": ["s_wait_tensorcnt 1", "s_endpgm"]}),
-    (((("B", 4, True),),), {"tail": ["s_wait_tensorcnt 2", "s_endpgm"]}),
-    # a thick fill that emitted no label at all
-    (((("A", 0, True),),), {"tail": ["s_endpgm"]}),
-], ids=["production", "clone+long", "gate1", "gate2", "unlabelled"])
-def test_thick_wait_paired_is_a_no_op(asmArgs, asmKwargs):
-    blocks = [_fillBlock(tc, body=body, paired=paired,
-                         clone=(rest[0] if rest else False))
-              for (tc, body, paired, *rest) in asmArgs[0]]
-    asm = _asm(*blocks, **asmKwargs)
-    assert _applyThickWait(_thickWaitKernel(TDMFuse=1), asm) == asm
+def _thinFirstKernel(pgrA=1, pgrB=2, **overrides):
+    ks = _thickWaitKernel(pgrA, pgrB, TDMFuse=1, ScheduleIterAlg=4, HalfPLR=0,
+                          PrefetchLocalRead=1, InnerUnroll=1, TDMPlusLdsBuf=0, ExpandPointerSwap=False,
+                          GlobalSplitU=1, StaggerU=0, ClusterDim=[1, 1])
+    ks.update(overrides)
+    return ks
 
 
-def test_thick_wait_paired_leaves_a_downstream_zero_wait_alone():
-    asm = _asm(_fillBlock("B", body=8, paired=True),
-               tail=["s_wait_tensorcnt 0", "label_DcpLateFillAEnd:", "s_endpgm"])
-    out = _applyThickWait(_thickWaitKernel(TDMFuse=1), asm)
-    assert out == asm
-    assert "s_wait_tensorcnt 1" not in out
-    assert out.count("s_wait_tensorcnt 0") == 1
+@pytest.mark.parametrize("pgrA, pgrB, first, thick", [(1, 2, ("A", "B"), "B"), (2, 1, ("B", "A"), "A")])
+def test_thin_first_issues_the_single_buffered_tensor_first(pgrA, pgrB, first, thick):
+    ks = _thinFirstKernel(pgrA, pgrB)
+    assert DP.dcpThinFirst(ks)
+    assert tdmWaveIssueOrder(ks, "A", "B") == first
+    assert DP.dcpThickTensor(ks) == thick, "the double-buffered side must not follow the issue order"
 
 
-@pytest.mark.parametrize("pgrA, pgrB, thick", [(1, 2, "B"), (2, 1, "A")])
-def test_thick_wait_target_follows_the_label_the_fill_emitted(pgrA, pgrB, thick):
-    other = "A" if thick == "B" else "B"
-    asm = _asm(_fillBlock(other), tail=["s_endpgm"])
-    assert _thickWaitRejects(_thickWaitKernel(pgrA, pgrB), asm) == DCP_THICK_WAIT_UNCOVERED
+@pytest.mark.parametrize("pgrA, pgrB", [(2, 2), (1, 1)])
+def test_thin_first_leaves_a_pair_without_a_thin_side_alone(pgrA, pgrB):
+    ks = _thinFirstKernel(pgrA, pgrB)
+    assert not DP.dcpThinFirst(ks)
+    assert tdmWaveIssueOrder(ks, "A", "B") == ("A", "B")
+    assert DP.dcpThickTensor(ks) is None
+    assert "one LDS block" in DP.dcpThinFirstUnsupportedReason(ks)
 
 
-# ---------------------------------------------------------------------------
-# Thick-first issue order: s_wait_tensorcnt N is age-ordered on one counter.
-# ---------------------------------------------------------------------------
-def _issueOrder(pgrA, pgrB, *args):
-    from tensilelite.KernelWriter import KernelWriter
-
-    writer = _ThickWaitWriter()
-    return KernelWriter._dcpThickThinIssueOrder(
-        writer, _thickWaitKernel(pgrA, pgrB), *args)
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_accepts_the_paired_scope(pgrA, pgrB):
+    assert DP.dcpThinFirstUnsupportedReason(_thinFirstKernel(pgrA, pgrB)) is None
 
 
-@pytest.mark.parametrize("pgrA, pgrB, expected", [
-    (1, 2, ("B", "A")),
-    (2, 1, ("A", "B")),
-    (2, 2, ("A", "B")),
-    (1, 1, ("A", "B")),
+@pytest.mark.parametrize("overrides, needle", [
+    ({"TDMFuse": 0}, "TDMFuse=1"),
+    ({"NumWaves": 1}, "TDMFuse=1"),
+    ({"TDMSplit": True}, "TDMFuse=1"),
+    ({"HalfPLR": 1, "ClusterDim": [2, 1], "ClusterBarrier": True}, "HalfPLR=1"),
+    ({"PrefetchLocalRead": 0}, "PrefetchLocalRead >= 1"),
+    ({"PrefetchLocalRead": 2, "DepthU": 256, "MatrixInstK": 128}, "below the 2 sub-iterations of a trip"),
+    ({"PrefetchLocalRead": 1, "InnerUnroll": 2, "DepthU": 256, "MatrixInstK": 128}, "below the 1 sub-iterations"),
+    ({"ExpandPointerSwap": True}, "ExpandPointerSwap=0"),
+    ({"ClusterDim": [2, 1]}, "ClusterBarrier"),
 ])
-def test_dcp_thick_thin_issue_order_puts_the_thick_tensor_first(pgrA, pgrB, expected):
-    assert _issueOrder(pgrA, pgrB) == expected
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_rejects_what_it_does_not_support(pgrA, pgrB, overrides, needle):
+    reason = DP.dcpThinFirstUnsupportedReason(_thinFirstKernel(pgrA, pgrB, **overrides))
+    assert reason is not None and needle in reason, reason
 
 
-def test_dcp_thick_thin_issue_order_is_a_pure_swap_of_its_arguments():
-    tpA, tpB = object(), object()
-    assert _issueOrder(1, 2, tpA, tpB) == (tpB, tpA)
-    assert _issueOrder(2, 1, tpA, tpB) == (tpA, tpB)
+@pytest.mark.parametrize("tdmPlusLdsBuf", [1, -1])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_divergent_pair_falls_back_from_tdmplusldsbuf_to_two_blocks(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                     pgrA, pgrB, tdmPlusLdsBuf):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, TDMPlusLdsBuf=tdmPlusLdsBuf,
+                       PrefetchGlobalRead=2, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    assert sol["TDMPlusLdsBuf"] == 0
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
 
 
-@pytest.mark.parametrize("pgrA, pgrB, thick, thin", [(1, 2, "B", "A"), (2, 1, "A", "B")])
-def test_the_ordered_pair_is_the_pair_the_emission_is_gated_on(pgrA, pgrB, thick, thin):
-    assert _issueOrder(pgrA, pgrB) == (thick, thin)
-
-    relaxed = _applyThickWait(_thickWaitKernel(pgrA, pgrB), _asm(_fillBlock(thick)))
-    assert relaxed.count("s_wait_tensorcnt 2") == 1, \
-        "the thick tensor named by the helper is not the one whose gate was relaxed"
-
-    assert _thickWaitRejects(_thickWaitKernel(pgrA, pgrB), _asm(_fillBlock(thin), tail=["s_endpgm"])) == DCP_THICK_WAIT_UNCOVERED
+def test_solution_keeps_an_equal_pair_off_the_thin_first_schedule(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, PrefetchGlobalReadA=2, PrefetchGlobalReadB=2)
+    assert sol.get("Valid") is True, out
+    assert not DP.dcpThinFirst(sol) and "DCPThinFirst" not in sol
 
 
 _F8F4 = {
@@ -1374,6 +1399,47 @@ _RESOLVED_LDS_KEYS = (
 )
 
 
+# At TDMFuse 2 MXSB rides A's descriptor set, at 3 MXSA rides B's.
+_RIDERS = {2: ("MXSB", "A"), 3: ("MXSA", "B")}
+
+
+def _thinSet(thin, tdmFuse):
+    """Tensors on the single-buffered blocks: a riding scale moves with its set owner."""
+    rider, owner = _RIDERS.get(tdmFuse, (None, None))
+    members = {thin, "MXS" + thin} - {rider} | ({rider} if owner == thin else set())
+    return tuple(tc for tc in ("A", "MXSA", "B", "MXSB") if tc in members)
+
+
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+def test_divergent_shared_scale_set_takes_its_owners_blocks(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True, out
+    rider, owner = _RIDERS[tdmFuse]
+    assert DP.dcpLdsSide(rider) != owner == DP.dcpLdsSide(rider, sol)
+    assert DP.dcpThinSet(sol) == _thinSet("A" if pgrA < pgrB else "B", tdmFuse)
+    blocks = {"A": (pgrA, sol["LdsOffsetBlkA"], 0),
+              "B": (pgrB, sol["LdsOffsetBlkB"], pgrA * sol["LdsOffsetBlkA"])}
+    # One compare against the owner's second copy swaps the set, so every member sits
+    # in the owner's block, after the owner.
+    assert sol["LdsOffset%s" % owner] == blocks[owner][2]
+    for tc in ("A", "MXSA", "MXSB", "B"):
+        nBlk, stride, base = blocks[DP.dcpLdsSide(tc, sol)]
+        offset = sol["LdsOffset%s" % tc]
+        assert base <= offset and offset + sol["LdsNumElementsAligned%s" % tc] <= base + stride, tc
+        if tc != "A":
+            assert sol.get("LdsOffset%s_Blk" % tc) == (offset + stride if nBlk > 1 else None), tc
+    # LdsNumBytes ends where the last copy of the last member ends; B counts its unaligned size.
+    assert sol["LdsNumBytes"] == max(
+        sol["LdsOffset%s" % tc] + (blocks[DP.dcpLdsSide(tc, sol)][0] - 1) * blocks[DP.dcpLdsSide(tc, sol)][1]
+        + (sol["ldsNumBytesB"] if tc == "B" else sol["LdsNumElementsAligned%s" % tc])
+        for tc in ("A", "MXSA", "MXSB", "B")), sol["LdsNumBytes"]
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-2000:])
+
+
 def _derivedLdsBytesAB(sol, pgrA, pgrB):
     """ldsNumBytesAB as the derivation computed it, read back off its offsets."""
     nBlkA, nBlkB = ldsBlocksForPgrLevel(pgrA), ldsBlocksForPgrLevel(pgrB)
@@ -1399,6 +1465,25 @@ def test_estimate_matches_the_derivation_once_the_padding_is_resolved(
     probe["PrefetchGlobalReadA"], probe["PrefetchGlobalReadB"] = pgrA, pgrB
     assert (decouplePGRLdsBytesEstimate(probe, sol.get("ProblemType"))
             == _derivedLdsBytesAB(sol, pgrA, pgrB))
+
+
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB", [(2, 1, 2), (2, 2, 1), (3, 1, 2), (3, 2, 1), (1, 2, 1)])
+def test_estimate_puts_the_riding_scale_in_its_set_owners_blocks(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True, out
+    # TDMFuse=1 seats each scale on its own data tensor's set: nothing rides, nothing moves.
+    assert DP.dcpRidingScale(sol) == _RIDERS.get(tdmFuse, (None,))[0]
+    # Auto's ranking runs before NumWaves is derived. With the padding resolved it keeps the pair at
+    # MaxLDS = LdsNumBytes and drops it one byte lower: it lays the riding scale out as the derivation does.
+    keys = _RESOLVED_LDS_KEYS + ("PrefetchGlobalRead", "ProblemType", "TDMInst", "TDMFuse", "WavefrontSize",
+                                 "MatrixInstruction", "MIBlock", "MIWaveTile", "MIWaveGroup", "SourceSwap")
+    state = {key: sol.get(key) for key in keys}
+    for maxLds, kept in ((sol["LdsNumBytes"], [(pgrA, pgrB)]), (sol["LdsNumBytes"] - 1, [])):
+        assert pgrAutoPairRanking(2, dict(state, MaxLDS=maxLds), sol.get("ProblemType"),
+                                  fixedA=pgrA, fixedB=pgrB) == kept
+    assert decouplePGRLdsBytesEstimate(sol, sol.get("ProblemType")) == sol["LdsNumBytes"]
 
 
 # ---------------------------------------------------------------------------
@@ -1544,35 +1629,14 @@ def test_separate_ab_descriptors_over_every_grouping_row(name, monkeypatch):
     assert tdmSeparateABDescriptors(ks()) is ROW_SEPARATES_AB[name]
 
 
-@pytest.mark.parametrize("name", sorted(TDM_GROUPS))
-@pytest.mark.parametrize("pgrA,pgrB,shape", PAIRS)
-def test_owner_over_the_full_row_by_pair_cross_product(
-        name, pgrA, pgrB, shape, monkeypatch):
-    monkeypatch.setattr(TF, "tdmGrouping", lambda _s: TDM_GROUPS[name])
-    state = ks(pgrA=pgrA, pgrB=pgrB)
-    gate = decoupledThickGateRelaxation(state)
-    if shape != "divergent":
-        assert gate is None
-        return
-    assert gate is not None, (
-        "every divergent pair here is thin on one block, and an issue declares "
-        "every LDS region it fills whatever set it rides, so each row earns a "
-        "relaxation; the %s row returned None, which is the fuse-gated-presence "
-        "bug" % name)
-    if ROW_SEPARATES_AB[name]:
-        assert gate.mechanism == DCP_THICK_GATE_TOKENS
-    else:
-        assert gate.mechanism == DCP_THICK_GATE_TEXT
-    assert gate.tensorcnt == DCP_THICK_GATE_SUPPORTED[gate.mechanism](state)
-
-
 @pytest.mark.parametrize("pgrA,pgrB,shape", PAIRS)
 def test_presence_follows_the_pair_not_the_fuse_integer(pgrA, pgrB, shape):
     present = {
         fuse: decoupledThickGateRelaxation(ks(fuse=fuse, pgrA=pgrA, pgrB=pgrB)) is not None
         for fuse in sorted(TDM_FUSE_GROUPING)
     }
-    assert present == {fuse: shape == "divergent"
+    # The thin-first gate comes from the LDS tokens, so it needs A and B on separate descriptor sets.
+    assert present == {fuse: shape == "divergent" and fuse != 0
                        for fuse in sorted(TDM_FUSE_GROUPING)}
 
 
@@ -1594,16 +1658,6 @@ DECLINES = (
 @pytest.mark.parametrize("why,override", DECLINES)
 def test_declined_fusion_falls_back_to_the_shared_grouping(why, override):
     assert tdmGrouping(ks(fuse=1, **override)).name == TDM_FUSE_GROUPING[0], why
-
-
-@pytest.mark.parametrize("why,override", DECLINES)
-def test_declined_fusion_never_gets_disjoint_tokens(why, override):
-    gate = decoupledThickGateRelaxation(ks(fuse=1, **override))
-    assert gate is not None, why
-    assert gate.mechanism == DCP_THICK_GATE_TEXT, (
-        "TDMFuse=1 declined on %s shares one descriptor set, so its tensor ops "
-        "share a token and cannot be drained independently; handing it "
-        "DCP_THICK_GATE_TOKENS would gate reads on data that has not landed" % why)
 
 
 @pytest.mark.parametrize("fuse", sorted(TDM_FUSE_GROUPING))
@@ -1630,15 +1684,6 @@ def test_a_thin_side_deeper_than_one_block_earns_nothing_on_any_row(
     assert decoupledThickGateRelaxation(ks(pgrA=pgrA, pgrB=pgrB)) is None
 
 
-def test_supported_counts_match_the_documented_mechanisms():
-    assert sorted(DCP_THICK_GATE_SUPPORTED) == sorted([DCP_THICK_GATE_TEXT,
-                                                       DCP_THICK_GATE_TOKENS])
-    assert DCP_THICK_GATE_SUPPORTED[DCP_THICK_GATE_TOKENS](ks()) == 1
-    assert DCP_THICK_GATE_SUPPORTED[DCP_THICK_GATE_TEXT](ks()) == 2
-    scaleLess = ks(ProblemType={"MXBlockA": 0, "MXBlockB": 0})
-    assert DCP_THICK_GATE_SUPPORTED[DCP_THICK_GATE_TEXT](scaleLess) == 1
-
-
 @pytest.mark.parametrize("name", sorted(TDM_GROUPS))
 @pytest.mark.parametrize("pgrA,pgrB,shape", PAIRS)
 def test_the_token_pass_predicate_names_exactly_the_tokens_mechanism(
@@ -1646,14 +1691,6 @@ def test_the_token_pass_predicate_names_exactly_the_tokens_mechanism(
     monkeypatch.setattr(TF, "tdmGrouping", lambda _s: TDM_GROUPS[name])
     assert dcpThickGateFromTokenPasses(ks(pgrA=pgrA, pgrB=pgrB)) is (
         shape == "divergent" and ROW_SEPARATES_AB[name])
-
-
-MARKER = "DcpEarlyFillA"          # ks() is a 2/1 pair, so A is the thick side
-
-
-# ks() carries MX scales on both tensors, so its shared grouping writes two
-# descriptor sets per fill and the pass relaxes to 2.
-TEXT_RELAXED = DCP_THICK_GATE_SUPPORTED[DCP_THICK_GATE_TEXT](ks())
 
 
 GATE = ["s_wait_tensorcnt 0", "s_barrier_signal -1", "s_barrier_wait -1"]
@@ -1679,110 +1716,7 @@ def asm(*blocks):
     return "".join(line + "\n" for block in blocks for line in block)
 
 
-CLONE = "InitCIterWmma_label_DcpEarlyFillAEnd_0"
-
-
-MAIN = "DcpEarlyFillAEnd"
-
-
 TAIL = "InitCIterWmma_target_0"
-
-
-PER_SITE = (                                       # gfx1250
-    site(CLONE, GATE, READS, MATH, ["s_branch label_%s:" % TAIL]),
-    ["label_LoopBeginL:"] + FILL,
-    site(MAIN, GATE, READS, MATH),
-)
-
-
-MERGED = (                                         # gfx1250-strict
-    site(CLONE, MATH, ["s_branch label_%s" % TAIL]),
-    ["label_LoopBeginL:"] + FILL,
-    site(MAIN, MATH),
-    ["label_%s:" % TAIL] + GATE + READS,
-)
-
-
-THREE_SITE = (                       # 33 of 72 in the shipped gfx1250 corpus
-    site(CLONE, GATE, READS),
-    site(MAIN, MATH),                # no gate of its own, and always accepted
-    site(MAIN + "_1", GATE, READS),
-)
-
-
-def uncovered(schedule, relaxed=TEXT_RELAXED):
-    """Sites still uncovered after retagging, matching _dcpRelaxThickTextGate (accept already-strong gates)."""
-    lines = asm(*schedule).splitlines(keepends=True)
-    accepted = set()
-    for n, line in enumerate(lines):
-        gate = DP.DCP_TENSORCNT_RE.match(line)
-        if gate is None:
-            continue
-        if int(gate.group(1)) == 0:
-            lines[n] = re.sub(r"^(s_wait_tensorcnt\s+)0(\s|$)",
-                              r"\g<1>%d\2" % relaxed, line)
-            accepted.add(n)
-        elif int(gate.group(1)) <= relaxed:
-            accepted.add(n)
-    return DP.dcpThickGateUncoveredSites(lines, MARKER, relaxed, accepted)
-
-
-@pytest.mark.parametrize("why,schedule", [("per-site", PER_SITE),
-                                          ("merged", MERGED),
-                                          ("three-site", THREE_SITE)])
-def test_every_schedule_the_compiler_emits_is_covered(why, schedule):
-    assert uncovered(schedule) == []
-
-
-def test_reads_ahead_of_the_gate_are_refused():
-    bad = (site(CLONE, READS, GATE),)
-    assert [why.split(" at line")[0] for _, why in uncovered(bad)] == [
-        "reaches ds_load_b128"]
-
-
-def test_a_gate_weaker_than_the_relaxation_is_refused():
-    weak = "s_wait_tensorcnt %d" % (TEXT_RELAXED + 1)
-    foreign = (site(CLONE, [weak], READS),)
-    assert [why.split(" at line")[0] for _, why in uncovered(foreign)] == [
-        "first gate is %s" % weak]
-
-
-def test_a_gate_already_stronger_than_the_relaxation_is_accepted():
-    strong = (site(CLONE, ["s_wait_tensorcnt %d" % (TEXT_RELAXED - 1)], READS),)
-    assert uncovered(strong) == []
-
-
-def test_a_site_is_not_judged_by_a_gate_in_the_next_fill_region():
-    weak = "s_wait_tensorcnt %d" % (TEXT_RELAXED + 1)
-    schedule = (site(MAIN, MATH),
-                site(MAIN + "_1", [weak], READS))
-    assert [why.split(" at line")[0] for _, why in uncovered(schedule)] == [
-        "first gate is %s" % weak]
-
-
-def test_a_header_copy_with_nothing_below_it_is_covered_vacuously():
-    assert uncovered((site(CLONE, GATE, READS), site(MAIN, MATH))) == []
-
-
-def test_no_fill_label_at_all_is_refused():
-    assert [why for _, why in uncovered((["label_LoopBeginL:"] + FILL,))] == [
-        "no DcpEarlyFillA label was emitted at all"]
-
-
-def test_acceptance_does_not_depend_on_how_many_waits_were_retagged():
-    """PER_SITE retags two waits, MERGED one; both must be accepted."""
-    from tensilelite.KernelWriter import KernelWriter
-
-    solution = ks()
-    gate = decoupledThickGateRelaxation(solution)
-    assert gate.mechanism == DCP_THICK_GATE_TEXT
-    relaxed = "s_wait_tensorcnt %d" % gate.tensorcnt
-
-    perSite = KernelWriter._dcpRelaxThickTextGate(None, solution, asm(*PER_SITE))
-    merged = KernelWriter._dcpRelaxThickTextGate(None, solution, asm(*MERGED))
-
-    assert (perSite.count(relaxed), merged.count(relaxed)) == (2, 1)
-    assert "s_wait_tensorcnt 0" not in perSite + merged
 
 
 # ---------------------------------------------------------------------------
@@ -1910,10 +1844,27 @@ def test_solution_auto_exhausting_the_ranking_still_rejects(
 def test_solution_auto_does_not_retry_an_unrelated_rejection(
         _gp_gfx1250, gfx1250_iim, assembler, capsys):
     sol, out = _derive(gfx1250_iim, assembler, capsys, **_bbsWitness(
-        MatrixInstruction=[16, 16, 32, 1, 1, 8, 4, 2, 2], ClusterDim=[2, 1],
-        PrefetchGlobalReadA=-1, PrefetchGlobalReadB=-1))
+        MatrixInstruction=[16, 16, 32, 1, 1, 8, 4, 2, 2], StreamK=3, StreamKForceDPOnly=1,
+        ReuseAcrossPersistent=1, GlobalSplitU=0, PrefetchGlobalReadA=-1, PrefetchGlobalReadB=-1))
     assert sol.get("Valid") is False, out
-    assert "ClusterDim != [1, 1] is incompatible with" in out, out
+    assert "does not support ReuseAcrossPersistent=1" in out, out
+
+
+@pytest.mark.parametrize("strategy, cluster, ok", [
+    ("DataParallel", [1, 1], True), ("DataParallel", [4, 1], True), ("DataParallel", [1, 4], True),
+    ("DataParallel", [2, 4], True), ("DataParallel", [4, 4], True), ("StreamK", [1, 1], True),
+    ("StreamK", [2, 1], True), ("StreamK", [1, 2], True), ("StreamK", [4, 4], True),
+    ("DataParallel", [8, 1], False), ("StreamK", [2, 2], False)])
+def test_thin_first_persistent_cluster_shapes(strategy, cluster, ok):
+    from tensilelite.Components.DecouplePGR import dcpThinFirstPersistentReason
+
+    ks = {"TileProcessingStrategy": strategy, "WorkAssignment": "StaticGrid", "ClusterDim": cluster,
+          "StreamK": 0, "StreamKForceDPOnly": 0, "StreamKAtomic": 0, "DebugStreamK": 0,
+          "PrefetchAcrossPersistent": 0, "ReuseAcrossPersistent": 0}
+    reason = dcpThinFirstPersistentReason(ks)
+    assert (reason is None) == ok, reason
+    if not ok:
+        assert "with a persistent strategy" in reason, reason
 
 
 def test_solution_derivation_leaves_no_capacity_marker_behind(
@@ -1952,97 +1903,7 @@ def _dcpSolutionModule():
     return importlib.import_module("tensilelite.SolutionStructs.Solution")
 
 
-@pytest.mark.parametrize("tdmFuse", [0, 1])
-@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_schedule_iter_alg_3_refuses_a_divergent_pair_over_the_fill_placement(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse,
-                       ScheduleIterAlg=3, PrefetchGlobalRead=max(pgrA, pgrB),
-                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-    assert sol.get("Valid") is False, out
-    # SIA=4 remaps; 3 keeps _ScheduleIterAlg=3, so the fill never reaches the header.
-    assert sol["_ScheduleIterAlg"] == 3, sol["_ScheduleIterAlg"]
-    assert sol["_StinkyTofuOptLevel"] == 0, sol["_StinkyTofuOptLevel"]
-    assert "need a single-buffered fill slot" in out, out
-    assert "use ScheduleIterAlg=0 or 4" in out, out
-    assert "no complete fill group to re-slot" in out, out
-
-
-@pytest.mark.parametrize("scheduleIterAlg", [0, 3, 4])
-@pytest.mark.parametrize("tdmFuse", [0, 1])
-@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_the_relaxed_gate_and_its_side_order_across_every_schedule_iter_alg(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, scheduleIterAlg, tdmFuse,
-        pgrA, pgrB):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse,
-                       ScheduleIterAlg=scheduleIterAlg,
-                       PrefetchGlobalRead=max(pgrA, pgrB),
-                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-
-    if sol.get("Valid") is not True:
-        if scheduleIterAlg == 3:
-            assert "no complete fill group to re-slot" in out, out
-        else:
-            # SIA=0 on a grouping that shares one descriptor set: the text
-            # mechanism rewrites emitted instructions in a level 3 pass.
-            assert "which needs _StinkyTofuOptLevel=3" in out, out
-        return
-
-    gate = decoupledThickGateRelaxation(sol)
-    assert gate is not None, "a divergent pair that derives Valid owes a relaxation"
-    errs, asm = _emitDerived(sol, assembler)
-    warnings = [line for line in capsys.readouterr().out.splitlines()
-                if "WARNING" in line]
-    assert errs == [0] and asm, (errs, len(asm))
-    assert not warnings, warnings[-1]
-
-    fills, gates = _dcpEmittedFillsAndGates(asm)
-    thick = tdmWaveIssueOrder(sol, "A", "B")[0]
-    assert fills, "a divergent pair emitted no Dcp fill label at all"
-    assert fills[0][2] == thick, (
-        "Henry's order wants %s filled first; the first label emitted is %s"
-        % (thick, fills[0][1]))
-
-    below = [(line, count) for line, count in gates if line > fills[0][0]]
-    assert below, "no s_wait_tensorcnt anywhere below %s" % fills[0][1]
-    assert below[0][1] == gate.tensorcnt, (
-        "%s at ScheduleIterAlg=%d (_StinkyTofuOptLevel=%s): the first gate below "
-        "%s is s_wait_tensorcnt %d, not the relaxed %d that "
-        "decoupledThickGateRelaxation promised. Every gate: %s"
-        % (thick, scheduleIterAlg, sol.get("_StinkyTofuOptLevel"), fills[0][1],
-           below[0][1], gate.tensorcnt, [c for _, c in gates]))
-
-
-@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_the_schedule_iter_alg_3_refusal_is_correctness_not_conservatism(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, pgrA, pgrB):
-    solutionModule = _dcpSolutionModule()
-    real = solutionModule.divergentPairUnsupportedReason
-
-    def withoutScheduleIterAlgTerm(ks):
-        saved = ks["_ScheduleIterAlg"]
-        ks["_ScheduleIterAlg"] = 0
-        try:
-            return real(ks)
-        finally:
-            ks["_ScheduleIterAlg"] = saved
-
-    monkeypatch.setattr(solutionModule, "divergentPairUnsupportedReason",
-                        withoutScheduleIterAlgTerm)
-
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1,
-                       ScheduleIterAlg=3, PrefetchGlobalRead=max(pgrA, pgrB),
-                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-    assert sol.get("Valid") is True, (
-        "expected Valid after masking the ScheduleIterAlg term, got: %s" % out)
-    assert sol["_ScheduleIterAlg"] == 3, sol["_ScheduleIterAlg"]
-
-    with pytest.raises(AssertionError,
-                       match="fill group to re-slot carries no tensor_load_to_lds"):
-        _emitDerived(sol, assembler)
-
-
-# Divergent pairs on TDMFuse 1 with HalfPLR and on TDMFuse 1-3 without MX.
+# Divergent pairs on TDMFuse 1 with HalfPLR, on TDMFuse 1-3 without MX and on TDMFuse 2/3 with both scales.
 _LATE_FILL_MX = {"both": (32, 32), "none": (0, 0), "A only": (32, 0), "B only": (0, 32)}
 
 
@@ -2055,97 +1916,811 @@ def test_late_fill_moves_the_thin_set_where_a_and_b_have_sets_of_their_own(
     mxA, mxB = _LATE_FILL_MX[mx]
     state = ks(fuse, pgrA, pgrB, NumWaves=numWaves,
                ProblemType={"MXBlockA": mxA, "MXBlockB": mxB})
-    if numWaves == 1:
+    if numWaves == 1 or fuse == 0:
         expected = None
-    elif fuse == 1 and mx == "both":
-        expected = ("globalReadIncrement%s" % thin,)
-    elif fuse in (1, 2, 3) and mx == "none":
-        expected = ("globalReadIncrementA", "globalReadIncrementB")
     else:
-        expected = None
+        # One set per LDS side, a riding scale with its host set: each side advances in its own module.
+        expected = ("globalReadIncrement%s" % thin,)
     assert DP.dcpLateFillIncrements(state, thin) == expected
 
 
-_DCP_HALFPLR_MASK_RE = re.compile(r"^\s*s_cmov_b32\s+s\[sgpr\w*(?:Group0\+0|Incs\w*)\],\s*0(?:\s|$)")
-_DCP_MX_HALFPLR_MI = [16, 16, 128, 1, 1, 2, 4, 2, 2]
+@pytest.mark.parametrize("clustered", [False, True])
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
+@pytest.mark.parametrize("mx", sorted(_LATE_FILL_MX))
+def test_divergent_pair_is_rejected_at_tdmfuse_0(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, mx, pgrA, pgrB, clusterDim, thin, clustered):
+    mxA, mxB = _LATE_FILL_MX[mx]
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, ClusterDim=clusterDim if clustered else [1, 1],
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       ProblemType={"MacDataTypeB": "F8", "MXBlockA": mxA, "MXBlockB": mxB})
+    # At TDMFuse 0 one descriptor set per wave carries A on some waves and B on the others.
+    assert sol.get("Valid") is not True
+    assert "needs TDMFuse 1-3: at TDMFuse 0 A and B share one descriptor set per wave" in out, out
 
 
-@contextmanager
-def _stinkyTofuInputs():
-    """The text of every module handed to StinkyTofu inside the block, as TensileLite emitted it."""
-    import rocisa
-    original, texts = rocisa.toStinkyTofuModule, []
-
-    def recorded(body, *args, **kwargs):
-        texts.append(str(body))
-        return original(body, *args, **kwargs)
-
-    rocisa.toStinkyTofuModule = recorded
-    try:
-        yield texts
-    finally:
-        rocisa.toStinkyTofuModule = original
+@pytest.mark.parametrize("tdmFuse", [0, 1, 2, 3])
+@pytest.mark.parametrize("mx", sorted(_LATE_FILL_MX))
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_no_accepted_divergent_pair_folds_its_k_tail(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mx,
+                                                       tdmFuse):
+    mxA, mxB = _LATE_FILL_MX[mx]
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB, AssertSummationElementMultiple=1,
+                       ProblemType={"MacDataTypeB": "F8", "MXBlockA": mxA, "MXBlockB": mxB})
+    # The thin-first schedule keeps the K tail in its tail loop; folding the tail needs its own design first.
+    assert not (sol.get("Valid") is True and sol.get("_TailFolding")), out
 
 
-def _dcpMasksAfterTheEarlyFill(text):
-    """(main-loop HalfPLR last-iteration masks placed after their iteration's early fill set, mask count).
-
-    The main loop splits into its unrolled iterations at label_LoopBeginL and at each exit branch to
-    label_LoopEndL. A mask that leads the early fill set comes before the iteration's closing
-    DcpEarlyFill label, ahead of the set's own LDS sync and load; one left in the late fill comes after it.
-    """
-    late, count, filled = [], 0, None
-    for i, line in enumerate(text.splitlines()):
-        if line.startswith("label_LoopBeginL:") or re.match(r"\s*s_cbranch_scc[01]\s+label_LoopEndL\b", line):
-            filled = False
-        elif line.startswith("label_LoopEndL:"):
-            filled = None
-        elif filled is not None and "DcpEarlyFill" in line and line.rstrip().endswith(":"):
-            filled = True
-        elif filled is not None and _DCP_HALFPLR_MASK_RE.match(line):
-            count += 1
-            if filled:
-                late.append((i, line.strip()))
-    return late, count
+# A persistent tile starts mid-K under StreamK and the reuse path carries a tile's state into the next one: a
+# divergent pair keeps its K tail in the tail loop there as well.
+@pytest.mark.parametrize("strategy, reuse", [("DataParallel", 0), ("DataParallel", 1), ("StreamK", 0)])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_no_persistent_divergent_pair_folds_its_k_tail(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB,
+                                                      strategy, reuse):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, TileProcessingStrategy=strategy,
+                       ReuseAcrossPersistent=reuse, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       AssertSummationElementMultiple=1)
+    assert not (sol.get("Valid") is True and sol.get("_TailFolding")), out
 
 
-def _dcpDivergentAsm(gfx1250_iim, assembler, capsys, tdmFuse, scaleLess, pgrA, pgrB, halfPlr):
-    if scaleLess:
-        overrides = _scaleLessDivergent(pgrA, pgrB)
-    else:
-        overrides = dict(MatrixInstruction=list(_DCP_MX_HALFPLR_MI), LDSTrInst=False,
-                         PrefetchGlobalRead=max(pgrA, pgrB),
-                         PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-    overrides.update(TDMFuse=tdmFuse, HalfPLR=halfPlr)
-    sol, out = _derive(gfx1250_iim, assembler, capsys, **overrides)
+def test_tail_folding_shows_on_an_equal_pair_at_tdmfuse_0_without_mx_scales(_gp_gfx1250, gfx1250_iim, assembler,
+                                                                             capsys):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, PrefetchGlobalRead=2, PrefetchGlobalReadA=2,
+                       PrefetchGlobalReadB=2, AssertSummationElementMultiple=1, ProblemType=_UNSCALED)
+    assert sol.get("Valid") is True and sol.get("_TailFolding") is True, out
+
+
+_UNSCALED = {"MacDataTypeB": "F8", "MXBlockA": 0, "MXBlockB": 0}
+
+
+def _assertRiderTakesItsOwnMask(asm, rider):
+    """A scale riding the other data tensor's set multicasts along its own tensor's axis, or not at all."""
+    masks = re.findall(r"^s_or_b32 s\[sgprtdm%s\w*Group1\], \S+, s\[sgprMulticastMask(\w)\]" % rider, asm, re.M)
+    assert all(side == rider[-1] for side in masks), masks
+
+
+# A riding scale has a wave of its own in its host's set: its Group1 takes its own tensor's multicast mask, and the
+# one cluster handshake a trip leads the single-buffered refill whichever side carries it.
+@pytest.mark.parametrize("clusterDim", [[2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+def test_riding_mx_scale_runs_under_every_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpRidingScale(sol) and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+    _assertRiderTakesItsOwnMask(asm, DP.dcpRidingScale(sol))
+
+
+# (TDMFuse, unscaled tensor): the live scale rides its own tensor's set, or (TDMFuse 2 with MXSB, 3 with MXSA) the other's.
+_ONE_SCALE_OWN_SET = [(f, u) for f in (1, 2, 3) for u in ("MXBlockA", "MXBlockB")]
+
+
+@pytest.mark.parametrize("tdmFuse, unscaled", _ONE_SCALE_OWN_SET)
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_runs_with_one_mx_scale_on_its_own_set(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, tdmFuse, unscaled):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB, ProblemType={"MacDataTypeB": "F8", unscaled: 0})
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+    # Each data tensor's set advances only after its own fill.
+    loop = asm[asm.index("label_LoopBeginL:"):asm.index("label_LoopEndL:")]
+    for tc in ("A", "B"):
+        fills = [m.start() for m in re.finditer(r"^tensor_load_to_lds s\[sgprtdm%sGroup0:" % tc, loop, re.M)]
+        advances = [m.start() for m in re.finditer(r"^s_add_u(?:32|64) s\[sgprtdm%sGroup0\+2" % tc, loop, re.M)]
+        assert len(fills) == 1 and advances and fills[0] < min(advances), (tc, fills, advances)
+
+
+def _assertOneHandshakeLeadsTheThinRefill(asm, thin):
+    """One cluster handshake a trip: its signal and its wait both ahead of the single-buffered refill."""
+    loop = asm.split("label_LoopBeginL:", 1)[1].split("label_LoopEndL:", 1)[0]
+    lines = [line.split("//")[0].strip() for line in loop.splitlines()]
+    signals = [i for i, line in enumerate(lines) if line == "s_barrier_signal -3"]
+    waits = [i for i, line in enumerate(lines) if line == "s_barrier_wait -3"]
+    fill = [i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds s[sgprtdm%sGroup0" % thin)]
+    assert len(signals) == len(waits) == len(fill) == 1, (signals, waits, fill)
+    assert signals[0] < waits[0] < fill[0], (signals, waits, fill)
+
+
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
+@pytest.mark.parametrize("tdmFuse, unscaled", _ONE_SCALE_OWN_SET)
+def test_thin_first_with_one_mx_scale_handshakes_at_the_thin_refill_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, unscaled, pgrA, pgrB, clusterDim, thin):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       ProblemType={"MacDataTypeB": "F8", unscaled: 0})
+    assert sol.get("Valid") is True and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, thin)
+
+
+@pytest.mark.parametrize("clusterDim", [[2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_unscaled_thin_first_handshakes_at_the_thin_refill_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, ProblemType=_UNSCALED)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol) and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+
+
+# Two waves at TDMFuse 2/3 with MX scales on both tensors stash one scale; HalfPLR stays off there.
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, mi", [(2, 1, 2, [16, 16, 128, 1, 1, 2, 4, 2, 1]),
+                                                     (3, 2, 1, [16, 16, 128, 1, 1, 4, 2, 1, 2])])
+@pytest.mark.parametrize("halfPLR", [1, 2, 3])
+def test_two_wave_stash_rejects_halfplr(_gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, mi,
+                                        halfPLR):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, TDMFuse=tdmFuse, HalfPLR=halfPLR,
+                       InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is not True
+    assert "needs HalfPLR=0 with a stashed MX scale" in out, out
+
+
+# At [1, 1] the riding scale is read with its set's side and HalfPLR moves the single-buffered refill to the end of
+# the trip, so TDMFuse 2/3 with MX scales on both tensors take every HalfPLR value.
+_BOTH_SCALE_HALFPLR = [(fuse, pgrA, pgrB, halfPLR) for fuse in (2, 3)
+                       for pgrA, pgrB in sorted({(a, b) for a, b, _, _ in _CLUSTER_PAIRS}) for halfPLR in (1, 2, 3)]
+# Under a cluster only the single-buffered side's HalfPLR (A bit 0, B bit 1) passes the cluster rules.
+_BOTH_SCALE_HALFPLR_CLUSTER = [(fuse, pgrA, pgrB, clusterDim, 1 if thin == "A" else 2) for fuse in (2, 3)
+                               for pgrA, pgrB, clusterDim, thin in _CLUSTER_PAIRS if not (thin == "A" and fuse == 3)]
+
+
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, halfPLR", _BOTH_SCALE_HALFPLR)
+def test_both_scale_divergent_pair_opens_halfplr_at_tdmfuse_2_and_3(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, halfPLR):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=[1, 1], HalfPLR=halfPLR,
+                       InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+    assert _halfPlrUnmasked(asm) == [] and _halfPlrUnmasked(_withoutLoopMasks(asm))
+
+
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, clusterDim, halfPLR", _BOTH_SCALE_HALFPLR_CLUSTER)
+def test_both_scale_divergent_pair_with_halfplr_stays_rejected_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim, halfPLR):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
+                       HalfPLR=halfPLR, InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is not True
+    assert "needs ClusterDim [1, 1] with HalfPLR=" in out, out
+
+
+# Without MX scales TDMFuse 2/3 open HalfPLR: any value at [1,1], the single-buffered side's under a cluster.
+_UNSCALED_HALFPLR = (
+    [(fuse, pgrA, pgrB, [1, 1], thin, halfPLR) for fuse in (2, 3) for pgrA, pgrB, _, thin in _CLUSTER_PAIRS
+     for halfPLR in (1, 2, 3)]
+    + [(fuse, pgrA, pgrB, clusterDim, thin, 1 if thin == "A" else 2) for fuse in (2, 3)
+       for pgrA, pgrB, clusterDim, thin in _CLUSTER_PAIRS])
+
+
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, clusterDim, thin, halfPLR",
+                         [(f, 1, 2, [1, 1], "A", 2) for f in (2, 3)] + [(f, 2, 1, [1, 1], "B", 1) for f in (2, 3)])
+def test_unscaled_divergent_pair_opens_halfplr_at_tdmfuse_2_and_3(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim, thin, halfPLR):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
+                       HalfPLR=halfPLR, InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       ProblemType=_UNSCALED)
     assert sol.get("Valid") is True, out
     errs, asm = _emitDerived(sol, assembler)
-    assert errs and all(err == 0 for err in errs), errs
-    return asm
+    assert errs == [0] and asm, errs
+    assert _halfPlrUnmasked(asm) == [] and _halfPlrUnmasked(_withoutLoopMasks(asm))
 
 
-@pytest.mark.parametrize("tdmFuse, scaleLess, halfPlr", [
-    (1, False, 1), (1, False, 2), (1, False, 3), (1, True, 1), (2, True, 2), (3, True, 3)])
-@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_divergent_halfplr_masks_lead_the_early_fill_set(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, scaleLess, halfPlr, pgrA, pgrB):
-    """Checked on the module TensileLite hands to StinkyTofu, which reschedules within blocks and
-    copies loop iterations."""
-    with _stinkyTofuInputs() as texts:
-        _dcpDivergentAsm(gfx1250_iim, assembler, capsys, tdmFuse, scaleLess, pgrA, pgrB, halfPlr)
-    assert texts
-    for text in texts:
-        late, count = _dcpMasksAfterTheEarlyFill(text)
-        assert count, "the HalfPLR kernel emitted no last-iteration mask in its main loop"
-        assert not late, late
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+def test_unscaled_divergent_pair_with_halfplr_stays_rejected_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim, thin):
+    thick = "B" if thin == "A" else "A"
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
+                       HalfPLR=2 if thick == "B" else 1, InitCIterWmma=1, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB, ProblemType=_UNSCALED)
+    assert sol.get("Valid") is not True
+    assert "needs ClusterDim [1, 1] with HalfPLR=" in out, out
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
+@pytest.mark.parametrize("tdmFuse", [2])
+def test_divergent_pair_takes_a_global_split_u(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim, thin, clustered):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, GlobalSplitU=3,
+                       ClusterDim=clusterDim if clustered else [1, 1], PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True, out
+    assert (sol["GlobalSplitU"], sol["GlobalSplitUAlgorithm"]) == (3, "MultipleBuffer"), out
+    assert sol["InternalSupportParams"]["SupportUserGSU"] is True
+    # A cluster forces round robin only together with the GL2 prefetch.
+    assert bool(sol["GlobalSplitUWorkGroupMappingRoundRobin"]) == (clustered and sol["PrefetchGL2"] > 0)
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+
+
+@pytest.mark.parametrize("tdmFuse", [1])
+@pytest.mark.parametrize("pgrA, pgrB, mi, depthU", _SEGMENT_INTERLEAVE_PAIRS)
+def test_auto_segment_interleave_takes_the_divergent_layout(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, depthU, tdmFuse):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, TDMFuse=tdmFuse,
+                       LDSTrInst=False, LDSSegmentInterleave=-1, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True, out
+    assert sol["LDSSegmentInterleave"] == 1, out
+    assert sol["LDSSegInterleaveOffsets"]["activeTC"] == ("A" if pgrA < pgrB else "B")
+
+
+@pytest.mark.parametrize("tdmFuse, rider", [(2, "MXSB"), (3, "MXSA")])
+@pytest.mark.parametrize("pgrA, pgrB, mi, depthU", _SEGMENT_INTERLEAVE_PAIRS)
+def test_divergent_segment_interleave_refuses_a_riding_scale(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, depthU, tdmFuse, rider):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, DepthU=depthU, TDMFuse=tdmFuse,
+                       LDSTrInst=False, LDSSegmentInterleave=1, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is not True
+    assert "TDMFuse=%d puts %s in the other tensor's blocks" % (tdmFuse, rider) in out, out
+
+
+# bf16 without MX scales, the single-buffered tensor on [4,1] (A) or [1,4] (B).
+_UNSCALED_SEGMENT_INTERLEAVE = [(1, 2, [16, 16, 32, 1, 1, 2, 8, 4, 1], "VectorWidthA"),
+                                (2, 1, [16, 16, 32, 1, 1, 8, 2, 1, 4], "VectorWidthB")]
+
+
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+@pytest.mark.parametrize("pgrA, pgrB, mi, vw", _UNSCALED_SEGMENT_INTERLEAVE)
+def test_unscaled_divergent_segment_interleave_opens_at_tdmfuse_2_and_3(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, vw, tdmFuse):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, **_bbsWitness(
+        MatrixInstruction=mi, TDMFuse=tdmFuse, LDSSegmentInterleave=1, PrefetchGlobalReadA=pgrA,
+        PrefetchGlobalReadB=pgrB, **{vw: 2}))
+    assert sol.get("Valid") is True and sol["LDSSegmentInterleave"] == 1, out
+    assert sol["LDSSegInterleaveOffsets"]["activeTC"] == ("A" if pgrA < pgrB else "B")
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+
 
 
 @pytest.mark.parametrize("tdmFuse", [1, 2, 3])
+@pytest.mark.parametrize("pgrA, pgrB, mi, vw", _UNSCALED_SEGMENT_INTERLEAVE)
+def test_thin_first_runs_without_mx_scales(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, vw, tdmFuse):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, **_bbsWitness(
+        MatrixInstruction=mi, TDMFuse=tdmFuse, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, **{vw: 2}))
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+    # Every wave carries a set per side, and each set advances only after its own fill.
+    loop = asm[asm.index("label_LoopBeginL:"):asm.index("label_LoopEndL:")]
+    for tc in ("A", "B"):
+        fills = [m.start() for m in re.finditer(r"^tensor_load_to_lds s\[sgprtdm%sGroup0:" % tc, loop, re.M)]
+        advances = [m.start() for m in re.finditer(r"^s_add_u(?:32|64) s\[sgprtdm%sGroup0\+2" % tc, loop, re.M)]
+        assert len(fills) == 1 and advances and fills[0] < min(advances), (tc, fills, advances)
+
+
+@pytest.mark.parametrize("pgrA, pgrB, mi, vw", _UNSCALED_SEGMENT_INTERLEAVE)
+def test_thin_first_without_mx_scales_handshakes_at_the_thin_refill_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, mi, vw):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, **_bbsWitness(
+        MatrixInstruction=mi, TDMFuse=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+        ClusterDim=[2, 1] if pgrA < pgrB else [1, 2], InitCIterWmma=0, **{vw: 2}))
+    assert sol.get("Valid") is True and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+
+_TWO_WAVE_PAIRS = [(1, 2, [1, 1], "A"), (1, 2, [2, 1], "A"), (1, 2, [4, 1], "A"),
+                   (2, 1, [1, 1], "B"), (2, 1, [1, 2], "B"), (2, 1, [1, 4], "B")]
+
+
+@pytest.mark.parametrize("scheduleIterAlg", [0, 4])
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _TWO_WAVE_PAIRS)
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+def test_two_wave_both_scale_divergent_pair_opens_at_tdmfuse_2_and_3(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim, thin, scheduleIterAlg):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
+                       WorkGroup=[32, 2, 1], TDMFuse=tdmFuse, ClusterDim=clusterDim, ScheduleIterAlg=scheduleIterAlg,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    owner = "A" if tdmFuse == 2 else "B"
+    if scheduleIterAlg != 4:
+        expected = "needs ScheduleIterAlg=4"
+    elif clusterDim != [1, 1]:
+        expected = _STASH_UNDER_A_CLUSTER
+    elif owner != thin:
+        expected = _STASH_ON_THE_DOUBLE_BUFFERED_SET % (tdmFuse, owner)
+    else:
+        expected = None
+    if expected:
+        assert sol.get("Valid") is not True and expected in out, out
+        return
+    assert sol.get("Valid") is True and sol["NumWaves"] == 2, out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertStashAdvancesWithItsSet(asm, owner)
+    _assertStashedKernelAssembles(asm)
+
+
+# With both scales TDMFuse 0 takes ScheduleIterAlg 4 only. Under a cluster HalfPLR at TDMFuse 1 needs
+# InitCIterWmma 1 and may halve only the single-buffered side.
+_TWO_WAVE_ARMS = [(1, 0), (1, 4)]
+
+
+@pytest.mark.parametrize("halfPLR, initCIterWmma", list(itertools.product([0, 1, 2, 3], [0, 1])))
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _TWO_WAVE_PAIRS)
+@pytest.mark.parametrize("tdmFuse, scheduleIterAlg", _TWO_WAVE_ARMS)
+def test_two_wave_both_scale_divergent_pair_emits_under_a_cluster_at_tdmfuse_1(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, scheduleIterAlg, pgrA, pgrB, clusterDim, thin,
+        halfPLR, initCIterWmma):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
+                       WorkGroup=[32, 2, 1], TDMFuse=tdmFuse, ClusterDim=clusterDim, ScheduleIterAlg=scheduleIterAlg,
+                       HalfPLR=halfPLR, InitCIterWmma=initCIterWmma, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    thick, expected = "B" if thin == "A" else "A", None
+    if scheduleIterAlg != 4:
+        expected = "needs ScheduleIterAlg=4"
+    elif halfPLR and clusterDim != [1, 1]:
+        expected = "needs ClusterDim [1, 1] with HalfPLR=%d" % halfPLR
+    if expected:
+        assert sol.get("Valid") is not True and expected in out, out
+        return
+    assert sol.get("Valid") is True and sol["NumWaves"] == 2, out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    if halfPLR:
+        assert _halfPlrUnmasked(asm) == [] and _halfPlrUnmasked(_withoutLoopMasks(asm))
+
+
+@pytest.mark.parametrize("depthU", [512, 1024])
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin, tdmFuse",
+                         [(1, 2, [2, 1], "A", 2), (1, 2, [4, 1], "A", 2), (2, 1, [1, 2], "B", 1)])
+def test_two_wave_both_scale_divergent_pair_emits_under_a_cluster_at_a_deeper_depthu(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim, thin, tdmFuse, depthU):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
+                       WorkGroup=[32, 2, 1], DepthU=depthU, TDMFuse=tdmFuse, ClusterDim=clusterDim,
+                       ScheduleIterAlg=4, InitCIterWmma=0, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    if tdmFuse >= 2:
+        assert sol.get("Valid") is not True and _STASH_UNDER_A_CLUSTER in out, out
+        return
+    assert sol.get("Valid") is True and sol["NumWaves"] == 2, out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim, thin", _CLUSTER_PAIRS)
+def test_unscaled_divergent_pair_is_rejected_at_tdmfuse_0(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim, thin, clustered):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, ClusterDim=clusterDim if clustered else [1, 1],
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, ProblemType=_UNSCALED)
+    assert sol.get("Valid") is not True and "needs TDMFuse 1-3" in out, out
+
+# Tiles on which only one divergent pair fits LDS: A single-buffered on 256x128, B on 128x256.
+_AUTO_CLUSTER_WITNESSES = [([16, 16, 32, 1, 1, 8, 4, 2, 2], (1, 2), [2, 1], [1, 2]),
+                           ([16, 16, 32, 1, 1, 4, 8, 2, 2], (2, 1), [1, 2], [2, 1])]
+
+
+def _stashedPrologueRawViolations(asm):
+    """Stashed TDM members whose first read ahead of the main loop no tensorcnt wait and barrier cover.
+
+    Follows the carrying wave, past the NULL load the other waves issue. The first read takes the copy of the member's
+    first stashed load: the last s_wait_tensorcnt N ahead of it must leave that load out of the N youngest loads, and a
+    barrier wait must follow that wait.
+    """
+    code = [line.split("//")[0].strip() for line in asm.splitlines()]
+    problems = []
+    for tc in sorted(set(re.findall(r"^label_TDMStashed(\w+?)Null(?:_\d+)?:", asm, re.M))):
+        issued, skip, wait, barrier, stash = 0, False, None, False, None
+        for line in code:
+            if line == "label_openLoopL:":
+                problems.append("%s is not read ahead of the main loop" % tc)
+                break
+            if re.match(r"label_TDMStashed\w+Null(_\d+)?:$", line):
+                skip = True
+            elif re.match(r"label_TDMStashed\w+End(_\d+)?:$", line):
+                skip = False
+            elif skip:
+                continue
+            elif line.startswith("tensor_load_to_lds"):
+                issued += 1
+                if stash is None and line.startswith("tensor_load_to_lds s[sgprtdm%sGroup0" % tc):
+                    stash = issued
+            elif line.startswith("s_wait_tensorcnt"):
+                wait, barrier = (int(line.split()[1], 0), issued), False
+            elif line.startswith("s_barrier_wait"):
+                barrier = True
+            elif stash and line.startswith("ds_load") and "v[vgprLocalReadAddr%s+" % tc in line:
+                if wait is None or wait[1] < stash or wait[0] > wait[1] - stash or not barrier:
+                    problems.append("%s read before its stashed load (TDM load %d) is waited for: %s, wait %s"
+                                    % (tc, stash, line, wait))
+                break
+        else:
+            problems.append("%s: no label_openLoopL" % tc)
+    return problems
+
+
+def _stashedLoadTokenMismatches(asm, owner):
+    """Stashed MXSB loads whose LDS tokens differ from those of the nearest earlier load of `owner`'s set.
+
+    Returns how many stashed loads there are (the carrying wave's and the other waves' NULL load) and the mismatches.
+    """
+    setTokens, count, mismatches = None, 0, []
+    for line in asm.splitlines():
+        if line.startswith("tensor_load_to_lds s[sgprtdm%sGroup0" % owner):
+            setTokens = set(re.findall(r"sync LDS ?(\d+)", line))
+        elif line.startswith("tensor_load_to_lds s[sgprtdmMXSBGroup0"):
+            count += 1
+            tokens = set(re.findall(r"sync LDS ?(\d+)", line))
+            if not tokens or tokens != setTokens:
+                mismatches.append("stashed load %d carries %s, the load of %s's set before it %s"
+                                  % (count, sorted(tokens), owner, sorted(setTokens or ())))
+    return count, mismatches
+
+
+def _stashedMaskXors(asm):
+    """(Group1, mask) of every multicast-mask XOR ahead of each stashed MXSB load on the wave that carries it."""
+    issues, xors = [], None
+    for line in asm.splitlines():
+        code = line.split("//")[0].strip()
+        if re.match(r"s_cbranch_scc[01] label_TDMStashedMXSBNull", code):
+            xors = []
+        elif xors is not None and code.startswith("tensor_load_to_lds s[sgprtdmMXSBGroup0"):
+            issues.append(xors)
+            xors = None
+        elif xors is not None and code.startswith("s_xor_b32") and "MulticastMask" in code:
+            group1, _, mask = re.findall(r"s\[sgpr(\w+)\]", code)
+            xors.append((group1, mask))
+    return issues
+
+
+def _stashedScaleAsm(gfx1250_iim, assembler, capsys, **overrides):
+    """Emit the 2-wave shape with both MX scales whose MXSB issues through a stash at TDMFuse 2/3."""
+    params = dict(MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1], WorkGroup=[32, 2, 1], ClusterDim=[1, 1])
+    params.update(overrides)
+    sol, out = _derive(gfx1250_iim, assembler, capsys, **params)
+    assert sol.get("Valid") is True and sol["NumWaves"] == 2, out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    assert "label_TDMStashedMXSBNull:" in asm
+    return asm
+
+
+def _assertStashedLoadTokens(asm, tdmFuse):
+    """Each stashed load carries the token of its set's load, MXSB's reads wait on tokens the stashed loads carry, and
+    the first read waits for the first stashed load."""
+    stashes, mismatches = _stashedLoadTokenMismatches(asm, "A" if tdmFuse == 2 else "B")
+    assert stashes and not mismatches, mismatches
+    lines = asm.splitlines()
+    loads = {t for line in lines if line.startswith("tensor_load_to_lds s[sgprtdmMXSBGroup0")
+             for t in re.findall(r"sync LDS ?(\d+)", line)}
+    reads = {t for line in lines if line.startswith("ds_load") and "v[vgprLocalReadAddrMXSB+" in line
+             for t in re.findall(r"sync LDS ?(\d+)", line)}
+    assert reads and reads <= loads, (loads, reads)
+    assert _stashedPrologueRawViolations(asm) == []
+    assert _stashedPrologueRawViolations(re.sub(r"^s_wait_tensorcnt \w+", "s_wait_tensorcnt 15", asm, flags=re.M))
+
+
+def _assertStashedKernelAssembles(asm):
+    """Assemble the kernel: an SGPR freed before the stash rewrite names it passes every text check.
+
+    Skips only when tool discovery finds no assembler: assert_assembles also skips on any other error building one.
+    """
+    import config_harness
+
+    try:
+        config_harness._guard_assembler()
+    except FileNotFoundError as exc:
+        pytest.skip("ROCm assembler unavailable: %s" % exc)
+    config_harness.assert_assembles(asm, "stashed scale kernel")
+
+
+def _assertStashAdvancesWithItsSet(asm, owner):
+    """In the loop the stashed MXSB's address advances once, after its set's refill and its own load, ahead of the
+    double-buffered refill: advancing with the other side would move it a tile early or late."""
+    loop = asm.split("label_LoopBeginL:", 1)[1].split("label_LoopEndL:", 1)[0]
+    lines = [line.split("//")[0].strip() for line in loop.splitlines()]
+    def at(pattern):
+        return [i for i, line in enumerate(lines) if re.match(pattern, line)]
+    adv = at(r"s_add_u(32|64) s\[sgprtdmMXSBGroup0\+2")
+    fills = at(r"tensor_load_to_lds s\[sgprtdm(%s|MXSB)Group0" % owner)
+    thick = at(r"tensor_load_to_lds s\[sgprtdm%sGroup0" % ("B" if owner == "A" else "A"))
+    assert len(adv) == 1 and fills and thick and max(fills) < adv[0] < min(thick), (adv, fills, thick)
+
+
+# On 2 waves MXSB shares wave 1 with MXSA and issues through a stash after its set's load (A's set at TDMFuse 2, B's
+# at 3) into the set owner's LDS side, so it carries that load's token: with another side's or another stage's token
+# the wait ahead of its first read can miss it. Riding the single-buffered set the stash refills and advances with
+# that set; riding the double-buffered set it would need a last-trip NULL fill of its own, so that layout is rejected.
+@pytest.mark.parametrize("initCIterWmma", [0, 1])
+@pytest.mark.parametrize("tdmFuse", [2, 3])
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_scale_less_divergent_pair_moves_its_thin_set_instead_of_splitting_by_parity(
-        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB):
-    asm = _dcpDivergentAsm(gfx1250_iim, assembler, capsys, tdmFuse, True, pgrA, pgrB, 0)
-    labels = [line.strip() for line in asm.splitlines() if line.rstrip().endswith(":")]
-    assert any("DcpEarlyFill" in label for label in labels), "no early fill set was emitted"
-    assert not any("DcpLateFill" in label for label in labels), \
-        "the fill group was split by wave parity"
+def test_stashed_scale_divergent_pair_refills_with_its_single_buffered_set(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, tdmFuse, initCIterWmma):
+    owner, thin = ("A" if tdmFuse == 2 else "B"), ("A" if pgrA < pgrB else "B")
+    if owner != thin:
+        sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
+                           WorkGroup=[32, 2, 1], TDMFuse=tdmFuse, InitCIterWmma=initCIterWmma,
+                           PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+        assert sol.get("Valid") is not True and _STASH_ON_THE_DOUBLE_BUFFERED_SET % (tdmFuse, owner) in out, out
+        return
+    asm = _stashedScaleAsm(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, InitCIterWmma=initCIterWmma,
+                           PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    _assertStashedLoadTokens(asm, tdmFuse)
+    _assertStashAdvancesWithItsSet(asm, owner)
+    _assertStashedKernelAssembles(asm)
+
+
+# An equal pair has no per-side tokens: its stashed load keeps the global LDS token, which the sets of A and B
+# share. Under a cluster both tensors multicast, so around each stashed MXSB load its set's Group1 trades MXSA's
+# multicast mask for MXSB's.
+@pytest.mark.parametrize("initCIterWmma", [0, 1])
+@pytest.mark.parametrize("clusterDim", [[1, 1], [2, 1], [1, 2], [2, 2]])
+@pytest.mark.parametrize("tdmFuse", [2, 3])
+def test_stashed_scale_load_of_an_equal_pair_keeps_the_global_token(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, clusterDim, initCIterWmma):
+    asm = _stashedScaleAsm(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, InitCIterWmma=initCIterWmma,
+                           ClusterDim=clusterDim, PrefetchGlobalReadA=2, PrefetchGlobalReadB=2)
+    _assertStashedLoadTokens(asm, tdmFuse)
+    tokens = {tc: {t for line in asm.splitlines() if line.startswith("tensor_load_to_lds s[sgprtdm%sGroup0" % tc)
+                   for t in re.findall(r"sync LDS ?(\d+)", line)} for tc in ("A", "B", "MXSB")}
+    assert tokens["A"] == tokens["B"] == tokens["MXSB"] == {"0", "1"}, tokens
+    group1 = "tdm%sGroup1" % ("A" if tdmFuse == 2 else "B")
+    maskXors = [] if clusterDim == [1, 1] else [(group1, "MulticastMaskA"), (group1, "MulticastMaskB")]
+    xors = _stashedMaskXors(asm)
+    assert xors and all(x == maskXors for x in xors), xors
+    _assertStashedKernelAssembles(asm)
+
+
+# Under a 1-D cluster the stash stays open for A single-buffered at TDMFuse 2 ([Cs,1]) and for B single-buffered at
+# TDMFuse 2/3 with ScheduleIterAlg 0 ([1,Ck]); with cluster barriers in the kernel the same token rules hold.
+# Around each stashed MXSB load its set's Group1 trades the resident MXSA's multicast mask for MXSB's, and a scale
+# riding the single-buffered set has none.
+@pytest.mark.parametrize("initCIterWmma", [0, 1])
+@pytest.mark.parametrize("pgrA, pgrB, tdmFuse, clusterDim, scheduleIterAlg, maskXors", [
+    (1, 2, 2, [2, 1], 4, [("tdmAGroup1", "MulticastMaskA")]),
+    (2, 1, 2, [1, 2], 0, [("tdmAGroup1", "MulticastMaskA"), ("tdmAGroup1", "MulticastMaskB")]),
+    (2, 1, 3, [1, 2], 0, [("tdmBGroup1", "MulticastMaskB")])])
+def test_stashed_scale_divergent_pair_stays_rejected_under_a_1d_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, tdmFuse, clusterDim, scheduleIterAlg, maskXors,
+        initCIterWmma):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=[16, 16, 128, 1, 1, 2, 4, 2, 1],
+                       WorkGroup=[32, 2, 1], ClusterDim=clusterDim, TDMFuse=tdmFuse, ScheduleIterAlg=scheduleIterAlg,
+                       InitCIterWmma=initCIterWmma, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    expected = "needs ScheduleIterAlg=4" if scheduleIterAlg != 4 else _STASH_UNDER_A_CLUSTER
+    assert sol.get("Valid") is not True and expected in out, out
+
+
+# PrefetchLocalRead 2/3 and InnerUnroll 2 keep one gate a trip: every next-tile sub-iteration and unroll step reads
+# with one token, and the single-buffered refill follows all of the tile's single-buffered reads.
+_TWO_WAVE_MIRROR = {"MatrixInstruction": [16, 16, 128, 1, 1, 4, 2, 1, 2], "WorkGroup": [32, 2, 1]}
+_DEEP_READ_CASES = [(1, 2, {}, 2, 1), (1, 2, {}, 3, 1), (1, 2, {}, 1, 2),
+                    (2, 1, _TWO_WAVE_MIRROR, 2, 1), (2, 1, _TWO_WAVE_MIRROR, 3, 1), (2, 1, _TWO_WAVE_MIRROR, 1, 2)]
+
+
+@pytest.mark.parametrize("pgrA, pgrB, shape, plr, iu", _DEEP_READ_CASES)
+def test_thin_first_keeps_one_gate_a_trip_with_deeper_local_reads(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, shape, plr, iu):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, DepthU=512, PrefetchLocalRead=plr, InnerUnroll=iu,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, **shape)
+    assert sol.get("Valid") is True, out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    thin = "A" if pgrA < pgrB else "B"
+    loop = asm.split("label_LoopBeginL:", 1)[1].split("label_LoopEndL:", 1)[0]
+    lines = [line.split("//")[0].strip() for line in loop.splitlines()]
+    waits = [line for line in lines if line.startswith("s_wait_tensorcnt")]
+    assert waits == ["s_wait_tensorcnt 1"], waits
+    refill = [i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds s[sgprtdm%sGroup0" % thin)]
+    assert len(refill) == 1, refill
+    gate = next((i for i, line in enumerate(lines) if i > refill[0] and line.startswith("s_wait_tensorcnt")), len(lines))
+    late = [line for line in lines[refill[0]:gate] if re.match(r"ds_load\S* v\[vgprValu%s_" % thin, line)]
+    assert not late, late
+
+
+# ---------------------------------------------------------------------------
+# The thin-first schedule under a cluster: both tensors may have peers; StinkyTofu places
+# one cluster handshake per trip, in front of the single-buffered refill.
+# ---------------------------------------------------------------------------
+_THIN_FIRST_CLUSTERS = [[2, 1], [4, 1], [1, 2], [1, 4], [2, 2], [2, 4], [4, 2], [4, 4]]
+
+
+def _thinFirstClusterKernel(pgrA, pgrB, clusterDim, **overrides):
+    return _thinFirstKernel(pgrA, pgrB, **dict({"ClusterDim": clusterDim, "Multicast": True,
+                                                 "ClusterBarrier": True}, **overrides))
+
+
+@pytest.mark.parametrize("clusterDim", _THIN_FIRST_CLUSTERS)
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_runs_under_a_cluster(pgrA, pgrB, clusterDim):
+    ks = _thinFirstClusterKernel(pgrA, pgrB, clusterDim)
+    assert DP.dcpThinFirstUnsupportedReason(ks) is None
+
+
+@pytest.mark.parametrize("clusterDim", [[2, 1], [1, 2], [2, 4], [4, 4]])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_needs_the_cluster_barrier_under_a_cluster(pgrA, pgrB, clusterDim):
+    reason = DP.dcpThinFirstUnsupportedReason(_thinFirstClusterKernel(pgrA, pgrB, clusterDim, ClusterBarrier=False))
+    assert reason is not None and "needs ClusterBarrier under ClusterDim=%s" % clusterDim in reason, reason
+
+
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_sets_one_handshake_per_trip_with_a_fixed_lead(pgrA, pgrB):
+    options = DP.dcpThinFirstStinkyTofuOptions(_thinFirstClusterKernel(pgrA, pgrB, [2, 4]))
+    assert options == {"ReduceClusterBarrierPerLoop": 1, "ClusterBarrierRule3SignalLeadCycles": 200}
+    options["ReduceClusterBarrierPerLoop"] = 0
+    assert DP.DCP_THIN_FIRST_CLUSTER_OPTIONS["ReduceClusterBarrierPerLoop"] == 1, "the options alias the table"
+
+
+@pytest.mark.parametrize("pgrA, pgrB, overrides", [
+    (1, 2, {"ClusterDim": [1, 1], "Multicast": False, "ClusterBarrier": False}),
+    (2, 1, {"ClusterBarrier": False}),
+    (2, 2, {}),
+    (1, 1, {}),
+])
+def test_thin_first_options_stay_off_everywhere_else(pgrA, pgrB, overrides):
+    assert DP.dcpThinFirstStinkyTofuOptions(_thinFirstClusterKernel(pgrA, pgrB, [2, 4], **overrides)) == {}
+
+
+def test_auto_pair_ranking_lets_thin_first_give_the_single_buffered_side_peers():
+    free = pgrAutoPairRanking(2, _postConversionState(), _F8F4)
+    assert len(free) > 1, free
+    for clusterDim in ([2, 1], [1, 2], [2, 4], [4, 4]):
+        assert pgrAutoPairRanking(2, _postConversionState(ClusterDim=clusterDim), _F8F4) == free
+
+
+@pytest.mark.parametrize("clusterDim", [[4, 1], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_solution_runs_thin_first_under_1d_and_2d_clusters(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB,
+                                                           clusterDim):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ScheduleIterAlg=4, HalfPLR=0,
+                       PrefetchLocalRead=1, InnerUnroll=1, ExpandPointerSwap=False, GlobalSplitU=1, StaggerU=0,
+                       ClusterDim=clusterDim, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True, out
+    assert DP.dcpThinFirst(sol) and sol["Multicast"] and sol["ClusterBarrier"]
+    assert DP.dcpThinFirstStinkyTofuOptions(sol) == DP.DCP_THIN_FIRST_CLUSTER_OPTIONS
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+
+
+# Under a cluster the init-C copy of the first sub-iteration rejoins the loop at sub-iteration 1, so the
+# single-buffered refill (sub-iteration LoopIters - PrefetchLocalRead - 1) has to be the first one, or the kernel
+# drops the copy with InitCIterWmma 0.
+@pytest.mark.parametrize("overrides, clause", [
+    ({"DepthU": 256}, None),
+    ({"DepthU": 512}, "needs InitCIterWmma=0 or PrefetchLocalRead=3 under ClusterDim [2, 4]: the single-buffered "
+                      "refill sits in sub-iteration 2"),
+    ({"DepthU": 512, "InitCIterWmma": 0}, None),
+    ({"DepthU": 512, "PrefetchLocalRead": 3}, None),
+    ({"DepthU": 512, "PrefetchLocalRead": 2}, "needs InitCIterWmma=0 or PrefetchLocalRead=3"),
+    ({"DepthU": 512, "PrefetchLocalRead": 2, "InitCIterWmma": 0}, None),
+    ({"DepthU": 512, "InnerUnroll": 2}, None),
+    ({"DepthU": 1024, "InnerUnroll": 2}, "needs InitCIterWmma=0 or PrefetchLocalRead=3"),
+])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_refills_in_the_init_c_copy_under_a_cluster(pgrA, pgrB, overrides, clause):
+    ks = _thinFirstClusterKernel(pgrA, pgrB, [2, 4], **dict({"MatrixInstK": 128, "InitCIterWmma": 1}, **overrides))
+    reason = DP.dcpThinFirstUnsupportedReason(ks)
+    assert reason is None if clause is None else (reason is not None and clause in reason), reason
+
+
+@pytest.mark.parametrize("clusterDim", [[2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4]])
+@pytest.mark.parametrize("plr, iu, initC", [(2, 1, 0), (3, 1, -1), (1, 2, -1)])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_with_deeper_local_reads_handshakes_at_the_thin_refill_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, plr, iu, initC, clusterDim):
+    shape = {} if pgrA < pgrB else _TWO_WAVE_MIRROR
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, DepthU=512, PrefetchLocalRead=plr, InnerUnroll=iu,
+                       InitCIterWmma=initC, ClusterDim=clusterDim, PrefetchGlobalReadA=pgrA,
+                       PrefetchGlobalReadB=pgrB, **shape)
+    assert sol.get("Valid") is True and sol["ClusterBarrier"], out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
+    _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
+
+
+@pytest.mark.parametrize("pgrA, pgrB, clusterDim", [(1, 2, [2, 1]), (2, 1, [1, 2])])
+def test_thin_first_rejects_a_late_refill_with_the_init_c_copy_under_a_cluster(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, clusterDim):
+    shape = {} if pgrA < pgrB else _TWO_WAVE_MIRROR
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, DepthU=512, ClusterDim=clusterDim,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, **shape)
+    assert sol.get("Valid") is not True
+    assert "needs InitCIterWmma=0 or PrefetchLocalRead=3 under ClusterDim %s" % clusterDim in out, out
+
+
+@pytest.mark.parametrize("scheduleIterAlg", [0, 3])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_solution_rejects_a_divergent_pair_off_schedule_iter_alg_4(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                  pgrA, pgrB, scheduleIterAlg):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, ScheduleIterAlg=scheduleIterAlg,
+                       PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is False, out
+    assert "needs ScheduleIterAlg=4, whose StinkyTofu backend derives every gate of the thin-first schedule" in out, out
+
+
+@pytest.mark.parametrize("overrides", [{"GlobalSplitU": 3}, {"StaggerU": 32}, {"GlobalSplitU": 3, "StaggerU": 32}])
+@pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
+def test_thin_first_runs_with_a_k_split_and_a_stagger(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB,
+                                                       overrides):
+    assert DP.dcpThinFirstUnsupportedReason(_thinFirstKernel(pgrA, pgrB, **overrides)) is None
+    sol, out = _derive(gfx1250_iim, assembler, capsys, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB, **overrides)
+    assert sol.get("Valid") is True, out
+    assert DP.dcpThinFirst(sol)
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+
+
+
+def _thickFillZeroesAndRebaseReads(asm):
+    """SGPRs the thick fill past the end of K zeroes, and the SGPRs removeStagger multiplies by."""
+    sets, zeroed, reads = {}, set(), set()
+
+    def num(name, off):
+        value = sets.get(name)
+        while value is not None and not value.isdigit():
+            alias = re.fullmatch(r"(sgpr\w+)(?:\+(\d+))?", value)
+            if not alias:
+                return None
+            off += int(alias.group(2) or 0)
+            value = sets.get(alias.group(1))
+        return None if value is None else int(value) + off
+
+    for line in asm.splitlines():
+        m = re.match(r"\s*\.set\s+(sgpr\w+),\s*(\S+)", line)
+        if m:
+            sets[m.group(1)] = m.group(2)
+            continue
+        code = line.split("//")[0]
+        m = re.match(r"\s*s_cmov_b32 s\[(sgpr\w+)(?:\+(\d+))?\], 0\s*$", code)
+        if m and "no further thick advance" in line:
+            zeroed.add(num(m.group(1), int(m.group(2) or 0)))
+        elif "start offset S in bytes" in line:
+            reads |= {num(n, int(o or 0)) for n, o in re.findall(r"s\[(sgpr\w+)(?:\+(\d+))?\]", code)}
+    return zeroed - {None}, reads - {None}
+
+
+_TWO_WAVES = {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 4, 2, 1], "WorkGroup": [32, 2, 1]}
+
+
+@pytest.mark.parametrize("pgrA, pgrB, overrides", [
+    # The double-buffered set advances by the tensor's own GlobalReadIncs.
+    pytest.param(1, 2, {"TDMFuse": 1, "ProblemType": _UNSCALED}, id="no-scales-A-single"),
+    pytest.param(2, 1, {"TDMFuse": 1, "ProblemType": _UNSCALED}, id="no-scales-B-single"),
+    pytest.param(1, 2, {"TDMFuse": 1, "ProblemType": {"MXBlockB": 0}}, id="scale-on-A-only"),
+    pytest.param(2, 1, {"TDMFuse": 1, "ProblemType": {"MXBlockA": 0}}, id="scale-on-B-only"),
+    pytest.param(1, 2, {"TDMFuse": 2}, id="riding-scales-A-single"),
+    pytest.param(2, 1, {"TDMFuse": 3}, id="riding-scales-B-single"),
+    pytest.param(1, 2, dict(_TWO_WAVES, TDMFuse=2), id="two-wave-stash-A-single"),
+    pytest.param(2, 1, dict(_TWO_WAVES, TDMFuse=3), id="two-wave-stash-B-single"),
+    # It advances by a per-set increment: the paired sets, and the scales riding the double-buffered set.
+    pytest.param(1, 2, {"TDMFuse": 1}, id="paired-sets"),
+    pytest.param(1, 2, {"TDMFuse": 3}, id="riding-scales-double-buffered"),
+])
+def test_thin_first_rebases_the_k_tail_from_an_increment_the_thick_fill_keeps(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, overrides):
+    """The fill past the end of K zeroes the double-buffered set's increment; removeStagger must not read it."""
+    sol, out = _derive(gfx1250_iim, assembler, capsys, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
+                       StaggerU=32, ClusterDim=[1, 1], **overrides)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+    zeroed, reads = _thickFillZeroesAndRebaseReads(asm)
+    assert zeroed and reads, "needs both the thick fill past the end of K and the stagger removal"
+    assert not zeroed & reads, "removeStagger rebases the K tail by an increment the thick fill zeroed"
+
+# ---------------------------------------------------------------------------
+# Divergent configurations the thin-first schedule does not cover yet, by test (a whole function or one
+# parameter set). Strict: a test that passes once its class lands fails until its entry goes.
+# ---------------------------------------------------------------------------
+_PENDING_CLASS = {
+}
+
+
+@pytest.fixture(autouse=True)
+def _pending_divergent_class(request):
+    why = _PENDING_CLASS.get(request.node.name) or _PENDING_CLASS.get(getattr(request.node, "originalname", ""))
+    if why:
+        request.applymarker(pytest.mark.xfail(
+            reason="divergent pair rejected until the thin-first schedule covers " + why, strict=True))

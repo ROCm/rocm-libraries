@@ -16,12 +16,15 @@ Auto (-1) is resolved before the DepthU candidates, so it needs a concrete Depth
 """
 
 
-import re
 from typing import NamedTuple
 
 from ..Common.DataType import DataType
-from ..Common.Utilities import effectiveMatrixInstMN
-from .TDMFuse import liveGroups, tdmFusePaired, tdmGroupingSeparatesAB, tdmPairOnEveryWave, tdmSeparateABDescriptors
+from ..Common.Utilities import clusterEnabled, effectiveMatrixInstMN
+from ..ExecutionPolicy import isPersistent, isStreamK
+from .TDMFuse import (TDM_DATA_TENSORS, TDM_SCALE_TENSORS, tdmMemberIsLive, tdmSharedScaleSet, tdmStashedMembers,
+                      tdmSharedScaleSetActive, tdmFusePaired, tdmGroupingName, tdmGroupingSeparatesAB, tdmLiveScales,
+                      tdmPairOnEveryWave, tdmSeparateABDescriptors, tdmSharedScaleSetOwner,
+                      TDM_GROUPS, TDM_SCALE_TENSORS)
 
 PGR_SPECIAL_AUTO = -1
 PGR_AUTO_DEFAULT_LEVEL = 2
@@ -194,7 +197,15 @@ def decouplePGRLdsBytesEstimate(ks, problemType=None):
 
     _, nBlkA, nBlkB = decouplePGRBlocks(ks)
     if nBlkA != nBlkB:
-        # setLdsOffsetsDecoupled: nBlkA x [A|MXSA] then nBlkB x [MXSB|B], packed.
+        # As setLdsOffsetsDecoupled: nBlkA x [A|MXSA] then nBlkB x [MXSB|B], packed, except that at TDMFuse 2/3
+        # the riding MX scale (dcpRidingScale) sits in its set owner's blocks: [A|MXSA|MXSB] or [B|MXSA|MXSB].
+        # The rider is read on the row TDMFuse names: every kernel the derivation keeps runs that row, and auto's
+        # ranking runs before NumWaves exists, where tdmGrouping would fall back to the default row.
+        rider = dcpRidingScale(ks, TDM_GROUPS[tdmGroupingName(ks)])
+        if rider == "MXSB":
+            return nBlkA * (ldsA + ldsMXSA + ldsMXSB) + nBlkB * ldsB
+        if rider == "MXSA":
+            return nBlkA * ldsA + nBlkB * (ldsMXSA + ldsMXSB + ldsB)
         return nBlkA * (ldsA + ldsMXSA) + nBlkB * (ldsMXSB + ldsB)
 
     # setLdsOffsets: no metadata segment (Sparse is rejected), and one block is
@@ -383,14 +394,24 @@ def ldsBlocksForPgrLevel(pgr):
 
 
 DCP_LDS_SIDE = {"A": "A", "MXSA": "A", "B": "B", "MXSB": "B"}
+# ClusterDim[1] peers share A, ClusterDim[0] peers share B.
+DCP_PEER_AXIS = {"A": 1, "B": 0}
 
 
-def dcpLdsSide(tc):
-    """Return the fixed LDS side: [A|MXSA] or [MXSB|B].
+def dcpLdsSide(tc, ks=None, grouping=None):
+    """Return the LDS side whose blocks `tc` follows: [A|MXSA] or [MXSB|B].
 
-    This is layout stride, not descriptor ownership.
+    This is layout stride, not descriptor ownership, except that a divergent pair swaps a
+    descriptor set as one: at TDMFuse 2/3 the scale riding the other data tensor's set follows it.
     """
+    if ks is not None and tc in TDM_SCALE_TENSORS and dcpThinSideAndAxis(ks) is not None:
+        return tdmSharedScaleSetOwner(ks, grouping) or DCP_LDS_SIDE[tc]
     return DCP_LDS_SIDE[tc]
+
+
+def dcpRidingScale(ks, grouping=None):
+    """The MX scale riding the other data tensor's descriptor set, whose LDS side it follows (TDMFuse 2/3), or None."""
+    return next((mx for mx in TDM_SCALE_TENSORS if dcpLdsSide(mx, ks, grouping) != DCP_LDS_SIDE[mx]), None)
 
 
 def decouplePGRBlocks(ks):
@@ -416,10 +437,10 @@ def divergentPairUnsupportedReason(ks):
     if max(numLdsBlkA, numLdsBlkB) > DCP_MAX_LDS_BLOCKS_DIVERGENT:
         return ("divergent pairs support at most two LDS blocks per tensor (A=%u, B=%u)"
                 % (numLdsBlkA, numLdsBlkB))
-    if ks["_ScheduleIterAlg"] != 0:
-        # Only noSchedGlobalRead leaves a whole globalRead module to re-slot.
-        return ("_ScheduleIterAlg=%u leaves no complete fill group to re-slot; use "
-                "ScheduleIterAlg=0 or 4" % ks["_ScheduleIterAlg"])
+    if ks["ScheduleIterAlg"] != 4:
+        # StinkyTofu places the thin-first schedule and derives every gate of it from the LDS tokens.
+        return ("needs ScheduleIterAlg=4, whose StinkyTofu backend derives every gate of the thin-first "
+                "schedule from the LDS tokens; got %u" % ks["ScheduleIterAlg"])
     if ks["PrefetchLocalRead"] < 1:
         return "PrefetchLocalRead=0 leaves no late-fill slot; use 1 or higher"
     loopIters = ks["DepthU"] // ks["LocalSplitU"] // ks["InnerUnroll"]
@@ -431,6 +452,49 @@ def divergentPairUnsupportedReason(ks):
     if ks["NumWaves"] <= 1:
         return "wave-separated TDM requires NumWaves > 1; got %u" % ks["NumWaves"]
     return None
+
+
+def dcpSharedDescriptorSetReason(ks):
+    """Why a divergent pair cannot run on its TDMFuse grouping, or None."""
+    decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if (decoupled and numLdsBlkA != numLdsBlkB and ks.get("TDMFuse", 0) == 0 and ks.get("NumWaves", 1) > 1
+            and ks.get("enableTDMA") and ks.get("enableTDMB")):
+        # The two sides fill at different points of a trip; one set per wave could do that only behind a NULL fill
+        # or a wave branch in every trip.
+        return ("needs TDMFuse 1-3: at TDMFuse 0 A and B share one descriptor set per wave, so each side's fill "
+                "could only issue on its own behind a NULL fill or a wave branch in every trip")
+    return None
+
+
+def dcpScaleRidesTheOtherSet(ks):
+    """True when a live MX scale rides the other data tensor's descriptor set."""
+    group = tdmSharedScaleSet(ks) or ()
+    owner = next((tc for tc in group if tc in TDM_DATA_TENSORS), None)
+    return owner is not None and any(tc in TDM_SCALE_TENSORS and tdmMemberIsLive(ks, tc) and tc[-1] != owner
+                                     for tc in group)
+
+
+def dcpOneScaleSet(ks):
+    """True when the live MX scales ride one data tensor's set and the other data tensor has a set of its own.
+
+    A scale riding the other data tensor's set (TDMFuse 2/3) follows that set's LDS blocks and is read with it.
+    """
+    return tdmSharedScaleSetActive(ks)
+
+
+def dcpThinSideAndAxis(ks):
+    """(single-buffered side, ClusterDim axis whose peers share it), or None for equal blocks."""
+    _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if numLdsBlkA == numLdsBlkB:
+        return None
+    thin = "A" if numLdsBlkA < numLdsBlkB else "B"
+    return thin, DCP_PEER_AXIS[thin]
+
+
+def dcpThinSet(ks):
+    """Tensors on the single-buffered side's blocks, or None for equal blocks."""
+    thin = dcpThinSideAndAxis(ks)
+    return None if thin is None else tuple(tc for tc in DCP_LDS_SIDE if dcpLdsSide(tc, ks) == thin[0])
 
 
 def dcpThickThinIssueOrder(items):
@@ -451,47 +515,165 @@ def decoupledOneBlockBoth(ks):
 
 
 def tdmWaveIssueOrder(ks, itemA, itemB):
-    """Return A/B items in descending per-tensor LDS-block order."""
+    """Return A/B items in fill issue order: a divergent pair's single-buffered tensor first, else A, B.
+
+    The first item is the side that issues first; `dcpThickTensor` names the sides.
+    """
     _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
-    return dcpThickThinIssueOrder(((numLdsBlkA, itemA), (numLdsBlkB, itemB)))
+    order = dcpThickThinIssueOrder(((numLdsBlkA, itemA), (numLdsBlkB, itemB)))
+    return order[::-1] if dcpThinFirst(ks) else order
+
+
+def dcpThickTensor(ks):
+    """The double-buffered tensor of a divergent pair, or None when both have the same blocks."""
+    _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if numLdsBlkA == numLdsBlkB:
+        return None
+    return "A" if numLdsBlkA > numLdsBlkB else "B"
+
+
+def dcpThinFirst(ks):
+    """True for a divergent pair: every divergent pair runs the thin-first schedule.
+
+    The single-buffered tensor issues first and stays one tile ahead in its one block. The
+    double-buffered tensor keeps two tiles in flight: the prologue fills both of its blocks
+    and every trip refills the block it has just read. Each trip's gate then waits for the
+    thin refill and leaves the newest thick refill in flight.
+    """
+    return decoupledSingleBuffered(ks)
+
+
+def dcpThinFirstUnsupportedReason(ks):
+    """Why a divergent pair cannot run the thin-first schedule, or None."""
+    if not decoupledSingleBuffered(ks):
+        return "needs one tensor on one LDS block and the other on two"
+    if not ((tdmFusePaired(ks) or tdmPairOnEveryWave(ks, "A", "B") or dcpOneScaleSet(ks))
+            and dcpThickGateFromTokenPasses(ks)):
+        # One descriptor set per side, so each wave issues one fill per side with its own token.
+        return ("needs TDMFuse=1 with MX scales on both tensors, A and B on a set each on every wave, or one MX "
+                "data tensor's set carrying the MX scales")
+    if tdmStashedMembers(ks) and tuple(ks.get("ClusterDim") or (1, 1)) != (1, 1):
+        # A riding scale with a wave of its own multicasts along its own tensor's axis (its member's Group1 takes that
+        # mask) under the one cluster handshake a trip; a stashed one trades its set's mask around every issue.
+        return "needs ClusterDim [1, 1] while a stashed MX scale rides the other data tensor's set"
+    if tdmStashedMembers(ks) and dcpLdsSide(tdmStashedMembers(ks)[0], ks) == dcpThickTensor(ks):
+        # The last-trip NULL clears the resident's enable word only; the stash would need its own, every trip.
+        return ("needs four waves at TDMFuse=%u with MX scales on both tensors when the double-buffered %s carries "
+                "them: on two waves %s fills from a stash of its own, which the last-trip NULL fill does not cover"
+                % (ks["TDMFuse"], dcpThickTensor(ks), tdmStashedMembers(ks)[0]))
+    if tdmStashedMembers(ks) and ks["HalfPLR"]:
+        return ("needs HalfPLR=0 with a stashed MX scale (two waves at TDMFuse %u with MX scales on both tensors): the "
+                "stash issues through a descriptor of its own, so HalfPLR's last-trip disable would need one more mask on "
+                "every trip" % ks["TDMFuse"])
+    if ks["HalfPLR"]:
+        # Halving the single-buffered tensor moves its refill to the end of the trip (KernelWriter).
+        if clusterEnabled(ks.get("ClusterDim", [1, 1])):
+            # The HalfPLR loop holds several trips with a conditional exit after each; StinkyTofu keeps one cluster
+            # handshake per loop head, so the later trips would run without one.
+            return "needs ClusterDim [1, 1] with HalfPLR=%u" % ks["HalfPLR"]
+    if ks["PrefetchLocalRead"] < 1:
+        # The thin refill sits between the two sides' reads of one sub-iteration.
+        return "needs PrefetchLocalRead >= 1; got %u" % ks["PrefetchLocalRead"]
+    stepK = ks.get("MatrixInstK", 0) * ks.get("LocalSplitU", 1) * ks["InnerUnroll"]
+    if stepK and ks["PrefetchLocalRead"] * stepK >= ks["DepthU"]:
+        # The refill follows the last single-buffered reads of the current tile, which come one
+        # sub-iteration before the first next-tile reads.
+        return ("needs PrefetchLocalRead below the %u sub-iterations of a trip; got %u"
+                % (ks["DepthU"] // stepK, ks["PrefetchLocalRead"]))
+    refillIter = ks["DepthU"] // stepK - ks["PrefetchLocalRead"] - 1 if stepK else 0
+    if refillIter > 0 and ks.get("InitCIterWmma", -1) != 0 and clusterEnabled(ks.get("ClusterDim", [1, 1])):
+        # The init-C copy of the first sub-iteration rejoins the loop at sub-iteration 1. A later single-buffered
+        # refill would put the trip's cluster handshake in the loop tail both entries share.
+        return ("needs InitCIterWmma=0 or PrefetchLocalRead=%u under ClusterDim %s: the single-buffered refill sits "
+                "in sub-iteration %u, after the init-C copy rejoins the loop"
+                % (refillIter + ks["PrefetchLocalRead"], list(ks["ClusterDim"]), refillIter))
+    if ks.get("ExpandPointerSwap", False):
+        return "needs ExpandPointerSwap=0: the thick side renames its two blocks once per trip"
+    if clusterEnabled(ks.get("ClusterDim", [1, 1])) and not ks.get("ClusterBarrier", False):
+        # StinkyTofu places the per-trip cluster handshake in front of the single-buffered refill.
+        return "needs ClusterBarrier under ClusterDim=%s" % list(ks["ClusterDim"])
+    return dcpThinFirstPersistentReason(ks)
+
+
+# Cluster shapes the thin-first schedule runs with a persistent strategy.
+DCP_THIN_FIRST_PERSISTENT_CLUSTERS = ([1, 1], [2, 1], [4, 1], [1, 2], [1, 4], [2, 4], [4, 4])
+
+
+def dcpThinFirstPersistentReason(ks):
+    """Why the thin-first schedule cannot run on this persistent kernel, or None; None for every other kernel.
+
+    Each tile primes its own blocks after the tile handoff, so only the plain static-grid walk is in scope.
+    """
+    if not isPersistent(ks):
+        return None
+    if ks.get("WorkAssignment", "StaticGrid") != "StaticGrid":
+        return "needs WorkAssignment=StaticGrid with a persistent strategy; got %s" % ks["WorkAssignment"]
+    if ks.get("PrefetchAcrossPersistent", 0):
+        return ("does not support PrefetchAcrossPersistent: the next tile's first group would refill the "
+                "single-buffered block while the last trip still reads it")
+    if ks.get("ReuseAcrossPersistent", 0):
+        return "does not support ReuseAcrossPersistent=%u" % ks["ReuseAcrossPersistent"]
+    if isStreamK(ks) and ks.get("StreamKAtomic", 0):
+        return "does not support StreamKAtomic=%u" % ks["StreamKAtomic"]
+    if ks.get("DebugStreamK", 0):
+        return "does not support DebugStreamK=%u" % ks["DebugStreamK"]
+    clusterDim = list(ks.get("ClusterDim", [1, 1]))
+    if clusterDim not in [list(c) for c in DCP_THIN_FIRST_PERSISTENT_CLUSTERS]:
+        return ("supports ClusterDim %s with a persistent strategy; got %s"
+                % (", ".join(str(list(c)) for c in DCP_THIN_FIRST_PERSISTENT_CLUSTERS), clusterDim))
+    return None
+
+
+def dcpPersistentTailReset(ks):
+    """True when the persistent tail puts each side of a divergent pair back on its own first LDS copy."""
+    return dcpThinFirst(ks) and isPersistent(ks)
+
+
+def dcpTailResetSecondCopy(ks, tc):
+    """(second-copy base, stride) the persistent tail reset tests `tc`'s descriptor against, or None.
+
+    None for a single-buffered side: its descriptor never leaves its only block. The values are the ones the
+    per-trip swap of the decoupled layout uses.
+    """
+    _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
+    if dcpLdsSide(tc, ks) == "A":
+        numBlk, stride = numLdsBlkA, ks["LdsOffsetBlkA"]
+    else:
+        numBlk, stride = numLdsBlkB, ks["LdsOffsetBlkB"]
+    if numBlk < 2:
+        return None
+    return ks["LdsOffset%s" % tc] + stride, stride
+
+
+# StinkyTofu options for the thin-first schedule under a cluster barrier. ReduceClusterBarrierPerLoop keeps, in each
+# loop, the handshake whose signal can lead its wait the furthest; the writer starts a block right ahead of the
+# double-buffered refill, so that is the single-buffered refill's trigger in every layout, and the kernel gets one
+# handshake per loop trip, in front of that refill. The signal lead is
+# in StinkyTofu's estimated cycles; pinning it keeps the placement off its per-loop heuristic.
+DCP_THIN_FIRST_CLUSTER_OPTIONS = {"ReduceClusterBarrierPerLoop": 1, "ClusterBarrierRule3SignalLeadCycles": 200}
+
+
+def dcpThinFirstStinkyTofuOptions(ks):
+    """StinkyTofu module options the thin-first schedule needs under a cluster barrier; empty for every other kernel."""
+    if not (dcpThinFirst(ks) and ks.get("ClusterBarrier", False)):
+        return {}
+    return dict(DCP_THIN_FIRST_CLUSTER_OPTIONS)
 
 
 def dcpLateFillIncrements(ks, thinTc):
     """Increment modules the divergent-pair late fill moves with the thin tensor's set, or None.
 
-    None keeps the wave-parity split of the whole fill group, which is right only while each
-    wave carries one LDS side. The paired row advances each set in its own module. An
-    every-wave pair advances both data sets in one module, so both modules move; the loop
-    header issues every fill ahead of the increments, so the thick fill still reads the
-    address the previous iteration left.
+    None when no increment module moves with the thin set alone. The paired row advances each
+    set in its own module. An
+    every-wave pair of a divergent pair is split the same way (KernelWriterAssembly.globalReadIncrementAB); a set
+    carrying both MX scales (TDMFuse 2/3) advances both data sets in one module, so both modules move.
     """
-    if tdmFusePaired(ks):
+    if tdmFusePaired(ks) or tdmPairOnEveryWave(ks, "A", "B") or dcpOneScaleSet(ks):
         return ("globalReadIncrement%s" % thinTc,)
-    if tdmPairOnEveryWave(ks, "A", "B"):
-        return ("globalReadIncrementA", "globalReadIncrementB")
     return None
 
 
 DCP_THICK_GATE_TOKENS = "tokens"
-
-
-DCP_THICK_GATE_TEXT = "text"
-
-
-def _dcpTokensGateSupported(_ks):
-    """Separate descriptors leave one thick-tensor fill outstanding."""
-    return 1
-
-
-def _dcpTextGateSupported(ks):
-    """Count live descriptor sets written by one fill; over-counting under-waits."""
-    return len(liveGroups(ks))
-
-
-# Tensor ops one fill leaves outstanding under each mechanism. Not a tunable: a
-# count above that retires the gate with the previous fill still outstanding.
-DCP_THICK_GATE_SUPPORTED = {DCP_THICK_GATE_TEXT: _dcpTextGateSupported,
-                            DCP_THICK_GATE_TOKENS: _dcpTokensGateSupported}
 
 
 class DcpThickGate(NamedTuple):
@@ -501,69 +683,20 @@ class DcpThickGate(NamedTuple):
 
 
 def decoupledThickGateRelaxation(ks):
-    """Return the resolved grouping's thick-tensor gate relaxation.
+    """Return the token gate of a divergent pair, or None.
 
-    N leaves N ops outstanding (larger is weaker); TOKENS is inserted and TEXT rewritten.
+    The single-buffered tensor issues first, so each trip's gate leaves the newest double-buffered refill
+    outstanding. Wait-count insertion derives it from the LDS tokens, which needs A and B on separate
+    descriptor sets.
     """
     decoupled, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(ks)
-    if not (decoupled and numLdsBlkA != numLdsBlkB):
+    if not (decoupled and numLdsBlkA != numLdsBlkB) or min(numLdsBlkA, numLdsBlkB) != 1:
         return None
-    # The count is earned by skipping the thin side's one refill; a thin side
-    # holding two blocks leaves nothing to skip.
-    if min(numLdsBlkA, numLdsBlkB) != 1:
+    if not (tdmGroupingSeparatesAB(ks) and tdmSeparateABDescriptors(ks)):
         return None
-    if tdmGroupingSeparatesAB(ks):
-        if not tdmSeparateABDescriptors(ks):
-            return None
-        mechanism = DCP_THICK_GATE_TOKENS
-    else:
-        mechanism = DCP_THICK_GATE_TEXT
-    return DcpThickGate(mechanism, DCP_THICK_GATE_SUPPORTED[mechanism](ks))
+    return DcpThickGate(DCP_THICK_GATE_TOKENS, 1)
 
 
 def dcpThickGateFromTokenPasses(ks):
     """True when barrier rebuilding and wait-count insertion emit the relaxation."""
-    gate = decoupledThickGateRelaxation(ks)
-    return gate is not None and gate.mechanism == DCP_THICK_GATE_TOKENS
-
-
-# Public: KernelWriter._dcpRelaxThickTextGate matches on it too.
-DCP_TENSORCNT_RE = re.compile(r"^s_wait_tensorcnt\s+(\d+)(?:\s|$)")
-
-
-_DCP_LDS_READ_RE = re.compile(r"^ds_(?:load|read)\w*\s")
-
-
-def dcpIsFillLabel(line):
-    """True for a DcpEarlyFill/DcpLateFill scan boundary."""
-    return (("DcpEarlyFill" in line or "DcpLateFill" in line)
-            and line.rstrip().endswith(":"))
-
-
-def dcpThickGateUncoveredSites(lines, marker, relaxed, accepted):
-    """Return thick-fill sites missing a sufficient gate before the next LDS read."""
-    sites = [i for i, line in enumerate(lines)
-             if marker in line and line.rstrip().endswith(":")]
-    if not sites:
-        return [(-1, "no %s label was emitted at all" % marker)]
-    uncovered = []
-    for i in sites:
-        why = None
-        for j in range(i + 1, len(lines)):
-            candidate = lines[j]
-            if dcpIsFillLabel(candidate):
-                break
-            if _DCP_LDS_READ_RE.match(candidate):
-                why = ("reaches %s at line %d before any s_wait_tensorcnt"
-                       % (candidate.split()[0], j))
-                break
-            gate = DCP_TENSORCNT_RE.match(candidate)
-            if gate:
-                if j not in accepted:
-                    why = ("first gate is s_wait_tensorcnt %s at line %d, weaker "
-                           "than the %d this pass relaxes to"
-                           % (gate.group(1), j, relaxed))
-                break
-        if why:
-            uncovered.append((i, why))
-    return uncovered
+    return decoupledThickGateRelaxation(ks) is not None

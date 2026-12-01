@@ -237,7 +237,7 @@ def test_solution_accepts_each_grouping_at_equal_pair(
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
 def test_solution_accepts_paired_at_divergent_pair(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1,
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ScheduleIterAlg=4,
                        PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     assert sol.get("Valid") is True, out
 
@@ -252,15 +252,6 @@ def test_solution_accepts_stagger(_gp_gfx1250, gfx1250_iim, assembler, capsys, f
 @pytest.mark.parametrize(
     "fuse, overrides, clause",
     [
-        (2, {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2},
-         "MXSB is in A's descriptor group but follows B's LDS block count"),
-        # The mirror has to name the other scale: at 3 the set sits on B, so
-        # MXSB follows its own owner and MXSA is the member carrying the second
-        # cadence.
-        (3, {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2},
-         "MXSA is in B's descriptor group but follows A's LDS block count"),
-        (3, {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1},
-         "MXSA is in B's descriptor group but follows A's LDS block count"),
         (2, {"MatrixInstruction": [16, 16, 128, 1, 1, 2, 4, 2, 4], "WorkGroup": [32, 8, 1]},
          "TDMFuse=2 with MX scales on both tensors supports 2 or 4 waves; got NumWaves=8"),
         (1, {"TDMInst": 1}, "TDMA and TDMB must be enabled simultaneously"),
@@ -288,7 +279,7 @@ def test_accepted_solution_matches_the_writer_predicate(
     assert sol.get("Valid") is True, out
     assert predicate(sol._state) is True
     if fuse == 1:
-        sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1,
+        sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, ScheduleIterAlg=4,
                            PrefetchGlobalReadA=1, PrefetchGlobalReadB=2)
         assert sol.get("Valid") is True, out
         assert tdmFusePaired(sol._state) is True
@@ -507,6 +498,7 @@ class Stub:
                      "tdmSeparateABDescriptors", "tdmSetupIncrementWaveSeparated",
                      "tdmDescriptorSetOwner", "tdmLastIterDisableSgprs", "defineTdmSgprs",
                      "_dcpTokenSide", "_dcpCurrentToken", "_dcpTdmIssueTokens",
+                     "_dcpDivergent", "_dcpThickFillIncs", "_dcpThickZeroesOwnIncs",
                      "tdmPairOnEveryWave", "removeStaggerCopies", "tdmHalfPlrReenableSgprs",
                      "removeStaggerIncs", "graIncrementMask", "releaseGlobalReadIncsSgprsAfterTdmWaveSep",
                      "hplrMasksLoopIncrement", "hplrLastIterCompare",
@@ -590,7 +582,7 @@ def test_last_iter_disable_without_wave_separated_sets(monkeypatch, over):
 def _tokenWriter():
     """A writer carrying the per-side tensor tokens decoupled PGR installs."""
     return Stub(states=types.SimpleNamespace(ldsTensorTokenIdxA=7,
-                                             ldsTensorTokenIdxB=9))
+                                             ldsTensorTokenIdxB=9, kernel={}))
 
 
 def test_an_issue_declares_every_lds_side_its_set_fills():
@@ -921,9 +913,7 @@ def test_solution_on_one_mx_scale_for_every_grouping_and_wave_count(
      "are not implemented with UseSubtileImpl:"),
     (dict(_STREAMK, PrefetchAcrossPersistent=1), "PrefetchAcrossPersistent=1"),
     (dict(_STREAMK, ReuseAcrossPersistent=1), "ReuseAcrossPersistent=1"),
-    ({"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2}, "PGRA=1, PGRB=2"),
-    ({"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1}, "PGRA=2, PGRB=1"),
-], ids=["subtile", "pap", "rap", "divergent_pair", "divergent_pair_ba"])
+], ids=["subtile", "pap", "rap"])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
 @pytest.mark.parametrize("fuse", [0, 1, 2, 3])
 def test_solution_rejects_one_mx_scale_outside_its_limits(
@@ -2289,18 +2279,10 @@ _LIMIT_MESSAGES = {
                              _HEAD["mx_a"] + " are not implemented with UseSubtileImpl: the subtile "
                              "scale loads always set up both MXSA and MXSB. Use UseSubtileImpl=0 (the "
                              "gfx1250 TDM path)"),
-    "r15_divergent_pair": (2, {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2},
-                           "TDMFuse=2 with MX scales on both tensors is not implemented at a divergent "
-                           "decoupled pair (PGRA=1, PGRB=2 -> 1 and 2 LDS blocks) on more than one "
-                           "wave: MXSB is in A's descriptor group but follows B's LDS block count. Use "
-                           "an equal pair, or TDMFuse=0 or 1"),
     "r18_onesided_divergent_pair": (0, {"ProblemType": _MXSB_ONLY, "PrefetchGlobalReadA": 1,
                                         "PrefetchGlobalReadB": 2},
-                                    _HEAD["mx_b"] + " are not implemented at a divergent decoupled "
-                                    "pair (PGRA=1, PGRB=2 -> 1 and 2 LDS blocks) on more than one wave "
-                                    "(NumWaves=4): a set with one live member rides every wave, while "
-                                    "the divergent-pair late fill re-slots a set by wave parity. Use an "
-                                    "equal pair"),
+                                    "a divergent pair (PGRA=1, PGRB=2) needs TDMFuse 1-3: at TDMFuse 0 A "
+                                    "and B share one descriptor set per wave"),
     "r24_pap": (0, dict(_STREAMK, ProblemType=_MXSA_ONLY, PrefetchAcrossPersistent=1),
                 _HEAD["mx_a"] + " are not implemented with PrefetchAcrossPersistent=1 on a persistent "
                 "kernel: the persistent descriptor refresh, the PAP tail reset and the RAP null handle "
