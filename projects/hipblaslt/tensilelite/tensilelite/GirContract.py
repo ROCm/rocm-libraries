@@ -25,6 +25,10 @@ from .Common.GlobalParameters import globalParameters
 
 _LDS_OPERAND = {"A": 0, "B": 1}
 _LDS_GENERATION = 0
+# Records which prologue path ran, so branches that test the same condition again are
+# taken consistently with it: 1 when the PGR2 prologue skipped its second load.
+GIR_SINGLE_TILE_GUARD = 1
+_GUARD_RING = 2
 # Edge sources carry their edge's index in the anchor field until finalizeGirContract.
 _EDGE_KEY_BASE = 1 << 40
 
@@ -90,43 +94,51 @@ def girNamesStorage(inst) -> bool:
   return data is not None and len(data["accesses"]) > 0
 
 
-def girTagBranch(writer, inst, targetLabelName) -> None:
-  """Declare `inst` the source of an edge into `targetLabelName` that may change the phase."""
+def girTagBranch(writer, inst, targetLabelName, sets=None, requires=None,
+                 fallthroughRequires=None) -> None:
+  """Declare `inst` the source of an edge into `targetLabelName` that may change the phase.
+
+  `sets` maps a guard generation to the value the taken edge assigns it; `requires` and
+  `fallthroughRequires` map one to the values that let the taken or fall-through edge run.
+  """
   if not _girActive(writer):
     return
-  writer.girEdgeTargets.append(targetLabelName)
-  inst.setGirActionData(0, _EDGE_KEY_BASE + len(writer.girEdgeTargets) - 1, GirActionKind.Other, [])
+  writer.girEdges.append({"target": targetLabelName, "sets": sets or {},
+                          "requires": requires or {},
+                          "fallthroughRequires": fallthroughRequires or {}})
+  inst.setGirActionData(0, _EDGE_KEY_BASE + len(writer.girEdges) - 1, GirActionKind.Other, [])
 
 
-def finalizeGirContract(module, ring, edgeTargets):
+def finalizeGirContract(module, ring, edges):
   """Number every declared action in program order and return the frame contract.
 
-  Every action is its own anchor. An incoming record applies only where its anchor
-  lies in the block the edge enters, so an edge's target label is anchored on the
-  first declared action of its block, or failing that on the branch that ends it:
-  StinkyTofu may drop other instructions, such as the expert-scheduling setreg,
-  before the frame analysis runs. Each edge source is a branch, the last instruction
-  of its block. Returns None when nothing was declared: StinkyTofu refuses a contract
-  with no actions.
+  Every action is its own anchor. An edge record applies where it enters a block, and
+  StinkyTofu carries an edge's source past blocks that declare no action, so an edge's
+  target label, or its fall-through, is anchored on the first declared action or branch
+  after it: StinkyTofu may drop other instructions, such as the expert-scheduling
+  setreg, before the frame analysis runs. Each edge source is a branch, the last
+  instruction of its block. Returns None when nothing was declared: StinkyTofu refuses
+  a contract with no actions.
   """
-  targets = set(edgeTargets)
+  targets = {edge["target"] for edge in edges}
   nextId = 1
   readTokens = []
   edgeSources = []
   labelPositions = {}
   labelAnchors = {}
-  pendingLabel = None
+  fallthroughAnchors = {}
+  pendingLabels = []
+  pendingFallthroughs = []
   for position, item in enumerate(module.flatitems()):
     if not isinstance(item, Instruction):
-      if isinstance(item, Label):
-        # A label starts a new block, so an anchor not found by now cannot be placed.
-        pendingLabel = item.getLabelName() if item.getLabelName() in targets else None
-        if pendingLabel is not None:
-          labelPositions[pendingLabel] = position
+      if isinstance(item, Label) and item.getLabelName() in targets:
+        pendingLabels.append(item.getLabelName())
+        labelPositions[item.getLabelName()] = position
       continue
     data = item.getGirActionData()
-    anchorsLabel = pendingLabel is not None and (data is not None or isinstance(item, BranchInstruction))
-    if data is None and not anchorsLabel:
+    anchors = (pendingLabels or pendingFallthroughs) \
+      and (data is not None or isinstance(item, BranchInstruction))
+    if data is None and not anchors:
       continue
     kind = GirActionKind(data["kind"]) if data else GirActionKind.Other
     accesses = data["accesses"] if data else []
@@ -136,11 +148,17 @@ def finalizeGirContract(module, ring, edgeTargets):
       item.setMemToken(None)
     if kind == GirActionKind.Ds and not accesses[0]["is_write"]:
       readTokens.append((position, accesses[0]["gdelta"]))
+    if anchors:
+      for label in pendingLabels:
+        labelAnchors[label] = nextId
+      for source in pendingFallthroughs:
+        fallthroughAnchors[source] = nextId
+      pendingLabels, pendingFallthroughs = [], []
     if data and data["anchor_action"] >= _EDGE_KEY_BASE:
-      edgeSources.append((nextId, position, edgeTargets[data["anchor_action"] - _EDGE_KEY_BASE]))
-    if anchorsLabel:
-      labelAnchors[pendingLabel] = nextId
-      pendingLabel = None
+      edge = edges[data["anchor_action"] - _EDGE_KEY_BASE]
+      edgeSources.append((nextId, position, edge))
+      if edge["fallthroughRequires"]:
+        pendingFallthroughs.append(nextId)
     nextId += 1
   if nextId == 1:
     return None
@@ -152,13 +170,22 @@ def finalizeGirContract(module, ring, edgeTargets):
 
   contract = rocisa.GirFrameContract()
   contract.addGeneration(_LDS_GENERATION, ring, 0)
-  for source, position, target in edgeSources:
-    if target not in labelAnchors:
-      continue
-    left, reached = nextReadToken(position), nextReadToken(labelPositions[target])
-    if left is None or reached is None:
-      continue
-    value = (left - reached) % ring
-    if value:
-      contract.addIncoming(labelAnchors[target], source, _LDS_GENERATION, value, True)
+  if any(edge["sets"] or edge["requires"] or edge["fallthroughRequires"] for edge in edges):
+    contract.addGeneration(GIR_SINGLE_TILE_GUARD, _GUARD_RING, 0)
+  for source, position, edge in edgeSources:
+    target = labelAnchors.get(edge["target"])
+    if target is not None:
+      left = nextReadToken(position)
+      reached = nextReadToken(labelPositions[edge["target"]])
+      value = (left - reached) % ring if left is not None and reached is not None else 0
+      if value:
+        contract.addIncoming(target, source, _LDS_GENERATION, value, True)
+      for guard, guardValue in edge["sets"].items():
+        contract.addIncoming(target, source, guard, guardValue, False)
+      for guard, values in edge["requires"].items():
+        contract.addRequires(target, source, guard, list(values))
+    fallthrough = fallthroughAnchors.get(source)
+    if fallthrough is not None:
+      for guard, values in edge["fallthroughRequires"].items():
+        contract.addRequires(fallthrough, source, guard, list(values))
   return contract
