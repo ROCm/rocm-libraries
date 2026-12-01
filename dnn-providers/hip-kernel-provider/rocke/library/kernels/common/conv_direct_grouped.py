@@ -1851,7 +1851,7 @@ def is_valid_spec_4c(spec: DirectConv4cSpec, arch: str = "gfx950") -> Tuple[bool
     from rocke.core.arch import ArchTarget
 
     try:
-        ArchTarget.from_gfx(arch)
+        target = ArchTarget.from_gfx(arch)
     except KeyError as e:
         return False, str(e)
     p = spec.problem
@@ -1859,6 +1859,9 @@ def is_valid_spec_4c(spec: DirectConv4cSpec, arch: str = "gfx950") -> Tuple[bool
         return False, _DIRECT_4C_F32_WHY.format(dtype=p.dtype)
     if p.dtype not in ("fp16", "bf16"):
         return False, f"unsupported dtype {p.dtype!r}; expected 'fp16' or 'bf16'"
+    ab_dtype = "bf16" if p.dtype == "bf16" else "f16"
+    if not target.supports_dtype_combo(ab_dtype, ab_dtype, "fp32"):
+        return False, f"missing 4x4x4 {ab_dtype} MFMA atom on {arch}"
     why = forward_padding_reason(p)
     if why is not None:
         return False, why
@@ -2224,7 +2227,8 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
     ``arch`` (``"gfx942"`` / ``"gfx950"``) selects the target GPU. The
     ``mfma_f32_4x4x4_{f16,bf16}`` atom this kernel uses is selectable on both
     targets, so the kernel is arch-neutral; ``arch`` is validated (via
-    :func:`is_valid_spec_4c`) but does not change the emitted IR.
+    :func:`is_valid_spec_4c`, which refuses a target without the atom) but
+    does not change the emitted IR.
     """
     spec.validate()
     ok, why = is_valid_spec_4c(spec, arch=arch)

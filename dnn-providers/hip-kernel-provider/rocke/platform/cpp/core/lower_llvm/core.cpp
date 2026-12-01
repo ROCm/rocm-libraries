@@ -2326,6 +2326,7 @@ static void ll_lower_into(rocke_lower_t* L,
     /* Pre-pass + lowering. */
     rocke_ll_collect_smem(L, kernel->body);
     rocke_ll_compute_smem_layout(L);
+    rocke_ll_collect_index_facts(L);
     rocke_ll_lower_region(L, kernel->body);
 
     rocke_strbuf_t sb;

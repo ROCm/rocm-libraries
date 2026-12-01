@@ -55,6 +55,7 @@ from .ir import (
     I1,
     I16,
     I32,
+    I64,
     TF32,
     KernelDef,
     Op,
@@ -204,13 +205,13 @@ class ArchDomainError(NotImplementedError):
 
 
 def _detect_llvm_flavor() -> str:
-    """Choose an explicit flavor or query the compiler loaded by COMGR.
+    """Choose an explicit flavor or query the selected code-object compiler.
 
-    Loading and querying are owned by runtime.comgr, which caches the result
-    for its loaded handle. ROCm package versions and compiler executables on
-    PATH are not evidence about that compiler. If COMGR cannot be loaded or
-    queried, raise; offline callers must pin a flavor with ROCKE_LLVM_FLAVOR
-    or the lowering API's llvm_flavor argument.
+    Loading and querying are owned by runtime.code_object. ROCm package
+    versions and unrelated compiler executables on PATH are not evidence about
+    the compiler that will consume this IR. If it cannot be loaded or queried,
+    raise; offline callers must pin a flavor with ROCKE_LLVM_FLAVOR or the
+    lowering API's llvm_flavor argument.
 
     A set-but-unrecognized ROCKE_LLVM_FLAVOR raises immediately rather than
     silently falling back to auto-detection -- a typo'd override otherwise
@@ -224,9 +225,14 @@ def _detect_llvm_flavor() -> str:
                 f"expected one of {LLVM_FLAVORS}"
             )
         return env
-    from ..runtime.comgr import _require_compiler_info
+    from ..runtime.code_object import _require_compiler_info
 
     info = _require_compiler_info()
+    if info.llvm_version is None:
+        raise ValueError(
+            f"the {info.backend!r} code-object backend consumes rocKE IR, not "
+            "LLVM IR; no LLVM flavor applies"
+        )
     return _flavor_for_llvm(info.llvm_version[0])
 
 
@@ -328,9 +334,14 @@ _INTRINSIC_DECLS: Dict[str, str] = {
     ),
     "exp2.f32": "declare float @llvm.exp2.f32(float)",
     "ldexp.f32.i32": "declare float @llvm.ldexp.f32.i32(float, i32)",
+    "exp.f32": "declare float @llvm.exp.f32(float)",
+    "maximum.f32": "declare float @llvm.maximum.f32(float, float)",
+    "minimum.f32": "declare float @llvm.minimum.f32(float, float)",
+    "fma.f32": "declare float @llvm.fma.f32(float, float, float)",
     "amdgcn.exp2.f32": "declare float @llvm.amdgcn.exp2.f32(float)",
     "log2.f32": "declare float @llvm.log2.f32(float)",
     "sqrt.f32": "declare float @llvm.sqrt.f32(float)",
+    "sqrt.f64": "declare double @llvm.sqrt.f64(double)",
     "rsqrt.f32": "declare float @llvm.amdgcn.rsq.f32(float)",
     "rcp.f32": "declare float @llvm.amdgcn.rcp.f32(float)",
     "maxnum.f64": "declare double @llvm.maxnum.f64(double, double)",
@@ -759,6 +770,14 @@ _INTRINSIC_DECLS: Dict[str, str] = {
     # so a single call covers BOTH register exchanges.
     # Not overloaded, so the name needs no suffix, but the two flags are
     # immarg like every other permlane* flag pair.
+    # gfx950 MX decode GEMV: the scaled fp4 -> bf16 convert and the 16-lane row swap.
+    "amdgcn.cvt.scalef32.pk.bf16.fp4": (
+        "declare <2 x bfloat> @llvm.amdgcn.cvt.scalef32.pk.bf16.fp4(i32, float, i32 immarg)"
+    ),
+    "amdgcn.permlane16.swap": (
+        "declare { i32, i32 } @llvm.amdgcn.permlane16.swap("
+        "i32, i32, i1 immarg, i1 immarg)"
+    ),
     "amdgcn.permlane32.swap": (
         "declare { i32, i32 } @llvm.amdgcn.permlane32.swap("
         "i32, i32, i1 immarg, i1 immarg)"
@@ -1760,6 +1779,454 @@ class _OpTargetFact(enum.Enum):
         }[self]
 
 
+def _has_nsw(op: Op) -> bool:
+    """Whether the lowered integer ``add`` / ``sub`` / ``mul`` carries ``nsw``.
+
+    ``nsw`` makes a signed overflow poison, as C does for signed types;
+    unsigned values wrap modulo 2**N, and a ``wrap="nuw"`` add carries ``nuw``.
+    """
+    return not _is_unsigned(op.result.type) and op.attrs.get("wrap") != "nuw"
+
+
+_I32_MIN = -(1 << 31)
+_I32_MAX = (1 << 31) - 1
+
+# Ops whose result is the same in every lane of a wave, whatever the operands.
+_WAVE_UNIFORM_OPS = frozenset(
+    {
+        "gpu.block_id",
+        "gpu.cluster_id",
+        "gpu.cluster_workgroup_id",
+        "gpu.cluster_workgroup_max_id",
+        "gpu.cluster_workgroup_flat_id",
+        "gpu.cluster_workgroup_max_flat_id",
+        "tile.readfirstlane",
+        "tile.readlane",
+        "tile.wave_all",
+        "tile.wave_any",
+        "tile.wave_ballot",
+        "tile.wave_reduce",
+    }
+)
+# Ops outside ``arith`` that compute their result from their operands alone
+# (every ``arith`` op does).
+_PURE_OPS = frozenset(
+    {"tile.global_ptr_add", "tile.global_ptr_to_i64", "tile.pin_sgpr"}
+)
+
+# Bytes per element of the scalar types a global access GEPs over.
+_GEP_ELEM_BYTES = {
+    "i8": 1,
+    "i16": 2,
+    "half": 2,
+    "bfloat": 2,
+    "i32": 4,
+    "float": 4,
+    "i64": 8,
+    "double": 8,
+}
+
+# Declared on first use by a split global address (``_Lowerer._global_gep``).
+_READFIRSTLANE_P1 = "readfirstlane.p1"
+_READFIRSTLANE_P1_DECL = (
+    "declare ptr addrspace(1) @llvm.amdgcn.readfirstlane.p1(ptr addrspace(1))"
+)
+
+# Bits of a scalar IR type held in vector registers. An i1 is a lane mask in
+# scalar registers; a type not listed counts as 32 bits.
+_REGISTER_BITS = {
+    "i1": 0,
+    "i4": 4,
+    "u4": 4,
+    "i8": 8,
+    "u8": 8,
+    "fp8e4m3": 8,
+    "bf8e5m2": 8,
+    "i16": 16,
+    "f16": 16,
+    "bf16": 16,
+    "i32": 32,
+    "f32": 32,
+    "tf32": 32,
+    "i64": 64,
+    "f64": 64,
+}
+
+
+def _register_words(t: Type) -> int:
+    """32-bit vector-register words one lane needs to hold a value of ``t``."""
+    if isinstance(t, SmemType):
+        return 0
+    if isinstance(t, PtrType):
+        return 1 if t.space == "lds" else 2
+    if isinstance(t, VectorType):
+        bits = t.count * _REGISTER_BITS.get(t.elem.name, 32)
+    else:
+        bits = _REGISTER_BITS.get(t.name, 32)
+    return (bits + 31) // 32
+
+
+def _i32_constant(v: Value) -> Optional[int]:
+    """The value of an i32 ``arith.constant``, else None."""
+    op = v.op
+    if op is None or op.name != "arith.constant" or v.type.name != "i32":
+        return None
+    return int(op.attrs["value"])
+
+
+def _trunc_div(a: int, b: int) -> int:
+    """``a / b`` rounded toward zero, as ``sdiv`` computes it."""
+    q = abs(a) // abs(b)
+    return q if (a < 0) == (b < 0) else -q
+
+
+class _IndexFacts:
+    """Which values of a kernel are wave-uniform, and bounds on its i32 values.
+
+    Serves :meth:`_Lowerer._global_gep`. A value is *uniform* when it is the
+    same in every lane of a wave: a kernel argument, a constant, a workgroup
+    id, a cross-lane result, an ``scf.for`` counter with uniform bounds, a
+    loop-carried value whose initial and yielded values are uniform, and a pure
+    op (any ``arith`` op) of uniform operands. A loaded value never is.
+
+    The *bounds* ``(lo, hi)`` of an i32 value hold in every execution in which
+    the value is not poison. They come from constants, the thread and lane ids
+    (the launch contract keeps a thread id below the kernel's
+    ``max_workgroup_size``, which LLVM assumes too), ``scf.for`` bounds, and
+    the semantics of each integer op. ``arith.assume_range`` is looked
+    through, not trusted: nothing checks its claim. Only i32 values get
+    bounds, so every bound the C++ mirror computes fits a 64-bit integer.
+
+    ``live_through_words`` is the largest live-through vector state of any
+    ``scf.for``: the 32-bit words per lane of the non-uniform values the loop
+    carries, plus those it reads from outside its body.
+
+    Built before lowering starts, because the unrolled-loop lowering renames
+    values while it runs and a loop's counter and carried values are told apart
+    by name. Facts are keyed by value identity. Mirrored by
+    ``cpp/core/lower_llvm/index_facts.cpp``.
+    """
+
+    def __init__(self, kernel: KernelDef, wave_size: int) -> None:
+        self._params = frozenset(f"%{p.name}" for p in kernel.params)
+        self._thread_id_max = kernel.max_workgroup_size - 1
+        self._lane_id_max = wave_size - 1
+        self._facts: Dict[int, Tuple[Value, bool, Optional[Tuple[int, int]]]] = {}
+        # id(scf.for op) -> its counter and carried values, by name.
+        self._block_values: Dict[int, Dict[str, Value]] = {}
+        # Loops are the scf.for ops lowered as LLVM loops (not unrolled): the
+        # innermost one around each value's definition, and around each loop.
+        self._loop_of: Dict[int, Optional[int]] = {}
+        self._parent_loop: Dict[int, Optional[int]] = {}
+        self._loops: List[Optional[int]] = [None]
+        self._find_block_values(kernel.body)
+        self._visit(kernel.body)
+        self.live_through_words = self._max_loop_words(kernel.body)
+
+    def uniform(self, v: Value) -> bool:
+        fact = self._facts.get(id(v))
+        if fact is not None and fact[0] is v:
+            return fact[1]
+        if v.op is None:
+            return v.name in self._params
+        return v.op.name == "arith.constant"
+
+    def bounds(self, v: Value) -> Optional[Tuple[int, int]]:
+        """Bounds of an i32 ``v`` (the full i32 range when nothing tighter is
+        known); None for any other type."""
+        if v.type.name != "i32":
+            return None
+        fact = self._facts.get(id(v))
+        if fact is not None and fact[0] is v and fact[2] is not None:
+            return fact[2]
+        c = _i32_constant(v)
+        if c is not None and _I32_MIN <= c <= _I32_MAX:
+            return (c, c)
+        return (_I32_MIN, _I32_MAX)
+
+    def split_index(self, idx: Value) -> Optional[Tuple[List[Value], Value]]:
+        """``idx`` as wave-uniform terms plus one per-lane term, or None.
+
+        The sum is taken apart only through ``nsw`` adds, which compute the
+        exact integer sum whenever it is not poison (and a poison index makes
+        the access undefined), and through range markers. A uniform subtree is
+        one term, and so is the per-lane subtree left over. None unless exactly
+        one per-lane term remains.
+        """
+        uniform: List[Value] = []
+        lane: Optional[Value] = None
+        stack = [idx]
+        while stack:
+            v = stack.pop()
+            op = v.op
+            if self.uniform(v):
+                uniform.append(v)
+            elif op is not None and op.name == "arith.assume_range":
+                stack.append(op.operands[0])
+            elif op is not None and op.name == "arith.add" and _has_nsw(op):
+                stack.extend(reversed(op.operands))
+            elif lane is None:
+                lane = v
+            else:
+                return None
+        if lane is None:
+            return None
+        return uniform, lane
+
+    def lane_hoistable(self, terms: List[Value], lane: Value) -> bool:
+        """Whether some loop varies a uniform term but not the per-lane term:
+        there LLVM's LICM reassociates ``base[uniform][lane]`` into
+        ``base[lane][uniform]`` and hoists ``base[lane]``, a 64-bit per-lane
+        pointer."""
+        around_lane = set()
+        loop = self._loop_of.get(id(lane))
+        while loop is not None:
+            around_lane.add(loop)
+            loop = self._parent_loop[loop]
+        for t in terms:
+            loop = self._loop_of.get(id(t))
+            if loop is not None and loop not in around_lane:
+                return True
+        return False
+
+    def _record(
+        self, v: Value, uniform: bool, bounds: Optional[Tuple[int, int]]
+    ) -> None:
+        self._facts[id(v)] = (v, uniform, bounds)
+
+    def _find_block_values(self, region: Region) -> None:
+        for op in region.ops:
+            for v in op.operands:
+                loop = v.op
+                if (
+                    loop is not None
+                    and loop.name == "scf.for"
+                    and not any(v is r for r in loop.results)
+                ):
+                    self._block_values.setdefault(id(loop), {})[v.name] = v
+            for inner in op.regions:
+                self._find_block_values(inner)
+
+    def _visit(self, region: Region) -> None:
+        for op in region.ops:
+            for r in op.results:
+                self._loop_of[id(r)] = self._loops[-1]
+            if op.name == "scf.for":
+                self._visit_for(op)
+                continue
+            for inner in op.regions:
+                self._visit(inner)
+            if len(op.results) == 1:
+                self._record(op.result, self._op_uniform(op), self._op_bounds(op))
+
+    def _visit_for(self, op: Op) -> None:
+        lower, upper, step = op.operands[:3]
+        num_iter = int(op.attrs.get("num_iter_args", 0))
+        inits = op.operands[3 : 3 + num_iter]
+        body = op.regions[0]
+        values = self._block_values.get(id(op), {})
+        # _Lowerer._op_scf_for unrolls exactly these loops.
+        unrolled = op.attrs.get("unroll", False) and all(
+            v.op is not None and v.op.name == "arith.constant"
+            for v in (lower, upper, step)
+        )
+        if not unrolled:
+            self._parent_loop[id(op)] = self._loops[-1]
+            self._loops.append(id(op))
+        for v in values.values():
+            self._loop_of[id(v)] = self._loops[-1]
+        counted = all(self.uniform(v) for v in (lower, upper, step))
+        iv = values.get(op.attrs.get("iv"))
+        if iv is not None:
+            self._record(iv, counted, self._counter_bounds(iv, lower, upper, step))
+        carried = [
+            values.get(m.get("name")) if isinstance(m, dict) else None
+            for m in op.attrs.get("iter_args", [])
+        ]
+        yielded = next(
+            (o.operands for o in reversed(body.ops) if o.name == "scf.yield"), []
+        )
+        # A carried value is uniform if its initial value is and every yield
+        # is; assume so, then drop the assumption where a yield disagrees.
+        assumed = [counted and self.uniform(v) for v in inits]
+        while True:
+            for v, u in zip(carried, assumed):
+                if v is not None:
+                    self._record(v, u, None)
+            self._visit(body)
+            held = [
+                u and i < len(yielded) and self.uniform(yielded[i])
+                for i, u in enumerate(assumed)
+            ]
+            if held == assumed:
+                break
+            assumed = held
+        if not unrolled:
+            self._loops.pop()
+        for r, u in zip(op.results, assumed):
+            self._record(r, u, None)
+
+    def _max_loop_words(self, region: Region) -> int:
+        best = 0
+        for op in region.ops:
+            if op.name == "scf.for":
+                best = max(best, self._loop_words(op))
+            for inner in op.regions:
+                best = max(best, self._max_loop_words(inner))
+        return best
+
+    def _loop_words(self, loop: Op) -> int:
+        """Words of the non-uniform values ``loop`` carries or reads from
+        outside its body, each value counted once."""
+        inside: Set[int] = set()
+        self._collect_defined(loop.regions[0], inside)
+        block = self._block_values.get(id(loop), {})
+        inside.update(id(v) for v in block.values())
+        iv = loop.attrs.get("iv")
+        words = sum(
+            _register_words(v.type)
+            for name, v in block.items()
+            if name != iv and not self.uniform(v)
+        )
+        seen: Set[int] = set()
+        stack = [loop.regions[0]]
+        while stack:
+            for op in stack.pop().ops:
+                for v in op.operands:
+                    if id(v) in inside or id(v) in seen:
+                        continue
+                    seen.add(id(v))
+                    if not self.uniform(v):
+                        words += _register_words(v.type)
+                stack.extend(op.regions)
+        return words
+
+    def _collect_defined(self, region: Region, out: Set[int]) -> None:
+        """Add the values defined in ``region``: op results and the counters
+        and carried values of nested loops."""
+        for op in region.ops:
+            out.update(id(r) for r in op.results)
+            if op.name == "scf.for":
+                out.update(id(v) for v in self._block_values.get(id(op), {}).values())
+            for inner in op.regions:
+                self._collect_defined(inner, out)
+
+    def _counter_bounds(
+        self, iv: Value, lower: Value, upper: Value, step: Value
+    ) -> Optional[Tuple[int, int]]:
+        # The body runs for lower <= iv < upper when the step is positive.
+        if iv.type.name != "i32":
+            return None
+        lo_b, hi_b, step_b = self.bounds(lower), self.bounds(upper), self.bounds(step)
+        if lo_b is None or hi_b is None or step_b is None or step_b[0] < 1:
+            return None
+        return (lo_b[0], max(lo_b[0], hi_b[1] - 1))
+
+    def _op_uniform(self, op: Op) -> bool:
+        if op.name in _WAVE_UNIFORM_OPS:
+            return True
+        if op.name.startswith("arith.") or op.name in _PURE_OPS:
+            return all(self.uniform(v) for v in op.operands)
+        return False
+
+    def _op_bounds(self, op: Op) -> Optional[Tuple[int, int]]:
+        if op.result.type.name != "i32":
+            return None
+        name = op.name
+        if name == "gpu.thread_id":
+            return (0, self._thread_id_max)
+        if name == "tile.lane_id":
+            return (0, self._lane_id_max)
+        args = op.operands
+        if name == "arith.assume_range":
+            return self.bounds(args[0])
+        if name == "arith.zext" and args[0].type.name == "i1":
+            return (0, 1)
+        if name == "arith.select":
+            a, b = self.bounds(args[1]), self.bounds(args[2])
+        elif name.startswith("arith.") and len(args) == 2:
+            a, b = self.bounds(args[0]), self.bounds(args[1])
+        else:
+            return None
+        if a is None or b is None:
+            return None
+        got = self._binary_bounds(op, a, b)
+        if got is None:
+            return None
+        lo, hi = max(got[0], _I32_MIN), min(got[1], _I32_MAX)
+        # An empty range means the op always overflows into poison.
+        return (lo, hi) if lo <= hi else None
+
+    @staticmethod
+    def _binary_bounds(
+        op: Op, a: Tuple[int, int], b: Tuple[int, int]
+    ) -> Optional[Tuple[int, int]]:
+        (alo, ahi), (blo, bhi) = a, b
+        name = op.name
+        if name == "arith.select":
+            return (min(alo, blo), max(ahi, bhi))
+        if name == "arith.add":
+            if not _has_nsw(op) and (alo < 0 or blo < 0 or ahi + bhi > _I32_MAX):
+                return None
+            return (alo + blo, ahi + bhi)
+        if name == "arith.sub":
+            return (alo - bhi, ahi - blo)
+        if name == "arith.mul":
+            corners = (alo * blo, alo * bhi, ahi * blo, ahi * bhi)
+            return (min(corners), max(corners))
+        if name == "arith.div":
+            if blo == bhi != 0:
+                ends = (_trunc_div(alo, blo), _trunc_div(ahi, blo))
+                return (min(ends), max(ends))
+            if alo >= 0 and blo >= 1:
+                return (alo // bhi, ahi // blo)
+            return None
+        if name == "arith.mod":
+            # The remainder takes the dividend's sign and is smaller in
+            # magnitude than the divisor.
+            m = max(abs(blo), abs(bhi)) - 1
+            if m < 0:
+                return None
+            return (max(alo, -m) if alo < 0 else 0, min(ahi, m) if ahi > 0 else 0)
+        if name == "arith.and":
+            if alo >= 0 and blo >= 0:
+                return (0, min(ahi, bhi))
+            if alo >= 0 or blo >= 0:
+                return (0, ahi if alo >= 0 else bhi)
+            return None
+        if name in ("arith.or", "arith.xor"):
+            if alo >= 0 and blo >= 0:
+                return (0, (1 << max(ahi, bhi).bit_length()) - 1)
+            return None
+        if name == "arith.shl":
+            if blo == bhi and 0 <= blo < 32 and alo >= 0 and ahi << blo <= _I32_MAX:
+                return (alo << blo, ahi << blo)
+            return None
+        if name == "arith.lshr":
+            if blo == bhi and 0 <= blo < 32:
+                if alo >= 0:
+                    return (alo >> blo, ahi >> blo)
+                if blo >= 1:
+                    return (0, ((1 << 32) - 1) >> blo)
+                return None
+            return (0, ahi) if alo >= 0 else None
+        if name == "arith.smax":
+            return (max(alo, blo), max(ahi, bhi))
+        if name == "arith.smin":
+            return (min(alo, blo), min(ahi, bhi))
+        if name == "arith.umax":
+            if alo >= 0 and blo >= 0:
+                return (max(alo, blo), max(ahi, bhi))
+            return None
+        if name == "arith.umin":
+            if alo >= 0 and blo >= 0:
+                return (min(alo, blo), min(ahi, bhi))
+            if alo >= 0 or blo >= 0:
+                return (0, ahi if alo >= 0 else bhi)
+            return None
+        return None
+
+
 class _Lowerer:
     def __init__(
         self,
@@ -1841,6 +2308,9 @@ class _Lowerer:
         # The names the headers of the rolled scf.for loops lowered so far
         # define (see _claim_loop_header_names).
         self._loop_header_names: set[str] = set()
+        # Set by ``_collect_index_facts`` on targets that split global
+        # addresses; None keeps every global address one GEP.
+        self._index_facts: Optional[_IndexFacts] = None
 
     # ----- helpers -----
 
@@ -2172,6 +2642,115 @@ class _Lowerer:
         op = v.op
         val = op.attrs["value"]
         return int(val)
+
+    # ----- pre-pass: index facts for global addresses -----
+
+    def _collect_index_facts(self) -> None:
+        """Facts for :meth:`_global_gep` on a target that splits global
+        addresses, unless a loop of the kernel keeps more vector state live
+        than the register file holds. Such a kernel spills whatever its
+        addresses look like, and the split's scalar address registers and
+        changed schedule only grow the spill."""
+        if not self._backend.splits_global_address:
+            return
+        facts = _IndexFacts(self.kernel, self._backend.arch.wave_size)
+        if facts.live_through_words <= self._backend.arch.limits.vgprs:
+            self._index_facts = facts
+
+    def _global_gep(
+        self, gep: str, elem_ty: str, ptr: Value, idx: Value, idx_ty: str = "i32"
+    ) -> None:
+        """Emit ``gep``, the address of element ``idx`` of global ``ptr``.
+
+        AMDGPU global instructions can address with an SGPR base pair plus a
+        zero-extended 32-bit VGPR byte offset, but the backend picks that form
+        only when the address visibly is ``uniform + zext(per-lane)``. So on a
+        target whose backend ``splits_global_address``, when ``ptr`` is uniform
+        and ``idx`` is wave-uniform terms plus one non-negative per-lane term
+        whose byte offset stays below ``2**32`` (:meth:`_IndexFacts.split_index`),
+        the address is a GEP chain: one GEP per non-constant uniform term, one
+        for the summed constants, and the per-lane term last.
+
+        Every GEP sign-extends its index, so the chain computes the address of
+        the single GEP whenever ``idx`` is not poison. The partial addresses
+        are not known to be in bounds, so the chain carries no ``inbounds``.
+        Where a loop varies a uniform term but not the per-lane term
+        (:meth:`_IndexFacts.lane_hoistable`), the uniform base passes through
+        ``readfirstlane``, which returns it unchanged because it is the same
+        in every lane: the opaque call stops LLVM's LICM from reassociating
+        the chain into a hoisted 64-bit per-lane pointer, which leaves only the
+        VGPR form. Everything else keeps the single GEP.
+        """
+        split = self._split_global_index(elem_ty, ptr, idx, idx_ty)
+        cur = self._current()
+        if split is None:
+            cur.emit(
+                f"  {gep} = getelementptr inbounds {elem_ty}, ptr addrspace(1) "
+                f"{self._operand(ptr)}, {idx_ty} {self._operand(idx)}"
+            )
+            return
+        terms, constant, lane = split
+        base = self._operand(ptr)
+        for t in terms:
+            term_base = self._fresh("gbase")
+            cur.emit(
+                f"  {term_base} = getelementptr {elem_ty}, ptr addrspace(1) "
+                f"{base}, i32 {self._operand(t)}"
+            )
+            base = term_base
+        if self._index_facts.lane_hoistable(terms, lane):
+            self._decls[_READFIRSTLANE_P1] = _READFIRSTLANE_P1_DECL
+            self._need(_READFIRSTLANE_P1)
+            uniform_base = self._fresh("gbase")
+            cur.emit(
+                f"  {uniform_base} = call ptr addrspace(1) "
+                f"@llvm.amdgcn.readfirstlane.p1(ptr addrspace(1) {base})"
+            )
+            base = uniform_base
+        if constant:
+            term_base = self._fresh("gbase")
+            cur.emit(
+                f"  {term_base} = getelementptr {elem_ty}, ptr addrspace(1) "
+                f"{base}, i64 {constant}"
+            )
+            base = term_base
+        cur.emit(
+            f"  {gep} = getelementptr {elem_ty}, ptr addrspace(1) "
+            f"{base}, i32 {self._operand(lane)}"
+        )
+
+    def _split_global_index(
+        self, elem_ty: str, ptr: Value, idx: Value, idx_ty: str
+    ) -> Optional[Tuple[List[Value], int, Value]]:
+        """``_global_gep``'s split of ``idx``: the non-constant uniform terms,
+        the sum of the constant ones, and the per-lane term; None to keep the
+        single GEP."""
+        facts = self._index_facts
+        elem_bytes = _GEP_ELEM_BYTES.get(elem_ty)
+        if (
+            facts is None
+            or elem_bytes is None
+            or idx_ty != "i32"
+            or idx.type.name != "i32"
+            or self._ptr_llvm_type(ptr) != "ptr addrspace(1)"
+            or not facts.uniform(ptr)
+        ):
+            return None
+        split = facts.split_index(idx)
+        if split is None:
+            return None
+        uniform, lane = split
+        terms = [t for t in uniform if _i32_constant(t) is None]
+        constant = sum(c for c in map(_i32_constant, uniform) if c is not None)
+        lane_bounds = facts.bounds(lane)
+        if (
+            not terms
+            or lane_bounds is None
+            or lane_bounds[0] < 0
+            or lane_bounds[1] * elem_bytes >= 1 << 32
+        ):
+            return None
+        return terms, constant, lane
 
     # ----- pre-pass: collect smem allocations -----
 
@@ -2602,10 +3181,7 @@ class _Lowerer:
         )
 
     def _wrapping_binop(self, op: Op, llvm_op: str) -> None:
-        # ``nsw`` makes a signed overflow poison, as C does for signed types;
-        # unsigned values wrap modulo 2**N, so they get no flag.
-        flag = "" if _is_unsigned(op.result.type) else " nsw"
-        self._binop(op, llvm_op + flag)
+        self._binop(op, llvm_op + (" nsw" if _has_nsw(op) else ""))
 
     def _op_arith_add(self, op: Op) -> None:
         wrap_error = _int_add_wrap_error(op.attrs.get("wrap"), op.operands[0].type.name)
@@ -3371,6 +3947,47 @@ class _Lowerer:
             f"float {self._operand(value)}, i32 {self._operand(exponent)})"
         )
 
+    def _op_math_exp(self, op: Op) -> None:
+        """``math.exp`` (Python engine only): ``llvm.exp.f32``."""
+        (v,) = op.operands
+        if v.type.name != "f32":
+            raise NotImplementedError("math.exp currently supports f32")
+        self._need("exp.f32")
+        self._current().emit(
+            f"  {op.result.name} = call float @llvm.exp.f32(float {self._operand(v)})"
+        )
+
+    def _op_tile_smem_load_u8(self, op: Op) -> None:
+        """``tile.smem_load_u8`` (Python engine only): a byte GEP from the allocation's base, ``load i8``, zext."""
+        smem, idx = op.operands
+        gname, stype = self._smem_global_name(smem)
+        base_ptr = self._emit_smem_base_ptr(gname, stype)
+        gep, byte = self._fresh("lb.gep"), self._fresh("lb.b")
+        self._current().emit(
+            f"  {gep} = getelementptr inbounds i8, ptr addrspace(3) {base_ptr}, i32 {self._operand(idx)}"
+        )
+        self._current().emit(f"  {byte} = load i8, ptr addrspace(3) {gep}, align 1")
+        self._current().emit(f"  {op.result.name} = zext i8 {byte} to i32")
+
+    def _op_math_fmaximum(self, op: Op) -> None:
+        """``math.fmaximum`` (Python engine only): ``llvm.maximum.f32``."""
+        self._f32_intrinsic(op, "maximum")
+
+    def _op_math_fminimum(self, op: Op) -> None:
+        """``math.fminimum`` (Python engine only): ``llvm.minimum.f32``."""
+        self._f32_intrinsic(op, "minimum")
+
+    def _op_math_fma_fused(self, op: Op) -> None:
+        """``math.fma_fused`` (Python engine only): ``llvm.fma.f32``."""
+        self._f32_intrinsic(op, "fma")
+
+    def _f32_intrinsic(self, op: Op, name: str) -> None:
+        if any(v.type.name != "f32" for v in op.operands):
+            raise NotImplementedError(f"math.{name} currently supports f32")
+        self._need(f"{name}.f32")
+        args = ", ".join(f"float {self._operand(v)}" for v in op.operands)
+        self._current().emit(f"  {op.result.name} = call float @llvm.{name}.f32({args})")
+
     def _op_math_exp2_fast(self, op: Op) -> None:
         (v,) = op.operands
         if v.type.name != "f32":
@@ -3411,6 +4028,15 @@ class _Lowerer:
 
     def _op_math_sqrt(self, op: Op) -> None:
         (v,) = op.operands
+        if v.type.name == "f64":
+            # Python engine only (no C++ lowering): the FlyDSL mono's f64
+            # square root (MLIR MathToLLVM: llvm.sqrt.f64), for Qwen3.8 stage
+            # bodies built into rocKE layer kernels (qwen38_mono.stage_adapt).
+            self._need("sqrt.f64")
+            self._current().emit(
+                f"  {op.result.name} = call double @llvm.sqrt.f64(double {self._operand(v)})"
+            )
+            return
         if v.type.name != "f32":
             raise NotImplementedError("math.sqrt currently supports f32")
         self._need("sqrt.f32")
@@ -3591,6 +4217,18 @@ class _Lowerer:
         idx_ty = _llvm_type(idx.type)
         gep = self._fresh("gep")
         align = int(op.attrs.get("align", 1))
+        # A ``constant`` pointer (``int_to_ptr(addr, PtrType(t, "constant"))``,
+        # Python engine only): an invariant ``addrspace(4)`` load, which the
+        # backend selects as a scalar ``s_load`` at a wave-uniform index.
+        const = isinstance(ptr.type, PtrType) and ptr.type.space == "constant"
+        asp = "ptr addrspace(4)" if const else "ptr addrspace(1)"
+        if const:
+            self._current().emit(
+                f"  {gep} = getelementptr inbounds {elem_ty}, {asp} "
+                f"{self._operand(ptr)}, i32 {self._operand(idx)}"
+            )
+        else:
+            self._global_gep(gep, elem_ty, ptr, idx)
         self._current().emit(
             f"  {gep} = getelementptr inbounds {elem_ty}, {ptr_ty} "
             f"{self._operand(ptr)}, {idx_ty} {self._operand(idx)}"
@@ -3604,10 +4242,7 @@ class _Lowerer:
         self._require_global_header_ptr("store_f16", ptr)
         gep = self._fresh("gep")
         align = int(op.attrs.get("align", 2))
-        self._current().emit(
-            f"  {gep} = getelementptr inbounds half, ptr addrspace(1) "
-            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
-        )
+        self._global_gep(gep, "half", ptr, idx)
         self._current().emit(
             f"  store half {self._operand(val)}, ptr addrspace(1) {gep}, align {align}"
         )
@@ -3618,10 +4253,7 @@ class _Lowerer:
         elem_ty = _llvm_type(val.type)
         gep = self._fresh("gep")
         align = int(op.attrs.get("align", 1))
-        self._current().emit(
-            f"  {gep} = getelementptr inbounds {elem_ty}, ptr addrspace(1) "
-            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
-        )
+        self._global_gep(gep, elem_ty, ptr, idx)
         self._current().emit(
             f"  store {elem_ty} {self._operand(val)}, ptr addrspace(1) {gep}, align {align}"
         )
@@ -3637,10 +4269,7 @@ class _Lowerer:
         self._require_global_header_ptr("global_atomic_add", ptr)
         elem_ty = _llvm_type(val.type)
         gep = self._fresh("gep")
-        self._current().emit(
-            f"  {gep} = getelementptr inbounds {elem_ty}, ptr addrspace(1) "
-            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
-        )
+        self._global_gep(gep, elem_ty, ptr, idx)
         ordering = op.attrs.get("ordering", "monotonic")
         # Float atomicrmw needs an explicit ``fadd`` op on AMDGPU; int
         # atomicrmw uses ``add``. Both compile down to the right
@@ -3683,10 +4312,7 @@ class _Lowerer:
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
         ordering = _sync_attr(op, "ordering", _FLAG_STORE_ORDERINGS)
         gep = self._fresh("gep")
-        self._current().emit(
-            f"  {gep} = getelementptr inbounds i32, ptr addrspace(1) "
-            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
-        )
+        self._global_gep(gep, "i32", ptr, idx)
         self._current().emit(
             f"  store atomic i32 {self._operand(val)}, ptr addrspace(1) {gep}"
             f"{_llvm_syncscope(scope)} {ordering}, align 4"
@@ -3704,10 +4330,7 @@ class _Lowerer:
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
         gep = self._fresh("gep")
         cur = self._current()
-        cur.emit(
-            f"  {gep} = getelementptr inbounds i32, ptr addrspace(1) "
-            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
-        )
+        self._global_gep(gep, "i32", ptr, idx)
         spin = self._new_block("flag.wait")
         cur.emit(f"  br label %{spin.label}")
         cur.terminated = True
@@ -4141,7 +4764,7 @@ class _Lowerer:
             ("a", a, atom.a_frag_len),
             ("b", b, atom.b_frag_len),
         ):
-            if not isinstance(v.type, VectorType) or v.type.elem is not TF32:
+            if not isinstance(v.type, VectorType) or v.type.elem != TF32:
                 raise ValueError(
                     f"tile.mma {atom.op_id}: BF16x3 emulation needs a TF32 "
                     f"vector for operand {name}, got {v.type.name}; wrap fp32 "
@@ -4516,6 +5139,76 @@ class _Lowerer:
             cbsz,
             blgp,
         )
+
+    def _op_tile_mfma_scale_mx(self, op: Op) -> None:
+        """Lower ``tile.mfma_scale_mx`` (Python engine only).
+
+        Free-format gfx950 scaled MFMA: the overloaded
+        ``llvm.amdgcn.mfma.scale.f32.<shape>.f8f6f4.v<A>i32.v<B>i32`` with the
+        op's ``cbsz`` / ``blgp`` formats and ``op_sel`` scale bytes. Metadata
+        and validation live in :mod:`rocke.core.arch.mfma_scale_mx`; the
+        declaration is registered per mangled name.
+        """
+        from .arch import mfma_scale_mx as _mx
+
+        if self._backend.arch.gfx != "gfx950":
+            raise NotImplementedError("tile.mfma_scale_mx requires gfx950")
+        error = _mx.check_operands(op.attrs, [v.type.name for v in op.operands])
+        if error:
+            raise ValueError(error)
+        a, b, c, sa, sb = op.operands
+        shape, fa, fb = op.attrs["shape"], op.attrs["fmt_a"], op.attrs["fmt_b"]
+        ta, tb = _llvm_type(a.type), _llvm_type(b.type)
+        acc_ty = _llvm_type(c.type)
+        wa, wb = _mx.OPERAND_WORDS[fa], _mx.OPERAND_WORDS[fb]
+        # Overloaded on the A / B operand types, so mangled per width pair.
+        key = f"mfma.scale.f32.{shape}.f8f6f4.v{wa}i32.v{wb}i32"
+        self._decls[key] = (
+            f"declare {acc_ty} @llvm.amdgcn.{key}({ta}, {tb}, {acc_ty}, "
+            f"i32 immarg, i32 immarg, i32 immarg, i32, i32 immarg, i32)"
+        )
+        self._need(key)
+        self._current().emit(
+            f"  {op.result.name} = call {acc_ty} @llvm.amdgcn.{key}("
+            f"{self._operand_with_type(a)}, {self._operand_with_type(b)}, "
+            f"{acc_ty} {self._operand(c)}, i32 {fa}, i32 {fb}, "
+            f"i32 {int(op.attrs.get('opsel_a', 0))}, i32 {self._operand(sa)}, "
+            f"i32 {int(op.attrs.get('opsel_b', 0))}, i32 {self._operand(sb)})"
+        )
+
+    def _lower_cvt_scalef32_pk_f32_to_8bit(self, op: Op, kind: str) -> None:
+        """``arith.cvt_scalef32_pk_{fp8,bf8}_f32`` (Python engine only).
+
+        ``old`` (i32) is reinterpreted as the intrinsic's ``<2 x i16>``; the
+        ``hi`` attr is the ``dst_lo_hi_sel`` immediate.
+        """
+        if self._backend.arch.gfx != "gfx950":
+            raise NotImplementedError(f"{op.name} requires gfx950")
+        old, src0, src1, scale = op.operands
+        intrin = f"llvm.amdgcn.cvt.scalef32.pk.{kind}.f32"
+        key = intrin.removeprefix("llvm.")
+        self._decls[key] = (
+            f"declare <2 x i16> @{intrin}(<2 x i16>, float, float, float, i1 immarg)"
+        )
+        self._need(key)
+        old16 = self._fresh("q8old")
+        res16 = self._fresh("q8res")
+        sel = "true" if op.attrs.get("hi") else "false"
+        self._current().emit(
+            f"  {old16} = bitcast i32 {self._operand(old)} to <2 x i16>"
+        )
+        self._current().emit(
+            f"  {res16} = call <2 x i16> @{intrin}(<2 x i16> {old16}, "
+            f"float {self._operand(src0)}, float {self._operand(src1)}, "
+            f"float {self._operand(scale)}, i1 {sel})"
+        )
+        self._current().emit(f"  {op.result.name} = bitcast <2 x i16> {res16} to i32")
+
+    def _op_arith_cvt_scalef32_pk_fp8_f32(self, op: Op) -> None:
+        self._lower_cvt_scalef32_pk_f32_to_8bit(op, "fp8")
+
+    def _op_arith_cvt_scalef32_pk_bf8_f32(self, op: Op) -> None:
+        self._lower_cvt_scalef32_pk_f32_to_8bit(op, "bf8")
 
     def _op_tile_mfma_f32_16x16x128_fp4fp6fp8(self, op: Op) -> None:
         """Lower the unscaled K=128 MFMA for fp8, bf8, fp6 and fp4.
@@ -4963,6 +5656,28 @@ class _Lowerer:
             f"i32 {ctrl}, i32 15, i32 15, i1 true)"
         )
 
+    def _op_tile_dpp_row_mirror(self, op: Op) -> None:
+        """Lower a DPP ``row_mirror`` (0x140) / ``row_half_mirror`` (0x141).
+
+        Only those two control words are legal. Reject anything else rather
+        than emit it: any other DPP control is a different, silently valid
+        lane mapping. As for ``tile.quad_perm``,
+        :func:`~rocke.core.ir.dpp_ctrl_attr` first rejects wrong arity,
+        non-i32 data or result, and a missing or non-``int`` ``ctrl``.
+        """
+        ctrl = dpp_ctrl_attr(op)
+        (data,) = op.operands
+        if ctrl not in (0x140, 0x141):
+            raise ValueError(
+                f"tile.dpp_row_mirror: ctrl must be 320 or 321, got {ctrl}"
+            )
+        self._need("update.dpp.i32")
+        self._current().emit(
+            f"  {op.result.name} = call i32 @llvm.amdgcn.update.dpp.i32("
+            f"i32 {self._operand(data)}, i32 {self._operand(data)}, "
+            f"i32 {ctrl}, i32 15, i32 15, i1 true)"
+        )
+
     def _op_tile_ds_swizzle_xor(self, op: Op) -> None:
         """``ds_swizzle_b32`` with XOR butterfly via SWAP-mode encoding.
 
@@ -5239,6 +5954,28 @@ class _Lowerer:
         self._current().emit(f"  {r0.name} = extractvalue {{ i32, i32 }} {tmp}, 0")
         self._current().emit(f"  {r1.name} = extractvalue {{ i32, i32 }} {tmp}, 1")
 
+    def _op_tile_permlane16_swap(self, op: Op) -> None:
+        """``v_permlane16_swap_b32`` (Python engine only)."""
+        lo, hi = op.operands
+        self._need("amdgcn.permlane16.swap")
+        tmp = self._fresh("p16s.tmp")
+        self._current().emit(
+            f"  {tmp} = call {{ i32, i32 }} @llvm.amdgcn.permlane16.swap("
+            f"i32 {self._operand(lo)}, i32 {self._operand(hi)}, i1 false, i1 false)"
+        )
+        r0, r1 = op.results
+        self._current().emit(f"  {r0.name} = extractvalue {{ i32, i32 }} {tmp}, 0")
+        self._current().emit(f"  {r1.name} = extractvalue {{ i32, i32 }} {tmp}, 1")
+
+    def _op_arith_cvt_scalef32_pk_bf16_fp4(self, op: Op) -> None:
+        """``v_cvt_scalef32_pk_bf16_fp4`` (Python engine only)."""
+        src, scale = op.operands
+        self._need("amdgcn.cvt.scalef32.pk.bf16.fp4")
+        self._current().emit(
+            f"  {op.result.name} = call <2 x bfloat> "
+            f"@llvm.amdgcn.cvt.scalef32.pk.bf16.fp4(i32 {self._operand(src)}, "
+            f"float {self._operand(scale)}, i32 {int(op.attrs['byte'])})"
+        )
     def _op_tile_perm_b32(self, op: Op) -> None:
         """``v_perm_b32`` — in-lane byte select across two VGPRs (pure VALU)."""
         src0, src1, sel = op.operands
@@ -6138,6 +6875,201 @@ class _Lowerer:
 
     # ----- buffer-rsrc + async DRAM->LDS -----
 
+    # ----- persistent-kernel memory ops (Python engine only) -----
+    # ``ir.PYTHON_ONLY_OPCODES``: the C++ engine has no mirror of these.
+
+    def _op_tile_int_to_ptr(self, op: Op) -> None:
+        """``tile.int_to_ptr``: ``inttoptr i64`` to a global pointer."""
+        (addr,) = op.operands
+        self._current().emit(
+            f"  {op.result.name} = inttoptr i64 {self._operand(addr)} "
+            f"to {_llvm_type(op.result.type)}"
+        )
+
+    @staticmethod
+    def _cp_buffer_intrinsic(kind: str, dwords: int) -> "Tuple[str, str]":
+        """(``_need`` key, LLVM value type) of a 1/2/4-dword raw buffer op."""
+        if dwords == 1:
+            return f"raw.ptr.buffer.{kind}.i32", "i32"
+        if dwords in (2, 4):
+            return f"raw.ptr.buffer.{kind}.v{dwords}i32", f"<{dwords} x i32>"
+        raise ValueError(f"buffer {kind} with cache policy: bad dwords {dwords}")
+
+    def _op_tile_buffer_load_cp(self, op: Op) -> None:
+        """``tile.buffer_load_cp``: ``raw.ptr.buffer.load`` with ``aux`` bits."""
+        rsrc, voffset, soffset = op.operands
+        key, ty = self._cp_buffer_intrinsic("load", int(op.attrs["dwords"]))
+        self._need(key)
+        self._current().emit(
+            f"  {op.result.name} = call {ty} @llvm.amdgcn.{key}("
+            f"ptr addrspace(8) {self._operand(rsrc)}, "
+            f"i32 {self._operand(voffset)}, i32 {self._operand(soffset)}, "
+            f"i32 {int(op.attrs['aux'])})"
+        )
+
+    def _op_tile_buffer_store_cp(self, op: Op) -> None:
+        """``tile.buffer_store_cp``: ``raw.ptr.buffer.store`` with ``aux`` bits."""
+        data, rsrc, voffset, soffset = op.operands
+        key, ty = self._cp_buffer_intrinsic("store", int(op.attrs["dwords"]))
+        self._need(key)
+        self._current().emit(
+            f"  call void @llvm.amdgcn.{key}({ty} {self._operand(data)}, "
+            f"ptr addrspace(8) {self._operand(rsrc)}, "
+            f"i32 {self._operand(voffset)}, i32 {self._operand(soffset)}, "
+            f"i32 {int(op.attrs['aux'])})"
+        )
+
+    def _atomic_elem_gep(self, ptr: Value, idx: Value, ty: str) -> str:
+        gep = self._fresh("agep")
+        self._current().emit(
+            f"  {gep} = getelementptr inbounds {ty}, ptr addrspace(1) "
+            f"{self._operand(ptr)}, {_llvm_type(idx.type)} {self._operand(idx)}"
+        )
+        return gep
+
+    def _op_tile_global_load_atomic(self, op: Op) -> None:
+        """``tile.global_load_atomic``: ``load atomic`` at a sync scope."""
+        ptr, idx = op.operands
+        ty = _llvm_type(op.result.type)
+        size = 8 if ty == "i64" else 4
+        gep = self._atomic_elem_gep(ptr, idx, ty)
+        scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        self._current().emit(
+            f"  {op.result.name} = load atomic {ty}, ptr addrspace(1) {gep}"
+            f"{_llvm_syncscope(scope)} {op.attrs['ordering']}, align {size}"
+        )
+
+    def _op_tile_global_store_atomic(self, op: Op) -> None:
+        """``tile.global_store_atomic``: ``store atomic`` at a sync scope."""
+        ptr, idx, value = op.operands
+        ty = _llvm_type(value.type)
+        size = 8 if ty == "i64" else 4
+        gep = self._atomic_elem_gep(ptr, idx, ty)
+        scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        self._current().emit(
+            f"  store atomic {ty} {self._operand(value)}, ptr addrspace(1) {gep}"
+            f"{_llvm_syncscope(scope)} {op.attrs['ordering']}, align {size}"
+        )
+
+    def _op_tile_tagged_poll(self, op: Op) -> None:
+        """``tile.tagged_poll``: a self-contained tag-polling loop.
+
+        ``poll.loop`` issues every buffer load (cache bits ``aux``), ORs the
+        per-pair ``tag != expected`` compares and branches to ``poll.retry``
+        (the side-effecting ``pause`` asm, which also stops the loads from
+        being hoisted) or to ``poll.done``. The results are defined in
+        ``poll.loop``, which dominates ``poll.done``.
+        """
+        tag = self._operand(op.operands[0])
+        rest = op.operands[1:]
+        widths = [int(w) for w in op.attrs["dwords"]]
+        aux = int(op.attrs["aux"])
+        cur = self._current()
+        loop = self._new_block("poll.loop")
+        cur.emit(f"  br label %{loop.label}")
+        cur.terminated = True
+        reload = str(op.attrs.get("reload", ""))
+        bad = None
+        for k, w in enumerate(widths):
+            rsrc, voff = rest[2 * k], rest[2 * k + 1]
+            key, ty = self._cp_buffer_intrinsic("load", w)
+            self._need(key)
+            res = op.results[k].name
+            voff_text = self._operand(voff)
+            if reload == "launder":
+                # a loop-variant address: the load stays in the loop
+                lv = self._fresh("poll.voff")
+                loop.emit(
+                    f'  {lv} = call i32 asm sideeffect "; tagged_poll reload $0", '
+                    f'"=v,0"(i32 {voff_text})'
+                )
+                voff_text = lv
+            loop.emit(
+                f"  {res} = call {ty} @llvm.amdgcn.{key}("
+                f"ptr addrspace(8) {self._operand(rsrc)}, "
+                f"i32 {voff_text}, i32 0, i32 {aux})"
+            )
+            for lane in range(1, w, 2):
+                got = self._fresh("poll.tag")
+                ne = self._fresh("poll.ne")
+                loop.emit(f"  {got} = extractelement {ty} {res}, i32 {lane}")
+                loop.emit(f"  {ne} = icmp ne i32 {got}, {tag}")
+                if bad is None:
+                    bad = ne
+                else:
+                    acc = self._fresh("poll.any")
+                    loop.emit(f"  {acc} = or i1 {bad}, {ne}")
+                    bad = acc
+        retry = self._new_block("poll.retry")
+        done = self._new_block("poll.done")
+        loop.emit(f"  br i1 {bad}, label %{retry.label}, label %{done.label}")
+        loop.terminated = True
+        pause = _escape_llvm_asm_string(str(op.attrs.get("pause", "s_nop 0")))
+        clobber = "~{memory}" if reload == "launder" else ""
+        retry.emit(f'  call void asm sideeffect "{pause}", "{clobber}"()')
+        retry.emit(f"  br label %{loop.label}")
+        retry.terminated = True
+
+    # ----- device ops as IR ops (``ir.IRBuilder.s_getreg`` ..) -----
+    # Each lowers to the inline asm of its ``helpers.device_ops`` helper, so
+    # the LLVM text is the asm build's.
+
+    def _device_asm(self, op: Op, template: str, constraints: str) -> None:
+        self._op_tile_inline_asm(
+            Op(
+                name="tile.inline_asm",
+                operands=list(op.operands),
+                results=list(op.results),
+                attrs={
+                    "template": template,
+                    "constraints": constraints,
+                    "sideeffect": True,
+                    "convergent": False,
+                },
+            )
+        )
+
+    def _op_tile_s_getreg(self, op: Op) -> None:
+        """``tile.s_getreg``: ``device_ops.xcc_id`` / ``hw_id``'s asm."""
+        self._device_asm(op, f"s_getreg_b32 $0, hwreg(HW_REG_{op.attrs['hwreg']})", "=s")
+
+    def _op_tile_s_sleep(self, op: Op) -> None:
+        """``tile.s_sleep``: ``device_ops.s_sleep``'s asm."""
+        units, steps = int(op.attrs["units"]), []
+        while units > 0:
+            steps.append(min(units, 127))
+            units -= steps[-1]
+        self._device_asm(op, "\n".join(f"s_sleep {s}" for s in steps), "")
+
+    def _op_tile_memrealtime(self, op: Op) -> None:
+        """``tile.memrealtime``: ``device_ops.memrealtime``'s asm."""
+        self._device_asm(op, "s_memrealtime $0\ns_waitcnt lgkmcnt(0)", "=s")
+
+    def _op_tile_global_atomic_add_scoped(self, op: Op) -> None:
+        """``tile.global_atomic_add_scoped``: ``device_ops.atomic_add_scoped``'s
+        asm (``_x2`` for an i64 value)."""
+        x2 = "_x2" if op.operands[1].type == I64 else ""
+        bits = ["sc1"] if op.attrs["scope"] == "system" else []
+        if not op.attrs["returns"]:
+            cp = (" " + " ".join(bits)) if bits else ""
+            self._device_asm(op, f"global_atomic_add{x2} $0, $1, $2{cp}", "v,v,s,~{memory}")
+            return
+        cp = " " + " ".join(["sc0", *bits])
+        self._device_asm(
+            op,
+            f"global_atomic_add{x2} $0, $1, $2, $3{cp}\ns_waitcnt vmcnt(0)",
+            "=&v,v,v,s,~{memory}",
+        )
+
+    def _op_tile_l2_touch_load(self, op: Op) -> None:
+        """``tile.l2_touch_load``: the toy chain's prefetch asm."""
+        self._device_asm(op, "global_load_dwordx4 $0, $1, $2", "=&v,v,s")
+
+    def _op_tile_l2_touch_drain(self, op: Op) -> None:
+        """``tile.l2_touch_drain``: the toy chain's ``vmcnt(0)`` asm over the
+        prefetch destinations."""
+        self._device_asm(op, "s_waitcnt vmcnt(0)", ",".join(["v"] * len(op.operands)))
+
     def _op_tile_buffer_rsrc(self, op: Op) -> None:
         """Build a buffer resource descriptor for a global pointer.
 
@@ -6763,10 +7695,7 @@ class _Lowerer:
         ptr, idx, val = op.operands
         self._require_global_header_ptr("global_atomic_add_f32", ptr)
         gep = self._fresh("gep")
-        self._current().emit(
-            f"  {gep} = getelementptr inbounds float, ptr addrspace(1) "
-            f"{self._operand(ptr)}, i32 {self._operand(idx)}"
-        )
+        self._global_gep(gep, "float", ptr, idx)
         tmp = self._fresh("a")
         self._needs_fp_atomic_md = True
         self._current().emit(
@@ -7574,7 +8503,7 @@ class _Lowerer:
         if waves_per_eu is not None:
             lo, hi = (
                 waves_per_eu
-                if isinstance(waves_per_eu, tuple)
+                if isinstance(waves_per_eu, (tuple, list))
                 else (waves_per_eu, waves_per_eu)
             )
             attr_parts.append(f'"amdgpu-waves-per-eu"="{int(lo)},{int(hi)}"')
@@ -7641,8 +8570,13 @@ def _format_agpr_alloc(value: object) -> str:
 
 def _param_attrs(attrs: Dict[str, object], t: Type) -> str:
     out: List[str] = []
+    if attrs.get("inreg"):
+        # Python engine only (ir.PYTHON_ONLY_PARAM_ATTRS): kernarg preload into
+        # user SGPRs on gfx940/gfx950 (the code object keeps a fallback prologue
+        # for firmware without preload)
+        out.append("inreg")
     if not isinstance(t, PtrType):
-        return ""
+        return (" " + " ".join(out)) if out else ""
     if attrs.get("noalias"):
         out.append("noalias")
     if attrs.get("readonly"):
@@ -7791,6 +8725,7 @@ def _lower_kernel_to_llvm_python(
     lowerer = _Lowerer(kernel, llvm_flavor=llvm_flavor, arch=arch)
     lowerer._collect_smem(kernel.body)
     lowerer._compute_smem_layout()
+    lowerer._collect_index_facts()
     lowerer.lower_region(kernel.body)
     return lowerer.finalize()
 

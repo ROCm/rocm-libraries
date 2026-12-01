@@ -529,6 +529,8 @@ family's mirror lives in `library/cpp/`, not `cpp/`.
 |---|---|
 | `ROCKE_ARCH_DOMAIN` | `error` \| `warn` (default) \| `off` — what both engines do when a kernel demands an intrinsic the committed arch-domain table says the target cannot lower. `error` refuses the lowering (`ArchDomainError`) unless the cell is waived in `arch_domain_waivers.json`; `warn` reports it; `off` skips the lookup. Any other value raises rather than falling back to the default, because a misspelling is always an attempt to change what the lane does. A wrong measurement is waived per cell, not worked around with this variable; see TESTING.md, the arch-domain gate |
 | `ROCKE_BACKEND` | `cpp` (default) \| `python` \| `both` (differential assert) |
+| `ROCKE_CODEOBJ_BACKEND` | `comgr` (default) \| `direct`; selects the code-object compiler independently of the lowering engine. `direct` compiles serialized rocKE IR for gfx1151 and gfx950 with no LLVM, and `compile_kernel` falls back to COMGR for a kernel it refuses as unsupported; see `dsl_docs/runtime/direct_compiler.md` |
+| `ROCKE_CODEOBJ_DIRECT_LIB` | explicit path of the direct compiler's Rust library (`rocke_codeobj_ffi`); unset searches the platform library path |
 | `ROCKE_CPP_STRICT` | `1` = raise instead of silently falling back to Python when `rocke_engine` isn't built |
 | `ROCKE_DEBUG_LOC` | `1` = capture Python source locations while building and emit DWARF, so ATT traces map to source; off by default because it changes the emitted `.ll` |
 | `ROCKE_LLVM_FLAVOR` | `llvm20` \| `llvm22` \| `llvm23` \| `llvm24` (AUTO queries loaded COMGR: LLVM <=20, 21/22, 23, or 24; newer majors and unavailable evidence raise; explicit lanes support offline emission) |

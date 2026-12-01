@@ -201,11 +201,7 @@ static void op_memref_global_store(rocke_lower_t* L, const rocke_op_t* op)
     rocke_ll_require_global_header_ptr(L, "store_f16", ptr, "ptr");
     const char* gep = rocke_ll_fresh(L, "gep");
     int64_t align = ll_attr_int(op, "align", 2);
-    rocke_ll_emitf(L,
-                   "  %s = getelementptr inbounds half, ptr addrspace(1) %s, i32 %s",
-                   gep,
-                   rocke_ll_operand(L, ptr),
-                   rocke_ll_operand(L, idx));
+    rocke_ll_global_gep(L, gep, "half", ptr, idx, "i32");
     rocke_ll_emitf(L,
                    "  store half %s, ptr addrspace(1) %s, align %lld",
                    rocke_ll_operand(L, val),
@@ -222,12 +218,7 @@ static void op_memref_global_store_typed(rocke_lower_t* L, const rocke_op_t* op)
     const char* elem_ty = rocke_ll_llvm_type(L, val->type);
     const char* gep = rocke_ll_fresh(L, "gep");
     int64_t align = ll_attr_int(op, "align", 1);
-    rocke_ll_emitf(L,
-                   "  %s = getelementptr inbounds %s, ptr addrspace(1) %s, i32 %s",
-                   gep,
-                   elem_ty,
-                   rocke_ll_operand(L, ptr),
-                   rocke_ll_operand(L, idx));
+    rocke_ll_global_gep(L, gep, elem_ty, ptr, idx, "i32");
     rocke_ll_emitf(L,
                    "  store %s %s, ptr addrspace(1) %s, align %lld",
                    elem_ty,
@@ -288,11 +279,7 @@ static void op_memref_global_flag_store(rocke_lower_t* L, const rocke_op_t* op)
     const char* scope = ll_sync_attr(L, op, "scope", k_ll_sync_scopes);
     const char* ordering = ll_sync_attr(L, op, "ordering", k_ll_flag_store_orderings);
     const char* gep = rocke_ll_fresh(L, "gep");
-    rocke_ll_emitf(L,
-                   "  %s = getelementptr inbounds i32, ptr addrspace(1) %s, i32 %s",
-                   gep,
-                   rocke_ll_operand(L, ptr),
-                   rocke_ll_operand(L, idx));
+    rocke_ll_global_gep(L, gep, "i32", ptr, idx, "i32");
     rocke_ll_emitf(L,
                    "  store atomic i32 %s, ptr addrspace(1) %s%s %s, align 4",
                    rocke_ll_operand(L, val),
@@ -318,12 +305,7 @@ static void op_memref_global_flag_wait_eq(rocke_lower_t* L, const rocke_op_t* op
     rocke_ll_block_t* done;
     const char* val;
     const char* hit;
-    rocke_ll_block_emitf(L,
-                         cur,
-                         "  %s = getelementptr inbounds i32, ptr addrspace(1) %s, i32 %s",
-                         gep,
-                         rocke_ll_operand(L, ptr),
-                         rocke_ll_operand(L, idx));
+    rocke_ll_global_gep(L, gep, "i32", ptr, idx, "i32");
     spin = rocke_ll_new_block(L, "flag.wait");
     if(!cur || !spin)
         return;
@@ -393,11 +375,7 @@ static void op_memref_global_atomic_add_f32(rocke_lower_t* L, const rocke_op_t* 
     const rocke_value_t* val = op->operands[2];
     rocke_ll_require_global_header_ptr(L, "global_atomic_add_f32", ptr, "ptr");
     const char* gep = rocke_ll_fresh(L, "gep");
-    rocke_ll_emitf(L,
-                   "  %s = getelementptr inbounds float, ptr addrspace(1) %s, i32 %s",
-                   gep,
-                   rocke_ll_operand(L, ptr),
-                   rocke_ll_operand(L, idx));
+    rocke_ll_global_gep(L, gep, "float", ptr, idx, "i32");
     /* Python: tmp = self._fresh("a"); the atomicrmw result goes to this fresh
      * local, NOT to op.result (this op has no result -- has_result == false).
      * Capture the fresh name and use it (using ll_res here would deref a NULL
@@ -556,12 +534,7 @@ static void op_memref_global_store_vN(rocke_lower_t* L, const rocke_op_t* op)
                                                : rocke_ll_llvm_type(L, val->type);
     const int64_t align = rocke_i_claimed_align(op, vec, rocke_i_elem_of(val->type));
     const char* ty = rocke_ll_llvm_type(L, val->type);
-    rocke_ll_emitf(L,
-                   "  %s = getelementptr inbounds %s, ptr addrspace(1) %s, i32 %s",
-                   gep,
-                   elem_ty,
-                   rocke_ll_operand(L, ptr),
-                   rocke_ll_operand(L, idx));
+    rocke_ll_global_gep(L, gep, elem_ty, ptr, idx, "i32");
     rocke_ll_emitf(L,
                    "  store %s %s, ptr addrspace(1) %s, align %lld%s",
                    ty,

@@ -9,12 +9,14 @@ import os
 import subprocess
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 from rocke.core.ir import KernelDef, Region
 from rocke.runtime.comgr import ComgrTimings, CompilerInfo
 
+backend_module = importlib.import_module("rocke.core.backend")
 compile_module = importlib.import_module("rocke.helpers.compile")
 
 
