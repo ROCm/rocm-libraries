@@ -1121,14 +1121,16 @@ class TestFp6(unittest.TestCase):
                 _cfg(datatype="fp6", tile_config={**fp6_tile, "warp_tile_m": 32})
             )
         with self.assertRaisesRegex(
-            ValueError, "fp6 runs on comp_tdm_scheduled and comp_tdm_ring only"
+            ValueError,
+            "fp6 runs on comp_tdm, comp_tdm_v2, comp_tdm_scheduled, comp_tdm_ring only",
         ):
-            codegen.kernel_name(_cfg(pipeline="comp_tdm", **fp6))
+            codegen.kernel_name(_cfg(pipeline="comp_async", **fp6))
         path = _MX / "configs" / "bridge_ci_config_gfx1250.json"
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
         self.assertTrue(cfgs)
         self.assertEqual(
-            {c.pipeline for c in cfgs}, {"comp_tdm_scheduled", "comp_tdm_ring"}
+            {c.pipeline for c in cfgs},
+            {"comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled", "comp_tdm_ring"},
         )
 
     def test_instance_configs(self):
@@ -1222,7 +1224,6 @@ class TestFp6(unittest.TestCase):
 
     def test_k_rules_and_reference(self):
         self.assertEqual(mx.k_multiple("fp6"), 16)
-        self.assertEqual(mx.k_multiple("fp4"), 32)
         prob = mx.MxGemmProblem(2, 3, 48, k_multiple=16)
         self.assertEqual(prob.scale_k, 2)
         for K, multiple in ((40, 16), (48, 32)):

@@ -11,6 +11,7 @@ microscaled reference. Also covers build entry points, target normalization, and
 Tile Engine configuration validation. No GPU or hipcc is required.
 """
 
+import itertools
 import json
 import math
 import os
@@ -1005,8 +1006,7 @@ class TestSweepExpansion(unittest.TestCase):
 
     def test_bridge_ci_configs_cover_every_pipeline(self):
         # Every pipeline of the arch that takes the type: comp_tdm_ring runs fp6 only, and fp6
-        # runs on comp_tdm_scheduled and comp_tdm_ring only.
-        builder = codegen._load_mx_builder_module()
+        # runs on the gfx1250 TDM pipelines only.
         for arch, dtypes in (
             ("gfx950", ("fp4", "fp8")),
             ("gfx1250", ("fp4", "fp6", "fp8")),
@@ -1018,7 +1018,7 @@ class TestSweepExpansion(unittest.TestCase):
                 want = {
                     p
                     for p in codegen.GEMM_MX_PIPELINES_BY_ARCH[arch]
-                    if not builder.mx_datatype_reason(p, dtype)
+                    if not codegen.mx_datatype_pipeline_reject_reason(p, dtype)
                 }
                 self.assertTrue(want, f"{arch} {dtype}")
                 self.assertEqual({c.pipeline for c in cfgs}, want, f"{arch} {dtype}")
@@ -1059,7 +1059,7 @@ class TestSweepWorker(unittest.TestCase):
 
         cls.worker = run_one_mx_gemm_kernel
 
-    def _run(self, run_impl, dtype="fp4", init="grid", c_dtype="fp16"):
+    def _run(self, run_impl, dtype="fp4", init="grid", c_dtype="fp16", K=128):
         class FakeRunner(mx.GpuMxGemmRunner):
             def __init__(self, so_path, dtype="fp8", arch=None, c_dtype="fp16"):
                 self.dtype, self.arch, self.c_dtype = dtype, arch, c_dtype
@@ -1071,7 +1071,7 @@ class TestSweepWorker(unittest.TestCase):
         item = {
             "so_path": "x.so",
             "kernel_name": "k",
-            "problem": {"M": 64, "N": 32, "K": 128},
+            "problem": {"M": 64, "N": 32, "K": K},
         }
         with (
             patch.object(self.worker, "GpuMxGemmRunner", FakeRunner),
@@ -1217,6 +1217,140 @@ class TestSweepWorker(unittest.TestCase):
         res = self._run(run)
         self.assertTrue(res["skipped"])
         self.assertFalse(res["ok"])
+
+    def test_k_tails_reach_the_kernel(self):
+        # K need only be whole storage elements: an fp8 K of 33 and an fp4 K of 90 are run (the
+        # library decides), with ceil(K / 32) scales; an odd fp4 K is an error.
+        cache = self.worker._inputs
+        scale_shapes = []
+
+        def run(runner, prob, a, b, sa, sb):
+            a_deq, b_deq = next(iter(cache.values()))[:2]
+            scale_shapes.append(sa.shape)
+            c = mx_gemm_reference(a_deq, b_deq, sa, sb, prob)
+            return mx.MxGemmResult(C=c, time_ms=0.5, kernel_name="fake")
+
+        for dtype, K in (("fp8", 33), ("fp4", 90), ("fp6", 48)):
+            with self.subTest(dtype=dtype, K=K):
+                res = self._run(run, dtype=dtype, K=K)
+                self.assertTrue(res["ok"] and res["verified"], res)
+                self.assertEqual(scale_shapes[-1], (64, -(-K // 32)))
+        res = self._run(run, dtype="fp4", K=91)
+        self.assertFalse(res["ok"])
+        self.assertIn("K % 2", res["error"])
+
+
+class TestTdmFp6AndKTails(unittest.TestCase):
+    """FP6 on TDM V1 and V2 (comp_tdm, comp_tdm_v2), and the K rules of the bridge."""
+
+    def _fp6(self, pipeline, **kw):
+        return replace(
+            default_fp8_config("gfx1250", pipeline),
+            datatype="fp6",
+            _name_cache=None,
+            **kw,
+        )
+
+    def test_codegen(self):
+        for pipeline, (c_type, c_name) in itertools.product(
+            ("comp_tdm", "comp_tdm_v2"),
+            ((None, "fp16"), ("bf16", "bf16")),
+        ):
+            with self.subTest(pipeline=pipeline, c=c_name):
+                cfg = self._fp6(pipeline, c_datatype=c_type)
+                self.assertTrue(cfg.is_valid())
+                name = codegen.kernel_name(cfg.to_codegen_config())
+                self.assertTrue(
+                    name.startswith(f"mx_gemm_fp6_rcr_{pipeline}_tdm_"), name
+                )
+                self.assertEqual(name.endswith("_cbf16"), c_type == "bf16")
+                with tempfile.TemporaryDirectory() as out:
+                    header = codegen.generate_kernel(
+                        Path(out), cfg.to_codegen_config()
+                    ).read_text()
+                self.assertIn("using ADataType = ck_tile::pk_fp6x16_t;", header)
+                self.assertIn("using BDataType = ck_tile::pk_fp6x16_t;", header)
+                self.assertIn(f"using CDataType = ck_tile::{c_name}_t;", header)
+                v = "V2" if pipeline == "comp_tdm_v2" else "V1"
+                self.assertIn(f"ck_tile::GemmPipelineAgBgCrCompTDM{v}<", header)
+
+    def test_rejections(self):
+        cfg = self._fp6("comp_tdm")
+        for case, kw, message in (
+            ("32x32 warp tile", dict(warp_tile_m=32, warp_tile_n=32), "warp tile"),
+            ("pad_m", dict(pad_m=True), "no M or N padding"),
+            ("pad_n", dict(pad_n=True), "no M or N padding"),
+            ("fp8 C", dict(c_datatype="fp8"), "does not write fp8 from fp6"),
+            ("comp_async", dict(pipeline="comp_async"), "fp6 runs on"),
+            ("weight_preshuffle", dict(pipeline="weight_preshuffle"), "fp6 runs on"),
+            ("bf16 from fp8", dict(datatype="fp8", c_datatype="bf16"), "bf16 from fp8"),
+            ("bf16 from fp4", dict(datatype="fp4", c_datatype="bf16"), "bf16 from fp4"),
+        ):
+            with self.subTest(case=case):
+                bad = replace(cfg, _name_cache=None, **kw)
+                self.assertFalse(bad.is_valid())
+                with self.assertRaisesRegex(ValueError, message):
+                    codegen._validate(bad.to_codegen_config())
+        on_gfx950 = replace(cfg, gpu_target="gfx950", pipeline="comp_async")
+        self.assertFalse(on_gfx950.is_valid())
+
+    def test_sweep(self):
+        # The gfx1250 full sweep builds fp6 on both TDM pipelines, unpadded, with fp16 or bf16 C,
+        # and the same tiles as fp8.
+        path = _MX_CONFIGS / "default_config_gfx1250.json"
+        fp8 = {
+            c.name.replace("_fp8_", "_", 1)
+            for c in mx.expand_mx_sweep(path, "gfx1250", "fp8")
+        }
+        for c_type in (None, "bf16"):
+            with self.subTest(c=c_type):
+                cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype=c_type)
+                self.assertEqual(
+                    {c.pipeline for c in cfgs}, {"comp_tdm", "comp_tdm_v2"}
+                )
+                self.assertFalse(any(c.pad_m or c.pad_n for c in cfgs))
+                suffix = "_cbf16" if c_type else ""
+                self.assertEqual(
+                    {
+                        c.name.replace("_fp6_", "_", 1).removesuffix(suffix)
+                        for c in cfgs
+                    },
+                    fp8,
+                )
+        self.assertEqual(
+            mx.expand_mx_sweep(path, "gfx1250", "fp8", c_datatype="bf16"), []
+        )
+
+    def test_lds_rows_unpadded(self):
+        # FP6 rows are whole 12-byte packs, never padded: 256 x 160 x 512 takes 2 x 159744 bytes
+        # of A and B and fits; 256 x 192 x 512 (2 x 172032) does not.
+        from gemm_validation_utils import validate_lds_capacity
+
+        for n, expected in ((160, True), (192, False)):
+            with self.subTest(n=n):
+                valid, error = validate_lds_capacity(
+                    256, n, 512, "fp6", "fp6", "comp_tdm", "gfx1250"
+                )
+                self.assertEqual(valid, expected, error)
+                cfg = self._fp6("comp_tdm", tile_m=256, tile_n=n, tile_k=512)
+                self.assertEqual(cfg.is_valid(), expected)
+
+    def test_k_multiple_and_partial_scale_groups(self):
+        self.assertEqual(
+            [mx.k_multiple(t) for t in ("fp8", "fp4", "fp6")], [1, 2, mx.FP6_PACK_K]
+        )
+        prob = MxGemmProblem(2, 3, 33, k_multiple=mx.k_multiple("fp8"))
+        self.assertEqual(prob.scale_k, 2)
+        with self.assertRaises(ValueError):
+            MxGemmProblem(2, 3, 91, k_multiple=mx.k_multiple("fp4"))
+        with self.assertRaises(ValueError):
+            MxGemmProblem(2, 3, 33)
+        # The second scale covers the one value left: 32 x 1 + 1 x (2 x 2) = 36.
+        a = np.ones((2, 33), np.float32)
+        b = np.ones((33, 3), np.float32)
+        sa = np.array([[127, 128]] * 2, np.uint8)
+        sb = np.array([[127, 128]] * 3, np.uint8)
+        self.assertTrue(np.all(mx_gemm_reference(a, b, sa, sb, prob) == 36.0))
 
 
 if __name__ == "__main__":

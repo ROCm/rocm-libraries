@@ -51,10 +51,8 @@ TUNED_PIPELINES = {
 MX_C_DATATYPES = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
 #: The C type of an MX kernel when none is given.
 MX_DEFAULT_C_DATATYPE = "fp16"
-#: Input types that only some pipelines take, with those pipelines.
-MX_DATATYPE_PIPELINES = {"fp6": (TDM_SCHEDULED_PIPELINE, TDM_RING_PIPELINE)}
-#: Pipelines that take only some input types, with those types.
-MX_PIPELINE_DATATYPES = {TDM_RING_PIPELINE: ("fp6",)}
+#: Input types that take no M or N padding (the TDM V1/V2 6-bit configuration).
+MX_UNPADDED_DATATYPES = ("fp6",)
 
 
 def mx_c_datatype_reason(pipeline, datatype, c_datatype):
@@ -65,18 +63,9 @@ def mx_c_datatype_reason(pipeline, datatype, c_datatype):
         return f"c_datatype must be one of {MX_C_DATATYPES}, got {c_datatype!r}"
     if pipeline in TUNED_PIPELINES:
         return ""
+    if c_datatype in _validation_utils.MX_C_DATATYPES_BY_INPUT.get(datatype, ()):
+        return ""
     return f"{pipeline} does not write {c_datatype} from {datatype}"
-
-
-def mx_datatype_reason(pipeline, datatype):
-    """Why a pipeline does not take datatype A and B ("" if it does)."""
-    pipelines = MX_DATATYPE_PIPELINES.get(datatype)
-    if pipelines is not None and pipeline not in pipelines:
-        return f"{datatype} runs on {' and '.join(pipelines)} only"
-    datatypes = MX_PIPELINE_DATATYPES.get(pipeline)
-    if datatypes is not None and datatype not in datatypes:
-        return f"{pipeline} runs {' and '.join(datatypes)} only"
-    return ""
 
 
 class MxGemmKernelBuilder(GemmKernelBuilder):
@@ -127,7 +116,12 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             for combo in super()._generate_trait_combinations()
             if combo[0] in expected
             and not (arch == "gfx1250" and (combo[5] or combo[6]))  # pad_k, persistent
-            and not mx_datatype_reason(combo[0], self.datatype)
+            and not (
+                self.datatype in MX_UNPADDED_DATATYPES and (combo[3] or combo[4])
+            )  # pad_m, pad_n
+            and not _validation_utils.mx_datatype_pipeline_reject_reason(
+                combo[0], self.datatype
+            )
         ]
 
     def _default_c_datatype(self):

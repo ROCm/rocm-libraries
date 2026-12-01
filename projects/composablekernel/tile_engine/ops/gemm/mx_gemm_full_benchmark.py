@@ -2,7 +2,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Full MX GEMM (fp4/fp6/fp8 microscaling) benchmark sweep driven through the
-Dispatcher bridge. fp6 builds comp_tdm_scheduled and comp_tdm_ring kernels only.
+Dispatcher bridge. fp6 builds the gfx1250 TDM kernels only (comp_tdm, comp_tdm_v2,
+comp_tdm_scheduled and comp_tdm_ring).
 
 Same three phases as gemm_full_benchmark.py, whose multi-GPU Phase 3 runner it
 reuses:
@@ -32,6 +33,10 @@ Examples:
     python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_tuning_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --problems \\
         mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --verify
+
+    # FP6 with a bf16 C on TDM V1 and V2 (the gfx1250 full sweep):
+    python mx_gemm_full_benchmark.py default_config_gfx1250.json \\
+        --dtype fp6 --c-dtype bf16 --verify
 
     # The ring and tile pipeline instances of MAF side by side, on example 56's FP6 data:
     python mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_fp6_gfx1250.json \\
@@ -100,7 +105,8 @@ def main():
         default="fp16",
         choices=C_DTYPES,
         help="C type of the kernels (default fp16); the kernels of pipelines that do not "
-        "write it are left out (comp_tdm_scheduled and comp_tdm_ring write every one)",
+        "write it are left out (comp_tdm_scheduled and comp_tdm_ring write every one; comp_tdm "
+        "and comp_tdm_v2 write bf16 from fp6)",
     )
     parser.add_argument(
         "--problems",

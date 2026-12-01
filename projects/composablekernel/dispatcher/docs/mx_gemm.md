@@ -1,9 +1,9 @@
 # MX GEMM bridge
 
 The bridge runs CK-Tile microscaling GEMM with FP8 (OCP E4M3) or packed FP4
-(E2M1) inputs (and packed FP6, E2M3, on `comp_tdm_scheduled` and `comp_tdm_ring`), one E8M0
-scale per 32 K elements, FP32 accumulation, and FP16 output (BF16 or FP8 output for
-`comp_tdm_scheduled` and `comp_tdm_ring`, see below). Layout is RCR: A is stored as `[M, K]`, B as `[N, K]`, and C as `[M, N]`.
+(E2M1) inputs (and packed FP6, E2M3, on the gfx1250 TDM pipelines, see [FP6](#fp6)), one
+E8M0 scale per 32 K elements, FP32 accumulation, and FP16 output (BF16 or FP8 output for
+`comp_tdm_scheduled` and `comp_tdm_ring`, BF16 for FP6 on TDM V1 and V2). Layout is RCR: A is stored as `[M, K]`, B as `[N, K]`, and C as `[M, N]`.
 FP4 stores the even K element in the low nibble and the odd K element in the high
 nibble, so its input storage is `[M, K/2]` and `[N, K/2]` bytes. FP6 packs 16 values
 in 12 bytes (`pk_fp6x16_t`), value k of a row at bits 6k to 6k + 5 of its bytes, least
@@ -59,8 +59,14 @@ tile-distribution, and LDS limits.
 The gfx1250 path uses WMMA and supports revision 0; only `comp_tdm_scheduled` and
 `comp_tdm_ring` use cluster launch. M and N may include partial tiles subject to the
 weight-preshuffle N alignment; the host pads their scale buffers before
-reshuffling. K must be divisible by both 128 and the selected block tile K,
-except for `comp_tdm_scheduled` and `comp_tdm_ring`, whose shape traits decide.
+reshuffling. K must be a whole number of A and B storage elements: any K for FP8, an
+even K for FP4, a multiple of 16 for FP6. TDM V1 and V2 (`comp_tdm`, `comp_tdm_v2`) run
+every such K: a K tile may be partial, and K may be shorter than the block tile K. The
+last E8M0 scale of a row covers the K % 32 values left, and the host pads each row's
+scales to whole packs of four with 0x00, a finite scale, as K tails require.
+The shape traits of `comp_tdm_scheduled` and `comp_tdm_ring` decide their K. The other
+gfx1250 pipelines need K divisible by both 128 and the block tile K. A kernel that does not
+run a K reports it unsupported.
 Split-K, persistent execution, and K padding are not supported by this bridge's
 gfx1250 path.
 
@@ -91,8 +97,8 @@ loop is scheduled in the source: `E = A @ B^T`, with FP4, FP6, FP8 or BF8 inputs
 (FP8 saturating to ±448). The bridge builds it with one input type (FP4, FP6 or FP8) and an
 FP16, BF16 or FP8 E (`c_datatype` in the configuration, `--c-dtype` in the sweep driver
 `mx_gemm_full_benchmark.py`; FP16 by default); the Tile Engine CMake build rejects it. The
-other MX pipelines write FP16 only, so a sweep with another `--c-dtype` builds only
-`comp_tdm_scheduled` kernels. Example 56
+other MX pipelines write FP16 only (TDM V1 and V2 also BF16 from FP6), so a sweep with
+another `--c-dtype` leaves their kernels out. Example 56
 (`example/ck_tile/56_gemm_comp_tdm_scheduled_mx`) and the C++ tests cover the rest.
 
 Its epilogue is `tdm` (`MxTdmStoreEpilogue`, a `TdmEpilogue` as for `comp_tdm`): it
@@ -189,10 +195,22 @@ python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_gfx1250.json \
 
 ### FP6
 
-FP6 (`--dtype fp6`, `datatype="fp6"`) runs on `comp_tdm_scheduled` and `comp_tdm_ring` only:
-a sweep with FP6 builds only their kernels, and the dispatcher refuses FP6 with another
-pipeline. These are the values each key of `comp_tdm_scheduled` takes with FP6 (the policy's
-rules drop combinations that do not build; `mx_gemm/mx_tdm_scheduled.py` holds them; for
+FP6 (`--dtype fp6`, `datatype="fp6"`) runs on the gfx1250 TDM pipelines: `comp_tdm`,
+`comp_tdm_v2`, `comp_tdm_scheduled` and `comp_tdm_ring`. A sweep with FP6 builds only their
+kernels, and the dispatcher refuses FP6 with another pipeline. K is any multiple of 16.
+
+On `comp_tdm` and `comp_tdm_v2`, FP6 takes the 16 × 16 × 128 warp tile, 2 × 2 × 1 warps, a
+block tile K that is a multiple of 128, no `pad_m` or `pad_n`, and an FP16 or BF16 C. Its
+LDS rows are unpadded 12-byte packs. `mx_gemm/configs/default_config_gfx1250.json`, the
+gfx1250 full sweep, builds its FP6 kernels:
+
+```bash
+python3 mx_gemm_full_benchmark.py default_config_gfx1250.json \
+    --arch gfx1250 --dtype fp6 --c-dtype bf16 --verify
+```
+
+On `comp_tdm_scheduled`, these are the values each key takes with FP6 (the policy's rules
+drop combinations that do not build; `mx_gemm/mx_tdm_scheduled.py` holds them; for
 `comp_tdm_ring` see [comp_tdm_ring](#comp_tdm_ring)):
 
 | Key | FP6 values | Limits |
@@ -230,8 +248,10 @@ python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_sm_fp6_gfx1250.json \
     --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --csv sm_fp6.csv
 ```
 
-Python callers that build their own FP6 problems pass the type's K multiple, so that K
-need only be a multiple of 16: `MxGemmProblem(M, N, K, k_multiple=k_multiple("fp6"))`.
+Python callers that build their own problems with a K that is not a multiple of 32 pass
+the type's K multiple, whole storage elements (1 for FP8, 2 for FP4, 16 for FP6):
+`MxGemmProblem(M, N, K, k_multiple=k_multiple("fp6"))`. Without it `MxGemmProblem` keeps K
+a multiple of 32.
 
 ## comp_tdm_ring
 
@@ -462,8 +482,10 @@ file with `--problems`:
 }
 ```
 
-K must be a multiple of the block tile K, and of 128 on gfx1250 (`comp_tdm_scheduled` and
-`comp_tdm_ring`: see their shape traits). On gfx1250,
+K must be a whole number of A and B storage elements (any K for FP8, an even K for FP4,
+a multiple of 16 for FP6). TDM V1 and V2 run every such K; `comp_tdm_scheduled` and
+`comp_tdm_ring` run the K their shape traits allow; the other pipelines need K a multiple of
+the block tile K, and of 128 on gfx1250. On gfx1250,
 M/N tails are supported even with `pad_m=pad_n=false`; weight preshuffle also
 requires N divisible by 16. gfx950 retains the bridge's scale-packing and native
 kernel alignment checks. A kernel that rejects a problem shape is
@@ -475,8 +497,8 @@ CSV row. A `comp_tdm_ring` kernel does not run the problems its rules reject.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `configs` (positional) | `bridge_ci_config_<arch>.json` | One or more sweep JSON files. |
-| `--dtype fp4\|fp6\|fp8` | `fp4` | MXFP4 (E2M1), MXFP6 (E2M3; `comp_tdm_scheduled` and `comp_tdm_ring` only) or MXFP8 (OCP E4M3) inputs. |
-| `--c-dtype fp16\|bf16\|fp8` | `fp16` | C type. Only `comp_tdm_scheduled` and `comp_tdm_ring` write BF16 and FP8; the other pipelines' kernels are left out then. The reference rounds to the C type. |
+| `--dtype fp4\|fp6\|fp8` | `fp4` | MXFP4 (E2M1), MXFP6 (E2M3; `comp_tdm`, `comp_tdm_v2`, `comp_tdm_scheduled` and `comp_tdm_ring` only) or MXFP8 (OCP E4M3) inputs. |
+| `--c-dtype fp16\|bf16\|fp8` | `fp16` | C type. `comp_tdm_scheduled` and `comp_tdm_ring` write BF16 and FP8, `comp_tdm` and `comp_tdm_v2` BF16 from FP6; the other kernels are left out then. The reference rounds to the C type. |
 | `--arch` | detected | `gfx950` or `gfx1250`. |
 | `--problems` | `example_problems.json` | Problem shapes. |
 | `--csv` | `mx_gemm_results.csv` | Results file. |

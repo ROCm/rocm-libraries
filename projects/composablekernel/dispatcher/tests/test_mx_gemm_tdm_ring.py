@@ -480,15 +480,13 @@ class TestTileEngine(unittest.TestCase):
         )
 
     def test_ring_takes_fp6_only(self):
-        builder = codegen._load_mx_builder_module()
-        self.assertEqual(builder.mx_datatype_reason("comp_tdm_ring", "fp6"), "")
-        self.assertEqual(builder.mx_datatype_reason("comp_tdm_scheduled", "fp6"), "")
-        self.assertIn(
-            "runs fp6 only", builder.mx_datatype_reason("comp_tdm_ring", "fp4")
-        )
-        self.assertIn(
-            "fp6 runs on comp_tdm_scheduled and comp_tdm_ring only",
-            builder.mx_datatype_reason("comp_tdm", "fp6"),
+        reason = codegen.mx_datatype_pipeline_reject_reason
+        self.assertEqual(reason("comp_tdm_ring", "fp6"), "")
+        self.assertEqual(reason("comp_tdm_scheduled", "fp6"), "")
+        self.assertEqual(reason("comp_tdm_ring", "fp4"), "comp_tdm_ring runs fp6 only")
+        self.assertEqual(
+            reason("comp_async", "fp6"),
+            "fp6 runs on comp_tdm, comp_tdm_v2, comp_tdm_scheduled, comp_tdm_ring only",
         )
         for dtype in ("fp4", "fp8"):
             cfgs = mx.expand_mx_sweep(
