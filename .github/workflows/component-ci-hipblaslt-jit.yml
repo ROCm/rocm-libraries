@@ -88,7 +88,8 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # The host build configures projects/hipblaslt, stages
-          # projects/hipblas-common, and adds shared/origami. .github holds
+          # projects/hipblas-common, and adds shared/origami,
+          # shared/mxdatagenerator, and shared/stinkytofu. .github holds
           # this workflow.
           sparse-checkout: |
             .github
@@ -96,6 +97,7 @@ jobs:
             projects/hipblas-common
             shared/origami
             shared/mxdatagenerator
+            shared/stinkytofu
       - name: Checkout shared SDK installer and GPU cleanup
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -179,6 +181,7 @@ jobs:
             projects/hipblas-common
             shared/origami
             shared/mxdatagenerator
+            shared/stinkytofu
       - name: Checkout shared SDK installer
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
