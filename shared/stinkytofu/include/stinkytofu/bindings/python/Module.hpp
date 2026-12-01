@@ -140,7 +140,8 @@
     X(GlobalReadDrainLatency, int)                \
     X(DsReadOrder, int)                           \
     X(ArchName, std::string)                      \
-    X(LowerViaLogicalIR, bool)
+    X(LowerViaLogicalIR, bool)                    \
+    X(MxScaleInterleavePlan, std::string)
 
 // Scheduling knobs below default to -1 (= unset), except LockDsReadOrder, EvenSpreadFillers,
 // WaitAluHoldStrictCount, PrefetchLeadWmmas, PrefetchLeadCycles and PrefetchLeadMinStageWmmas,

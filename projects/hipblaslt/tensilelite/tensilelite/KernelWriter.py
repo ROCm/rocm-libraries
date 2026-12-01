@@ -7307,19 +7307,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           continue
         if not sched_is_instruction(item):
           continue
-        # logical-IR migration: this pass rewrites register operands
+        # logical-IR migration (Phase 4): this pass rewrites register operands
         # (getParams()/mxsa/mxsb/regName) -- rocisa-only surgery a LogicalLeaf
-        # cannot answer. kernelBody disables logical leaves for mxsInterleave
-        # kernels, so we should never see one here; if the gate is ever missed,
-        # fail loud instead of AttributeError. This pass must move into a
-        # LogicalIR lowering pass before MX kernels can emit leaves (doc §10.7).
+        # cannot answer. A LogicalLeaf (trial path, eagerly converted) is skipped
+        # here and rewritten instead by the StinkyTofu asm-layer port of this pass
+        # (remapMxScaleInterleaveSymbols, fed MxScaleInterleavePlan). The remaining
+        # rocisa items on the lazy path are still rewritten below, so every MXS
+        # scale operand is remapped exactly once across the two paths.
         if not hasattr(item, "getParams"):
-          raise RuntimeError(
-            "remapMXScaleInterleave reached a non-rocisa instruction (%s): MX "
-            "scale interleave rewrites register operands and must move into a "
-            "LogicalIR lowering pass before this kernel can emit LogicalLeaves. "
-            "kernelBody should have disabled logical leaves for mxsInterleave "
-            "kernels; see migration doc §10.7." % type(item).__name__)
+          continue
         # MX WMMAs keep their scale operands in mxsa/mxsb, outside getParams().
         params = list(item.getParams()) + [getattr(item, attr, None) for attr in ("mxsa", "mxsb")]
         seen = set()
@@ -7348,13 +7344,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # recompute) can access both A and B outside their own call context.
     self.tPA = tensorParametersA
     self.tPB = tensorParametersB
-    # logical-IR migration: a kernel that still runs an in-path pass doing
-    # rocisa-specific surgery on emitted instructions (remapMXScaleInterleave's
-    # register rewrite when mxsInterleave is set; the ds_store_b128 split) must
-    # stay pure rocisa until that pass is lowered (Phase 4). Force it off here so
-    # no region produces LogicalLeaves -> byte-identical to pre-facade. _initKernel
-    # has already computed self.states.mxsInterleave by now.
-    _set_kernel_logical_disabled(bool(getattr(self.states, "mxsInterleave", None)))
+    # logical-IR migration (Phase 4): remapMXScaleInterleave's register rewrite is
+    # now ported to a StinkyTofu asm-layer pass (remapMxScaleInterleaveSymbols, fed
+    # the MxScaleInterleavePlan built in getSourceFileString), so a mxsInterleave
+    # kernel no longer has to stay pure rocisa -- its leaves are remapped after
+    # conversion exactly like the lazy path. Clear any stale disable from a prior
+    # kernel; no region is force-disabled here.
+    _set_kernel_logical_disabled(False)
     expand = kernel["ExpandPointerSwap"]
     self.dontAppendCode = False
     self._mx2dSplatGen = {}
@@ -8270,6 +8266,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
+      # logical-IR migration (Phase 4): hand the MXScaleVgprInterleave plan to the
+      # StinkyTofu lowering pass that ports remapMXScaleInterleave. One entry per
+      # interleaved MXS scale block: "<base>=<pieceSize>" (base = the regName the
+      # scale operand carries, no "vgpr" prefix), matching the names/piece map the
+      # Python pass builds. The C++ pass rewrites eagerly-converted leaf scale
+      # operands to their piece symbol; the non-leaf/lazy rocisa path is still
+      # remapped in Python before conversion, so those operands already carry the
+      # piece symbol and the C++ pass leaves them untouched. Empty / absent on a
+      # non-interleave kernel => the pass is a no-op.
+      mxsPlan = getattr(self.states, "mxsInterleave", None)
+      if mxsPlan:
+        entries = ["ValuMXS%s_X%u_I%u=%u" % (tc, bi, iui, mxsPlan["piece"][tc])
+                   for tc in ("A", "B") for (bi, iui) in mxsPlan["blocks"][tc]]
+        stinky_module_options["MxScaleInterleavePlan"] = ";".join(entries)
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       applyStinkyTofuOverrides(stinky_module_options,
                                globalParameters.get("StinkyTofuModuleOptions") or {},
