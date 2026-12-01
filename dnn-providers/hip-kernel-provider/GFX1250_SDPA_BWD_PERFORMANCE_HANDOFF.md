@@ -252,6 +252,15 @@ Short S16 MHA direct ownership with separate roles ran in 9.5–10.9 µs
 versus 18.1–23.4 µs installed; fusion was not a consistent additional win.
 D59 reached 1.019–1.039× on the three 31-sample retests. D111 reached
 0.9962× on seed 4 and 1.0568–1.1439× on seeds 5–6; strict parity remains open.
+Active-length split dQ with the same prep and dK/dV was also rejected:
+an eight-row merge recovered 92 µs versus the one-row merge, but the best
+split still took 1155.6 µs versus 1150.2 µs installed and needed 128 MiB.
+See `d111-active-grouped/seed4.json`.
+Removing the partials and merge entirely worked: the private direct
+M64/N32 dQ passed poisoned eager/replay and zero-tail checks, and measured
+1023/819/1344 µs versus 1145/902/1567 µs installed on seeds 4/5/6.
+See `d111-active-direct/seed{4,5,6}.json`. This is a qualified experiment
+on one graph, not an installed-provider dispatch change.
 
 ## 1. Where the gap actually is
 
