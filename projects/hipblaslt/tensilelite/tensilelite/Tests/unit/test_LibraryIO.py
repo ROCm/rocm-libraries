@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import os
 import types
-from typing import Any, Tuple
+from pathlib import Path
+from typing import Any, Callable, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +17,7 @@ pytestmark = pytest.mark.unit
 
 import tensilelite.BenchmarkProblems as bp
 from tensilelite import LibraryIO
+from tensilelite.LibraryIO import LOGIC_ROOT_KEY_ORDER, layoutLogicDict
 from tensilelite.Common import IsaVersion
 from tensilelite.Common.Capabilities import makeIsaInfoMap
 from tensilelite.Common.GlobalParameters import assignGlobalParameters, defaultSolution, globalParameters
@@ -262,6 +265,320 @@ def test_create_library_logic_returns_dict_format(
     assert isinstance(out["Solutions"], list)
     assert len(out["Solutions"]) == len(solutions)
     assert out["IndexOrder"] == pdata["IndexOrder"]
+    assert tuple(out) == LOGIC_ROOT_KEY_ORDER
+    assert layoutLogicDict(out) == out
+    assert all(
+        list(a) == list(b)
+        for a, b in zip(layoutLogicDict(out)["Solutions"], out["Solutions"])
+    )
+
+
+def test_reorder_solution_dict_for_dict_merge_keeps_kern_args_version() -> None:
+    """``reorderSolutionDictForDictMerge`` only reorders; it keeps ``KernArgsVersion``.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a key is dropped or the input is mutated.
+    """
+    state = {"SolutionIndex": 0, "InternalSupportParams": {"KernArgsVersion": 2, "a": 1}}
+    before = copy.deepcopy(state)
+
+    out = LibraryIO.reorderSolutionDictForDictMerge(state)
+
+    assert state == before
+    assert out == state
+
+
+@patch.object(LibraryIO, "getCUCount", return_value=304)
+def test_create_library_logic_drops_kern_args_version(
+    _mock_cu: Any,
+    pool_env: types.SimpleNamespace,
+) -> None:
+    """``createLibraryLogic`` writes no ``InternalSupportParams.KernArgsVersion``.
+
+    Args:
+        _mock_cu: ``getCUCount`` patch.
+        pool_env: Parsed solution-pool fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a written solution still has ``KernArgsVersion``.
+    """
+    pdata, solutions = _parse_pool(pool_env)
+    logic_tuple = _logic_tuple_from_parsed_pool(pdata, solutions)
+    original = Solution.getAttributes
+
+    def with_kern_args_version(self: Solution) -> dict[str, Any]:
+        """Return the real attributes with ``KernArgsVersion`` added.
+
+        Args:
+            self: Solution being serialized.
+
+        Returns:
+            Attribute mapping whose ``InternalSupportParams`` has ``KernArgsVersion``.
+
+        Raises:
+            None.
+        """
+        attrs = original(self)
+        isp = attrs.get("InternalSupportParams") or {}
+        attrs["InternalSupportParams"] = {**isp, "KernArgsVersion": 99}
+        return attrs
+
+    with patch.object(Solution, "getAttributes", with_kern_args_version):
+        out = LibraryIO.createLibraryLogic(
+            pdata["ScheduleName"], "gfx950", pdata["DeviceNames"], "GridBased", logic_tuple
+        )
+
+    assert out["Solutions"]
+    assert all("InternalSupportParams" in s for s in out["Solutions"])
+    assert all("KernArgsVersion" not in s["InternalSupportParams"] for s in out["Solutions"])
+
+
+def test_drop_kern_args_version_leaves_other_keys() -> None:
+    """``dropKernArgsVersion`` removes only ``InternalSupportParams.KernArgsVersion``.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If another key changes or the input is mutated.
+    """
+    state = {
+        "B": 1,
+        "InternalSupportParams": {"b": 2, "KernArgsVersion": 2, "a": 1},
+        "A": {"KernArgsVersion": 3},
+    }
+    before = copy.deepcopy(state)
+
+    out = LibraryIO.dropKernArgsVersion(state)
+
+    assert state == before
+    assert out == {"B": 1, "InternalSupportParams": {"a": 1, "b": 2}, "A": {"KernArgsVersion": 3}}
+    assert list(out) == ["B", "InternalSupportParams", "A"]
+
+
+_GEKO_LIBRARY_PY = Path(__file__).resolve().parents[4] / "utilities" / "geko" / "geko" / "library" / "library.py"
+
+
+def _geko_reorder_dict_solution() -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Compile Geko's ``_reorder_dict_solution`` from its source file.
+
+    Geko's library module imports packages TensileLite does not depend on, so
+    only this function is compiled, not the module.
+
+    Args:
+        None.
+
+    Returns:
+        Geko's solution-ordering function.
+
+    Raises:
+        AssertionError: If Geko's ``library.py`` no longer defines the function.
+    """
+    if not _GEKO_LIBRARY_PY.is_file():
+        pytest.skip(f"Geko source not found at {_GEKO_LIBRARY_PY}")
+    tree = ast.parse(_GEKO_LIBRARY_PY.read_text(encoding="utf-8"), filename=str(_GEKO_LIBRARY_PY))
+    node = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_reorder_dict_solution"),
+        None,
+    )
+    assert node is not None, f"_reorder_dict_solution not found in {_GEKO_LIBRARY_PY}"
+    namespace: dict[str, Any] = {}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(_GEKO_LIBRARY_PY), "exec"), namespace)
+    return namespace["_reorder_dict_solution"]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {
+            "tailLoopOptB": 1,
+            "SolutionNameMin": "sol",
+            "InternalSupportParams": {"UseUniversalArgs": True, "KernArgsVersion": 2, "A": 0},
+            "KernelNameMin": "kern",
+            "_private": 3,
+            "SolutionUID": "uid",
+            "SolutionIndex": 4,
+            "MatrixInstruction": [16, 16, 32, 1],
+        },
+        {
+            "SolutionNameMin": "sol",
+            "zeta": {"b": 1, "a": 2},
+            "KernelNameMin": "kern",
+            "SolutionIndex": 0,
+            "InternalSupportParams": {"KernArgsVersion": 3},
+        },
+        {"KernelNameMin": "kern", "Alpha": 1, "InternalSupportParams": None},
+    ],
+    ids=["uid-and-pinned-version", "no-uid", "no-index"],
+)
+def test_geko_solution_order_matches_tensilelite(state: dict[str, Any]) -> None:
+    """Geko's ``_reorder_dict_solution`` lays out a solution like TensileLite's.
+
+    Args:
+        state: One solution with its keys out of order.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the two helpers produce different keys, order or values.
+    """
+    expected = LibraryIO.reorderSolutionDictForDictMerge(copy.deepcopy(state))
+    actual = _geko_reorder_dict_solution()(copy.deepcopy(state))
+
+    assert actual == expected
+    assert list(actual) == list(expected)
+    for key, value in expected.items():
+        if isinstance(value, dict):
+            assert list(actual[key]) == list(value), key
+
+
+def _unordered_logic_dict() -> dict[str, Any]:
+    """Return dict-format logic whose root, solution and nested keys are out of order.
+
+    Args:
+        None.
+
+    Returns:
+        Logic mapping for the layout tests.
+
+    Raises:
+        None.
+    """
+    return {
+        "LibraryType": "Equality",
+        "UseKdTree": True,
+        "Solutions": [
+            {
+                "StaggerUStride": 256,
+                "SolutionNameMin": "sol",
+                "StaggerUMapping": 0,
+                "InternalSupportParams": {"b": 2, "KernArgsVersion": 2, "a": 1},
+                "KernelNameMin": "kern",
+                "SolutionUID": "0u5",
+                "SolutionIndex": 0,
+            }
+        ],
+        "ProblemType": {"TransposeB": 1, "TransposeA": 0},
+        "DefaultSolution": {"b": 1, "a": 0},
+        "MinimumRequiredVersion": "5.0.0",
+        "ExactLogic": [[[1, 1, 1, 1], [0, 1.0]]],
+    }
+
+
+_LAID_OUT_ROOT_KEYS = [
+    "MinimumRequiredVersion",
+    "ProblemType",
+    "DefaultSolution",
+    "Solutions",
+    "ExactLogic",
+    "LibraryType",
+    "UseKdTree",
+]
+_LAID_OUT_SOLUTION_KEYS = [
+    "SolutionIndex",
+    "SolutionUID",
+    "KernelNameMin",
+    "SolutionNameMin",
+    "InternalSupportParams",
+    "StaggerUMapping",
+    "StaggerUStride",
+]
+
+
+def test_layout_logic_dict_orders_root_solutions_and_nested_keys() -> None:
+    """``layoutLogicDict`` reorders keys only; it adds and removes nothing.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If any mapping has the wrong order or contents.
+    """
+    data = _unordered_logic_dict()
+    before = copy.deepcopy(data)
+
+    out = layoutLogicDict(data)
+
+    assert data == before and list(data) == list(before)
+    assert out == data
+    assert list(out) == _LAID_OUT_ROOT_KEYS
+    assert list(out["ProblemType"]) == ["TransposeA", "TransposeB"]
+    assert list(out["DefaultSolution"]) == ["a", "b"]
+    sol = out["Solutions"][0]
+    assert list(sol) == _LAID_OUT_SOLUTION_KEYS
+    assert list(sol["InternalSupportParams"]) == ["KernArgsVersion", "a", "b"]
+
+
+def test_write_logic_yaml_writes_dict_in_library_logic_layout(tmp_path: Any) -> None:
+    """``writeLogicYAML`` lays out dict logic and writes no document markers.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the file layout or contents differ, or the input changes.
+    """
+    data = _unordered_logic_dict()
+    before = copy.deepcopy(data)
+    path = tmp_path / "logic.yaml"
+
+    LibraryIO.writeLogicYAML(str(path), data)
+
+    text = path.read_text()
+    assert text.startswith("MinimumRequiredVersion:")
+    assert "---" not in text and "..." not in text
+    assert data == before and list(data) == list(before)
+    written = LibraryIO.readYAML(str(path))
+    assert written == data
+    assert list(written) == _LAID_OUT_ROOT_KEYS
+    assert list(written["Solutions"][0]) == _LAID_OUT_SOLUTION_KEYS
+    assert list(written["Solutions"][0]["InternalSupportParams"]) == ["KernArgsVersion", "a", "b"]
+
+
+def test_write_logic_yaml_writes_list_in_legacy_layout(tmp_path: Any) -> None:
+    """``writeLogicYAML`` writes list-format logic with sorted keys and no markers.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the contents, key order, or markers differ, or the input changes.
+    """
+    data = [{"MinimumRequiredVersion": "5.0.0"}, "aldebaran", [{"b": 1, "a": 0}]]
+    before = copy.deepcopy(data)
+    path = tmp_path / "logic.yaml"
+
+    LibraryIO.writeLogicYAML(str(path), data)
+
+    text = path.read_text()
+    assert text.startswith("- {MinimumRequiredVersion: 5.0.0}")
+    assert "---" not in text and "..." not in text
+    assert data == before and list(data[2][0]) == ["b", "a"]
+    written = LibraryIO.readYAML(str(path))
+    assert written == data
+    assert list(written[2][0]) == ["a", "b"]
 
 
 def test_reorder_solutions_params_puts_naming_keys_first() -> None:
@@ -406,6 +723,238 @@ def test_prepare_library_logic_dict_gridbased() -> None:
     assert data["Library"]["distance"] == "GridBased"
     assert data["Library"]["indexOrder"] == [2, 3, 0, 1]
     assert data["Library"]["table"] == [[[128, 128, 1, 128], [0, 0.0]]]
+
+
+def test_prepare_library_logic_dict_meshbased() -> None:
+    """``prepareLibraryLogicDict`` promotes MeshBased to Matching library metadata."""
+    data: dict[str, Any] = {
+        "LibraryType": "MeshBased",
+        "IndexOrder": [2, 3, 0, 1],
+        "ExactLogic": [[[128, 128, 1, 128], [0, 0.0]]],
+        "Solutions": [{"SolutionIndex": 0}],
+    }
+    LibraryIO.prepareLibraryLogicDict(data)
+    assert data["LibraryType"] == "Matching"
+    assert data["Library"]["distance"] == "MeshBased"
+    assert data["Library"]["indexOrder"] == [2, 3, 0, 1]
+    assert data["Library"]["table"] == [[[128, 128, 1, 128], [0, 0.0]]]
+
+
+def test_load_mesh_table_from_csv_xz_without_speed(tmp_path: Any) -> None:
+    """``_loadMeshTableFromCsvXz`` defaults speed to 0.0 when column is absent."""
+    import csv as _csv
+    import lzma
+
+    csv_path = tmp_path / "test.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch", "K", "solutionIdx"])
+        writer.writerow([128, 256, 1, 512, 7])
+        writer.writerow([64, 64, 2, 1024, 3])
+
+    table = LibraryIO._loadMeshTableFromCsvXz(str(csv_path))
+    assert len(table) == 2
+    assert table[0] == [[128, 256, 1, 512], [7, 0.0]]
+    assert table[1] == [[64, 64, 2, 1024], [3, 0.0]]
+
+
+def test_load_mesh_table_from_csv_xz_with_speed(tmp_path: Any) -> None:
+    """``_loadMeshTableFromCsvXz`` reads the speed column when present."""
+    import csv as _csv
+    import lzma
+    import math
+
+    csv_path = tmp_path / "test.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch", "K", "solutionIdx", "speed"])
+        writer.writerow([128, 256, 1, 512, 7, "273.64"])
+        writer.writerow([64, 64, 2, 1024, 3, "0.0"])
+        writer.writerow([32, 32, 1, 256, 5, "6.57484e-05"])
+        writer.writerow([16, 16, 1, 128, 9, "inf"])
+
+    table = LibraryIO._loadMeshTableFromCsvXz(str(csv_path))
+    assert len(table) == 4
+    assert table[0] == [[128, 256, 1, 512], [7, 273.64]]
+    assert table[1] == [[64, 64, 2, 1024], [3, 0.0]]
+    assert table[2] == [[32, 32, 1, 256], [5, 6.57484e-05]]
+    assert table[3][0] == [16, 16, 1, 128]
+    assert table[3][1][0] == 9
+    assert math.isinf(table[3][1][1])
+
+
+def test_load_mesh_table_from_csv_xz_invalid_speed(tmp_path: Any) -> None:
+    """``_loadMeshTableFromCsvXz`` raises ValueError on non-float speed."""
+    import csv as _csv
+    import lzma
+
+    csv_path = tmp_path / "test.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch", "K", "solutionIdx", "speed"])
+        writer.writerow([128, 256, 1, 512, 7, "notanumber"])
+
+    with pytest.raises(ValueError, match="invalid speed value"):
+        LibraryIO._loadMeshTableFromCsvXz(str(csv_path))
+
+
+def test_load_mesh_table_from_csv_xz_bad_header(tmp_path: Any) -> None:
+    """``_loadMeshTableFromCsvXz`` rejects unrecognised column headers."""
+    import csv as _csv
+    import lzma
+
+    csv_path = tmp_path / "test.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch", "K", "wrong"])
+        writer.writerow([128, 256, 1, 512, 7])
+
+    with pytest.raises(ValueError, match="unexpected 5-column header"):
+        LibraryIO._loadMeshTableFromCsvXz(str(csv_path))
+
+
+def test_load_mesh_table_from_csv_xz_wrong_column_count(tmp_path: Any) -> None:
+    """``_loadMeshTableFromCsvXz`` rejects headers with unexpected column count."""
+    import csv as _csv
+    import lzma
+
+    csv_path = tmp_path / "test.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch"])
+        writer.writerow([128, 256, 1])
+
+    with pytest.raises(ValueError, match="expected 5 or 6 columns, got 3"):
+        LibraryIO._loadMeshTableFromCsvXz(str(csv_path))
+
+
+def test_load_mesh_table_from_csv_xz_row_column_mismatch(tmp_path: Any) -> None:
+    """``_loadMeshTableFromCsvXz`` rejects rows whose column count differs from the header."""
+    import csv as _csv
+    import lzma
+
+    csv_path = tmp_path / "test.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch", "K", "solutionIdx"])
+        writer.writerow([128, 256, 1, 512, 7])
+        writer.writerow([64, 64, 2, 1024, 3, "extra"])
+
+    with pytest.raises(ValueError, match="expected 5 columns, got 6"):
+        LibraryIO._loadMeshTableFromCsvXz(str(csv_path))
+
+
+def test_validate_table_solution_indices_valid() -> None:
+    """``_validateTableSolutionIndices`` passes when all indices are present."""
+    table = [[[128, 128, 1, 64], [0, 0.0]], [[64, 64, 1, 32], [2, 0.0]]]
+    solutions = [{"SolutionIndex": 0}, {"SolutionIndex": 1}, {"SolutionIndex": 2}]
+    LibraryIO._validateTableSolutionIndices(table, solutions, "test.csv.xz")
+
+
+def test_validate_table_solution_indices_invalid() -> None:
+    """``_validateTableSolutionIndices`` raises on missing indices."""
+    table = [[[128, 128, 1, 64], [0, 0.0]], [[64, 64, 1, 32], [99, 0.0]]]
+    solutions = [{"SolutionIndex": 0}, {"SolutionIndex": 1}]
+    with pytest.raises(ValueError, match="references 1 solution index"):
+        LibraryIO._validateTableSolutionIndices(table, solutions, "test.csv.xz")
+
+
+def test_validate_table_solution_indices_empty_solutions() -> None:
+    """``_validateTableSolutionIndices`` skips validation when solutions list is empty."""
+    table = [[[128, 128, 1, 64], [0, 0.0]]]
+    LibraryIO._validateTableSolutionIndices(table, [], "test.csv.xz")
+
+
+def test_companion_csv_xz_path_found(tmp_path: Any) -> None:
+    """``_companionCsvXzPath`` returns the path when the companion file exists."""
+    yaml_path = tmp_path / "lib.yaml"
+    csv_path = tmp_path / "lib.yaml.csv.xz"
+    yaml_path.write_text("")
+    csv_path.write_text("")
+    assert LibraryIO._companionCsvXzPath(str(yaml_path)) == str(csv_path)
+
+
+def test_companion_csv_xz_path_not_found(tmp_path: Any) -> None:
+    """``_companionCsvXzPath`` returns None when no companion file exists."""
+    yaml_path = tmp_path / "lib.yaml"
+    yaml_path.write_text("")
+    assert LibraryIO._companionCsvXzPath(str(yaml_path)) is None
+
+
+def _make_meshbased_dict(table: Any = None) -> dict[str, Any]:
+    return {
+        "MinimumRequiredVersion": "0.0.0",
+        "ArchitectureName": "gfx950",
+        "LibraryType": "MeshBased",
+        "IndexOrder": [2, 3, 0, 1],
+        "ExactLogic": table,
+        "ProblemType": {"OperationType": "GEMM"},
+        "Solutions": [{"SolutionIndex": 0}],
+    }
+
+
+def test_parse_meshbased_loads_companion_csv(tmp_path: Any) -> None:
+    """MeshBased with empty table loads ExactLogic from companion .csv.xz."""
+    import csv as _csv
+    import lzma
+
+    yaml_path = tmp_path / "mesh.yaml"
+    yaml_path.write_text("")
+    csv_path = tmp_path / "mesh.yaml.csv.xz"
+    with lzma.open(csv_path, "wt", newline="") as f:
+        writer = _csv.writer(f)
+        writer.writerow(["M", "N", "batch", "K", "solutionIdx"])
+        writer.writerow([128, 128, 1, 64, 0])
+
+    data = _make_meshbased_dict(table=None)
+    LibraryIO.prepareLibraryLogicDict(data)
+    assert data["Library"]["distance"] == "MeshBased"
+    assert not data["Library"]["table"]
+
+    with patch.object(LibraryIO, "_companionCsvXzPath", return_value=str(csv_path)):
+        with pytest.raises(KeyError):
+            LibraryIO.parseLibraryLogicData(
+                data, str(yaml_path), None, False, False, False, {}, False,
+            )
+    assert data["Library"]["table"] == [[[128, 128, 1, 64], [0, 0.0]]]
+    assert data["ExactLogic"] == data["Library"]["table"]
+
+
+def test_parse_meshbased_warns_when_table_present(tmp_path: Any) -> None:
+    """MeshBased with inline table ignores companion CSV and warns."""
+    yaml_path = tmp_path / "mesh.yaml"
+    yaml_path.write_text("")
+
+    table = [[[128, 128, 1, 64], [0, 0.0]]]
+    data = _make_meshbased_dict(table=table)
+    LibraryIO.prepareLibraryLogicDict(data)
+
+    with patch.object(LibraryIO, "_companionCsvXzPath", return_value="/fake.csv.xz"), \
+         patch.object(LibraryIO, "printWarning") as mock_warn:
+        with pytest.raises(KeyError):
+            LibraryIO.parseLibraryLogicData(
+                data, str(yaml_path), None, False, False, False, {}, False,
+            )
+    mock_warn.assert_called_once()
+    assert "ignored" in mock_warn.call_args[0][0].lower()
+
+
+def test_parse_meshbased_exits_when_no_companion(tmp_path: Any) -> None:
+    """MeshBased with empty table and no companion CSV exits."""
+    yaml_path = tmp_path / "mesh.yaml"
+    yaml_path.write_text("")
+
+    data = _make_meshbased_dict(table=None)
+    LibraryIO.prepareLibraryLogicDict(data)
+
+    with patch.object(LibraryIO, "_companionCsvXzPath", return_value=None), \
+         patch.object(LibraryIO, "printExit") as mock_exit:
+        with pytest.raises(KeyError):
+            LibraryIO.parseLibraryLogicData(
+                data, str(yaml_path), None, False, False, False, {}, False,
+            )
+    mock_exit.assert_called_once()
+    assert "no companion csv" in mock_exit.call_args[0][0].lower()
 
 
 def test_reorder_solution_dict_for_dict_merge_sorts_internal_support_params() -> None:

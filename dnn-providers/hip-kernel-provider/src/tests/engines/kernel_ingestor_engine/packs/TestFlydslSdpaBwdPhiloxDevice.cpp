@@ -17,8 +17,13 @@
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDump.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDumpTestSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
 /**
  * @file TestFlydslSdpaBwdPhiloxDevice.cpp
@@ -31,8 +36,11 @@
  * lengths and a key count that is no multiple of 4, a seed past 32 bits and an offset that
  * carries into the counter's high word. The dump is first checked against the host Philox
  * oracle, so a failing gradient says whether the forward's mask or the backward's counters
- * are off. The forward is the CDNA engine on gfx950 and the RDNA engine on gfx11; the backward
- * is the merged engine (gfx950) and the split engine.
+ * are off. The forward is the CDNA engine on gfx950, the RDNA engine on gfx11 and the aiw engine
+ * (AOTriton's FlyDSL kernel for gfx1200 and gfx1201) on gfx12, whose RDNA prefill objects do not
+ * drop; the backward is the merged engine (gfx950) and the split engine. The host case at the
+ * end checks that aiw claims the padded and the packed forward graph on each gfx12 member whose
+ * shard the build staged, so the gfx12 chain has a forward to write the dump.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -75,6 +83,10 @@ std::optional<ForwardEngine> forwardEngineOfThisDevice()
     if(arch.rfind("gfx11", 0) == 0)
     {
         return ForwardEngine{"hipkernel:flydsl_sdpa_rdna", "sdpa_rdna"};
+    }
+    if(arch.rfind("gfx12", 0) == 0)
+    {
+        return ForwardEngine{"hipkernel:flydsl_sdpa_aiw", "sdpa_aiw"};
     }
     return std::nullopt;
 }
@@ -282,6 +294,85 @@ TEST_F(TestGpuFlydslSdpaBwdSplitRngDumpChainFp16, PaddedGradientsMatchTheForward
 TEST_F(TestGpuFlydslSdpaBwdSplitRngDumpChainFp16, PackedGradientsMatchTheForwardsDump)
 {
     expectGradientsMatchTheForwardsDump(bwd_device::SPLIT_ENGINE, true);
+}
+
+// ---------------------------------------------------------------------------
+// host: the gfx12 forward of the chain
+// ---------------------------------------------------------------------------
+
+/// The aiw engine's objects shipped for `arch`, as its matchers read them, or none when the
+/// build loads no such shard.
+std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition>
+    loadedAiwObjectsFor(const std::string& arch)
+{
+    std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition> kernels;
+    const auto* set = testing::findLoadedSet(testing::FLYDSL_SDPA_AIW.engineName);
+    if(set == nullptr)
+    {
+        return kernels;
+    }
+    for(const auto& pack : set->packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            auto definition = testing::definitionOf(pack, kernel);
+            if(std::find(definition.arch.begin(), definition.arch.end(), arch)
+               != definition.arch.end())
+            {
+                kernels.push_back(std::move(definition));
+            }
+        }
+    }
+    return kernels;
+}
+
+// gfx12's RDNA prefill objects do not drop, so the forward that writes the rng_dump the
+// backward is compared against is aiw's. On each gfx12 member (gfx1200 or gfx1201) whose
+// sdpa_aiw shard the build staged, it must claim the padded and the packed forward graph of
+// the chain, with an object that ships the mask writer.
+TEST(TestFlydslSdpaBwdPhiloxForward, AiwClaimsThePaddedAndPackedDroppingGraphsOnGfx12)
+{
+    bool checked = false;
+    for(const auto& arch : testing::flydslShippedArches("sdpa_aiw"))
+    {
+        if(!testing::flydslShardStagedFor(arch))
+        {
+            continue;
+        }
+        checked = true;
+        SCOPED_TRACE(arch);
+        const auto kernels = loadedAiwObjectsFor(arch);
+        if(kernels.empty())
+        {
+            ADD_FAILURE() << "this build stages the sdpa_aiw shard for " << arch
+                          << " but loaded no objects for it";
+            continue;
+        }
+        for(const bool packed : {false, true})
+        {
+            SCOPED_TRACE(packed ? "packed" : "padded");
+            const testing::GraphFixture fixture(
+                testing::buildFlydslSdpaRdnaGraph(forwardSpec(packed)),
+                testing::devicePropertiesFor(arch));
+            const auto context = fixture.context();
+            const auto bound = testing::matchesGraph(testing::FLYDSL_SDPA_AIW, context);
+            ASSERT_TRUE(bound.has_value()) << "aiw's graph match declines the forward graph";
+            size_t serving = 0;
+            for(const auto& kernel : kernels)
+            {
+                if(testing::matchesKernel(testing::FLYDSL_SDPA_AIW, context, kernel, *bound))
+                {
+                    EXPECT_TRUE(flydsl_sdpa::hasDropoutMaskWriter(kernel)) << kernel.name;
+                    ++serving;
+                }
+            }
+            EXPECT_GE(serving, 1U) << "no " << arch << " aiw object serves the forward graph";
+        }
+    }
+    if(!checked)
+    {
+        GTEST_SKIP() << "this build stages no sdpa_aiw shard";
+    }
 }
 
 } // namespace
