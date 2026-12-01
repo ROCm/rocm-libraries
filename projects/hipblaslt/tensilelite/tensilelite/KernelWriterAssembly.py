@@ -58,7 +58,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   SEndpgm, SFf1B32, SGetRegB32, SFlbitI32B32, SLShiftLeft2AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
   SLShiftRightB64, SLoadB32, SLoadB64, SLoadB128, SMFMAInstruction, SMemLoadInstruction, SMaxI32, SMaxU32, SMinI32, \
   SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrSaveExecB32, \
-  SOrSaveExecB64, SSExtI16toI32, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
+  SOrSaveExecB64, SSExtI16toI32, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
   SWaitCnt, SWaitAlu, SXorB32, VAShiftRightI32, VAccvgprReadB32, VAccvgprWrite, VAccvgprWriteB32, \
   VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, \
   VBfeU32, VBfiB32, VSwapB32, VCmpEQI32, VCmpEQU32, VCmpGEI32, VCmpGEU32, VCmpGtU32, VCmpGTI32, VCmpLeI32, VCmpLtI32, \
@@ -100,12 +100,14 @@ from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
+from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
+from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
@@ -113,7 +115,7 @@ from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
-from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList
+from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
   FusedA2AWgRemap
 
@@ -331,6 +333,7 @@ class KernelWriterAssembly(KernelWriter):
             kernel["CUOccupancy"] = occ
       else:
         code = self._getKernelSource(kernel)
+      code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
@@ -1180,6 +1183,10 @@ class KernelWriterAssembly(KernelWriter):
 
     tmpSgpr = allocTmpGpr(self.sgprPool, num, self.states.regCaps["MaxSgpr"], alignment, tag, overflowListener)
     return tmpSgpr
+
+  def tmpSgprFits(self, num: int, alignment=None) -> bool:
+    """True when allocTmpSgpr(num, alignment) would stay under MaxSgpr."""
+    return tmpGprStart(self.sgprPool, num, alignment) + num <= self.states.regCaps["MaxSgpr"]
 
   def allocTmpSgprList(self, nums: List[int], alignments: Optional[List[int]]=None, tag=None):
     def overflowListener(e):
@@ -8209,6 +8216,9 @@ class KernelWriterAssembly(KernelWriter):
         imod.add(SAddU32(dst=sgpr("StaggerUIter"), src0=sgpr("StaggerUIter"), \
                 src1=(pf), \
                 comment="Subtract (PGR-1); StaggerUIter now contains target iteration to wrap"))
+      if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+        imod.add(SMovB32(dst=sgpr("StaggerUIter"), src=hex(0xFFFFFFFF),
+                         comment="no wrap iteration"))
     return imod
 
   ##############################################################################
@@ -9659,15 +9669,16 @@ class KernelWriterAssembly(KernelWriter):
     return 0
 
   ##############################################################################
-  # A2A-GEMM shard loop
+  # A2A-GEMM segments
   ##############################################################################
-  def a2aShardLoopLabel(self):
-    return Label("A2AShardLoopBegin", "", alignment=16)
-
-  def openA2AShardLoop(self, kernel, tPA, tPB):
-    module = Module("openA2AShardLoop")
+  def a2aSetupSegments(self, kernel, tPA, tPB):
+    module = Module("a2aSetupSegments")
     if kernel["ProblemType"]["FusedA2A"] != "A2AGemm":
       return module
+    assert kernel["ExpertSchedulingMode"] == 0, "A2AGemm segment switches need ExpertSchedulingMode=0"
+    assert not kernel["SuppressNoLoadLoop"], "A2AGemm segment switches need SuppressNoLoadLoop=0"
+    assert not (kernel["UnrollLoopSwapGlobalReadOrder"] and kernel["AdaptiveGemmNTAB"]), \
+      "A2AGemm segment switches need AdaptiveGemmNTAB=0 with UnrollLoopSwapGlobalReadOrder"
     layout = fusedA2AKernArgLayout()
     base   = self.states.fusedA2AKernArgBase
     module.add(self.argLoader.loadKernArg("A2AW", "KernArgAddress",
@@ -9677,31 +9688,32 @@ class KernelWriterAssembly(KernelWriter):
                                           sgprOffset=hex(base + layout["FusedMyRank"]),
                                           dword=1))
     module.add(SWaitCnt(kmcnt=0, comment="wait FusedW and FusedMyRank"))
-    tmpVgpr = self.vgprPool.checkOutAligned(4, 2, tag="openA2AShardLoop_divide")
+    tmpVgpr = self.vgprPool.checkOutAligned(4, 2, tag="a2aSetupSegments_divide")
     vgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
-    with self.allocTmpSgpr(1, tag="openA2AShardLoop_tmpSgprInfo") as tmpSgprInfo:
+    with self.allocTmpSgpr(1, tag="a2aSetupSegments_tmpSgprInfo") as tmpSgprInfo:
       module.add(scalarUInt32DivideAndRemainder(
           qReg="A2AKLocal", dReg="SizesSum+%u" % self.states.unrollIdx,
           divReg="A2AW", rReg=tmpSgprInfo.idx,
           tmpVgprRes=vgprRes,
           wavewidth=kernel["WavefrontSize"], doRemainder=False,
           comment="k_local = K / W"))
-      module.add(SSubU32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr("A2AW"), src1=1,
-                         comment="W - 1"))
-      module.add(SMaxU32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr(tmpSgprInfo.idx), src1=1,
-                         comment="peer queue count, at least 1"))
-      module.add(scalarUInt24DivideAndRemainder(
-          qReg=-1, dReg="WorkGroup1", divReg=tmpSgprInfo.idx, rReg="A2AShardIdx",
-          tmpVgprRes=vgprRes, wavewidth=kernel["WavefrontSize"],
-          doRemainder=True, doQuotient=False,
-          comment="this block's first peer queue = b % (W-1)"))
-    module.add(SAddU32(dst=sgpr("A2AShardIdx"), src0=sgpr("A2AShardIdx"), src1=1,
-                       comment="gathered segment = peer queue + 1"))
     self.vgprPool.checkIn(tmpVgpr)
-    module.add(self.a2aShiftSrd(kernel, tPA, "A2AFeatIdx"))
-    module.add(self.a2aShiftSrd(kernel, tPB, "A2AFeatIdx"))
+    # AddressA and AddressB carry the unshifted tile bases from here on; A2ATileBaseA
+    # holds B's tile offset until the gathered buffer is known.
+    module.add(RegSet("s", "sgprA2ATileBaseA", self.sgprs["AddressA"]))
+    module.add(RegSet("s", "sgprA2ATileBaseB", self.sgprs["AddressB"]))
+    module.add(SSubU32(dst=sgpr("A2ATileBaseA+0"), src0=sgpr("SrdB+0"), src1=sgpr("AddressB+0"),
+                       comment="B tile offset"))
+    module.add(SSubBU32(dst=sgpr("A2ATileBaseA+1"), src0=sgpr("SrdB+1"), src1=sgpr("AddressB+1")))
     module.add(self.a2aRebaseAddressB(kernel, tPB))
     module.add(self.a2aBatchSpan(kernel, tPB))
+    module.add(SAddU32(dst=sgpr("A2ATileBaseB+0"), src0=sgpr("AddressB+0"), src1=sgpr("A2ATileBaseA+0"),
+                       comment="gathered B tile base"))
+    module.add(SAddCU32(dst=sgpr("A2ATileBaseB+1"), src0=sgpr("AddressB+1"), src1=sgpr("A2ATileBaseA+1")))
+    module.add(SMovB32(dst=sgpr("A2ATileBaseA+0"), src=sgpr("SrdA+0"), comment="A tile base"))
+    module.add(SMovB32(dst=sgpr("A2ATileBaseA+1"), src=sgpr("SrdA+1")))
+    module.add(self.a2aShiftSrd(kernel, tPA, "A2AFeatIdx"))
+    module.add(self.a2aShiftSrd(kernel, tPB, "A2AFeatIdx"))
     subRounds = kernel["A2ASubRounds"]
     if subRounds > 1:
       module.add(SSubU32(dst=sgpr("A2AShardCounter"), src0=sgpr("A2AW"), src1=1,
@@ -9712,7 +9724,6 @@ class KernelWriterAssembly(KernelWriter):
                          comment="rounds = 1 + (W-1) * S"))
     else:
       module.add(SMovB32(dst=sgpr("A2AShardCounter"), src=sgpr("A2AW"), comment="rounds = W"))
-    module.add(self.a2aShardLoopLabel())
     return module
 
   def a2aPrePadB(self, kernel, tPB):
@@ -9744,7 +9755,13 @@ class KernelWriterAssembly(KernelWriter):
 
   def a2aBatchSpan(self, kernel, tPB):
     """[A2ABlockLo, A2ABlockLo + A2ABlockCount) := this work-group's batch: whole token blocks
-    whose work-groups add up to about FusedNumCu. Its size does not affect forward progress."""
+    whose work-groups add up to about FusedNumCu. Its size does not affect forward progress.
+
+    The batch splits into NG peer groups of GK or GK - 1 blocks, the larger first. With
+    A2APeerGroups 0, GK = ceil(A2ABlockCount / (W-1)) and NG = ceil(A2ABlockCount / GK);
+    otherwise NG = min(W-1, A2ABlockCount, A2APeerGroups) and GK = ceil(A2ABlockCount / NG).
+    With G the group of this work-group's block and gLo that group's first block,
+    A2AShardIdx := G + 1 and A2AFlagRow := gLo * (W-1)."""
     module = Module("a2aBatchSpan")
     layout = fusedA2AKernArgLayout()
     numCu  = self.sgprPool.checkOut(1, tag="a2aBatchSpan_numCu", preventOverflow=False)
@@ -9782,6 +9799,65 @@ class KernelWriterAssembly(KernelWriter):
 
     self.a2aBatchCount(module, iB, numCu, acc, bHi, "A2ABlockLo", vgprRes, ww)
 
+    peerGroups = kernel["A2APeerGroups"]
+    # A2AShardCounter holds gLo until the flag row is set.
+    if peerGroups == 1:
+      module.add(SMovB32(dst=sgpr("A2AShardCounter"), src=sgpr("A2ABlockLo"), comment="gLo = bLo"))
+      module.add(SMovB32(dst=sgpr("A2AShardIdx"), src=1, comment="first gathered segment = G + 1"))
+    else:
+      module.add(SSubU32(dst=sgpr(bHi), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
+      module.add(SMaxU32(dst=sgpr(bHi), src0=sgpr(bHi), src1=1,
+                         comment="peer queue count, at least 1"))
+      if peerGroups == 0:
+        module.add(SAddU32(dst=sgpr(acc), src0=sgpr("A2ABlockCount"), src1=sgpr(bHi),
+                           comment="count + W-1"))
+        module.add(SSubU32(dst=sgpr(acc), src0=sgpr(acc), src1=1, comment="count + W-2"))
+        module.add(scalarUInt24DivideAndRemainder(qReg=acc, dReg=acc, divReg=bHi, rReg=-1,
+            tmpVgprRes=vgprRes, wavewidth=ww, doRemainder=False,
+            comment="GK = ceil(count / (W-1))"))
+        module.add(SAddU32(dst=sgpr(bHi), src0=sgpr("A2ABlockCount"), src1=sgpr(acc),
+                           comment="count + GK"))
+        module.add(SSubU32(dst=sgpr(bHi), src0=sgpr(bHi), src1=1, comment="count + GK - 1"))
+        module.add(scalarUInt24DivideAndRemainder(qReg=bHi, dReg=bHi, divReg=acc, rReg=-1,
+            tmpVgprRes=vgprRes, wavewidth=ww, doRemainder=False,
+            comment="NG = ceil(count / GK)"))
+      else:
+        module.add(SMinU32(dst=sgpr(bHi), src0=sgpr(bHi), src1=sgpr("A2ABlockCount"),
+                           comment="min(W-1, count)"))
+        module.add(SMinU32(dst=sgpr(bHi), src0=sgpr(bHi), src1=peerGroups,
+                           comment="NG = min(W-1, count, A2APeerGroups)"))
+        module.add(SAddU32(dst=sgpr(acc), src0=sgpr("A2ABlockCount"), src1=sgpr(bHi),
+                           comment="count + NG"))
+        module.add(SSubU32(dst=sgpr(acc), src0=sgpr(acc), src1=1, comment="count + NG - 1"))
+        module.add(scalarUInt24DivideAndRemainder(qReg=acc, dReg=acc, divReg=bHi, rReg=-1,
+            tmpVgprRes=vgprRes, wavewidth=ww, doRemainder=False,
+            comment="GK = ceil(count / NG)"))
+      module.add(SMulI32(dst=sgpr("A2AShardCounter"), src0=sgpr(bHi), src1=sgpr(acc),
+                         comment="NG * GK"))
+      module.add(SSubU32(dst=sgpr("A2AShardCounter"), src0=sgpr("A2AShardCounter"),
+                         src1=sgpr("A2ABlockCount"), comment="s = NG * GK - count"))
+      module.add(SSubU32(dst=sgpr(bHi), src0=sgpr(bHi), src1=sgpr("A2AShardCounter"),
+                         comment="a = NG - s: the groups of GK blocks"))
+      module.add(SMulI32(dst=sgpr("A2AShardIdx"), src0=sgpr(bHi), src1=sgpr(acc),
+                         comment="t = a * GK"))
+      module.add(SSubU32(dst=sgpr("A2AShardCounter"), src0=sgpr("WorkGroup1"),
+                         src1=sgpr("A2ABlockLo"), comment="b - bLo"))
+      module.add(SCmpGeU32(src0=sgpr("A2AShardCounter"), src1=sgpr("A2AShardIdx"),
+                           comment="b - bLo >= t: in a group of GK - 1"))
+      module.add(SCSelectB32(dst=sgpr(bHi), src0=sgpr(bHi), src1=0, comment="base = a or 0"))
+      module.add(SSubBU32(dst=sgpr(acc), src0=sgpr(acc), src1=0, comment="d = GK or GK - 1"))
+      module.add(SSubU32(dst=sgpr("A2AShardCounter"), src0=sgpr("A2AShardCounter"),
+                         src1=sgpr(bHi), comment="b - bLo - base"))
+      module.add(scalarUInt24DivideAndRemainder(qReg="A2AShardIdx", dReg="A2AShardCounter",
+          divReg=acc, rReg=-1, tmpVgprRes=vgprRes, wavewidth=ww, doRemainder=False,
+          comment="G = (b - bLo - base) / d"))
+      module.add(SMulI32(dst=sgpr(acc), src0=sgpr("A2AShardIdx"), src1=sgpr(acc), comment="G * d"))
+      module.add(SAddU32(dst=sgpr(acc), src0=sgpr(acc), src1=sgpr(bHi), comment="G * d + base"))
+      module.add(SAddU32(dst=sgpr("A2AShardCounter"), src0=sgpr(acc), src1=sgpr("A2ABlockLo"),
+                         comment="gLo = bLo + G * d + base"))
+      module.add(SAddU32(dst=sgpr("A2AShardIdx"), src0=sgpr("A2AShardIdx"), src1=1,
+                         comment="first gathered segment = G + 1"))
+
     self.vgprPool.checkIn(tmpVgpr)
     self.sgprPool.checkIn(bHi)
     self.sgprPool.checkIn(acc)
@@ -9791,23 +9867,12 @@ class KernelWriterAssembly(KernelWriter):
 
     # A2AFlagRow aliases A2ABlockCount from here on.
     module.add(RegSet("s", "sgprA2AFlagRow", self.sgprs["A2ABlockCount"]))
-    tmpVgpr = self.vgprPool.checkOutAligned(4, 2, tag="a2aBatchSpan_flagRow")
-    with self.allocTmpSgpr(2, tag="a2aBatchSpan_flagRow") as tmpSgprInfo:
+    with self.allocTmpSgpr(1, tag="a2aBatchSpan_flagRow") as tmpSgprInfo:
       wm1 = tmpSgprInfo.idx
-      off = tmpSgprInfo.idx + 1
       module.add(SSubU32(dst=sgpr(wm1), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
       module.add(SMaxU32(dst=sgpr(wm1), src0=sgpr(wm1), src1=1, comment="at least 1"))
-      module.add(SSubU32(dst=sgpr(off), src0=sgpr("WorkGroup1"), src1=sgpr("A2ABlockLo"),
-                         comment="b - bLo"))
-      module.add(scalarUInt24DivideAndRemainder(
-          qReg=-1, dReg=off, divReg=wm1, rReg="A2AFlagRow",
-          tmpVgprRes=ContinuousRegister(idx=tmpVgpr, size=4), wavewidth=ww,
-          doRemainder=True, doQuotient=False, comment="(b - bLo) % (W-1)"))
-      module.add(SAddU32(dst=sgpr("A2AFlagRow"), src0=sgpr("A2AFlagRow"), src1=sgpr("A2ABlockLo"),
-                         comment="bLast = the last block placed in b's group"))
-      module.add(SMulI32(dst=sgpr("A2AFlagRow"), src0=sgpr("A2AFlagRow"), src1=sgpr(wm1),
-                         comment="flag row = bLast * (W-1)"))
-    self.vgprPool.checkIn(tmpVgpr)
+      module.add(SMulI32(dst=sgpr("A2AFlagRow"), src0=sgpr("A2AShardCounter"), src1=sgpr(wm1),
+                         comment="flag row = gLo * (W-1)"))
     return module
 
   def a2aFlagBlockBytes(self, kernel, dst, wSgpr):
@@ -10009,7 +10074,9 @@ class KernelWriterAssembly(KernelWriter):
     Runs only on an elected wave. Each lane but the last builds and stores one
     block's COPY; the last lane stores the group's ATOMIC with the final pass.
 
-    The blocks placed are [loSgpr, loSgpr + A2ABlockCount).
+    The blocks placed are [loSgpr, loSgpr + A2ABlockCount), in the peer groups of
+    a2aBatchSpan; queue i places groups i, i-1, ... wrapping at W-1 and skipping the
+    empty ones, each from its top block down.
 
     Both loops are do-while with no top-of-loop test; they require W >= 2 and
     A2ABlockCount >= 1.
@@ -10030,12 +10097,11 @@ class KernelWriterAssembly(KernelWriter):
 
     gLoop = Label(self.labels.getNameInc("a2a_group_loop"),
                   "blocks this queue feeds to one consumption round")
-    gNext = Label(self.labels.getNameInc("a2a_group_next"), "advance to the next group")
 
     vQBuf   = self.vgprPool.checkOutAligned(2, 2, tag="a2aEnq_queueBuf")
     vSrc0   = self.vgprPool.checkOutAligned(2, 2, tag="a2aEnq_src0")
     vDst0   = self.vgprPool.checkOutAligned(2, 2, tag="a2aEnq_dst0")
-    vGStart = self.vgprPool.checkOut(1, tag="a2aEnq_groupStart")
+    vGK     = self.vgprPool.checkOut(1, tag="a2aEnq_groupWidth")
 
     size    = self.sgprPool.checkOut(1, tag="a2aEnq_size", preventOverflow=False)
     srank   = self.sgprPool.checkOut(1, tag="a2aEnq_srank", preventOverflow=False)
@@ -10058,48 +10124,61 @@ class KernelWriterAssembly(KernelWriter):
     module.add(SCSelectB32(dst=sgpr(srank), src0=sgpr(peerGrp), src1=sgpr(srank),
                            comment="wrap s once at W"))
 
-    # Group starts are the batch's top W-1 blocks; queue i takes the one == i mod (W-1).
+    peerGroups = kernel["A2APeerGroups"]
     tmpVgpr = self.vgprPool.checkOutAligned(4, 2, tag="a2aEnq_groupSeed")
-    with self.allocTmpSgpr(3, tag="a2aEnq_groupSeedSgpr") as tmpSgprInfo:
-      wm1  = tmpSgprInfo.idx
-      bTop = tmpSgprInfo.idx + 1
-      gRes = tmpSgprInfo.idx + 2
-      module.add(SSubU32(dst=sgpr(wm1), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
-      module.add(SAddU32(dst=sgpr(bTop), src0=sgpr(loSgpr), src1=sgpr("A2ABlockCount"),
-                         comment="bHi"))
-      module.add(SSubU32(dst=sgpr(bTop), src0=sgpr(bTop), src1=1, comment="bHi - 1"))
-      module.add(scalarUInt24DivideAndRemainder(
-          qReg=-1, dReg=bTop, divReg=wm1, rReg=gRes,
-          tmpVgprRes=ContinuousRegister(idx=tmpVgpr, size=4),
-          wavewidth=kernel["WavefrontSize"], doRemainder=True, doQuotient=False,
-          comment="(bHi-1) % (W-1)"))
-      module.add(SSubU32(dst=sgpr(gRes), src0=sgpr(bTop), src1=sgpr(gRes),
-                         comment="queue 0's group start, == 0 mod (W-1)"))
-      module.add(SAddU32(dst=sgpr(gRes), src0=sgpr(gRes), src1=sgpr(qSgpr),
-                         comment="queue i's group start = queue 0's + i"))
-      module.add(SSubU32(dst=sgpr(wm1), src0=sgpr(gRes), src1=sgpr(wm1),
-                         comment="group start wrapped down by W-1"))
-      module.add(SCmpGtI32(src0=sgpr(gRes), src1=sgpr(bTop), comment="above the top block?"))
-      module.add(SCSelectB32(dst=sgpr(gRes), src0=sgpr(wm1), src1=sgpr(gRes),
-                             comment="wrap the group start"))
-      module.add(VMovB32(dst=vgpr(vGStart), src=sgpr(gRes), comment="group start -> packet state"))
+    with self.allocTmpSgpr(2, tag="a2aEnq_groupSeedSgpr") as tmpSgprInfo:
+      wm1 = tmpSgprInfo.idx
+      gk  = tmpSgprInfo.idx + 1
+      if peerGroups == 0:
+        module.add(SSubU32(dst=sgpr(wm1), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
+        module.add(SAddU32(dst=sgpr(gk), src0=sgpr("A2ABlockCount"), src1=sgpr(wm1),
+                           comment="count + W-1"))
+        module.add(SSubU32(dst=sgpr(gk), src0=sgpr(gk), src1=1, comment="count + W-2"))
+        module.add(scalarUInt24DivideAndRemainder(
+            qReg=gk, dReg=gk, divReg=wm1, rReg=-1,
+            tmpVgprRes=ContinuousRegister(idx=tmpVgpr, size=4),
+            wavewidth=kernel["WavefrontSize"], doRemainder=False,
+            comment="GK = ceil(count / (W-1))"))
+        module.add(SAddU32(dst=sgpr(wm1), src0=sgpr("A2ABlockCount"), src1=sgpr(gk),
+                           comment="count + GK"))
+        module.add(SSubU32(dst=sgpr(wm1), src0=sgpr(wm1), src1=1, comment="count + GK - 1"))
+        module.add(scalarUInt24DivideAndRemainder(
+            qReg=size, dReg=wm1, divReg=gk, rReg=-1,
+            tmpVgprRes=ContinuousRegister(idx=tmpVgpr, size=4),
+            wavewidth=kernel["WavefrontSize"], doRemainder=False,
+            comment="non-empty groups = ceil(count / GK)"))
+      elif peerGroups == 1:
+        gk = "A2ABlockCount"
+        module.add(SMovB32(dst=sgpr(size), src=1, comment="NG = 1"))
+      else:
+        module.add(SSubU32(dst=sgpr(wm1), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
+        module.add(SMinU32(dst=sgpr(size), src0=sgpr(wm1), src1=sgpr("A2ABlockCount"),
+                           comment="min(W-1, count)"))
+        module.add(SMinU32(dst=sgpr(size), src0=sgpr(size), src1=peerGroups,
+                           comment="NG = min(W-1, count, A2APeerGroups)"))
+        module.add(SAddU32(dst=sgpr(gk), src0=sgpr("A2ABlockCount"), src1=sgpr(size),
+                           comment="count + NG"))
+        module.add(SSubU32(dst=sgpr(gk), src0=sgpr(gk), src1=1, comment="count + NG - 1"))
+        module.add(scalarUInt24DivideAndRemainder(
+            qReg=gk, dReg=gk, divReg=size, rReg=-1,
+            tmpVgprRes=ContinuousRegister(idx=tmpVgpr, size=4),
+            wavewidth=kernel["WavefrontSize"], doRemainder=False,
+            comment="GK = ceil(count / NG)"))
+      module.add(SMulI32(dst=sgpr(peerGrp), src0=sgpr(srank), src1=PEER_GROUP_BYTES,
+                         comment="peer group offset = s * %u" % PEER_GROUP_BYTES))
+      module.add(SLShiftLeftB32(dst=sgpr(curOff), shiftHex=int(log2(CURSOR_PAIR_BYTES)),
+                                src=sgpr(srank),
+                                comment="cursor pair offset = s * %u" % CURSOR_PAIR_BYTES))
+      module.add(VMovB32(dst=vgpr(vGK), src=sgpr(gk), comment="GK -> packet state"))
+      module.add(VWritelaneB32(dst=vgpr(vGK), src0=sgpr(size), src1=1, comment="NG -> lane 1"))
     self.vgprPool.checkIn(tmpVgpr)
-
-    module.add(SMulI32(dst=sgpr(peerGrp), src0=sgpr(srank), src1=PEER_GROUP_BYTES,
-                       comment="peer group offset = s * %u" % PEER_GROUP_BYTES))
-    module.add(SLShiftLeftB32(dst=sgpr(curOff), shiftHex=int(log2(CURSOR_PAIR_BYTES)),
-                              src=sgpr(srank),
-                              comment="cursor pair offset = s * %u" % CURSOR_PAIR_BYTES))
     ring.emitSeedCursorsAndCache(module, self, peerGrp, "FusedCounterPtr", curOff, cached)
-    module.add(SSubU32(dst=sgpr(size), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
-    module.add(SMinU32(dst=sgpr(size), src0=sgpr(size), src1=sgpr("A2ABlockCount"),
-                       comment="non-empty groups = min(W-1, count)"))
     module.add(SMulI32(dst=sgpr(size), src0=sgpr(size), src1=ATOMIC_PACKET_DWORDS * 4,
                        comment="one ATOMIC per group"))
     module.add(SMulI32(dst=sgpr(pad), src0=sgpr("A2ABlockCount"), src1=COPY_PACKET_DWORDS * 4,
                        comment="one COPY per block"))
     module.add(SAddU32(dst=sgpr(size), src0=sgpr(size), src1=sgpr(pad),
-                       comment="reservation = count COPYs + min(W-1, count) ATOMICs"))
+                       comment="reservation = count COPYs + NG ATOMICs"))
     if subRounds > 1:
       module.add(SLShiftLeftB32(dst=sgpr(size), shiftHex=log2(subRounds), src=sgpr(size),
                                 comment="one pass per sub-round"))
@@ -10158,10 +10237,8 @@ class KernelWriterAssembly(KernelWriter):
     vLaneOff  = self.vgprPool.checkOut(1, tag="a2aEnq_laneOff")
     vPkt      = self.vgprPool.checkOutAligned(16, 4, tag="a2aEnq_packet")
     module.add(VAndB32(dst=vgpr(vLane), src0=ww - 1, src1=vgpr("Serial"), comment="lane id"))
-    module.add(VMulU32U24(dst=vgpr(vLaneStep), src0=sgpr("A2AW"), src1=vgpr(vLane),
-                          comment="lane * W"))
-    module.add(VSubU32(dst=vgpr(vLaneStep), src0=vgpr(vLaneStep), src1=vgpr(vLane),
-                       comment="lane * (W-1): the lane's block below the pass's first"))
+    module.add(VMovB32(dst=vgpr(vLaneStep), src=vgpr(vLane),
+                       comment="the lane's block below the pass's first"))
     module.add(VMulU32U24(dst=vgpr(vLaneOff), src0=copyBytes, src1=vgpr(vLane),
                           comment="the lane's COPY offset"))
     vTmp = self.vgprPool.checkOut(2, tag="a2aEnq_pitchSlice")
@@ -10194,7 +10271,7 @@ class KernelWriterAssembly(KernelWriter):
     pLeft = self.sgprPool.checkOut(1, tag="a2aEnq_pLeft", preventOverflow=False)
     row   = self.sgprPool.checkOut(1, tag="a2aEnq_row", preventOverflow=False)
     nBlk  = self.sgprPool.checkOut(1, tag="a2aEnq_groupBlocks", preventOverflow=False)
-    bLast = self.sgprPool.checkOut(1, tag="a2aEnq_groupLast", preventOverflow=False)
+    gk    = self.sgprPool.checkOut(1, tag="a2aEnq_groupWidth", preventOverflow=False)
     rowC  = self.sgprPool.checkOut(1, tag="a2aEnq_passRow", preventOverflow=False)
     nLeft = self.sgprPool.checkOut(1, tag="a2aEnq_passLeft", preventOverflow=False)
     vRow  = self.vgprPool.checkOut(1, tag="a2aEnq_row")
@@ -10205,42 +10282,53 @@ class KernelWriterAssembly(KernelWriter):
 
     module.add(SMovB32(dst=sgpr(pLeft), src=sgpr("A2ABlockCount"),
                        comment="blocks left on this queue"))
-    module.add(VReadfirstlaneB32(dst=sgpr(row), src=vgpr(vGStart),
-                                 comment="first block of this group"))
+    module.add(VReadlaneB32(dst=sgpr(gk), src0=vgpr(vGK), src1=0, comment="GK"))
+    module.add(VReadlaneB32(dst=sgpr(nBlk), src0=vgpr(vGK), src1=1, comment="NG"))
+    module.add(SAddU32(dst=sgpr(row), src0=sgpr(qSgpr), src1=1, comment="i + 1"))
+    module.add(SMinU32(dst=sgpr(row), src0=sgpr(row), src1=sgpr(nBlk),
+                       comment="g = min(i + 1, NG): the group above this queue's first"))
+    module.add(SMulI32(dst=sgpr(rowC), src0=sgpr(nBlk), src1=sgpr(gk), comment="NG * GK"))
+    module.add(SSubU32(dst=sgpr(rowC), src0=sgpr(rowC), src1=sgpr("A2ABlockCount"),
+                       comment="s = NG * GK - count"))
+    module.add(SSubU32(dst=sgpr(nBlk), src0=sgpr(nBlk), src1=sgpr(rowC),
+                       comment="a = NG - s: the groups of GK blocks"))
+    module.add(SMulI32(dst=sgpr(rowC), src0=sgpr(nBlk), src1=sgpr(gk), comment="a * GK"))
+    module.add(SAddU32(dst=sgpr(rowC), src0=sgpr(rowC), src1=sgpr(loSgpr),
+                       comment="first block of group a"))
+    module.add(VWritelaneB32(dst=vgpr(vGK), src0=sgpr(rowC), src1=1,
+                             comment="first block of group a -> lane 1"))
+    module.add(SSubU32(dst=sgpr(nBlk), src0=sgpr(row), src1=sgpr(nBlk), comment="g - a"))
+    module.add(SMaxI32(dst=sgpr(nBlk), src0=sgpr(nBlk), src1=0, comment="max(g - a, 0)"))
+    module.add(SMulI32(dst=sgpr(row), src0=sgpr(row), src1=sgpr(gk), comment="g * GK"))
+    module.add(SSubU32(dst=sgpr(row), src0=sgpr(row), src1=sgpr(nBlk),
+                       comment="g * GK - max(g - a, 0)"))
+    module.add(SAddU32(dst=sgpr(row), src0=sgpr(row), src1=sgpr(loSgpr),
+                       comment="first block of group g"))
 
     module.add(gLoop)
-    module.add(SCmpLtI32(src0=sgpr(row), src1=sgpr(loSgpr),
-                         comment="group start below the batch?"))
-    module.add(SCBranchSCC1(labelName=gNext.getLabelName(), comment="empty group"))
-
-    tmpVgpr = self.vgprPool.checkOutAligned(4, 2, tag="a2aEnq_groupSize")
-    with self.allocTmpSgpr(2, tag="a2aEnq_groupSizeSgpr") as tmpSgprInfo:
-      wm1 = tmpSgprInfo.idx
-      dif = tmpSgprInfo.idx + 1
-      module.add(SSubU32(dst=sgpr(wm1), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
-      module.add(SSubU32(dst=sgpr(dif), src0=sgpr(row), src1=sgpr(loSgpr),
-                         comment="group start - bLo"))
-      module.add(scalarUInt24DivideAndRemainder(
-          qReg=nBlk, dReg=dif, divReg=wm1, rReg=bLast,
-          tmpVgprRes=ContinuousRegister(idx=tmpVgpr, size=4), wavewidth=ww,
-          doRemainder=True, doQuotient=True, comment="(group start - bLo) / (W-1)"))
-    self.vgprPool.checkIn(tmpVgpr)
-    module.add(SAddU32(dst=sgpr(nBlk), src0=sgpr(nBlk), src1=1, comment="blocks in this group"))
-    module.add(SAddU32(dst=sgpr(bLast), src0=sgpr(bLast), src1=sgpr(loSgpr),
-                       comment="the group's last block"))
+    module.add(SAddU32(dst=sgpr(nBlk), src0=sgpr(loSgpr), src1=sgpr("A2ABlockCount"),
+                       comment="bHi"))
+    module.add(SCmpEQU32(src0=sgpr(row), src1=sgpr(loSgpr), comment="after group 0?"))
+    module.add(SCSelectB32(dst=sgpr(row), src0=sgpr(nBlk), src1=sgpr(row),
+                           comment="end of this group, wrapping to the batch's top"))
+    module.add(VReadlaneB32(dst=sgpr(nBlk), src0=vgpr(vGK), src1=1, comment="first block of group a"))
+    module.add(SCmpGtU32(src0=sgpr(row), src1=sgpr(nBlk), comment="a group of GK - 1?"))
+    module.add(SSubBU32(dst=sgpr(nBlk), src0=sgpr(gk), src1=0, comment="blocks in this group"))
+    module.add(SSubU32(dst=sgpr(row), src0=sgpr(row), src1=sgpr(nBlk),
+                       comment="first block of this group"))
 
     for h in range(subRounds):
       with self.allocTmpSgpr(3, alignment=2, tag="a2aEnq_flag") as tmpSgprInfo:
         fFlag = tmpSgprInfo.idx
         fSlot = tmpSgprInfo.idx + 2
         module.add(SSubU32(dst=sgpr(fSlot), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
-        module.add(SMulI32(dst=sgpr(fSlot), src0=sgpr(bLast), src1=sgpr(fSlot),
-                           comment="bLast * (W-1)"))
+        module.add(SMulI32(dst=sgpr(fSlot), src0=sgpr(row), src1=sgpr(fSlot),
+                           comment="gLo * (W-1)"))
         module.add(SAddU32(dst=sgpr(fSlot), src0=sgpr(fSlot), src1=sgpr(qSgpr),
-                           comment="flag slot = bLast*(W-1) + i"))
+                           comment="flag slot = gLo*(W-1) + i"))
         if subRounds > 1:
           module.add(SLShiftLeftB32(dst=sgpr(fSlot), shiftHex=log2(subRounds), src=sgpr(fSlot),
-                                    comment="(bLast*(W-1) + i) * S"))
+                                    comment="(gLo*(W-1) + i) * S"))
           if h > 0:
             module.add(SAddU32(dst=sgpr(fSlot), src0=sgpr(fSlot), src1=h, comment="+ sub-round"))
         module.add(SLShiftLeftB32(dst=sgpr(fSlot), shiftHex=2, src=sgpr(fSlot),
@@ -10248,20 +10336,23 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SAddU32(dst=sgpr(fSlot), src0=sgpr(fSlot), src1=FUSED_A2A_A2AGEMM_FLAG_OFFSET,
                            comment="past the cursor region"))
         module.add(SAddU32(dst=sgpr(fFlag), src0=sgpr("FusedCounterPtr"), src1=sgpr(fSlot),
-                           comment="&flag[bLast][i] lo"))
+                           comment="&flag[gLo][i] lo"))
         module.add(SAddCU32(dst=sgpr(fFlag + 1), src0=sgpr("FusedCounterPtr+1"), src1=0,
-                            comment="&flag[bLast][i] hi (carry)"))
+                            comment="&flag[gLo][i] hi (carry)"))
         pkt.emitSignalAddressV(module, vPkt, fFlag, ww - 1)
 
       module.addComment1("A2A: the group's COPYs, one block per lane, then its ATOMIC")
       cLoop = Label(self.labels.getNameInc("a2a_copy_loop"), "up to one block per lane")
-      module.add(SMovB32(dst=sgpr(rowC), src=sgpr(row), comment="first block of this pass"))
+      module.add(SAddU32(dst=sgpr(rowC), src0=sgpr(row), src1=sgpr(nBlk),
+                         comment="group start + blocks in it"))
+      module.add(SSubU32(dst=sgpr(rowC), src0=sgpr(rowC), src1=1,
+                         comment="first block of this pass: the group's top"))
       module.add(SMovB32(dst=sgpr(nLeft), src=sgpr(nBlk), comment="blocks left in the group"))
       module.add(cLoop)
       module.add(VSubU32(dst=vgpr(vRow), src0=sgpr(rowC), src1=vgpr(vLaneStep),
                          comment="the lane's block"))
-      module.add(VCmpLeI32(dst=VCC(), src0=sgpr(loSgpr), src1=vgpr(vRow),
-                           comment="inside the batch?"))
+      module.add(VCmpLeI32(dst=VCC(), src0=sgpr(row), src1=vgpr(vRow),
+                           comment="inside the group?"))
       module.add(SMovB64(dst=EXEC(), src=VCC(), comment="lanes holding a block"))
       module.add(VMulU32U24(dst=vgpr(vTok), src0=mt, src1=vgpr(vRow),
                             comment="token row = b * MT_token"))
@@ -10311,10 +10402,7 @@ class KernelWriterAssembly(KernelWriter):
                            comment="pending += COPY bytes"))
         module.add(SAddCU32(dst=sgpr(pending + 1), src0=sgpr(pending + 1), src1=0,
                             comment="pending hi carry"))
-        module.add(SMulI32(dst=sgpr(t), src0=sgpr("A2AW"), src1=ww - 1,
-                           comment="W * COPY lanes"))
-        module.add(SSubU32(dst=sgpr(t), src0=sgpr(t), src1=ww - 1, comment="(W-1) * COPY lanes"))
-        module.add(SSubU32(dst=sgpr(rowC), src0=sgpr(rowC), src1=sgpr(t),
+        module.add(SSubU32(dst=sgpr(rowC), src0=sgpr(rowC), src1=ww - 1,
                            comment="first block of the next pass"))
       module.add(SCmpLgU32(src0=sgpr(nLeft), src1=0, comment="blocks left in the group?"))
       module.add(SCBranchSCC1(labelName=cLoop.getLabelName(), comment="next pass"))
@@ -10342,28 +10430,6 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SSubU32(dst=sgpr(pLeft), src0=sgpr(pLeft), src1=sgpr(nBlk),
                            comment="group placed"))
 
-    module.add(gNext)
-    with self.allocTmpSgpr(3, tag="a2aEnq_groupWrap") as tmpSgprInfo:
-      g  = tmpSgprInfo.idx
-      lo = tmpSgprInfo.idx + 1
-      up = tmpSgprInfo.idx + 2
-      module.add(VReadfirstlaneB32(dst=sgpr(g), src=vgpr(vGStart), comment="this group's start"))
-      module.add(SSubU32(dst=sgpr(g), src0=sgpr(g), src1=1,
-                         comment="next group starts one block lower"))
-      module.add(SAddU32(dst=sgpr(lo), src0=sgpr(loSgpr), src1=sgpr("A2ABlockCount"),
-                         comment="bHi"))
-      module.add(SSubU32(dst=sgpr(lo), src0=sgpr(lo), src1=sgpr("A2AW"),
-                         comment="bHi - W"))
-      module.add(SAddU32(dst=sgpr(lo), src0=sgpr(lo), src1=1, comment="bHi - (W-1)"))
-      module.add(SSubU32(dst=sgpr(up), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
-      module.add(SAddU32(dst=sgpr(up), src0=sgpr(g), src1=sgpr(up),
-                         comment="group start wrapped up by W-1"))
-      module.add(SCmpLtI32(src0=sgpr(g), src1=sgpr(lo),
-                           comment="below the batch's top W-1 blocks?"))
-      module.add(SCSelectB32(dst=sgpr(g), src0=sgpr(up), src1=sgpr(g),
-                             comment="wrap the group start"))
-      module.add(VMovB32(dst=vgpr(vGStart), src=sgpr(g), comment="group start -> VGPR"))
-      module.add(SMovB32(dst=sgpr(row), src=sgpr(g), comment="first block of the next group"))
     module.add(SCmpLgU32(src0=sgpr(pLeft), src1=0, comment="more blocks on this queue?"))
     module.add(SCBranchSCC1(labelName=gLoop.getLabelName(), comment="next group"))
 
@@ -10376,24 +10442,13 @@ class KernelWriterAssembly(KernelWriter):
                           turnAtOrPast=True)
     self.sgprPool.checkIn(curOff)
 
-    for reg in (nLeft, rowC, bLast, nBlk, row, pending, cur, pLeft, peerGrp, srank):
+    for reg in (nLeft, rowC, gk, nBlk, row, pending, cur, pLeft, peerGrp, srank):
       self.sgprPool.checkIn(reg)
     if subRounds > 1:
       self.vgprPool.checkIn(vCol)
     for reg in (vAddr, vOff, vT, vTok, vRow, vPkt, vLaneOff, vRectX, vLaneStep, vLane,
-                vGStart, vDst0, vSrc0, vQBuf):
+                vGK, vDst0, vSrc0, vQBuf):
       self.vgprPool.checkIn(reg)
-    return module
-
-  def closeA2AShardLoop(self, kernel):
-    module = Module("closeA2AShardLoop")
-    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm":
-      return module
-    module.add(SSubU32(dst=sgpr("A2AShardCounter"), src0=sgpr("A2AShardCounter"), src1=1,
-                       comment="dec shard counter"))
-    module.add(SCmpEQI32(src0=sgpr("A2AShardCounter"), src1=0, comment="shard counter==0"))
-    module.add(SCBranchSCC0(labelName=self.a2aShardLoopLabel().getLabelName(),
-                            comment="restart shard loop"))
     return module
 
   def a2aExitTally(self, kernel):
@@ -10415,7 +10470,7 @@ class KernelWriterAssembly(KernelWriter):
     pubLbl  = Label(self.labels.getNameInc("a2a_publish_done"), "")
     nextLbl = Label(self.labels.getNameInc("a2a_publish_next"), "")
 
-    # The shard loop is over; its registers carry the drain state from here on.
+    # Past the last segment switch; its registers carry the drain state from here on.
     module.add(RegSet("s", "sgprA2ADrainArmed",  self.sgprs["A2AShardIdx"]))
     module.add(RegSet("s", "sgprA2ADrainMyRank", self.sgprs["A2AShardCounter"]))
 
@@ -10563,44 +10618,215 @@ class KernelWriterAssembly(KernelWriter):
     module.add(endLbl)
     return module
 
-  def a2aWaitFlag(self, kernel):
-    """Spin until the next shard's segment has landed in gathered.
+  def a2aSwitchSegment(self, kernel, tPA, tPB, stepBack):
+    """Point the global reads at the next segment and wait until it has landed.
 
-    Polls flag[bLast][A2AShardIdx - 1], bLast being the last block placed in
-    b's group; must be emitted before A2AShardIdx advances.
+    Emitted where the current segment's last read is issued and another segment
+    follows. SrdA/SrdB go to the next segment's start, one GlobalReadIncs (DepthU
+    under UseSubtileImpl) back when stepBack, and LoopCounterL gains its iterations.
+    The flag polled is flag[gLo][A2AShardIdx - 1], gLo being the first block of b's
+    group and the last one placed.
+    Lane 0 of Serial carries the poll and is restored; no other VGPR is touched.
     """
-    module = Module("a2aWaitFlag")
-    spin   = Label("A2AWaitFlag", "")
-
-    vOff = self.vgprPool.checkOut(1, tag="a2aWaitFlag_offset")
-    vVal = self.vgprPool.checkOut(1, tag="a2aWaitFlag_value")
+    module    = Module("a2aSwitchSegment")
+    layout    = fusedA2AKernArgLayout()
+    base      = self.states.fusedA2AKernArgBase
     subRounds = kernel["A2ASubRounds"]
-    with self.allocTmpSgpr(1 if subRounds == 1 else 2, tag="a2aWaitFlag_slot") as tmpSgprInfo:
-      s = tmpSgprInfo.idx
-      module.add(SAddU32(dst=sgpr(s), src0=sgpr("A2AFlagRow"), src1=sgpr("A2AShardIdx"),
-                         comment="flag slot = flag row + segment"))
-      module.add(SSubU32(dst=sgpr(s), src0=sgpr(s), src1=1, comment="i = segment - 1"))
-      if subRounds > 1:
-        module.add(SLShiftLeftB32(dst=sgpr(s), shiftHex=log2(subRounds), src=sgpr(s),
-                                  comment="slot * S"))
-        module.add(self.a2aSubRoundIdx(kernel, s + 1))
-        module.add(SAddU32(dst=sgpr(s), src0=sgpr(s), src1=sgpr(s + 1), comment="+ sub-round"))
-      module.add(SLShiftLeftB32(dst=sgpr(s), shiftHex=2, src=sgpr(s),
-                                comment="flag slot byte offset"))
-      module.add(VMovB32(dst=vgpr(vOff), src=sgpr(s), comment="poll offset"))
+    depthU    = kernel["DepthU"]
+    loopCounter = self.loopCounter(kernel, self.states.unrollIdx)
+    pollLabel   = Label(self.labels.getNameInc("A2AWaitFlag"), "")
+    readyLabel  = Label(self.labels.getNameInc("A2AFlagReady"), "")
 
-    module.add(spin)
-    module.add(GlobalLoadB32(dst=vgpr(vVal), vaddr=vgpr(vOff),
-        saddr=sgpr("FusedCounterPtr", 2),
-        modifier=GLOBALModifiers(offset=FUSED_A2A_A2AGEMM_FLAG_OFFSET, glc=True, slc=True,
-                                 scope=CacheScope.SCOPE_NONE, isStore=False),
-        comment="poll flag[b][i] at system scope"))
-    module.add(SWaitCnt(vlcnt=0, comment="wait the flag poll"))
-    module.add(VCmpLtU32(VCC(), vgpr(vVal), 1, comment="flag < 1?"))
-    module.add(SCBranchVCCNZ(labelName=spin.getLabelName(), comment="segment short -> poll again"))
-    self.vgprPool.checkIn(vVal)
-    self.vgprPool.checkIn(vOff)
+    with self.allocTmpSgpr(8, alignment=2, tag="a2aSwitchSegment") as tmpSgprInfo:
+      prod   = tmpSgprInfo.idx
+      iters  = prod + 2
+      flag   = prod + 3
+      slot   = prod + 4
+      rank   = prod + 5
+      h      = prod + 6
+      serial = prod + 7
+      module.add(SAddU32(dst=sgpr(slot), src0=sgpr("A2AFlagRow"), src1=sgpr("A2AShardIdx"),
+                         comment="flag slot = flag row + segment"))
+      module.add(SSubU32(dst=sgpr(slot), src0=sgpr(slot), src1=1, comment="i = segment - 1"))
+      if subRounds > 1:
+        module.add(self.a2aSubRoundIdx(kernel, h))
+        module.add(SLShiftLeftB32(dst=sgpr(slot), shiftHex=log2(subRounds), src=sgpr(slot),
+                                  comment="slot * S"))
+        module.add(SAddU32(dst=sgpr(slot), src0=sgpr(slot), src1=sgpr(h), comment="+ sub-round"))
+      module.add(SLShiftLeftB32(dst=sgpr(slot), shiftHex=2, src=sgpr(slot),
+                                comment="flag slot byte offset"))
+      def pollFlag():
+        poll = Module("a2aPollFlag")
+        poll.add(VMovB32(dst=vgpr("Serial"), src=sgpr(slot), comment="poll offset"))
+        poll.add(GlobalLoadB32(dst=vgpr("Serial"), vaddr=vgpr("Serial"),
+            saddr=sgpr("FusedCounterPtr", 2),
+            modifier=GLOBALModifiers(offset=FUSED_A2A_A2AGEMM_FLAG_OFFSET, glc=True, slc=True,
+                                     scope=CacheScope.SCOPE_NONE, isStore=False),
+            comment="poll flag[b][i] at system scope"))
+        return poll
+      module.add(SMovB64(dst=EXEC(), src=1, comment="lane 0 polls"))
+      module.add(VReadfirstlaneB32(dst=sgpr(serial), src=vgpr("Serial"), comment="save Serial lane 0"))
+      module.add(pollFlag())
+      module.add(self.argLoader.loadKernArg(rank, "KernArgAddress",
+                                            sgprOffset=hex(base + layout["FusedMyRank"]), dword=1))
+
+      if not kernel["UseSubtileImpl"]:
+        module.addComment0("iterations of the segment being left")
+        module.add(scalarStaticDivideAndRemainder(qReg=iters, rReg=-1, dReg="A2AKLocal", divisor=depthU,
+                                                  tmpSgprRes=ContinuousRegister(prod, 2), doRemainder=False))
+        for tP in (tPA, tPB):
+          tc  = tP["tensorChar"]
+          inc = self.globalReadIncsOperand(tc, self.states.unrollIdx)
+          if self.states.use64bShadowLimit:
+            module.add(SMulHIU32(dst=sgpr(prod + 1), src0=sgpr(iters), src1=inc,
+                                 comment="bytes the %s reads advanced over it" % tc))
+            module.add(SMulI32(dst=sgpr(prod), src0=sgpr(iters), src1=inc))
+            module.add(SAddU32(dst=sgpr("ShadowLimit%s+0" % tc), src0=sgpr("ShadowLimit%s+0" % tc),
+                               src1=sgpr(prod), comment="limit as at the next segment's start"))
+            module.add(SAddCU32(dst=sgpr("ShadowLimit%s+1" % tc), src0=sgpr("ShadowLimit%s+1" % tc),
+                                src1=sgpr(prod + 1)))
+          else:
+            module.add(SMulI32(dst=sgpr(prod), src0=sgpr(iters), src1=inc,
+                               comment="bytes the %s reads advanced over it" % tc))
+            module.add(SAddU32(dst=sgpr("Srd%s+2" % tc), src0=sgpr("Srd%s+2" % tc), src1=sgpr(prod),
+                               comment="limit as at the next segment's start"))
+
+      if subRounds > 1:
+        first = prod
+        w     = prod + 1
+        module.add(SSubU32(dst=sgpr(first), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
+        module.add(SLShiftLeftB32(dst=sgpr(first), shiftHex=log2(subRounds), src=sgpr(first),
+                                  comment="(W-1) * S"))
+        module.add(SAddU32(dst=sgpr(first), src0=sgpr(first), src1=1,
+                           comment="segments left during the local segment"))
+        module.add(SLShiftRightB32(dst=sgpr(w), shiftHex=log2(subRounds), src=sgpr("A2AKLocal"),
+                                   comment="k_local / S"))
+        module.add(SCmpEQU32(src0=sgpr("A2AShardCounter"), src1=sgpr(first),
+                             comment="leaving the local segment?"))
+        module.add(SCSelectB32(dst=sgpr("A2AKLocal"), src0=sgpr(w), src1=sgpr("A2AKLocal"),
+                               comment="peer sub-segments cover k_local / S"))
+
+      # B is indexed by the gathered segment, A by the feature shard.
+      shiftsB = [("A2AShardIdx", None)] + ([(h, True)] if subRounds > 1 else [])
+      module.add(self.a2aSegmentSrd(kernel, tPB, shiftsB, stepBack))
+      module.addComment0("iterations of the next segment")
+      module.add(scalarStaticDivideAndRemainder(qReg=iters, rReg=-1, dReg="A2AKLocal", divisor=depthU,
+                                                tmpSgprRes=ContinuousRegister(prod, 2), doRemainder=False))
+      module.add(SAddU32(dst=loopCounter, src0=loopCounter, src1=sgpr(iters),
+                         comment="count them into LoopCounterL"))
+
+      module.add(SWaitCnt(kmcnt=0, comment="wait FusedMyRank"))
+      module.add(SAddU32(dst=sgpr("A2AFeatIdx"), src0=sgpr(rank), src1=sgpr("A2AShardIdx"),
+                         comment="feature shard = myRank + gathered segment"))
+      module.add(SSubU32(dst=sgpr(rank), src0=sgpr("A2AFeatIdx"), src1=sgpr("A2AW"),
+                         comment="feature shard - W, underflowing while below W"))
+      module.add(SMinU32(dst=sgpr("A2AFeatIdx"), src0=sgpr("A2AFeatIdx"), src1=sgpr(rank),
+                         comment="wrap the feature shard at W"))
+      if subRounds > 1:
+        module.add(SLShiftLeftB32(dst=sgpr(rank), shiftHex=log2(subRounds),
+                                  src=sgpr("A2AFeatIdx"), comment="feature shard * S"))
+        module.add(SAddU32(dst=sgpr(rank), src0=sgpr(rank), src1=sgpr(h),
+                           comment="feature sub-shard"))
+        module.add(self.a2aSegmentSrd(kernel, tPA, [(rank, None)], stepBack))
+      else:
+        module.add(self.a2aSegmentSrd(kernel, tPA, [("A2AFeatIdx", None)], stepBack))
+
+      nxt = rank
+      module.add(SAddU32(dst=sgpr(nxt), src0=sgpr("A2AShardIdx"), src1=1,
+                         comment="next peer queue"))
+      module.add(SCmpLtU32(src0=sgpr(nxt), src1=sgpr("A2AW"), comment="segment < W?"))
+      module.add(SCSelectB32(dst=sgpr(nxt), src0=sgpr(nxt), src1=1,
+                             comment="wrap the gathered segment back to 1 at W"))
+      if subRounds > 1:
+        module.add(SCmpEQU32(src0=sgpr(h), src1=subRounds - 1, comment="last sub-round?"))
+        module.add(SCSelectB32(dst=sgpr("A2AShardIdx"), src0=sgpr(nxt), src1=sgpr("A2AShardIdx"),
+                               comment="step to the next segment after its last sub-round"))
+      else:
+        module.add(SMovB32(dst=sgpr("A2AShardIdx"), src=sgpr(nxt),
+                           comment="step to the next peer queue"))
+      module.add(SSubU32(dst=sgpr("A2AShardCounter"), src0=sgpr("A2AShardCounter"), src1=1,
+                         comment="segments left"))
+
+      module.add(SWaitCnt(vlcnt=0, comment="wait the flag poll"))
+      module.add(VReadfirstlaneB32(dst=sgpr(flag), src=vgpr("Serial"), comment="flag"))
+      module.add(SCmpGeU32(src0=sgpr(flag), src1=1, comment="segment landed?"))
+      module.add(SCBranchSCC1(labelName=readyLabel.getLabelName(), comment="yes"))
+      module.add(pollLabel)
+      module.add(SSleep(simm16=1, comment="back off between polls"))
+      module.add(pollFlag())
+      module.add(SWaitCnt(vlcnt=0, comment="wait the flag poll"))
+      module.add(VReadfirstlaneB32(dst=sgpr(flag), src=vgpr("Serial"), comment="flag"))
+      module.add(SCmpLtU32(src0=sgpr(flag), src1=1, comment="flag < 1?"))
+      module.add(SCBranchSCC1(labelName=pollLabel.getLabelName(), comment="segment short -> poll again"))
+      module.add(readyLabel)
+      module.add(VMovB32(dst=vgpr("Serial"), src=sgpr(serial), comment="restore Serial lane 0"))
+      module.add(SMovB64(dst=EXEC(), src=-1, comment="restore EXEC = full"))
     return module
+
+  def a2aSegmentSrd(self, kernel, tP, shifts, stepBack):
+    """Srd<tc> := the tile base plus `shifts` (a2aShiftSrd index, alongK), one
+    GlobalReadIncs (DepthU under UseSubtileImpl) back when stepBack; Srd<tc>+2 from
+    ShadowLimit<tc> if there is one."""
+    module = Module("a2aSegmentSrd")
+    tc     = tP["tensorChar"]
+    module.add(SMovB32(dst=sgpr("Srd%s+0" % tc), src=sgpr("A2ATileBase%s+0" % tc),
+                       comment="Srd%s base = tile base" % tc))
+    module.add(SMovB32(dst=sgpr("Srd%s+1" % tc), src=sgpr("A2ATileBase%s+1" % tc)))
+    for idx, alongK in shifts:
+      module.add(self.a2aShiftSrd(kernel, tP, idx, alongK))
+    if stepBack:
+      if kernel["UseSubtileImpl"]:
+        inc     = (self.states.a if tP["isA"] else self.states.b).tileInfo.depthUBytes
+        comment = "one DepthU back"
+      else:
+        inc     = self.globalReadIncsOperand(tc, self.states.unrollIdx)
+        comment = "one GlobalReadIncs back"
+      module.add(SSubU32(dst=sgpr("Srd%s+0" % tc), src0=sgpr("Srd%s+0" % tc), src1=inc,
+                         comment=comment))
+      module.add(SSubBU32(dst=sgpr("Srd%s+1" % tc), src0=sgpr("Srd%s+1" % tc), src1=0))
+    if self.states.use64bShadowLimit:
+      module.add(SCmpEQU32(src0=sgpr("ShadowLimit%s+1" % tc), src1=0, comment="are we within 2^32?"))
+      module.add(SCSelectB32(dst=sgpr("Srd%s+2" % tc), src0=sgpr("ShadowLimit%s+0" % tc),
+                             src1="BufferLimit", comment="Move shadow to real if we are within 2^32"))
+      module.add(self.shiftSrd(tc))
+    return module
+
+  def a2aNextSegment(self, kernel, tPA, tPB, stepBack, targetLabel):
+    """Unless this is the last segment, switch to the next one and branch to targetLabel."""
+    module = Module("a2aNextSegment")
+    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm":
+      return module
+    lastLabel = Label(self.labels.getNameInc("A2ALastSegment"), "")
+    module.add(SCmpEQU32(src0=sgpr("A2AShardCounter"), src1=1, comment="last segment?"))
+    module.add(SCBranchSCC1(labelName=lastLabel.getLabelName(), comment="nothing to switch to"))
+    module.add(self.a2aSwitchSegment(kernel, tPA, tPB, stepBack))
+    module.add(SBranch(labelName=targetLabel.getLabelName(), comment="read the next segment"))
+    module.add(lastLabel)
+    return module
+
+  def a2aPrefetchSegment(self, kernel, tPA, tPB, idxPgr, skipLabel):
+    """Before prefetch batch idxPgr: once the current segment's reads have all been issued,
+    switch to the next segment, or branch to skipLabel if this is the last one."""
+    module      = Module("a2aPrefetchSegment")
+    loopCounter = self.loopCounter(kernel, self.states.unrollIdx)
+    comment     = "PGR=%d but only %d loop" % (kernel["PrefetchGlobalRead"], idxPgr)
+    contLabel   = Label(self.labels.getNameInc("A2APrefetch%d" % idxPgr), "")
+    module.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment=comment))
+    module.add(SCBranchSCC0(labelName=contLabel.getLabelName(), comment="segment has reads left"))
+    module.add(SCmpEQU32(src0=sgpr("A2AShardCounter"), src1=1, comment="last segment?"))
+    if self.states.postLoopStoreInNll:
+      module.add(self.longBranchScc1(skipLabel, posNeg=1, comment=comment + " (long)"))
+    else:
+      module.add(SCBranchSCC1(labelName=skipLabel.getLabelName(), comment=comment))
+    module.add(self.a2aSwitchSegment(kernel, tPA, tPB, stepBack=False))
+    module.add(contLabel)
+    return module
+
+  def a2aSecondCopyLabel(self, kernel, nta=0, ntb=0):
+    """Start of the second unrolled-loop copy, entered by a segment switch at the first copy's exit."""
+    loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
+    strNtab  = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA%s_NTB%s" % (nta, ntb)
+    return Label(self.rapLabel("LoopCopy2%s%s" % (loopChar, strNtab)), "")
 
   def a2aSubRoundIdx(self, kernel, dstSgpr):
     """dstSgpr = sub-round of the round about to start, from the shard counter
@@ -10645,96 +10871,6 @@ class KernelWriterAssembly(KernelWriter):
                          src1=sgpr(s + 2), comment="Srd%s base += shard offset" % tc))
       module.add(SAddCU32(dst=sgpr("Srd%s+1" % tc), src0=sgpr("Srd%s+1" % tc),
                           src1=sgpr(s + 3)))
-    return module
-
-  def a2aTransitionPhase(self, kernel, tPA, tPB):
-    module = Module("a2aTransitionPhase")
-    if kernel["ProblemType"]["FusedA2A"] != "A2AGemm":
-      return module
-    module.addComment1("A2A_TRANSITION begin")
-    endLabel = Label("A2ATransitionEnd", "")
-    module.add(SCmpEQI32(src0=sgpr("A2AShardCounter"), src1=1, comment="last shard round"))
-    module.add(SCBranchSCC1(labelName=endLabel.getLabelName(),
-                            comment="skip the next round's setup"))
-    layout    = fusedA2AKernArgLayout()
-    base      = self.states.fusedA2AKernArgBase
-    subRounds = kernel["A2ASubRounds"]
-    if subRounds > 1:
-      with self.allocTmpSgpr(2, tag="a2aKLocalSwitch") as tmpSgprInfo:
-        w     = tmpSgprInfo.idx
-        first = tmpSgprInfo.idx + 1
-        module.add(SSubU32(dst=sgpr(first), src0=sgpr("A2AW"), src1=1, comment="W - 1"))
-        module.add(SLShiftLeftB32(dst=sgpr(first), shiftHex=log2(subRounds), src=sgpr(first),
-                                  comment="(W-1) * S"))
-        module.add(SAddU32(dst=sgpr(first), src0=sgpr(first), src1=1,
-                           comment="rounds left during the local round"))
-        module.add(SLShiftRightB32(dst=sgpr(w), shiftHex=log2(subRounds), src=sgpr("A2AKLocal"),
-                                   comment="k_local / S"))
-        module.add(SCmpEQU32(src0=sgpr("A2AShardCounter"), src1=sgpr(first),
-                             comment="leaving the local round?"))
-        module.add(SCSelectB32(dst=sgpr("A2AKLocal"), src0=sgpr(w), src1=sgpr("A2AKLocal"),
-                               comment="peer sub-rounds cover k_local / S"))
-    module.add(self.a2aWaitFlag(kernel))
-    with self.allocTmpSgpr(1, tag="a2aFeatWrap") as tmpSgprInfo:
-      rank = tmpSgprInfo.idx
-      module.add(self.argLoader.loadKernArg(rank, "KernArgAddress",
-          sgprOffset=hex(base + layout["FusedMyRank"]), dword=1))
-      module.add(SWaitCnt(kmcnt=0, comment="wait FusedMyRank"))
-      module.add(SAddU32(dst=sgpr("A2AFeatIdx"), src0=sgpr(rank), src1=sgpr("A2AShardIdx"),
-                         comment="feature shard = myRank + gathered segment"))
-      module.add(SSubU32(dst=sgpr(rank), src0=sgpr("A2AFeatIdx"), src1=sgpr("A2AW"),
-                         comment="feature shard - W, underflowing while below W"))
-      module.add(SMinU32(dst=sgpr("A2AFeatIdx"), src0=sgpr("A2AFeatIdx"), src1=sgpr(rank),
-                         comment="wrap the feature shard at W"))
-    if not (kernel["DirectToLdsA"] and kernel["DirectToLdsB"]):
-      module.add(self._syncThreads(kernel, "A2A round transition sync"))
-    module.add(self.localWriteResetOffsetsAB(kernel, tPA, tPB))
-    for tP in (tPA, tPB):
-      tc = tP["tensorChar"]
-      module.add(self.localReadResetOffsets(kernel, tP))
-      module.add(self.computeLoadSrd(kernel, tP, tc,
-                                     kernel["ProblemType"]["IndexAssignments%s" % tc],
-                                     tP["bpeGR"]))
-      # A is indexed by the feature shard, B by the gathered segment.
-      if subRounds == 1:
-        module.add(self.a2aShiftSrd(kernel, tP,
-                                    "A2AFeatIdx" if tP["isA"] else "A2AShardIdx"))
-        continue
-      with self.allocTmpSgpr(2, tag="a2aSubRoundShift") as tmpSgprInfo:
-        h = tmpSgprInfo.idx
-        module.add(self.a2aSubRoundIdx(kernel, h))
-        if tP["isA"]:
-          module.add(SLShiftLeftB32(dst=sgpr(h + 1), shiftHex=log2(subRounds),
-                                    src=sgpr("A2AFeatIdx"), comment="feature shard * S"))
-          module.add(SAddU32(dst=sgpr(h), src0=sgpr(h), src1=sgpr(h + 1),
-                             comment="feature sub-shard"))
-          module.add(self.a2aShiftSrd(kernel, tP, h))
-        else:
-          module.add(self.a2aShiftSrd(kernel, tP, "A2AShardIdx"))
-          module.add(self.a2aShiftSrd(kernel, tP, h, alongK=True))
-    if subRounds > 1:
-      with self.allocTmpSgpr(2, tag="a2aSegWrap") as tmpSgprInfo:
-        w    = tmpSgprInfo.idx
-        nxt  = tmpSgprInfo.idx + 1
-        module.add(SAddU32(dst=sgpr(nxt), src0=sgpr("A2AShardIdx"), src1=1,
-                           comment="next peer queue"))
-        module.add(SCmpLtU32(src0=sgpr(nxt), src1=sgpr("A2AW"), comment="segment < W?"))
-        module.add(SCSelectB32(dst=sgpr(nxt), src0=sgpr(nxt), src1=1,
-                               comment="wrap the gathered segment back to 1 at W"))
-        module.add(self.a2aSubRoundIdx(kernel, w))
-        module.add(SCmpEQU32(src0=sgpr(w), src1=subRounds - 1, comment="last sub-round?"))
-        module.add(SCSelectB32(dst=sgpr("A2AShardIdx"), src0=sgpr(nxt), src1=sgpr("A2AShardIdx"),
-                               comment="step to the next segment after its last sub-round"))
-      module.add(endLabel)
-      module.addComment1("A2A_TRANSITION end")
-      return module
-    module.add(SAddU32(dst=sgpr("A2AShardIdx"), src0=sgpr("A2AShardIdx"), src1=1,
-                       comment="step to the next peer queue"))
-    module.add(SCmpLtU32(src0=sgpr("A2AShardIdx"), src1=sgpr("A2AW"), comment="segment < W?"))
-    module.add(SCSelectB32(dst=sgpr("A2AShardIdx"), src0=sgpr("A2AShardIdx"), src1=1,
-                           comment="wrap the gathered segment back to 1 at W"))
-    module.add(endLabel)
-    module.addComment1("A2A_TRANSITION end")
     return module
 
   ##############################################################################
@@ -10834,6 +10970,8 @@ class KernelWriterAssembly(KernelWriter):
               comment="LoopCounter%s <= EndCounter"%(loopChar) ))
           remainPgr = endCounter - 1
           jumpLabel = Label(self.rapLabel("NoGlobalLoadLoop_%d"%remainPgr), "")
+          if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+            jumpLabel = loopLabelEnd
           module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
                     comment="do not enter Loop%s"%loopChar ))
         else:
@@ -11124,6 +11262,10 @@ class KernelWriterAssembly(KernelWriter):
         evenIterCode = Module()
         if not kernel["SuppressNoLoadLoop"] and kernel["ExpandPointerSwap"]:
           oddIterPreCode.add(loopLabelEndOddExit)
+          if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+            assert kernel["PrefetchGlobalRead"] == 1, "A2AGemm ExpandPointerSwap needs PrefetchGlobalRead=1"
+            oddIterPreCode.add(self.a2aNextSegment(kernel, tPA, tPB, stepBack=False,
+                                                   targetLabel=self.a2aSecondCopyLabel(kernel, nta, ntb)))
           # In this case we kept the 'no-load' loop which has LDS offsets assuming first bank of LDS
           # if we exit the main loop at an odd iter - need to swap LDS read pointers
           # so the ds_reads read from the 'high' buffer of LDS
@@ -15600,7 +15742,6 @@ class KernelWriterAssembly(KernelWriter):
       swapMask: int = kernel[f"LdsOffsetA_Blk"]
       module.add(SXorB32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), hex(swapMask)))
     else:
-      assert kernel["NumWaves"] > 1
       with self.allocTmpSgpr(1, tag="tdmSwapLdsOffset_tmpSgprRes") as tmpSgprRes:
         tmpSgprIdx: int = tmpSgprRes.idx
         module.add(SCmpLtU32(sgpr(ldsAddrSgprName), kernel["LdsOffsetA_Blk"], "Check if < blk offset"))
@@ -17338,10 +17479,20 @@ class KernelWriterAssembly(KernelWriter):
 
     # Keep tmp SGPR usage lean for the common path.
     requiredNumSgpr = 4 if self.states.archCaps["EnableXnackReplay"] else 3
-    with self.allocTmpSgpr(requiredNumSgpr, tag="computeStoreSrdStart_tmpSgprInfo") as tmpSgprInfo:
-      tmpS0 = tmpSgprInfo.idx
+    # [tmpS0, tmpS1] and [wgMT1, wgMT1+1] are two separate groups. When one block misses the
+    # SGPR limit while free slots remain lower in the pool, each group takes its own slot.
+    if self.tmpSgprFits(requiredNumSgpr):
+      tmpSgprCtx = self.allocTmpSgpr(requiredNumSgpr, tag="computeStoreSrdStart_tmpSgprInfo")
+    else:
+      tmpSgprCtx = self.allocTmpSgprList(nums=[2, requiredNumSgpr - 2], tag="computeStoreSrdStart_tmpSgprInfo")
+    with tmpSgprCtx as tmpSgprInfo:
+      if isinstance(tmpSgprInfo, list):
+        tmpS0 = tmpSgprInfo[0].idx
+        wgMT1 = tmpSgprInfo[1].idx
+      else:
+        tmpS0 = tmpSgprInfo.idx
+        wgMT1 = tmpS0+2
       tmpS1 = tmpS0+1
-      wgMT1 = tmpS0+2
 
       assert kernel["BufferStore"]
       module.addSpaceLine()
@@ -18223,7 +18374,7 @@ class KernelWriterAssembly(KernelWriter):
           break
     self.codes.accVgprRead = mapAcctoArchRegs(kernel, self.states.maxLimitAgprs, write=False, spilledVgprBase=spilledVgprBase)
 
-    # ValuC base marker (serialized subtile store reads accs into a small window)
+    # ValuC base marker (serialized subtile store reads accs into a small window).
     fusedStartVgprValu = self.vgprPool.checkOutAligned(1, 4, tag="fusedStore_startVgprValu")
     self.states.c.startVgprValu = fusedStartVgprValu
     module.add(RegSet("v", "vgprValuC", fusedStartVgprValu))
@@ -18397,7 +18548,10 @@ class KernelWriterAssembly(KernelWriter):
       self.vgprs.coord1InMT     = _hoistedIdx["coord1InMT"]
       self.vgprs.coutRowPtrE    = _hoistedIdx["coutRowPtrE"]
       self.vgprs.coutRowPtrBias = _hoistedIdx["coutRowPtrBias"]
-      self.states.subtileHoistedWriteIndices = None
+      # A planning emit that a second emit will replace keeps the hoisted indices
+      # (and, below, their registers) for that second emit.
+      if not self.states.subtileKeepHoistedWriteIndices:
+        self.states.subtileHoistedWriteIndices = None
       # PLSIN numIter<PGR (the fused-store gate sits at 1, below PGR): the PGR>=2
       # preloop takes SkipToNLL for numIter<PGR (e.g. K==DepthU), so
       # the NGLL init-hoist never ran and the hoisted coord VGPRs hold garbage -> the
@@ -18437,6 +18591,9 @@ class KernelWriterAssembly(KernelWriter):
     self.states.subtileStoreStageHighWater = 0
     self.states.subtilePairPackSlot = 0
     self.states.subtileStagedHold = None   # staged store cacheline align: pair held for its line partner
+    self.states.subtilePendingPhase2b = None     # staggered store: buffer_store deferred across batches
+    self.states.subtileCachelineAlignVoffHoisted = None    # woven cacheline align: (arm, addrDVgpr) whose blended voffsets are live
+    self.states.subtileDeferredSrdDIncs = []     # SrdD row advances held behind that store
     self.states.subtileHoistedAddrArm = -1
     self.states.subtileHoistedAddrDVgpr = -1
     self.states.subtileHoistedAddrBlockN = -1
@@ -18537,7 +18694,10 @@ class KernelWriterAssembly(KernelWriter):
     self.states.subtileStoreTt1PerStage = 0
     self.states.subtileStoreTt0PerStage = 0
     module.add(storeModule)
-    self.cleanupGlobalWrite(kernel)
+    if _hoistedIdx and self.states.subtileKeepHoistedWriteIndices:
+      self.states.subtileHoistedCleanupDeferred = True
+    else:
+      self.cleanupGlobalWrite(kernel)
     self.states.bpeCexternal = savedBpeCext
 
     # --- release NLL-local transient SrdD + guard SGPRs, restore PLAIN store state ---
@@ -19498,6 +19658,11 @@ class KernelWriterAssembly(KernelWriter):
          and (kernel["GlobalSplitU"] > 1 or kernel["GlobalSplitU"] == -1):
         continue
       betaModule = Module("Beta_%u"%betaIdx)
+      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths)
+      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths))
+      if globalWriteMode == "MBSKBuffer":
+        # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
+        tdmVectorWidths, tdmNonEdge = [], False
 
       for fdIdx in reversed(range(len(factorDims))):
         factorDim = factorDims[fdIdx]
@@ -19556,6 +19721,8 @@ class KernelWriterAssembly(KernelWriter):
                 posLabel = self.labels.getNameInc("ThenDeferredReturnDir")
                 edgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
           else:
+            tdmStoreBlock = vectorWidth in tdmVectorWidths
+            tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmStoreBlock else None
             currentInstLength, activationTypeStr = \
             self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                           applyAlpha, beta, edge, atomic,
@@ -19565,7 +19732,10 @@ class KernelWriterAssembly(KernelWriter):
                                           edgeModule, writeLabels[beta][factorDim][vectorWidth][globalWriteMode]["Then"], endLabel,
                                           currentInstLength, betaIdx, fdIdx, vectorDataTypes, factorDims,
                                           emitGateResidual=emitGateResidual,
-                                          hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes)
+                                          hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes,
+                                          tdmStoreLdsBase=tdmStoreLdsBase)
+            if tdmStoreBlock:
+              self.vgprPool.checkIn(tdmStoreLdsBase)
           # Edge conditions and branches
           if edge == True:
             # Else label
@@ -19626,16 +19796,21 @@ class KernelWriterAssembly(KernelWriter):
                     nonEdgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
               else:
                 nonEdgeModule = Module("Non_Edge_B%u_FD%u_VW%u" % (beta, factorDim, vectorWidth))
+                tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmNonEdge else None
                 currentInstLength, activationTypeStr = \
                 self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                               applyAlpha, beta, False, atomic,
-                                              vectorWidth, element, activationLabelList,
+                                              vectorWidths[0] if tdmNonEdge else vectorWidth,
+                                              elements[0] if tdmNonEdge else element, activationLabelList,
                                               tmpVgpr, cvtVgprStruct, activationSetPCStruct, activationEnumStrList,
                                               actPCMaxTempSgpr, isInsertActFunctionCallAddrCalc, toActModuleList,
                                               nonEdgeModule, writeLabels[beta][factorDim][vectorWidth][globalWriteMode]["NonEdge"], endLabel,
                                               currentInstLength, betaIdx, fdIdx, vectorDataTypes, factorDims,
                                               emitGateResidual=emitGateResidual,
-                                              hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes)
+                                              hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes,
+                                              tdmStoreLdsBase=tdmStoreLdsBase)
+                if tdmNonEdge:
+                  self.vgprPool.checkIn(tdmStoreLdsBase)
               edgeModule.add(nonEdgeModule, pos=0)
               # NOTE: isEdgeTarget of normal and adaptive kernels are different
               #   Normal kernel: to Then/Else label, followed by edge store
@@ -20500,6 +20675,9 @@ class KernelWriterAssembly(KernelWriter):
     vgprPairPackRing: int = -1    # base of the paired-store pack ring (numPairPackQuads 4-vgpr quads)
     numPairPackQuads: int = 1     # quads in that ring; 1 puts every paired store on vgprBf16Temp
     vgprCachelineAlignTmp: int = -1         # one scratch vgpr for the store cacheline align's blend (storeCachelineAlignEnabled)
+    vgprPairAddrRing: int = -1    # second address register for the woven store cacheline align: a deferred
+                                  # buffer_store reads its pair's address after the next pair's
+                                  # Phase1 has written its own. -1 => every store uses vgprAddrScratch.
 
   class FP8CVTVgprStruct(NamedTuple):
     vgprFp8NanInf: int = -1
@@ -21290,6 +21468,7 @@ class KernelWriterAssembly(KernelWriter):
       cvtVgprStruct  = None
       cvtVgpr        = None
       pairRing       = -1
+      pairAddrRing   = -1
       cachelineAlignTmp        = -1
       # No hoisted lane math until emitSubtileStoreLaneMath below says otherwise; a
       # stale True would make batches skip a computation that never ran.
@@ -21342,6 +21521,10 @@ class KernelWriterAssembly(KernelWriter):
         # off numElementsPerBatch, which has a hard floor at MIWaveTile[0] (see _pairPackQuad).
         pairRing = self.vgprPool.checkOutAligned(4 * (pairQuads - 1), 2, tag="subtilePairPackRing") \
                    if pairQuads > 1 else -1
+        # The woven store cacheline align defers a pair's buffer_store past the next pair's prep, so
+        # that pair's address has to outlive the next Phase1: one more address register.
+        pairAddrRing = self.vgprPool.checkOut(1, tag="subtilePairAddrRing") \
+                       if (permForRing and storeCachelineAlignEnabled(kernel)) else -1
         # The store cacheline align blends in place and needs one temp. Nothing more: any further
         # register here comes off the store batch and can drop it to single elements.
         cachelineAlignTmp = self.vgprPool.checkOut(1, tag="subtileCachelineAlignTmp") \
@@ -21353,6 +21536,7 @@ class KernelWriterAssembly(KernelWriter):
                                                vgprAddrScratch=(cvtVgpr+6) if kernel.get("UseSubtileImpl") else -1, \
                                                vgprPairPackRing=pairRing, \
                                                numPairPackQuads=pairQuads, \
+                                               vgprPairAddrRing=pairAddrRing, \
                                                vgprCachelineAlignTmp=cachelineAlignTmp)
         module.add(self.emitSubtileStoreLaneMath(kernel, cvtVgprStruct))
       elif kernel["ProblemType"]["DestDataType"].isAnyFloat8() and kernel["ProblemType"]["HighPrecisionAccumulate"]:
@@ -21500,6 +21684,18 @@ class KernelWriterAssembly(KernelWriter):
         globalWriteModes = ["GSU1"]
         hasMultipleGlobalWriteModes = False
 
+      # The TDM block stores a tile that every wave of the workgroup staged. MultipleBufferSingleKernel reduces a
+      # tile with all waves of one workgroup only with MbskPrefetchMethod 0 and a GSU of at most gsuThreshold; for a
+      # larger GSU each wave takes the last decrement of its own synchronizer slot. A reduced tile that takes the
+      # block therefore gets a buffer_store copy, and the GSU picks the copy at run time.
+      mbskBufferLabels = {}
+      if kernel["MbskPrefetchMethod"] == 0 and kernel["TDMStoreInst"] and not atomic:
+        # OptNLL_MBSK runs at GSU 1 only, without a reduction, and keeps its single store.
+        if "MBSK" in globalWriteModes:
+          mbskBufferLabels["MBSK"] = Label(self.labels.getNameInc("GW_MBSKBuffer"), "buffer_store copy of the reduced tile")
+          globalWriteModes.insert(globalWriteModes.index("MBSK") + 1, "MBSKBuffer")
+        hasMultipleGlobalWriteModes = hasMultipleGlobalWriteModes or bool(mbskBufferLabels)
+
       gateTreeLabels = {}
       for globalWriteMode in globalWriteModes:
         if self.states.useGateResidual:
@@ -21543,6 +21739,8 @@ class KernelWriterAssembly(KernelWriter):
             if globalWriteMode == "MBSK":
               module.add(labelMBSK)
               kernel["_GlobalAccumulation"] = "MultipleBufferSingleKernel"
+            elif globalWriteMode == "MBSKBuffer":
+              kernel["_GlobalAccumulation"] = "MultipleBufferSingleKernel"
             elif globalWriteMode == "MB":
               module.add(labelMB)
               kernel["_GlobalAccumulation"] = "MultipleBuffer"
@@ -21550,6 +21748,16 @@ class KernelWriterAssembly(KernelWriter):
                 self.states.useBias = DataDirection.NONE
               kernel["ActivationFuncCall"] = False
               activationLabelList = {}
+
+        if globalWriteMode in mbskBufferLabels:
+          with self.allocTmpSgpr(1, tag="mbskBufferGsu") as tmpGsu:
+            module.add(SAndB32(dst=sgpr(tmpGsu.idx), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+            module.add(SCmpGtI32(src0=sgpr(tmpGsu.idx), src1=gsuComponent.gsuThreshold,
+                                 comment="GSU > %u: each wave reduces on its own" % gsuComponent.gsuThreshold))
+          module.add(self.longBranchScc1(label=mbskBufferLabels[globalWriteMode], posNeg=1,
+                                         comment="buffer_store copy of the reduced tile"))
+        elif globalWriteMode == "MBSKBuffer":
+          module.add(mbskBufferLabels["MBSK"])
 
         # A MultipleBuffer write only stores raw partial sums to the workspace;
         # beta*C is applied afterwards by the conversion kernel. Kernels compiled
@@ -21567,12 +21775,15 @@ class KernelWriterAssembly(KernelWriter):
                  or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))
         emittedGateModes = (True, False) if gateAppliesToFinalD else (False,)
         gateTrees = {}
+        # The buffer_store copy of the reduced tile keeps its cascade.
+        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic)
+        modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 
         for emitGateResidual in emittedGateModes:
           gateLabels = writeLabels[emitGateResidual]
           betaModules, currentInstLength = self.generateBetaModules(
-              kernel, tPA, tPB, activation, applyAlpha, modeBetas, edge, atomic,
-              vectorWidths, elements, activationLabelList, tmpVgpr, cvtVgprStruct,
+              kernel, tPA, tPB, activation, applyAlpha, modeBetas, edge and not singlePath, atomic,
+              modeVectorWidths, modeElements, activationLabelList, tmpVgpr, cvtVgprStruct,
               activationSetPCStruct, activationEnumStrList, actPCMaxTempSgpr,
               isInsertActFunctionCallAddrCalc, toActModuleList, gateLabels,
               endLabel, vectorDataTypes, factorDims, globalWriteMode,
@@ -21678,6 +21889,8 @@ class KernelWriterAssembly(KernelWriter):
         self.vgprPool.checkIn(cvtVgpr)
         if pairRing >= 0:
           self.vgprPool.checkIn(pairRing)
+        if pairAddrRing >= 0:
+          self.vgprPool.checkIn(pairAddrRing)
         if cachelineAlignTmp >= 0:
           self.vgprPool.checkIn(cachelineAlignTmp)
       # The hoisted values die with the cvtVgpr block.
@@ -21747,7 +21960,8 @@ class KernelWriterAssembly(KernelWriter):
     self.sgprPool.setOccupancyLimit(self.states.regCaps["MaxSgpr"], self.states.regCaps["PhysicalMaxSgpr"] // occupancy)
 
   def refineOccupancy(self, kernel, atomic, element, actPCMaxTempSgpr, \
-                      gwvw, maxVgprs, ss, beta=False, edge=False):
+                      gwvw, maxVgprs, ss, beta=False, edge=False, storeRemap=None):
+    storeRemap = kernel["StoreRemapVectorWidth"] if storeRemap is None else storeRemap
     # Get estimated numVgprAvailable
     # Use block-aware counting to avoid overestimating with fragmented pools
     # print("Max vgprs =", maxVgprs, self.vgprPool.size(), self.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align))
@@ -21772,7 +21986,7 @@ class KernelWriterAssembly(KernelWriter):
       maxVgprsN, occupancy = self.setOccupancy(kernel)
       if maxVgprs != maxVgprsN:
         #print("refineOccupancy maxVgprs, new", maxVgprsN, "old", maxVgprs)
-        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge)
+        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
       # After growing, try block-aware count again; fall back to simple count
       # if the pool is too fragmented for aligned blocks
       numVgprAvailable = self.vgprPool.availableBlockMaxVgpr(maxVgprs, ss.numVgprsPerElement, ss.align)
@@ -21854,7 +22068,7 @@ class KernelWriterAssembly(KernelWriter):
     # check best numElementsPerBatch to handle a column block
     # elements of column block must be multiple size of numElementsPerBatch
     nBatchesPerRow = 0
-    if kernel["StoreRemapVectorWidth"]:
+    if storeRemap:
       firstRow = [e for e in element if e[0]==0 and e[2]==0] # format for element = (tt1, tt0, vc1, vc0)
       # find the largest factor and smaller than numElementPerBatch
       nBatchesPerRow = 1
@@ -21874,7 +22088,7 @@ class KernelWriterAssembly(KernelWriter):
     # Shrink NEPB to an N-group divisor so CLS can compact. Skip if NEPBS is set.
     # Not used for atomic / StoreRemap / subtile.
     if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"] and kernel["EnableMatrixInstruction"] \
-        and not atomic and not kernel["StoreRemapVectorWidth"] and not kernel.get("UseSubtileImpl") \
+        and not atomic and not storeRemap and not kernel.get("UseSubtileImpl") \
         and ss.numVgprsPerElement > 0 \
         and not GlobalWriteBatchWriter.clsEpilogVectorLoopUnsafe(kernel, ss.factorDim):
       maxNIter = GlobalWriteBatchWriter.clsMaxNIter(kernel)
@@ -21925,7 +22139,7 @@ class KernelWriterAssembly(KernelWriter):
       maxVgprsN, occupancy = self.setOccupancy(kernel)
       if maxVgprs != maxVgprsN:
         #print("refineOccupancy maxVgprs, new", maxVgprsN, "old", maxVgprs)
-        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge)
+        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
 
     # # Get true numVgprAvailable
     # numVgprAvailable = self.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
@@ -21941,7 +22155,7 @@ class KernelWriterAssembly(KernelWriter):
     maxVgprsN, occupancy = self.setOccupancy(kernel)
     if maxVgprs != maxVgprsN:
       #print("refineOccupancy maxVgprs, new", maxVgprsN, "old", maxVgprs)
-      return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge)
+      return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
     return numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs
 
 
@@ -21956,7 +22170,7 @@ class KernelWriterAssembly(KernelWriter):
                               edgeModule, writeLabel, endLabel, \
                               currentInstLength, \
                               betaIdx, fdIdx, vectorDataTypes, factorDims, emitGateResidual,
-                              hasMultipleGlobalWriteModes=False):
+                              hasMultipleGlobalWriteModes=False, tdmStoreLdsBase=None):
     factorDim = factorDims[fdIdx]
     gateAppliesToFinalD = bool(
         self.states.useGateResidual
@@ -21968,6 +22182,7 @@ class KernelWriterAssembly(KernelWriter):
 
     # for storeRemap edge case, non-beta still can enable vector stores
     gwvw = vectorWidth
+    storeRemap = storeRemapVectorWidth(kernel, tdmStoreLdsBase)
 
     #print "globalWriteElements: edge=", edge, "beta=", beta, "atomic=", atomic
 
@@ -22019,7 +22234,8 @@ class KernelWriterAssembly(KernelWriter):
       assert activationSetPCStruct, activationEnumStrList and activationLabelList and toActModuleList
       actPCMaxTempSgpr_ = actPCMaxTempSgpr
 
-    numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge)
+    numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
+                                                                                       storeRemap)
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -22097,6 +22313,9 @@ class KernelWriterAssembly(KernelWriter):
           self.states.subtileWeaveMfmaGroups = deepcopy(_weaveMaster)
           self.states.subtileWeaveEmitted = set()
           self.states.subtileWeavePairCounter = 0
+          self.states.subtilePendingPhase2b = None
+          self.states.subtileCachelineAlignVoffHoisted = None
+          self.states.subtileDeferredSrdDIncs = []
         mulAlpha = self.codes.mulAlphaMultipleBuffer if (kernel["_GlobalAccumulation"] == 'MultipleBuffer' or kernel["_GlobalAccumulation"] == 'MultipleBufferSingleKernel') else self.codes.mulAlphaOther
         codeMulAlpha = deepcopy(mulAlpha) if self.states.serializedStore else None
 
@@ -22168,7 +22387,7 @@ class KernelWriterAssembly(KernelWriter):
             # elementVgprs can be large and should be perfectly tuned to the number of available
             # VGPRS.  We do not want to accidentally overflow and grow the pool here:
 
-            if kernel["StoreRemapVectorWidth"]:
+            if storeRemap:
               #Indication if this batch is last batch for this column block shape
               self.StoreRemapLastBatch = 1 if (batchIdx+1) % nBatchesPerRow == 0 else 0
 
@@ -22181,7 +22400,7 @@ class KernelWriterAssembly(KernelWriter):
                 self.vgprs.addrScaleAVec, self.vgprs.addrScaleBVec, self.vgprs.addrScaleAlphaVec, \
                 biasLocalBarrierInit, tmpVgpr, tmpVgprDynamic, cvtVgprStruct, activationSetPCStruct, \
                 activationTypeStr, elementSgprs, tmpSgpr, passAccVgprRead, passMulAlpha, factorDim, numBatches, \
-                _next_firing_rowInc, _direct_next_rowInc))
+                _next_firing_rowInc, _direct_next_rowInc, tdmStoreLdsBase))
             biasLocalBarrierInit = True
           return m
 
@@ -22221,7 +22440,7 @@ class KernelWriterAssembly(KernelWriter):
           actLoopModule.add(_emit_batch_loop())
 
         # SRVW+CLS: check in the offset vgpr after the last store batch.
-        if kernel["StoreRemapVectorWidth"] and kernel["CompactLoopStore"] and getattr(self, "compactLoopStoreVgpr", -1) != -1:
+        if storeRemap and kernel["CompactLoopStore"] and getattr(self, "compactLoopStoreVgpr", -1) != -1:
           self.vgprPool.checkIn(self.compactLoopStoreVgpr)
           self.compactLoopStoreVgpr = -1
 
@@ -22921,7 +23140,7 @@ class KernelWriterAssembly(KernelWriter):
       addrScaleAVec, addrScaleBVec, addrScaleAlphaVec, biasLocalBarrierInit: bool, \
       tmpVgpr, tmpVgprDynamic, cvtVgprStruct, activationSetPCStruct, activationTypeStr, \
       batchElementSgprs, tmpSgpr, codeAccVgprRead, codeMulAlpha, factorDim, numBatches, \
-      inter_iter_rowInc=0, direct_next_rowInc=0) -> Module:
+      inter_iter_rowInc=0, direct_next_rowInc=0, tdmStoreLdsBase=None) -> Module:
       packdata = Component.PackData.find(self)
       gwriter  = Component.GlobalWriteComponents.find(self)
       return gwriter(kernel, tPA, tPB, activation, ss, \
@@ -22930,16 +23149,18 @@ class KernelWriterAssembly(KernelWriter):
         addrScaleAVec, addrScaleBVec, addrScaleAlphaVec, biasLocalBarrierInit, \
         tmpVgpr, tmpVgprDynamic, cvtVgprStruct, activationSetPCStruct, activationTypeStr, \
         batchElementSgprs, tmpSgpr, codeAccVgprRead, codeMulAlpha, packdata, self, factorDim, \
-        self.assembler.version, numBatches, inter_iter_rowInc, direct_next_rowInc)
+        self.assembler.version, numBatches, inter_iter_rowInc, direct_next_rowInc, tdmStoreLdsBase)
 
   ##############################################################################
-  def openPrefetchGlobalRead2orMore(self, kernel, idxPgr):
+  def openPrefetchGlobalRead2orMore(self, kernel, tPA, tPB, idxPgr):
     imod = Module()
     # early exit check
     # jump to idxPgr=1 label (wait 0)
     loopCounter = self.loopCounter(kernel, self.states.unrollIdx)
-    imod.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
     skipPGRn = Label(self.rapGetName("skipPGR%d_%d"%(kernel["PrefetchGlobalRead"], 1)), "")
+    if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+      return self.a2aPrefetchSegment(kernel, tPA, tPB, idxPgr, skipPGRn)
+    imod.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
     imod.add(SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
     return imod
 
@@ -26367,6 +26588,23 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # PAP TDM/DTL LDS-bank helpers.
   ##############################################################################
+  def _shiftLocalReadAddrs(self, tc: str, bank, what: str, prefix: str = "") -> Module:
+    """Move every local-read address of tc into the LDS bank `bank` names.
+
+    A tile wider than the 64 KB ds_load offset reach reads through +1.. as well:
+    +64K windows over +0, or for a 2D MX phase one address per vector, all at a
+    fixed distance from +0. Each takes the same shift. Moving +0 alone leaves the
+    reads through the others in the old bank, which is the other tile's data.
+    """
+    mod = Module("shift LocalReadAddr%s" % tc)
+    num = {"A": self.states.a, "B": self.states.b,
+           "MXSA": self.states.mxsa, "MXSB": self.states.mxsb}[tc].numVgprLocalReadAddr
+    for i in range(max(num, 1)):
+      name = f"LocalReadAddr{tc}" if i == 0 else f"LocalReadAddr{tc}+{i}"
+      mod.add(VAddU32(dst=vgpr(name), src0=vgpr(name), src1=bank,
+                      comment=f"shift {prefix}{name} {what}"))
+    return mod
+
   def papTdmRecomputeWaveIdx(self, kernel: Mapping, waveIdxSgpr: int | str) -> Module:
     mod = Module("PAP TDM recompute WaveIdx")
     with self.allocTmpSgpr(1) as tmpSgprRes:
@@ -26547,18 +26785,12 @@ class KernelWriterAssembly(KernelWriter):
                 comment="shift MX descriptor to PAP bank"))
 
       for tP in (tPA, tPB):
-        tc = tP["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tc}"), src0=vgpr(f"LocalReadAddr{tc}"),
-                src1=blkOffset, comment=f"shift LocalReadAddr{tc} to PAP bank"))
+        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], blkOffset, "to PAP bank"))
 
       if kernel["ProblemType"]["MXBlockA"]:
-        tcMX = tPA["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=blkOffset, comment=f"shift LocalReadAddr{tcMX} to PAP bank"))
+        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], blkOffset, "to PAP bank"))
       if kernel["ProblemType"]["MXBlockB"]:
-        tcMX = tPB["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=blkOffset, comment=f"shift LocalReadAddr{tcMX} to PAP bank"))
+        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], blkOffset, "to PAP bank"))
 
     mod.add(skipLbl)
     return mod
@@ -26625,18 +26857,12 @@ class KernelWriterAssembly(KernelWriter):
                     src1=sgpr(papBankSgpr), comment=f"shift LocalWriteAddr{tc} to PAP DTL bank"))
 
       for tP in (tPA, tPB):
-        tc = tP["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tc}"), src0=vgpr(f"LocalReadAddr{tc}"),
-                src1=sgpr(papBankSgpr), comment=f"shift LocalReadAddr{tc} to PAP DTL bank"))
+        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], sgpr(papBankSgpr), "to PAP DTL bank"))
 
       if kernel["ProblemType"]["MXBlockA"]:
-        tcMX = tPA["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=sgpr(papBankSgpr), comment=f"shift LocalReadAddr{tcMX} to PAP DTL bank"))
+        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], sgpr(papBankSgpr), "to PAP DTL bank"))
       if kernel["ProblemType"]["MXBlockB"]:
-        tcMX = tPB["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=sgpr(papBankSgpr), comment=f"shift LocalReadAddr{tcMX} to PAP DTL bank"))
+        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], sgpr(papBankSgpr), "to PAP DTL bank"))
 
     mod.add(skipLbl)
     return mod
@@ -26726,17 +26952,11 @@ class KernelWriterAssembly(KernelWriter):
       tailBankSgpr = tmpSgprRes.idx
       mod.add(self.papTdmSelectTailLdsBank(kernel, tailBankSgpr))
       for tP in (tPA, tPB):
-        tc = tP["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tc}"), src0=vgpr(f"LocalReadAddr{tc}"),
-                        src1=sgpr(tailBankSgpr), comment=f"shift tail LocalReadAddr{tc} to TDM write bank"))
+        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
       if kernel["ProblemType"]["MXBlockA"]:
-        tcMX = tPA["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                        src1=sgpr(tailBankSgpr), comment=f"shift tail LocalReadAddr{tcMX} to TDM write bank"))
+        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
       if kernel["ProblemType"]["MXBlockB"]:
-        tcMX = tPB["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                        src1=sgpr(tailBankSgpr), comment=f"shift tail LocalReadAddr{tcMX} to TDM write bank"))
+        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
     return mod
 
   def tdmIncrementAB(self, kernel, tP, loopIdx=None, prefetchIndex=0) -> Module:
