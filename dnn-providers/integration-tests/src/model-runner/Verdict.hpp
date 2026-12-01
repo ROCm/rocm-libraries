@@ -67,7 +67,9 @@ std::string declineStageName(CaseOutcome::DeclineStage stage);
 
 // Records a plan build that did not succeed. An explicit not-supported status declines the case
 // at plan build: the frontend code GRAPH_NOT_SUPPORTED, or a message whose only named plugin
-// status is HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE. Any other failure is an engine error.
+// status is HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE. The backend's HIPDNN_BACKEND_ERROR "Engine id is
+// not applicable to this graph" from EngineDescriptor::finalize() declines it at plan build too.
+// Any other failure is an engine error.
 void recordPlanBuildFailure(CaseOutcome& out,
                             hipdnn_frontend::ErrorCode code,
                             const std::string& message);

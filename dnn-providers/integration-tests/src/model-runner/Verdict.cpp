@@ -62,6 +62,16 @@ bool isNotSupported(hipdnn_frontend::ErrorCode code, const std::string& message)
     return named;
 }
 
+// The backend's re-check that the named engine applies to the graph, when the plan is created. It
+// names no plugin status.
+bool isApplicabilityRefusal(hipdnn_frontend::ErrorCode code, const std::string& message)
+{
+    return code == hipdnn_frontend::ErrorCode::HIPDNN_BACKEND_ERROR
+           && message.find("EngineDescriptor::finalize() failed: Engine id is not applicable to "
+                           "this graph")
+                  != std::string::npos;
+}
+
 } // namespace
 
 std::string declineStageName(CaseOutcome::DeclineStage stage)
@@ -94,7 +104,7 @@ void recordPlanBuildFailure(CaseOutcome& out,
                             hipdnn_frontend::ErrorCode code,
                             const std::string& message)
 {
-    if(isNotSupported(code, message))
+    if(isNotSupported(code, message) || isApplicabilityRefusal(code, message))
     {
         out.accepted = false;
         out.declineStage = CaseOutcome::DeclineStage::PlanBuild;

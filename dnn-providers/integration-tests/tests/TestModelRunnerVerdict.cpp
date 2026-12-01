@@ -363,6 +363,11 @@ const std::string ENGINE_NOT_APPLICABLE
       "Engine id is not applicable to this graph (no engine plugin offered it; see the log for "
       "plugin warnings)";
 
+// A message that says "not applicable" in other words.
+const std::string OTHER_NOT_APPLICABLE
+    = "Failed to finalize engine descriptor Backend error: engine 42 is not applicable to this "
+      "graph";
+
 // The outcome of a mock engine that was ranked and then failed at plan build.
 mr::CaseOutcome failedAtPlanBuild(hipdnn_frontend::ErrorCode code, const std::string& message)
 {
@@ -380,6 +385,7 @@ TEST(TestModelRunnerVerdict, NotSupportedAtPlanBuildIsALateDecline)
     for(const auto& [code, message] :
         {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_NOT_APPLICABLE},
          std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, PLUGIN_NOT_APPLICABLE},
+         std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, ENGINE_NOT_APPLICABLE},
          std::pair{ErrorCode::GRAPH_NOT_SUPPORTED, std::string("no engine")}})
     {
         SCOPED_TRACE(message);
@@ -398,7 +404,8 @@ TEST(TestModelRunnerVerdict, OtherPlanBuildFailuresAreEngineErrors)
         {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_INTERNAL_ERROR},
          std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED,
                    PLUGIN_NOT_APPLICABLE + "; " + PLUGIN_INTERNAL_ERROR},
-         std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, ENGINE_NOT_APPLICABLE},
+         std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, OTHER_NOT_APPLICABLE},
+         std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, ENGINE_NOT_APPLICABLE},
          std::pair{ErrorCode::GRAPH_EXECUTION_FAILED, std::string("not supported")},
          std::pair{ErrorCode::OK, std::string("no workspace")}})
     {
