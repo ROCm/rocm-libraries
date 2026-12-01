@@ -135,6 +135,8 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(78, s->kv_storage_dtype = "fp8e4m3"; s->emit_lse = true);
         ROW(79, LENGTHS(500, 500); b->ragged = true; b->use_sinks = true);
         ROW(80, PERSIST(256); LENGTHS(500, 500); b->ragged = true; s->emit_lse = true);
+        ROW(81, b->head_size = 64; b->block_m = 256; b->block_n = 256);
+        ROW(82, PERSIST(256); b->head_size = 64; b->block_m = 256; b->block_n = 256);
     default:
         return -1;
     }

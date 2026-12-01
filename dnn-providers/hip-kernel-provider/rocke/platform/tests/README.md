@@ -401,7 +401,9 @@ runs in `rocke_library_engine_parity_pytest` when the module is installed;
 the independent C-emitter check below does not need the module.
 
 The library's `attention_dense_gfx950_emit.{py,c}` pair feeds the same indexed
-inputs to the two independent builders. Run from `platform/`:
+inputs to the two independent builders. The D64/BN256 cases compare the emitted
+bytes with every score subtile in use, for both ordinary and persistent grids.
+Run from `platform/`:
 
 ```bash
 ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py --only attention_dense_gfx950

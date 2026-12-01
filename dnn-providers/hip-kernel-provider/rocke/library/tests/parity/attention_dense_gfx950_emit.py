@@ -133,6 +133,9 @@ _CONFIGS = (
     dict(kv_storage_dtype="fp8e4m3", emit_lse=True),  # 78: FP8 KV and LSE
     dict(seqlen_q=500, seqlen_kv=500, ragged=True, use_sinks=True),  # 79
     dict(seqlen_q=500, seqlen_kv=500, ragged=True, emit_lse=True, **_PERSIST),  # 80
+    # BN256 fills all eight score subtiles and all sixteen P packs in each body.
+    dict(head_size=64, block_m=256, block_n=256),  # 81: ordinary
+    dict(head_size=64, block_m=256, block_n=256, **_PERSIST),  # 82: persistent
 )
 
 
