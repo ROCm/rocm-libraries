@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "727e9401-ff77-5325-be73-a9d8ed32e3c6",
+  "name": "jitkc:rmsnorm static order",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.jitkc.rmsnorm.score"
+  }
+}

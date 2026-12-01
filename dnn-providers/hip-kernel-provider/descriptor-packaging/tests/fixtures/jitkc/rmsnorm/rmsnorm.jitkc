@@ -1,0 +1,3 @@
+-- Packer test data: shipped as bytes, never compiled.
+local m = jitkc.import("std.math")
+return m

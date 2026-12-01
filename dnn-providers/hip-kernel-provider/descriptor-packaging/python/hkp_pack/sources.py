@@ -37,18 +37,18 @@ IDENTITY_VERSION = "1.2"
 PRIMARY = "(primary)"
 
 #: Entry kinds the packer refuses to take as authored `sources` entries.
-UNSUPPORTED_AUTHORED_KINDS = ("embedded_source",)
+UNSUPPORTED_AUTHORED_KINDS = ("embedded_source", "jitkc")
 
 
 def refuse_authored_kind(where, name, kind):
     """The refusal for a `sources` entry that cannot be authored.
 
-    Authored entries are rocke, hip or hsaco. embedded_source is never packed
-    into a code object, and kpack entries are already packed. Any other kind is
-    not a kind at all.
+    Authored entries are rocke, hip or hsaco. embedded_source and jitkc are never
+    packed into a code object, and kpack entries are already packed. Any other
+    kind is not a kind at all.
     """
     head = f"{where} sources '{name}' has kind '{kind}'"
-    if kind == "embedded_source":
+    if kind in UNSUPPORTED_AUTHORED_KINDS:
         tail = "which is not packed into a code object, so it cannot be a sources entry"
     elif kind == "kpack":
         tail = "and already-packed entries are not pack input"

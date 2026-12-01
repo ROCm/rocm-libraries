@@ -47,8 +47,9 @@ Assertion ids:
                        a KDP, that of its expected UKDs; --arch when it has none)
     passthrough-source a pass-through UKD's kernel_source differs from the authored one
     passthrough-provenance
-                       a pass-through UKD's provenance.source_label is empty or its
-                       provenance.source_file differs from kernel_source.source_file
+                       a pass-through UKD's provenance.source_label is empty or the
+                       file its kernel_source names (source_file for embedded_source,
+                       descriptor for jitkc) differs in provenance
     kpack-toc          an archive is unreadable or has no entry, under its pass, for a
                        UKD's toc_key
     sha256             the archive blob's sha256 differs from kernel_source.sha256 (for
@@ -468,11 +469,12 @@ def _check_passthrough_ukd(args, label, ukd, expected, archives, failures):
         failures.add(
             "passthrough-provenance", f"{label} source_label is {label_value!r}"
         )
-    if prov.get("source_file") != source.get("source_file"):
+    key = provenance_sidecar.PASSTHROUGH_SOURCE_KEYS[expected["kind"]]
+    if prov.get(key) != source.get(key):
         failures.add(
             "passthrough-provenance",
-            f"{label} provenance.source_file {prov.get('source_file')!r} != "
-            f"kernel_source.source_file {source.get('source_file')!r}",
+            f"{label} provenance.{key} {prov.get(key)!r} != "
+            f"kernel_source.{key} {source.get(key)!r}",
         )
 
 

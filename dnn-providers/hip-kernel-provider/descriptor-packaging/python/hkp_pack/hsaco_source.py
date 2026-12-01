@@ -7,17 +7,20 @@ resolved root-relative path, and packed byte-for-byte at pack time.
 from pathlib import Path
 
 from .hip_compile import resolve_descriptor_file
+from .source_tree import SourceTree
 from .variant import _hash_payload
 
 
-def hsaco_file_identity(root, path):
+def hsaco_file_identity(source_root, path):
     """The authored code object's identity: its resolved path relative to the root.
 
-    `root` and `path` are both resolved, so every spelling of one file (absolute,
-    `..`-re-entering, through an in-root symlink, or via a symlinked source root)
-    names one identity, and the identity does not depend on where the root lives.
+    `path` is resolved, and so is each root it is compared against, so every
+    spelling of one file (absolute, `..`-re-entering, through an in-root symlink,
+    or via a symlinked source root) names one identity, and the identity does not
+    depend on where the root lives. A file of an extra root reads
+    `<folder>/<path in it>` (SourceTree.identity).
     """
-    return path.relative_to(root).as_posix()
+    return SourceTree.of(source_root).identity(path)
 
 
 def hsaco_variant_key(rel_file):

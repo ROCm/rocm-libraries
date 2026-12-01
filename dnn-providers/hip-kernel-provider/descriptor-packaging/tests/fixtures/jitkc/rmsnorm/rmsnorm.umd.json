@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "73a056bf-4845-5ef6-b577-035c88f2c1ce",
+  "name": "jitkc:rmsnorm matcher",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.jitkc.rmsnorm.match"
+}

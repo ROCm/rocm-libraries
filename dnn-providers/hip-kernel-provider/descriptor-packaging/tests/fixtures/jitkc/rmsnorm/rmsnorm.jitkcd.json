@@ -1,0 +1,8 @@
+{"schema":"jitkc.descriptor/v0","name":"rmsnorm","kernel":"rmsnorm.jitkc",
+ "params":[{"name":"x","type":"ptr<f32,global>","readonly":true},
+           {"name":"y","type":"ptr<f32,global>","writeonly":true},
+           {"name":"n","type":"i32"}],
+ "knobs":[{"name":"dtype","type":"string","values":["f16","f32"],"default":"f16"},
+          {"name":"block","type":"int","values":[128,256],"default":256}],
+ "launch":{"workgroup":["block"],"grid":["ceil_div(n, block)"]},
+ "hipdnn":{"engine":"jitkc:rmsnorm"}}
