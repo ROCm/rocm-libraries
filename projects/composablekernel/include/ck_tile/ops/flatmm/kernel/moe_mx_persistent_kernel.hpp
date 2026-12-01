@@ -34,17 +34,19 @@ namespace ck_tile {
 // same slot row into a cache; waiting for those too means no cache ever holds a stale copy.
 //
 // The task list holds every gate_up task, row tile by row tile, then every down task in the same
-// order. Workgroup w runs tasks w, w + grid, w + 2 grid, ...: it finishes all its gate_up tasks
-// before any down task, so a down task only waits for gate_up tasks of workgroups that are
-// running, provided every workgroup of the grid is resident at once. GridSize() keeps the grid
-// within that (occupancy times compute units). Taking row tiles in order lets the first row
-// tiles' down tasks run while the last gate_up tasks are still running.
+// order. Workgroup w runs tasks w, w + grid, w + 2 grid, ...: all its gate_up tasks before any
+// down task. Taking row tiles in order lets the first row tiles' down tasks run while the last
+// gate_up tasks are still running.
 //
-// Residency requirement: the launch must get the whole device (as GridSize() computes it) at
-// once. With fewer compute units (a CU mask, a partition) or with another kernel that never
-// releases its compute units (e.g. another persistent kernel waiting on this one), waiting
-// workgroups can hold every slot while the gate_up tasks they wait for are never dispatched,
-// and the launch hangs. Use the two-kernel layer (gate_up, then the down projection) there.
+// No residency requirement (claim and help): the device may run fewer workgroups at once than
+// the grid (a shared GPU, a CU mask, other kernels), so a waiting down task may depend on a
+// gate_up task whose workgroup is not dispatched yet, while every dispatched workgroup waits.
+// So each gate_up task is claimed before it runs, with one atomic on its own flag, and a down
+// task that has waited for a while claims and runs any unclaimed gate_up task it waits for. A
+// claimed task belongs to a running workgroup and gate_up tasks never wait, so it finishes; an
+// unclaimed one the waiter runs itself: the launch always finishes. Claims store the launch
+// number (atomic max), so they need no clearing; the last workgroup to leave advances it.
+// (A shared task counter instead costs 6-38% at decode and prefill sizes: one hot address.)
 //
 // Synchronization cost decides whether one launch beats two, so it is kept to a store wait, a
 // barrier and a relaxed atomic increment per gate_up task (the gate_up epilogue writes the
@@ -53,10 +55,11 @@ namespace ck_tile {
 // device-scope release (cache writeback) or acquire (cache invalidate) per task, or counters
 // sharing a cache line each cost more than the tasks' work at decode sizes.
 //
-// Workspace (int32, zero when first allocated; the kernel leaves it zero): ready[max row tiles]
-// [slices], then waiters[max row tiles][slices], kCounterStride words apart. The last down task
-// of a (row tile, slice) to pass its wait resets its counters, so consecutive launches on a
-// stream need no clearing.
+// Workspace (int32, zero when first allocated; consecutive launches on a stream need no clearing):
+// ready[max row tiles][slices] and waiters[max row tiles][slices], kCounterStride words apart (the
+// last down task of a (row tile, slice) to pass its wait resets its two counters); then the launch
+// number and the count of workgroups that left, kCounterStride words apart; then
+// claims[max row tiles][gate_up column tiles], one word each.
 template <typename GateUpKernel_, typename DownKernel_>
 struct MoeMxPersistentKernel
 {
@@ -84,6 +87,11 @@ struct MoeMxPersistentKernel
     static constexpr index_t kCounterStride = 64;
     // Intermediate columns per 256-byte block of a slot row (see the reach above).
     static constexpr index_t kReachCols = 512;
+    // Extra compare-exchange polls of a down task, per round, before it helps with an unclaimed
+    // gate_up task (every round polls at least once). Helping is for workgroups that are not
+    // running; a help round tries every tile of the reach, one returning atomic each, and can miss
+    // a ready count meanwhile: with 64 polls it slowed wide shapes at decode by up to 1.25x.
+    static constexpr index_t kPollsBeforeHelp = 1024;
 
     template <typename GateUpKargs, typename DownKargs>
     struct Kargs
@@ -95,11 +103,13 @@ struct MoeMxPersistentKernel
         index_t max_slices;    // most K slices of the down projection (1: no split)
     };
 
-    // int32 words of workspace for up to max_row_tiles row tiles of up to max_slices K slices.
-    CK_TILE_HOST static constexpr std::size_t WorkspaceWords(index_t max_row_tiles,
-                                                             index_t max_slices = 1)
+    // int32 words of workspace for up to max_row_tiles row tiles of up to max_slices K slices, with
+    // gate_up_tiles gate_up column tiles (gate_up N / GateUpNPerBlock).
+    CK_TILE_HOST static constexpr std::size_t
+    WorkspaceWords(index_t max_row_tiles, index_t max_slices, index_t gate_up_tiles)
     {
-        return 2 * std::size_t(max_row_tiles) * max_slices * kCounterStride;
+        return (2 * std::size_t(max_row_tiles) * max_slices + 2) * kCounterStride +
+               std::size_t(max_row_tiles) * gate_up_tiles;
     }
 
     // Most K slices worth allowing for a down projection of k columns: one per 256 columns.
@@ -177,7 +187,8 @@ struct MoeMxPersistentKernel
     }
 
     // Workgroups that fit on the device at once (more would only queue behind them), and no
-    // more than there are tasks (row tiles bounded by the sorted rows).
+    // more than there are tasks (row tiles bounded by the sorted rows). A speed choice only: the
+    // launch finishes with any number of them running at once (see above).
     template <typename K>
     CK_TILE_HOST static auto GridSize(const K& kargs)
     {
@@ -216,6 +227,15 @@ struct MoeMxPersistentKernel
 
         int32_t* ready   = kargs.workspace;
         int32_t* waiters = ready + kargs.max_row_tiles * kargs.max_slices * kCounterStride;
+        int32_t* launch  = waiters + kargs.max_row_tiles * kargs.max_slices * kCounterStride;
+        int32_t* left    = launch + kCounterStride;
+        int32_t* claims  = left + kCounterStride;
+        // This launch's number: claims below it are from earlier launches. The previous launch
+        // advanced it after all its workgroups left, so every workgroup reads the same value.
+        // A plain load: the launch writes it only after every workgroup has read it (the last one
+        // to leave), and the previous launch's write is visible after its end. A device-scope
+        // load of this one word by every workgroup costs more than the layer at decode sizes.
+        const int32_t mine = __builtin_amdgcn_readfirstlane(*launch) + 1;
 
         // Columns [reach_begin(s), reach_end(s)) of slice s's reach.
         auto reach_begin = [&](index_t sl) { return sl * slice / kReachCols * kReachCols; };
@@ -225,6 +245,32 @@ struct MoeMxPersistentKernel
         const index_t gate_up_tasks = row_tiles * gate_up_n;
         const index_t tasks         = gate_up_tasks + row_tiles * slices * down_n;
 
+        // Thread 0: claim gate_up task (m, g) for this workgroup; false if already claimed.
+        auto claim = [&](index_t m, index_t g) {
+            return __scoped_atomic_fetch_max(
+                       &claims[m * gate_up_n + g], mine, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) <
+                   mine;
+        };
+        // Whole workgroup: run a claimed gate_up task and publish it.
+        auto run_gate_up = [&](index_t m, index_t g) {
+            GateUpKernel{}(kargs.gate_up, m, g);
+            // All its device-scope stores complete, then one count for each slice whose reach
+            // contains this tile's columns: those overlapping the tile's 256-byte block.
+            asm volatile("s_wait_storecnt 0x0" ::: "memory");
+            __builtin_amdgcn_s_barrier();
+            if(threadIdx.x == 0)
+            {
+                const index_t block = g * InterPerGateUpTile / kReachCols * kReachCols;
+                const index_t s_end = min(slices, (block + kReachCols - 1) / slice + 1);
+                for(index_t sl = block / slice; sl < s_end; ++sl)
+                    __scoped_atomic_fetch_add(&ready[(m * slices + sl) * kCounterStride],
+                                              1,
+                                              __ATOMIC_RELAXED,
+                                              __MEMORY_SCOPE_DEVICE);
+            }
+        };
+
+        __shared__ index_t s_flag; // thread 0's decision, for the whole workgroup
         for(index_t task = blockIdx.x; task < tasks; task += gridDim.x)
         {
             block_sync_lds(); // the previous task's LDS reads before this task's LDS writes
@@ -232,67 +278,79 @@ struct MoeMxPersistentKernel
             {
                 const index_t m = task / gate_up_n;
                 const index_t g = task % gate_up_n;
-                GateUpKernel{}(kargs.gate_up, m, g);
-                // Publish this tile of the intermediate: all its device-scope stores complete,
-                // then one count for its (row tile, slice).
-                asm volatile("s_wait_storecnt 0x0" ::: "memory");
-                __builtin_amdgcn_s_barrier();
                 if(threadIdx.x == 0)
-                {
-                    // Every slice whose reach contains this tile's columns: those overlapping
-                    // the tile's 256-byte block.
-                    const index_t block = g * InterPerGateUpTile / kReachCols * kReachCols;
-                    const index_t s_end = min(slices, (block + kReachCols - 1) / slice + 1);
-                    for(index_t sl = block / slice; sl < s_end; ++sl)
-                        __scoped_atomic_fetch_add(&ready[(m * slices + sl) * kCounterStride],
-                                                  1,
-                                                  __ATOMIC_RELAXED,
-                                                  __MEMORY_SCOPE_DEVICE);
-                }
+                    s_flag = claim(m, g) ? 1 : 0;
+                block_sync_lds();
+                if(s_flag) // else a waiting down task ran it already
+                    run_gate_up(m, g);
             }
             else
             {
-                const index_t t  = task - gate_up_tasks;
-                const index_t ms = t / down_n; // m * slices + s
-                const index_t m  = ms / slices;
-                const index_t s  = ms % slices;
-                if(threadIdx.x == 0)
+                const index_t t      = task - gate_up_tasks;
+                const index_t ms     = t / down_n; // m * slices + s
+                const index_t m      = ms / slices;
+                const index_t s      = ms % slices;
+                const int32_t needed = (reach_end(s) - reach_begin(s)) / InterPerGateUpTile;
+                for(;;)
                 {
-                    const int32_t needed = (reach_end(s) - reach_begin(s)) / InterPerGateUpTile;
-                    // Poll with a compare-exchange that never changes the count: a real atomic,
-                    // done at the L2. (An idempotent fetch_add(0) is folded into a plain load,
-                    // which on gfx1250 can keep returning a stale count.)
-                    for(;;)
+                    if(threadIdx.x == 0)
                     {
-                        int32_t seen = needed;
-                        if(__scoped_atomic_compare_exchange_n(&ready[ms * kCounterStride],
-                                                              &seen,
-                                                              needed,
-                                                              false,
-                                                              __ATOMIC_RELAXED,
-                                                              __ATOMIC_RELAXED,
-                                                              __MEMORY_SCOPE_DEVICE))
-                            break;
-                        __builtin_amdgcn_s_sleep(1);
+                        s_flag = -2; // keep waiting
+                        // Poll with a compare-exchange that never changes the count: a real
+                        // atomic, done at the L2. (An idempotent fetch_add(0) is folded into a
+                        // plain load, which on gfx1250 can keep returning a stale count.)
+                        // At least one poll per round, so a ready count is always seen.
+                        for(index_t poll = 0;; ++poll)
+                        {
+                            int32_t seen = needed;
+                            if(__scoped_atomic_compare_exchange_n(&ready[ms * kCounterStride],
+                                                                  &seen,
+                                                                  needed,
+                                                                  false,
+                                                                  __ATOMIC_RELAXED,
+                                                                  __ATOMIC_RELAXED,
+                                                                  __MEMORY_SCOPE_DEVICE))
+                            {
+                                s_flag = -1; // ready
+                                break;
+                            }
+                            if(poll >= kPollsBeforeHelp)
+                                break;
+                            __builtin_amdgcn_s_sleep(1);
+                        }
+                        // Still waiting: help with a gate_up task of the reach that nobody has
+                        // claimed (its workgroup may not be running).
+                        for(index_t g = reach_begin(s) / InterPerGateUpTile;
+                            s_flag == -2 && g < reach_end(s) / InterPerGateUpTile;
+                            ++g)
+                            if(claim(m, g))
+                                s_flag = g;
+                        // The last waiter of this (row tile, slice) resets its counters for the
+                        // next launch.
+                        if(s_flag == -1 &&
+                           __scoped_atomic_fetch_add(&waiters[ms * kCounterStride],
+                                                     1,
+                                                     __ATOMIC_RELAXED,
+                                                     __MEMORY_SCOPE_DEVICE) == down_n - 1)
+                        {
+                            __scoped_atomic_store_n(&waiters[ms * kCounterStride],
+                                                    0,
+                                                    __ATOMIC_RELAXED,
+                                                    __MEMORY_SCOPE_DEVICE);
+                            __scoped_atomic_store_n(&ready[ms * kCounterStride],
+                                                    0,
+                                                    __ATOMIC_RELAXED,
+                                                    __MEMORY_SCOPE_DEVICE);
+                        }
                     }
-                    // The last waiter of this (row tile, slice) resets its counters for the next
-                    // launch.
-                    if(__scoped_atomic_fetch_add(&waiters[ms * kCounterStride],
-                                                 1,
-                                                 __ATOMIC_RELAXED,
-                                                 __MEMORY_SCOPE_DEVICE) == down_n - 1)
-                    {
-                        __scoped_atomic_store_n(&waiters[ms * kCounterStride],
-                                                0,
-                                                __ATOMIC_RELAXED,
-                                                __MEMORY_SCOPE_DEVICE);
-                        __scoped_atomic_store_n(&ready[ms * kCounterStride],
-                                                0,
-                                                __ATOMIC_RELAXED,
-                                                __MEMORY_SCOPE_DEVICE);
-                    }
+                    block_sync_lds();
+                    const index_t flag = s_flag;
+                    block_sync_lds(); // everyone read s_flag before thread 0 writes it again
+                    if(flag == -1)
+                        break;
+                    if(flag >= 0)
+                        run_gate_up(m, flag);
                 }
-                __builtin_amdgcn_s_barrier();
                 // Workgroup acquire: keeps the compiler from moving the intermediate's loads above
                 // the wait. No device-scope acquire is needed (an agent-scope cache invalidate
                 // costs more than the down task at decode sizes): no workgroup reads any 256-byte
@@ -306,6 +364,15 @@ struct MoeMxPersistentKernel
                 else
                     DownKernel{}(kargs.down, m, t % down_n, s * slice, slice);
             }
+        }
+        // The last workgroup to leave advances the launch number: every claim of this launch is
+        // made by then, and the next launch's workgroups read it after this one ends.
+        if(threadIdx.x == 0 &&
+           __scoped_atomic_fetch_add(left, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) ==
+               static_cast<int32_t>(gridDim.x) - 1)
+        {
+            __scoped_atomic_store_n(left, 0, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+            __scoped_atomic_store_n(launch, mine, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
         }
     }
 };

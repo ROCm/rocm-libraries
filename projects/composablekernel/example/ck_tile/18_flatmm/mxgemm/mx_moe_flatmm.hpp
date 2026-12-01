@@ -867,8 +867,10 @@ inline MxMoeLayerResult run_mx_moe_layer(const MxMoeLayerCase& c)
     // if given, else one per 256 columns with the atomic combine; per-slot output takes one.
     const int persistent_slices =
         per_slot_out ? 1 : (c.max_slices > 0 ? c.max_slices : PersistentAtomic::MaxUsefulSlices(I));
-    ck_tile::DeviceMem ws_dev(PersistentAtomic::WorkspaceWords(M / MTile, persistent_slices) *
-                              sizeof(int32_t));
+    ck_tile::DeviceMem ws_dev(
+        PersistentAtomic::WorkspaceWords(
+            M / MTile, persistent_slices, 2 * I / PersistentAtomic::GateUpNPerBlock) *
+        sizeof(int32_t));
     ws_dev.SetZero();
     auto run_persistent = [&](const ck_tile::stream_config& s, bool clear) {
         auto launch = [&](auto kernel_type) {
