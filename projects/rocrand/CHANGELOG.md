@@ -3,6 +3,12 @@
 Documentation for rocRAND is available at
 [https://rocm.docs.amd.com/projects/rocRAND/en/latest/](https://rocm.docs.amd.com/projects/rocRAND/en/latest/)
 
+## rocRAND 5.4.0 for ROCm 10.4.0
+
+### Added
+
+* gfx1251 support.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
 ### Changed
@@ -17,6 +23,7 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed race condition inside `poisson` distribution.
+* Fixed a memory fault or hang when a device Sobol generator is used on a second GPU.
 * Fixed a compilation error when calling `operator()(result_type* output, size_t size)` on the C++ wrapper engines in `rocrand.hpp`. An unused `template<class Generator>` parameter that could not be deduced from the arguments has been removed.
 
 ### Added
