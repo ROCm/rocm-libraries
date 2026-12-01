@@ -1,8 +1,8 @@
 {
   "version": "1.2",
-  "id": "6eb31f6a-5373-4579-8e9f-ebe46f414678",
-  "name": "hipkernel:Gfx950AttentionDense (gfx950, 8 contribution(s))",
-  "adapter": "mlp_data",
+  "id": "b759b1b8-6771-4978-996f-d1955ca5bb6a",
+  "name": "hipkernel:Gfx950AttentionDense (gfx950, 30 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$gfx950_attention_dense.causal",
     "$graph.arithmetic_intensity",
@@ -75,8 +75,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "6f960d6d6f28932a6e796d4e3c6bb80a1eb934d6c80f800ab5b9116fa6fde823"
+    "hash": "9958f5747d73c1b982b0ee394510884ac8be3f13a6b65dea0bb1da1aa462d561"
   }
 }
