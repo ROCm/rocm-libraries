@@ -641,37 +641,25 @@ void RunForwardSuite(const PoolCase& c)
     if(c.mode != miopenPoolingMax || c.channelsLast)
         return;
 
-    // Every catalog image has fewer than 255 positions per plane, which a uint8 index can count.
-    for(const auto type : {miopenIndexUint32, miopenIndexUint8})
-    {
-        SCOPED_TRACE(IndexName(type));
-        PoolData<T> d;
-        ASSERT_NO_FATAL_FAILURE(d.Init(c, type, miopenPoolingWorkspaceIndexImage));
-        const auto call = d.Forward(Route::Public, true);
-        ASSERT_EQ(call.status, miopenStatusSuccess) << call.message << '\n' << call.logged;
-        ASSERT_NO_FATAL_FAILURE(CheckForward<T>(c, true, type));
+    // Every catalog image has fewer than 2^31 positions per plane, so the index always fits.
+    SCOPED_TRACE(IndexName(miopenIndexUint32));
+    PoolData<T> d;
+    ASSERT_NO_FATAL_FAILURE(d.Init(c, miopenIndexUint32, miopenPoolingWorkspaceIndexImage));
+    const auto call = d.Forward(Route::Public, true);
+    ASSERT_EQ(call.status, miopenStatusSuccess) << call.message << '\n' << call.logged;
+    ASSERT_NO_FATAL_FAILURE(CheckForward<T>(c, true, miopenIndexUint32));
 
-        // Max pooling copies values, so both modes must write the same bits.
-        hs::OutputHash hash;
-        hash.Add(d.y.data);
-        hash.Add(d.Index(static_cast<std::size_t>(d.y.desc.GetElementSize())));
-        hs::RecordOutputHash(hash, IndexName(type));
-    }
+    // Max pooling copies values, so both modes must write the same bits.
+    hs::OutputHash hash;
+    hash.Add(d.y.data);
+    hash.Add(d.Index(static_cast<std::size_t>(d.y.desc.GetElementSize())));
+    hs::RecordOutputHash(hash);
 }
 
 template <class T>
 void RunBackwardSuite(const PoolCase& c)
 {
-    // The index type only matters for max pooling.
-    const std::vector<miopenIndexType_t> types =
-        c.mode == miopenPoolingMax
-            ? std::vector<miopenIndexType_t>{miopenIndexUint32, miopenIndexUint8}
-            : std::vector<miopenIndexType_t>{miopenIndexUint32};
-    for(const auto type : types)
-    {
-        SCOPED_TRACE(IndexName(type));
-        ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<T>(c, type));
-    }
+    ASSERT_NO_FATAL_FAILURE(CheckRoundTrip<T>(c, miopenIndexUint32));
 }
 
 struct GPU_HipdnnShimPoolFwd_FP32 : testing::TestWithParam<PoolCase>
@@ -730,9 +718,9 @@ INSTANTIATE_TEST_SUITE_P(Full,
                          CaseName);
 
 // ---------------------------------------------------------------------------
-// The index round trip: every index type and index mode, 2-D and 3-D. Image mode is served for
-// Uint8 and Uint32 on NCHW, and mask mode, Uint16 and Uint64 are declined, so the outcome is
-// recorded rather than required. A served case must match the CPU reference.
+// The index round trip: every index type and index mode, 2-D and 3-D. Image mode with a Uint32
+// index is served on NCHW, and mask mode, Uint8, Uint16 and Uint64 are declined, so the outcome
+// is recorded rather than required. A served case must match the CPU reference.
 
 namespace {
 
@@ -797,9 +785,9 @@ TEST(GPU_HipdnnShimPoolIndex_FP32, RoundTripMatchesCpuReference)
                 SCOPED_TRACE(name);
                 const auto outcome = RoundTrip(problem, type, mode);
                 // Both modes serve what MIOpen serves; the forwarded path serves the image-mode
-                // Uint8 and Uint32 cases, and declines the rest with UnsupportedOp.
-                const bool forwardable = mode == miopenPoolingWorkspaceIndexImage &&
-                                         (type == miopenIndexUint8 || type == miopenIndexUint32);
+                // Uint32 cases, and declines the rest with UnsupportedOp.
+                const bool forwardable =
+                    mode == miopenPoolingWorkspaceIndexImage && type == miopenIndexUint32;
                 if(hs::ForwardingEnabled() && !forwardable)
                     EXPECT_EQ(outcome.status, miopenStatusUnsupportedOp);
                 else
@@ -810,60 +798,23 @@ TEST(GPU_HipdnnShimPoolIndex_FP32, RoundTripMatchesCpuReference)
     }
 }
 
-// A max-pool index written by one route and read by the other, for the types the forwarded path
+// A max-pool index written by one route and read by the other, for the type the forwarded path
 // serves. When forwarding is off both routes are MIOpen's, so the cases still hold.
 TEST(GPU_HipdnnShimPoolIndex_FP32, MixedRoutesMatchCpuReference)
 {
     for(const auto& problem : {SmallCase(), SmallCase3D()})
     {
-        for(const auto type : {miopenIndexUint8, miopenIndexUint32})
+        SCOPED_TRACE(problem.dims.size() == 4 ? "2d" : "3d");
         {
-            SCOPED_TRACE(std::string(problem.dims.size() == 4 ? "2d-" : "3d-") + IndexName(type));
-            {
-                SCOPED_TRACE("forwarded forward, native backward");
-                ASSERT_NO_FATAL_FAILURE(
-                    CheckRoundTrip<float>(problem, type, Route::Public, Route::Native));
-            }
-            {
-                SCOPED_TRACE("native forward, forwarded backward");
-                ASSERT_NO_FATAL_FAILURE(
-                    CheckRoundTrip<float>(problem, type, Route::Native, Route::Public));
-            }
-        }
-    }
-}
-
-// A uint8 index bound as INT8 reads a position of 128 or more as negative. The kernels only store,
-// compare and write -1, so the bytes must still round trip. The small problems have at most 144
-// positions per plane and the 2-D one 64, so these two reach the upper range: 240 positions, and
-// 254, the most MIOpen lets a uint8 index count (it refuses 255 positions, since the index maximum
-// must exceed the position count; the Status test checks 256).
-TEST(GPU_HipdnnShimPoolIndex_FP32, Uint8IndexAboveSevenBitsRoundTrips)
-{
-    PoolCase wide = SmallCase();
-    wide.dims     = {1, 2, 15, 16};
-    PoolCase edge = SmallCase();
-    edge.dims     = {1, 2, 2, 127};
-
-    for(const auto& problem : {wide, edge})
-    {
-        SCOPED_TRACE(std::to_string(problem.dims[2] * problem.dims[3]) + " positions");
-        {
-            // The test is only about the range above 127, so the reference has to reach it.
-            PoolData<float> d;
+            SCOPED_TRACE("forwarded forward, native backward");
             ASSERT_NO_FATAL_FAILURE(
-                d.Init(problem, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
-            tensor<float> reference{d.y.desc};
-            std::vector<std::int64_t> index;
-            CpuPoolingForward(problem, d.x, reference, &index);
-            ASSERT_GT(*std::max_element(index.begin(), index.end()), 127);
+                CheckRoundTrip<float>(problem, miopenIndexUint32, Route::Public, Route::Native));
         }
-        ASSERT_NO_FATAL_FAILURE(
-            CheckRoundTrip<float>(problem, miopenIndexUint8, Route::Public, Route::Public));
-        ASSERT_NO_FATAL_FAILURE(
-            CheckRoundTrip<float>(problem, miopenIndexUint8, Route::Public, Route::Native));
-        ASSERT_NO_FATAL_FAILURE(
-            CheckRoundTrip<float>(problem, miopenIndexUint8, Route::Native, Route::Public));
+        {
+            SCOPED_TRACE("native forward, forwarded backward");
+            ASSERT_NO_FATAL_FAILURE(
+                CheckRoundTrip<float>(problem, miopenIndexUint32, Route::Native, Route::Public));
+        }
     }
 }
 
@@ -1208,14 +1159,26 @@ TEST(GPU_HipdnnShimPoolDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason)
         PoolData<float> d;
         ASSERT_NO_FATAL_FAILURE(d.Init(SmallCase(), type, miopenPoolingWorkspaceIndexImage));
         const std::string name = std::string("forward-index-") + IndexName(type);
-        ExpectDeclined(name, d.Forward(Route::Public, true), "no integer type");
+        ExpectDeclined(name, d.Forward(Route::Public, true), "no integer type that its frontend");
         ExpectDeclined(std::string("backward-index-") + IndexName(type),
                        d.Backward(Route::Public),
-                       "no integer type");
+                       "no integer type that its frontend");
     }
     {
-        // A uint8 index counts 254 positions, and the backward call does not check, so the
-        // forwarded path does.
+        // The MIOpen default. hipDNN can describe a uint8 index (INT8), so the wrapper sends the
+        // graph, and the answer comes from hipDNN: today's engine takes an INT32 index only, so no
+        // engine serves it. An engine that took INT8 would serve it with no change here.
+        PoolData<float> d;
+        ASSERT_NO_FATAL_FAILURE(
+            d.Init(SmallCase(), miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+        ExpectDeclined(
+            "forward-index-u8", d.Forward(Route::Public, true), "No engine configurations");
+        ExpectDeclined("backward-index-u8", d.Backward(Route::Public), "No engine configurations");
+    }
+    {
+        // A uint8 index counts 254 positions. MIOpen refuses the forward call itself for a
+        // larger image, but its backward checks nothing, so the forwarded path does. The wrapper
+        // declines before any graph is built, so this holds whichever engines are installed.
         PoolCase wide = SmallCase();
         wide.dims     = {1, 2, 16, 16};
         PoolData<float> d;
@@ -1422,11 +1385,11 @@ TEST(GPU_HipdnnShimPoolPlanKey_FP32, EachKeyFieldSeparatesPlans)
     check("layout", base, vary([](PoolCase& c) { c.channelsLast = true; }));
     check("rank", base, SmallCase3D(miopenPoolingAverage));
 
-    // With and without an index, and the index type: the graph differs in its index tensor.
+    // With and without an index: the graph differs in its index tensor. The index type is part of
+    // the key too, but only Uint32 is forwarded, so no two served problems differ in it and its
+    // separation cannot be observed.
     const PoolCase max_case = SmallCase();
     ASSERT_NO_FATAL_FAILURE(CheckForward<float>(max_case, false));
-    ASSERT_NO_FATAL_FAILURE(CheckForward<float>(max_case, true, miopenIndexUint32));
-    ASSERT_NO_FATAL_FAILURE(CheckForward<float>(max_case, true, miopenIndexUint8));
     ASSERT_NO_FATAL_FAILURE(CheckForward<float>(max_case, true, miopenIndexUint32));
 
     // The data type, and the direction: forward, then backward of the same problem.
@@ -1561,7 +1524,7 @@ TEST(GPU_HipdnnShimPoolCorners_FP32, GlobalPooling)
         {
             PoolCase c = base;
             c.mode     = mode;
-            for(const auto type : {miopenIndexUint32, miopenIndexUint8})
+            for(const auto type : {miopenIndexUint32})
             {
                 SCOPED_TRACE(std::string(ModeName(mode)) + (c.dims.size() == 4 ? "-2d-" : "-3d-") +
                              IndexName(type));
@@ -1634,13 +1597,14 @@ TEST(GPU_HipdnnShimPoolWrapperOnly_FP32, WorkspaceFromTheFirstQueryIsRejectedFor
 // and leave the bytes on either side as they were. Natively every offset is served.
 TEST(GPU_HipdnnShimPoolCorners_FP32, WorkspaceAtAnOffsetInALargerBuffer)
 {
-    const std::array<std::pair<miopenIndexType_t, std::size_t>, 7> cases = {{
-        {miopenIndexUint8, 1},
-        {miopenIndexUint8, 3},
-        {miopenIndexUint8, 16},
-        {miopenIndexUint8, 256},
+    // Only Uint32 is forwarded, and its alignment is the pointer's, so the offsets that are and
+    // are not a multiple of 16 cover what the check does. An offset of 2 is not even aligned
+    // for the index type, which MIOpen takes anyway.
+    const std::array<std::pair<miopenIndexType_t, std::size_t>, 5> cases = {{
+        {miopenIndexUint32, 2},
         {miopenIndexUint32, 4},
         {miopenIndexUint32, 16},
+        {miopenIndexUint32, 32},
         {miopenIndexUint32, 256},
     }};
     for(const auto& [type, offset] : cases)

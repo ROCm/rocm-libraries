@@ -153,11 +153,12 @@ bool ToResampleMode(miopenPoolingMode_t mode, fe::ResampleMode& out)
     return true;
 }
 
-// The hipDNN type that holds an index of MIOpen's `type` bit for bit. An
-// unsigned MIOpen index and its signed twin differ only in how a value above the
-// signed maximum reads, and the kernels only store, compare and write -1, so
-// the bytes agree. hipDNN has no 16-bit integer, and its frontend takes only
-// INT8 and INT32 as an index.
+// The hipDNN type that holds an index of MIOpen's `type` bit for bit: the kernels
+// only store, compare and write -1, so an unsigned MIOpen index and its signed
+// twin hold the same bytes. This says what hipDNN's types can express, and not
+// what an engine accepts: whether some engine serves the graph is decided when
+// hipDNN builds it. hipDNN has no 16-bit integer, and its frontend takes no INT64
+// as an index, so those two cannot be described at all.
 bool ToHipdnnIndexType(miopenIndexType_t type, fe::DataType& out)
 {
     if(type == miopenIndexUint8)
@@ -432,8 +433,9 @@ std::string CheckSupported(const PoolProblem& problem)
         return "hipDNN max pooling indices are forwarded only for NCHW and NCDHW tensors";
     fe::DataType indexType{};
     if(!ToHipdnnIndexType(problem.indexType, indexType))
-        return std::string("hipDNN has no integer type for a ") + IndexTypeName(problem.indexType) +
-               " index";
+        return std::string(
+                   "hipDNN has no integer type that its frontend accepts as an index for a ") +
+               IndexTypeName(problem.indexType) + " index";
     // The image positions must be distinct values of the index type, short of
     // the one reserved for "no element".
     const int64_t volume = ElementCount(in.dims, 2);
@@ -473,10 +475,12 @@ PlanKey MakePlanKey(miopenHandle_t handle, const PoolProblem& problem)
     AppendList(out, problem.window);
     AppendList(out, problem.pads);
     AppendList(out, problem.strides);
-    // The index type fixes the index tensor's type, so it is part of the plan
-    // when there is an index and is left out when there is none. The index mode
-    // never reaches the graph: image mode is the only one forwarded.
+    // The index type fixes the index tensor's type, so it is part of the plan when there
+    // is an index and is left out when there is none. The index mode is part of it too:
+    // only image mode reaches a graph today, but an engine that served mask mode would
+    // need a graph of its own, and the two must never share a plan.
     out.push_back(problem.hasIndex ? static_cast<int64_t>(problem.indexType) : -1);
+    out.push_back(problem.hasIndex ? static_cast<int64_t>(problem.idxMode) : -1);
     const std::array<size_t, 2> forward  = {kIdxX, kIdxY};
     const std::array<size_t, 2> backward = {kIdxDy, kIdxDx};
     for(size_t index : problem.IsForward() ? forward : backward)
@@ -557,8 +561,8 @@ bool PopulateGraph(const PoolProblem& problem, fe::graph::Graph& graph)
     if(!ToResampleMode(problem.mode, mode))
         return false;
 
-    // The hip-kernel-provider's resample engine computes in FLOAT, as MIOpen's
-    // kernels accumulate half and bfloat16 averages.
+    // Compute in FLOAT, as MIOpen's kernels accumulate half and bfloat16 averages
+    // in float.
     graph.set_io_data_type(ioType)
         .set_compute_data_type(fe::DataType::FLOAT)
         .set_intermediate_data_type(fe::DataType::FLOAT);
