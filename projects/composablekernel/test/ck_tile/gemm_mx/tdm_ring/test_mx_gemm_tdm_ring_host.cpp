@@ -3,7 +3,8 @@
 
 // comp_tdm_ring on the host: the problems the ring rejects (one case per run-time reason), the
 // instances its policy rejects (one per compile-time reason but LdsCapacity, which no ring tile
-// reaches), kernel names, the LDS layout and the walk of a period (refills, TDM waits, cluster
+// reaches), kernel names, the rows these rules and tile_engine's Python copy agree on
+// (parity_cases.py), the LDS layout and the walk of a period (refills, TDM waits, cluster
 // signals, the lanes' reads). No device work.
 
 #include <string>
@@ -28,6 +29,43 @@ std::string why(index_t M, index_t N, index_t K)
     return reason ? reason : "";
 }
 std::string message(R r) { return ck_tile::mx_tdm_ring_reason_message(r); }
+
+/// The code of a GetUnsupportedReason result: "ok" for nullptr, else the reason whose message it
+/// is (the message itself if none is).
+const char* reason_code_of(const char* reason)
+{
+    if(reason == nullptr)
+        return "ok";
+    for(int r = 1; r <= static_cast<int>(R::ScaleSpan); ++r)
+        if(std::string(reason) == ck_tile::mx_tdm_ring_reason_message(static_cast<R>(r)))
+            return ck_tile::mx_tdm_ring_reason_code(static_cast<R>(r));
+    return reason;
+}
+
+template <typename P, typename InstancePolicy>
+void check_instance(const char* name, const char* want)
+{
+    EXPECT_STREQ(ck_tile::mx_tdm_ring_reason_code(InstancePolicy::template GetReason<P>()), want)
+        << name;
+}
+
+template <typename P, typename InstancePolicy>
+void check_problem(const char* name, index_t M, index_t N, index_t K, const char* want)
+{
+    EXPECT_STREQ(
+        reason_code_of(
+            ck_tile::MxGemmPipelineAgBgCrCompTDMRing<P, InstancePolicy>::GetUnsupportedReason(
+                M, N, K)),
+        want)
+        << name;
+}
+
+// The rows of parity_cases.py, which dispatcher/tests/test_mx_gemm_tdm_ring.py checks against
+// tile_engine's mx_tdm_ring.py: both rule sets give each row the same reason.
+TEST(MxGemmTdmRingHost, ParityWithPythonSpec)
+{
+#include "parity_cases.inc"
+}
 
 TEST(MxGemmTdmRingHost, Runs)
 {

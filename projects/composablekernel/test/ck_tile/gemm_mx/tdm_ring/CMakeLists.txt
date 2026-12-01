@@ -5,6 +5,21 @@
 # gfx125 block, so TEST_MX_GEMM_COMPILE_OPTIONS is set.
 # Host-only: the rules, the LDS layout and the walk.
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_host test_mx_gemm_tdm_ring_host.cpp)
+# The host test includes parity_cases.inc: the rows of parity_cases.py, which the dispatcher's
+# test_mx_gemm_tdm_ring.py also checks against tile_engine's mx_tdm_ring.py.
+if(TARGET test_ck_tile_mx_gemm_tdm_ring_host)
+    set(MX_TDM_RING_PARITY_INC ${CMAKE_CURRENT_BINARY_DIR}/parity_cases.inc)
+    add_custom_command(
+        OUTPUT ${MX_TDM_RING_PARITY_INC}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/parity_cases.py
+                --output ${MX_TDM_RING_PARITY_INC}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/parity_cases.py
+                ${PROJECT_SOURCE_DIR}/tile_engine/ops/gemm/mx_gemm/mx_tdm_ring.py
+        COMMENT "Generating comp_tdm_ring parity_cases.inc")
+    target_sources(test_ck_tile_mx_gemm_tdm_ring_host PRIVATE ${MX_TDM_RING_PARITY_INC})
+    target_include_directories(test_ck_tile_mx_gemm_tdm_ring_host
+                               PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+endif()
 # On a gfx1250 device, bitwise against the reference on the sparse check inputs: a few small
 # problems in the smoke test, the rest a regression test (test/CMakeLists.txt).
 add_gtest_executable(test_ck_tile_mx_gemm_tdm_ring_smoke test_mx_gemm_tdm_ring_smoke.cpp)

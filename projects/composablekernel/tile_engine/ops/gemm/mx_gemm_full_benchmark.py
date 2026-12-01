@@ -2,7 +2,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Full MX GEMM (fp4/fp6/fp8 microscaling) benchmark sweep driven through the
-Dispatcher bridge. fp6 builds comp_tdm_scheduled kernels only.
+Dispatcher bridge. fp6 builds comp_tdm_scheduled and comp_tdm_ring kernels only.
 
 Same three phases as gemm_full_benchmark.py, whose multi-GPU Phase 3 runner it
 reuses:
@@ -10,6 +10,10 @@ reuses:
            .so (parallel, no GPU)
   Phase 2: Load problems (M, N, K shapes)
   Phase 3: Benchmark via subprocess isolation across all visible GPUs
+
+A comp_tdm_ring kernel runs only the problems its rules take (mx_gemm/mx_tdm_ring.py):
+Phase 1 reads the problems first and builds no ring kernel that runs none of them, and
+Phase 3 times each ring kernel on its problems, beside the other kernels.
 
 The sweep JSON is the one the Old-TE mx_gemm CMake build reads
 (mx_gemm/configs/, tile_config/trait_config schema). The kernel list comes from
@@ -28,6 +32,11 @@ Examples:
     python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_tuning_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --problems \\
         mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --verify
+
+    # The ring and tile pipeline instances of MAF side by side, on example 56's FP6 data:
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_fp6_gfx1250.json \\
+        comp_tdm_ring_maf_fp6_gfx1250.json --dtype fp6 --c-dtype bf16 --init random \\
+        --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json
 
 A bare config file name is looked up in mx_gemm/configs/. When no config is
 given the driver uses bridge_ci_config_<arch>.json, a small sweep covering every
@@ -55,6 +64,12 @@ from mx_gemm_utils import (  # noqa: E402
 
 SUPPORTED_DTYPES = ("fp4", "fp6", "fp8")
 EXAMPLE_PROBLEMS = _CONFIG_DIR / "example_problems.json"
+
+
+def runs_problem(cfg, prob):
+    """Whether a kernel runs a problem by its pipeline's Python rules (comp_tdm_ring; the other
+    pipelines' kernels check the problem when they run)."""
+    return not cfg.problem_reason(int(prob["M"]), int(prob["N"]), int(prob["K"]))
 
 
 def resolve_configs(configs, arch):
@@ -85,7 +100,7 @@ def main():
         default="fp16",
         choices=C_DTYPES,
         help="C type of the kernels (default fp16); the kernels of pipelines that do not "
-        "write it are left out (comp_tdm_scheduled writes every one)",
+        "write it are left out (comp_tdm_scheduled and comp_tdm_ring write every one)",
     )
     parser.add_argument(
         "--problems",
@@ -178,6 +193,7 @@ def main():
     print(f"  Configs: {', '.join(map(str, config_paths))}")
     print(f"  Arch: {arch}  Dtype: {args.dtype}  C: {args.c_dtype}  Layout: rcr")
 
+    problems = gfb.load_problems(args.problems, gfb.DEFAULT_VARIANT)
     all_configs = []
     for cfg_path in config_paths:
         all_configs.extend(
@@ -190,6 +206,14 @@ def main():
                 c_datatype=args.c_dtype,
             )
         )
+    # A comp_tdm_ring kernel that runs none of the problems is not built.
+    runs_any = [c for c in all_configs if any(runs_problem(c, p) for p in problems)]
+    if len(runs_any) < len(all_configs):
+        print(
+            f"  Left out {len(all_configs) - len(runs_any)} comp_tdm_ring kernels that run "
+            "none of the problems"
+        )
+    all_configs = runs_any
     if args.max_kernels > 0:
         all_configs = all_configs[: args.max_kernels]
 
@@ -231,11 +255,16 @@ def main():
     print("Phase 2: Load test problems")
     print(f"{'=' * 80}")
 
-    problems = gfb.load_problems(args.problems, gfb.DEFAULT_VARIANT)
+    # Each problem runs every kernel but the comp_tdm_ring kernels whose rules reject it.
+    pairs = [
+        [i for i, (cfg, _) in enumerate(built_kernels) if runs_problem(cfg, prob)]
+        for prob in problems
+    ]
     print(f"  Problems: {len(problems)}  Init: {args.init}")
     print(
-        f"  Total measurements: {len(built_kernels)} x {len(problems)} = "
-        f"{len(built_kernels) * len(problems)}"
+        f"  Total measurements: {sum(map(len, pairs))} "
+        f"({len(built_kernels)} kernels x {len(problems)} problems, less the comp_tdm_ring "
+        "kernels a problem's shape rejects)"
     )
 
     base_env = os.environ.copy()
@@ -245,7 +274,7 @@ def main():
     csv_path = Path(args.csv)
     stats = gfb.benchmark_on_devices(
         problems,
-        [range(len(built_kernels))] * len(problems),
+        pairs,
         built_kernels,
         devices,
         args,

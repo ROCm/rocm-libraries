@@ -1,9 +1,9 @@
 # MX GEMM bridge
 
 The bridge runs CK-Tile microscaling GEMM with FP8 (OCP E4M3) or packed FP4
-(E2M1) inputs (and packed FP6, E2M3, on `comp_tdm_scheduled`), one E8M0 scale per 32 K
-elements, FP32 accumulation, and FP16 output (BF16 or FP8 output for
-`comp_tdm_scheduled`, see below). Layout is RCR: A is stored as `[M, K]`, B as `[N, K]`, and C as `[M, N]`.
+(E2M1) inputs (and packed FP6, E2M3, on `comp_tdm_scheduled` and `comp_tdm_ring`), one E8M0
+scale per 32 K elements, FP32 accumulation, and FP16 output (BF16 or FP8 output for
+`comp_tdm_scheduled` and `comp_tdm_ring`, see below). Layout is RCR: A is stored as `[M, K]`, B as `[N, K]`, and C as `[M, N]`.
 FP4 stores the even K element in the low nibble and the odd K element in the high
 nibble, so its input storage is `[M, K/2]` and `[N, K/2]` bytes. FP6 packs 16 values
 in 12 bytes (`pk_fp6x16_t`), value k of a row at bits 6k to 6k + 5 of its bytes, least
@@ -11,7 +11,8 @@ significant first, so its storage is `[M, 3K/4]` and `[N, 3K/4]` bytes.
 
 The bridge exposes all five pipeline choices in the native MX GEMM selector, and
 on gfx1250 also `comp_tdm_scheduled`, an explicitly scheduled MX GEMM with K-major scales
-(see [comp_tdm_scheduled](#comp_tdm_scheduled)):
+(see [comp_tdm_scheduled](#comp_tdm_scheduled)), and `comp_tdm_ring`, an FP6 MX GEMM that
+keeps A and B in rings of LDS line slots (see [comp_tdm_ring](#comp_tdm_ring)):
 
 | Target | Pipeline | Native implementation | Epilogue |
 | --- | --- | --- | --- |
@@ -24,6 +25,7 @@ on gfx1250 also `comp_tdm_scheduled`, an explicitly scheduled MX GEMM with K-maj
 | gfx1250 | `comp_async_eight_waves` | `GemmPipelineAgBgCrCompAsyncEightWaves` | CShuffle |
 | gfx1250 | `weight_preshuffle` | `MXGemmPreshufflePipelineAGmemBGmemCRegV1` | CShuffle |
 | gfx1250 | `comp_tdm_scheduled` | `MxGemmPipelineAgBgCrCompTDMScheduled` (`MxGemmKernel`) | `tdm` (`TdmEpilogue`) |
+| gfx1250 | `comp_tdm_ring` | `MxGemmPipelineAgBgCrCompTDMRing` (`MxGemmKernel`) | `tdm` (`TdmEpilogue`) |
 
 The first five are the choices in the native `MxGemmPipelineType` selector.
 CK-Tile also has a separate `MXFlatmmKernel` family, including
@@ -54,11 +56,11 @@ warps on gfx1250.
 The generator and Python configuration validation apply the same architecture,
 tile-distribution, and LDS limits.
 
-The gfx1250 path uses WMMA and supports revision 0; only `comp_tdm_scheduled` uses
-cluster launch. M and N may include partial tiles subject to the
+The gfx1250 path uses WMMA and supports revision 0; only `comp_tdm_scheduled` and
+`comp_tdm_ring` use cluster launch. M and N may include partial tiles subject to the
 weight-preshuffle N alignment; the host pads their scale buffers before
 reshuffling. K must be divisible by both 128 and the selected block tile K,
-except for `comp_tdm_scheduled`, whose shape traits decide.
+except for `comp_tdm_scheduled` and `comp_tdm_ring`, whose shape traits decide.
 Split-K, persistent execution, and K padding are not supported by this bridge's
 gfx1250 path.
 
@@ -187,10 +189,11 @@ python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_gfx1250.json \
 
 ### FP6
 
-FP6 (`--dtype fp6`, `datatype="fp6"`) runs on `comp_tdm_scheduled` only: a sweep with FP6
-builds only its kernels, and the dispatcher refuses FP6 with another pipeline. These are
-the values each key takes with FP6 (the policy's rules drop combinations that do not
-build; `mx_gemm/mx_tdm_scheduled.py` holds them):
+FP6 (`--dtype fp6`, `datatype="fp6"`) runs on `comp_tdm_scheduled` and `comp_tdm_ring` only:
+a sweep with FP6 builds only their kernels, and the dispatcher refuses FP6 with another
+pipeline. These are the values each key of `comp_tdm_scheduled` takes with FP6 (the policy's
+rules drop combinations that do not build; `mx_gemm/mx_tdm_scheduled.py` holds them; for
+`comp_tdm_ring` see [comp_tdm_ring](#comp_tdm_ring)):
 
 | Key | FP6 values | Limits |
 | --- | --- | --- |
@@ -229,6 +232,66 @@ python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_sm_fp6_gfx1250.json \
 
 Python callers that build their own FP6 problems pass the type's K multiple, so that K
 need only be a multiple of 16: `MxGemmProblem(M, N, K, k_multiple=k_multiple("fp6"))`.
+
+## comp_tdm_ring
+
+`comp_tdm_ring` (`MxGemmPipelineAgBgCrCompTDMRing`) is a gfx1250 FP6 MX GEMM: `E = A @ B^T`
+with FP6 A and B (`pk_fp6x16_t`) and an FP8, FP16 or BF16 E, on `comp_tdm_scheduled`'s
+problem, kernel (`MxGemmKernel`), `tdm` epilogue and K-major scales, so the bridge passes it
+the same buffers. Each wave's A or B rows keep two 256-byte line slots per row in LDS, and
+the K loop runs whole periods of 16 K steps (2048 K values) over them, refilling a slot as
+the cluster finishes reading it. The bridge builds it with FP6 only; the Tile Engine CMake
+build rejects it. Example 56 and the C++ tests (`test/ck_tile/gemm_mx/tdm_ring`) cover the
+rest.
+
+An instance has 2 x 2 x 1 warps and the 16 x 16 x 128 warp tile; `tile_m` and `tile_n` are
+128 or 256 and `tile_k` is 256. Its tuning and shape traits, per kernel or as a product in a
+`tuning_config` section (missing keys take the defaults):
+
+| Key | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `cluster_dim` | `[4, 4]` | x, y >= 1, x * y <= 16 | Workgroup cluster (x N tiles, y M tiles); the tile grid must divide by it |
+| `gl2_prefetch_distance` | `4` | 0 to 8 | Lines of GL2 prefetch ahead of each refill; `0` turns it off |
+| `tail_steps` | `0` | 0, 1 | `1`: any K that is a multiple of 16 (the last period zero-filled past K); `0`: K a multiple of 2048 |
+| `wide_a`, `wide_b`, `wide_d` | `false` | `true`, `false` | 64-bit offsets for A, B or E past 2^31 bytes |
+
+`wide` sets `wide_a`, `wide_b` and `wide_d`; a trait's own key, if given, wins. There are
+no edge keys: M must be a multiple of `tile_m` and N of `tile_n`. The kernel checks every
+problem (`GetUnsupportedReason`), in this order: M, N and K positive; M a multiple of
+`tile_m`; N a multiple of `tile_n`; K a multiple of 16 with `tail_steps` 1, else of 2048;
+the cluster dividing the grid of N and M tiles; A, B and E under 2^31 bytes unless their
+`wide_*` trait is on; the K-major scales of A and B under 2^31 bytes.
+`mx_gemm/mx_tdm_ring.py` holds the same rules, and
+`test/ck_tile/gemm_mx/tdm_ring/parity_cases.py` the cases both must agree on.
+
+The kernel name adds the C type when it is not FP16, the cluster (`_c<x>x<y>`), `_pf<n>`
+for a GL2 prefetch distance other than 4, `_tail` for a K tail, and `_wide` for all three
+operands, else `_wide` and their letters (`_widea`), for example
+`..._256x256x256_2x2x1_16x16x128_cbf16_c2x4`.
+
+```python
+MxGemmKernelConfig(datatype="fp6", c_datatype="bf16", gpu_target="gfx1250",
+                   pipeline="comp_tdm_ring", tile_m=256, tile_n=256, tile_k=256,
+                   tuning={"cluster_dim": [2, 4]})
+```
+
+A sweep JSON's `tuning_config` holds the keys of one pipeline, so a sweep of both
+`comp_tdm_scheduled` and `comp_tdm_ring` takes one config file each; the sweep driver takes
+several. A `comp_tdm_ring` kernel runs only the problems its rules take: the driver builds
+no ring kernel that runs none of the problems, and times each ring kernel on its problems
+beside the other kernels, so a search over a problem's kernels sees the ring wherever it
+runs. The configs `comp_tdm_ring_maf_fp6_gfx1250.json` (256 x 256 x 256, cluster 4 x 4) and
+`comp_tdm_ring_med_fp6_gfx1250.json` (cluster 2 x 4) build the ring instances example 56
+times on 3072 x 4096 x 65536, 4096 x 4096 x 65536 and 2048 x 2048 x 65536, and
+`comp_tdm_ring_fp6_tuning_gfx1250.json` sweeps the tiles, clusters, GL2 prefetch distances
+and traits (96 kernels). The ring and tile pipeline instances side by side:
+
+```bash
+python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_maf_fp6_gfx1250.json \
+    comp_tdm_ring_maf_fp6_gfx1250.json comp_tdm_ring_med_fp6_gfx1250.json \
+    --arch gfx1250 --dtype fp6 --c-dtype bf16 --init random \
+    --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json --csv maf_med_fp6.csv
+```
 
 ## Run the bridge
 
@@ -322,9 +385,11 @@ used as given.
 | File | Content |
 | --- | --- |
 | `bridge_ci_config_gfx950.json` | Default on gfx950. Small sweep covering all three gfx950 pipelines. |
-| `bridge_ci_config_gfx1250.json` | Default on gfx1250. Small sweep covering all six gfx1250 pipelines. |
+| `bridge_ci_config_gfx1250.json` | Default on gfx1250. Small sweep covering all seven gfx1250 pipelines (`comp_tdm_ring` with `--dtype fp6`). |
 | `comp_tdm_scheduled_tuning_gfx1250.json` | `comp_tdm_scheduled` with every tuning key listed: a product of the five knobs (270 FP4 kernels). |
 | `comp_tdm_scheduled_{maf,medium,mab}_gfx1250.json` | The tuned `comp_tdm_scheduled` instance of each problem (1 FP4 kernel each). |
+| `comp_tdm_ring_{maf,med}_fp6_gfx1250.json` | The `comp_tdm_ring` instances of the MAF and MED problems (1 FP6 kernel each). |
+| `comp_tdm_ring_fp6_tuning_gfx1250.json` | `comp_tdm_ring` with every tuning key listed (96 FP6 kernels). |
 | `default_ci_config.json` | Old-TE CI sweep: `comp_async`, with and without persistence. |
 | `default_config.json` | Old-TE full gfx950 sweep (194 FP4 / 150 FP8 kernels). |
 | `default_config_gfx1250.json` | Old-TE full gfx1250 sweep (64 kernels per input type). |
@@ -370,6 +435,7 @@ bridge generator:
 | `weight_preshuffle` | gfx950, gfx1250 | `1 × 4 × 1` warps; block tiles divisible by `32 × 128 × 256`; FP4 also needs block N divisible by 512 |
 | `comp_tdm`, `comp_tdm_v2` | gfx1250 | `2 × 2 × 1` warps; `tdm` epilogue |
 | `comp_tdm_scheduled` | gfx1250 | `2 × 2 × 1`, `4 × 1 × 1` or `1 × 4 × 1` warps; warp tile `32 × 16 × 128` (FP4) or `16 × 16 × 128`; `tdm` epilogue; the policy's rules for each tuning |
+| `comp_tdm_ring` | gfx1250 | FP6; `2 x 2 x 1` warps; warp tile `16 x 16 x 128`; block tile 128 or 256 by 128 or 256 by 256; `tdm` epilogue |
 
 gfx950 uses the 16 × 16 × 128 warp tile. gfx1250 does not support `pad_k` or
 `persistent`. Phase 1 prints `Expanded configs: N`, the number of kernels left
@@ -396,21 +462,21 @@ file with `--problems`:
 }
 ```
 
-K must be a multiple of the block tile K, and of 128 on gfx1250 (`comp_tdm_scheduled`:
-see its shape traits). On gfx1250,
+K must be a multiple of the block tile K, and of 128 on gfx1250 (`comp_tdm_scheduled` and
+`comp_tdm_ring`: see their shape traits). On gfx1250,
 M/N tails are supported even with `pad_m=pad_n=false`; weight preshuffle also
 requires N divisible by 16. gfx950 retains the bridge's scale-packing and native
 kernel alignment checks. A kernel that rejects a problem shape is
 reported as `SKIPPED (unsupported problem)`; it is not a failure and writes no
-CSV row.
+CSV row. A `comp_tdm_ring` kernel does not run the problems its rules reject.
 
 ### Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `configs` (positional) | `bridge_ci_config_<arch>.json` | One or more sweep JSON files. |
-| `--dtype fp4\|fp6\|fp8` | `fp4` | MXFP4 (E2M1), MXFP6 (E2M3; `comp_tdm_scheduled` only) or MXFP8 (OCP E4M3) inputs. |
-| `--c-dtype fp16\|bf16\|fp8` | `fp16` | C type. Only `comp_tdm_scheduled` writes BF16 and FP8; the other pipelines' kernels are left out then. The reference rounds to the C type. |
+| `--dtype fp4\|fp6\|fp8` | `fp4` | MXFP4 (E2M1), MXFP6 (E2M3; `comp_tdm_scheduled` and `comp_tdm_ring` only) or MXFP8 (OCP E4M3) inputs. |
+| `--c-dtype fp16\|bf16\|fp8` | `fp16` | C type. Only `comp_tdm_scheduled` and `comp_tdm_ring` write BF16 and FP8; the other pipelines' kernels are left out then. The reference rounds to the C type. |
 | `--arch` | detected | `gfx950` or `gfx1250`. |
 | `--problems` | `example_problems.json` | Problem shapes. |
 | `--csv` | `mx_gemm_results.csv` | Results file. |
@@ -499,10 +565,18 @@ pipeline; it needs neither a GPU nor a compiler:
 python3 -m unittest discover -s dispatcher/tests -p test_mx_gemm_tdm_scheduled.py -v
 ```
 
-All three suites are registered with CTest when dispatcher tests are enabled:
+The `comp_tdm_ring` suite checks its rules against the parity cases, the tuning, the
+configurations, the dispatcher generator and the sweep driver's choice of problems per
+kernel; it needs neither a GPU nor a compiler:
 
 ```bash
-ctest --test-dir build -R '^dispatcher_test_mx_gemm_(bridge|cmake|tdm_scheduled)$' --output-on-failure
+python3 -m unittest discover -s dispatcher/tests -p test_mx_gemm_tdm_ring.py -v
+```
+
+All four suites are registered with CTest when dispatcher tests are enabled:
+
+```bash
+ctest --test-dir build -R '^dispatcher_test_mx_gemm_(bridge|cmake|tdm_scheduled|tdm_ring)$' --output-on-failure
 ```
 
 The GPU suite builds all 16 gfx1250 TDM CI configurations, four larger TDM

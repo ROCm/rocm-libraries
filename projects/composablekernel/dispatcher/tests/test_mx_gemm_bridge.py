@@ -1004,16 +1004,25 @@ class TestSweepExpansion(unittest.TestCase):
                         self.assertEqual(got, self._old_te_names(cfg, arch, dtype))
 
     def test_bridge_ci_configs_cover_every_pipeline(self):
-        for arch in ("gfx950", "gfx1250"):
-            for dtype in ("fp4", "fp8"):
+        # Every pipeline of the arch that takes the type: comp_tdm_ring runs fp6 only, and fp6
+        # runs on comp_tdm_scheduled and comp_tdm_ring only.
+        builder = codegen._load_mx_builder_module()
+        for arch, dtypes in (
+            ("gfx950", ("fp4", "fp8")),
+            ("gfx1250", ("fp4", "fp6", "fp8")),
+        ):
+            for dtype in dtypes:
                 cfgs = mx.expand_mx_sweep(
                     _MX_CONFIGS / f"bridge_ci_config_{arch}.json", arch, dtype
                 )
-                self.assertEqual(
-                    {c.pipeline for c in cfgs},
-                    set(codegen.GEMM_MX_PIPELINES_BY_ARCH[arch]),
-                    f"{arch} {dtype}",
-                )
+                want = {
+                    p
+                    for p in codegen.GEMM_MX_PIPELINES_BY_ARCH[arch]
+                    if not builder.mx_datatype_reason(p, dtype)
+                }
+                self.assertTrue(want, f"{arch} {dtype}")
+                self.assertEqual({c.pipeline for c in cfgs}, want, f"{arch} {dtype}")
+        self.assertIn("comp_tdm_ring", codegen.GEMM_MX_PIPELINES_BY_ARCH["gfx1250"])
 
     def test_max_instances_caps_the_sweep(self):
         cfg = _MX_CONFIGS / "default_config.json"

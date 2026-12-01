@@ -578,6 +578,7 @@ GEMM_MX_PIPELINES_BY_ARCH = {
         "comp_tdm",
         "comp_tdm_v2",
         "comp_tdm_scheduled",
+        "comp_tdm_ring",
         "comp_async",
         "comp_async_eight_waves",
         "weight_preshuffle",
@@ -593,24 +594,37 @@ GEMM_MX_PIPELINES = list(
 MX_TDM_SCHEDULED_PIPELINE = "comp_tdm_scheduled"
 MX_TDM_SCHEDULED_EPILOGUES = ("tdm",)
 MX_TDM_SCHEDULED_EPILOGUE = "tdm"
+# comp_tdm_ring: the FP6 ring on comp_tdm_scheduled's problem, kernel and "tdm" epilogue, with
+# its own rules and tuning (the cluster, the GL2 prefetch distance and the shape traits).
+MX_TDM_RING_PIPELINE = "comp_tdm_ring"
+MX_TDM_RING_EPILOGUES = ("tdm",)
 
 
-def load_mx_tdm_scheduled():
-    """The mx_gemm/mx_tdm_scheduled.py module (the Python form of the comp_tdm_scheduled spec)."""
+def _load_mx_gemm_module(name):
+    """The mx_gemm/<name>.py module, loaded once under its own name."""
     import importlib.util
     import os
     import sys
 
-    name = "mx_tdm_scheduled"
     if name not in sys.modules:
         path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "mx_gemm", "mx_tdm_scheduled.py"
+            os.path.dirname(os.path.abspath(__file__)), "mx_gemm", f"{name}.py"
         )
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
     return sys.modules[name]
+
+
+def load_mx_tdm_scheduled():
+    """The mx_gemm/mx_tdm_scheduled.py module (the Python form of the comp_tdm_scheduled spec)."""
+    return _load_mx_gemm_module("mx_tdm_scheduled")
+
+
+def load_mx_tdm_ring():
+    """The mx_gemm/mx_tdm_ring.py module (the Python form of the comp_tdm_ring spec)."""
+    return _load_mx_gemm_module("mx_tdm_ring")
 
 
 def mx_tdm_scheduled_reject_reason(
@@ -665,6 +679,50 @@ def mx_tdm_scheduled_reject_reason(
             return ""
         first = first or reason
     return f"{MX_TDM_SCHEDULED_PIPELINE}: {first}"
+
+
+def mx_tdm_ring_reject_reason(
+    tile_m: int,
+    tile_n: int,
+    tile_k: int,
+    warp_m: int,
+    warp_n: int,
+    warp_k: int,
+    warp_tile_m: int,
+    warp_tile_n: int,
+    warp_tile_k: int,
+    a_datatype: str,
+    b_datatype: str,
+    c_datatype: str,
+    gpu_target: str,
+    tuning=None,
+) -> str:
+    """Why a comp_tdm_ring instance is invalid ("" if valid). With tuning None, the default tuning
+    (the tile's validity does not depend on the tuning; the tuning_config product is checked per
+    instance later)."""
+    if _base_gfx_arch(gpu_target) != "gfx1250":
+        return f"{MX_TDM_RING_PIPELINE} requires gfx1250"
+    ring = load_mx_tdm_ring()
+    out = ring.TE_OUT_DTYPES.get(c_datatype)
+    if out is None:
+        return f"{MX_TDM_RING_PIPELINE} does not support {a_datatype}x{b_datatype}->{c_datatype}"
+    tile = {
+        "tile_m": tile_m,
+        "tile_n": tile_n,
+        "tile_k": tile_k,
+        "warp_m": warp_m,
+        "warp_n": warp_n,
+        "warp_k": warp_k,
+        "warp_tile_m": warp_tile_m,
+        "warp_tile_n": warp_tile_n,
+        "warp_tile_k": warp_tile_k,
+    }
+    try:
+        spec = ring.spec_from_tile(tile, tuning, a_datatype, b_datatype, out)
+        reason = ring.validate_instance(spec, tuning)
+    except ValueError as e:
+        return str(e)
+    return "" if reason == "ok" else f"{MX_TDM_RING_PIPELINE}: {reason}"
 
 
 GEMM_BQUANT_PIPELINES = ["compv3"]
@@ -970,6 +1028,12 @@ def is_trait_combination_valid(
             or (
                 pipeline == MX_TDM_SCHEDULED_PIPELINE
                 and epilogue in MX_TDM_SCHEDULED_EPILOGUES
+                and not persistent_or_preshuffle_quant
+                and not any((pad_m, pad_n, pad_k))
+            )
+            or (
+                pipeline == MX_TDM_RING_PIPELINE
+                and epilogue in MX_TDM_RING_EPILOGUES
                 and not persistent_or_preshuffle_quant
                 and not any((pad_m, pad_n, pad_k))
             )
@@ -1774,6 +1838,27 @@ def is_tile_config_valid(
         )
         if reason:
             logging.debug(f"comp_tdm_scheduled validation failed: {reason}")
+        return not reason
+
+    if pipeline == MX_TDM_RING_PIPELINE:
+        # The comp_tdm_ring spec owns its tiles, wave group, atom and LDS layout.
+        reason = mx_tdm_ring_reject_reason(
+            tile_m,
+            tile_n,
+            tile_k,
+            warp_m,
+            warp_n,
+            warp_k,
+            warp_tile_m,
+            warp_tile_n,
+            warp_tile_k,
+            a_datatype,
+            b_datatype,
+            c_datatype,
+            gpu_target,
+        )
+        if reason:
+            logging.debug(f"comp_tdm_ring validation failed: {reason}")
         return not reason
 
     # Check that warp tiles fit within block tiles

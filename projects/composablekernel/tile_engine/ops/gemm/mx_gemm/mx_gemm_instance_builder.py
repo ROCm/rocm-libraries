@@ -29,14 +29,32 @@ def _import_gemm_kernel_builder():
 GemmKernelBuilder, _validation_utils = _import_gemm_kernel_builder()
 GEMM_MX_PIPELINES_BY_ARCH = _validation_utils.GEMM_MX_PIPELINES_BY_ARCH
 TDM_SCHEDULED_PIPELINE = _validation_utils.MX_TDM_SCHEDULED_PIPELINE
+TDM_RING_PIPELINE = _validation_utils.MX_TDM_RING_PIPELINE
 mx_tdm_scheduled = _validation_utils.load_mx_tdm_scheduled()
-#: The C types an MX builder takes: comp_tdm_scheduled writes each of them; the other MX
+mx_tdm_ring = _validation_utils.load_mx_tdm_ring()
+#: The pipelines that take a tuning (the cluster, the policy's knobs and the shape traits), each
+#: with its Python spec module, its pipeline class and its instance reject reason.
+TUNED_PIPELINES = {
+    TDM_SCHEDULED_PIPELINE: (
+        mx_tdm_scheduled,
+        "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduled",
+        _validation_utils.mx_tdm_scheduled_reject_reason,
+    ),
+    TDM_RING_PIPELINE: (
+        mx_tdm_ring,
+        "ck_tile::MxGemmPipelineAgBgCrCompTDMRing",
+        _validation_utils.mx_tdm_ring_reject_reason,
+    ),
+}
+#: The C types an MX builder takes: the tuned pipelines write each of them; the other MX
 #: pipelines write the default only (the shared tables list no other MX C type).
 MX_C_DATATYPES = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
 #: The C type of an MX kernel when none is given.
 MX_DEFAULT_C_DATATYPE = "fp16"
-#: Input types that only comp_tdm_scheduled takes.
-MX_TDM_SCHEDULED_ONLY_DATATYPES = ("fp6",)
+#: Input types that only some pipelines take, with those pipelines.
+MX_DATATYPE_PIPELINES = {"fp6": (TDM_SCHEDULED_PIPELINE, TDM_RING_PIPELINE)}
+#: Pipelines that take only some input types, with those types.
+MX_PIPELINE_DATATYPES = {TDM_RING_PIPELINE: ("fp6",)}
 
 
 def mx_c_datatype_reason(pipeline, datatype, c_datatype):
@@ -45,9 +63,20 @@ def mx_c_datatype_reason(pipeline, datatype, c_datatype):
         return ""
     if c_datatype not in MX_C_DATATYPES:
         return f"c_datatype must be one of {MX_C_DATATYPES}, got {c_datatype!r}"
-    if pipeline == TDM_SCHEDULED_PIPELINE:
+    if pipeline in TUNED_PIPELINES:
         return ""
     return f"{pipeline} does not write {c_datatype} from {datatype}"
+
+
+def mx_datatype_reason(pipeline, datatype):
+    """Why a pipeline does not take datatype A and B ("" if it does)."""
+    pipelines = MX_DATATYPE_PIPELINES.get(datatype)
+    if pipelines is not None and pipeline not in pipelines:
+        return f"{datatype} runs on {' and '.join(pipelines)} only"
+    datatypes = MX_PIPELINE_DATATYPES.get(pipeline)
+    if datatypes is not None and datatype not in datatypes:
+        return f"{pipeline} runs {' and '.join(datatypes)} only"
+    return ""
 
 
 class MxGemmKernelBuilder(GemmKernelBuilder):
@@ -98,33 +127,42 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             for combo in super()._generate_trait_combinations()
             if combo[0] in expected
             and not (arch == "gfx1250" and (combo[5] or combo[6]))  # pad_k, persistent
-            and (
-                combo[0] == TDM_SCHEDULED_PIPELINE
-                or self.datatype not in MX_TDM_SCHEDULED_ONLY_DATATYPES
-            )
+            and not mx_datatype_reason(combo[0], self.datatype)
         ]
 
     def _default_c_datatype(self):
         return MX_DEFAULT_C_DATATYPE
 
-    # comp_tdm_scheduled carries a tuning besides its tile and traits: the cluster, the policy's
-    # knobs and the shape traits of the instance, from the optional "tuning_config" section (the
-    # product of its values; the defaults when absent). Other pipelines take no tuning. It is built
-    # only through the dispatcher (mx_gemm_full_benchmark.py); main() rejects it.
+    # comp_tdm_scheduled and comp_tdm_ring carry a tuning besides their tile and traits: the
+    # cluster, the policy's knobs and the shape traits of the instance, from the optional
+    # "tuning_config" section (the product of its values; the defaults when absent), whose keys are
+    # those of the one tuned pipeline the config lists. Other pipelines take no tuning. They are
+    # built only through the dispatcher (mx_gemm_full_benchmark.py); main() rejects them.
 
-    def _scheduled_tunings(self):
-        return mx_tdm_scheduled.expand_tuning_config(self.config.get("tuning_config"))
+    def _tunings(self, pipeline):
+        tuning_config = self.config.get("tuning_config")
+        pipelines = (
+            self.config.get("trait_config", {}).get("pipeline", {}).get("values", [])
+        )
+        tuned = [p for p in TUNED_PIPELINES if p in pipelines]
+        if tuning_config and len(tuned) > 1:
+            raise ValueError(
+                f"a tuning_config tunes one of {tuned}: give each its own config "
+                "(mx_gemm_full_benchmark.py takes several)"
+            )
+        return TUNED_PIPELINES[pipeline][0].expand_tuning_config(tuning_config)
 
-    def _scheduled_spec(self, tile_config, tuning):
-        out = mx_tdm_scheduled.TE_OUT_DTYPES[self._c_datatype()]
-        return mx_tdm_scheduled.spec_from_tile(
+    def _tuned_spec(self, pipeline, tile_config, tuning):
+        module = TUNED_PIPELINES[pipeline][0]
+        out = module.TE_OUT_DTYPES[self._c_datatype()]
+        return module.spec_from_tile(
             tile_config, tuning, self.datatype, self.datatype, out
         )
 
-    def _scheduled_reject_reason(self, tile_config, tuning):
+    def _tuned_reject_reason(self, pipeline, tile_config, tuning):
         keys = ("tile", "warp", "warp_tile")
         dims = [tile_config[f"{k}_{d}"] for k in keys for d in "mnk"]
-        return _validation_utils.mx_tdm_scheduled_reject_reason(
+        return TUNED_PIPELINES[pipeline][2](
             *dims,
             self.datatype,
             self.datatype,
@@ -133,15 +171,15 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             tuning,
         )
 
-    def scheduled_name_suffix(self, tile_config, tuning):
-        return mx_tdm_scheduled.instance_name_suffix(
-            self._scheduled_spec(tile_config, tuning), tuning
+    def tuned_name_suffix(self, pipeline, tile_config, tuning):
+        return TUNED_PIPELINES[pipeline][0].instance_name_suffix(
+            self._tuned_spec(pipeline, tile_config, tuning), tuning
         )
 
     def _get_sampled_kernel_list(self):
-        """The parent's enumeration with every comp_tdm_scheduled entry expanded over the valid
-        tunings (key "tuning"; None for other pipelines), then sampled. The dispatcher's
-        expand_mx_sweep calls it."""
+        """The parent's enumeration with every comp_tdm_scheduled and comp_tdm_ring entry
+        expanded over the valid tunings (key "tuning"; None for other pipelines), then sampled.
+        The dispatcher's expand_mx_sweep calls it."""
         max_instances, self.max_instances = self.max_instances, None
         try:
             kernels = super()._get_sampled_kernel_list()
@@ -149,15 +187,16 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             self.max_instances = max_instances
         expanded = []
         for kernel in kernels:
-            if not self._takes_c_datatype(kernel["trait_combo"][0]):
+            pipeline = kernel["trait_combo"][0]
+            if not self._takes_c_datatype(pipeline):
                 continue
-            if kernel["trait_combo"][0] != TDM_SCHEDULED_PIPELINE:
+            if pipeline not in TUNED_PIPELINES:
                 expanded.append({**kernel, "tuning": None})
                 continue
-            for tuning in self._scheduled_tunings():
-                if self._scheduled_reject_reason(kernel["tile_config"], tuning):
+            for tuning in self._tunings(pipeline):
+                if self._tuned_reject_reason(pipeline, kernel["tile_config"], tuning):
                     continue
-                suffix = self.scheduled_name_suffix(kernel["tile_config"], tuning)
+                suffix = self.tuned_name_suffix(pipeline, kernel["tile_config"], tuning)
                 expanded.append(
                     {**kernel, "name": kernel["name"] + suffix, "tuning": tuning}
                 )
@@ -167,20 +206,20 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
         self, tile_config, trait_combo, validate=False, tuning=None
     ):
         pipeline = self._normalize_trait_combo(trait_combo)[0]
-        if pipeline == TDM_SCHEDULED_PIPELINE:
-            return self._generate_scheduled_instance(tile_config, trait_combo, tuning)
+        if pipeline in TUNED_PIPELINES:
+            return self._generate_tuned_instance(tile_config, trait_combo, tuning)
         if tuning is not None and not mx_tdm_scheduled.is_default_tuning(tuning):
-            raise ValueError(f"only {TDM_SCHEDULED_PIPELINE} takes a tuning")
+            raise ValueError(f"only {' and '.join(TUNED_PIPELINES)} take a tuning")
         reason = mx_c_datatype_reason(pipeline, self.datatype, self.c_datatype)
         if reason:
             raise ValueError(reason)
         return super()._generate_kernel_instance(tile_config, trait_combo, validate)
 
-    def _generate_scheduled_instance(self, tile_config, trait_combo, tuning):
-        tuning = mx_tdm_scheduled.normalize_tuning(tuning)
+    def _generate_tuned_instance(self, tile_config, trait_combo, tuning):
         pipeline, epilogue, scheduler, pad_m, pad_n, pad_k, persistent = (
             self._normalize_trait_combo(trait_combo)
         )
+        tuning = TUNED_PIPELINES[pipeline][0].normalize_tuning(tuning)
         if not _validation_utils.is_trait_combination_valid(
             pipeline,
             epilogue,
@@ -194,19 +233,18 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             gpu_target=self.gpu_target,
         ):
             raise ValueError(
-                f"{TDM_SCHEDULED_PIPELINE} needs an epilogue of "
-                f"{_validation_utils.MX_TDM_SCHEDULED_EPILOGUES}, "
+                f"{pipeline} needs the tdm epilogue, "
                 "the intrawave scheduler, no padding and no persistence"
             )
-        reason = self._scheduled_reject_reason(tile_config, tuning)
+        reason = self._tuned_reject_reason(pipeline, tile_config, tuning)
         if reason:
             raise ValueError(f"tile {tile_config} with tuning {tuning}: {reason}")
-        spec = self._scheduled_spec(tile_config, tuning)
+        spec = self._tuned_spec(pipeline, tile_config, tuning)
         kernel_name = self._format_kernel_name(
             trait_combo, tile_config
-        ) + mx_tdm_scheduled.instance_name_suffix(spec, tuning)
-        instance_code = self._scheduled_instance_code(
-            kernel_name, tile_config, spec, tuning
+        ) + self.tuned_name_suffix(pipeline, tile_config, tuning)
+        instance_code = self._tuned_instance_code(
+            pipeline, kernel_name, tile_config, spec, tuning
         )
 
         simplified_name = kernel_name[len(self.kernel_name_prefix) + 1 :]
@@ -219,8 +257,10 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
         print(f"Generated {header_file}")
         return kernel_name, instance_code
 
-    def _scheduled_instance_code(self, kernel_name, tile_config, spec, tuning):
+    def _tuned_instance_code(self, pipeline, kernel_name, tile_config, spec, tuning):
         t = tile_config
+        module, pipeline_class, _ = TUNED_PIPELINES[pipeline]
+        class_name = pipeline_class.split("::")[-1]
         return f"""// Generated kernel instance for {kernel_name}
 #pragma once
 
@@ -234,7 +274,7 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
 // Kernel name for display
 constexpr const char* KERNEL_NAME = "{kernel_name}";
 
-// comp_tdm_scheduled (MxGemmPipelineAgBgCrCompTDMScheduled): K-major scales, E = A * B^T.
+// {pipeline} ({class_name}): K-major scales, E = A * B^T.
 struct SelectedKernel {{
     static constexpr ck_tile::index_t BlockSize = 128;
     static constexpr ck_tile::index_t TileM = {t["tile_m"]};
@@ -255,10 +295,10 @@ struct SelectedKernel {{
         std::is_same_v<BDataType, ck_tile::pk_fp4_t> ? 32 : 16;
     static constexpr bool BPreshuffleLaneInterleavedK = true;
 
-    using Cluster = {mx_tdm_scheduled.cpp_cluster_sequence(tuning)};
-    using Policy = {mx_tdm_scheduled.cpp_policy_type(tuning)};
-    using Traits = {mx_tdm_scheduled.cpp_kernel_traits(spec, tuning)};
-    using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduled<
+    using Cluster = {module.cpp_cluster_sequence(tuning)};
+    using Policy = {module.cpp_policy_type(tuning)};
+    using Traits = {module.cpp_kernel_traits(spec, tuning)};
+    using Pipeline = {pipeline_class}<
         ck_tile::MxGemmTdmScheduledProblem<
             ADataType,
             BDataType,
@@ -547,10 +587,11 @@ def main():
                 .get("pipeline", {})
                 .get("values", [])
             )
-        if TDM_SCHEDULED_PIPELINE in pipelines:
-            sys.exit(
-                f"{TDM_SCHEDULED_PIPELINE} runs through the dispatcher (mx_gemm_full_benchmark.py)"
-            )
+        for pipeline in TUNED_PIPELINES:
+            if pipeline in pipelines:
+                sys.exit(
+                    f"{pipeline} runs through the dispatcher (mx_gemm_full_benchmark.py)"
+                )
     builder = MxGemmKernelBuilder(
         kernel_name_prefix,
         args.working_path,

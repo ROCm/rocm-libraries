@@ -22,14 +22,14 @@ Each header is compiled per-kernel via force-include:
     hipcc -include <kernel.hpp> -DCK_TILE_SINGLE_KERNEL_INCLUDE mx_gemm_ctypes_lib.cpp
 
 mx_gemm is microscaling GEMM (fp4/fp8 A*B, per-32-K e8m0 block scales; fp6 on
-comp_tdm_scheduled only), gfx950 and gfx1250. Both targets provide async, eight-wave
-async, and weight-preshuffle pipelines with CShuffle; gfx1250 also provides TDM V1 and
-V2 with the TDM epilogue, and comp_tdm_scheduled (K-major scales, the TDM epilogue).
-Only comp_tdm_scheduled takes tuning keys, at the top level of the config (the cluster,
-the policy's knobs and the instance's shape traits; mx_tdm_scheduled.TUNING_DEFAULTS,
-SHAPE_DEFAULTS and the SHAPE_SHORTHANDS edge and wide). The optional "c_datatype"
-(fp16, the default, bf16 or fp8) picks C: comp_tdm_scheduled writes each; the other
-pipelines write fp16.
+comp_tdm_scheduled and comp_tdm_ring only), gfx950 and gfx1250. Both targets provide async,
+eight-wave async, and weight-preshuffle pipelines with CShuffle; gfx1250 also provides TDM V1
+and V2 with the TDM epilogue, comp_tdm_scheduled (K-major scales, the TDM epilogue) and
+comp_tdm_ring (the FP6 ring on comp_tdm_scheduled's kernel). Only comp_tdm_scheduled and
+comp_tdm_ring take tuning keys, at the top level of the config (the cluster, the policy's knobs
+and the instance's shape traits; TUNING_DEFAULTS, SHAPE_DEFAULTS and SHAPE_SHORTHANDS of
+mx_tdm_scheduled and mx_tdm_ring). The optional "c_datatype" (fp16, the default, bf16 or fp8)
+picks C: comp_tdm_scheduled and comp_tdm_ring write each; the other pipelines write fp16.
 Both use intrawave scheduling. The default warp tile is 16x16x128;
 gfx1250 TDM V1/V2 also expose 32x32x128 and FP4 32x16x128. Native pipeline
 compilation determines instruction support; codegen does not distinguish A0/B0.
@@ -65,18 +65,35 @@ for _p in (str(_THIS_DIR), str(_GEMM_DIR), str(_MX_GEMM_DIR)):
 from codegen_common import normalize_gfx_arch  # noqa: E402
 from gemm_validation_utils import (  # noqa: E402
     GEMM_MX_PIPELINES_BY_ARCH,
+    MX_TDM_RING_PIPELINE,
     MX_TDM_SCHEDULED_PIPELINE,
     is_tile_config_valid,
+    load_mx_tdm_ring,
     load_mx_tdm_scheduled,
+    mx_tdm_ring_reject_reason,
     mx_tdm_scheduled_reject_reason,
     validate_gemm_mx_warp_tile_combination,
 )
 
 mx_tdm_scheduled = load_mx_tdm_scheduled()
-TUNING_KEYS = (
-    *mx_tdm_scheduled.TUNING_DEFAULTS,
-    *mx_tdm_scheduled.SHAPE_DEFAULTS,
-    *mx_tdm_scheduled.SHAPE_SHORTHANDS,
+mx_tdm_ring = load_mx_tdm_ring()
+#: The pipelines that take tuning keys, with their Python spec module and instance reject reason.
+TUNED_PIPELINES = {
+    MX_TDM_SCHEDULED_PIPELINE: (mx_tdm_scheduled, mx_tdm_scheduled_reject_reason),
+    MX_TDM_RING_PIPELINE: (mx_tdm_ring, mx_tdm_ring_reject_reason),
+}
+#: The tuning keys of each tuned pipeline.
+PIPELINE_TUNING_KEYS = {
+    pipeline: (
+        *module.TUNING_DEFAULTS,
+        *module.SHAPE_DEFAULTS,
+        *module.SHAPE_SHORTHANDS,
+    )
+    for pipeline, (module, _) in TUNED_PIPELINES.items()
+}
+#: Every tuning key of any tuned pipeline.
+TUNING_KEYS = tuple(
+    dict.fromkeys(key for keys in PIPELINE_TUNING_KEYS.values() for key in keys)
 )
 
 
@@ -117,19 +134,27 @@ ARCH_TRAITS = {
     "gfx1250": ("comp_tdm", "tdm"),
 }
 VALID_SCHEDULER = "intrawave"
-TDM_EPILOGUE_PIPELINES = ("comp_tdm", "comp_tdm_v2", MX_TDM_SCHEDULED_PIPELINE)
+TDM_EPILOGUE_PIPELINES = (
+    "comp_tdm",
+    "comp_tdm_v2",
+    MX_TDM_SCHEDULED_PIPELINE,
+    MX_TDM_RING_PIPELINE,
+)
 
 
 def _tuning_from_cfg(cfg: dict) -> Optional[dict]:
-    """The comp_tdm_scheduled tuning of a config (normalized), or None for other pipelines."""
+    """The tuning of a comp_tdm_scheduled or comp_tdm_ring config (normalized: a key the
+    pipeline does not take is an error), or None for other pipelines."""
     given = {k: cfg[k] for k in TUNING_KEYS if k in cfg}
-    if cfg.get("pipeline") != MX_TDM_SCHEDULED_PIPELINE:
+    pipeline = cfg.get("pipeline")
+    if pipeline not in TUNED_PIPELINES:
         if given:
             raise ValueError(
-                f"tuning keys {sorted(given)} are only for {MX_TDM_SCHEDULED_PIPELINE}"
+                f"tuning keys {sorted(given)} are only for "
+                f"{' and '.join(TUNED_PIPELINES)}"
             )
         return None
-    return mx_tdm_scheduled.normalize_tuning(given)
+    return TUNED_PIPELINES[pipeline][0].normalize_tuning(given)
 
 
 _REQUIRED_TILE_KEYS = (
@@ -165,11 +190,9 @@ def _validate(cfg: dict) -> None:
         raise ValueError(
             f"pipeline must be one of {GEMM_MX_PIPELINES_BY_ARCH[arch]} on {arch}, got {pipeline!r}"
         )
-    if (
-        datatype in _load_mx_builder_module().MX_TDM_SCHEDULED_ONLY_DATATYPES
-        and pipeline != MX_TDM_SCHEDULED_PIPELINE
-    ):
-        raise ValueError(f"{datatype} runs on {MX_TDM_SCHEDULED_PIPELINE} only")
+    datatype_reason = _load_mx_builder_module().mx_datatype_reason(pipeline, datatype)
+    if datatype_reason:
+        raise ValueError(datatype_reason)
 
     valid_epilogue = "tdm" if pipeline in TDM_EPILOGUE_PIPELINES else "cshuffle"
     epilogue = cfg.get("epilogue", valid_epilogue)
@@ -214,13 +237,17 @@ def _validate(cfg: dict) -> None:
     )
     if c_reason:
         raise ValueError(c_reason)
-    if pipeline == MX_TDM_SCHEDULED_PIPELINE:
-        if cfg.get("pad_m") or cfg.get("pad_n"):
-            raise ValueError(
-                f"{MX_TDM_SCHEDULED_PIPELINE} takes no padding (its edge_m and edge_n "
-                "traits run partial tiles)"
-            )
-        reason = mx_tdm_scheduled_reject_reason(
+    if pipeline == MX_TDM_RING_PIPELINE and (cfg.get("pad_m") or cfg.get("pad_n")):
+        raise ValueError(
+            f"{MX_TDM_RING_PIPELINE} takes no padding (M and N are whole tiles)"
+        )
+    if pipeline == MX_TDM_SCHEDULED_PIPELINE and (cfg.get("pad_m") or cfg.get("pad_n")):
+        raise ValueError(
+            f"{MX_TDM_SCHEDULED_PIPELINE} takes no padding (its edge_m and edge_n "
+            "traits run partial tiles)"
+        )
+    if pipeline in TUNED_PIPELINES:
+        reason = TUNED_PIPELINES[pipeline][1](
             *(tc[key] for key in _REQUIRED_TILE_KEYS),
             datatype,
             datatype,
@@ -367,7 +394,7 @@ def kernel_name(cfg: dict) -> str:
     with _make_builder(cfg) as builder:
         name = builder._format_kernel_name(trait_combo, tile_config)
         if tuning is not None:
-            name += builder.scheduled_name_suffix(tile_config, tuning)
+            name += builder.tuned_name_suffix(trait_combo[0], tile_config, tuning)
         return name
 
 
