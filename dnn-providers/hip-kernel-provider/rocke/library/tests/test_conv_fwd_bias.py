@@ -798,20 +798,28 @@ def _errs(out, conv, bias, act, tdt, ref):
     """The peak-relative error of ``out`` against ``ref``, and against the
     references without the bias and without the clamp (each must be large,
     or the case would not tell; None where the case has neither)."""
-    scale = ref.abs().max().clamp(min=1.0)
+    import torch
+
+    # A NaN sum stays NaN under every clamp (the hipDNN reference RELU_FWD and
+    # torch); the errors are over the other outputs.
+    nan = torch.isnan(ref)
+    assert torch.isnan(out[nan]).all(), "a NaN sum lost its NaN"
+    keep = ~nan
+    scale = ref[keep].abs().max().clamp(min=1.0)
 
     def err(r):
-        return float((out - r).abs().max() / scale)
+        return float((out - r)[keep].abs().max() / scale)
 
     no_bias = None if bias is None else err(_act_ref(conv, None, act, tdt))
     no_act = None if act == _IDENT else err(_act_ref(conv, bias, _IDENT, tdt))
     return err(ref), no_bias, no_act
 
 
-def _run(spec, act=_IDENT, with_bias=True):
+def _run(spec, act=_IDENT, with_bias=True, nan=None):
     """Build, launch and verify ``spec``; returns :func:`_errs` against
     ``round(clamp(conv_fp32 + bias, *act))``. ``with_bias=False`` launches the
-    bias kernel with Bias_bytes 0 (and a null Bias): the conv + clamp."""
+    bias kernel with Bias_bytes 0 (and a null Bias): the conv + clamp.
+    ``nan`` "bias" makes every fifth bias channel NaN, "x" one input pixel."""
     import torch
     from builders.common.conv_reference import conv_reference
     from kernels.common.conv_abi import conv_args_signature
@@ -843,6 +851,10 @@ def _run(spec, act=_IDENT, with_bias=True):
     A = torch.empty(p.N, *depth, p.Hi, p.Wi, p.C).uniform_(-1, 1).to(tdt)
     B = torch.empty(p.K, *filt, p.Y, p.X, p.cpg).uniform_(-1, 1).to(tdt)
     bias = torch.empty(p.K).uniform_(-8, 8).to(tdt)
+    if nan == "bias":
+        bias[1::5] = float("nan")
+    elif nan == "x":
+        A[0, ..., 1, 2, :] = float("nan")
     D = torch.empty(p.N, *out_depth, p.Ho, p.Wo, p.K, dtype=tdt)
     conv = conv_reference(A, B, p).cpu().float()
     ref = _act_ref(conv, bias if with_bias else None, act, tdt)
@@ -1277,10 +1289,10 @@ class TestFwdBiasActGpu(unittest.TestCase):
         if no_act is not None:
             self.assertGreater(no_act, 3 * tol, "the clamp did not change the output")
 
-    def _check(self, spec, acts, with_bias=True):
+    def _check(self, spec, acts, with_bias=True, nan=None):
         for act in acts:
             with self.subTest(name=spec.kernel_name(), act=act, bias=with_bias):
-                errs = _run(spec, act=act, with_bias=with_bias)
+                errs = _run(spec, act=act, with_bias=with_bias, nan=nan)
                 self._verify(
                     spec.kernel_name(), spec.data.dtype_d, act, with_bias, errs
                 )
@@ -1309,6 +1321,16 @@ class TestFwdBiasActGpu(unittest.TestCase):
         for dtype in ("fp16", "bf16"):
             spec = _spec(_problem(), dtype=dtype, epilogue="cshuffle")
             self._check(spec, (_RELU, _CLAMP, _IDENT), with_bias=False)
+
+    def test_nan_propagates(self):
+        # A NaN bias channel (or input pixel) is NaN in the output under no
+        # activation, ReLU and a clamp, as in the hipDNN reference and torch.
+        for dtype in ("fp16", "bf16"):
+            for epi in ("default", "cshuffle"):
+                spec = _spec(_problem(), dtype=dtype, epilogue=epi)
+                self._check(spec, (_IDENT, _RELU, _CLAMP), nan="bias")
+            spec = _spec(_problem(), dtype=dtype, epilogue="cshuffle")
+            self._check(spec, (_IDENT, _RELU6), with_bias=False, nan="x")
 
     def test_two_stage(self):
         for dtype in ("fp16", "bf16"):

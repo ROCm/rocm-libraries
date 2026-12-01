@@ -298,14 +298,14 @@ def _act_ref(conv, bias, act, tdt):
     return t.clamp(min=act[0], max=act[1]).to(tdt).float()
 
 
-def _run(variant, spec, problem=None, act=_IDENT, with_bias=True):
+def _run(variant, spec, problem=None, act=_IDENT, with_bias=True, nan_bias=False):
     """Build, launch and verify ``spec`` (of ``variant``) with a bias; returns
     the peak-relative error against ``round(clamp(conv_fp32 + bias, *act))``,
     and the same error against the reference without the bias (None when
     ``with_bias`` is False: Bias_bytes 0 and a null Bias, the conv + clamp)
     and without the clamp (None for the identity). ``problem`` is the
     convolution the kernel computes when the spec's own problem is a
-    transformed one."""
+    transformed one. ``nan_bias`` makes every fifth bias channel NaN."""
     import torch
     import torch.nn.functional as F
     from kernels.common.conv_abi import conv_direct_args_signature
@@ -330,6 +330,8 @@ def _run(variant, spec, problem=None, act=_IDENT, with_bias=True):
     A = torch.empty(p.N, p.H, p.W, p.total_c).uniform_(-1, 1).to(tdt)
     B = torch.empty(p.total_k, p.KH, p.KW, p.cpg).uniform_(-1, 1).to(tdt)
     bias = torch.empty(p.total_k).uniform_(-8, 8).to(tdt)
+    if nan_bias:
+        bias[1::5] = float("nan")
     D = torch.empty(p.N, p.Ho, p.Wo, p.total_k, dtype=tdt)
     conv = (
         F.conv2d(
@@ -407,10 +409,14 @@ def _run(variant, spec, problem=None, act=_IDENT, with_bias=True):
         for q in ptrs + ([ws] if split else []):
             rt.free(q)
     out = out.float()
-    scale = ref.abs().max().clamp(min=1.0)
+    # A NaN sum stays NaN under every clamp; the errors are over the rest.
+    nan = torch.isnan(ref)
+    assert torch.isnan(out[nan]).all(), "a NaN sum lost its NaN"
+    keep = ~nan
+    scale = ref[keep].abs().max().clamp(min=1.0)
 
     def err(r):
-        return float((out - r).abs().max() / scale)
+        return float((out - r)[keep].abs().max() / scale)
 
     no_bias = err(_act_ref(conv, None, act, tdt)) if with_bias else None
     no_act = None if act == _IDENT else err(_act_ref(conv, bias, _IDENT, tdt))
@@ -419,11 +425,19 @@ def _run(variant, spec, problem=None, act=_IDENT, with_bias=True):
 
 class _GpuCase(unittest.TestCase):
     def _check(
-        self, variant, spec, problem=None, *, arches=None, act=_IDENT, with_bias=True
+        self,
+        variant,
+        spec,
+        problem=None,
+        *,
+        arches=None,
+        act=_IDENT,
+        with_bias=True,
+        nan_bias=False,
     ):
         if arches is not None and _ARCH not in arches:
             self.skipTest(f"{spec.kernel_name()}: {'/'.join(arches)} only")
-        err, no_bias, no_act = _run(variant, spec, problem, act, with_bias)
+        err, no_bias, no_act = _run(variant, spec, problem, act, with_bias, nan_bias)
         tol = _TOL[(problem or spec.problem).dtype]
         name = spec.kernel_name()
         self.assertLess(err, tol, f"{name} act={act}: rel err {err:.3e}")
@@ -847,6 +861,22 @@ class TestDirectActGpu(_GpuCase):
             spec = _ng(_p(dtype=dtype), atom="32x32x8" if narrow else "32x32x16", ck=16)
             self._acts("direct_nongrouped", spec, (_RELU, _RELU6, _CLAMP))
             self._acts("direct_nongrouped", spec, (_RELU, _IDENT), with_bias=False)
+
+    def test_nan_propagates(self):
+        # A NaN bias channel stays NaN under no activation, ReLU and a clamp
+        # (the vector clamp of the non-grouped kernel, the depthwise scalar).
+        from kernels.common.conv_direct_grouped import DirectDepthwiseSpec
+
+        narrow = _ARCH == "gfx942"
+        for dtype in ("fp16", "bf16"):
+            spec = _ng(_p(dtype=dtype), atom="32x32x8" if narrow else "32x32x16", ck=16)
+            self._acts(
+                "direct_nongrouped", spec, (_IDENT, _RELU, _CLAMP), nan_bias=True
+            )
+        spec = DirectDepthwiseSpec(
+            problem=_dwp(C=96, dtype="bf16"), block_w=8, bias=True
+        )
+        self._acts("direct_depthwise", spec, (_RELU,), nan_bias=True)
 
     def test_split_c_fold(self):
         narrow = _ARCH == "gfx942"
