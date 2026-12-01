@@ -69,7 +69,7 @@ def main() -> int:
     p.add_argument("--causal", action="store_true")
     p.add_argument(
         "--compile-path",
-        choices=("auto", "llvm", "hip"),
+        choices=("auto", "llvm", "hipcc"),
         default="auto",
         help=(
             "Compilation path. auto uses amdclang++ for gfx1250 causal attention "
@@ -98,7 +98,7 @@ def main() -> int:
         name=f"wmma_attn_{args.arch}",
     )
     kernel = build_wmma_attention_fwd(spec, arch=args.arch)
-    use_hip = args.compile_path == "hip" or (
+    use_hip = args.compile_path == "hipcc" or (
         args.compile_path == "auto" and args.arch == "gfx1250" and args.causal
     )
     art = (

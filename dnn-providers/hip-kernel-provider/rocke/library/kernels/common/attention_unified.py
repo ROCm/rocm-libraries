@@ -5894,11 +5894,8 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
     """
     if arch == "gfx1250":
         return "llvm"
-    backend = problem.compile_backend
-    if backend == "hipcc":
-        backend = "hip"  # legacy alias
-    if backend in ("llvm", "hip"):
-        return backend
+    if problem.compile_backend in ("llvm", "hipcc"):
+        return problem.compile_backend
     # Auto: HIP for large-batch bf16/fp16 prefill workloads where
     # the HIP backend's heavier scheduler measurably wins. FP8 stays on LLVM
     # until the HIP path is exercised on the dequant-loader kernels.
@@ -5956,7 +5953,7 @@ def _select_2d_compile_backend(problem: UnifiedAttentionProblem, arch: str) -> s
         return "llvm"
     total_work = problem.num_seqs * max(problem.max_seqlen_q, 1)
     if problem.max_seqlen_q > 512 and total_work > 1024:
-        return "hip"
+        return "hipcc"
     return "llvm"
 
 
@@ -5998,7 +5995,7 @@ def _get_2d_launcher(
         else:
             kernel = _tiled_2d_kernel(problem, arch)
             backend = _select_2d_compile_backend(problem, arch)
-        if backend == "hip":
+        if backend == "hipcc":
             from rocke.helpers.compile import compile_kernel_via_hip
 
             artifact = compile_kernel_via_hip(kernel)

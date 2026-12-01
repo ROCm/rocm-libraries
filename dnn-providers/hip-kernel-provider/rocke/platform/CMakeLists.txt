@@ -923,8 +923,8 @@ if(ROCKE_INSTALL_TESTS)
     endif()
 
     # Compiler tool locations for Python entries that compile and disassemble
-    # kernels: amdclang++ in ROCm's lib/llvm/bin/, llvm-objdump and llvm-readelf in its
-    # lib/llvm/bin/ (neither is on the CI image's PATH), and the device-library
+    # kernels: amdclang++, llvm-objdump and llvm-readelf (all in ROCm's
+    # lib/llvm/bin/, which is not on the CI image's PATH), and the device-library
     # bitcode. CTest resolves these lists at test time; they stay empty off Linux
     # or without ROCM_PATH. Tool discovery is separate from enforcement policy:
     # only entries whose compiler checks must run append the requirement list.
