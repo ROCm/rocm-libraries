@@ -187,6 +187,8 @@ What changes when a call is forwarded
 
   * grouped or transposed convolution
   * vectorized tensor layouts
+  * tensors with a cast type set by ``miopenSetTensorCastType``. ``miopenGetTensorCastType`` reads
+    it back.
   * dimensions or strides above ``INT_MAX``
   * anything other than 2D and 3D convolution
   * data types that hipDNN has no convolution for

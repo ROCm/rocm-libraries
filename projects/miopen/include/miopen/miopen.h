@@ -773,6 +773,21 @@ MIOPEN_EXPORT miopenStatus_t miopenSetTensorDescriptorV2(miopenTensorDescriptor_
  */
 MIOPEN_EXPORT miopenStatus_t miopenSetTensorCastType(miopenTensorDescriptor_t tensorDesc,
                                                      miopenDataType_t cast_type);
+
+/*! @brief Get the tensor cast type
+ *
+ *  Reports whether a cast type was set with miopenSetTensorCastType(), and which one. A tensor
+ * that has no cast type is not the same as one whose cast type equals its data type: MIOpen's
+ * solvers check for the presence of a cast type, so only isSet tells the two apart.
+ *
+ *  @param tensorDesc Tensor descriptor type (input)
+ *  @param isSet      Receives true when a cast type is set (output)
+ *  @param cast_type  Receives the cast type when one is set, and is left unchanged otherwise
+ * (output)
+ */
+MIOPEN_EXPORT miopenStatus_t miopenGetTensorCastType(miopenTensorDescriptor_t tensorDesc,
+                                                     bool* isSet,
+                                                     miopenDataType_t* cast_type);
 #endif
 
 /*! @brief Set shape of N-dimensional tensor

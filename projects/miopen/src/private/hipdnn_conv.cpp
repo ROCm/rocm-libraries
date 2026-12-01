@@ -44,6 +44,8 @@ struct TensorInfo
     // Set when a dim or stride is above INT_MAX, which the int getter cuts down.
     // dims, strides and vectorLength are then unusable.
     bool truncated = false;
+    // Set by miopenSetTensorCastType, whatever type it was set to.
+    bool hasCastType = false;
 };
 
 struct ConvInfo
@@ -103,6 +105,12 @@ miopenStatus_t ReadTensor(miopenTensorDescriptor_t desc, TensorInfo& out)
     out.dataType = dataType;
     out.dims.assign(dims.begin(), dims.end());
     out.strides.assign(strides.begin(), strides.end());
+
+    bool hasCastType            = false;
+    miopenDataType_t unusedType = miopenFloat;
+    if(miopenGetTensorCastType_impl(desc, &hasCastType, &unusedType) != miopenStatusSuccess)
+        return miopenStatusInvalidValue;
+    out.hasCastType = hasCastType;
 
     // MIOpen stores no dim or stride below 1, so one here was cut down by the
     // int getter.
@@ -205,6 +213,11 @@ const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInf
             return "this data type has no hipDNN convolution";
         if(tensor.truncated)
             return "tensors with a dim or stride above INT_MAX are not forwarded to hipDNN";
+        // A cast type asks MIOpen to convert the elements (to FP8) before the convolution. A
+        // hipDNN graph has no per-tensor conversion, so forwarding would compute in the data
+        // type instead and return a different result with a success status.
+        if(tensor.hasCastType)
+            return "a tensor cast type (miopenSetTensorCastType) is not forwarded to hipDNN";
         // hipDNN describes a tensor only by dims and strides, which cannot
         // express a vector packed into each element.
         if(tensor.vectorLength != 1)
@@ -232,8 +245,6 @@ const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInf
     // MATH_TYPE is not checked: its non-default value only allows TF32, so the
     // full-precision result the default asks for satisfies both values. The
     // graph never uses TF32, though, so a caller who allows it gets no speed-up.
-    // A tensor's cast type is not checked either: no public getter reports it.
-    // A forwarded call with one runs in the data type instead of the cast type.
     return nullptr;
 }
 

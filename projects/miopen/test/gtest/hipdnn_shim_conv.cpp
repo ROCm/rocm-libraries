@@ -909,6 +909,26 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
                                 "vectorized tensor layouts");
     }
 
+    // Each of the three tensors is checked, so the cast type goes on each in turn.
+    for(const int cast_on : {0, 1, 2})
+    {
+        tensor<float> cast_x  = x;
+        tensor<float> cast_w  = w;
+        tensor<float> cast_y  = y;
+        tensor<float>& casted = cast_on == 0 ? cast_x : cast_on == 1 ? cast_w : cast_y;
+        ASSERT_EQ(miopenSetTensorCastType(&casted.desc, miopenFloat8_fnuz), miopenStatusSuccess);
+        expect_declined_because(forward(&kOne, &kZero, cast_x, cast_w, conv.handle, cast_y),
+                                "tensor cast type");
+    }
+
+    {
+        // A cast type equal to the data type still changes what MIOpen does.
+        tensor<float> cast_x = x;
+        ASSERT_EQ(miopenSetTensorCastType(&cast_x.desc, miopenFloat), miopenStatusSuccess);
+        expect_declined_because(forward(&kOne, &kZero, cast_x, w, conv.handle, y),
+                                "tensor cast type");
+    }
+
     {
         // Only a dim of length 1 has the large stride, so the buffers stay small.
         const std::size_t above_int_max =
