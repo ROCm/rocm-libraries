@@ -14,7 +14,9 @@ come from production-assembled objects; no GPU, mocks or comment assertions.
 """
 import ast
 import copy
+import hashlib
 import inspect
+import struct
 import textwrap
 import json
 import subprocess
@@ -23,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bespoke_codegen_common import assembly_digest, compile_main, variant
+from bespoke_codegen_common import compile_main, disassemble, variant
 
 pytestmark = pytest.mark.unit
 DATA = Path(__file__).parent / "data/test_data/_logic/bespoke_store_batching"
@@ -40,6 +42,38 @@ STOCK_BATCHES = {
     "8e1cce2c4de9": {(0, "NonEdge"): (8, 8), (1, "NonEdge"): (6, 6, 4),
                      (0, "Then"): (6, 6, 4), (1, "Then"): (6, 6, 4)},
 }
+
+
+def text_digest(path):
+    """sha256 of the .text section of a little-endian ELF64 object."""
+    data = path.read_bytes()
+    assert data[:6] == b"\x7fELF\x02\x01", "not a little-endian ELF64 object"
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    headers = [struct.unpack_from("<IIQQQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    names = headers[shstrndx][4]
+    (offset, size), = [(offset, size) for name, _, _, _, offset, size in headers
+                       if data[names + name:data.index(b"\0", names + name)] == b".text"]
+    assert size > 0
+    return hashlib.sha256(data[offset:offset + size]).hexdigest()
+
+
+def assembly_digest(instructions):
+    # Only the objdump decoration (addresses/raw encodings) is removed. Operands,
+    # immediates, instructions and their order remain byte-pinned.
+    return hashlib.sha256("\n".join(text for _, text in instructions).encode()).hexdigest()
+
+
+def compile_instructions(path, out):
+    """Assemble path's solution; return it, its object's instructions and .text digest.
+
+    Assembly objects retain local loop labels as symbols; inspect all their
+    instructions in machine-code order, not just the first basic block.
+    """
+    solution, _ = compile_main(path, out)
+    (obj,) = out.glob("*.o")
+    instructions = sorted(instruction for code in disassemble(obj).values() for instruction in code)
+    return solution, instructions, text_digest(obj)
 
 
 def store_batches(instructions, addresses, beta, region, mode="GSU1", stores_per_element=1):
@@ -99,7 +133,7 @@ def compiled_pair(request, tmp_path_factory):
                                      "AssertFree1ElementMultiple": 256,
                                      "AssertSummationElementMultiple": 256})
         compiled = out / arm
-        solution, _, instructions, text_sha = compile_main(path, compiled)
+        solution, instructions, text_sha = compile_instructions(path, compiled)
         assert (solution["MacroTile0"], solution["MacroTile1"]) == tile
         assert solution["ProblemType"]["UseBeta"] is True
         raw = subprocess.run(["nm", "--defined-only", "--format=posix",
