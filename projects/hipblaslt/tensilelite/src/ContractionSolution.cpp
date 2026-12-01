@@ -7975,8 +7975,8 @@ namespace TensileLite
         d.effectiveDynamic = effectiveDynamic;
 
         // Reduction strategy. SK4 and SK5-resolved-dynamic are unconditionally tree;
-        // everything else asks getSKReduction(). Note requiredWorkspaceSize() always
-        // asks getSKReduction() and has no such special case -- see the note above.
+        // everything else asks getSKReduction(). requiredWorkspaceSize() asks
+        // getSKReduction() for handwritten dynamic kernels -- see the note there.
         origami::reduction_t reduction;
         if(sizeMapping.hasDynamicAssignment())
             reduction = origami::reduction_t::tree;
