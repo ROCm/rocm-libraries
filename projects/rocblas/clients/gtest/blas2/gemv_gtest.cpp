@@ -56,7 +56,8 @@ namespace
             switch(GEMV_TYPE)
             {
             case GEMV:
-                return !strcmp(arg.function, "gemv") || !strcmp(arg.function, "gemv_bad_arg");
+                return !strcmp(arg.function, "gemv") || !strcmp(arg.function, "gemv_bad_arg")
+                       || !strcmp(arg.function, "gemv_internal_interfaces");
             }
             return false;
         }
@@ -108,6 +109,8 @@ namespace
                 testing_gemv<T>(arg);
             else if(!strcmp(arg.function, "gemv_bad_arg"))
                 testing_gemv_bad_arg<T>(arg);
+            else if(!strcmp(arg.function, "gemv_internal_interfaces"))
+                testing_gemv_internal_interfaces<T>(arg);
             else
                 FAIL() << "Internal error: Test called with unknown function: " << arg.function;
         }
@@ -132,7 +135,8 @@ namespace
             {
             case GEMV_BATCHED:
                 return !strcmp(arg.function, "gemv_batched")
-                       || !strcmp(arg.function, "gemv_batched_bad_arg");
+                       || !strcmp(arg.function, "gemv_batched_bad_arg")
+                       || !strcmp(arg.function, "gemv_batched_internal_interfaces");
             case GEMV_STRIDED_BATCHED:
                 return !strcmp(arg.function, "gemv_strided_batched")
                        || !strcmp(arg.function, "gemv_strided_batched_bad_arg");
@@ -222,6 +226,11 @@ namespace
                 testing_gemv_batched<Ti, Tex, To>(arg);
             else if(!strcmp(arg.function, "gemv_batched_bad_arg"))
                 testing_gemv_batched_bad_arg<Ti, Tex, To>(arg);
+            else if(!strcmp(arg.function, "gemv_batched_internal_interfaces"))
+            {
+                if constexpr(std::is_same_v<Ti, Tex> && std::is_same_v<Tex, To>)
+                    testing_gemv_batched_internal_interfaces<To>(arg);
+            }
             else if(!strcmp(arg.function, "gemv_strided_batched"))
                 testing_gemv_strided_batched<Ti, Tex, To>(arg);
             else if(!strcmp(arg.function, "gemv_strided_batched_bad_arg"))
