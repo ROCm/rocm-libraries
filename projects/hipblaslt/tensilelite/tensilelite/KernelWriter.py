@@ -78,6 +78,7 @@ from .Components.LoopModel.Program import (
     attachFrameContract, early_exit_label)
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
     loopModelRegisterLayout, loopModelValuRegs, operandValuPuVaVg
+from .GirContract import girFrameApplies, finalizeGirContract
 from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
@@ -661,6 +662,8 @@ class StateValues:
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
   dcpTokenGate: bool                     = False
+  # Main-loop LDS accesses carry GIR frame-contract records (GirContract.py).
+  useGirFrame: bool                      = False
   # Number of WaveIdx bits packed from ArgType bit 8.
   tdmWaveIdBitsInArgType: int            = 0
   # The host selects the pure-gemm store pass through ArgType bit 29
@@ -8856,6 +8859,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel["_HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
+      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk) \
+        if self.states.useGirFrame else None
+      if girContract is not None:
+        stinky_module_options["EnableGirFramePipeline"] = True
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       applyStinkyTofuOverrides(stinky_module_options,
                                globalParameters.get("StinkyTofuModuleOptions") or {},
@@ -8875,7 +8882,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
-      if stinky_module_options["EnableGirFramePipeline"]:
+      if girContract is not None:
+        stModule.setGirFrameContract(girContract)
+      elif stinky_module_options["EnableGirFramePipeline"]:
         attachFrameContract(self, stModule, kernel)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
@@ -9567,6 +9576,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.ldsDirectToLDSTokenIdx = self.states.memTokenLdsBuffer0
     self.states.ldsWriteTokenIdx = self.states.memTokenLdsBuffer0
     self.states.lockLdsReadTokenSwap = False
+    self.states.useGirFrame = girFrameApplies(kernel, self.states.version,
+                                              self.states.numLDSBlk, self.states.dcpTokenGate)
 
     # NamedTuple is immutable
     class intermediateTPValues(NamedTuple):

@@ -8859,7 +8859,8 @@ class Solution(collections.abc.Mapping):
       # models a ring of any depth.  The legacy path places exactly two (segPairedReason and the
       # rules around it), and -1 is truthy there, so the numLdsBlk assignment below would read an
       # unresolved auto as "on" and take a buffer nothing asked for.
-      if not state.get("UseLoopModel", False):
+      # The GIR frame contract planted by the scaffold (GirFrameContract) also orders the ring.
+      if not state.get("UseLoopModel", False) and not globalParameters.get("GirFrameContract", False):
         state["TDMPlusLdsBuf"] = 0
 
     if decouplePGR and state["1LDSBuffer"] == -1:
