@@ -851,7 +851,7 @@ bool rocke_direct_conv_4c_is_valid_spec(const rocke_direct_conv_4c_spec_t* spec,
         const char* ab = (p->dtype && strcmp(p->dtype, "bf16") == 0) ? "bf16" : "f16";
         if(!rocke_archtarget_supports_dtype_combo(target, ab, ab, "fp32", "mma"))
         {
-            CK_DCONV4C_REJECT("missing 4x4x4 %s MFMA atom on %s", ab, arch);
+            ROCKE_SPEC_FAIL(reason, reason_cap, "missing 4x4x4 %s MFMA atom on %s", ab, arch);
         }
     }
     {
