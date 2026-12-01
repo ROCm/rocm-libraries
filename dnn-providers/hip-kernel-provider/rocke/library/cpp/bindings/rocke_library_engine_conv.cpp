@@ -2156,6 +2156,7 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
     s.prefetch_global_regs = dict_bool(d, "prefetch_global_regs", s.prefetch_global_regs);
     s.uniform_k_decode = dict_bool(d, "uniform_k_decode", s.uniform_k_decode);
     s.xcd_tile_order = dict_bool(d, "xcd_tile_order", s.xcd_tile_order);
+    s.zero_flag = dict_bool(d, "zero_flag", s.zero_flag);
     /* TF32 global pre-split operands: the LDS store takes the halves apart. */
     s.tf32_global_presplit_a = dict_bool(d, "tf32_global_presplit_a", s.tf32_global_presplit_a);
     s.tf32_global_presplit_b = dict_bool(d, "tf32_global_presplit_b", s.tf32_global_presplit_b);

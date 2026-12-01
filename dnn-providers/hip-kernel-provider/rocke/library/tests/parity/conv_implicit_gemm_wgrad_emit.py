@@ -152,6 +152,10 @@
 #         1-wide loads (139, the scalar unpack), A and B; and the M-outer TF32
 #         tile (140, config 73) and fp32 (141, config 109), which both engines
 #         must reject.
+#   142-145 -- zero_flag (the in-kernel dW clear, see _zf_spec): a 1x1 K=3
+#         fp32 16x64x32 split-K atomic compv3 + prefetch_addr tile (142),
+#         config 113 (cshuffle split-K atomic, 143), 142 under TF32 (144), and
+#         the two-stage config 109, which both engines must reject (145).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -167,7 +171,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-127, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-145, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -1201,7 +1205,42 @@ def _spec(idx: int):
         return _tf32_overlap_spec(idx)
     if 132 <= idx <= 141:
         return _gps_spec(idx)
+    if 142 <= idx <= 145:
+        return _zf_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
+
+
+def _zf_spec(idx: int):
+    """Configs 142-145: zero_flag (the in-kernel dW clear).
+
+    142: a 1x1 K=3 fp32 16x64x32 split-K atomic compv3 + prefetch_addr tile
+    (config 109's base); 143: config 113 (cshuffle split-K atomic); 144: 142
+    under TF32; 145: the two-stage config 109, which both engines must
+    reject. Keep in lockstep with make_zf_cfg() in
+    conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    spec, arch = _kouter_fp32_spec(113 if idx == 143 else 109)
+    if idx in (142, 144):
+        spec = replace(
+            spec,
+            problem=ConvProblem(N=16, Hi=25, Wi=25, C=256, K=3, Y=1, X=1),
+            tile_m=16,
+            tile_k=32,
+            warp_m=1,
+            warp_n=4,
+            pipeline="compv3",
+            split_k=2,
+            two_stage=False,
+            prefetch_addr=True,
+        )
+        if idx == 144:
+            spec = replace(
+                spec,
+                data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                warp_tile_k=32,
+            )
+    return replace(spec, zero_flag=True), arch
 
 
 # TF32 compute: fp32 dY / X / dW, each LDS fragment bitcast to vec<tf32xN> for

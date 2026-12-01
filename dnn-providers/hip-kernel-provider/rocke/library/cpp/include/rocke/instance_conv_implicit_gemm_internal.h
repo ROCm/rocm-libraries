@@ -759,6 +759,17 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* ukd_k0; /* the k_off_capture the cached uniforms belong to */
     /* thr, dy0, dy1, x0, x1, w0, w1, h0, h1, d0, d1 (d* 3-D only) */
     rocke_value_t* ukd_u[11];
+
+    /* ---- wgrad zero_flag (Python _emit_wgrad_zero_flag_clear) ----
+     * The kernargs (bound by the param block), then the K slice index and the
+     * tile's ready-word indices the epilogue wait reads. */
+    rocke_value_t* zf_flags;
+    rocke_value_t* zf_tok_lo;
+    rocke_value_t* zf_tok_hi;
+    rocke_value_t* zf_slice;
+    rocke_value_t* zf_w_lo;
+    rocke_value_t* zf_w_hi;
+    rocke_value_t* zf_c0; /* the clear's zero, which the wait reuses */
 } rocke_conv_build_ctx_t;
 
 /* Python fwd_whalo_rows: tile_m + XMAX - 1 rounded up to whole A loader

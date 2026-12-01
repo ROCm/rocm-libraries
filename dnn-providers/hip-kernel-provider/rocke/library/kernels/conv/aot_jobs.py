@@ -1846,6 +1846,10 @@ def _wgrad_jobs(
                                 unroll_k=True,
                             )
                         )
+                    # The in-kernel dW clear twin of the plain loop: one launch
+                    # instead of a memset plus the kernel.
+                    if not k_loop and _wgrad_zero_flag_twin(arch, kcfg, dtype):
+                        kcfgs.append(dict(kcfg, zero_flag=True))
                     # TF32 global pre-split twins: dY / X read as pre-split
                     # images written by the pre-pass.
                     if gps:
@@ -2196,6 +2200,41 @@ def _wgrad_prefetch_global_regs_fp32(arch: str, cfg: dict, dtype: str) -> bool:
         and dtype == "fp32"
         and bool(cfg.get("lds_k_outer"))
         and (cfg.get("vector_size_a"), cfg.get("vector_size_b")) == (4, 4)
+    )
+
+
+# Workgroup tile heights whose atomic split-K wgrad kernels get the in-kernel
+# dW clear twin (WgradConvSpec.zero_flag). The layers whose split-K launch is
+# short enough for the clear's separate memset to matter have few output
+# channels (detection heads: K of 2 to a few dozen), which run these tiles.
+CACHE_WGRAD_ZERO_FLAG_TILE_M: Tuple[int, ...] = (16, 32)
+
+
+def _wgrad_zero_flag_geometry(target, dtype: str, geometry: tuple) -> bool:
+    """Whether a wgrad geometry gets in-kernel dW clear twins (shared by
+    :func:`_wgrad_zero_flag_twin` and :func:`count_jobs`)."""
+    from kernels.common.conv_implicit_gemm_wgrad import _WGRAD_ZERO_FLAG_ARCHES
+
+    return (
+        target.gfx in _WGRAD_ZERO_FLAG_ARCHES
+        and target.wave_size == 64
+        and storage_dtype(dtype) == "fp32"
+        and geometry[0] in CACHE_WGRAD_ZERO_FLAG_TILE_M
+    )
+
+
+def _wgrad_zero_flag_twin(arch: str, cfg: dict, dtype: str) -> bool:
+    """Whether a wgrad job gets an in-kernel dW clear twin: the atomic
+    split-K kernels (not two-stage) of the zero-flag geometries."""
+    from rocke.core.arch import ArchTarget
+
+    return (
+        cfg.get("split_k", 1) > 1
+        and not cfg.get("two_stage")
+        and not cfg.get("async_dma")
+        and _wgrad_zero_flag_geometry(
+            ArchTarget.from_gfx(arch), dtype, (cfg["tile_m"],)
+        )
     )
 
 
@@ -2936,6 +2975,15 @@ def count_jobs(
                         for ts in _wgrad_two_stages(sk)
                         if _wgrad_pointwise_stage(geo[7], sk)
                     )
+                if _wgrad_zero_flag_geometry(target, dtype, geo):
+                    # The in-kernel dW clear twins of the atomic split-K
+                    # kernels, and the pointwise copies of the (4, 4) ones.
+                    n_atomic = sum(1 for sk in split_ks if sk > 1)
+                    total += vecs * n_atomic * layouts
+                    if 4 in _VECS and _wgrad_pointwise_geometry(target, dtype, geo):
+                        total += (
+                            sum(1 for c in _layout_caps() if c["grouped"]) * n_atomic
+                        )
                 total += merged
                 total += layouts * len(
                     _wgrad_streamk_builds(

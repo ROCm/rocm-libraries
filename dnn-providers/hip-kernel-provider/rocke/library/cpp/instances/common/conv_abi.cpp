@@ -292,6 +292,13 @@ bool rocke_conv_arg_names(const char* direction,
     return rocke_conv_arg_names_ex(direction, is_3d, two_stage, NULL, out);
 }
 
+void rocke_conv_wgrad_append_zero_flag(rocke_conv_arg_list_t* out)
+{
+    push(out, "zf_flags", ROCKE_CONV_ARG_I32_PTR);
+    push_i32(out, "zf_tok_lo");
+    push_i32(out, "zf_tok_hi");
+}
+
 bool rocke_conv_arg_names_ex(const char* direction,
                              bool is_3d,
                              bool two_stage,

@@ -3363,7 +3363,11 @@ def _run_tf32(spec, arch: str):
         sig = wgrad_streamk_signature(spec)
     else:
         sig = conv_args_signature(
-            "fp32", direction="wgrad", is_3d=p.is_3d, two_stage=two_stage
+            "fp32",
+            direction="wgrad",
+            is_3d=p.is_3d,
+            two_stage=two_stage,
+            zero_flag=spec.zero_flag,
         )
     launcher = KernelLauncher(
         hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
@@ -3419,7 +3423,31 @@ def _run_tf32(spec, arch: str):
                     dY.nbytes, X.nbytes, dW.nbytes,
                     split_k=max(1, spec.split_k),
                 )  # fmt: skip
-            launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
+            if spec.zero_flag:
+                # The in-kernel clear: dW and the ready words start as garbage,
+                # and a second launch (next token) finds the first one's words
+                # and a filled dW -- it must clear, not add.
+                from kernels.common.conv_implicit_gemm_wgrad import (
+                    wgrad_zero_flag_workspace_nbytes,
+                    zero_flag_tokens,
+                )
+
+                zf_bytes = wgrad_zero_flag_workspace_nbytes(
+                    p, spec.tile_m, spec.tile_n
+                )
+                zf = rt.alloc(zf_bytes)
+                bufs.append(zf)
+                rt.memset(zf, 0xA5, zf_bytes)
+                rt.memset(bufs[2], 0x7F, dW.nbytes)
+                for tok in zero_flag_tokens(2):
+                    launcher(
+                        dict(values, zf_flags=zf, **tok),
+                        config=LaunchConfig(grid=grid, block=block, fence=True),
+                    )
+            else:
+                launcher(
+                    values, config=LaunchConfig(grid=grid, block=block, fence=True)
+                )
             if two_stage:
                 rspec = WgradReduceSpec(
                     problem=p,

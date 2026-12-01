@@ -887,7 +887,7 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
             *ptrs, *sizes
         )
     if direction == "wgrad":
-        return ConvArgs.from_problem(
+        values = ConvArgs.from_problem(
             problem, direction="wgrad", tile_m=tm, tile_n=tn, tile_k=tk
         ).to_launch_values(
             *ptrs,
@@ -896,6 +896,13 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
             ws_ptr=extras.get("ws_ptr"),
             ws_bytes=extras.get("ws_bytes"),
         )
+        if "zf_flags" in extras:
+            # The in-kernel dW clear's ready words and a fresh launch token.
+            from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
+
+            values["zf_flags"] = extras["zf_flags"]
+            values.update(zero_flag_tokens(1)[0])
+        return values
     return ConvArgs.from_problem(
         problem, direction="dgrad", tile_m=tm, tile_n=tn
     ).to_launch_values(

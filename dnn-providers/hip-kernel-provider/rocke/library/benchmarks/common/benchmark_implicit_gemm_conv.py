@@ -5523,6 +5523,7 @@ def _extras_bytes(extras) -> int:
         int(extras.get("ws_bytes", 0))
         + int(extras.get("sub_gemm_bytes", 0))
         + int(extras.get("gps_bytes", 0))
+        + int(extras.get("zf_bytes", 0))
     )
 
 
@@ -5621,7 +5622,7 @@ def _fast_rank_candidates(
     def _release(mine) -> None:
         for extras in mine:
             held["bytes"] -= _extras_bytes(extras)
-            for key in ("ws_ptr", "sub_gemm_buf"):
+            for key in ("ws_ptr", "sub_gemm_buf", "zf_flags"):
                 if key in extras:
                     rt.free(extras[key])
             for buf in extras.get("gps_bufs", ()):
@@ -5785,7 +5786,7 @@ def _fast_rank_candidates(
 def _free_extras(rt, live_extras: list) -> None:
     """Free the device buffers :func:`_extras_and_grid` allocated, and forget them."""
     for extras in live_extras:
-        for key in ("ws_ptr", "sub_gemm_buf"):
+        for key in ("ws_ptr", "sub_gemm_buf", "zf_flags"):
             if key in extras:
                 rt.free(extras[key])
         for buf in extras.get("gps_bufs", ()):
@@ -5933,6 +5934,7 @@ def _signature_for_identity(ident, dtype):
             is_3d=ident.is_3d,
             two_stage=ident.two_stage,
             streamk=ident.streamk_reduction if ident.streamk != "off" else None,
+            zero_flag=getattr(ident, "zero_flag", False),
         )
     if ident.direction == "dgrad":
         return conv_args_signature(
@@ -6492,7 +6494,13 @@ def _wgrad_accumulates(ident) -> bool:
     non-split kernel stores dW, and two-stage and stream-K finish with a
     reduce that overwrites it, so each slice would erase the previous ones.
     """
-    return ident.split_k > 1 and not ident.two_stage and ident.streamk == "off"
+    return (
+        ident.split_k > 1
+        and not ident.two_stage
+        and ident.streamk == "off"
+        # The in-kernel clear zeroes dW on every launch, slices included.
+        and not getattr(ident, "zero_flag", False)
+    )
 
 
 def _tf32_presplit_launch(
@@ -6756,6 +6764,21 @@ def _cached_bind(
         cluster=cluster,
     )
     run = launcher.bind(values, config=cfg)
+    if "zf_flags" in extras:
+        # In-kernel dW clear: no memset. Every launch passes a token that
+        # differs from the previous launch's on these ready words, so two
+        # pre-packed launches alternate (zero_flag_tokens).
+        from kernels.common.conv_implicit_gemm_wgrad import zero_flag_tokens
+
+        runs = [
+            launcher.bind(dict(values, **t), config=cfg) for t in zero_flag_tokens(2)
+        ]
+        flip = [0]
+
+        def run(runs=runs, flip=flip):
+            runs[flip[0]]()
+            flip[0] ^= 1
+
     # The stream ``bind`` resolved ``cfg.stream`` to, so a zeroing step below
     # queues ahead of this kernel's launches rather than draining for them.
     stream = resolve_stream(cfg.stream)
@@ -6765,6 +6788,7 @@ def _cached_bind(
         and ident.split_k > 1
         and not ident.two_stage
         and ident.streamk == "off"
+        and "zf_flags" not in extras
     ):
         # The packed-atomic split-K epilogue accumulates into dW, so every
         # launch needs dW zeroed first -- part of the algorithm's cost, as the
@@ -6961,6 +6985,20 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
             rt.memset(ws, 0, ws_bytes)
             extras["ws_ptr"] = ws
             extras["ws_bytes"] = ws_bytes
+        if getattr(ident, "zero_flag", False):
+            # The in-kernel clear's ready words. Never cleared, by contract;
+            # filled with a pattern once so a launch cannot lean on zeros.
+            from kernels.common.conv_implicit_gemm_wgrad import (
+                wgrad_zero_flag_workspace_nbytes,
+            )
+
+            zf_bytes = wgrad_zero_flag_workspace_nbytes(
+                problem, ident.tile_m, ident.tile_n
+            )
+            zf = rt.alloc(zf_bytes)
+            rt.memset(zf, 0xA5, zf_bytes)
+            extras["zf_flags"] = zf
+            extras["zf_bytes"] = zf_bytes
         return extras, _grid_for(direction, problem, ident, split_k)
 
     if ident.two_stage:

@@ -260,6 +260,15 @@ typedef struct rocke_implicit_gemm_conv_wgrad_spec
      * Default false: every existing config emits byte-identical IR. */
     bool tf32_global_presplit_a; /* default false */
     bool tf32_global_presplit_b; /* default false */
+    /* zero_flag: the atomic split-K kernel clears dW itself. K slice 0 of each
+     * tile stores zeros over the tile, releases them and writes the launch
+     * token (zf_tok_lo / zf_tok_hi kernargs) into the tile's ready words in
+     * zf_flags; the other slices wait for both words (relaxed polls) before
+     * their atomics. fp32 dW on ROCKE_WGRAD_ZERO_FLAG_ARCH (wave64 MFMA);
+     * rejected with two-stage, stream-K, group_merge and the tile remaps.
+     * Mirrors WgradConvSpec.zero_flag. Appended last.
+     * Default false: every existing config emits byte-identical IR. */
+    bool zero_flag; /* default false */
 } rocke_implicit_gemm_conv_wgrad_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

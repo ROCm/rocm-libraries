@@ -166,6 +166,10 @@ class KernelIdentity:
     # wgrad only (WgradConvSpec.xcd_tile_order): the XCD-contiguous tile walk.
     # Left out of the hash while False, like prefetch_addr.
     xcd_tile_order: bool = False
+    # wgrad only (WgradConvSpec.zero_flag): the atomic split-K kernel clears
+    # dW itself (slice 0 of each tile, published through per-tile ready words)
+    # instead of needing a memset. Left out of the hash while False.
+    zero_flag: bool = False
     # dgrad only (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
     # identity_supports_problem). Left out of the hash while False.
@@ -281,6 +285,8 @@ class KernelIdentity:
                 del fields[name]
         if not fields["xcd_tile_order"]:
             del fields["xcd_tile_order"]
+        if not fields["zero_flag"]:
+            del fields["zero_flag"]
         if not fields["patch"]:
             del fields["patch"]
         if not fields["tap_outer_k"]:

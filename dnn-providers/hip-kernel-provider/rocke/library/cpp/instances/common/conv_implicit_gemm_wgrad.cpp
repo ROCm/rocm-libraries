@@ -50,6 +50,9 @@
  * Mirrors Python _WGRAD_XCD_TILE_ORDER_ARCHES. */
 #define ROCKE_WGRAD_XCD_TILE_ORDER_ARCH "gfx950"
 #define ROCKE_WGRAD_XCD_TILE_ORDER_XCDS 8
+/* The target whose split-K wgrad kernels can clear dW in-kernel
+ * (zero_flag). Mirrors Python _WGRAD_ZERO_FLAG_ARCHES. */
+#define ROCKE_WGRAD_ZERO_FLAG_ARCH "gfx950"
 
 // ---------------------------------------------------------------------------
 // Pure-arithmetic spec properties  (Python WgradConvSpec @property)
@@ -86,6 +89,7 @@ rocke_implicit_gemm_conv_wgrad_spec_t rocke_implicit_gemm_conv_wgrad_spec_defaul
     s.prefetch_global_regs = false;
     s.uniform_k_decode = false;
     s.xcd_tile_order = false;
+    s.zero_flag = false;
     s.tf32_global_presplit_a = false;
     s.tf32_global_presplit_b = false;
     s.streamk = "off";
@@ -583,6 +587,11 @@ rocke_status_t rocke_wgrad_conv_spec_kernel_name(const rocke_implicit_gemm_conv_
     /* xcd_tile_order is a different tile walk; only tagged when set. */
     flag_names[n_flags] = "xcd";
     flag_on[n_flags] = s->xcd_tile_order ? 1 : 0;
+    n_flags++;
+    /* zero_flag adds a prologue, an epilogue wait and kernargs; only tagged
+     * when set. */
+    flag_names[n_flags] = "zf";
+    flag_on[n_flags] = s->zero_flag ? 1 : 0;
     n_flags++;
     /* Stream-K tags, in the Python flag order: sk, skpers, skr<reduction>
      * (the last only when not the default "linear"). The CTA pool is a launch
@@ -1542,6 +1551,39 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
             why = "xcd_tile_order and chiplet_swizzle both remap the tile grid";
         else if(arch == NULL || strcmp(arch, ROCKE_WGRAD_XCD_TILE_ORDER_ARCH) != 0)
             why = "xcd_tile_order is evaluated on ['gfx950'] only";
+        if(why != NULL)
+        {
+            if(reason && reason_cap)
+                snprintf(reason, reason_cap, "%s", why);
+            return false;
+        }
+    }
+
+    /* In-kernel dW clear. Mirrors Python _zero_flag_conflict. */
+    if(s->zero_flag)
+    {
+        const char* why = NULL;
+        char dbuf[96];
+        const char* dtype_d = s->dtype_d ? s->dtype_d : "fp16";
+        if(s->split_k == 1)
+            why = "zero_flag clears dW for the atomic split-K reduction; split_k is 1";
+        else if(s->two_stage)
+            why = "zero_flag is the atomic split-K reduction; two_stage folds a workspace";
+        else if(wgrad_streamk_on(s))
+            why = "zero_flag is not supported with stream-K";
+        else if(strcmp(dtype_d, "fp32") != 0)
+        {
+            snprintf(dbuf, sizeof(dbuf), "zero_flag needs an fp32 dW (got dtype_d='%s')", dtype_d);
+            why = dbuf;
+        }
+        else if(s->group_merge > 1)
+            why = "zero_flag is not supported with group_merge";
+        else if(s->xcd_tile_order || s->chiplet_swizzle)
+            why = "zero_flag needs the plain launch order: slice 0 of a tile must precede the "
+                  "slices that wait for it";
+        else if(s->wave_size != 64 || arch == NULL
+                || strcmp(arch, ROCKE_WGRAD_ZERO_FLAG_ARCH) != 0)
+            why = "zero_flag is evaluated on ['gfx950'] (wave64 MFMA) only";
         if(why != NULL)
         {
             if(reason && reason_cap)
@@ -3327,6 +3369,100 @@ static void wgrad_emit_direct_epilogue(rocke_ir_builder_t* b,
 // and sets the wg_K K-loop bound (not K_gemm from an adapter problem).
 // ---------------------------------------------------------------------------
 
+/* Python _emit_wgrad_zero_flag_clear (ungrouped: the C++ engine builds no
+ * grouped split-K kernel). K slice 0 stores zeros over its in-bounds dW tile,
+ * releases them, and thread 0 writes the token's high then low ready word.
+ * Each subexpression is bound to a temp in Python's left-to-right order. */
+static void wgrad_emit_zero_flag_clear(rocke_ir_builder_t* b,
+                                       rocke_conv_build_ctx_t* ctx,
+                                       const rocke_implicit_gemm_conv_wgrad_spec_t* spec)
+{
+    rocke_value_t* wg_M_v = ctx->p_wg_M;
+    rocke_value_t* wg_N_v = ctx->p_wg_N;
+    rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    const int tile_m = spec->tile_m;
+    const int tile_n = spec->tile_n;
+    rocke_value_t* by = rocke_b_block_id_y(b);
+    rocke_value_t* t_y = rocke_b_mul(b, by, ctx->p_num_pid_n);
+    rocke_value_t* bx = rocke_b_block_id_x(b);
+    rocke_value_t* tile_idx = rocke_b_add(b, t_y, bx);
+    rocke_value_t* c2 = rocke_b_const_i32(b, 2);
+    rocke_value_t* w_lo = rocke_b_to_sgpr_u32(b, rocke_b_mul(b, tile_idx, c2));
+    rocke_value_t* c1 = rocke_b_const_i32(b, 1);
+    rocke_value_t* w_hi = rocke_b_to_sgpr_u32(b, rocke_b_add(b, w_lo, c1));
+    rocke_value_t* row0 = ctx->block_m_off_v;
+    rocke_value_t* tid = ctx->tid;
+    ctx->zf_w_lo = w_lo;
+    ctx->zf_w_hi = w_hi;
+    ctx->zf_c0 = c0;
+    rocke_value_t* is_first = rocke_b_cmp_eq(b, ctx->zf_slice, c0);
+    rocke_if_t first = rocke_b_scf_if(b, is_first);
+    rocke_b_region_enter(b, first.then_region);
+    {
+        const int elems = tile_m * tile_n;
+        rocke_value_t* c_elems = rocke_b_const_i32(b, elems);
+        rocke_value_t* c_bs = rocke_b_const_i32(b, rocke_wgrad_conv_spec_block_size(spec));
+        rocke_for_t loop = rocke_b_scf_for(b, c0, c_elems, c_bs, "zf_e");
+        rocke_b_region_enter(b, loop.body);
+        {
+            rocke_value_t* e = rocke_b_add(b, loop.iv, tid);
+            rocke_value_t* m = rocke_b_div(b, e, rocke_b_const_i32(b, tile_n));
+            rocke_value_t* n = rocke_b_mod(b, e, rocke_b_const_i32(b, tile_n));
+            rocke_value_t* c_m = rocke_b_add(b, ctx->block_m_off_v, m);
+            rocke_value_t* c_n = rocke_b_add(b, ctx->block_n_off_v, n);
+            rocke_value_t* c_el = rocke_b_const_i32(b, elems);
+            rocke_value_t* e_ok = rocke_b_cmp_lt(b, e, c_el);
+            rocke_value_t* m_ok = rocke_b_cmp_lt(b, c_m, wg_M_v);
+            rocke_value_t* n_ok = rocke_b_cmp_lt(b, c_n, wg_N_v);
+            rocke_value_t* mn_ok = rocke_b_land(b, m_ok, n_ok);
+            rocke_value_t* ok = rocke_b_land(b, e_ok, mn_ok);
+            rocke_if_t st = rocke_b_scf_if(b, ok);
+            rocke_b_region_enter(b, st.then_region);
+            {
+                rocke_value_t* r = rocke_b_add(b, row0, m);
+                rocke_value_t* rr = rocke_b_mul(b, r, wg_N_v);
+                rocke_value_t* off = rocke_b_add(b, rr, c_n);
+                rocke_value_t* zero = rocke_b_const_f32(b, 0.0);
+                rocke_b_global_store(b, ctx->D, off, zero, 4);
+            }
+            rocke_b_region_leave(b);
+        }
+        rocke_b_region_leave(b);
+        rocke_b_fence(b, "agent", "release");
+        rocke_b_sync(b);
+        rocke_value_t* t0 = rocke_b_cmp_eq(b, tid, c0);
+        rocke_if_t one = rocke_b_scf_if(b, t0);
+        rocke_b_region_enter(b, one.then_region);
+        rocke_b_global_flag_store(b, ctx->zf_flags, w_hi, ctx->zf_tok_hi, "agent", "monotonic");
+        rocke_b_global_flag_store(b, ctx->zf_flags, w_lo, ctx->zf_tok_lo, "agent", "release");
+        rocke_b_region_leave(b);
+    }
+    rocke_b_region_leave(b);
+}
+
+/* The epilogue half of Python _emit_wgrad_zero_flag_clear (its _wait). */
+static void wgrad_emit_zero_flag_wait(rocke_ir_builder_t* b,
+                                      rocke_conv_build_ctx_t* ctx,
+                                      const rocke_implicit_gemm_conv_wgrad_spec_t* spec)
+{
+    rocke_value_t* waiter = rocke_b_cmp_ne(b, ctx->zf_slice, ctx->zf_c0);
+    rocke_if_t w = rocke_b_scf_if(b, waiter);
+    rocke_b_region_enter(b, w.then_region);
+    {
+        rocke_value_t* c_wave = rocke_b_const_i32(b, spec->wave_size);
+        rocke_value_t* wave0 = rocke_b_cmp_lt(b, ctx->tid, c_wave);
+        rocke_if_t p = rocke_b_scf_if(b, wave0);
+        rocke_b_region_enter(b, p.then_region);
+        rocke_b_global_flag_wait_eq_ordered(
+            b, ctx->zf_flags, ctx->zf_w_lo, ctx->zf_tok_lo, "agent", "monotonic");
+        rocke_b_global_flag_wait_eq_ordered(
+            b, ctx->zf_flags, ctx->zf_w_hi, ctx->zf_tok_hi, "agent", "monotonic");
+        rocke_b_region_leave(b);
+        rocke_b_sync(b);
+    }
+    rocke_b_region_leave(b);
+}
+
 static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
                                  rocke_ir_builder_t* b,
                                  const rocke_implicit_gemm_conv_wgrad_spec_t* spec,
@@ -3625,6 +3761,7 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     {
         rocke_value_t* z_id = xcd_z != NULL ? xcd_z : rocke_b_block_id_z(b);
         rocke_value_t* slice_id = rocke_b_mod(b, z_id, ks_count_param);
+        ctx->zf_slice = slice_id;
         rocke_value_t* mul_lo = rocke_b_mul(b, slice_id, ks_param);
         k_lo = rocke_b_to_sgpr_u32(b, mul_lo);
         rocke_value_t* add_hi = rocke_b_add(b, k_lo, ks_param);
@@ -3676,6 +3813,11 @@ static bool wgrad_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         ctx->block_m_off_v = ctx->grid.block_m_off;
         ctx->block_n_off_v = ctx->grid.block_n_off;
     }
+
+    /* In-kernel dW clear (zero_flag): slice 0 clears the tile and publishes
+     * the launch token; the other slices wait for it before their atomics. */
+    if(spec->zero_flag)
+        wgrad_emit_zero_flag_clear(b, ctx, spec);
 
     /* LDS layout -- reuse the forward accessor (same logic) */
     {
@@ -5208,6 +5350,9 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
             {"sk_extra_iters", &sk_args.extra_iters},
             {"sk_pool", &sk_args.pool},
             {"sk_tree_rounds", &sk_args.tree_rounds},
+            {"zf_flags", &ctx.zf_flags},
+            {"zf_tok_lo", &ctx.zf_tok_lo},
+            {"zf_tok_hi", &ctx.zf_tok_hi},
         };
         rocke_conv_arg_list_t abi;
         ctx.params_is_3d = is_3d;
@@ -5216,12 +5361,16 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "wgrad: no kernarg ABI for this variant");
             return NULL;
         }
+        if(spec->zero_flag)
+            rocke_conv_wgrad_append_zero_flag(&abi);
         if(!rocke_conv_emit_param_block(
                b, &abi, wgrad_declare_ptr, &ptrs, slots, (int)(sizeof(slots) / sizeof(slots[0]))))
         {
             return NULL;
         }
     }
+    /* The zero_flag prologue (emitted inside the init) stores into dW. */
+    ctx.D = dW;
     if(!wgrad_build_ctx_init(&ctx, b, spec, arch, wg_K, ks_param, ks_count_param))
         return NULL;
 
@@ -5487,6 +5636,8 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_wgrad(
         /* Overwrite final_accs with the post-epilogue values */
         for(int i = 0; i < ctx.num_final_accs; ++i)
             ctx.final_accs[i] = post_accs[i];
+        if(spec->zero_flag)
+            wgrad_emit_zero_flag_wait(b, &ctx, spec);
 
         /* Same order as Python: WMMA takes its own atomic epilogue unless the
          * cshuffle epilogue was asked for, which pairs through LDS on both

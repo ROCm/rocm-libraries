@@ -107,6 +107,10 @@
  *  128-131 TF32 pre-split K-outer tiles on the overlapped register-prefetch
  *         loop: plain, split-K atomic, two-stage 16x16x32 compv3, 3-D split-K
  *         cshuffle (make_cfg_tf32_overlap).
+ *  142-145 zero_flag (in-kernel dW clear): a 1x1 K=3 fp32 16x64x32 split-K
+ *         atomic compv3 + prefetch_addr tile (142), config 113 (cshuffle
+ *         split-K atomic, 143), 142 under TF32 (144), and the two-stage
+ *         config 109, which both engines must reject (145) (make_zf_cfg).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -545,8 +549,36 @@ static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, co
     return 0;
 }
 
+/* zero_flag configs 142-145. Mirrors the Python _zf_spec. */
+static int make_zf_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    if(make_kouter_fp32_cfg(idx == 143 ? 113 : 109, spec, arch) != 0)
+        return -1;
+    if(idx == 142 || idx == 144)
+    {
+        spec->problem = rocke_conv_problem_default(16, 25, 25, 256, 3, 1, 1);
+        spec->tile_m = 16;
+        spec->tile_k = 32;
+        spec->warp_m = 1;
+        spec->warp_n = 4;
+        spec->pipeline = "compv3";
+        spec->split_k = 2;
+        spec->two_stage = false;
+        spec->prefetch_addr = true;
+        if(idx == 144)
+        {
+            spec->mma_dtype = "tf32";
+            spec->warp_tile_k = 32;
+        }
+    }
+    spec->zero_flag = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 142 && idx <= 145)
+        return make_zf_cfg(idx, spec, arch);
     if(idx >= 132 && idx <= 141)
         return make_cfg_gps(idx, spec, arch);
     if(idx >= 125 && idx <= 127)
