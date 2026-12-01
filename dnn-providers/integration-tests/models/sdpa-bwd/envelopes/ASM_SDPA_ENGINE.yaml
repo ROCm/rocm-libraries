@@ -1,0 +1,68 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The sdpa_bwd cases that ASM_SDPA_ENGINE claims to accept. A case is inside when it breaks no
+# rule that applies on the GPU. The engine source is
+# dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/plans/SdpaBwdPlanBuilder.cpp.
+engine: ASM_SDPA_ENGINE
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-ASMB-DTYPE
+    reason: "the backward kernel rows are bf16 and fp16 only"
+    forbid: {dtype_io: fp32}
+  - id: ENV-ASMB-FEATURES
+    reason: >-
+      checkCommonUnsupportedFeatures and checkBwdUnsupportedFeatures decline a bias, ALiBi, dropout
+      tensors and per-sequence lengths
+    forbid:
+      - {bias: present}
+      - {alibi: present}
+      - {dropout: caller_mask}
+      - {sequence_lengths: variable}
+  - id: ENV-ASMB-HEADS
+    reason: "checkBwdApplicability declines GQA and MQA: the dqdkdv kernel writes dK and dV per query head"
+    forbid:
+      - {k_head_sharing: [gqa, mqa]}
+      - {v_head_sharing: [gqa, mqa]}
+  - id: ENV-ASMB-HEAD-DIMS-GFX942
+    reason: "isBatchShapeSupported on gfx942: equal Q/K and V head dims from 64 to 192"
+    gpus: [gfx942]
+    forbid:
+      - {head_dim_qk: [d40, d256]}
+      - {head_dim_v: [d40, d256]}
+      - {head_dim_qk: d64, head_dim_v: [d96, d128, d192]}
+      - {head_dim_qk: d96, head_dim_v: [d64, d128, d192]}
+      - {head_dim_qk: d128, head_dim_v: [d64, d96, d192]}
+      - {head_dim_qk: d192, head_dim_v: [d64, d96, d128]}
+  - id: ENV-ASMB-HEAD-DIMS-GFX950
+    reason: "isBatchShapeSupported on gfx950: equal head dims above 64 up to 128, or 192 x 128"
+    gpus: [gfx950]
+    forbid:
+      - {head_dim_qk: [d40, d64, d256]}
+      - {head_dim_v: [d40, d64, d192, d256]}
+      - {head_dim_qk: d96, head_dim_v: d128}
+      - {head_dim_qk: d128, head_dim_v: d96}
+      - {head_dim_qk: d192, head_dim_v: d96}
+  - id: ENV-ASMB-WINDOW-GFX942
+    reason: "isBatchWindowSupported on gfx942: the window kernels serve head dims above 64 up to 128"
+    gpus: [gfx942]
+    forbid: {head_dim_qk: [d64, d192], sliding_window: present}
+  - id: ENV-ASMB-WINDOW-GFX950
+    reason: "isBatchWindowSupported on gfx950: the window kernels serve head dims up to 128"
+    gpus: [gfx950]
+    forbid: {head_dim_qk: d192, sliding_window: present}
+  - id: ENV-ASMB-HEAD-DIM-STRIDE
+    reason: >-
+      checkBwdApplicability: every tensor needs a head-dim stride of 1; bsdh has it only with one
+      head and packed rows
+    forbid:
+      - {dim_order_q: bsdh, q_heads: many}
+      - {dim_order_k: bsdh, q_heads: many}
+      - {dim_order_v: bsdh, q_heads: many}
+      - {dim_order_o: bsdh, q_heads: many}
+      - {dim_order_do: bsdh, q_heads: many}
+      - {dim_order_q: bsdh, strides_q: padded}
+      - {dim_order_k: bsdh, strides_k: padded}
+      - {dim_order_v: bsdh, strides_v: padded}
+      - {dim_order_o: bsdh, strides_o: padded}
+      - {dim_order_do: bsdh, strides_do: padded}

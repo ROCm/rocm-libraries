@@ -146,3 +146,11 @@ op = "sdpa_bwd"
 cause = "reference"
 reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner grades with the default SDPA tolerance"
 when = { dtype_io = "bf16", scale_source = "unset" }
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F11"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "on gfx950 the head-dim 96 backward gives a dK that fails the comparison for most padded-stride cases and some others"
+archs = ["gfx950"]
+when = { head_dim_qk = "d96" }

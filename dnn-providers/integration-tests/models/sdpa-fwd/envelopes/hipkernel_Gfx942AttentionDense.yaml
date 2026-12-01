@@ -1,0 +1,102 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The sdpa_fwd cases that hipkernel:Gfx942AttentionDense claims to accept. A case is inside when
+# it breaks no rule. The engine source is
+# dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDenseNative.cpp
+# (graphMatches, maskFor) and the kernel catalog gfx942_attention_dense.kdp.json.
+engine: hipkernel:Gfx942AttentionDense
+gpus: [gfx942]
+rules:
+  - id: ENV-DENSE-DTYPE
+    reason: "graphMatches: supportedDataTypeName takes BFLOAT16 and HALF, and O shares the input type"
+    only: {dtype_q: [bf16, fp16], dtype_o: [bf16, fp16]}
+  - id: ENV-DENSE-HEAD-SIZE
+    reason: "graphMatches: isSupportedHeadSize takes 64 and 128, and V takes Q's head size"
+    only: {head_dim_qk: [d64, d128], head_dim_v: [d64, d128]}
+  - id: ENV-DENSE-HEAD-SIZE-PAIR
+    reason: "graphMatches: V must have Q's head size"
+    forbid:
+      - {head_dim_qk: d64, head_dim_v: d128}
+      - {head_dim_qk: d128, head_dim_v: d64}
+  - id: ENV-DENSE-BATCH
+    reason: "graphMatches declines ragged offset tensors (isWellFormedOperand) and per-sequence lengths"
+    only: {batch_packing: [padded], sequence_lengths: [uniform]}
+  - id: ENV-DENSE-PAGED
+    reason: "graphMatches declines paged K/V"
+    only: {paged_kv: [absent]}
+  - id: ENV-DENSE-KV-HEADS
+    reason: "graphMatches: V must have K's heads"
+    forbid: {k_heads_vs_v_heads: differ}
+  - id: ENV-DENSE-BIAS
+    reason: "graphMatches declines an additive attention mask and ALiBi"
+    only: {bias: [absent], alibi: [absent]}
+  - id: ENV-DENSE-SINKS-DROPOUT
+    reason: "graphMatches declines attention sinks and dropout"
+    only: {attention_sinks: [absent], dropout: [absent]}
+  - id: ENV-DENSE-OUTPUTS
+    reason: "graphMatches declines the max and sum-exp outputs and takes the scale as a host value"
+    only: {max_sumexp_output: [not_requested], scale_source: [attribute_value]}
+  - id: ENV-DENSE-IMPLEMENTATION
+    reason: "graphMatches declines an implementation hint other than AUTO"
+    only: {implementation: [auto]}
+  - id: ENV-DENSE-DESCALE-QK
+    reason: "graphMatches declines the fp8 scaling tensors"
+    only: {descale_q: [absent], descale_k: [absent]}
+  - id: ENV-DENSE-DESCALE-V
+    reason: "graphMatches declines the fp8 scaling tensors"
+    only: {descale_v: [absent]}
+  - id: ENV-DENSE-SEQ
+    reason: "kernelMatches: tileDivides needs S_q a multiple of block_m (64 or more) and S_kv of block_n"
+    forbid:
+      - {seq_q: one}
+      - {seq_kv: one}
+  - id: ENV-DENSE-STRIDES
+    reason: >-
+      graphMatches: Q, K, V and O need dense BSHD strides (unit-extent axes exempt); a padded row
+      or a strided view of a batch above one breaks them
+    forbid:
+      - {strides_q: padded}
+      - {strides_k: padded}
+      - {strides_v: padded}
+      - {strides_o: padded}
+      - {strides_q: non_contiguous_view, batch_size: many}
+      - {strides_k: non_contiguous_view, batch_size: many}
+      - {strides_v: non_contiguous_view, batch_size: many}
+      - {strides_o: non_contiguous_view, batch_size: many}
+  - id: ENV-DENSE-LAYOUT
+    reason: >-
+      graphMatches: another dim order is dense BSHD only when the axes it moves have unit extent
+      (one head, or one batch with the sequence outermost)
+    forbid:
+      - {dim_order_q: [bhsd, bsdh], q_heads: many}
+      - {dim_order_o: [bhsd, bsdh], q_heads: many}
+      - {dim_order_k: [bhsd, bsdh], q_heads: many}
+      - {dim_order_v: [bhsd, bsdh], q_heads: many}
+      - {dim_order_q: other_permutation, batch_size: many}
+      - {dim_order_k: other_permutation, batch_size: many}
+      - {dim_order_v: other_permutation, batch_size: many}
+      - {dim_order_o: other_permutation, batch_size: many}
+      - {dim_order_q: other_permutation, strides_q: non_contiguous_view}
+      - {dim_order_k: other_permutation, strides_k: non_contiguous_view}
+      - {dim_order_v: other_permutation, strides_v: non_contiguous_view}
+      - {dim_order_o: other_permutation, strides_o: non_contiguous_view}
+  - id: ENV-DENSE-SIZE
+    reason: >-
+      kernelMatches: tileDivides fails for the odd medium and H sizes and for an S_q or S_kv of 32
+      with every catalog tile of gfx942_attention_dense.kdp.json; the sample holds no accepted
+      large case
+    forbid:
+      - {size_class: [medium, large, H]}
+      - {size_class: [S, small], seq_q_vs_seq_kv: [longer, shorter]}
+  - id: ENV-DENSE-MASK
+    reason: >-
+      maskFor serves no mask, top-left causal, bottom-right causal at equal lengths and a top-left
+      causal window; kernelMatches needs a catalog window of 128, 512, 1024 or 2048 keys
+    forbid:
+      - {causal_alignment: bottom_right, seq_q_vs_seq_kv: [longer, shorter]}
+      - {sliding_window: present, window_alignment: bottom_right}
+      - {sliding_window: present, window_left: [zero, whole_span]}
+      - {sliding_window: present, window_right: [partial, whole_span]}
+      - {window_left: partial, size_class: [S, small, H, medium, L]}
+      - {window_left: partial, seq_q_vs_seq_kv: longer}
