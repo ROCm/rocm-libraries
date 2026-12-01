@@ -198,7 +198,9 @@ int main(int argc, char** argv)
     // block another.
     // Both operations are recorded by stream capture, so the join also exists in a graph.
     // hipStreamBatchMemOp is a beta API that ROCm 7.2 refuses with hipErrorInvalidValue; the
-    // same write and waits then go one by one, which stream capture does not record there.
+    // same write and waits then go one by one, which stream capture does not record there. A real
+    // argument error also returns hipErrorInvalidValue, and the calls one by one then fail with
+    // their own error.
     ++launch;
     for(int j = 0; j < partitions; j++)
     {
