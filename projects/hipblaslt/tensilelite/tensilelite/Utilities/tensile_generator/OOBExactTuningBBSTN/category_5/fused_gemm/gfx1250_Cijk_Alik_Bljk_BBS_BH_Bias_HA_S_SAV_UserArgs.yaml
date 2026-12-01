@@ -117,7 +117,7 @@ DefaultSolution:
   ClusterAIDMapping: -1
   ClusterDim: [1, 1]
   ClusterLocalRead: 1
-  CompactLoopStore: false
+  CompactLoopStore: true
   ConvertAfterDS: false
   DebugPersistentKernelLoopForever: false
   DebugStreamK: 0
