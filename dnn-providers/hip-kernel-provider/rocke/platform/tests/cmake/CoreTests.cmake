@@ -222,6 +222,18 @@ if(BUILD_TESTING)
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_mma_catalog_lookup)
 
+  add_executable(rocke_concurrent_lowering core/test_concurrent_lowering.cpp)
+  target_link_libraries(rocke_concurrent_lowering PRIVATE rocke_core Threads::Threads)
+  add_test(NAME rocke_concurrent_lowering COMMAND rocke_concurrent_lowering)
+  set_tests_properties(rocke_concurrent_lowering PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_concurrent_lowering)
+  set_target_properties(rocke_concurrent_lowering
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_concurrent_lowering
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_concurrent_lowering)
+
   add_executable(rocke_arch_target_identity core/test_arch_target_identity.cpp)
   target_link_libraries(rocke_arch_target_identity PRIVATE rocke_core)
   add_test(NAME rocke_arch_target_identity COMMAND rocke_arch_target_identity)

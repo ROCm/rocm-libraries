@@ -35,6 +35,7 @@
 #include "rocke/error.hpp" /* ckc::Error boundary translation */
 
 #include <exception>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -1845,16 +1846,21 @@ void rocke_ll_lower_region(rocke_lower_t* L, const rocke_region_t* region)
     }
 }
 
-/* Build the dispatch table once: call every per-bucket registration hook. */
+/* Build the dispatch table once per process: call every per-bucket
+ * registration hook. Lowerings run concurrently (one per thread), so the table
+ * is filled exactly once and never cleared while another lowering reads it. */
 static void ll_register_all(void)
 {
-    memset(rocke_ll_dispatch, 0, sizeof rocke_ll_dispatch);
-    rocke_ll_register_arith();
-    rocke_ll_register_convert();
-    rocke_ll_register_mem();
-    rocke_ll_register_mma();
-    rocke_ll_register_crosslane();
-    rocke_ll_register_vector();
+    static std::once_flag built;
+    std::call_once(built, [] {
+        memset(rocke_ll_dispatch, 0, sizeof rocke_ll_dispatch);
+        rocke_ll_register_arith();
+        rocke_ll_register_convert();
+        rocke_ll_register_mem();
+        rocke_ll_register_mma();
+        rocke_ll_register_crosslane();
+        rocke_ll_register_vector();
+    });
 }
 
 /* ====================================================================== */
@@ -2384,7 +2390,7 @@ static rocke_status_t ll_lower_kernel_to_llvm_ex_impl(const rocke_kernel_def_t* 
         return ROCKE_ERR_VALUE;
     }
 
-    /* Build the dispatch table (idempotent across calls). */
+    /* Build the dispatch table (once per process). */
     ll_register_all();
 
     rocke_lower_t L;
