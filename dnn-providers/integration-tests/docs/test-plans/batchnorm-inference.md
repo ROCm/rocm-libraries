@@ -99,11 +99,11 @@ the sweep cannot express it yet).
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
 | F1 | Rank | 3, 4, 5 (1D, 2D, 3D spatial). Also rank 2 (`[N, C]`, no spatial) and rank 6 (4D spatial): the API accepts both, so either support or a clean rejection must be shown. | ready (both references are stride-based; the CPU reference document lists 4D and 5D only, §6) | Q (3–5), PR (2, 6) |
-| F2 | Batch N | 1, 2 (default), odd (3), 8, 32, 64 | ready | Q |
-| F3 | Channels C | 1, 3, odd prime (13), 15, 17, 31, 33, 63, 65, 96, 256, 2048 | ready | Q |
-| F4 | Spatial extent | 1 per axis; one axis 1 (16×1, 1×16, 8×1×8); odd (7, 15, 17, 55, 2047); model sizes (7, 28, 56, 112); long 1D (2048, 1,048,576) | ready | Q |
+| F2 | Batch N | 1, 2 (default), odd (3), 8, 32, 64 | ready | PR (quick holds the defaults only) |
+| F3 | Channels C | 1, 3, odd prime (13), 15, 17, 31, 33, 63, 65, 96, 256, 2048 | ready | PR (quick holds the defaults only) |
+| F4 | Spatial extent | 1 per axis; one axis 1 (16×1, 1×16, 8×1×8); odd (7, 15, 17, 55, 2047); model sizes (7, 28, 56, 112); long 1D (2048, 1,048,576) | ready | PR (quick holds the defaults only) |
 | F5 | One element per channel | `N × spatial == 1` (`1 × 256 × 1 × 1`): legal for inference, not for training | ready | PR |
-| F6 | Output shape | y dims and strides explicit vs inferred. **Inferred outputs are not a bundle case:** the graph JSON loader requires `dims` on every tensor (`hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp`). They stay a frontend C++ test. | explicit: ready | Q (explicit) |
+| F6 | Output shape | y dims and strides explicit vs inferred. **Inferred outputs are not a bundle case:** the graph JSON loader requires `dims` on every tensor (`hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp`). They stay a frontend C++ test. | explicit: ready | Q (explicit, tagged on the core cells) |
 
 ### 2.2 Memory layout and tensor kind
 
