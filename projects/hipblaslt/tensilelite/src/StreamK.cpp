@@ -488,22 +488,21 @@ namespace TensileLite
                 warnPartialSplitOverrideOnce(d.tiles, in.totalTiles);
         }
 
-        // Split as static StreamK does: grid / totalTiles parts per tile.
-        auto splitAsStatic = [&](size_t grid) {
-            if(in.totalTiles == 0 || grid <= in.totalTiles || grid % in.totalTiles != 0)
-                return allWhole;
-            return splitTiles(in.totalTiles, grid / in.totalTiles);
-        };
-        if(in.allowParallel && in.parallelSelected)
+        if(in.allowParallel && in.parallelSelected && in.totalTiles > 0)
         {
-            KernelArguments d = splitAsStatic(in.parallelGrid);
+            // Static parallel packing cuts each tile into grid / tiles parts,
+            // rounded down for a grid that is not a multiple of the tiles.
+            KernelArguments d = splitTiles(in.totalTiles, in.parallelGrid / in.totalTiles);
             d.parallel        = canReduceInParallel(d);
             if(d.parallel && partialsFit(d))
                 return d;
         }
-        if(!in.allowSplit)
+
+        // Split as static StreamK does: staticGrid / totalTiles parts per tile.
+        if(!in.allowSplit || in.totalTiles == 0 || in.staticGrid <= in.totalTiles
+           || in.staticGrid % in.totalTiles != 0)
             return allWhole;
-        const KernelArguments d = splitAsStatic(in.staticGrid);
+        const KernelArguments d = splitTiles(in.totalTiles, in.staticGrid / in.totalTiles);
         return (d.split >= 2 && partialsFit(d)) ? d : allWhole;
     }
 

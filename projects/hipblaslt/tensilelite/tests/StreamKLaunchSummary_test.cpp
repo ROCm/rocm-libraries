@@ -3253,11 +3253,17 @@ TEST(StreamKDynamicSplitTest, ParallelSplitFollowsTheParallelGrid)
 }
 
 // A parallel grid that does not split every tile into at least two parts
-// (static StreamK's whole-tile fallback, or no multiple of the tiles) leaves
-// the arrival fixup.
+// leaves the arrival fixup. A grid that is not a multiple of the tiles (a
+// fixed grid) is rounded down to whole parts per tile, as static parallel
+// packing does.
 TEST(StreamKDynamicSplitTest, ParallelOnlyWhenEveryTileIsSplitByTheGrid)
 {
-    for(size_t parallelGrid : {size_t{0}, size_t{4}, size_t{6}, size_t{4 * 64 + 1}})
+    const auto f = StreamK::Dynamic::computeSplit(parallelSplitInputs(4, 4096, 4 * 64 + 3));
+    EXPECT_TRUE(f.parallel);
+    EXPECT_EQ(f.tiles, 4u);
+    EXPECT_EQ(f.split, 64u);
+
+    for(size_t parallelGrid : {size_t{0}, size_t{4}, size_t{7}})
     {
         SCOPED_TRACE("parallelGrid=" + std::to_string(parallelGrid));
         const auto d = StreamK::Dynamic::computeSplit(parallelSplitInputs(4, 4096, parallelGrid));

@@ -299,9 +299,10 @@ namespace TensileLite
              * into staticGrid / totalTiles parts, at most one per K unit, as static
              * StreamK splits it; otherwise every tile is whole. Partials that do not
              * fit flagSlots or the workspace keep every tile whole. Where parallel
-             * reduction is allowed and selected, parallelGrid takes the place of
-             * staticGrid if it splits every tile into at least two parts, and the
-             * partials need fit only the workspace. The debug overrides replace this
+             * reduction is allowed and selected, every tile is cut into
+             * parallelGrid / totalTiles parts instead, rounded down as static
+             * parallel packing does, if that is at least two and the partials fit
+             * the workspace (the flags are not used). The debug overrides replace this
              * rule, within the same limits (parallel only when they split every
              * tile).
              */
