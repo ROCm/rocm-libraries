@@ -4081,6 +4081,7 @@ class KernelWriterAssembly(KernelWriter):
     module.add(keepLabel)
     return module
 
+  @_logical_region_method("defineAndResources")
   def defineAndResources(self, kernel, tPA, tPB, tPM):
     module = Module("allocateResources")
     module.add(self.macroAndSet(kernel, tPA, tPB))
@@ -4193,6 +4194,9 @@ class KernelWriterAssembly(KernelWriter):
           moduleArgs.add(SBranch(common_kern_entry.getLabelName())) # jump to common path
           total_inst_dwords = 0
           for inst in moduleArgs.items():
+            # A flipped SALU leaf answers isinstance(CommonInstruction) as False,
+            # so count via its rocisa view to keep this 0x100 code-size pad exact.
+            inst = sched_rocisa_view(inst)
             if isinstance(inst, (BranchInstruction, SWaitCnt, CommonInstruction)):
               total_inst_dwords = total_inst_dwords + 1
             elif isinstance(inst, (SMemLoadInstruction)):
