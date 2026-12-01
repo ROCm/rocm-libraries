@@ -178,7 +178,7 @@ void assignSettings(Model& model, int tier)
 
 } // namespace
 
-void finalizeModel(Model& model)
+void finalizeModel(Model& model, bool checkPlainBase)
 {
     const std::size_t n = model.axes.size();
     model.children.assign(n, {});
@@ -257,7 +257,10 @@ void finalizeModel(Model& model)
             throw std::runtime_error("axis " + axis.id + ": parent value mask has the wrong size");
         }
     }
-    model.baseCase();
+    if(checkPlainBase)
+    {
+        model.baseCase();
+    }
 }
 
 Model modelForTier(const Model& model, std::size_t tier)

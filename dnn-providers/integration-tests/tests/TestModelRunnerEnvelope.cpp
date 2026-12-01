@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,7 +56,9 @@ rules:
 )MODEL"
            + (rules.empty() ? "  - id: R-FP32-LAYOUT\n    forbid: {dtype: fp32, layout: sbhd}\n"
                             : rules)
-           + R"MODEL(data_types: {bf16: bfloat16, fp16: half, fp32: float, fp8: float}
+           + R"MODEL(bases:
+  one_head: {heads: one}
+data_types: {bf16: bfloat16, fp16: half, fp32: float, fp8: float}
 variables:
   H: {by: heads, values: {one: "1", many: "4"}}
   perm: {by: layout, values: {bhsd: "1234", bshd: "1324", sbhd: "3124"}}
@@ -115,9 +118,10 @@ std::string errorOf(Load load)
     return "no error";
 }
 
-std::vector<mr::Case> generate(const mr::Model& model, const std::string& name, int n)
+std::vector<mr::Case>
+    generate(const mr::Model& model, const std::string& name, int n, const mr::Case& base)
 {
-    auto generator = mr::makeGenerator(name, model, model.baseCase());
+    auto generator = mr::makeGenerator(name, model, base);
     std::vector<mr::Case> out;
     mr::Case c;
     for(int i = 0; i < n && generator->next(c); ++i)
@@ -255,18 +259,18 @@ TEST(TestModelRunnerEnvelope, NarrowingEmitsOnlyInsideCasesAndIsDeterministic)
 {
     const mr::Model model = mr::parseModel(unitModel(), "unit");
     const auto rules = mr::parseEnvelope(model, ENVELOPE, "envelope").rulesFor("gfx950");
-    const mr::Model narrowed = mr::narrowModel(model, rules);
+    const mr::Model narrowed = mr::narrowModel(model, rules, model.baseCase());
     for(const char* name : GENERATORS)
     {
         SCOPED_TRACE(name);
-        const std::vector<mr::Case> cases = generate(narrowed, name, 20);
+        const std::vector<mr::Case> cases = generate(narrowed, name, 20, model.baseCase());
         ASSERT_FALSE(cases.empty());
         for(const mr::Case& c : cases)
         {
             EXPECT_TRUE(mr::insideEnvelope(rules, c)) << mr::caseValues(narrowed, c);
             EXPECT_EQ(mr::firstViolatedRule(model, c), -1);
         }
-        EXPECT_EQ(cases, generate(narrowed, name, 20));
+        EXPECT_EQ(cases, generate(narrowed, name, 20, model.baseCase()));
     }
 }
 
@@ -278,7 +282,7 @@ TEST(TestModelRunnerEnvelope, PlainGenerationWithAnEnvelopeStillEmitsOutsideCase
     {
         SCOPED_TRACE(name);
         std::size_t outside = 0;
-        for(const mr::Case& c : generate(model, name, 20))
+        for(const mr::Case& c : generate(model, name, 20, model.baseCase()))
         {
             outside += mr::insideEnvelope(rules, c) ? 0 : 1;
         }
@@ -286,13 +290,47 @@ TEST(TestModelRunnerEnvelope, PlainGenerationWithAnEnvelopeStillEmitsOutsideCase
     }
 }
 
-TEST(TestModelRunnerEnvelope, NarrowingRefusesABaseOutsideTheEnvelope)
+TEST(TestModelRunnerEnvelope, NarrowingRefusesAConfiguredBaseOutsideTheEnvelope)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const auto rules = mr::parseEnvelope(model, ENVELOPE, "envelope").rulesFor("gfx950");
+    EXPECT_THAT(errorOf([&] { mr::narrowModel(model, rules, model.baseCase("one_head")); }),
+                HasSubstr("the base case breaks envelope rule E-GFX950-ONE-HEAD"));
+    EXPECT_NO_THROW(mr::narrowModel(model, rules, model.baseCase()));
+}
+
+TEST(TestModelRunnerEnvelope, NarrowingFromANamedBaseInsideWithThePlainBaseOutside)
 {
     const mr::Model model = mr::parseModel(unitModel(), "unit");
     const auto rules = mr::parseEnvelope(model,
-                                         "engine: e\ngpus: [gfx942]\nrules:\n  - id: E-NO-BF16\n"
-                                         "    forbid: {dtype: bf16}\n",
+                                         "engine: e\ngpus: [gfx942]\nrules:\n  - id: E-ONE-HEAD\n"
+                                         "    only: {heads: [one]}\n",
                                          "envelope")
                            .rulesFor("gfx942");
-    EXPECT_THAT(errorOf([&] { mr::narrowModel(model, rules); }), HasSubstr("E-NO-BF16"));
+    const mr::Case base = model.baseCase("one_head");
+    ASSERT_FALSE(mr::insideEnvelope(rules, model.baseCase()));
+    const mr::Model narrowed = mr::narrowModel(model, rules, base);
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        const std::vector<mr::Case> cases = generate(narrowed, name, 20, base);
+        ASSERT_FALSE(cases.empty());
+        for(const mr::Case& c : cases)
+        {
+            EXPECT_TRUE(mr::insideEnvelope(rules, c)) << mr::caseValues(narrowed, c);
+            EXPECT_EQ(mr::firstViolatedRule(model, c), -1);
+        }
+        EXPECT_EQ(cases, generate(narrowed, name, 20, base));
+    }
+}
+
+TEST(TestModelRunnerEnvelope, AnEnvelopeThatDoesNotListTheGpuGivesNoRules)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const mr::Envelope envelope = mr::parseEnvelope(model, ENVELOPE, "envelope");
+    EXPECT_FALSE(mr::envelopeRules(std::nullopt, "gfx942").has_value());
+    EXPECT_FALSE(mr::envelopeRules(envelope, "gfx90a").has_value());
+    const auto gfx942 = mr::envelopeRules(envelope, "gfx942");
+    ASSERT_TRUE(gfx942.has_value());
+    EXPECT_EQ(gfx942->size(), envelope.rulesFor("gfx942").size());
 }

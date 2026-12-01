@@ -123,17 +123,34 @@ Envelope parseEnvelope(const Model& model, const std::string& text, const std::s
     return envelope;
 }
 
+std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelope>& envelope,
+                                                     const std::string& gpu)
+{
+    if(!envelope || !envelope->covers(gpu))
+    {
+        return std::nullopt;
+    }
+    return envelope->rulesFor(gpu);
+}
+
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c)
 {
     return std::none_of(
         rules.begin(), rules.end(), [&](const ForbidRule& rule) { return ruleMatches(rule, c); });
 }
 
-Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules)
+Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules, const Case& base)
 {
+    for(const ForbidRule& rule : rules)
+    {
+        if(ruleMatches(rule, base))
+        {
+            throw std::runtime_error("the base case breaks envelope rule " + rule.id);
+        }
+    }
     Model narrowed = model;
     narrowed.rules.insert(narrowed.rules.end(), rules.begin(), rules.end());
-    finalizeModel(narrowed);
+    finalizeModel(narrowed, false);
     return narrowed;
 }
 

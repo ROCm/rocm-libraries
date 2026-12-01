@@ -181,8 +181,9 @@ void assignDtypeAxis(Model& model);
 ForbidRule
     requiresRule(const std::string& id, Condition when, int axis, const std::vector<bool>& allowed);
 
-// Fills the derived fields. Throws std::runtime_error on a parent cycle or an invalid base.
-void finalizeModel(Model& model);
+// Fills the derived fields. Throws std::runtime_error on a parent cycle or an invalid base. With
+// `checkPlainBase` false, the plain base may break a rule.
+void finalizeModel(Model& model, bool checkPlainBase = true);
 
 // A copy of the model whose settings also join the axes of the groups that apply in `tier`.
 Model modelForTier(const Model& model, std::size_t tier);

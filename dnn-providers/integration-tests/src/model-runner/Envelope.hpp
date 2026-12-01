@@ -50,11 +50,17 @@ std::optional<Envelope> loadEnvelope(const Model& model,
 // a subset of the envelope's GPUs. `where` names the source in error messages.
 Envelope parseEnvelope(const Model& model, const std::string& text, const std::string& where);
 
+// The rules that apply on `gpu`. std::nullopt when there is no envelope or it does not cover
+// `gpu`: the engine then has no envelope on that GPU.
+std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelope>& envelope,
+                                                     const std::string& gpu);
+
 // True when the case breaks none of the rules.
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c);
 
 // A copy of the model that also holds `rules`, so that the generators emit only cases inside
-// them. Throws std::runtime_error when the plain base breaks one of the rules.
-Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules);
+// them. `base` is the base case of the run; the plain base may break the rules. Throws
+// std::runtime_error when `base` breaks one of the rules.
+Model narrowModel(const Model& model, const std::vector<ForbidRule>& rules, const Case& base);
 
 } // namespace hipdnn_integration_tests::model_runner

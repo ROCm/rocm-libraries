@@ -593,10 +593,10 @@ public:
         , _ledger(mr::Ledger::load(
               dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))
     {
-        if(const auto envelope = mr::loadEnvelope(model, dir, options.executor.engine);
-           envelope && envelope->covers(gpuArch()))
+        if(auto rules
+           = mr::envelopeRules(mr::loadEnvelope(model, dir, options.executor.engine), gpuArch()))
         {
-            _envelopeRules = envelope->rulesFor(gpuArch());
+            _envelopeRules = std::move(*rules);
             _envelopeFile = mr::envelopePath(dir, options.executor.engine).filename().string();
         }
     }
@@ -883,17 +883,21 @@ mr::Model narrowedModel(const Options& options,
 {
     const std::string gpu = mr::currentGpuArch();
     const std::string& engine = options.executor.engine;
-    const std::optional<mr::Envelope> envelope = mr::loadEnvelope(model, dir, engine);
-    if(!envelope || !envelope->covers(gpu))
+    const auto found = mr::envelopeRules(mr::loadEnvelope(model, dir, engine), gpu);
+    if(!found)
     {
         throw std::runtime_error("--narrow: no envelope for " + engine + " on " + gpu + " ("
                                  + mr::envelopePath(dir, engine).string() + ")");
     }
-    const std::vector<mr::ForbidRule> rules = envelope->rulesFor(gpu);
-    if(!mr::insideEnvelope(rules, base))
+    const std::vector<mr::ForbidRule>& rules = *found;
+    mr::Model narrowed;
+    try
     {
-        throw std::runtime_error("--narrow: the base case is outside the envelope of " + engine
-                                 + " on " + gpu);
+        narrowed = mr::narrowModel(model, rules, base);
+    }
+    catch(const std::runtime_error& e)
+    {
+        throw std::runtime_error("--narrow: " + engine + " on " + gpu + ": " + e.what());
     }
     const std::size_t pinCount = pins.size();
     pins.erase(
@@ -903,7 +907,7 @@ mr::Model narrowedModel(const Options& options,
         pins.end());
     std::cout << "MR-NARROW gpu=" << gpu << " rules=" << rules.size()
               << " pins_kept=" << pins.size() << " pins_dropped=" << pinCount - pins.size() << "\n";
-    return mr::narrowModel(model, rules);
+    return narrowed;
 }
 
 int run(const Options& options)
