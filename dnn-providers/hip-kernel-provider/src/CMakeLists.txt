@@ -550,7 +550,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
 
     # The same check for hipkernel:Gfx950ConvFwdBiasAot, which runs
     # integration-test-bundles/*/Gfx950ConvFwdBias/ (a convolution plus a per-channel bias
-    # ADD). Their sidecars claim nothing until a gfx950 run records the claims, so the
+    # ADD, a ReLU, or both). Their sidecars claim nothing until a gfx950 run records the claims, so the
     # lane reports its cases as unclaimed rather than enforcing them. Gated the same way: until its kernel bundle (descriptors/rocKE/
     # gfx950_conv_fwd_bias_aot/artifacts) is in the `product` root, gfx950 ships no kernel
     # of it and the check is not registered.

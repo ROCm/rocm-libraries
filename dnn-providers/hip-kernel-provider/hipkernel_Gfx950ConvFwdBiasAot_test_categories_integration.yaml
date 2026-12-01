@@ -4,7 +4,8 @@
 # hip-kernel-provider hipkernel:Gfx950ConvFwdBiasAot external integration test categories.
 #
 # Pinned to hipkernel:Gfx950ConvFwdBiasAot via --test-engine. Selects
-# integration-test-bundles/standard/Gfx950ConvFwdBias/{Smoke,Grouped}/ by suite,
+# integration-test-bundles/standard/Gfx950ConvFwdBias/{Smoke,Grouped,BiasRelu,
+# BiasClippedRelu,Relu}/ by suite,
 # not by text in the case id: import_graph.py names cases in its own format, so a name
 # pattern would miss the cases it adds. Engine pinning and support claims do the rest: a
 # claimed case the engine declines fails its lane, an unclaimed one it declines skips,
@@ -34,6 +35,9 @@ test_categories:
     test_patterns:
       - "standard_Gfx950ConvFwdBias_Smoke.*"
       - "standard_Gfx950ConvFwdBias_Grouped.*"
+      - "standard_Gfx950ConvFwdBias_BiasRelu.*"
+      - "standard_Gfx950ConvFwdBias_BiasClippedRelu.*"
+      - "standard_Gfx950ConvFwdBias_Relu.*"
     exclude: *common_excludes
     labels:
       - "standard"
@@ -45,6 +49,9 @@ test_categories:
     test_patterns:
       - "standard_Gfx950ConvFwdBias_Smoke.*"
       - "standard_Gfx950ConvFwdBias_Grouped.*"
+      - "standard_Gfx950ConvFwdBias_BiasRelu.*"
+      - "standard_Gfx950ConvFwdBias_BiasClippedRelu.*"
+      - "standard_Gfx950ConvFwdBias_Relu.*"
     exclude: *common_excludes
     labels:
       - "comprehensive"
@@ -56,6 +63,9 @@ test_categories:
     test_patterns:
       - "*_Gfx950ConvFwdBias_Smoke.*"
       - "*_Gfx950ConvFwdBias_Grouped.*"
+      - "*_Gfx950ConvFwdBias_BiasRelu.*"
+      - "*_Gfx950ConvFwdBias_BiasClippedRelu.*"
+      - "*_Gfx950ConvFwdBias_Relu.*"
     exclude: *common_excludes
     labels:
       - "full"

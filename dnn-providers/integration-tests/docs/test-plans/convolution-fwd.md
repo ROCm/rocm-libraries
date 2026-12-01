@@ -152,8 +152,10 @@ or materialised. The topologies are the bundle directories:
 | `bias_add_relu` | `Variant5` | conv → bias add → add(residual) → relu |
 | `act_add` | `Variant6` | conv → relu → add(residual) (activation before the add) |
 | `bias` | `standard/Gfx950ConvFwdBias/Smoke` and `Grouped` (hand-authored) | conv → bias add |
+| `bias_relu` | `standard/Gfx950ConvFwdBias/BiasRelu` and `BiasClippedRelu` (hand-authored) | conv → bias add → relu (plain; clipped to [0, 6]) |
+| `relu` | `standard/Gfx950ConvFwdBias/Relu` (hand-authored) | conv → relu |
 
-The generator writes the first six rows. The `bias` row and the plain
+The generator writes the first six rows. The last three rows and the plain
 convolutions of `standard/Gfx950ConvFwd/Smoke`, `Spatial` and `Depthwise` are
 hand-authored sweeps for the packaged gfx950 engines `hipkernel:Gfx950ConvFwdBiasAot`
 and `hipkernel:Gfx950ConvFwdAot`. The generator does not rewrite them, and they
