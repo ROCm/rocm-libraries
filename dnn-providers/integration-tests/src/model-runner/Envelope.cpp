@@ -90,6 +90,19 @@ Envelope parseEnvelope(const Model& model, const std::string& text, const std::s
     const YamlNode root = detail::parseYaml(text, where);
     Envelope envelope;
     envelope.engine = root.at("engine", where).asScalar(where + ": engine");
+    if(const YamlNode* use = root.find("use"); use != nullptr)
+    {
+        const std::string& value = use->asScalar(where + ": use");
+        if(value == "narrow_only")
+        {
+            envelope.use = EnvelopeUse::NarrowOnly;
+        }
+        else if(value != "narrow_and_claim")
+        {
+            throw std::runtime_error(where + ": use must be narrow_and_claim or narrow_only, not '"
+                                     + value + "'");
+        }
+    }
     envelope.gpus = readGpus(root.at("gpus", where), where + ": gpus");
     const YamlNode& rules = root.at("rules", where);
     if(!rules.isSeq())
@@ -131,6 +144,16 @@ std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelop
         return std::nullopt;
     }
     return envelope->rulesFor(gpu);
+}
+
+std::optional<std::vector<ForbidRule>> claimRules(const std::optional<Envelope>& envelope,
+                                                  const std::string& gpu)
+{
+    if(envelope && envelope->use == EnvelopeUse::NarrowOnly)
+    {
+        return std::nullopt;
+    }
+    return envelopeRules(envelope, gpu);
 }
 
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c)

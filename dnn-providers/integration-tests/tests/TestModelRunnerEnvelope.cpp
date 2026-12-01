@@ -21,6 +21,7 @@
 #include "model-runner/Generator.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
+#include "model-runner/Verdict.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
 
@@ -170,6 +171,29 @@ std::vector<mr::Case> allPocCases(const mr::Model& model)
         out.push_back(c);
     }
     return out;
+}
+
+// The verdict context of `c` when the engine is held to `rules`, as the runner builds it.
+mr::VerdictContext verdictContext(const std::optional<std::vector<mr::ForbidRule>>& rules,
+                                  const mr::Case& c,
+                                  bool pinRequiresEngine = false)
+{
+    mr::VerdictContext context;
+    context.pinRequiresEngine = pinRequiresEngine;
+    if(rules)
+    {
+        context.envelope = mr::insideEnvelope(*rules, c) ? mr::VerdictContext::Envelope::Inside
+                                                         : mr::VerdictContext::Envelope::Outside;
+    }
+    return context;
+}
+
+mr::CaseOutcome declinedOutcome()
+{
+    mr::CaseOutcome outcome;
+    outcome.graphBuilt = true;
+    outcome.declineReason = "engine not in the ranked list";
+    return outcome;
 }
 
 } // namespace
@@ -397,4 +421,74 @@ TEST(TestModelRunnerEnvelope, AnEnvelopeThatDoesNotListTheGpuGivesNoRules)
     const auto gfx942 = mr::envelopeRules(envelope, "gfx942");
     ASSERT_TRUE(gfx942.has_value());
     EXPECT_EQ(gfx942->size(), envelope.rulesFor("gfx942").size());
+}
+
+TEST(TestModelRunnerEnvelope, UseKeyDefaultsToNarrowAndClaimAndRefusesOtherValues)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    EXPECT_EQ(mr::parseEnvelope(model, ENVELOPE, "envelope").use, mr::EnvelopeUse::NarrowAndClaim);
+    EXPECT_EQ(
+        mr::parseEnvelope(model, std::string("use: narrow_and_claim") + ENVELOPE, "envelope").use,
+        mr::EnvelopeUse::NarrowAndClaim);
+    EXPECT_EQ(mr::parseEnvelope(model, std::string("use: narrow_only") + ENVELOPE, "envelope").use,
+              mr::EnvelopeUse::NarrowOnly);
+    EXPECT_THAT(
+        errorOf([&] { mr::parseEnvelope(model, std::string("use: claim") + ENVELOPE, "e"); }),
+        HasSubstr("e: use must be narrow_and_claim or narrow_only, not 'claim'"));
+    EXPECT_THAT(errorOf([&] {
+                    mr::parseEnvelope(model, std::string("use: [narrow_only]") + ENVELOPE, "e");
+                }),
+                HasSubstr("e: use: expected a scalar"));
+}
+
+TEST(TestModelRunnerEnvelope, NarrowOnlyEnvelopeNarrowsGenerationButClaimsNoCase)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    const std::optional<mr::Envelope> envelope
+        = mr::parseEnvelope(model, std::string("use: narrow_only") + ENVELOPE, "envelope");
+    const auto narrowRules = mr::envelopeRules(envelope, "gfx950");
+    ASSERT_TRUE(narrowRules.has_value());
+    const mr::Model narrowed = mr::narrowModel(model, *narrowRules, model.baseCase());
+    for(const char* name : GENERATORS)
+    {
+        SCOPED_TRACE(name);
+        const std::vector<mr::Case> cases = generate(narrowed, name, 20, model.baseCase());
+        ASSERT_FALSE(cases.empty());
+        for(const mr::Case& c : cases)
+        {
+            EXPECT_TRUE(mr::insideEnvelope(*narrowRules, c)) << mr::caseValues(narrowed, c);
+        }
+    }
+
+    const auto claimed = mr::claimRules(envelope, "gfx950");
+    EXPECT_FALSE(claimed.has_value());
+    const mr::Case inside = model.baseCase();
+    ASSERT_TRUE(mr::insideEnvelope(*narrowRules, inside));
+    const mr::VerdictResult decline
+        = mr::verdictOf(declinedOutcome(), verdictContext(claimed, inside));
+    EXPECT_EQ(decline.verdict, "PASS");
+    EXPECT_EQ(decline.cause, "declined");
+    const mr::VerdictResult pinDecline
+        = mr::verdictOf(declinedOutcome(), verdictContext(claimed, inside, true));
+    EXPECT_EQ(pinDecline.verdict, "FAIL");
+    EXPECT_EQ(pinDecline.cause, "pin_declined");
+}
+
+TEST(TestModelRunnerEnvelope, NarrowAndClaimEnvelopeHoldsTheVerdictToItsRules)
+{
+    const mr::Model model = mr::parseModel(unitModel(), "unit");
+    for(const std::string& text :
+        {std::string(ENVELOPE), std::string("use: narrow_and_claim") + ENVELOPE})
+    {
+        const std::optional<mr::Envelope> envelope = mr::parseEnvelope(model, text, "envelope");
+        const auto claimed = mr::claimRules(envelope, "gfx950");
+        ASSERT_TRUE(claimed.has_value());
+        EXPECT_EQ(claimed->size(), envelope->rulesFor("gfx950").size());
+        EXPECT_FALSE(mr::claimRules(envelope, "gfx90a").has_value());
+        const mr::VerdictResult decline
+            = mr::verdictOf(declinedOutcome(), verdictContext(claimed, model.baseCase()));
+        EXPECT_EQ(decline.verdict, "FAIL");
+        EXPECT_EQ(decline.cause, "envelope_declined");
+    }
+    EXPECT_FALSE(mr::claimRules(std::nullopt, "gfx942").has_value());
 }

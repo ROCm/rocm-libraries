@@ -20,11 +20,21 @@ struct EnvelopeRule
     std::vector<std::string> gpus;
 };
 
+// What the runner does with an envelope file (its `use` key).
+enum class EnvelopeUse
+{
+    // --narrow generation and the verdict.
+    NarrowAndClaim,
+    // --narrow generation only. For the verdict the engine has no envelope.
+    NarrowOnly
+};
+
 // The cases that one engine claims to accept. A case is inside the envelope on a GPU when it
 // breaks no rule that applies on that GPU.
 struct Envelope
 {
     std::string engine;
+    EnvelopeUse use = EnvelopeUse::NarrowAndClaim;
     // The GPUs that the envelope covers. On another GPU the engine has no envelope.
     std::vector<std::string> gpus;
     std::vector<EnvelopeRule> rules;
@@ -45,15 +55,21 @@ std::optional<Envelope> loadEnvelope(const Model& model,
                                      const std::filesystem::path& modelDir,
                                      const std::string& engine);
 
-// Parses envelope YAML text: `engine`, `gpus` (a non-empty list) and `rules`. A rule takes the
-// model rule forms, `only` and a `requires` without `when`, and an optional `gpus` list that is
-// a subset of the envelope's GPUs. `where` names the source in error messages.
+// Parses envelope YAML text: `engine`, an optional `use` (narrow_and_claim, the default, or
+// narrow_only), `gpus` (a non-empty list) and `rules`. A rule takes the model rule forms, `only`
+// and a `requires` without `when`, and an optional `gpus` list that is a subset of the
+// envelope's GPUs. `where` names the source in error messages.
 Envelope parseEnvelope(const Model& model, const std::string& text, const std::string& where);
 
 // The rules that apply on `gpu`. std::nullopt when there is no envelope or it does not cover
 // `gpu`: the engine then has no envelope on that GPU.
 std::optional<std::vector<ForbidRule>> envelopeRules(const std::optional<Envelope>& envelope,
                                                      const std::string& gpu);
+
+// The rules that the verdict holds the engine to on `gpu`: as envelopeRules, but std::nullopt
+// when the envelope's use is narrow_only.
+std::optional<std::vector<ForbidRule>> claimRules(const std::optional<Envelope>& envelope,
+                                                  const std::string& gpu);
 
 // True when the case breaks none of the rules.
 bool insideEnvelope(const std::vector<ForbidRule>& rules, const Case& c);

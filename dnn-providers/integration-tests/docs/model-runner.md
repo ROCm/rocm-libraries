@@ -106,7 +106,11 @@ they write no ledger delta.
 | A `[[defect_skips]]` entry matches | SKIPPED | SKIPPED |
 
 An envelope, `models/<op>/envelopes/<engine>.yaml`, holds the cases that an engine claims to
-accept on each GPU that it lists. The runner checks the skips first. A skipped case does not run.
+accept on each GPU that it lists. Its optional `use` key says what the runner does with it:
+`narrow_and_claim`, the default, drives `--narrow` generation and the verdict table above;
+`narrow_only` drives `--narrow` generation only, and for the verdict the engine has no envelope,
+so a decline passes unless the ledger lists the key or a pin names the engine. The runner checks
+the skips first. A skipped case does not run.
 Each record names the cell in its `cause` field, for example `accepted`, `declined` or
 `mismatch`. The summary counts the verdicts (`MR-SUMMARY`) and the causes (`MR-CAUSE`).
 

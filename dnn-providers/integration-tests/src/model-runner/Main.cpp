@@ -593,14 +593,15 @@ public:
               dir / "ledger.support.json", options.executor.engine, _executor.gpuArch()))
     {
         if(auto rules
-           = mr::envelopeRules(mr::loadEnvelope(model, dir, options.executor.engine), gpuArch()))
+           = mr::claimRules(mr::loadEnvelope(model, dir, options.executor.engine), gpuArch()))
         {
             _envelopeRules = std::move(*rules);
             _envelopeFile = mr::envelopePath(dir, options.executor.engine).filename().string();
         }
     }
 
-    // The envelope file name, or "none" when the engine has no envelope for this GPU.
+    // The envelope file name, or "none" when the engine has no envelope for the verdict on this
+    // GPU.
     std::string envelopeName() const
     {
         return _envelopeFile.empty() ? "none" : _envelopeFile;
