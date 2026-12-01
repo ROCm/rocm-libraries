@@ -189,7 +189,11 @@ TEST_CASE("a published JIT solution launches", "[jit-gpu]")
     hj::JitLibrary fresh(libraryRoot);
     fresh.beginQuery(target, backend, workspace, {});
     const auto reused = fresh.findTopSolutions(problem, *target.hardware, 1);
+    // endQuery clears the status, so read it first. An empty result is a miss
+    // only when the lookup itself succeeded.
+    const auto freshStatus = fresh.queryStatus();
     fresh.endQuery();
+    JIT_REQUIRE("The fresh lookup failed: " + freshStatus.message, freshStatus.ok());
     JIT_REQUIRE("A fresh library found a solution published under another revision",
                 reused.empty());
 }

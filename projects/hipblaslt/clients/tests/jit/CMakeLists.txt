@@ -24,13 +24,13 @@ if(NOT Catch2_FOUND)
 endif()
 if(NOT Catch2_FOUND)
     if(HIPBLASLT_ENABLE_FETCH)
-        message(STATUS "Catch2 3 was not found; fetching v3.4.0")
+        # v3.4.0, pinned to the commit so a moved tag cannot change the tests.
+        message(STATUS "Catch2 3 was not found; fetching v3.4.0 (6e79e682)")
         include(FetchContent)
         FetchContent_Declare(
             Catch2
             GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-            GIT_TAG v3.4.0
-            GIT_SHALLOW TRUE)
+            GIT_TAG 6e79e682b726f524310d55dec8ddac4e9c52fb5f)
         FetchContent_MakeAvailable(Catch2)
     elseif(HIPBLASLT_ENABLE_JIT)
         message(FATAL_ERROR
@@ -141,6 +141,7 @@ set_tests_properties(jit-loader PROPERTIES FIXTURES_REQUIRED jit-publish)
 # file lock.
 add_executable(hipblaslt-jit-launch-test
     launch_test.cpp
+    library_guard_test.cpp
     "${hipblaslt_jit_source}/hipblaslt-jit-builder.cpp"
     ${hipblaslt_jit_library_sources})
 hipblaslt_jit_compiles_sources(hipblaslt-jit-launch-test)
