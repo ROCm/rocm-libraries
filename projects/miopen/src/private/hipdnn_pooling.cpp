@@ -18,6 +18,7 @@
 
 #include "miopen_impl.h"
 
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_frontend.hpp>
 
 #include <algorithm>
@@ -72,12 +73,19 @@ struct PoolProblem
     const TensorInfo& Output() const { return tensors[IsForward() ? kIdxY : kIdxDy]; }
 };
 
-int64_t ElementCount(const std::vector<int64_t>& dims, size_t first = 0)
+// True when the product of dims[first..] is at most `limit`. Every dim is positive and fits
+// an int here, and the running product stays within `limit` before each multiply, so it
+// cannot overflow, which a plain product of three large dims could.
+bool VolumeAtMost(const std::vector<int64_t>& dims, size_t first, uint64_t limit)
 {
-    int64_t count = 1;
+    uint64_t count = 1;
     for(size_t i = first; i < dims.size(); ++i)
-        count *= dims[i];
-    return count;
+    {
+        count *= static_cast<uint64_t>(dims[i]);
+        if(count > limit)
+            return false;
+    }
+    return true;
 }
 
 enum class Layout
@@ -87,42 +95,17 @@ enum class Layout
     Other,
 };
 
-// The strides of a packed tensor with `dims` = {N, C, spatial...}, in the NCHW
-// order or the channels-last order.
-std::vector<int64_t> PackedStrides(const std::vector<int64_t>& dims, bool channelsLast)
-{
-    const size_t rank = dims.size();
-    std::vector<int64_t> strides(rank, 1);
-    int64_t running = 1;
-    if(!channelsLast)
-    {
-        for(size_t i = rank; i-- > 0;)
-        {
-            strides[i] = running;
-            running *= dims[i];
-        }
-        return strides;
-    }
-    strides[1] = running;
-    running *= dims[1];
-    for(size_t i = rank; i-- > 2;)
-    {
-        strides[i] = running;
-        running *= dims[i];
-    }
-    strides[0] = running;
-    return strides;
-}
-
 // A tensor that fits both layouts, which only happens when its dims make them
 // the same, counts as NCHW.
 Layout LayoutOf(const TensorInfo& info)
 {
     if(info.dims.size() < 3 || !IsPacked(info))
         return Layout::Other;
-    if(info.strides == PackedStrides(info.dims, false))
+    if(info.strides == hipdnn_data_sdk::utilities::generateStrides(info.dims))
         return Layout::Nchw;
-    if(info.strides == PackedStrides(info.dims, true))
+    if(info.strides ==
+       hipdnn_data_sdk::utilities::generateStrides(
+           info.dims, hipdnn_data_sdk::utilities::strideOrderNhwc(info.dims.size())))
         return Layout::Nhwc;
     return Layout::Other;
 }
@@ -302,9 +285,9 @@ miopenStatus_t CheckForwardIndex(const PoolProblem& problem, const void* workSpa
 
     const size_t indexMax = IndexMax(problem.indexType);
     // MIOpen compares against an int, so the products wrap the way int does.
-    const int64_t windowVolume = ElementCount(problem.window);
-    const int64_t imageVolume  = ElementCount(problem.tensors[kIdxX].dims, 2);
-    const bool windowTooBig    = problem.idxMode == miopenPoolingWorkspaceIndexMask &&
+    const size_t windowVolume = ElementCount(problem.window);
+    const size_t imageVolume  = ElementCount(problem.tensors[kIdxX].dims, 2);
+    const bool windowTooBig   = problem.idxMode == miopenPoolingWorkspaceIndexMask &&
                               indexMax <= static_cast<size_t>(static_cast<int>(windowVolume));
     const bool imageTooBig = problem.idxMode == miopenPoolingWorkspaceIndexImage &&
                              indexMax <= static_cast<size_t>(static_cast<int>(imageVolume));
@@ -438,10 +421,10 @@ std::string CheckSupported(const PoolProblem& problem)
                IndexTypeName(problem.indexType) + " index";
     // The image positions must be distinct values of the index type, short of
     // the one reserved for "no element".
-    const int64_t volume = ElementCount(in.dims, 2);
-    const bool fits      = problem.indexType == miopenIndexUint8
-                               ? static_cast<size_t>(volume) < IndexMax(problem.indexType)
-                               : volume <= std::numeric_limits<int32_t>::max();
+    const uint64_t limit = problem.indexType == miopenIndexUint8
+                               ? static_cast<uint64_t>(IndexMax(problem.indexType)) - 1
+                               : static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
+    const bool fits      = VolumeAtMost(in.dims, 2, limit);
     if(!fits)
         return std::string("a ") + IndexTypeName(problem.indexType) +
                " index cannot hold the positions of this image";
@@ -639,8 +622,8 @@ miopenStatus_t PoolingForward(miopenHandle_t handle,
     // workspace is overrun. The index is the only thing written to it.
     if(problem.hasIndex)
     {
-        const size_t needed = static_cast<size_t>(ElementCount(problem.tensors[kIdxY].dims)) *
-                              IndexBytes(problem.indexType);
+        const size_t needed =
+            ElementCount(problem.tensors[kIdxY].dims) * IndexBytes(problem.indexType);
         if(workSpaceSize < needed)
             return RecordFailure(miopenStatusBadParm,
                                  "the pooling workspace is smaller than the index it must hold");

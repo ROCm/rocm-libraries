@@ -745,19 +745,14 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         scratch);
 }
 
-size_t ElementCount(const TensorInfo& info)
-{
-    size_t count = 1;
-    for(int64_t dim : info.dims)
-        count *= static_cast<size_t>(dim);
-    return count;
-}
-
 // The graphs keep every statistic in FLOAT.
-size_t FloatBytes(const TensorInfo& info) { return ElementCount(info) * sizeof(float); }
+size_t FloatBytes(const TensorInfo& info) { return ElementCount(info.dims) * sizeof(float); }
 
 // The bytes of a packed data tensor.
-size_t DataBytes(const TensorInfo& info) { return ElementCount(info) * TypeSize(info.dataType); }
+size_t DataBytes(const TensorInfo& info)
+{
+    return ElementCount(info.dims) * TypeSize(info.dataType);
+}
 
 // The training graph always produces the saved statistics. When the caller
 // wants none, they go to scratch instead and are dropped.

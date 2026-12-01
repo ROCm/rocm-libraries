@@ -57,6 +57,10 @@ bool IsPacked(const TensorInfo& info);
 // or BFLOAT16.
 bool IsSolverIoType(miopenDataType_t type);
 
+// The number of elements in dims[first..]. Unsigned, so a product past 64 bits wraps
+// instead of overflowing. A caller that needs the true volume must bound the dims itself.
+size_t ElementCount(const std::vector<int64_t>& dims, size_t first = 0);
+
 // Returns why hipDNN cannot describe one of these tensors, or null when it can.
 // The data type is left to the caller, whose message names the operation.
 const char* CheckTensorLayouts(const std::vector<TensorInfo>& tensors);
