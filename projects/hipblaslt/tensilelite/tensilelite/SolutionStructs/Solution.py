@@ -5271,16 +5271,6 @@ class Solution(collections.abc.Mapping):
                % (tdmFuse, state["NumWaves"], TDM_FUSE_GROUPING[tdmFuse],
                   "A" if tdmFuse == 2 else "B"))
         return
-      if tdmFuse in (2, 3) and bothScales:
-        decoupled, blkA, blkB = decouplePGRBlocks(state)
-        if decoupled and blkA != blkB and state["HalfPLR"]:
-          reject(state, printRejectionReason,
-                 "TDMFuse=%d with MX scales on both tensors is not implemented with HalfPLR=%d at a "
-                 "divergent decoupled pair (PGRA=%d, PGRB=%d -> %d and %d LDS blocks). Use HalfPLR=0, an "
-                 "equal pair, or TDMFuse=1: a divergent pair needs TDMFuse 1-3"
-                 % (tdmFuse, state["HalfPLR"], state["PrefetchGlobalReadA"], state["PrefetchGlobalReadB"],
-                    blkA, blkB))
-          return
       # Catch a row declined by a precondition no arm checks (TDMFuse=4's staggered regions).
       # A declined row falls back to TDMFuse=0 silently, so say so instead.
       if not tdmGroupingAccepted(state):

@@ -878,10 +878,39 @@ def test_halfplr_divergent_segment_interleave_swaps_by_the_interleaved_stride(
 _HALFPLR_MASK = re.compile(r"^\s*s_cmov_b32 s\[sgpr([\w+]+)\], 0\b")
 _HALFPLR_MASKED = re.compile(r"^\s*(?:tensor_load_to_lds s\[sgpr(tdm\w+Group0):"
                              r"|s_cselect_b32 \S+, \S+, s\[sgpr(tdm\w+Incs)\])")
+_SGPR_SET = re.compile(r"^\.set sgpr(\w+), (\S+)", re.M)
+
+
+def _sgprRegister(asm):
+    """Resolve an SGPR name such as tdmMXSAGroup0+0 to one register through the kernel's .set aliases.
+
+    A scale riding another tensor's descriptor set has its group0 aliased to the set's, so a mask written through
+    either name disables the set's loads.
+    """
+    table = {}
+    for name, value in _SGPR_SET.findall(asm):
+        if value != "UNDEF":
+            table.setdefault(name, value)
+
+    def register(reg):
+        name, _, off = reg.partition("+")
+        off, seen = int(off or 0), set()
+        while name in table and name not in seen:
+            seen.add(name)
+            value = table[name]
+            if value.isdigit():
+                return int(value) + off
+            alias = re.fullmatch(r"sgpr(\w+)\+(\d+)", value)
+            if alias is None:
+                break
+            name, off = alias.group(1), off + int(alias.group(2))
+        return "%s+%d" % (name, off)
+    return register
 
 
 def _halfPlrUnmasked(asm):
     """Main-loop TDM loads and increment selects not masked by the loop-counter test since the last use."""
+    register = _sgprRegister(asm)
     lines = asm.splitlines()
     begin = lines.index("label_LoopBeginL:")
     end = next(i for i in range(begin, len(lines)) if re.search(r"s_cbranch_scc[01] label_LoopBeginL\b", lines[i]))
@@ -891,11 +920,11 @@ def _halfPlrUnmasked(asm):
             compare = line
         mask = _HALFPLR_MASK.match(line)
         if mask and "sgprLoopCounterL" in compare:
-            masked.add(mask.group(1))
+            masked.add(register(mask.group(1)))
             continue
         use = _HALFPLR_MASKED.match(line)
         if use:
-            reg = use.group(1) + "+0" if use.group(1) else use.group(2)
+            reg = register(use.group(1) + "+0" if use.group(1) else use.group(2))
             if reg not in masked:
                 unmasked.append(line.strip())
             masked.discard(reg)
@@ -1614,8 +1643,8 @@ def test_presence_follows_the_pair_not_the_fuse_integer(pgrA, pgrB, shape):
         for fuse in sorted(TDM_FUSE_GROUPING)
     }
     # The thin-first gate comes from the LDS tokens, so it needs A and B on separate descriptor sets.
-    assert present == {fuse: shape == "divergent" and fuse != 0
-                       for fuse in sorted(TDM_FUSE_GROUPING)}
+    assert present == {fuse: shape == "divergent" and ROW_SEPARATES_AB[row]
+                       for fuse, row in TDM_FUSE_GROUPING.items()}
 
 
 @pytest.mark.parametrize("fuse,expected", sorted(TDM_FUSE_GROUPING.items()))
@@ -1989,8 +2018,15 @@ def test_riding_mx_scale_runs_under_every_cluster(
     _assertRiderTakesItsOwnMask(asm, DP.dcpRidingScale(sol))
 
 
-# (TDMFuse, unscaled tensor): the live scale rides its own tensor's set, or (TDMFuse 2 with MXSB, 3 with MXSA) the other's.
+# (TDMFuse, unscaled tensor): a lone scale can only share its own data tensor's set.
 _ONE_SCALE_OWN_SET = [(f, u) for f in (1, 2, 3) for u in ("MXBlockA", "MXBlockB")]
+
+
+def _one_scale_on_peer_rejected(sol, out, fuse, unscaled):
+    if (fuse, unscaled) in ((2, "MXBlockA"), (3, "MXBlockB")):
+        assert sol.get("Valid") is False and "a set no descriptor grouping names" in out, out
+        return True
+    return False
 
 
 @pytest.mark.parametrize("tdmFuse, unscaled", _ONE_SCALE_OWN_SET)
@@ -1999,6 +2035,8 @@ def test_thin_first_runs_with_one_mx_scale_on_its_own_set(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB, tdmFuse, unscaled):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, PrefetchGlobalReadA=pgrA,
                        PrefetchGlobalReadB=pgrB, ProblemType={"MacDataTypeB": "F8", unscaled: 0})
+    if _one_scale_on_peer_rejected(sol, out, tdmFuse, unscaled):
+        return
     assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
     errs, asm = _emitDerived(sol, assembler)
     assert errs == [0] and asm, errs
@@ -2028,6 +2066,8 @@ def test_thin_first_with_one_mx_scale_handshakes_at_the_thin_refill_under_a_clus
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
                        PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB,
                        ProblemType={"MacDataTypeB": "F8", unscaled: 0})
+    if _one_scale_on_peer_rejected(sol, out, tdmFuse, unscaled):
+        return
     assert sol.get("Valid") is True and sol["ClusterBarrier"], out
     errs, asm = _emitDerived(sol, assembler)
     assert errs == [0] and asm, (errs, capsys.readouterr().out[-3000:])
@@ -2046,22 +2086,45 @@ def test_unscaled_thin_first_handshakes_at_the_thin_refill_under_a_cluster(
     _assertOneHandshakeLeadsTheThinRefill(asm, "A" if pgrA < pgrB else "B")
 
 
+# Two waves at TDMFuse 2/3 with MX scales on both tensors stash one scale; HalfPLR stays off there.
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, mi", [(2, 1, 2, [16, 16, 128, 1, 1, 2, 4, 2, 1]),
+                                                     (3, 2, 1, [16, 16, 128, 1, 1, 4, 2, 1, 2])])
+@pytest.mark.parametrize("halfPLR", [1, 2, 3])
+def test_two_wave_stash_rejects_halfplr(_gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, mi,
+                                        halfPLR):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, MatrixInstruction=mi, TDMFuse=tdmFuse, HalfPLR=halfPLR,
+                       InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is not True
+    assert "needs HalfPLR=0 with a stashed MX scale" in out, out
+
+
+# At [1, 1] the riding scale is read with its set's side and HalfPLR moves the single-buffered refill to the end of
+# the trip, so TDMFuse 2/3 with MX scales on both tensors take every HalfPLR value.
+_BOTH_SCALE_HALFPLR = [(fuse, pgrA, pgrB, halfPLR) for fuse in (2, 3)
+                       for pgrA, pgrB in sorted({(a, b) for a, b, _, _ in _CLUSTER_PAIRS}) for halfPLR in (1, 2, 3)]
 # Under a cluster only the single-buffered side's HalfPLR (A bit 0, B bit 1) passes the cluster rules.
-_BOTH_SCALE_HALFPLR = (
-    [(fuse, pgrA, pgrB, [1, 1], halfPLR) for fuse in (2, 3) for pgrA, pgrB, _, _ in _CLUSTER_PAIRS
-     for halfPLR in (1, 2, 3)]
-    + [(fuse, pgrA, pgrB, clusterDim, 1 if thin == "A" else 2) for fuse in (2, 3)
-       for pgrA, pgrB, clusterDim, thin in _CLUSTER_PAIRS if not (thin == "A" and fuse == 3)])
+_BOTH_SCALE_HALFPLR_CLUSTER = [(fuse, pgrA, pgrB, clusterDim, 1 if thin == "A" else 2) for fuse in (2, 3)
+                               for pgrA, pgrB, clusterDim, thin in _CLUSTER_PAIRS if not (thin == "A" and fuse == 3)]
 
 
-@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, clusterDim, halfPLR", _BOTH_SCALE_HALFPLR)
-def test_both_scale_divergent_pair_rejects_every_halfplr_at_tdmfuse_2_and_3(
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, halfPLR", _BOTH_SCALE_HALFPLR)
+def test_both_scale_divergent_pair_opens_halfplr_at_tdmfuse_2_and_3(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, halfPLR):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=[1, 1], HalfPLR=halfPLR,
+                       InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
+    assert _halfPlrUnmasked(asm) == [] and _halfPlrUnmasked(_withoutLoopMasks(asm))
+
+
+@pytest.mark.parametrize("tdmFuse, pgrA, pgrB, clusterDim, halfPLR", _BOTH_SCALE_HALFPLR_CLUSTER)
+def test_both_scale_divergent_pair_with_halfplr_stays_rejected_under_a_cluster(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, tdmFuse, pgrA, pgrB, clusterDim, halfPLR):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=tdmFuse, ClusterDim=clusterDim,
                        HalfPLR=halfPLR, InitCIterWmma=1, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
     assert sol.get("Valid") is not True
-    assert ("TDMFuse=%d with MX scales on both tensors is not implemented with HalfPLR=%d at a divergent "
-            "decoupled pair" % (tdmFuse, halfPLR)) in out, out
+    assert "needs ClusterDim [1, 1] with HalfPLR=" in out, out
 
 
 # Without MX scales TDMFuse 2/3 open HalfPLR: any value at [1,1], the single-buffered side's under a cluster.

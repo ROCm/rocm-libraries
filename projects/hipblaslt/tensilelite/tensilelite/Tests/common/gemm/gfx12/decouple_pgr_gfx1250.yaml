@@ -161,7 +161,7 @@ BenchmarkProblems:
         - ActivationArgs:
           - [Enum: none]
 
-    - # BenchmarkProblemSizeGroup - A single-buffered with HalfPLR
+    - # BenchmarkProblemSizeGroup - A single-buffered with HalfPLR, TDMFuse 1 to 3
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
@@ -174,7 +174,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [1]
         - PrefetchGlobalReadA: [1]
         - PrefetchGlobalReadB: [2]
-        - TDMFuse: [1]
+        - TDMFuse: [1, 2, 3]
         - HalfPLR: [1, 2, 3]
         - ScheduleIterAlg: [4]
         - StaggerU: [0]
@@ -217,7 +217,7 @@ BenchmarkProblems:
         - ActivationArgs:
           - [Enum: none]
 
-    - # BenchmarkProblemSizeGroup - B single-buffered with HalfPLR
+    - # BenchmarkProblemSizeGroup - B single-buffered with HalfPLR, TDMFuse 1 to 3
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
@@ -230,7 +230,7 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [1]
         - PrefetchGlobalReadA: [2]
         - PrefetchGlobalReadB: [1]
-        - TDMFuse: [1]
+        - TDMFuse: [1, 2, 3]
         - HalfPLR: [1, 2]
         - ScheduleIterAlg: [4]
         - StaggerU: [0]
