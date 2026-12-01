@@ -119,6 +119,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             )
         endif()
     endwhile()
+    # The non-blocking launch suite covers all four unified attention engines, each case on
+    # its own arch. It is always compiled, and each case skips at run time when the loaded
+    # provider does not serve its engine, so the suite reports skipped rather than vanishing
+    # in a build that packs none of them.
+    if(HIPDNN_ENABLE_SDPA)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuUnifiedAttentionNonBlockingLaunch.cpp
+        )
+    endif()
     # The packaged convolution suites follow the same rule as the knobs suite above, one
     # define per engine: the AOT-instance engine is its own product bundle. The AOT seed
     # is test content of this build's own integration root, so its gate is arch-aware

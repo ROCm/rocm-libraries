@@ -68,11 +68,13 @@ TEST(TestGfx942AttentionUnified3dMatchers, AcceptsNoMaskAndBottomRightCausal)
     EXPECT_TRUE(graphMatches(spec));
 }
 
+/// Every GQA group from 1 to 16 (rocKE's `supports_tiled_3d`), including the groups that do
+/// not divide the 16-row query tile (3, 5, 6, 7, ...): the kernel masks the padding rows.
 TEST(TestGfx942AttentionUnified3dMatchers, AcceptsBf16AndEveryHeadSizeAndGqaRatio)
 {
     for(const int64_t headSize : {64, 128, 256})
     {
-        for(const int64_t ratio : {1, 2, 4, 8, 16})
+        for(int64_t ratio = 1; ratio <= 16; ++ratio)
         {
             auto spec = base();
             spec.dataType = data_objects::DataType::BFLOAT16;
@@ -283,8 +285,9 @@ TEST(TestGfx942AttentionUnified3dMatchers, DeclinesUnsupportedHeadSizesAndGqaRat
         spec.headSize = headSize;
         EXPECT_FALSE(graphMatches(spec)) << "D" << headSize;
     }
-    for(const auto& [hq, hkv] :
-        std::vector<std::pair<int64_t, int64_t>>{{12, 4}, {32, 1}, {64, 2}, {6, 4}, {8, 16}})
+    // A group past 16 (17, 32) or a pair that is no whole group.
+    for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
+            {17, 1}, {34, 2}, {32, 1}, {64, 2}, {6, 4}, {8, 16}, {12, 8}})
     {
         auto spec = base();
         spec.numQueryHeads = hq;
@@ -446,7 +449,7 @@ TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchAcceptsEveryHeadPairOfItsR
         ASSERT_TRUE(graphMatches(spec)) << hq << "/" << hkv;
         EXPECT_TRUE(kernelMatchesGraph(spec, KernelSpec{})) << hq << "/" << hkv;
     }
-    for(const int64_t ratio : {1, 2, 8, 16})
+    for(const int64_t ratio : {1, 2, 3, 5, 6, 7, 8, 16})
     {
         auto spec = base();
         spec.numKvHeads = 2;
@@ -456,6 +459,25 @@ TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchAcceptsEveryHeadPairOfItsR
         kernel.numQueriesPerKv = ratio;
         EXPECT_TRUE(kernelMatchesGraph(spec, kernel)) << "ratio " << ratio;
     }
+}
+
+/// Llama 3.2 3B decode (24 query heads over 8, a group of 3): graph_match binds it and its
+/// ratio-3 candidate serves it, while a ratio-4 one does not.
+TEST(TestGfx942AttentionUnified3dMatchers, ServesAGroupOfThreeDecodeWithItsRatioThreeCandidate)
+{
+    auto spec = base();
+    spec.numQueryHeads = 24;
+    spec.numKvHeads = 8;
+    ASSERT_TRUE(graphMatches(spec));
+    KernelSpec kernel;
+    kernel.numQueriesPerKv = 3;
+    for(const int64_t segments : {2, 9, 19, 38, 76})
+    {
+        kernel.numSegments = segments;
+        EXPECT_TRUE(kernelMatchesGraph(spec, kernel)) << "segments " << segments;
+    }
+    kernel.numQueriesPerKv = 4;
+    EXPECT_FALSE(kernelMatchesGraph(spec, kernel));
 }
 
 TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchNeverComparesBatchOrKvLength)
@@ -485,7 +507,7 @@ TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchDeclinesMalformedRecords)
     kernel = KernelSpec{};
     kernel.numSegments = 0;
     EXPECT_FALSE(kernelMatchesGraph(base(), kernel)) << "num_segments 0";
-    for(const int64_t ratio : {0, -4, 3, 32})
+    for(const int64_t ratio : {0, -4, 17, 32})
     {
         kernel = KernelSpec{};
         kernel.numQueriesPerKv = ratio;

@@ -30,12 +30,12 @@
  * geometry through isSupportedGfx942Unified2DGeometry(); a kernel it declines ships but is
  * never selected. The engine's scorer ranks each head size's default geometry first, which
  * means something only while every cell ships that geometry. The gfx942 kernel computes
- * the bottom-right causal band only. And graph_match serves only the GQA groups the catalog
- * ships (GFX942_UNIFIED_2D_SHIPPED_RATIOS). This suite reads the kernels through the descriptor
- * loader and holds the catalog to all four.
+ * the bottom-right causal band only. And graph_match serves every GQA group from 1 to
+ * GFX942_UNIFIED_2D_MAX_QUERIES_PER_KV, so a kernel of any other group would never be selected.
+ * This suite reads the kernels through the descriptor loader and holds the catalog to all four.
  *
  * TestGfx942AttentionUnified2DDecodeHandoff checks the decode boundary between the two gfx942
- * unified engines: Unified2D declines every decode graph whose GQA group Unified3d ships and
+ * unified engines: Unified2D declines every decode graph whose GQA group Unified3d serves and
  * leaves it to Unified3d, so every such cell the 2D catalog ships must have a Unified3d kernel
  * with the same head_size, ratio and dtype.
  *
@@ -204,26 +204,26 @@ TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryShippedKernelIsBottomRightCa
     EXPECT_GT(checked, 0U) << "the loaded set holds no kernels to check";
 }
 
-/// graph_match declines every GQA group but those GFX942_UNIFIED_2D_SHIPPED_RATIOS lists, so the
-/// list must be exactly the groups the catalog ships: a shipped group missing from it would
-/// never be served, and a listed group with no kernel would pass graph_match and then empty
-/// the catalog at kernel_match.
-TEST(TestGfx942AttentionUnified2DCatalogTiles, TheShippedGqaRatioListIsTheCatalogsRatios)
+/// graph_match judges the GQA group by the kernel (1 to GFX942_UNIFIED_2D_MAX_QUERIES_PER_KV),
+/// not by a list of the catalog's groups, so every group the catalog ships must be in that
+/// range: a kernel of any other group would ship and never be selected.
+TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryShippedGqaRatioIsOneGraphMatchServes)
 {
-    std::set<int64_t> shipped;
+    std::size_t checked = 0;
     for(const auto& pack : loadedSet(GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME).packs)
     {
         for(const auto& kernel : pack.kernels)
         {
+            ++checked;
             const auto ratio = integerField(kernel, "num_queries_per_kv");
             ASSERT_TRUE(ratio.has_value())
                 << "kernel '" << kernel.name << "' carries no num_queries_per_kv";
-            shipped.insert(*ratio);
+            EXPECT_GE(*ratio, 1) << "kernel '" << kernel.name << "'";
+            EXPECT_LE(*ratio, GFX942_UNIFIED_2D_MAX_QUERIES_PER_KV)
+                << "kernel '" << kernel.name << "'";
         }
     }
-    const std::set<int64_t> listed(GFX942_UNIFIED_2D_SHIPPED_RATIOS.begin(),
-                                   GFX942_UNIFIED_2D_SHIPPED_RATIOS.end());
-    EXPECT_EQ(shipped, listed);
+    EXPECT_GT(checked, 0U) << "the loaded set holds no kernels to check";
 }
 
 /// The cell a decode graph is served in: (head_size, num_queries_per_kv, dtype).
@@ -243,8 +243,8 @@ std::optional<HeadCell> headCell(const ingestor::KernelDescriptor& kernel)
 }
 
 /// The decode boundary between the two gfx942 unified engines: Unified2D declines every decode
-/// graph whose GQA group the Unified3d catalog ships (gfx942Unified3dServesGqaRatio: 1, 2, 4, 8
-/// and 16) and leaves it to Unified3d, so every such cell the 2D catalog ships must have a
+/// graph whose GQA group Unified3d serves (gfx942Unified3dServesGqaRatio: 1 to 16) and leaves
+/// it to Unified3d, so every such cell the 2D catalog ships must have a
 /// Unified3d kernel with the same head_size, ratio and dtype. A reduction that dropped the 3D
 /// cell would otherwise leave those decode graphs with no unified engine at all.
 TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3dHasAUnified3dKernel)

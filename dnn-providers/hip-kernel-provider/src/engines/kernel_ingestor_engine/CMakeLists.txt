@@ -2,9 +2,17 @@
 # SPDX-License-Identifier:  MIT
 
 # The plugin resolves kpack descriptors, which read their kernel code from an archive on
-# disk, so nothing is embedded there. The unit-test binary resolves both kinds: it reads
-# kpack descriptors from a staged archive, and for embedded_source descriptors it links
-# this engine statically and embeds its own copy of the kernel sources.
+# disk, so no descriptor's kernel is embedded there. The unit-test binary resolves both kinds:
+# it reads kpack descriptors from a staged archive, and for embedded_source descriptors it
+# links this engine statically and embeds its own copy of the kernel sources.
+#
+# The one embedded kernel is a helper the packs launch themselves: the unified attention
+# packs write their identity paged-KV metadata on the device with it, so their launch path
+# never copies from the host (UnifiedAttentionIdentityMetadata.hpp).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
+add_kernels_for_embedding(
+    TARGET hip_kernel_provider_impl
+    FILES ${CMAKE_CURRENT_SOURCE_DIR}/packs/kernels/UnifiedAttentionIdentityMetadata.cpp)
 
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/IngestorPacks.cpp
