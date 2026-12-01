@@ -1,5 +1,42 @@
 # OOB BBS TN exact tuning, category 13 (Very Large GEMMs; gfx1250, BF16 in/out, FP32 compute, TN)
 
+## 2026-12-01 update: new `fused_ldaPadded/`
+
+- **Requires** develop with TailFolding (PR #16312) and TDMStoreInst (PR #15133); both are merged.
+  Checked on develop dcf16fde1c0: TensileCreateLibrary --architecture=gfx1250 on the logic file gives 0 rejects,
+  and every size maps to its ExactLogic kernel.
+- Kernels: the fused GEMM kernels (Bias + ScaleAlphaVec + hipblaslt_all activation, ActivationFuncCall true,
+  CompactLoopStore 1), no SwizzleTensorA/B, called as the **pure GEMM problem**:
+  bias / ScaleAlphaVec null, activation none, LDA = LDB = ceil(K/128)*128 (256 B), LDC = LDD = M.
+- `fused_ldaPadded/logic/`: the 20261127 winners, ExactLogic [M, N, 1, K] for the 10 sizes, 10 solutions.
+  They are the kernels of the Excel column "20261127 Winner (g04-2 gpu0) - 256B alignment (Fused GEMM kernel + Pure GEMM problem)".
+- `fused_ldaPadded/tuning/M<m>_N<n>_K<k>.yaml`: the TailFolding retune of each winner (Tensile client, 2026-12-01).
+  - Step 1 (round 1): one-parameter forks of the winner over MT, DepthU, PrefetchGlobalRead 1/2, HalfPLR, PrefetchGL2,
+    ClusterDim, TileProcessingStrategy None / DataParallel / StreamK, GlobalSplitU and WorkGroup[2] (LSU).
+  - Step 2 (round 2, only where a round-1 fork beat the winner by > 0.2%): those forks alone, in pairs and all together.
+  - Group 1 of each step is the winner. The client call is the fused problem (f32 bias + ScaleAlphaVec, activation none).
+- The retune winners are being evaluated with hipblaslt-bench on the pure problem (GPU0); this logic is updated when that is done.
+
+Category geomean vs MAIDAS (20261127 column): **78.8%**.
+
+hipblaslt-bench, g04-2 GPU0, 2026-11-27, develop c94083386fe, ROCm 10.3.0a20261126:
+`--rotating 384 --use_gpu_timer --api_method cpp -i 1000`, median of 3 reps, no epilogue flags. vs MAIDAS = MAIDAS us / us.
+
+| size (MxNxK) | LDA=LDB | sol | MAIDAS us | us | vs MAIDAS | kernel |
+|---|---|---|---|---|---|---|
+| 11312x12368x8928 | 8960 | 0 | 738.52 | 950.34 | 77.7% | MT256x352x128, MIWT8_11, WG32_4_1, TPSN, GSU1, CD2_4, PGR2, PGL1, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM4, TDMSI0 |
+| 13952x14736x13616 | 13696 | 1 | 1635.25 | 2118.56 | 77.2% | MT256x352x128, MIWT8_11, WG32_4_1, TPSN, GSU1, CD1_2, PGR2, PGL1, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM16, TDMSI0 |
+| 13328x15344x10080 | 10112 | 2 | 1212.13 | 1547.64 | 78.3% | MT256x320x128, MIWT8_10, WG32_4_1, TPSN, GSU1, CD1_2, PGR2, PGL1, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM32, TDMSI0 |
+| 9344x13600x13344 | 13440 | 3 | 999.09 | 1258.28 | 79.4% | MT256x320x128, MIWT8_10, WG32_4_1, TPSN, GSU1, CD2_4, PGR2, PGL2, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM1, TDMSI0 |
+| 13568x12752x9328 | 9344 | 4 | 947.76 | 1197.04 | 79.2% | MT256x320x128, MIWT8_10, WG32_4_1, TPSN, GSU1, CD4_4, PGR2, PGL2, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM4, TDMSI0 |
+| 11840x8576x11360 | 11392 | 5 | 676.05 | 785.13 | 86.1% | MT256x352x128, MIWT8_11, WG32_4_1, TPSN, GSU1, CD2_2, PGR2, PGL2, HPLR1, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 8816x9968x15312 | 15360 | 6 | 787.56 | 1008.18 | 78.1% | MT256x352x128, MIWT8_11, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL1, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM16, TDMSI0 |
+| 8224x11424x14160 | 14208 | 7 | 800.44 | 1034.69 | 77.4% | MT256x256x128, MIWT8_8, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL2, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM16, TDMSI0 |
+| 10080x12480x11120 | 11136 | 8 | 823.30 | 1075.46 | 76.5% | MT256x352x128, MIWT8_11, WG32_4_1, TPSN, GSU1, CD2_2, PGR2, PGL1, HPLR1, CLS1, AG0, LDSSI1, SU0, WGM4, TDMSI0 |
+| 13120x13264x14880 | 14976 | 9 | 1510.57 | 1935.36 | 78.0% | MT320x256x128, MIWT10_8, WG32_4_1, TPSN, GSU1, CD4_4, PGR2, PGL2, HPLR1, CLS1, AG0, LDSSI0, SU0, WGM16, TDMSI0 |
+
+## 2026-11-12 sets (`gfx1250_*.yaml` + `tuning/`, `fused_ldaK/` + `tuning_fused_ldaK/`)
+
 Two sets, as agreed for every category: pure GEMM with LDA/LDB padded to 256 B, and fused GEMM with LDA = LDB = K.
 Both logic files hold only the 10 sizes of this category (no older library), every kernel ActivationFuncCall 1 (AFC1).
 
