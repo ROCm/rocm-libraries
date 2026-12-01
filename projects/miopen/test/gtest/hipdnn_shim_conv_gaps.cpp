@@ -2,8 +2,9 @@
 // SPDX-License-Identifier:  MIT
 
 // Problems MIOpen serves in every direction. Grouped, depthwise and transposed convolution must be
-// served in both modes. The rank and scaling problems are gaps: each records what each mode did,
-// so every gap is one known-divergence entry in the parity run.
+// served in both modes. The alpha/beta test is a gap and records what each mode did, as one
+// known-divergence entry in the parity run. The rank test checks that both modes decline what
+// MIOpen cannot run.
 //
 // Every call runs Find first, because natively grouped, depthwise and transposed calls fail
 // without it. Find's status is not asserted: Find is never forwarded, and for some of these
@@ -123,8 +124,17 @@ void CheckAgainstCpu(Direction direction,
     CheckWithinTolerance(ref, got, "result");
 }
 
+struct DirectionOptions
+{
+    // Natively, 1-D and 4-D calls fail with UnknownError, which counts as a decline there.
+    bool unknown_error_declines = false;
+    // A decline fails the test.
+    bool must_serve = false;
+    // Without a layout the tensors are packed.
+    std::optional<miopenTensorLayout_t> layout = std::nullopt;
+};
+
 // y_lengths is passed in rather than queried, because MIOpen's output-size query fails for 1-D.
-// must_serve fails the test on a decline. Without a layout the tensors are packed.
 void RunDirections(const std::string& problem,
                    miopenConvolutionDescriptor_t conv,
                    miopenConvolutionMode_t mode,
@@ -132,12 +142,11 @@ void RunDirections(const std::string& problem,
                    const std::vector<std::size_t>& w_lengths,
                    const std::vector<std::size_t>& y_lengths,
                    const ConvGeometry& geometry,
-                   bool unknown_error_declines                = false,
-                   bool must_serve                            = false,
-                   std::optional<miopenTensorLayout_t> layout = std::nullopt)
+                   const DirectionOptions& options = {})
 {
     const auto make = [&](const std::vector<std::size_t>& lengths) {
-        return layout ? MakeFilled<float>(*layout, lengths, {}, 17) : MakeFilled(lengths);
+        return options.layout ? MakeFilled<float>(*options.layout, lengths, {}, 17)
+                              : MakeFilled(lengths);
     };
     const tensor<float> x = make(x_lengths);
     const tensor<float> w = make(w_lengths);
@@ -154,11 +163,11 @@ void RunDirections(const std::string& problem,
         tensor<float> y_arg = direction == Direction::Forward ? tensor<float>{y.desc} : y;
 
         const auto result = FindAndRun(direction, conv, x_arg, w_arg, y_arg);
-        if(must_serve)
+        if(options.must_serve)
             EXPECT_EQ(result.status, miopenStatusSuccess)
                 << case_name << ": " << result.message << '\n'
                 << result.logged;
-        if(!RecordOutcome(case_name, result, unknown_error_declines))
+        if(!RecordOutcome(case_name, result, options.unknown_error_declines))
             continue;
 
         const tensor<float>& got = direction == Direction::Forward        ? y_arg
@@ -190,8 +199,14 @@ void RunQueriedDirections(const std::string& problem,
     std::vector<std::size_t> y_lengths;
     ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, y_lengths));
 
-    RunDirections(
-        problem, conv.handle, mode, x_lengths, w_lengths, y_lengths, geometry, false, true, layout);
+    RunDirections(problem,
+                  conv.handle,
+                  mode,
+                  x_lengths,
+                  w_lengths,
+                  y_lengths,
+                  geometry,
+                  {.must_serve = true, .layout = layout});
 }
 
 } // namespace
@@ -208,6 +223,17 @@ TEST(GPU_HipdnnShimConvGrouped_FP32, MatchesCpuReference)
     depthwise.groups = 4;
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
         "depthwise", miopenConvolution, {2, 4, 8, 8}, {4, 1, 3, 3}, depthwise));
+
+    // Different input and output channel counts, so that a check that reads the wrong tensor's
+    // channels cannot pass.
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
+        "grouped-more-outputs", miopenConvolution, {2, 4, 8, 8}, {6, 2, 3, 3}, grouped));
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
+        "depthwise-multiplier", miopenConvolution, {2, 4, 8, 8}, {8, 1, 3, 3}, depthwise));
+
+    const ConvGeometry strided_dilated{{2, 2}, {2, 2}, {2, 2}, 2};
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
+        "grouped-strided-dilated", miopenConvolution, {2, 4, 9, 9}, {4, 2, 3, 3}, strided_dilated));
 
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("grouped-nhwc",
                                                  miopenConvolution,
@@ -257,6 +283,21 @@ TEST(GPU_HipdnnShimConvTransposed_FP32, MatchesCpuReference)
                                                  strided_grouped,
                                                  {1, 1}));
 
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-grouped-more-outputs",
+                                                 miopenTranspose,
+                                                 {2, 4, 8, 8},
+                                                 {4, 3, 3, 3},
+                                                 strided_grouped,
+                                                 {1, 1}));
+
+    const ConvGeometry stride_3{{1, 1}, {3, 3}, {1, 1}};
+    ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-stride-3-output-padding",
+                                                 miopenTranspose,
+                                                 {2, 4, 6, 6},
+                                                 {4, 4, 3, 3},
+                                                 stride_3,
+                                                 {2, 2}));
+
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-nhwc",
                                                  miopenTranspose,
                                                  {2, 4, 8, 8},
@@ -283,8 +324,14 @@ TEST(GPU_HipdnnShimConvRank_FP32, MatchesCpuReferenceWhenServed)
         const ConvGeometry geometry{{1}, {1}, {1}};
         OwnedConvDescriptor conv;
         ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(conv, miopenConvolution, geometry));
-        RunDirections(
-            "1d", conv.handle, miopenConvolution, {2, 4, 8}, {4, 4, 3}, {2, 4, 8}, geometry, true);
+        RunDirections("1d",
+                      conv.handle,
+                      miopenConvolution,
+                      {2, 4, 8},
+                      {4, 4, 3},
+                      {2, 4, 8},
+                      geometry,
+                      {.unknown_error_declines = true});
     }
     {
         const ConvGeometry geometry{{1, 1, 1, 1}, {1, 1, 1, 1}, {1, 1, 1, 1}};
@@ -297,7 +344,7 @@ TEST(GPU_HipdnnShimConvRank_FP32, MatchesCpuReferenceWhenServed)
                       {2, 2, 3, 3, 3, 3},
                       {1, 2, 4, 4, 4, 4},
                       geometry,
-                      true);
+                      {.unknown_error_declines = true});
     }
 }
 

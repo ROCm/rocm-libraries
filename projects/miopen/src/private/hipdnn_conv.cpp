@@ -29,7 +29,7 @@ namespace fe = hipdnn_frontend;
 
 // Any distinct values would do; hipDNN only needs them to match between the
 // tensor attributes and the variant pack.
-constexpr int64_t kUidA    = 1; // x for fprop and wgrad, dy for dgrad
+constexpr int64_t kUidA    = 1; // x for fprop, dy for dgrad and wgrad
 constexpr int64_t kUidB    = 2; // w for fprop and dgrad, x for wgrad
 constexpr int64_t kUidOut  = 3;
 constexpr int64_t kUidBias = 4;
@@ -87,9 +87,9 @@ size_t TypeSize(miopenDataType_t type)
 }
 
 // miopenGetTensorDescriptor fills caller-provided int arrays, so the size query
-// has to come first. A dim or stride above INT_MAX comes back cut down and is declined. The limit
-// is permanent: there is no public 64-bit getter, and some solvers behind the providers fail at
-// that size.
+// has to come first. A dim or stride above INT_MAX comes back cut down, and the call is declined
+// when the cut value changes the tensor's size. This is a current limit: lifting it needs a
+// public 64-bit getter and solvers behind the providers that handle such sizes.
 miopenStatus_t ReadTensor(miopenTensorDescriptor_t desc, TensorInfo& out)
 {
     int size = 0;
@@ -203,9 +203,9 @@ constexpr size_t kMinSpatialDims = 2;
 constexpr size_t kMaxSpatialDims = 3;
 
 // hipDNN derives the group count as x channels / weight channels, so a mismatch would run with a
-// different count than the caller set. MIOpen checks this only for NCHW-family layouts. The
-// channel is dimension 1 in every layout. `x` and `w` are the convolution's input and weight in
-// every direction.
+// different count than the caller set. MIOpen checks the channel counts only for NCHW and its
+// vectorized layouts, not for NHWC or the 3-D layouts. The channel is dimension 1 in every
+// layout. `x` and `w` are the convolution's input and weight in every direction.
 const char* CheckGroupCount(const ConvProblem& problem)
 {
     const TensorInfo* x = nullptr;
@@ -229,10 +229,12 @@ const char* CheckGroupCount(const ConvProblem& problem)
     if(x == nullptr || x->dims.size() < 2 || w->dims.size() < 2)
         return "tensors need at least a batch and a channel dimension";
     const int64_t groups = problem.conv.groupCount;
-    if(groups < 1 || x->dims[1] != groups * w->dims[1] || w->dims[0] % groups != 0)
-        return "the channel counts do not match the group count: the input channels must be the "
-               "group count times the weight channels, and the output channels must divide by "
-               "the group count";
+    if(groups < 1)
+        return "the group count must be at least 1";
+    if(x->dims[1] != groups * w->dims[1] || w->dims[0] % groups != 0)
+        return "the channel counts do not fit the group count: one data tensor needs the group "
+               "count times the weight's second dimension as its channels, and the weight's first "
+               "dimension must divide by the group count";
     return nullptr;
 }
 

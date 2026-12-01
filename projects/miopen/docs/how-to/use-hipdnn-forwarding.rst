@@ -186,9 +186,11 @@ What changes when a call is forwarded
 * **Some calls are declined.** MIOpen doesn't pass these calls to hipDNN, so they fail:
 
   * grouped convolution whose channel counts don't fit the group count
+  * backward data and backward weights of a grouped convolution on tensors that aren't tightly
+    packed
   * vectorized tensor layouts
   * tensors with a cast type (``miopenSetTensorCastType``)
-  * dimensions or strides above ``INT_MAX``. This limit is permanent: MIOpen has no public 64-bit
+  * dimensions or strides above ``INT_MAX``. This is a current limit: MIOpen has no public 64-bit
     tensor getter, and some solvers behind hipDNN fail at that size. Run such problems with
     forwarding off, or add the function to ``MIOPEN_DISABLE_HIPDNN_FOR``.
   * anything other than 2D and 3D convolution
