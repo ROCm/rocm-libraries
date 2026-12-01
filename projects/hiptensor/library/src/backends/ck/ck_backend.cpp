@@ -46,6 +46,10 @@ hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t           
                                               const hiptensorPlanPreference_t      planPref,
                                               const hiptensorWorksizePreference_t  workspacePref,
                                               uint64_t* workspaceSizeEstimate);
+// Whether the CK contraction kernels can address the modes and layouts of a contraction or a
+// trinary contraction (hiptensor_contraction.cpp).
+hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                       char const*                          apiFuncName);
 // Whether a CK elementwise kernel exists for a permutation, an elementwise operation or a
 // reduction that keeps the rank (elementwise/elementwise_check_plan.cpp).
 hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc,
@@ -210,12 +214,26 @@ namespace hiptensor
                         status = elementwiseCheckPlan(desc, "hiptensorCreatePlan");
                         break;
                     case OpKind::Contraction:
-                        status = contractionInitPlan(
-                            context.handle, plan, desc, plan->mPref, context.workspaceSizeLimit);
+                        status = contractionCheckPlan(desc, "hiptensorCreatePlan");
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = contractionInitPlan(context.handle,
+                                                         plan,
+                                                         desc,
+                                                         plan->mPref,
+                                                         context.workspaceSizeLimit);
+                        }
                         break;
                     case OpKind::ContractionTrinary:
-                        status = contractionTrinaryInitPlan(
-                            context.handle, plan, desc, plan->mPref, context.workspaceSizeLimit);
+                        status = contractionCheckPlan(desc, "hiptensorCreatePlan");
+                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            status = contractionTrinaryInitPlan(context.handle,
+                                                                plan,
+                                                                desc,
+                                                                plan->mPref,
+                                                                context.workspaceSizeLimit);
+                        }
                         break;
                     }
                     if(status != HIPTENSOR_STATUS_SUCCESS)
@@ -254,6 +272,17 @@ namespace hiptensor
                                                     std::string& reason) const override
                 {
                     auto desc = const_cast<hiptensorOperationDescriptor*>(context.desc);
+                    if(problem.kind == OpKind::Contraction
+                       || problem.kind == OpKind::ContractionTrinary)
+                    {
+                        if(auto status
+                           = contractionCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                           status != HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            reason = "the CK kernels do not support the problem";
+                            return status;
+                        }
+                    }
                     switch(problem.kind)
                     {
                     case OpKind::Contraction:
