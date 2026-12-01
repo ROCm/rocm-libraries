@@ -754,7 +754,12 @@ inline std::string applySdpaPagedKv(const ArgumentResolution& resolved,
         if(tensor->strides.size() != RANK
            || tensor->strides[TOKEN_AXIS] < tensor->strides[HEAD_AXIS])
         {
-            return builder + ": form '" + form + "' needs a token-major " + tensor->name;
+            std::string why = builder;
+            why += ": form '";
+            why += form;
+            why += "' needs a token-major ";
+            why += tensor->name;
+            return why;
         }
         const int64_t tokenStride = tensor->strides[TOKEN_AXIS];
         tensor->dims = {table[0] * table[2], tensor->dims[HEAD_AXIS], blockSize, tensor->dims[3]};

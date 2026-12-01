@@ -399,8 +399,8 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
     }
 }
 
-/// The shipped attention declarations: the forward, and the backward whose problem space is
-/// the same one without the softmax statistics and the sink form.
+/// The shipped attention declarations: the forward, and the backward, whose problem space is
+/// the forward's without the softmax-statistics switch or the paged form, plus dbias and dsink.
 class TestShippedSdpaRealism : public ::testing::TestWithParam<std::string>
 {
 };
@@ -414,9 +414,9 @@ TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAM
 
     // The default first pass: 50 points for each live combination of the unweighted parameters
     // (is_causal, alignment, form, and dtype in the backward and generate_stats in the forward),
-    // about 4200 rows in the backward. The forward weights dtype, which splits the budget where
-    // an unweighted one multiplied it by three, so it takes 150 to reach about 9500 rows, enough
-    // that the shares below are not noise.
+    // some thousands of rows in the backward. The forward weights dtype, which splits the budget
+    // where an unweighted one multiplied it by three, so it takes 150 to reach a row count of the
+    // same order, enough that the shares below are not noise.
     ExplorationRequest request;
     request.seed = 9;
     request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 150 : 50;

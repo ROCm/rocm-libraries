@@ -1389,7 +1389,7 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
     // Past the bound a seed reproduces its own sample and another seed samples other
     // combinations, so a corpus regenerated under a new seed reaches combinations the first did
     // not. Keyed by its round number alone, the walk gave every seed the same 1024 of the
-    // forward's 34300 combinations that can hold a problem. Each seed's sample keeps every
+    // forward's 37240 combinations that can hold a problem. Each seed's sample keeps every
     // form at half its due share or more, as the default seed's does.
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
@@ -1442,7 +1442,8 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
             std::vector<std::string> shared;
             std::set_intersection(
                 first.begin(), first.end(), other.begin(), other.end(), std::back_inserter(shared));
-            // Two independent samples of 1024 from 6126 or more share about 170 at most.
+            // Two independent samples of 1024 from 10158 or more (the backward's live
+            // combinations; the forward has 37240) share about 100 at most.
             EXPECT_LT(shared.size(), first.size() / 4)
                 << operation << " seeds 1 and " << seed << " share " << shared.size() << " of "
                 << first.size() << " combinations";
