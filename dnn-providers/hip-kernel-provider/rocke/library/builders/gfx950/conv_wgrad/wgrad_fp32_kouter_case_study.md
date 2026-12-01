@@ -21,6 +21,7 @@ throughput or bandwidth figures appear here.
 - [Finding 3: the register-prefetch loop helps once LDS is clean](#finding-3-the-register-prefetch-loop-helps-once-lds-is-clean)
 - [Finding 4: TF32 takes the same tile](#finding-4-tf32-takes-the-same-tile)
 - [Finding 5: short-reduction pointwise layers pay for the decode and the workspace](#finding-5-short-reduction-pointwise-layers-pay-for-the-decode-and-the-workspace)
+- [Register prefetch for the small-batch split-K kernels](#register-prefetch-for-the-small-batch-split-k-kernels)
 - [Not taken](#not-taken)
 - [Correctness gate](#correctness-gate)
 - [Replay](#replay)
@@ -180,13 +181,32 @@ for fp32 and TF32 math on gfx950. The split degree is unchanged: a sweep of
 every cached kernel over 2..32 slices picked the planner's degree or one of
 equal time on the layer tried.
 
+## Register prefetch for the small-batch split-K kernels
+
+The 1x1 layers with a small batch (N = 2, 40..200 spatial, 64..1024
+channels) pick the default epilogue's atomic split-K kernels, mostly their
+pointwise copies, at eight or so slices: each slice is a dozen K tiles, so
+the time a K tile's loads take to arrive after the barrier is a large share of
+the slice, and the carried-offset loop (`prefetch_addr`) only shortens the
+address arithmetic in front of them. Counters against the tuned asm kernel on
+such a layer showed the same memory traffic and MFMA count but about twice
+the wait cycles per wave. The register-prefetch loop issues the next tile's
+loads before the current tile's MFMAs, and on these layers it is ahead of the
+carried-offset loop, pointwise copy and grouped kernel alike; on the larger
+3x3 layers it is within the spread. The fp32 grid therefore builds it next to
+every K-outer 4 / 4 default-epilogue atomic split-K kernel too
+(`_wgrad_prefetch_global_regs_fp32_stage`), which adds under two percent to
+the fp32 wgrad grid; the sweep ranks the two loops per layer.
+
 ## Not taken
 
 - **Pointwise (1x1) binaries off the split-K cover.** Non-split and cshuffle
   pointwise copies are not built: the 1x1 layers that lose pick split-K, and a
   grid-wide copy would roughly double the wgrad cache.
-- **The register-prefetch loop for the atomic kernels.** Within the run-to-run
-  spread of the plain loop on the layers tried.
+- **The register-prefetch loop for the atomic kernels** (cshuffle epilogue).
+  Within the run-to-run spread of the plain loop on the layers tried. The
+  default epilogue's atomic split-K kernels did take it later (see
+  [Register prefetch for the small-batch split-K kernels](#register-prefetch-for-the-small-batch-split-k-kernels)).
 - **Pinning the prefetched loads before the MFMA phase** (`sched_barrier`
   after the register-prefetch loads, which LLVM sinks to the end of the
   iteration). No measurable change: enough waves are resident to cover the

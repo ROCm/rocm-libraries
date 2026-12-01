@@ -67,7 +67,8 @@ Per direction, on top of that:
   wide kernels on the ``CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES`` cover, and
   next to every fp32 K-outer 4 / 4 wide kernel, with
   the cshuffle epilogue (split_k = 1 and atomic split-K) and two-stage
-  split-K. On wave32 (WMMA, gfx1250) the
+  split-K -- and for the fp32 K-outer kernels also with the default
+  epilogue's atomic split-K (pointwise copies included). On wave32 (WMMA, gfx1250) the
   synchronous default-epilogue kernels (split_k = 1 and atomic split-K) are
   built on the whole grid; the cshuffle epilogue, two-stage split-K and the
   ``async_dma`` loop (global_load_async_to_lds) only on the
@@ -2062,6 +2063,20 @@ def _wgrad_prefetch_global_regs_stage(
     return split_k > 1 and two_stage
 
 
+def _wgrad_prefetch_global_regs_fp32_stage(
+    epilogue: str, split_k: int, two_stage: bool
+) -> bool:
+    """:func:`_wgrad_prefetch_global_regs_stage` for the fp32 K-outer cover,
+    which also builds the default epilogue's atomic split-K kernels with the
+    register-prefetch loop: the short-slice split-K kernels small-batch layers
+    pick spend most of their K loop waiting on the next tile's loads, which
+    the carried-offset loop issues behind the barrier. Shared by
+    :func:`_wgrad_prefetch_global_regs` and :func:`count_jobs`."""
+    if epilogue == "default" and split_k > 1 and not two_stage:
+        return True
+    return _wgrad_prefetch_global_regs_stage(epilogue, split_k, two_stage)
+
+
 def _wgrad_prefetch_global_regs(arch: str, cfg: dict, dtype: str = "") -> bool:
     """Whether a wgrad job also gets the register-prefetch K loop.
 
@@ -2074,7 +2089,7 @@ def _wgrad_prefetch_global_regs(arch: str, cfg: dict, dtype: str = "") -> bool:
     if cfg.get("async_dma") or cfg.get("unroll_k"):
         return False
     if _wgrad_prefetch_global_regs_fp32(arch, cfg, dtype):
-        return _wgrad_prefetch_global_regs_stage(
+        return _wgrad_prefetch_global_regs_fp32_stage(
             cfg["epilogue"], cfg.get("split_k", 1), cfg.get("two_stage", False)
         )
     if (cfg.get("vector_size_a"), cfg.get("vector_size_b")) != (8, 8):
@@ -3003,13 +3018,22 @@ def count_jobs(
                 else:
                     stages, asyncs = len(split_ks), 0
                 total += vecs * stages * layouts + asyncs * layouts
+                kouter_fp32 = 4 in _VECS and _wgrad_kouter_fp32_geometry(
+                    target, dtype, geo
+                )
                 if (
                     8 in _VECS
                     and _wgrad_prefetch_global_regs_geometry(target.gfx, geo[:6])
-                ) or (4 in _VECS and _wgrad_kouter_fp32_geometry(target, dtype, geo)):
-                    # The register-prefetch variants of the (8, 8) kernel.
+                ) or kouter_fp32:
+                    # The register-prefetch variants of the (8, 8) kernel, and
+                    # of the (4, 4) fp32 K-outer kernel.
+                    pgr_stage = (
+                        _wgrad_prefetch_global_regs_fp32_stage
+                        if kouter_fp32
+                        else _wgrad_prefetch_global_regs_stage
+                    )
                     total += layouts * sum(
-                        _wgrad_prefetch_global_regs_stage(geo[7], sk, ts)
+                        pgr_stage(geo[7], sk, ts)
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                     )
@@ -3026,7 +3050,7 @@ def count_jobs(
                     # epilogue split-K kernels, register-prefetch loop included.
                     pgr = _wgrad_kouter_fp32_geometry(target, dtype, geo)
                     total += sum(1 for c in _layout_caps() if c["grouped"]) * sum(
-                        1 + (pgr and _wgrad_prefetch_global_regs_stage(geo[7], sk, ts))
+                        1 + (pgr and _wgrad_prefetch_global_regs_fp32_stage(geo[7], sk, ts))
                         for sk in split_ks
                         for ts in _wgrad_two_stages(sk)
                         if _wgrad_pointwise_stage(geo[7], sk)
