@@ -4,9 +4,11 @@ name: "Component CI: TensileLite gtest"
 #
 # A pre-submit GATE for the TensileLite C++ host-library gtest suite
 # (tensilelite/tests/, target `tensilelite-tests`), built from source and run
-# CPU-only on the lightweight AWS scale pool. It moves the host-only slice of
-# that suite off the TheRock multi-arch GPU runner, where the `standard` tier ran
-# `ctest -L standard -LE ex_gpu` on a gfx942 GPU it never used.
+# CPU-only on the lightweight AWS scale pool. It runs every registered test, not
+# just TheRock's `standard` set (`ctest -L standard -LE ex_gpu`): the sparse
+# checkout leaves out shared/ctest, so tests/CMakeLists.txt registers them without
+# category labels. Tests that need a GPU skip here (TENSILE_SKIP_IF_NO_DEVICE=1)
+# and run on TheRock's GPU runners.
 #
 # Distinct from the `unit`/`coverage` lanes (pytest); neither builds the C++ gtest.
 
@@ -116,16 +118,16 @@ jobs:
             -DHIPBLASLT_ENABLE_YAML=OFF \
             -DPython3_EXECUTABLE="$(command -v python3)" \
             -DPython_EXECUTABLE="$(command -v python3)"
-          # tensilelite-client: the TensileLiteClient.* identity tests run it (--version etc.).
-          cmake --build build --parallel --target tensilelite-tests cpu-gemm-driver tensilelite-client
+          # tensilelite-tests depends on the binaries its tests run (client, cpu-gemm-driver).
+          cmake --build build --parallel --target tensilelite-tests
 
       # A PR that changes only a file this build reads, but the lane's path filter misses,
       # would skip the lane. Fail here instead, naming the file to add to component_ci.py.
       - name: Check the path filter covers the build's inputs
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_component_inputs.py" tensilelite_gtest build
 
-      # No install: the label module (shared/ctest) is TheRock-only and a full
-      # install hits the unbuilt rocisa target; run ctest from the build tree.
+      # From the build tree: a full install hits the unbuilt rocisa target. Without
+      # shared/ctest in the checkout, ctest runs every test, unlabeled (~2,250, ~1 min).
       - name: Run tensilelite gtest (host-only, CPU)
         env:
           # Lets SKIP_IF_NO_DEVICE() skip the device tests here; elsewhere they fail without a GPU.

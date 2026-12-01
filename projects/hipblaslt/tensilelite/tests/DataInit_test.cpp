@@ -1019,8 +1019,9 @@ namespace
     bool deviceIsGfx950()
     {
         hipDeviceProp_t prop{};
-        return hipGetDeviceProperties(&prop, 0) == hipSuccess
-               && std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
+        EXPECT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess)
+            << "Failed to get device properties";
+        return std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
     }
 
     TensileLite::Client::po::variables_map
@@ -1220,6 +1221,7 @@ INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationMXUploadTest, ::testi
 // initialized for the new problem.
 TEST(DataInitializationMXReuse, LaterProblemsInitializeNonMXInputs)
 {
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "solution-dependent MX preswizzle only runs on gfx950";
 
@@ -1245,6 +1247,7 @@ TEST(DataInitializationMXReuse, LaterProblemsInitializeNonMXInputs)
 // solution with the same MFMA K must get the swizzled scales back.
 TEST(DataInitializationMXReuse, NoSwizzleSolutionDoesNotLeakIntoNextPreswizzle)
 {
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "solution-dependent MX preswizzle only runs on gfx950";
 
