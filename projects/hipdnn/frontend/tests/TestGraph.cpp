@@ -7592,7 +7592,7 @@ TEST_F(TestGraph, CustomOpValidateFailsWithNullInput)
     EXPECT_FALSE(err.is_good());
 }
 
-#ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
+#if defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
 namespace
 {
 MegakernelDecodeAttributes gemmaDecodeAttributes()
@@ -7685,7 +7685,7 @@ TEST_F(TestGraph, MegakernelDecodeRejectsInvalidInputsAndAttributes)
               ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(graph.getPrivateGraphSubnodes().empty());
 }
-#endif // HIPDNN_FRONTEND_SKIP_JSON_LIB
+#endif // defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
 
 TEST_F(TestGraph, ValidateFailsNegativeStrideOnGraphInput)
 {

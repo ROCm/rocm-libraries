@@ -6995,7 +6995,7 @@ public:
         return outputTensors;
     }
 
-#ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
+#if defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
     /** @brief Add a precompiled megakernel decode as a custom operation
      *
      * Add `megakernel.<model>` with a schema 1 payload and no graph outputs.
@@ -7053,7 +7053,7 @@ public:
         custom_op({tab, glob}, 0, std::move(customOp));
         return {};
     }
-#endif // HIPDNN_FRONTEND_SKIP_JSON_LIB
+#endif // defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
 
 #ifdef HIPDNN_ENABLE_SDPA
     /** @brief Scaled dot-product attention forward pass

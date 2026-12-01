@@ -146,7 +146,8 @@ The wheel package uses a `src/` layout, so running pytest from
 
 ## Megakernel decode
 
-Use `graph.megakernel_decode(tab, glob, attributes)` to add a precompiled decode
+When built with `-DHIPDNN_ENABLE_SPECIALIZED_OPS=ON` (default `OFF`), use
+`graph.megakernel_decode(tab, glob, attributes)` to add a precompiled decode
 operation. Set the graph's compute data type first. `tab` and `glob` must be
 `DataType.INT64` tensors backed by device buffers at execution.
 
