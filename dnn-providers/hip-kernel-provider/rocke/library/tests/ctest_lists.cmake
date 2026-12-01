@@ -36,6 +36,7 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # prefix on each, matching the other installed tests.
 set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/dispatch/test_grouped_conv_dispatch.py"
+    "tests/library/tests/test_conv_depth_fold.py"
     "tests/library/tests/test_conv_wgrad_streamk.py"
     "tests/library/tests/test_conv_mma_operand_roles.py"
     "tests/library/tests/test_conv_kouter_fragment_reader.py"

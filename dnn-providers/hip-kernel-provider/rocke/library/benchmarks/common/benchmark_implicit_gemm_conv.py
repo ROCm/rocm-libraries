@@ -5503,17 +5503,21 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
 def _launch_problem(direction, problem):
     """The problem the cached kernels of ``direction`` launch on for ``problem``.
 
-    A forward or dgrad pass whose width folds into its channels runs folded
+    A pointwise 3-D problem runs as the 2-D problem of height D * H, in every
+    direction. A forward or dgrad pass whose width folds into its channels runs folded
     (:func:`kernels.common.conv_implicit_gemm_dgrad.fold_width`) -- the same
     bytes in all three tensors, fewer and wider sub-GEMMs (dgrad) or
     vector-wide patch rows (fwd) -- exactly as ``dispatch.grouped_convolution``
     launches it, so what is benchmarked here is what dispatch runs. Every
     other problem (and wgrad) launches as it is.
     """
+    from kernels.common.conv_implicit_gemm_dgrad import fold_depth, fold_width
+
+    # A pointwise 3-D problem is the 2-D problem of height D * H in every
+    # direction (fold_depth); the width fold is for fwd and dgrad only.
+    problem = fold_depth(problem)
     if direction not in ("fwd", "dgrad"):
         return problem
-    from kernels.common.conv_implicit_gemm_dgrad import fold_width
-
     return fold_width(problem)
 
 

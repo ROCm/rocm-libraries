@@ -367,6 +367,43 @@ def parse_miopen_cmd_direct(cmd: str):
     return problem, dtype, miopen_args.forw
 
 
+def _is_3d_cmd(cmd: str) -> bool:
+    """Whether a MIOpenDriver command asks for a 3-D convolution
+    (``--spatial_dim 3`` / ``-_ 3``)."""
+    import shlex
+
+    tokens = shlex.split(cmd)
+    return any(
+        t in ("--spatial_dim", "-_", "--_") and i + 1 < len(tokens) and tokens[i + 1] == "3"
+        for i, t in enumerate(tokens)
+    )
+
+
+def parse_case_direct(cmd: str):
+    """:func:`parse_miopen_cmd_direct`, plus the 3-D dgrad the depth fold runs.
+
+    A 3-D command parses to a ``ConvProblem`` (the implicit-GEMM benchmark's
+    parser) and is accepted only as a dgrad that folds onto the 2-D stem dgrad
+    (:func:`kernels.common.conv_dgrad_depth_fold.dgrad_depth_fold_reason`);
+    anything else 3-D raises ``ValueError``, as before.
+    """
+    if not _is_3d_cmd(cmd):
+        return parse_miopen_cmd_direct(cmd)
+    from benchmarks.common.benchmark_implicit_gemm_conv import parse_miopen_cmd
+    from kernels.common.conv_dgrad_depth_fold import dgrad_depth_fold_reason
+
+    problem, dtype, forw = parse_miopen_cmd(cmd, require_layout=True)
+    if forw != 2:
+        raise ValueError(
+            "direct conv computes 2-D convolutions only (a 3-D dgrad runs "
+            "through the depth fold)"
+        )
+    why = dgrad_depth_fold_reason(problem)
+    if why is not None:
+        raise ValueError(f"direct conv computes 2-D convolutions only ({why})")
+    return problem, dtype, forw
+
+
 def _dw_tiled_label(block_h, block_w, block_waves, unroll_rows) -> str:
     """An output-stationary depthwise entry's knobs."""
     ur = " ur" if unroll_rows else ""
@@ -2728,6 +2765,136 @@ def _wgrad_chunk_plans(plans, rejected, per_chunk, chunks):
     return keep, rejected
 
 
+def _run_depth_fold_case(
+    *,
+    args,
+    arch,
+    cache,
+    case_idx,
+    p,
+    dtype,
+    modules,
+    done,
+    results_out,
+    variants,
+    kernel_map,
+    u8,
+) -> int:
+    """One 3-D dgrad ``p`` (a ``ConvProblem``) run as its depth fold: every
+    cached 2-D kernel that serves the folded problem, between the weight
+    transpose and the depth overlap-add
+    (:func:`direct_kernel_sweep.depth_fold_dgrad_plans`). Returns 1 when a plan
+    failed verification, else 0. The tensors, the reference and the FLOP count
+    are the 3-D problem's own."""
+    import torch
+
+    from benchmarks.common.direct_kernel_sweep import depth_fold_dgrad_plans
+    from rocke.runtime.hip_module import Runtime
+
+    direction = "dgrad"
+    key = case_key(p, dtype, direction)
+    batched_timing.set_trace_case(key)
+    if key in done:
+        return 0
+    plans, rejected = depth_fold_dgrad_plans(cache, p, dtype, arch)
+    plans, rejected = _filter_variants(plans, rejected, variants)
+    if kernel_map is not None:
+        keep = conv_fill.kernels_for(kernel_map, key)
+        plans = [pl for pl in plans if pl.label in keep or pl.identity.label() in keep]
+    if not plans:
+        print(
+            f"Case {case_idx} {p.short()} {direction}: no runnable depth-fold "
+            f"kernel ({_no_plan_reason(rejected, dtype, variants)})",
+            flush=True,
+        )
+        return 0
+    print(
+        f"\nCase {case_idx}: {p.short()} {dtype} {direction} (depth fold) -- "
+        f"{len(plans)} cached kernels"
+        + (f", {len(rejected)} rejected for this shape" if rejected else ""),
+        flush=True,
+    )
+    torch.manual_seed(42)
+    torch_dt = torch.float32
+    dy_t = torch.empty(p.N, p.Do, p.Ho, p.Wo, p.K, dtype=torch_dt).uniform_(-1, 1)
+    w_t = torch.empty(p.K, p.Z, p.Y, p.X, p.C, dtype=torch_dt).uniform_(-1, 1)
+    out_t = torch.empty(p.N, p.Di, p.Hi, p.Wi, p.C, dtype=torch_dt)
+    inputs = {"dy": dy_t, "w": w_t}
+    ref_out = _dgrad_reference_shared(dy_t, w_t, p) if args.verify else None
+
+    rt = Runtime()
+    ptrs = {name: rt.alloc(t.nbytes) for name, t in inputs.items()}
+    ptrs["dx"] = rt.alloc(out_t.nbytes)
+    sizes = {name: t.nbytes for name, t in inputs.items()}
+    sizes["dx"] = out_t.nbytes
+    for name, t in inputs.items():
+        rt.memcpy_h2d(ptrs[name], u8(t), t.nbytes)
+    for plan in plans:
+        for name, nbytes in plan.workspaces.items():
+            sizes[name] = max(sizes.get(name, 0), nbytes)
+    for name in set(sizes) - set(ptrs):
+        ptrs[name] = rt.alloc(sizes[name])
+    for name in {n for plan in plans for n in plan.zeroed}:
+        rt.memset(ptrs[name], 0, sizes[name])
+
+    chunks = [p.N]
+    per_chunk = {pl.label: [pl] for pl in plans}
+    flop = float(p.flops)
+    bytes_xfer = float(dy_t.nbytes + w_t.nbytes + out_t.nbytes)
+    stop = EarlyStop.for_case(args, p, dtype, direction)
+    results, rc = _measure_plans(
+        args=args,
+        plans=plans,
+        modules=modules,
+        rt=rt,
+        ptrs=ptrs,
+        sizes=sizes,
+        inputs=inputs,
+        out_name="dx",
+        Out_t=out_t,
+        ref_out=ref_out,
+        flop=flop,
+        bytes_xfer=bytes_xfer,
+        stop=stop,
+        u8=u8,
+        chunks=chunks,
+        per_chunk=per_chunk,
+        ref_floor=conv_fill.ref_floor(direction),
+        tol=direct_verify_tol(dtype, arch),
+    )
+    modules.end_case()
+    for ptr in ptrs.values():
+        rt.free(ptr)
+    if not results:
+        print("  no cached kernel launched successfully", flush=True)
+        return rc or 1
+    results = _rank_verified(results, lambda r: r[0], lambda r: r[3])
+    if not results:
+        print("  no cached kernel passed verify", flush=True)
+        return rc or 1
+    print(f"  {'rank':>4}  {'TFLOPS':>7}  {'ms':>8}  {'GBps':>7}  {'verify':>6}  kernel")
+    for rank, (tflops, gbps, ms, passed, label) in enumerate(results[: args.top], 1):
+        verdict = "-" if passed is None else ("PASS" if passed else "FAIL")
+        print(f"  {rank:>4}  {tflops:>7.1f}  {ms:>8.3f}  {gbps:>7.1f}  {verdict:>6}  {label}")
+    tflops, gbps, ms, passed, label = results[0]
+    print(f"\nBest: {tflops:.1f} TFLOPS — {label}  {ms:.3f} ms", flush=True)
+    results_out.row(
+        key=key,
+        case=case_idx,
+        shape=p.short(),
+        dtype=dtype,
+        direction=direction,
+        tflops=tflops,
+        ms=ms,
+        gbps=gbps,
+        kernel=label,
+        candidates=len(plans),
+        passed=passed,
+        runners_up=[r[-1] for r in results[1 : 1 + RUNNERS_UP]],
+    )
+    return rc
+
+
 def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
     """Benchmark every cached kernel that can run each case. Nothing is compiled.
 
@@ -2770,6 +2937,22 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
     kernel_map = conv_fill.load_kernels_file(getattr(args, "kernels_file", None))
     overall_rc = 0
     for case_idx, (p, dtype, case_direction) in enumerate(cases, 1):
+        if getattr(p, "is_3d", False):
+            overall_rc = overall_rc or _run_depth_fold_case(
+                args=args,
+                arch=arch,
+                cache=cache,
+                case_idx=case_idx,
+                p=p,
+                dtype=dtype,
+                modules=modules,
+                done=done,
+                results_out=results_out,
+                variants=variants,
+                kernel_map=kernel_map,
+                u8=_u8,
+            )
+            continue
         if dtype not in DIRECT_DTYPES:
             print(
                 f"Case {case_idx} {p.short()}: direct conv builds "
@@ -3306,7 +3489,7 @@ def main() -> int:
             if not line or line.startswith("#"):
                 continue
             try:
-                prob, dt, forw = parse_miopen_cmd_direct(line)
+                prob, dt, forw = parse_case_direct(line)
                 direction = _miopen_forw_to_direction(forw)
                 if direction is None:
                     print(
@@ -3322,7 +3505,7 @@ def main() -> int:
             return 2
     elif args.miopen_cmd is not None:
         try:
-            prob, dt, forw = parse_miopen_cmd_direct(args.miopen_cmd)
+            prob, dt, forw = parse_case_direct(args.miopen_cmd)
         except ValueError as e:
             print(f"error: --miopen-cmd: {e}", file=sys.stderr)
             return 2
@@ -3403,6 +3586,13 @@ def main() -> int:
             dil_w=args.dW,
         )
         cases = [(problem, args.dtype, args.direction)]
+
+    if not args.run_from_cache and any(getattr(c[0], "is_3d", False) for c in cases):
+        print(
+            "error: a 3-D dgrad (depth fold) runs only with --run-from-cache",
+            file=sys.stderr,
+        )
+        return 2
 
     # A TF32 case (--dtype tf32 or a MIOpenDriver ``-M 0`` command) only means
     # something over verified kernels: a fast kernel that silently computes at

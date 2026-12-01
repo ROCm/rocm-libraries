@@ -277,6 +277,42 @@ def fold_width(p: ConvProblem, f: Optional[int] = None) -> ConvProblem:
     )
 
 
+def depth_fold_applies(p: ConvProblem) -> bool:
+    """Whether :func:`fold_depth` can fold ``p``: a 3-D, ungrouped, pointwise
+    (1x1x1 filter, unit strides, no padding) convolution."""
+    return (
+        p.is_3d
+        and p.groups == 1
+        and p.Z == p.Y == p.X == 1
+        and p.sD == p.sH == p.sW == 1
+        and p.pD == p.pH == p.pW == 0
+    )
+
+
+def fold_depth(p: ConvProblem) -> ConvProblem:
+    """The 2-D problem with ``p``'s depth folded into its height (``p`` itself
+    when it does not fold).
+
+    A 1x1x1, stride-1, unpadded 3-D convolution pairs an input voxel with the
+    output voxel at the same ``(d, h, w)`` only, so in NDHWC it is the 2-D
+    NHWC convolution of height ``D * H``: the same bytes in all three tensors,
+    in all three directions. Strides, padding, a taller filter and groups all
+    couple voxels across depth planes or change the tensor layout, so they
+    are left unfolded.
+    """
+    if not depth_fold_applies(p):
+        return p
+    return dc_replace(
+        p,
+        Hi=p.Di * p.Hi,
+        Di=None,
+        Z=None,
+        sD=None,
+        pD=None,
+        dD=None,
+    )
+
+
 @dataclass(frozen=True)
 class SubGemmParams:
     """Per-sub-GEMM parameters for the tilde decomposition."""
