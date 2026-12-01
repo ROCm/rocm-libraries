@@ -381,7 +381,7 @@ eligible for non-override graphs but are treated as not implementing
 any of the override-feature contracts. A plugin exports the symbol only
 when it includes `hipdnn_plugin_sdk/EnginePluginImpl.inl` and defines
 `HIPDNN_PLUGIN_API_VERSION`. The MIOpen and hip-kernel providers do this and
-report `1.2.0` and `1.6.0`, respectively. The hipBLASLt provider does not export
+report `1.2.0` and `1.7.0`, respectively. The hipBLASLt provider does not export
 the symbol, so it reads as `1.0.0`. The MIOpen provider also exports the override
 execute symbol, as a stub that rejects every call: its plan builders decline
 override graphs during applicability. No in-tree engine serves an override graph.
