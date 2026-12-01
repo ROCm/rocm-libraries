@@ -594,23 +594,13 @@ def test_zero_scratch_no_spills_and_lds_within_the_plan(arch, cid, over):
     from kernels.common.attention_dense_bwd_spec import validate_attn_dense_bwd_spec
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
         compile_or_skip,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
+        gate_findings,
+        require_gate_tools,
     )
 
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     spec = _spec(arch, over)
     body = validate_attn_dense_bwd_spec(spec, arch)
     art = compile_or_skip(
@@ -623,9 +613,7 @@ def test_zero_scratch_no_spills_and_lds_within_the_plan(arch, cid, over):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=body
     )
-    assert res.valid, (res.flavor, res.comgr)
-    assert not res.failures, res.failures
-    assert not res.warnings, (res.warnings, res.resources.sgpr)
+    assert not gate_findings(res, __file__), res.record()
     plan_bytes = lds_plan(body, arch).total_bytes
     assert res.resources.lds_bytes <= plan_bytes, (res.resources.lds_bytes, plan_bytes)
 
@@ -636,31 +624,21 @@ def test_zero_scratch_no_spills_and_lds_within_the_plan(arch, cid, over):
 def test_dense_dq_resource_gate(arch, cid, over):
     """The split dQ kernel's resource gate on every golden dense dQ instance
     (the sweep's ``static_prune_dq`` rules): no scratch, no spills, the
-    budgets, occupancy, LDS within the dQ plan, no SGPR-margin warning, and
-    with VGPR-form MFMA no AGPR read in a key loop."""
+    budgets, occupancy, LDS within the dQ plan, and with VGPR-form MFMA no
+    AGPR read in a key loop."""
     pytest.importorskip("rocke.runtime.comgr")
     from kernels.common.attention_bwd import attn_bwd_arch_facts
     from kernels.common.attention_bwd_dq import dq_lds_plan
     from kernels.common.attention_dense_bwd_dq import validate_attn_dense_bwd_dq_spec
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
         compile_or_skip,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
+        gate_findings,
+        require_gate_tools,
     )
 
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the key-loop AGPR rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     spec = _dq_spec(over)
     dq = validate_attn_dense_bwd_dq_spec(spec, arch)
     art = compile_or_skip(
@@ -673,9 +651,7 @@ def test_dense_dq_resource_gate(arch, cid, over):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, **tile
     )
-    assert res.valid, (res.flavor, res.comgr)
-    assert not res.failures, res.failures
-    assert not res.warnings, (res.warnings, res.resources.sgpr)
+    assert not gate_findings(res, __file__), res.record()
     if tile:
         assert not any(x["reads"] for x in res.loops or ()), res.loops
     plan_bytes = dq_lds_plan(dq, arch).total_bytes

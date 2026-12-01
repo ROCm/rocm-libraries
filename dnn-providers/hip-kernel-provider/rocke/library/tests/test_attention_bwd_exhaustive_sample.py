@@ -8,13 +8,12 @@ every LLVM flavor) and run only in the exhaustive lane. This module calls every
 CPU test function of those modules on a covering subset of its own
 parameters: the parameter lists are rotated together instead of crossed, so
 every value of a list of up to ``_CAP`` values appears, a longer list gives a
-spread sample, and the functions measured at 0.5 s or more per case take fewer
-cases (``_CAPS``: 2 cases from 0.5 s, 1 case from 2 s). A failure here is a
-failure of the named exhaustive test on that case.
+spread sample, and the slow functions take fewer cases (``_CAPS``). A failure
+here is a failure of the named exhaustive test on that case.
 
 Left to their own modules: functions marked ``gpu`` (this module is CPU only),
 and the IR golden (``test_attention_bwd_ir_golden.py``: every case at every
-flavor, about 140 s at one flavor alone).
+flavor, too slow to sample).
 """
 
 from __future__ import annotations
@@ -28,8 +27,8 @@ from ._affordable_lane import EXHAUSTIVE_MODULES
 from ._attention_bwd_stage_sample import _spread
 
 _CAP = 8
-# Cases per function measured at 0.5 s or more per case (prefix of the name):
-# 2 from 0.5 s per case, 1 from 2 s per case.
+# Cases per slow function (prefix of the name): 2 for the slow ones, 1 for the
+# slowest.
 _CAPS = {
     ("test_attention_bwd_dq", "test_dq_resource_refusals_are_exactly_the_crash"): 2,
     ("test_attention_bwd_dq", "test_kv_tile_range_exhaustive"): 2,
@@ -76,6 +75,9 @@ _MODULES = tuple(
     importlib.import_module(f"tests.{name[:-3]}")
     for name in sorted(EXHAUSTIVE_MODULES - _LEFT_OUT)
 )
+# The library conftest bounds these modules' memos after each case, as it does
+# for the modules it collects (ROCKE_BWD_MEMO_MAX).
+MEMO_MODULES = _MODULES
 
 
 def _marks(obj) -> list:
@@ -152,20 +154,6 @@ def _all_cases() -> list:
                 continue
             out += _cases(mod, name, fn)
     return out
-
-
-@pytest.fixture(autouse=True)
-def _bound_exhaustive_memos():
-    """Clear any memo of the exhaustive modules holding more than 8 entries
-    after each test, as the library conftest does for the modules it collects
-    (it does not see these: their tests are not collected here)."""
-    yield
-    for mod in _MODULES:
-        for obj in vars(mod).values():
-            info = getattr(obj, "cache_info", None)
-            if getattr(obj, "__module__", None) == mod.__name__ and callable(info):
-                if info().currsize > 8:
-                    obj.cache_clear()
 
 
 @pytest.mark.parametrize("fn,kwargs", _all_cases())

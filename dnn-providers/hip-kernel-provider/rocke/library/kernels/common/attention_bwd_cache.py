@@ -10,9 +10,10 @@ which re-exports this module and adds the batch compiler). An entry written by
 one layer is read by every other one: the key is the same everywhere.
 
 * :func:`toolchain_identity` names the toolchain this process compiles with:
-  the LLVM IR flavor of the lowering (``ROCKE_LLVM_FLAVOR`` or the autodetected
-  one), the ``libamd_comgr`` rocKE resolves (path, ROCm vintage and a content
-  digest of the library file) and the environment switches that change the
+  the LLVM IR flavor of the lowering (``ROCKE_LLVM_FLAVOR`` or the measured
+  flavor of the loaded compiler), the loaded compiler (its ``libamd_comgr``
+  path, the llvm-project commit it was built from and a content digest of the
+  library file) and the environment switches that change the
   emitted IR (``ROCKE_DEBUG_LOC``): the one the next compile in this process
   would load, as rocKE's discovery finds it. It never imports torch.
 * :func:`backward_source_hash` is a content hash of every Python source the
@@ -81,6 +82,8 @@ __all__ = [
     "source_entries",
     "source_files",
     "spec_identity",
+    "compile_flavor",
+    "compiler_commit",
     "toolchain_identity",
 ]
 
@@ -157,65 +160,90 @@ def emission_env() -> str:
 
 @dataclass(frozen=True)
 class Toolchain:
-    """The LLVM flavor and the comgr library a process compiles with."""
+    """The LLVM flavor and the loaded compiler a process compiles with."""
 
     flavor: str
-    comgr_path: str | None
-    comgr_rocm: str | None  # ROCm vintage of the resolved library, "major.minor"
-    comgr_sha: str | None  # content digest of the resolved library file
+    comgr_path: str | None  # the loaded COMGR library (loaded_compiler_info)
+    llvm_commit: str | None  # the llvm-project commit its compiler was built from
+    comgr_sha: str | None  # content digest of the loaded library file
     emit: str = ""  # emission-changing environment (see :data:`EMIT_ENV`)
 
     @property
     def comgr(self) -> str:
-        """Compact comgr identity used in cache keys and records."""
+        """Compact compiler identity used in cache keys and records."""
         name = Path(self.comgr_path).name if self.comgr_path else "none"
-        return f"{name}@rocm{self.comgr_rocm or '?'}#{self.comgr_sha or '?'}"
+        commit = self.llvm_commit[:12] if self.llvm_commit else "?"
+        return f"{name}@{commit}#{self.comgr_sha or '?'}"
 
     def record(self) -> dict:
         return {
             "rocke_llvm_flavor": self.flavor,
             "comgr": self.comgr,
             "comgr_path": self.comgr_path,
-            "comgr_rocm": self.comgr_rocm,
+            "llvm_commit": self.llvm_commit,
             "emit": self.emit,
         }
 
 
+def compile_flavor() -> str:
+    """The LLVM flavor the next lowering here uses: ``ROCKE_LLVM_FLAVOR`` when
+    set, else the measured flavor of the loaded compiler (``unknown`` when
+    neither is known)."""
+    flavor = os.environ.get("ROCKE_LLVM_FLAVOR")
+    if flavor:
+        return flavor
+    try:
+        from rocke.core.llvm_profile import measured_flavor_for_llvm
+        from rocke.runtime.comgr import loaded_compiler_info
+
+        info = loaded_compiler_info()
+        if info is not None and info.llvm_version is not None:
+            return measured_flavor_for_llvm(info.llvm_version[0]) or "unknown"
+    except Exception:  # noqa: BLE001 - recorded as unknown
+        pass
+    return "unknown"
+
+
+def compiler_commit() -> str:
+    """The llvm-project commit of the loaded compiler (``unknown`` when COMGR
+    does not load or records none)."""
+    try:
+        from rocke.runtime.comgr import loaded_compiler_commit
+
+        return loaded_compiler_commit() or "unknown"
+    except Exception:  # noqa: BLE001 - recorded as unknown
+        return "unknown"
+
+
 def toolchain_identity() -> Toolchain:
-    """Flavor, comgr and emission switches the next compile here would use.
+    """Flavor, loaded compiler and emission switches the next compile here
+    would use.
 
     Never imports torch. It first gives comgr's code-object cache a directory
     of this process tree
     (:func:`kernels.common.attention_bwd_comgr.pin_comgr_cache`), which the
-    compiles that follow inherit. The library digest is memoised per file
-    version. A process that imported torch first may load torch's comgr
-    (rocKE's discovery follows an imported torch), and then names another
-    library: its entries do not match those of a torch-free process.
+    compiles that follow inherit. The compiler is the one rocKE's discovery
+    loaded (``loaded_compiler_info().comgr_path`` and
+    ``loaded_compiler_commit()``); the library digest is memoised per file
+    version.
     """
     from kernels.common.attention_bwd_comgr import pin_comgr_cache
 
     pin_comgr_cache()
-    flavor = os.environ.get("ROCKE_LLVM_FLAVOR")
-    if not flavor:
-        try:
-            from rocke.core.lower_llvm import _detect_llvm_flavor
-
-            flavor = _detect_llvm_flavor()
-        except Exception:  # noqa: BLE001
-            flavor = "unknown"
-    path = rocm = sha = None
+    flavor = compile_flavor()
+    path = commit = sha = None
     try:
-        from rocke.runtime.comgr import resolved_lib_path, resolved_lib_rocm_version
+        from rocke.runtime.comgr import loaded_compiler_commit, loaded_compiler_info
 
-        path = resolved_lib_path()
-        v = resolved_lib_rocm_version()
-        rocm = f"{v[0]}.{v[1]}" if v else None
+        info = loaded_compiler_info()
+        path = info.comgr_path if info is not None else None
+        commit = loaded_compiler_commit()
         if path and os.path.exists(path):
             path = os.path.realpath(path)
             sha = _comgr_sha(path)
     except Exception:  # noqa: BLE001 - recorded as unknown
         pass
-    return Toolchain(flavor, path, rocm, sha, emission_env())
+    return Toolchain(flavor, path, commit, sha, emission_env())
 
 
 def source_entries(root: Path | None = None) -> list[tuple[str, Path]]:

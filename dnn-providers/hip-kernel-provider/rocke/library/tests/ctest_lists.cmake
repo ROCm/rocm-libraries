@@ -24,17 +24,19 @@
 #   rocke_library_pytest_entry(<name>
 #       TESTS <path>... [IGNORE <path>...] [ARGUMENTS <argument>...]
 #       LABELS <label>... TIMEOUT <seconds> [PYTHONPATH <value>]
+#       [ENVIRONMENT <name>=<value>...]
 #       [WORKERS] [GPU] [COMPILER_TOOLS] [COMPILER_REQUIREMENT])
 #
 # TESTS (paths or node ids) and IGNORE (each an --ignore, after the tests) are
 # relative to the staged library tests directory, tests/library/tests of the
-# install. PYTHONPATH defaults to the staged library tree. The rest is
+# install. PYTHONPATH defaults to the staged library tree. ENVIRONMENT adds
+# variables after PYTHONPATH. The rest is
 # rocke_installed_pytest_entry's (platform/tests/cmake/InstalledPytestEntry.cmake).
 function(rocke_library_pytest_entry name)
   cmake_parse_arguments(PARSE_ARGV 1 _library
                         "WORKERS;GPU;COMPILER_TOOLS;COMPILER_REQUIREMENT"
                         "PYTHONPATH;TIMEOUT"
-                        "TESTS;IGNORE;ARGUMENTS;LABELS")
+                        "TESTS;IGNORE;ARGUMENTS;LABELS;ENVIRONMENT")
   if(_library_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
             "rocke_library_pytest_entry(${name}): unknown arguments "
@@ -56,11 +58,12 @@ function(rocke_library_pytest_entry name)
       list(APPEND _flags ${_flag})
     endif()
   endforeach()
+  set(_environment "PYTHONPATH=${_library_PYTHONPATH}" ${_library_ENVIRONMENT})
   rocke_installed_pytest_entry(_entry ${name} ${_flags}
     TESTS ${_library_TESTS}
     ARGUMENTS ${_arguments}
     LABELS ${_library_LABELS}
-    ENVIRONMENT "PYTHONPATH=${_library_PYTHONPATH}"
+    ENVIRONMENT "${_environment}"
     TIMEOUT ${_library_TIMEOUT})
   set(_ROCKE_INSTALLED_CTEST_ENTRIES "${_ROCKE_INSTALLED_CTEST_ENTRIES}${_entry}"
       PARENT_SCOPE)
@@ -389,18 +392,21 @@ rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library attention backward CPU tests (no GPU): the backward tuning registries
-# and serving policy, the plan, tile and worklist models, the host checks
-# and refusals, and the emitted IR of the dense backward kernel. The other
-# backward files are recorded in rocke.tests.pending_lanes: too slow for a
-# pull-request tier, every case needs a GPU, or some cases skip on every CI
-# runner with no recorded lane, or they check the backward compile cache, whose
-# source roots assume the source tree. The entry deselects the one such case of
-# a file it runs. It takes the compiler environment, so a code-object check that
+# and serving policy, the plan, tile, LDS and worklist models, the host checks
+# and refusals, the emitted IR of the backward kernels, and the resource gate
+# of the shipped instances and the default configuration on the loaded
+# compiler. Exhaustive and tuning cases (marked exhaustive) run in the
+# comprehensive entries below; the other backward files are recorded in
+# rocke.tests.pending_lanes. The entry deselects the one source-tree case of a
+# file it runs. It takes the compiler environment, so a code-object check that
 # reads its kernel with llvm-objdump fails, rather than skips, where the tool is
-# missing.
+# missing, and the staged ISA probe the resource gate reads.
 #
 # Not registered on Windows: the compiler tool environment is Linux-only (see
 # platform/CMakeLists.txt), and Linux runs these host-only checks.
+# The staged ISA probe of the backward resource gate (library/tests/_attention_bwd_resources.py).
+set(_ROCKE_LIBRARY_ISA_PROBE
+    "ROCKE_ISA_INSPECT_PROBE=${ROCKE_TEST_CTEST_REL}tests/support/probe_isa_inspect.py")
 set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "dispatch/attention_bwd/test_dense_tuning_registry.py"
     "dispatch/attention_bwd/test_gfx950_tuning.py"
@@ -409,8 +415,11 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "dispatch/attention_bwd/test_serving_policy.py"
     "dispatch/attention_bwd/test_tuned_table_import_check.py"
     "dispatch/attention_bwd/test_tuned_tables.py"
+    "dispatch/attention_bwd/test_tuning_registry.py"
     "dispatch/attention_bwd/test_unified_tuning.py"
+    "test_attention_bwd.py"
     "test_attention_bwd_addr.py"
+    "test_attention_bwd_aux.py"
     "test_attention_bwd_band.py"
     "test_attention_bwd_barrier_merge.py"
     "test_attention_bwd_bench.py"
@@ -422,6 +431,8 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "test_attention_bwd_fwd_chain.py"
     "test_attention_bwd_host_checks.py"
     "test_attention_bwd_kernel_cases.py"
+    "test_attention_bwd_lds.py"
+    "test_attention_bwd_mirror.py"
     "test_attention_bwd_noatomic.py"
     "test_attention_bwd_paged_guard.py"
     "test_attention_bwd_plan.py"
@@ -435,6 +446,7 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "test_attention_bwd_unit_ops.py"
     "test_attention_bwd_worklist.py"
     "test_attention_dense_bwd.py"
+    "test_attention_dense_bwd_ir.py"
     "test_attention_dense_bwd_split.py"
     "test_lse_store_ir.py")
 if(WIN32)
@@ -443,10 +455,11 @@ else()
   rocke_library_pytest_entry(rocke_library_attention_bwd_cpu_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS}
-    ARGUMENTS -m "not gpu"
+    ARGUMENTS -m "not gpu and not exhaustive"
               --deselect "test_attention_bwd_compile.py::test_source_files_cover_the_lowering_and_the_kernels"
               -v -rs --timeout=60
     LABELS ckc python attention host standard
+    ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -471,95 +484,89 @@ else()
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
 endif()
 
-# Attention backward CPU tests: the backward default lane of run_all.py
-# (``-m "not gpu and not exhaustive"``) beyond the files
-# rocke_library_attention_bwd_cpu_pytest runs. The exhaustive files run here only
-# through test_attention_bwd_exhaustive_sample.py, a covering sample of their
-# test functions; the files themselves stay in run_all.py's exhaustive lane.
-# test_attention_bwd_gemm.py, test_attention_bwd_body.py and
-# test_bwd_memo_bound.py run in rocke_library_attention_cpu_pytest, and the
-# backward case tables in rocke_library_sdpa_pytest. The counted-sync and
-# resource-gate files are left out (their gates are the comprehensive
-# rocke_library_counted_*_gate entries). The ISA checks read code objects
-# with llvm-objdump, so the entry takes the compiler tool environment and the
-# staged disassembler support (as the counted gates do).
-set(_ROCKE_LIBRARY_ATTENTION_BWD_TEST_RELPATHS
-    "tests/library/tests/dispatch/attention_bwd/test_tuning_registry.py"
-    "tests/library/tests/test_attention_bwd.py"
-    "tests/library/tests/test_attention_bwd_access.py"
-    "tests/library/tests/test_attention_bwd_aux.py"
-    "tests/library/tests/test_attention_bwd_dq_levers.py"
-    "tests/library/tests/test_attention_bwd_exhaustive_sample.py"
-    "tests/library/tests/test_attention_bwd_hsaco_cache.py"
-    "tests/library/tests/test_attention_bwd_lds.py"
-    "tests/library/tests/test_attention_bwd_lds_alignment.py"
-    "tests/library/tests/test_attention_bwd_mirror.py"
-    "tests/library/tests/test_attention_bwd_perf_gate.py"
-    "tests/library/tests/test_attention_bwd_rocke_arm.py"
-    "tests/library/tests/test_attention_bwd_stage_sample.py"
-    "tests/library/tests/test_attention_bwd_sweep.py"
-    "tests/library/tests/test_attention_bwd_xt.py"
-    "tests/library/tests/test_attention_dense_bwd_ir.py")
-set(_ROCKE_LIBRARY_ATTENTION_BWD_TESTS "")
-foreach(_t ${_ROCKE_LIBRARY_ATTENTION_BWD_TEST_RELPATHS})
-  string(APPEND _ROCKE_LIBRARY_ATTENTION_BWD_TESTS
-         " \"${ROCKE_TEST_CTEST_REL}${_t}\"")
-endforeach()
-string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-       "set(_rocke_library_attention_bwd_pytest_environment\n"
-       "    \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
-       "    \"ROCKE_ISA_INSPECT_PROBE=${ROCKE_TEST_CTEST_REL}tests/support/probe_isa_inspect.py\")\n"
-       "list(APPEND _rocke_library_attention_bwd_pytest_environment\n"
-       "     \${_rocke_compiler_tool_environment})\n"
-       "add_test(rocke_library_attention_bwd_pytest ${_ROCKE_INSTALLED_PYTEST}${_ROCKE_LIBRARY_ATTENTION_BWD_TESTS} -m \"not gpu and not exhaustive\" -v -rs --timeout=60)\n")
-string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-       "set_tests_properties(rocke_library_attention_bwd_pytest PROPERTIES\n"
-       "  LABELS \"ckc\\;python\\;attention\\;host\\;standard\"\n"
-       "  ENVIRONMENT \"\${_rocke_library_attention_bwd_pytest_environment}\"\n"
-       "  TIMEOUT 1800)\n")
+# Attention backward comprehensive CPU tests (no GPU): the exhaustive and
+# tuning checks, run by scheduled CI only. The first entry runs whole files:
+# the covering samples of the exhaustive cohort and of the stage table, the
+# XT, dQ, access and pruning lever sets, the fallback structure sweep, the
+# rocKE bench arm and the compile cache. The second runs the exhaustive cases
+# of files whose shipped-behaviour cases run in
+# rocke_library_attention_bwd_cpu_pytest (the aux tuning instances, the
+# mirror kernels of the non-default configurations). The per-test limit covers
+# the sweep's walk of every fallback geometry, minutes long.
+set(_ROCKE_LIBRARY_ATTENTION_BWD_COMPREHENSIVE_TESTS
+    "test_attention_bwd_access.py"
+    "test_attention_bwd_dq_levers.py"
+    "test_attention_bwd_exhaustive_sample.py"
+    "test_attention_bwd_hsaco_cache.py"
+    "test_attention_bwd_perf_gate.py"
+    "test_attention_bwd_rocke_arm.py"
+    "test_attention_bwd_stage_sample.py"
+    "test_attention_bwd_sweep.py"
+    "test_attention_bwd_xt.py")
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_attention_bwd_comprehensive_pytest and rocke_library_attention_bwd_exhaustive_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_attention_bwd_comprehensive_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_COMPREHENSIVE_TESTS}
+    ARGUMENTS -m "not gpu" -v -rs --timeout=1200
+    LABELS ckc python attention host comprehensive full
+    ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+  rocke_library_pytest_entry(rocke_library_attention_bwd_exhaustive_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS test_attention_bwd_aux.py test_attention_bwd_mirror.py
+    ARGUMENTS -m "exhaustive and not gpu" -v -rs --timeout=120
+    LABELS ckc python attention host comprehensive full
+    ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
 
-# Attention backward GPU tests: dQ / dK / dV against the float64 oracle, the
-# mutation canaries, the forward to backward chain, the dispatch entry point,
-# the LSE store, and the device tests of the backward CPU files. The shipped
-# (default) configuration only, at the smoke tier; the debug configuration,
-# the per-lever twin files (*_numeric.py beyond these) and the hardware probes
-# run in run_all.py. Skipped on devices that are not backward targets.
-set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TEST_RELPATHS
-    "tests/library/tests/test_attention_bwd_access.py"
-    "tests/library/tests/test_attention_bwd_addr.py"
-    "tests/library/tests/test_attention_bwd_band.py"
-    "tests/library/tests/test_attention_bwd_dispatch_numeric.py"
-    "tests/library/tests/test_attention_bwd_fwd_chain.py"
-    "tests/library/tests/test_attention_bwd_mutations.py"
-    "tests/library/tests/test_attention_bwd_noatomic.py"
-    "tests/library/tests/test_attention_bwd_numeric.py"
-    "tests/library/tests/test_attention_bwd_paged_guard.py"
-    "tests/library/tests/test_attention_bwd_perf_gate.py"
-    "tests/library/tests/test_attention_bwd_run.py"
-    "tests/library/tests/test_attention_bwd_sinks.py"
-    "tests/library/tests/test_attention_bwd_unified_mutations.py"
-    "tests/library/tests/test_attention_bwd_unified_numeric.py"
-    "tests/library/tests/test_attention_dense_bwd_numeric.py"
-    "tests/library/tests/test_lse_store_numeric.py")
-set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS "")
-foreach(_t ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TEST_RELPATHS})
-  string(APPEND _ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS
-         " \"${ROCKE_TEST_CTEST_REL}${_t}\"")
-endforeach()
-string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-       "set(_rocke_library_attention_bwd_gpu_pytest_environment\n"
-       "    \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
-       "    \"ROCKE_BWD_TIER=smoke\"\n"
-       "    \"ROCKE_BWD_CONFIG=default\"\n"
-       "    \"ROCKE_ISA_INSPECT_PROBE=${ROCKE_TEST_CTEST_REL}tests/support/probe_isa_inspect.py\")\n"
-       "list(APPEND _rocke_library_attention_bwd_gpu_pytest_environment\n"
-       "     \${_rocke_compiler_tool_environment})\n"
-       "add_test(rocke_library_attention_bwd_gpu_pytest ${_ROCKE_INSTALLED_PYTEST}${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS} -m gpu -v -rs --timeout=60)\n")
-string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-       "set_tests_properties(rocke_library_attention_bwd_gpu_pytest PROPERTIES\n"
-       "  LABELS \"ckc\\;python\\;attention\\;gpu\\;standard\"\n"
-       "  ENVIRONMENT \"\${_rocke_library_attention_bwd_gpu_pytest_environment}\"\n"
-       "  TIMEOUT 900)\n")
+# Attention backward GPU tests: dQ / dK / dV of the shipped (default)
+# configuration against the float64 oracle at the smoke tier: the case table,
+# edge tiles, dead rows, head packing, h_k != h_v, zero lengths, the ragged
+# forms, the LSE strides and store, the forward to backward chain, the
+# dispatch entry point, the dense and unified routes, the runtime variants
+# and work list levers the shipped tuning reaches, and the device tests of the
+# standard CPU files. Skipped on devices that are not backward targets. The
+# comprehensive entry runs the exhaustive device cases: the lever and twin
+# sets, the access levers, the mutation canaries and the pruning gate.
+# Not registered on Windows: the compiler tool environment is Linux-only.
+set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT
+    "ROCKE_BWD_TIER=smoke" "ROCKE_BWD_CONFIG=default" "${_ROCKE_LIBRARY_ISA_PROBE}")
+set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS
+    "test_attention_bwd_addr.py"
+    "test_attention_bwd_band.py"
+    "test_attention_bwd_dispatch_numeric.py"
+    "test_attention_bwd_fwd_chain.py"
+    "test_attention_bwd_noatomic.py"
+    "test_attention_bwd_numeric.py"
+    "test_attention_bwd_paged_guard.py"
+    "test_attention_bwd_run.py"
+    "test_attention_bwd_sinks.py"
+    "test_attention_bwd_unified_numeric.py"
+    "test_attention_dense_bwd_numeric.py"
+    "test_lse_store_numeric.py")
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_attention_bwd_gpu_pytest and rocke_library_attention_bwd_gpu_exhaustive_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_pytest GPU
+    COMPILER_TOOLS
+    TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS}
+    ARGUMENTS -m "gpu and not exhaustive" -v -rs
+    LABELS ckc python attention gpu standard
+    ENVIRONMENT ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT}
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_exhaustive_pytest GPU
+    COMPILER_TOOLS
+    TESTS test_attention_bwd_access.py test_attention_bwd_mutations.py
+          test_attention_bwd_numeric.py test_attention_bwd_perf_gate.py
+          test_attention_bwd_unified_mutations.py test_attention_dense_bwd_numeric.py
+    ARGUMENTS -m "gpu and exhaustive" -v -rs
+    LABELS ckc python attention gpu comprehensive full
+    ENVIRONMENT ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT}
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
 
 # The pure runner policy and the real subprocess/process-tree contracts run as
 # two entries, each with its own whole-entry budget.

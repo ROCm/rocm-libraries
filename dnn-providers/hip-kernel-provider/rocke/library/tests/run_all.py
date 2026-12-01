@@ -152,11 +152,11 @@ def _gate_environment(
     if name == "counted-compiler":
         # The gate's compiles share one comgr cache directory of this process
         # tree, so an inherited opt-out of it is dropped. A broken toolchain
-        # fails the gate at preflight. On a compiler other than the gate's
-        # reference toolchain its preflight skips every case until AICK-3320
-        # and ends the session with 77: an INCOMPLETE run, never a plain GREEN
-        # (the installed entry reports the same run as a skip); a failure when
-        # the run requires the gate (--require-compiler-gate, judged in ``main``).
+        # fails the gate at preflight; on any other loaded compiler it runs. A
+        # session whose cases all skip ends with 77: an INCOMPLETE run, never a
+        # plain GREEN (the installed entry reports the same run as a skip); a
+        # failure when the run requires the gate (--require-compiler-gate,
+        # judged in ``main``).
         environment.pop("ROCKE_BWD_NO_COMGR_PIN", None)
         environment.pop("ROCKE_BWD_ISA_ARCH", None)
         if gate_arch is not None:
@@ -501,8 +501,7 @@ def main() -> int:
     parser.add_argument(
         "--require-compiler-gate",
         action="store_true",
-        help="fail when the counted ISA gate skips its cases because, until "
-        "AICK-3320, the compiler is not its reference toolchain; without it that "
+        help="fail when the counted ISA gate skips its cases; without it that "
         "run is INCOMPLETE. A broken toolchain (no llvm-objdump, a comgr without "
         "a target) fails the gate either way",
     )

@@ -705,6 +705,7 @@ def test_dense_prepare_compiles_the_pruning_kernels(monkeypatch, tmp_path):
 
 # --------------------------------------------------------------------------- device
 @pytest.mark.gpu
+@pytest.mark.exhaustive
 @pytest.mark.skipif(ARCH not in DEVICE_ARCHS, reason=f"no backward device ({ARCH})")
 def test_gate_on_device_passes_the_shipped_config_and_rejects_a_bad_kernel(
     tmp_path, monkeypatch
@@ -737,6 +738,7 @@ def test_gate_on_device_passes_the_shipped_config_and_rejects_a_bad_kernel(
 
 
 @pytest.mark.gpu
+@pytest.mark.exhaustive
 @pytest.mark.skipif(
     ARCH not in ("gfx942", "gfx950"), reason=f"no dense backward device ({ARCH})"
 )

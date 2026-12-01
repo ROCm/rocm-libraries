@@ -463,14 +463,12 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(row):
     from ._attention_bwd_resources import (
         compile_or_skip,
         evaluate_resource_gate,
-        find_objdump,
-        skip_unless_gate_toolchain,
+        gate_findings,
+        require_gate_tools,
     )
 
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
     arch = row[0]
-    skip_unless_gate_toolchain(arch)  # before the kernel is built
+    require_gate_tools(arch)  # before the kernel is built
     facts = attn_bwd_arch_facts(arch)
     g = resolved_of(*row).general_spec()
     art = compile_or_skip(
@@ -479,12 +477,6 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(row):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=g
     )
-    if not res.valid:
-        pytest.skip(
-            f"resource gate is valid on llvm22 with the production comgr only "
-            f"(flavor {res.flavor}, comgr {res.comgr})"
-        )
-    assert not res.failures, res.failures
-    assert not res.warnings, (res.warnings, res.resources.sgpr)
+    assert not gate_findings(res, __file__), res.record()
     plan_bytes = lds_plan(g, arch).total_bytes
     assert res.resources.lds_bytes <= plan_bytes, (res.resources.lds_bytes, plan_bytes)

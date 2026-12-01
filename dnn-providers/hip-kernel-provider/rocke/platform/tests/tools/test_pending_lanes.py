@@ -1023,14 +1023,32 @@ def test_the_registry_allows_a_measured_budget_on_its_compilers_only():
     assert measured_budget_kernels(other_file) == frozenset()
 
 
+def test_sgpr_spills_are_allowed_apart_from_scratch(monkeypatch):
+    import rocke.tests.pending_lanes as lanes
+
+    sgpr_only = _measured_budget(scratch_bytes=0, sgpr_spills=3)
+    monkeypatch.setattr(lanes, "MEASURED_BUDGETS", (sgpr_only,))
+    on, off = CompilerBuild(24, None), CompilerBuild(23, None)
+    path, name = sgpr_only.path, sgpr_only.kernel_name
+    assert lanes.measured_sgpr_spill_allowance(path, name, on) == 3
+    assert lanes.measured_scratch_allowance(path, name, on) == 0
+    assert lanes.measured_sgpr_spill_allowance(path, name, off) == 0
+    assert lanes.measured_sgpr_spill_allowance(path, "rocke_other", on) == 0
+
+
 def test_a_measured_budget_needs_a_positive_size_and_its_recorded_reason():
     budget = _measured_budget
     with pytest.raises(ValueError, match="expected a test file path"):
         budget(path="/abs/test_x.py")
     with pytest.raises(ValueError, match="kernel_name is empty"):
         budget(kernel_name=" ")
-    with pytest.raises(ValueError, match="scratch_bytes=0, expected a positive"):
+    with pytest.raises(ValueError, match="sgpr_spills=0, expected a positive count"):
         budget(scratch_bytes=0)
+    with pytest.raises(ValueError, match="scratch_bytes=-8, expected a non-negative"):
+        budget(scratch_bytes=-8)
+    with pytest.raises(ValueError, match="sgpr_spills=True, expected a non-negative"):
+        budget(sgpr_spills=True)
+    assert budget(scratch_bytes=0, sgpr_spills=3).sgpr_spills == 3
     with pytest.raises(TypeError, match="compilers=24, expected a Compilers"):
         budget(compilers=24)
     with pytest.raises(ValueError, match="team='', expected one of"):
