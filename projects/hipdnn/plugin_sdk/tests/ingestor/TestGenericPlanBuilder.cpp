@@ -3008,6 +3008,8 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
     model.featuresSignature = signature;
     model.categoricalEncoding = encoding;
     model.featuresHash = hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature, encoding);
+    model.trainedAgainstJson = {
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     const auto ranker = UhdKernelHeuristic::tryCreate(
         model, "parity probe", {BLOCK_SIZE, DTYPE}, {BLOCK_SIZE, DTYPE});
     ASSERT_NE(ranker, nullptr);
