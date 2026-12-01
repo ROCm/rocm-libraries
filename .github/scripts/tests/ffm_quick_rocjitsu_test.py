@@ -238,6 +238,36 @@ class ParseInstalledCTestTest(unittest.TestCase):
             self.assertIn("*Unit*", command[1])
             self.assertEqual(sweep.missing_components(root, "^quick$", ["amdsmi"]), [])
 
+    def test_named_rocr_debug_agent_runs_driver_with_try_rocm_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests = root / "tests" / "rocm-debug-agent"
+            tests.mkdir(parents=True)
+            (tests / "test_rocr-debug-agent.py").write_text("", encoding="utf-8")
+            found = sweep.discover(
+                root, label="^quick$", components=["rocr-debug-agent"]
+            )
+            self.assertEqual(
+                [item["component"] for item in found], ["rocr-debug-agent"]
+            )
+            self.assertEqual(found[0]["directory"], tests)
+            command = found[0]["tests"][0]["command"]
+            self.assertEqual(command[0], "python3")
+            self.assertEqual(command[-1], "--try-rocm-path")
+
+    def test_named_rccl_runs_perf_binaries_and_skips_unit_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "all_reduce_perf").write_text("", encoding="utf-8")
+            (bin_dir / "rccl-UnitTests").write_text("", encoding="utf-8")
+            found = sweep.discover(root, label="^quick$", components=["rccl"])
+            self.assertEqual([item["component"] for item in found], ["rccl"])
+            names = [test["name"] for test in found[0]["tests"]]
+            self.assertEqual(names, ["all_reduce_perf"])
+            self.assertNotIn("rccl-UnitTests", names)
+
     def test_amdsmi_defaults_to_unprivileged_tier_without_overriding(self):
         env = sweep.component_env(Path("/rocm"), "amdsmi", {})
         self.assertEqual(env["AMDSMI_NON_PRIVILEGED"], "1")

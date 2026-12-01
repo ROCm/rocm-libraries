@@ -297,6 +297,44 @@ def source_quick_group(
         ]
         tests = [_quick_test("hipfile-unit-ctest", command)]
         return {"component": name, "directory": source, "tests": tests}
+    if name == "rocr-debug-agent":
+        # The debug-agent test is a Python driver shipped beside its binary under
+        # tests/. TheRock runs it from the source tree with ROCM_PATH; --try-rocm-path
+        # makes the driver use that prefix.
+        tests_dir = rocm_root / "tests" / "rocm-debug-agent"
+        driver = tests_dir / "test_rocr-debug-agent.py"
+        if not driver.is_file():
+            return None
+        command = ["python3", str(driver), "--try-rocm-path"]
+        tests = [_quick_test("rocr-debug-agent-driver", command)]
+        return {"component": name, "directory": tests_dir, "tests": tests}
+    if name == "rccl":
+        # TheRock's rccl-UnitTests case skips itself when fewer than two GPUs are
+        # visible, and rocJITsu simulates one GPU. It is left out rather than
+        # counted as a pass. The collective correctness binaries run on one GPU
+        # with TheRock's default arguments.
+        binaries = (
+            "all_gather_perf",
+            "alltoallv_perf",
+            "broadcast_perf",
+            "alltoall_perf",
+            "all_reduce_perf",
+            "reduce_perf",
+            "hypercube_perf",
+            "gather_perf",
+            "scatter_perf",
+            "sendrecv_perf",
+            "reduce_scatter_perf",
+        )
+        bin_dir = rocm_root / "bin"
+        tests = [
+            _quick_test(binary, [str(bin_dir / binary)])
+            for binary in binaries
+            if (bin_dir / binary).is_file()
+        ]
+        if not tests:
+            return None
+        return {"component": name, "directory": rocm_root, "tests": tests}
     if name == "amdsmi":
         # amd-smi ships a GoogleTest binary and no CTest tree. TheRock's
         # test_amdsmi.py runs it with the quick filter (TEST_TYPE=quick) from the
