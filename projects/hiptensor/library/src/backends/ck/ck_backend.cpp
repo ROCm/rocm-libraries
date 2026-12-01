@@ -26,6 +26,7 @@
 
 #include "ck_backend.hpp"
 
+#include "ck_tensor_limits.hpp"
 #include "contraction/contraction_solution.hpp"
 #include "data_types.hpp"
 #include "hiptensor_options.hpp"
@@ -200,7 +201,15 @@ namespace hiptensor
                     auto plan = context.plan;
                     auto desc = plan->mOpDesc;
 
-                    auto status = HIPTENSOR_STATUS_SUCCESS;
+                    // The kernels would compute wrong results or fail for tensors they cannot
+                    // address, so no plan is created for them.
+                    auto status = hiptensor::checkCkTensorLimits(*desc, "hiptensorCreatePlan");
+                    if(status != HIPTENSOR_STATUS_SUCCESS)
+                    {
+                        reason = "a tensor is too large for the CK kernels to address";
+                        return status;
+                    }
+
                     switch(problem.kind)
                     {
                     case OpKind::Permute:
