@@ -1329,11 +1329,16 @@ TEST_F(PrecondTriangularScenarios, copy_mat_info_status)
     check(rocsparse_copy_mat_info(small.info, small.info),
           is(rocsparse_status_invalid_pointer),
           "copy_mat_info into itself");
-    check(rocsparse_copy_mat_info(small.info, large.info),
+    const rocsparse_status copied = rocsparse_copy_mat_info(small.info, large.info);
+    check(copied,
           known_defect(rocsparse_status_internal_error,
                        rocsparse_status_success,
                        "a copy into a mat_info analysed for another size fails"),
           "copy_mat_info into a mat_info analysed for another matrix");
+    // After any other result the destination may hold the analysis of the larger matrix,
+    // whose solve with the arrays of the smaller one reads out of bounds.
+    if(copied != rocsparse_status_internal_error)
+        return;
 
     const auto            b = right_hand_side(small.a.n);
     device_vector<double> x(b), y(sentinel(b.size()));
@@ -1445,7 +1450,7 @@ TEST_F(PrecondTriangularScenarios, csrsv_and_csrsm_clear_keep_each_other)
             else
             {
                 ASSERT_EQ(rocsparse_csrsm_clear(handle, p.info), rocsparse_status_success);
-                device_vector<double> x(b), y(a.n);
+                device_vector<double> x(b), y(sentinel(a.n));
                 ASSERT_EQ(p.sv_solve(p.A, x, y), rocsparse_status_success);
                 expect_close(to_host(y), host_lower_solve(a, b, 1), tol);
             }
@@ -1693,7 +1698,8 @@ TEST_F(PrecondTriangularScenarios, numerical_pivot_of_older_values)
 // matrix with that 1 added, `missing_only`. Read as covering every row, the matrices
 // below become [[1, 1, 0], [1, 1, 1], [0, 1, 1]] and [[1, .], [1, 1]], whose
 // factorizations have a numerical zero pivot at row 1. Today's factor matches neither
-// reading; the zero pivot expectations are today's values.
+// reading; the zero pivot expectations and `today` are today's values. The factor skips
+// the row without a diagonal entry, and csrilu0 divides row 2 by the last entry of row 1.
 TEST_F(PrecondTriangularScenarios, unit_diagonal_fills_a_missing_diagonal_of_the_factorization)
 {
     for(const auto r : factorizations)
@@ -1704,6 +1710,9 @@ TEST_F(PrecondTriangularScenarios, unit_diagonal_fills_a_missing_diagonal_of_the
         const std::vector<double> missing_only
             = (r == routine::csrilu0) ? std::vector<double>{4, 1, 0.25, 1, 4.0 / 3, 8.0 / 3}
                                       : std::vector<double>{2, 0.5};
+        const std::vector<double> today = (r == routine::csrilu0)
+                                              ? std::vector<double>{4, 1, 1, 1, 1, 4}
+                                              : std::vector<double>{2, 1};
         for(const auto base : bases)
         {
             SCOPED_TRACE(::testing::Message() << name(r) << ", " << name(base));
@@ -1715,7 +1724,9 @@ TEST_F(PrecondTriangularScenarios, unit_diagonal_fills_a_missing_diagonal_of_the
             check(factorization_pivot(p, r), is(no_pivot), "zero pivot after the analysis");
             ASSERT_EQ(factorize(p, r), rocsparse_status_success);
             check(factorization_pivot(p, r), is(no_pivot), "zero pivot after the factorization");
-            check(all_close(p.values(), missing_only, 1e-12),
+            const auto factor = p.values();
+            expect_close(factor, today, tolerance<double>(max_row_length(a)));
+            check(all_close(factor, missing_only, 1e-12),
                   known_defect(false,
                                true,
                                "the factorization ignores the diagonal type: the row without a "

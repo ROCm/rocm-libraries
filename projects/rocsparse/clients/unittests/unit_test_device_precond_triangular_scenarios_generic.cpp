@@ -35,7 +35,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1217,7 +1216,7 @@ TEST_F(PrecondTriangularScenariosGeneric, spsv_and_spsm_invalid_and_unsupported_
 }
 
 // The buffer holds nothing between the preprocess and the compute, for every operation:
-// the compute with another buffer, after the first one is freed, solves correctly.
+// the compute with another buffer, while the first one is poisoned again, solves correctly.
 TEST_F(PrecondTriangularScenariosGeneric, spsv_buffer_is_not_persistent)
 {
     const auto a   = make_grid_matrix<double>(4, false);
@@ -1245,12 +1244,12 @@ TEST_F(PrecondTriangularScenariosGeneric, spsv_buffer_is_not_persistent)
                                   buffer);
         };
         ASSERT_EQ(call(rocsparse_spsv_stage_buffer_size, nullptr), rocsparse_status_success);
-        const size_t                         n = size ? size : size_t{1};
-        std::unique_ptr<device_vector<char>> first(new device_vector<char>(n));
-        poison(handle, *first);
-        ASSERT_EQ(call(rocsparse_spsv_stage_preprocess, first->ptr), rocsparse_status_success);
+        const size_t        n = size ? size : size_t{1};
+        device_vector<char> first(n);
+        poison(handle, first);
+        ASSERT_EQ(call(rocsparse_spsv_stage_preprocess, first.ptr), rocsparse_status_success);
+        poison(handle, first);
         device_vector<char> second(std::vector<char>(n, static_cast<char>(0xff)));
-        first.reset();
         ASSERT_EQ(call(rocsparse_spsv_stage_compute, second.ptr), rocsparse_status_success);
         expect_close(y.values(),
                      (op == rocsparse_operation_none) ? host_lower_solve(a, b, 1)

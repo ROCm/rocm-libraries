@@ -1541,6 +1541,10 @@ TEST_F(PrecondTriangularScenariosBsr, buffer_size_of_the_solve_and_the_factoriza
 }
 
 // The bsrsm buffer is larger for a transposed A, and for an X that is not transposed.
+// bsrsm_analysis transposes A for conjugate_transpose as for transpose (bsrsm accepts it,
+// see conjugate_transpose), so it needs the same buffer; bsrsm_buffer_size leaves the
+// transpose out, and the analysis writes past a buffer of that size. Only the sizes are
+// compared here.
 TEST_F(PrecondTriangularScenariosBsr, bsrsm_buffer_size_by_operation)
 {
     const int32_t nrhs = 4;
@@ -1560,11 +1564,18 @@ TEST_F(PrecondTriangularScenariosBsr, bsrsm_buffer_size_by_operation)
     check(size(N, N) > size(N, T),
           is(true),
           compared("bsrsm_buffer_size: trans_X N against T", size(N, N), size(N, T)));
+    check(size(conj_transpose, N) >= size(T, N),
+          known_defect(false,
+                       true,
+                       "bsrsm_buffer_size leaves out the transpose of A for conjugate_transpose"),
+          compared("bsrsm_buffer_size: trans_A conjugate_transpose against T",
+                   size(conj_transpose, N),
+                   size(T, N)));
 }
 
 // The documentation rejects conjugate_transpose with not_implemented. The analysis and
-// the solve of bsrsv do; its buffer size and all three calls of bsrsm accept it (bsrsm
-// then solves with A for trans_A, and with X^T for trans_X).
+// the solve of bsrsv do; its buffer size and all three calls of bsrsm accept it. bsrsm
+// then solves with A for trans_A, and with X^T for trans_X; the results are today's.
 TEST_F(PrecondTriangularScenariosBsr, conjugate_transpose)
 {
     const auto expected = known_defect(rocsparse_status_success,
@@ -1629,7 +1640,8 @@ TEST_F(PrecondTriangularScenariosBsr, conjugate_transpose)
               "bsrsm_analysis");
         const double          one = 1.0;
         const int32_t         ld  = bsrsm_ld(p, trans_X, nrhs);
-        device_vector<double> B(right_hand_side(p.n(), nrhs)), X(p.n() * nrhs);
+        const auto            b   = right_hand_side(p.n(), nrhs);
+        device_vector<double> B(b), X(sentinel(b.size()));
         p.poison();
         check(rocsparse_dbsrsm_solve(handle,
                                      p.m.dir,
@@ -1651,8 +1663,18 @@ TEST_F(PrecondTriangularScenariosBsr, conjugate_transpose)
                                      ld,
                                      rocsparse_solve_policy_auto,
                                      p.buffer),
-              expected,
+              on_A ? known_defect(rocsparse_status_success,
+                                  rocsparse_status_not_implemented,
+                                  "conjugate_transpose is accepted, and bsrsm solves with A "
+                                  "instead of A^H")
+                   : expected,
               "bsrsm_solve");
+        // With trans_X, B and X are nrhs x n: op(X) = A^-1 op(B) is their transpose.
+        const auto today
+            = on_A ? host_lower_solve(p.scalar, b, nrhs)
+                   : transposed(
+                         host_lower_solve(p.scalar, transposed(b, nrhs, p.n()), nrhs), p.n(), nrhs);
+        expect_close(to_host(X), today, tolerance<double>(max_row_length(p.scalar)));
     }
 }
 
