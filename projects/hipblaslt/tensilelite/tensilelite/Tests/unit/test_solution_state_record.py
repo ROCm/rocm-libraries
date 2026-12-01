@@ -428,6 +428,20 @@ def test_state_draws_a_solution_uid_when_none_is_stored() -> None:
     assert state(_built(derived))["solutionUid"] != 0
 
 
+@pytest.mark.parametrize("stored", ["0uR2w-CMAxx2r", "0uLygHa16AHYG", 5])
+def test_bad_solution_uid_names_the_logic_file(stored: object) -> None:
+    """A SolutionUID the codec rejects fails with the logic file in the message.
+
+    Args:
+        stored: A SolutionUID value decode_solution_uid rejects.
+    """
+    derived = derived_state("gfx950-plain")
+    derived["SolutionUID"] = stored
+    with contextlib.redirect_stdout(io.StringIO()):
+        with pytest.raises(ValueError, match=r"^logic/x\.yaml: bad SolutionUID: "):
+            Solution.RecordFromOriginalState(derived, "logic/x.yaml")
+
+
 @pytest.mark.parametrize(
     "name, edit",
     [

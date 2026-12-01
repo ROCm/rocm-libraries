@@ -1277,7 +1277,10 @@ class Solution:
 
         if 'SolutionIndex' in d:
             rv.index = d['SolutionIndex']
-        rv.solutionUid = read_solution_uid(d)
+        try:
+            rv.solutionUid = read_solution_uid(d)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{srcName}: bad SolutionUID: {error}") from error
 
         info = cls.ReadOriginalInfo(d)
         rv.libraryLogicIndex = int(info.get("SolutionIndex", -1))
