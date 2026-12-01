@@ -4,7 +4,7 @@
 #pragma once
 
 // Redundant with the CMake gate on purpose; see FlydslSdpaRdnaNative.cpp.
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_PACK_FLYDSL_SDPA_CDNA)
 
 #include <cmath>
 #include <cstdint>
@@ -181,4 +181,4 @@ inline std::optional<SdpaDropout> servableDropout(const MatchContext& context,
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_PACK_FLYDSL_SDPA_CDNA

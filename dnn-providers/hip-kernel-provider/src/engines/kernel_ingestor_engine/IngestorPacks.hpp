@@ -64,6 +64,15 @@ void resetConvFwdModuleCache();
 inline constexpr std::string_view GFX950_ATTENTION_DENSE_ENGINE_NAME
     = "hipkernel:Gfx950AttentionDense";
 
+/// @see packs/JitkcRmsNormNative.cpp
+void registerJitkcRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetJitkcRmsNormModuleCache();
+
+/// @see packs/JitkcConvNative.cpp (both jitkc conv forward engines)
+void registerJitkcConvIgemmSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerJitkcConvDwSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetJitkcConvModuleCache();
+
 /// @see packs/FlydslRmsNormNative.cpp
 void registerFlydslRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslRmsNormModuleCache();
@@ -271,14 +280,23 @@ struct EngineOrderRule
 /// provider lists it, which for this provider is its engine map's hash order, so the order of
 /// two engines serving the same graph would otherwise depend on the hash.
 ///
-/// Each pair is a dense-attention engine and the paged unified-attention 2D engine of the same
-/// arch that accept some of the same graphs; the preferred engine comes first. On gfx942 both
-/// accept a dense BSHD SDPA graph of head size 64 or 128 whenever seqlen_q equals seqlen_kv (a
-/// top-left and a bottom-right causal mask coincide there), and the dense engine was measured
-/// faster on every shared shape of the ground truth. A pair is listed only once its order is
-/// measured.
-inline constexpr std::array<EngineOrderRule, 1> ENGINE_ORDER_RULES{{
+/// The first pair is a dense-attention engine and the paged unified-attention 2D engine of the
+/// same arch that accept some of the same graphs; the preferred engine comes first. On gfx942
+/// both accept a dense BSHD SDPA graph of head size 64 or 128 whenever seqlen_q equals
+/// seqlen_kv (a top-left and a bottom-right causal mask coincide there), and the dense engine
+/// was measured faster on every shared shape of the ground truth. A pair of shipped engines is
+/// listed only once its order is measured.
+///
+/// The other pairs place each jitkc engine after every shipped engine it overlaps: a jitkc
+/// engine ranks after them until measurements justify otherwise. Rules sharing an `other`
+/// compose, since a rule only reorders the engines from its `other`'s slot onward. A rule whose
+/// engines are not both in the list does nothing, so these are inert in a build without jitkc.
+inline constexpr std::array<EngineOrderRule, 5> ENGINE_ORDER_RULES{{
     {GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
+    {"HIP_MLOPS_ENGINE", "jitkc:rmsnorm"},
+    {"hipkernel:flydsl_rmsnorm", "jitkc:rmsnorm"},
+    {"hipkernel:Gfx950ConvFwdAot", "jitkc:conv_fwd_dw_rowtile"},
+    {"hipkernel:flydsl_sdpa_cdna", "jitkc:flydsl_sdpa_cdna"},
 }};
 
 /// @see packs/Gfx1151WmmaAttentionNative.cpp, which serves both engines

@@ -3,7 +3,8 @@
 
 #pragma once
 
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) \
+    && (defined(HIPDNN_ENGINE_FLYDSL) || defined(HIPDNN_ENGINE_JITKC))
 
 #include <cstddef>
 #include <cstdint>

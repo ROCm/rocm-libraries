@@ -222,6 +222,19 @@ endblock()
 # definition must reach this object library, not only the static library tests link.
 target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENABLE_KERNEL_INGESTOR=1)
 
+if(HIPKERNELPROVIDER_ENABLE_JITKC)
+    # jitkc: kernels shipped prebuilt or compiled at plan build from descriptor + kernel files.
+    target_sources(hip_kernel_provider_impl PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/JitkcKernelCode.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/JitkcRmsNormNative.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/JitkcConvNative.cpp)
+    target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_JITKC=1)
+    target_link_libraries(hip_kernel_provider_impl PUBLIC jitkc_client)
+    # JIT compiles always run in jitkc-worker, found beside the plugin; without it a compile fails
+    # ("JIT unavailable") and the engine declines. The client links no LLVM.
+    add_dependencies(hip_kernel_provider_impl jitkc-worker)
+endif()
+
 # The FlyDSL pack rides its own gate on top of the ingestor's: the ACTIVE variable, not
 # the option (see its definition in the provider's CMakeLists.txt). It holds whenever the
 # production root has FlyDSL content, not only when this build packs objects for one of
@@ -235,7 +248,6 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaRdnaNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaRdnaDecodeNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaAiwNative.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaDualwaveNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaDecodeNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaDropoutMaskNative.cpp
@@ -244,4 +256,15 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaBwdSplitNative.cpp
     )
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_FLYDSL=1)
+endif()
+
+# The FlyDSL CDNA SDPA pack serves hipkernel:flydsl_sdpa_cdna (FlyDSL's objects) and
+# jitkc:flydsl_sdpa_cdna (jitkc's port, same symbols and dispatch), so it is compiled when
+# either engine is. HIPDNN_ENGINE_FLYDSL implies HIPDNN_PACK_FLYDSL_SDPA_CDNA, so the other
+# FlyDSL packs, which include its headers, still compile.
+if(HIPKERNELPROVIDER_FLYDSL_ACTIVE OR HIPKERNELPROVIDER_ENABLE_JITKC)
+    target_sources(hip_kernel_provider_impl PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaNative.cpp
+    )
+    target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_PACK_FLYDSL_SDPA_CDNA=1)
 endif()

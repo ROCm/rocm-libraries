@@ -62,6 +62,17 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
 )
 
+# The jitkc adapter: its host cases read the rmsnorm descriptor from the jitkc source tree
+# (and skip when that tree is not beside the binary); its device cases read the AOT rmsnorm
+# objects the production pack staged for the local arch.
+if(HIPKERNELPROVIDER_ENABLE_JITKC)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcPrebuilt.cpp
+    )
+    target_compile_definitions(hip_kernel_provider_tests PRIVATE
+        HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels")
+endif()
+
 # The gfx942 unified 3D host tests check the engine's C++ restatements of rocKE rules
 # (admission, split rule, kernel arguments) against tables rocKE itself
 # answers. Each table is generated here, in the build tree, from the rocKE source tree and

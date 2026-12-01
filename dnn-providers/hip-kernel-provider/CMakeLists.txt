@@ -47,6 +47,8 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake
 
 option(HIPKERNELPROVIDER_ENABLE_TESTS "Build tests" ON)
 option(HIPKERNELPROVIDER_ENABLE_ROCKE "Build rocKE engine and smoke tests" OFF)
+option(HIPKERNELPROVIDER_ENABLE_JITKC "Build the jitkc kernel compiler and its engines, AOT catalogs included (needs the kernel ingestor)" OFF)
+option(HIPKERNELPROVIDER_JITKC_TESTS "Build jitkc's own tests (with HIPKERNELPROVIDER_ENABLE_JITKC); GPU tests run on JITKC_TEST_TARGET" OFF)
 option(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS "Fail configure, instead of warning, when a DVC-stored rocKE or FlyDSL descriptor is not pulled" OFF)
 # A TheRock build compiles the committed serialization headers by default.
 if(DEFINED THEROCK_SUBPROJECT_TARGET)
@@ -549,6 +551,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     set(HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionDense_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950ConvFwdAot_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/GRAPH_CAPTURE_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_JITKC_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/jitkc_test_categories_integration.yaml")
     set(ROCKE_ENGINE_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/ROCKE_ENGINE_test_categories_external.yaml")
     set(HKP_PACK_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/HKP_PACK_test_categories_external.yaml")
     set(HIPKERNELPROVIDER_CTEST_INSTALL_FILE "")
@@ -565,6 +568,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
        AND EXISTS "${HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+       AND EXISTS "${HIPKERNELPROVIDER_JITKC_INTEGRATION_CATEGORIES_YAML}"
        AND EXISTS "${ROCKE_ENGINE_CTEST_CATEGORIES_YAML}"
        AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
         include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
@@ -737,6 +741,10 @@ endforeach()
 set(HIPKERNELPROVIDER_FLYDSL_ACTIVE FALSE CACHE INTERNAL
     "The FlyDSL engines and tests are compiled (the production root has FlyDSL content)")
 
+if(HIPKERNELPROVIDER_ENABLE_JITKC AND NOT HIPDNN_ENABLE_KERNEL_INGESTOR)
+    message(FATAL_ERROR "HIPKERNELPROVIDER_ENABLE_JITKC needs HIPDNN_ENABLE_KERNEL_INGESTOR=ON")
+endif()
+
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(NOT TARGET rocm::rocm_kpack)
         find_package(rocm-kpack CONFIG REQUIRED)
@@ -751,6 +759,41 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     list(APPEND CMAKE_MODULE_PATH
          "${CMAKE_CURRENT_SOURCE_DIR}/descriptor-packaging/cmake")
     include(HkpPackaging)
+
+    # jitkc precedes descriptor-packaging: hkp_add_jitkc_aot() compiles the jitkc engines'
+    # AOT catalogs and names them to the product pack (HKP_PRODUCT_EXTRA_ROOTS), which
+    # hkp_add_packaging() reads.
+    if(HIPKERNELPROVIDER_ENABLE_JITKC)
+        set(JITKC_BUILD_TESTS ${HIPKERNELPROVIDER_JITKC_TESTS} CACHE BOOL "" FORCE)
+        # jitkc's GPU tests compile for and run on one target: by default the first concrete
+        # arch this build targets, when jitkc compiles for it, and otherwise jitkc's own
+        # default. The cache entry must exist before jitkc configures its tests, so the
+        # target list is read from jitkc's CMake module (which only defines functions and
+        # JITKC_TARGETS) rather than from the subproject.
+        if(NOT DEFINED CACHE{JITKC_TEST_TARGET})
+            include("${CMAKE_CURRENT_SOURCE_DIR}/jitkc/cmake/Jitkc.cmake")
+            hkp_selected_arches(_hkp_jitkc_arches _hkp_jitkc_arches_source)
+            if(_hkp_jitkc_arches)
+                list(GET _hkp_jitkc_arches 0 _hkp_jitkc_test_target)
+                if(_hkp_jitkc_test_target IN_LIST JITKC_TARGETS)
+                    set(JITKC_TEST_TARGET "${_hkp_jitkc_test_target}" CACHE STRING
+                        "GPU target the gpu-labelled tests compile for and run on")
+                else()
+                    message(STATUS
+                        "jitkc: ${_hkp_jitkc_test_target} (first of ${_hkp_jitkc_arches_source}) "
+                        "is not a jitkc target; its GPU tests use jitkc's default "
+                        "JITKC_TEST_TARGET")
+                endif()
+            endif()
+        endif()
+        # SYSTEM, as hipDNN marks its other dependencies' targets: jitkc is a separate
+        # component whose C API follows C naming (jitkc_*), so the provider's warnings and
+        # clang-tidy checks stop at its headers.
+        add_subdirectory(jitkc SYSTEM)
+        include(HkpJitkcAot)
+        hkp_add_jitkc_aot()
+    endif()
+
     add_subdirectory(descriptor-packaging)
 
     # FlyDSL's pre-built objects are a bundle of the production descriptor root,
@@ -767,6 +810,18 @@ elseif(HIPKERNELPROVIDER_ENABLE_FLYDSL)
 endif()
 
 add_subdirectory(src)
+
+if(HIPKERNELPROVIDER_ENABLE_JITKC)
+    # The plugin is built from $<TARGET_OBJECTS:hip_kernel_provider_impl>, which carries no
+    # link dependencies, so the jitkc client is linked onto the plugin itself. The client
+    # links no LLVM: every JIT compile runs in jitkc-worker, found next to the plugin (FOUNDATION §4.2).
+    target_link_libraries(hip_kernel_provider PRIVATE jitkc_client)
+    add_dependencies(hip_kernel_provider jitkc-worker)
+    set_target_properties(jitkc-worker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}")
+    install(TARGETS jitkc-worker RUNTIME DESTINATION ${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR})
+    # The worker finds libLLVM / comgr from the plugin directory too (RUNPATH, $ORIGIN-relative + the SDK's).
+    jitkc_set_install_rpath(jitkc-worker "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}")
+endif()
 
 # ============================================================================
 # Code Coverage

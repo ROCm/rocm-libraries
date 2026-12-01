@@ -1880,14 +1880,52 @@ TEST(TestDenseAttentionOrder, Gfx942DenseComesBeforeUnified2D)
     EXPECT_LT(position(ids, dense), position(ids, unified));
 }
 
+// The jitkc tests below spell every engine name as a literal, so a constant or table edit
+// cannot make them pass: each jitkc engine is listed after the shipped engines it overlaps.
+TEST(TestDenseAttentionOrder, JitkcRmsNormComesAfterHipMlopsAndFlydsl)
+{
+    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:rmsnorm");
+    const auto mlops = hipdnn_data_sdk::utilities::engineNameToId("HIP_MLOPS_ENGINE");
+    const auto flydsl = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:flydsl_rmsnorm");
+    std::vector<int64_t> ids{jitkc, 0x41, flydsl, 0x42, mlops};
+    applyEngineOrderRules(ids);
+    EXPECT_LT(position(ids, mlops), position(ids, jitkc));
+    EXPECT_LT(position(ids, flydsl), position(ids, jitkc));
+}
+
+TEST(TestDenseAttentionOrder, JitkcConvDwComesAfterGfx950ConvFwdAot)
+{
+    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:conv_fwd_dw_rowtile");
+    const auto aot = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:Gfx950ConvFwdAot");
+    std::vector<int64_t> ids{0x41, jitkc, 0x42, aot};
+    applyEngineOrderRules(ids);
+    EXPECT_LT(position(ids, aot), position(ids, jitkc));
+}
+
+TEST(TestDenseAttentionOrder, JitkcFlydslSdpaCdnaComesAfterPrebuilt)
+{
+    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:flydsl_sdpa_cdna");
+    const auto prebuilt = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:flydsl_sdpa_cdna");
+    std::vector<int64_t> ids{jitkc, 0x41, prebuilt};
+    applyEngineOrderRules(ids);
+    EXPECT_LT(position(ids, prebuilt), position(ids, jitkc));
+}
+
 TEST(TestDenseAttentionOrder, AppliesEveryRuleToOneList)
 {
-    // Every pair listed the wrong way round, a bystander between the pairs.
+    // Every pair listed the wrong way round, a bystander after the pairs. Rules may share an
+    // engine, which is listed once, where it first appears.
     std::vector<int64_t> ids;
+    const auto add = [&ids](int64_t id) {
+        if(std::find(ids.begin(), ids.end(), id) == ids.end())
+        {
+            ids.push_back(id);
+        }
+    };
     for(const auto& rule : ENGINE_ORDER_RULES)
     {
-        ids.push_back(otherId(rule));
-        ids.push_back(preferredId(rule));
+        add(otherId(rule));
+        add(preferredId(rule));
     }
     ids.push_back(0x41);
     applyEngineOrderRules(ids);
