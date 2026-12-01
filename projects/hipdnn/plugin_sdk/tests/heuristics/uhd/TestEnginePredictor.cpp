@@ -82,7 +82,9 @@ protected:
                 {"trained_against",
                  {{"ued", {{"id", "20112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
                   {"kmd", {{"id", "30112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
-                  {"umd", nlohmann::json::array()}}}};
+                  {"umd", nlohmann::json::array()},
+                  {"feature_semantics_revision",
+                   hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}}}};
     }
 
     UhdConfig config(const nlohmann::json& doc) const
@@ -418,21 +420,28 @@ TEST_F(TestEnginePredictor, AnMlpModelEstimatesTheMetricItsArtifactNames)
 }
 
 /// Same names and features_hash, different meaning, so UNAVAILABLE naming both revisions.
-/// A document recording no revision is revision 1.
+/// A document recording no revision is revision 1, and an older revision is refused like a
+/// newer one.
 TEST_F(TestEnginePredictor, AModelTrainedOnOtherFeatureSemanticsIsUnavailable)
 {
     using hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION;
-    auto current = document();
-    current["trained_against"]["feature_semantics_revision"] = FEATURE_SEMANTICS_REVISION;
+    const auto current = document();
+    ASSERT_EQ(current.at("trained_against").at("feature_semantics_revision"),
+              FEATURE_SEMANTICS_REVISION);
     ASSERT_EQ(predict(config(current)).status, PredictionStatus::AVAILABLE);
 
-    ASSERT_FALSE(document().at("trained_against").contains("feature_semantics_revision"));
+    auto unrecorded = document();
+    unrecorded["trained_against"].erase("feature_semantics_revision");
     auto one = document();
     one["trained_against"]["feature_semantics_revision"] = 1;
-    const auto absent = predict(config(document()));
+    const auto absent = predict(config(unrecorded));
     const auto recordedOne = predict(config(one));
     EXPECT_EQ(absent.status, recordedOne.status);
     EXPECT_EQ(absent.reason, recordedOne.reason);
+    if(FEATURE_SEMANTICS_REVISION > 1)
+    {
+        EXPECT_EQ(absent.status, PredictionStatus::UNAVAILABLE) << absent.reason;
+    }
 
     const auto newer = FEATURE_SEMANTICS_REVISION + 1;
     auto stale = document();
