@@ -25,7 +25,7 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
    |---|---|---|---|
    | Core C++ or CMake, `projects/hipdnn/**` | hipdnn-superbuild (the same path on Linux and Windows) | hipdnn-superbuild-test, component `hipdnn` | Its `--filter` input; `ctest -R <regex>` or `-L <label>` where the component's tree registers CTest |
    | Provider or integration tests, `dnn-providers/**` | hipdnn-superbuild | hipdnn-superbuild-test | Its component, scope and `--filter` inputs |
-   | Python bindings or wheel, `projects/hipdnn/python/**` | Superbuild with the bindings, then the wheel (`projects/hipdnn/python/README.md` § "Testing the Wheel") | pytest on `projects/hipdnn/python/frontend_wheel_package/tests` | `-k <expr>` or node ids; `-m "not gpu"` on the host |
+   | Python bindings or wheel, `bindings/python/hipdnn-frontend/**` | Superbuild with the bindings, then the wheel (`bindings/python/hipdnn-frontend/README.md` § "Testing the Wheel") | pytest on `bindings/python/hipdnn-frontend/tests` | `-k <expr>` or node ids; `-m "not gpu"` on the host |
    | Other Python tooling with a `tests/` dir | None | That pytest suite (e.g. `projects/hipdnn/tools/DescriptorGenerator/tests`) | `-k`, node ids; markers from `pytest.ini`, `pyproject.toml` or `conftest.py` |
    | AI skills, `projects/hipdnn/tools/ai/**` | None | `python3 projects/hipdnn/tools/ai/validate-skills.py`; pytest on `projects/hipdnn/tools/ai/tests` | Whole suite |
    | Docs | Doxygen (`projects/hipdnn/Doxyfile`) for frontend API docs; Sphinx (`projects/hipdnn/docs/user-guides/conf.py`) for the user guide | Relative links and anchors in changed Markdown resolve | Changed files |

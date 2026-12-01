@@ -127,7 +127,7 @@ To check out less, use a sparse-checkout. For the **superbuild**:
 git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-libraries.git
 cd rocm-libraries
 git sparse-checkout init --cone
-git sparse-checkout set projects/hipdnn dnn-providers cmake shared
+git sparse-checkout set projects/hipdnn dnn-providers bindings/python/hipdnn-frontend cmake shared
 git checkout develop # or the branch you are starting from
 ```
 
@@ -644,7 +644,7 @@ endif()
 | Component | Directory | Key Target | External Dependencies |
 |-----------|-----------|------------|-----------------------|
 | hipdnn | `projects/hipdnn/` | `hipdnn_backend` | ROCm/HIP |
-| hipdnn-python | `projects/hipdnn/python/frontend_bindings/` | `hipdnn_frontend_bindings` | Python 3.12+, nanobind |
+| hipdnn-python | `bindings/python/hipdnn-frontend/` | `hipdnn_frontend_bindings` | Python 3.12+, nanobind |
 | hipdnn-integration-tests | `dnn-providers/integration-tests/` | `hipdnn_integration_tests` | Provider plugins at test runtime |
 | miopen-provider | `dnn-providers/miopen-provider/` | `miopen_plugin` | MIOpen |
 | hipblaslt-provider | `dnn-providers/hipblaslt-provider/` | `hipblaslt_plugin` | hipBLASLt |

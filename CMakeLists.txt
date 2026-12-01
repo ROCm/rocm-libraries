@@ -230,8 +230,8 @@ endif()
 
 if("hipdnn-python" IN_LIST ROCM_LIBS_ENABLE_COMPONENTS)
     add_subdirectory_with_message(
-        COMPONENT frontend_bindings
-        PREFIX_PATH projects/hipdnn/python
+        COMPONENT hipdnn-frontend
+        PREFIX_PATH bindings/python
         EXPECT_TARGET hipdnn_frontend_bindings
     )
 endif()
