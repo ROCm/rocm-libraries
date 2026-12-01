@@ -12,16 +12,16 @@ test_categories:
   quick:
     description: "Model runner quick increments"
     test_patterns:
-      - "hipdnn_model_runner_.+_quick"
+      - "hipdnn_model_runner_.+_quick$"
   standard:
     description: "Model runner standard increments"
     test_patterns:
-      - "hipdnn_model_runner_.+_standard"
+      - "hipdnn_model_runner_.+_standard$"
   comprehensive:
     description: "Model runner comprehensive increments"
     test_patterns:
-      - "hipdnn_model_runner_.+_comprehensive"
+      - "hipdnn_model_runner_.+_comprehensive$"
   full:
     description: "Model runner full increments"
     test_patterns:
-      - "hipdnn_model_runner_.+_full"
+      - "hipdnn_model_runner_.+_full$"
