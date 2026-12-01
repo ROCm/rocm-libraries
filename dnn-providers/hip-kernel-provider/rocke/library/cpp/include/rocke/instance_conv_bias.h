@@ -4,15 +4,19 @@
  * instance_conv_bias.h -- per-output-channel bias of the convolution forward
  * kernels, C++ twin of the library's kernels/conv/conv_bias.py.
  *
- *   y[n, (d,) h, w, g*kpg + k] = round(acc_fp32 + float(bias[g*kpg + k]))
+ *   y[n, (d,) h, w, g*kpg + k] = round(clamp(acc_fp32 + float(bias[g*kpg + k]),
+ *                                            Act_lo, Act_hi))
  *
- * One rounding: the bias is added to the fp32 accumulators before any scalar
- * accumulator epilogue and before the conversion to the output dtype. The
- * bias vector has K entries in the output dtype and arrives as the trailing
- * Bias / Bias_bytes kernarg pair (conv_abi), read through a buffer resource
- * sized by Bias_bytes (a channel past the end reads 0).
+ * One rounding: the bias is added to the fp32 accumulators and the sum clamped
+ * to [Act_lo, Act_hi] (maxnum / minnum) before any scalar accumulator epilogue
+ * and before the conversion to the output dtype. The bias vector has K entries
+ * in the output dtype and arrives with the trailing Bias / Bias_bytes / Act_lo
+ * / Act_hi kernargs (conv_abi), read through a buffer resource sized by
+ * Bias_bytes (a channel past the end reads 0; Bias_bytes = 0 is no bias).
  *
  *   rocke_conv_bias_declare_params()      <->  declare_conv_bias_params()
+ *   rocke_conv_bias_act()                 <->  conv_bias_act()
+ *   rocke_conv_bias_add()                 <->  add_conv_bias()
  *   rocke_conv_bias_rsrc()                <->  conv_bias_rsrc()
  *   rocke_conv_bias_load_f32()            <->  load_conv_bias_f32()
  *   rocke_conv_bias_load_vec_f32()        <->  load_conv_bias_vec_f32()
@@ -38,11 +42,20 @@ extern "C" {
 #define ROCKE_CONV_BIAS_MAX_NI 64
 
 /* Declare the Bias pointer (elem = the output dtype; noalias, readonly, align
- * 16) and its Bias_bytes size. Call after every other kernarg. */
+ * 16), its Bias_bytes size and the Act_lo / Act_hi f32 clamp bounds. Call
+ * after every other kernarg. rocke_conv_bias_act finds the bounds by name. */
 void rocke_conv_bias_declare_params(rocke_ir_builder_t* b,
                                     const rocke_type_t* elem,
                                     rocke_value_t** bias,
                                     rocke_value_t** bias_bytes);
+
+/* min(max(v, Act_lo), Act_hi) for an f32 scalar or each slot of an f32
+ * vector (extract, clamp, repack). */
+rocke_value_t* rocke_conv_bias_act(rocke_ir_builder_t* b, rocke_value_t* v);
+
+/* acc + bias (f32 scalars or vectors of one type), then rocke_conv_bias_act:
+ * every site that adds the bias goes through here. */
+rocke_value_t* rocke_conv_bias_add(rocke_ir_builder_t* b, rocke_value_t* acc, rocke_value_t* bias);
 
 /* The buffer resource the bias is read through. */
 rocke_value_t*
@@ -74,7 +87,8 @@ rocke_value_t* rocke_conv_bias_load_run_f32(rocke_ir_builder_t* b,
                                             const rocke_type_t* elem,
                                             rocke_value_t* c0);
 
-/* out[mi*mfmas_n + ni] = accs[mi*mfmas_n + ni] + splat(bias_per_ni[ni]).
+/* out[mi*mfmas_n + ni] = rocke_conv_bias_add(accs[mi*mfmas_n + ni],
+ * splat(bias_per_ni[ni])).
  * Valid when every slot of a lane's fragment lies in one output column (all
  * MFMA / WMMA fp32 accumulator layouts the conv kernels use). */
 void rocke_conv_bias_add_to_accs(rocke_ir_builder_t* b,

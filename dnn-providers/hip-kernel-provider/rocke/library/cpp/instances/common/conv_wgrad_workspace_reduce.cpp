@@ -248,7 +248,7 @@ static void wr_add_bias(
             k = rocke_b_add(b, c_n, c_i);
         }
         rocke_value_t* bv = rocke_conv_bias_load_f32(b, bias->rsrc, k, bias->elem, bias->c0);
-        tot[i] = rocke_b_fadd(b, tot[i], bv);
+        tot[i] = rocke_conv_bias_add(b, tot[i], bv);
     }
 }
 
@@ -757,6 +757,8 @@ rocke_status_t rocke_wgrad_reduce_signature(rocke_arena_t* arena,
     {
         rocke_signature_builder_ptr(&sb, "Bias", dtype_d, NULL);
         rocke_signature_builder_scalar(&sb, "Bias_bytes", "i32");
+        rocke_signature_builder_scalar(&sb, "Act_lo", "f32");
+        rocke_signature_builder_scalar(&sb, "Act_hi", "f32");
     }
     return rocke_signature_builder_build(&sb, out_items, out_count);
 }

@@ -1387,7 +1387,7 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
             continue;
         const int slot = hi_local % KH;
         pend_val = rocke_dconv_trunc_f32(
-            b, bf16, bias_v == NULL ? acc[slot] : rocke_b_fadd(b, acc[slot], bias_v));
+            b, bf16, bias_v == NULL ? acc[slot] : rocke_conv_bias_add(b, acc[slot], bias_v));
         pend_row = dx_row_part(hi_local);
         have_out = true;
         acc[slot] = zero_acc;

@@ -90,6 +90,7 @@ from rocke.core.ir import (
 from kernels.common._conv_layouts import ConvKOuterFragmentReader
 from kernels.common.conv_abi import conv_direct_arg_names
 from kernels.conv.conv_bias import (
+    add_conv_bias,
     conv_bias_rsrc,
     load_conv_bias_f32,
     load_conv_bias_run_f32,
@@ -1649,7 +1650,7 @@ def build_direct_conv_16c(
                 flat = _acc_index(qt, P_FLUSH)
                 acc_to_flush = accs_flat[flat]
                 if bias_acc is not None:
-                    acc_to_flush = b.fadd(acc_to_flush, bias_acc)
+                    acc_to_flush = add_conv_bias(b, acc_to_flush, bias_acc)
                 out_q = b.add(b.add(q_tile_start, b.const_i32(qt * 16)), q_in_lane)
                 store_ok = b.land(row_ok, b.cmp_lt(out_q, c_W))
                 k_val = b.add(b.mul(g, c_kpg), b.mul(c4, b.const_i32(4)))
@@ -2505,7 +2506,7 @@ def build_direct_conv_4c(spec: DirectConv4cSpec, *, arch: str = "gfx950") -> Ker
                 flat = _acc_index(qt, P_FLUSH)
                 acc = accs_flat[flat]
                 if bias_acc is not None:
-                    acc = b.fadd(acc, bias_acc)
+                    acc = add_conv_bias(b, acc, bias_acc)
                 q_base = b.add(q_tile_start, b.const_i32(qt * 4))
                 out_q = b.add(q_base, lane_q)
                 store_ok = b.land(row_ok, b.cmp_lt(out_q, c_W))
@@ -3034,7 +3035,7 @@ def build_direct_conv_8c(spec: DirectConv8cSpec, arch: str = "gfx950") -> Kernel
                 flat = _acc_index(qt, P_FLUSH)
                 acc_to_flush = accs_flat[flat]
                 if bias_acc is not None:
-                    acc_to_flush = b.fadd(acc_to_flush, bias_acc)
+                    acc_to_flush = add_conv_bias(b, acc_to_flush, bias_acc)
                 out_q = b.add(b.add(q_tile_start, b.const_i32(qt * 16)), q_in_lane)
                 out_q_valid = b.cmp_lt(out_q, c_W)
                 # C output layout for mfma_f32_16x16x16_f16 (wave64):
@@ -3532,7 +3533,7 @@ def build_direct_conv_32c(spec: DirectConv32cSpec, arch: str = "gfx950") -> Kern
                 flat = _acc_index(qt, P_FLUSH)
                 acc_to_flush = accs_flat[flat]
                 if bias_acc is not None:
-                    acc_to_flush = b.fadd(acc_to_flush, bias_acc)
+                    acc_to_flush = add_conv_bias(b, acc_to_flush, bias_acc)
                 out_q = b.add(b.add(q_tile_start, b.const_i32(qt * 32)), q_in_lane)
                 store_ok = b.land(row_ok, b.cmp_lt(out_q, c_W))
 
@@ -5376,7 +5377,7 @@ def build_direct_conv(spec: "DirectConvSpec", arch: str = "gfx950") -> KernelDef
                     _so_idx = b.add(b.mul(_col, c_so_stride), _ch)
                     _so_acc = acc_tiles[qt][m][_so_slot]
                     if bias_m is not None:
-                        _so_acc = b.fadd(_so_acc, bias_m[m])
+                        _so_acc = add_conv_bias(b, _so_acc, bias_m[m])
                     _smem_store_elems(
                         b,
                         p.dtype,
@@ -5517,7 +5518,7 @@ def build_direct_conv(spec: "DirectConvSpec", arch: str = "gfx950") -> KernelDef
                             )
                             if bias_m is not None:
                                 # Once, on the reduced sum.
-                                partial = b.fadd(partial, bias_m[m])
+                                partial = add_conv_bias(b, partial, bias_m[m])
                             _store_from_f32(b, p.dtype, d_rsrc, safe_d, c0, partial, 4)
                         b.sync()  # allow red_lds reuse by next flush
                     else:
@@ -5525,7 +5526,7 @@ def build_direct_conv(spec: "DirectConvSpec", arch: str = "gfx950") -> KernelDef
                             store_ok, b.mul(d_base, c_half_bytes), oob_sentinel
                         )
                         if bias_m is not None:
-                            acc_to_flush = b.fadd(acc_to_flush, bias_m[m])
+                            acc_to_flush = add_conv_bias(b, acc_to_flush, bias_m[m])
                         _store_from_f32(b, p.dtype, d_rsrc, safe_d, c0, acc_to_flush, 4)
 
         for qt in range(q_subtiles):
@@ -12116,7 +12117,7 @@ def _build_dw_dgrad_win_toeplitz(
         if not 0 <= hi_local < ROWS or hi_local % S:
             continue
         slot = hi_local % KH
-        out_acc = acc[slot] if bias_v is None else b.fadd(acc[slot], bias_v)
+        out_acc = acc[slot] if bias_v is None else add_conv_bias(b, acc[slot], bias_v)
         pend_out = (_trunc_f32(b, p.dtype, out_acc), dx_row_part(hi_local))
         acc[slot] = zero_acc
     if pend_out is not None:
@@ -12511,7 +12512,7 @@ def build_direct_depthwise(
             d_off, _ = d_desc.offset(b, n=n, h=ho_row_j, w=out_q, k=ch)
             safe_d = b.select(store_ok, b.mul(d_off, c_half_bytes), oob_sentinel)
             if bias_f32 is not None:
-                acc_val = b.fadd(acc_val, bias_f32)
+                acc_val = add_conv_bias(b, acc_val, bias_f32)
             _scalar_store(b, p.dtype, d_rsrc, safe_d, c0, acc_val)
 
         for w_out in range(BLOCK_W):
@@ -12768,7 +12769,9 @@ def _build_direct_depthwise_packed(spec: "DirectDepthwiseSpec", arch: str) -> Ke
             d_safe = b.select(ok, b.mul(d_off, c_half), oob_sentinel)
             out_pairs = slots[P_FLUSH_j * BLOCK_W + w_out]
             if bias_pairs is not None:
-                out_pairs = [b.fadd(v, bv) for v, bv in zip(out_pairs, bias_pairs)]
+                out_pairs = [
+                    add_conv_bias(b, v, bv) for v, bv in zip(out_pairs, bias_pairs)
+                ]
             store(d_rsrc, d_safe, out_pairs)
             slots[P_FLUSH_j * BLOCK_W + w_out] = [zero2] * NP
 
@@ -13317,7 +13320,7 @@ def build_direct_depthwise_tiled(
             safe_d = b.select(ok, b.mul(d_off, c_half), oob_sentinel)
             acc = accs[t * BW + w_out]
             if bias_f32 is not None:
-                acc = b.fadd(acc, bias_f32)
+                acc = add_conv_bias(b, acc, bias_f32)
             _scalar_store(b, p.dtype, d_rsrc, safe_d, c0, acc)
 
     return b.kernel
@@ -13494,7 +13497,9 @@ def _build_direct_depthwise_tiled_packed(
             d_safe = b.select(ok, b.mul(d_off, c_half), oob_sentinel)
             out_pairs = accs[base : base + NP]
             if bias_pairs is not None:
-                out_pairs = [b.fadd(v, bv) for v, bv in zip(out_pairs, bias_pairs)]
+                out_pairs = [
+                    add_conv_bias(b, v, bv) for v, bv in zip(out_pairs, bias_pairs)
+                ]
             store(d_rsrc, d_safe, out_pairs)
 
     return b.kernel
@@ -14021,7 +14026,7 @@ def build_direct_depthwise_col(
             d_off, _ = d_desc.offset(b, n=n, h=out_h, w=out_q, k=ch)
             acc_val = final_accs[h_out * BLOCK_W + w_out]
             if bias_f32 is not None:
-                acc_val = b.fadd(acc_val, bias_f32)
+                acc_val = add_conv_bias(b, acc_val, bias_f32)
             store_elem(d_rsrc, addr(d_off, store_ok), acc_val)
 
     return b.kernel
@@ -14340,7 +14345,7 @@ def build_direct_depthwise_spatial(
             d_off, _ = d_desc.offset(b, n=n, h=ho_row_j, w=q_out, k=ch)
             safe_d = b.select(store_ok, b.mul(d_off, c_half_bytes), oob_sentinel)
             if bias_f32 is not None:
-                acc_val = b.fadd(acc_val, bias_f32)
+                acc_val = add_conv_bias(b, acc_val, bias_f32)
             _scalar_store(b, p.dtype, d_rsrc, safe_d, c0, acc_val)
 
             new_accs[P_FLUSH_j] = zero_f32  # unconditional static reset

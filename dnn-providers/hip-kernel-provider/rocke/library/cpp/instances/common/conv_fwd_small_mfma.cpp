@@ -833,7 +833,7 @@ void sc_compute_store(sc_ctx& c, const sc_geom& g)
                  * before the store's offset. */
                 rocke_value_t* acc = accs[m * c.TN + tn];
                 if(!c.bias_m.empty())
-                    acc = rocke_b_fadd(b, acc, c.bias_m[(size_t)m]);
+                    acc = rocke_conv_bias_add(b, acc, c.bias_m[(size_t)m]);
                 rocke_value_t* off = rocke_b_add(b, px_off, k);
                 rocke_value_t* val = rocke_dconv_trunc_f32(b, c.bf16, acc);
                 rocke_b_global_store_vN(b, params->D, off, val, 4, 8);
@@ -1472,7 +1472,7 @@ rocke_kernel_def_t*
                     acc = (acc == NULL) ? v : rocke_b_fadd(b, acc, v);
                 }
             if(!bias_k.empty())
-                acc = rocke_b_fadd(b, acc, bias_k[(size_t)k]);
+                acc = rocke_conv_bias_add(b, acc, bias_k[(size_t)k]);
             sums[k] = acc;
         }
         rocke_value_t* y_off = nhw_off(

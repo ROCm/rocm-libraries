@@ -89,6 +89,7 @@ from rocke.helpers.transforms import (
 from kernels.conv.conv_m_band import emit_m_band_order
 from kernels.common.conv_abi import conv_fwd_problem_block
 from kernels.conv.conv_bias import (
+    add_conv_bias,
     add_conv_bias_to_accs,
     apply_implicit_gemm_conv_bias,
     conv_bias_rsrc,
@@ -8404,7 +8405,8 @@ def _emit_cluster_fold(
                 tot = [b.fadd(x, y) for x, y in zip(tot, pp)]
             if bias is not None:
                 tot = [
-                    b.fadd(
+                    add_conv_bias(
+                        b,
                         x,
                         load_conv_bias_f32(
                             b,

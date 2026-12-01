@@ -558,7 +558,7 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
             safe_d = rocke_b_select(
                 bld, store_ok, rocke_b_mul(bld, d_off, c_half_bytes), oob_sentinel);
             if(bias_f32 != NULL)
-                acc_val = rocke_b_fadd(bld, acc_val, bias_f32);
+                acc_val = rocke_conv_bias_add(bld, acc_val, bias_f32);
             rocke_dconv_scalar_store(bld, dtype, d_rsrc, safe_d, c0, acc_val);
 
             /* Unconditional static reset */

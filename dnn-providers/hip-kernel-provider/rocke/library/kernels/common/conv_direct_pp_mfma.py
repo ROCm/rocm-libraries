@@ -55,7 +55,7 @@ from rocke.core.arch import ArchTarget
 from rocke.core.ir import F32, I64, IRBuilder, KernelDef, Value, VectorType
 from rocke.helpers.spec import ceil_div
 
-from kernels.conv.conv_bias import conv_bias_rsrc, load_conv_bias_vec_f32
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_rsrc, load_conv_bias_vec_f32
 from kernels.common.conv_direct_grouped import (
     I32_MAX,
     DirectConvProblem,
@@ -638,7 +638,7 @@ def emit_pp_mfma(spec: PpMfmaSpec, weights: PpWeights) -> KernelDef:
             voff = b.select(ok, b.mul(b.add(pix, k), c2), oob)
             acc = accs[kf * 8 + jb]
             if bias_kf is not None:
-                acc = b.fadd(acc, bias_kf[kf])
+                acc = add_conv_bias(b, acc, bias_kf[kf])
             val = _trunc_f32(b, dtype, acc)
             _buf_store_vN(b, dtype, d_rsrc, voff, c0, val, 2)
     return b.kernel

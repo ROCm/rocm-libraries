@@ -1573,7 +1573,7 @@ rocke_kernel_def_t* rocke_build_direct_conv(rocke_ir_builder_t* b,
                     }
                     rocke_value_t* so_acc = DCONV_GEN_ACC(qt, m, so_slot);
                     if(bias_m != NULL)
-                        so_acc = rocke_b_fadd(b, so_acc, bias_m[m]);
+                        so_acc = rocke_conv_bias_add(b, so_acc, bias_m[m]);
                     rocke_value_t* h = rocke_dconv_acc_to_storage(b, ctx->dtype, so_acc);
                     rocke_dconv_smem_store_elems(b, ctx->dtype, so_buf, c0, so_idx, h, 4);
                 }
@@ -1745,7 +1745,7 @@ rocke_kernel_def_t* rocke_build_direct_conv(rocke_ir_builder_t* b,
                                 rocke_value_t* safe_d
                                     = rocke_b_select(b, store_ok, off_bytes, oob_sentinel);
                                 if(bias_m != NULL) /* once, on the reduced sum */
-                                    partial = rocke_b_fadd(b, partial, bias_m[m]);
+                                    partial = rocke_conv_bias_add(b, partial, bias_m[m]);
                                 rocke_dconv_store_from_f32(
                                     b, ctx->dtype, d_rsrc, safe_d, c0, partial, 4);
                             }
@@ -1758,7 +1758,7 @@ rocke_kernel_def_t* rocke_build_direct_conv(rocke_ir_builder_t* b,
                             rocke_value_t* safe_d
                                 = rocke_b_select(b, store_ok, off_bytes, oob_sentinel);
                             if(bias_m != NULL)
-                                acc_to_flush = rocke_b_fadd(b, acc_to_flush, bias_m[m]);
+                                acc_to_flush = rocke_conv_bias_add(b, acc_to_flush, bias_m[m]);
                             rocke_dconv_store_from_f32(
                                 b, ctx->dtype, d_rsrc, safe_d, c0, acc_to_flush, 4);
                         }

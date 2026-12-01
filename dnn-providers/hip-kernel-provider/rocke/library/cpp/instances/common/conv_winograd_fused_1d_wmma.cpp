@@ -24,6 +24,7 @@
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_from_gfx, op_for_shape */
+#include "rocke/instance_conv_bias.h" /* rocke_conv_bias_add */
 #include "rocke/instance_conv_winograd_internal.h" /* toom_cook, load_raw, raw_to_f32 */
 #include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
 #include "rocke/lower_llvm.h"
@@ -932,7 +933,7 @@ void do_out(Ctx& c, const Dec& dc)
             }
             if(!bias.empty())
                 for(int ch = 0; ch < FW_VEC; ++ch)
-                    vals[ch] = rocke_b_fadd(b, vals[ch], bias[ch]);
+                    vals[ch] = rocke_conv_bias_add(b, vals[ch], bias[ch]);
             V* wo;
             {
                 V* x1 = mul(c, tile, ci(c, c.m));

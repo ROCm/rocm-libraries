@@ -27,6 +27,9 @@ import pytest
 
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 
+# The bias kernarg tail (conv_abi.conv_bias_arg_names), after every other arg.
+_TAIL = ["Bias", "Bias_bytes", "Act_lo", "Act_hi"]
+
 
 def _p2(**kw):
     from kernels.common._conv_implicit_gemm_common import ConvProblem
@@ -51,14 +54,11 @@ def test_fwd_k4_bias_tail_and_name():
     s = wf.WinogradFwdSpec(problem=_p2(), m=4, bias=True)
     plain = wf.WinogradFwdSpec(problem=_p2(), m=4)
     k = wf.build_winograd_output_transform(s)
-    assert _names(k) == _names(wf.build_winograd_output_transform(plain)) + [
-        "Bias",
-        "Bias_bytes",
-    ]
+    assert _names(k) == _names(wf.build_winograd_output_transform(plain)) + _TAIL
     assert k.name == plain.kernel_name("output") + "_cbias"
     sig = wf.output_transform_signature(s)
-    assert [a["name"] for a in sig[-2:]] == ["Bias", "Bias_bytes"]
-    assert sig[:-2] == wf.output_transform_signature(plain)
+    assert [a["name"] for a in sig[-4:]] == _TAIL
+    assert sig[:-4] == wf.output_transform_signature(plain)
     # K1 / K2 (and merges of them) do not change
     for stage, build in (
         ("filter", wf.build_winograd_filter_transform),
@@ -77,21 +77,21 @@ def test_rt_gen_fused_bias_tail_and_name():
 
     o = rt.RtOutputSpec(bias=True)
     k = rt.build_output(o)
-    assert _names(k)[-2:] == ["Bias", "Bias_bytes"]
+    assert _names(k)[-4:] == _TAIL
     assert k.name == rt.RtOutputSpec().kernel_name() + "_cbias"
     assert [a["name"] for a in rt.output_signature(o)] == _names(k)
 
     p = _p2(N=1, Hi=1, Wi=60, Y=1, X=7, pH=0, pW=3)
     g = gen.WinogradGenSpec(p, gen.WinoAxis(1, 1), gen.WinoAxis(4, 7), bias=True)
     kg = gen.build_output_transform(g)
-    assert _names(kg)[-2:] == ["Bias", "Bias_bytes"]
+    assert _names(kg)[-4:] == _TAIL
     assert kg.name.endswith("_cbias") and not g.kernel_name("input").endswith("cbias")
     assert [a["name"] for a in gen.output_transform_signature(g)] == _names(kg)
 
     pf = _p2(N=1, Hi=1, Wi=200, C=64, K=64, Y=1, X=11, pH=0, pW=5)
     f = fu.FusedWino1DSpec(problem=pf, ax=gen.WinoAxis(4, 11, 3), bias=True)
     assert f.kernel_name().endswith("_cbias")
-    assert [a["name"] for a in fu.fused_signature(f)][-2:] == ["Bias", "Bias_bytes"]
+    assert [a["name"] for a in fu.fused_signature(f)][-4:] == _TAIL
 
 
 def test_engine_bridge_forwards_bias():
@@ -126,7 +126,7 @@ def test_yx_bias_tail_and_name():
     plain, s = _yx(), _yx(bias=True)
     assert s.kernel_name() == plain.kernel_name() + "_cbias"
     k = cw.build_winograd_yx(s)
-    assert _names(k) == _names(cw.build_winograd_yx(plain)) + ["Bias", "Bias_bytes"]
+    assert _names(k) == _names(cw.build_winograd_yx(plain)) + _TAIL
 
 
 _F16 = dict(stage="lds16", op_dtype="f16")
@@ -170,14 +170,14 @@ def test_yx_stages_build_with_bias(extra):
     if s.ksplit > 1:
         assert "Bias" not in names
     else:
-        assert names[-2:] == ["Bias", "Bias_bytes"]
+        assert names[-4:] == _TAIL
 
 
 def test_ks_reduce_bias():
     from kernels.conv import conv_winograd3d as cw
 
     k = cw.build_ks_reduce(cw.KsReduceSpec(8 * 128, 2, 128, bias=True))
-    assert _names(k) == ["P", "Y", "Bias", "Bias_bytes"]
+    assert _names(k) == ["P", "Y"] + _TAIL
     assert k.name == "wino_ks_reduce_n1024_k2_K128_cbias"
     with pytest.raises(ValueError, match="bias needs K"):
         cw.build_ks_reduce(cw.KsReduceSpec(1000, 2, 12, bias=True))
@@ -247,9 +247,17 @@ def _peak_err(out, ref, floor=1.0):
     return float((out - ref).abs().max() / ref.abs().max().clamp(min=floor))
 
 
-def _k4_case(kind, io, op, prescale, problem, tile):
+# (Act_lo, Act_hi) clamps of the biased fp32 sum.
+_IDENT = (float("-inf"), float("inf"))
+_RELU = (0.0, float("inf"))
+_RELU6 = (0.0, 6.0)
+_CLAMP = (-2.5, 3.5)
+
+
+def _k4_case(kind, io, op, prescale, problem, tile, act=_IDENT):
     """Run one output transform with bias on the numpy model's M; returns the errors of
-    y against ``round(y_model + bias)`` and against the bias-free model."""
+    y against ``round(clamp(y_model + bias, *act))`` and against the bias-free model
+    (clamped the same), and against the unclamped one."""
     import numpy as np
     import torch
 
@@ -290,6 +298,8 @@ def _k4_case(kind, io, op, prescale, problem, tile):
         y_bytes=y.nbytes,
         Bias=bd,
         Bias_bytes=bd.nbytes,
+        Act_lo=act[0],
+        Act_hi=act[1],
     )
     mh, mw = tile if kind != "gen" else (0, 0)
     if kind == "fwd":
@@ -322,8 +332,10 @@ def _k4_case(kind, io, op, prescale, problem, tile):
     torch.cuda.synchronize()
     out = y.float().cpu()
     yr = torch.from_numpy(y_ref).float()
-    ref = (yr + bias.float()).to(tdt).float()
-    return _peak_err(out, ref), _peak_err(out, yr.to(tdt).float())
+    ref = (yr + bias.float()).clamp(min=act[0], max=act[1]).to(tdt).float()
+    no_bias = yr.clamp(min=act[0], max=act[1]).to(tdt).float()
+    no_act = (yr + bias.float()).to(tdt).float()
+    return _peak_err(out, ref), _peak_err(out, no_bias), _peak_err(out, no_act)
 
 
 _K4_CASES = [
@@ -350,7 +362,7 @@ def test_winograd2d_output_transform_bias_gpu(case):
         tile = (gen.WinoAxis(1, 1), gen.WinoAxis(4, 7))
     elif tile == "5x5":
         tile = (gen.WinoAxis(2, 5), gen.WinoAxis(2, 5))
-    err, no_bias = _k4_case(kind, io, op, ps, _p2(**pk), tile)
+    err, no_bias, _ = _k4_case(kind, io, op, ps, _p2(**pk), tile)
     assert err < 1e-2, err
     assert no_bias > 0.1, no_bias  # the bias moved the output
 
@@ -374,7 +386,7 @@ def _shipped_fwd_specs():
 _SHIPPED_FWD = _shipped_fwd_specs() if _HAS_TORCH else []
 
 
-def _yx_dropin_err(spec: dict, wtv: int, pd: int, scale: float):
+def _yx_dropin_err(spec: dict, wtv: int, pd: int, scale: float, act=_IDENT):
     import torch
 
     from kernels.conv import conv_winograd3d_select as sel
@@ -394,16 +406,17 @@ def _yx_dropin_err(spec: dict, wtv: int, pd: int, scale: float):
     bias = (torch.rand(p.K, device="cuda", generator=g) * 8 - 4) * scale
     bias = bias.to(torch.bfloat16)
     y = torch.full(call.out, float("nan"), device="cuda", dtype=torch.bfloat16)
-    call(x, w, y, bias=bias)
+    call(x, w, y, bias=bias, act_lo=act[0], act_hi=act[1])
     torch.cuda.synchronize()
     conv = torch.nn.functional.conv3d(
         x.float().permute(3, 0, 1, 2)[None],
         w.float().permute(0, 4, 1, 2, 3),
         padding=(p.pD, p.pH, p.pW),
     )[0].permute(1, 2, 3, 0)
-    ref = conv + bias.float()
+    ref = (conv + bias.float()).clamp(min=act[0] * scale, max=act[1] * scale)
     yf = y.float()
-    return _peak_err(yf, ref, 0.0), _peak_err(yf, conv, 0.0)
+    no_act = conv + bias.float()
+    return _peak_err(yf, ref, 0.0), _peak_err(yf, conv, 0.0), _peak_err(yf, no_act, 0.0)
 
 
 @pytest.mark.parametrize(
@@ -417,7 +430,7 @@ def test_winograd3d_shipped_fwd_specs_bias_gpu(key):
     pd, spec_json = key
     wtv = dict(_SHIPPED_FWD)[key][1]
     for scale in (1.0, 2.0**-30):
-        err, no_bias = _yx_dropin_err(json.loads(spec_json), wtv, pd, scale)
+        err, no_bias, _ = _yx_dropin_err(json.loads(spec_json), wtv, pd, scale)
         assert err < 5e-2, (scale, err)
         assert no_bias > 0.2, (scale, no_bias)
 
@@ -435,7 +448,7 @@ def test_winograd3d_shipped_fwd_specs_bias_gpu(key):
 @pytest.mark.gpu
 @pytest.mark.skipif(not _gfx942(), reason="needs torch and a gfx942 device")
 def test_winograd3d_scalar_store_bias_gpu(variant):
-    err, no_bias = _yx_dropin_err(variant, 1, 1, 1.0)
+    err, no_bias, _ = _yx_dropin_err(variant, 1, 1, 1.0)
     assert err < 5e-2, err
     assert no_bias > 0.2, no_bias
 
@@ -445,6 +458,6 @@ def test_winograd3d_scalar_store_bias_gpu(variant):
 def test_winograd3d_epi_vec_bias_gpu():
     from kernels.conv import conv_winograd3d_select as sel
 
-    err, no_bias = _yx_dropin_err(dict(sel.SPEC_B), 3, 1, 1.0)
+    err, no_bias, _ = _yx_dropin_err(dict(sel.SPEC_B), 3, 1, 1.0)
     assert err < 5e-2, err
     assert no_bias > 0.2, no_bias

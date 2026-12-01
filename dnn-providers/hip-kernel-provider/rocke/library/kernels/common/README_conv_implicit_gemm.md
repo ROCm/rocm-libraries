@@ -277,12 +277,14 @@ wrote out-of-bounds when `K % vec_c == 0` but `kpg % vec_c != 0`.
 ### Per-output-channel bias (`bias`)
 
 `ImplicitGemmConvSpec.bias` (name and label tag `cbias`, `KernelIdentity.bias`) builds the conv + bias
-forward: `y[..., g*kpg + k] = round(acc_fp32 + float(Bias[g*kpg + k]))`, one rounding, the bias added to the
-fp32 accumulator fragments before the `acc_epilogue` and the store. `Bias` is a vector of K (= groups * kpg)
-values in the output dtype, passed as the trailing `Bias` / `Bias_bytes` kernargs after every other one
+forward: `y[..., g*kpg + k] = round(clamp(acc_fp32 + float(Bias[g*kpg + k]), Act_lo, Act_hi))`, one
+rounding, the bias added to the fp32 accumulator fragments and the sum clamped (`maxnum` / `minnum`) before the
+`acc_epilogue` and the store. `Bias` is a vector of K (= groups * kpg) values in the output dtype, passed with
+the trailing `Bias` / `Bias_bytes` / `Act_lo` / `Act_hi` (f32) kernargs after every other one
 (`conv_abi.conv_bias_arg_names`); the kernel reads it through a buffer resource of `Bias_bytes`, so a channel
-past it reads 0. `ConvArgs.to_launch_values(bias_ptr=, bias_bytes=)` refuses a `bias_bytes` below K 2-byte
-values. The helpers are `kernels/conv/conv_bias.py` and their C++ twin `instance_conv_bias.h`; the direct,
+past it reads 0 and `Bias_bytes` = 0 is a conv + clamp without bias. `(Act_lo, Act_hi)` = `(-inf, +inf)` is no
+activation, `(0, +inf)` ReLU, `(0, 6)` ReLU6. `ConvArgs.to_launch_values(bias_ptr=, bias_bytes=, act_lo=,
+act_hi=)` refuses a `bias_bytes` other than 0 or at least K 2-byte values; the clamp defaults to the identity. The helpers are `kernels/conv/conv_bias.py` and their C++ twin `instance_conv_bias.h`; the direct,
 Winograd and split-C forward families use the same ones.
 
 The bias is added where the whole fp32 sum exists, exactly once (`fwd_bias_stage`): the unsplit epilogue, the

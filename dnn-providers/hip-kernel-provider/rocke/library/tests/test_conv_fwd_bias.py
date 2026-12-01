@@ -25,6 +25,9 @@ import pytest
 
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 
+# The bias kernarg tail (conv_abi.conv_bias_arg_names), after every other arg.
+_TAIL = ["Bias", "Bias_bytes", "Act_lo", "Act_hi"]
+
 
 def _problem(**kw):
     from kernels.common._conv_implicit_gemm_common import ConvProblem
@@ -82,7 +85,12 @@ class TestFwdBiasAbi(unittest.TestCase):
     def test_tail_follows_every_other_arg(self):
         from kernels.common.conv_abi import conv_arg_names, conv_bias_arg_names
 
-        tail = [("Bias", "bias"), ("Bias_bytes", "i32")]
+        tail = [
+            ("Bias", "bias"),
+            ("Bias_bytes", "i32"),
+            ("Act_lo", "f32"),
+            ("Act_hi", "f32"),
+        ]
         self.assertEqual(conv_bias_arg_names(), tail)
         for kw in (
             {},
@@ -102,13 +110,15 @@ class TestFwdBiasAbi(unittest.TestCase):
         for dt, ir in (("fp16", "f16"), ("bf16", "bf16"), ("fp32", "f32")):
             sig = conv_args_signature(dt, bias=True)
             self.assertEqual(
-                sig[-2:],
+                sig[-4:],
                 [
                     {"name": "Bias", "type": f"ptr<{ir}, global>", "size_bytes": 8},
                     {"name": "Bias_bytes", "type": "i32", "size_bytes": 4},
+                    {"name": "Act_lo", "type": "f32", "size_bytes": 4},
+                    {"name": "Act_hi", "type": "f32", "size_bytes": 4},
                 ],
             )
-            self.assertEqual(sig[:-2], conv_args_signature(dt))
+            self.assertEqual(sig[:-4], conv_args_signature(dt))
 
     def test_bias_is_forward_only(self):
         from kernels.common.conv_abi import conv_arg_names
@@ -123,18 +133,39 @@ class TestFwdBiasAbi(unittest.TestCase):
         args = ConvArgs.from_problem(_problem(), tile_m=64, tile_n=64)
         plain = args.to_launch_values(1, 2, 3, 10, 20, 30)
         biased = args.to_launch_values(1, 2, 3, 10, 20, 30, bias_ptr=4, bias_bytes=80)
-        self.assertEqual(list(biased)[-2:], ["Bias", "Bias_bytes"])
+        self.assertEqual(list(biased)[-4:], _TAIL)
         self.assertEqual((biased["Bias"], biased["Bias_bytes"]), (4, 80))
+        # No activation by default: the identity clamp.
+        self.assertEqual(
+            (biased["Act_lo"], biased["Act_hi"]), (float("-inf"), float("inf"))
+        )
         self.assertEqual({k: biased[k] for k in plain}, plain)
         self.assertNotIn("Bias", plain)
+        self.assertNotIn("Act_lo", plain)
+        relu6 = args.to_launch_values(
+            1, 2, 3, 10, 20, 30, bias_ptr=4, bias_bytes=80, act_lo=0.0, act_hi=6.0
+        )
+        self.assertEqual((relu6["Act_lo"], relu6["Act_hi"]), (0.0, 6.0))
 
-    def test_launch_values_refuse_a_short_bias(self):
-        """Bias_bytes bounds the kernel's bias reads (a channel past it reads
-        0), so it must cover K values of the narrowest (2-byte) output."""
+    def test_launch_values_without_a_bias(self):
+        """Bias_bytes = 0 is a conv + clamp without bias on the bias kernel:
+        every channel reads 0."""
         from kernels.common.conv_args import ConvArgs
 
         args = ConvArgs.from_problem(_problem(), tile_m=64, tile_n=64)
-        for short in (None, 0, 2 * 40 - 1, 1 << 31):
+        v = args.to_launch_values(
+            1, 2, 3, 10, 20, 30, bias_ptr=0, bias_bytes=0, act_lo=0.0
+        )
+        self.assertEqual([v[n] for n in _TAIL], [0, 0, 0.0, float("inf")])
+
+    def test_launch_values_refuse_a_short_bias(self):
+        """Bias_bytes bounds the kernel's bias reads (a channel past it reads
+        0), so it must cover K values of the narrowest (2-byte) output, or be
+        0 (no bias)."""
+        from kernels.common.conv_args import ConvArgs
+
+        args = ConvArgs.from_problem(_problem(), tile_m=64, tile_n=64)
+        for short in (None, 1, 2 * 40 - 1, 1 << 31):
             with self.subTest(bias_bytes=short):
                 with self.assertRaisesRegex(ValueError, "K=40 channels needs"):
                     args.to_launch_values(
@@ -169,7 +200,7 @@ class TestFwdBiasSpec(unittest.TestCase):
                 replace(spec, bias=False), arch="gfx942"
             ).params
         ]
-        self.assertEqual(names, plain + ["Bias", "Bias_bytes"])
+        self.assertEqual(names, plain + _TAIL)
 
     def test_identity_hash_and_label(self):
         from kernels.conv.kernel_identity import KernelIdentity
@@ -457,11 +488,16 @@ def _p3_det(**kw):
 
 def _strip_bias_tail(ll: str, name: str, plain_name: str) -> str:
     """``ll`` of a bias kernel with its name and its trailing Bias /
-    Bias_bytes parameters taken out."""
+    Bias_bytes / Act_lo / Act_hi parameters taken out."""
     import re
 
     ll = ll.replace(name, plain_name)
-    return re.sub(r", ptr addrspace\(1\)[^,]*%Bias, i32 %Bias_bytes\)", ")", ll)
+    return re.sub(
+        r", ptr addrspace\(1\)[^,]*%Bias, i32 %Bias_bytes, float %Act_lo, "
+        r"float %Act_hi\)",
+        ")",
+        ll,
+    )
 
 
 class TestFwdBiasSplitK(unittest.TestCase):
@@ -540,7 +576,7 @@ class TestFwdBiasSplitK(unittest.TestCase):
                 names = [
                     p.name for p in build_implicit_gemm_conv(spec, arch=arch).params
                 ]
-                self.assertEqual(names[-2:], ["Bias", "Bias_bytes"])
+                self.assertEqual(names[-4:], _TAIL)
 
     def test_reduce_form_kernel_does_not_read_the_bias(self):
         # The two-stage and split_det 3 kernels store raw partial sums: the
@@ -599,9 +635,7 @@ class TestFwdBiasSplitK(unittest.TestCase):
             bias_ptr=7,
             bias_bytes=2 * p3.K,
         )
-        self.assertEqual(
-            list(v)[-4:], ["sk_flags", "sk_partials", "Bias", "Bias_bytes"]
-        )
+        self.assertEqual(list(v)[-6:], ["sk_flags", "sk_partials"] + _TAIL)
         args2 = ConvArgs.from_problem(_problem(), tile_m=64, tile_n=64, tile_k=32)
         v2 = args2.to_launch_values(
             1,
@@ -616,8 +650,8 @@ class TestFwdBiasSplitK(unittest.TestCase):
             bias_ptr=7,
             bias_bytes=2 * 40,
         )
-        self.assertEqual(list(v2)[-6:-2], ["ws_ptr", "ws_bytes", "ks", "ks_count"])
-        self.assertEqual(list(v2)[-2:], ["Bias", "Bias_bytes"])
+        self.assertEqual(list(v2)[-8:-4], ["ws_ptr", "ws_bytes", "ks", "ks_count"])
+        self.assertEqual(list(v2)[-4:], _TAIL)
 
 
 class TestFwdBiasReduceKernels(unittest.TestCase):
@@ -639,10 +673,10 @@ class TestFwdBiasReduceKernels(unittest.TestCase):
         )
         names = [p.name for p in build_conv_fwd_split_k_reduce(spec).params]
         plain_names = [p.name for p in build_conv_fwd_split_k_reduce(plain).params]
-        self.assertEqual(names, plain_names + ["K", "Bias", "Bias_bytes"])
+        self.assertEqual(names, plain_names + ["K"] + _TAIL)
         sig = fwd_split_k_reduce_signature(spec)
         self.assertEqual([e["name"] for e in sig], names)
-        self.assertEqual(sig[-2]["type"], "ptr<f16, global>")
+        self.assertEqual(sig[-4]["type"], "ptr<f16, global>")
 
     def test_det3_fold_name_abi(self):
         from kernels.common._conv_implicit_gemm_common import ConvProblem
@@ -665,7 +699,7 @@ class TestFwdBiasReduceKernels(unittest.TestCase):
                 plain_names = [
                     p.name for p in build_conv_wgrad_workspace_reduce(plain).params
                 ]
-                self.assertEqual(names, plain_names + ["Bias", "Bias_bytes"])
+                self.assertEqual(names, plain_names + _TAIL)
                 self.assertEqual(
                     [e["name"] for e in wgrad_reduce_signature(spec)], names
                 )
@@ -741,14 +775,43 @@ _GPU_SKIP = _gpu_skip()
 _TOL = {"fp16": 5e-2, "bf16": 5e-2, "fp32": 1e-4}
 
 
+# (Act_lo, Act_hi) clamps of the biased fp32 sum: no activation, ReLU, ReLU6
+# and an asymmetric clamp whose bounds both cut.
+_IDENT = (float("-inf"), float("inf"))
+_RELU = (0.0, float("inf"))
+_RELU6 = (0.0, 6.0)
+_CLAMP = (-2.5, 3.5)
+
+
 def _u8(t):
     return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
 
 
-def _run(spec):
-    """Build, launch and verify ``spec``; returns the peak-relative error
-    against ``round(conv_fp32 + bias)`` and the same error of a reference
-    without the bias (which must be large, or the case would not tell)."""
+def _act_ref(conv, bias, act, tdt):
+    """``round(clamp(conv_fp32 + bias, *act))``, one rounding (``bias`` None:
+    the conv + clamp without bias)."""
+    t = conv if bias is None else conv + bias.float()
+    return t.clamp(min=act[0], max=act[1]).to(tdt).float()
+
+
+def _errs(out, conv, bias, act, tdt, ref):
+    """The peak-relative error of ``out`` against ``ref``, and against the
+    references without the bias and without the clamp (each must be large,
+    or the case would not tell; None where the case has neither)."""
+    scale = ref.abs().max().clamp(min=1.0)
+
+    def err(r):
+        return float((out - r).abs().max() / scale)
+
+    no_bias = None if bias is None else err(_act_ref(conv, None, act, tdt))
+    no_act = None if act == _IDENT else err(_act_ref(conv, bias, _IDENT, tdt))
+    return err(ref), no_bias, no_act
+
+
+def _run(spec, act=_IDENT, with_bias=True):
+    """Build, launch and verify ``spec``; returns :func:`_errs` against
+    ``round(clamp(conv_fp32 + bias, *act))``. ``with_bias=False`` launches the
+    bias kernel with Bias_bytes 0 (and a null Bias): the conv + clamp."""
     import torch
     from builders.common.conv_reference import conv_reference
     from kernels.common.conv_abi import conv_args_signature
@@ -782,9 +845,10 @@ def _run(spec):
     bias = torch.empty(p.K).uniform_(-8, 8).to(tdt)
     D = torch.empty(p.N, *out_depth, p.Ho, p.Wo, p.K, dtype=tdt)
     conv = conv_reference(A, B, p).cpu().float()
-    ref = (conv + bias.float()).to(tdt).float()
+    ref = _act_ref(conv, bias if with_bias else None, act, tdt)
     acc = spec.acc_epilogue
     if not acc.is_identity():
+        assert act == _IDENT and with_bias
         t = conv + bias.float() + acc.bias
         t = t * acc.scale
         if acc.relu:
@@ -804,8 +868,10 @@ def _run(spec):
             A.nbytes,
             B.nbytes,
             D.nbytes,
-            bias_ptr=ptrs[3],
-            bias_bytes=bias.nbytes,
+            bias_ptr=ptrs[3] if with_bias else 0,
+            bias_bytes=bias.nbytes if with_bias else 0,
+            act_lo=act[0],
+            act_hi=act[1],
         )
         grid = (
             -(-spec.grid_N_gemm // spec.tile_n),
@@ -823,11 +889,7 @@ def _run(spec):
     finally:
         for q in ptrs:
             rt.free(q)
-    out = out.float()
-    scale = ref.abs().max().clamp(min=1.0)
-    err = float((out - ref).abs().max() / scale)
-    no_bias = float((out - conv.to(tdt).float()).abs().max() / scale)
-    return err, no_bias
+    return _errs(out.float(), conv, bias if with_bias else None, act, tdt, ref)
 
 
 def _p3(**kw):
@@ -843,7 +905,7 @@ _T256 = (256, 64, 32, 4, 1, 16, 16)
 @unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
 class TestFwdBiasGpu(unittest.TestCase):
     def _check(self, spec):
-        err, no_bias = _run(spec)
+        err, no_bias, _ = _run(spec)
         tol = _TOL[spec.data.dtype_d]
         self.assertLess(err, tol, f"{spec.kernel_name()}: rel err {err:.3e}")
         print(f"  {spec.kernel_name()}: rel err {err:.2e} (without bias {no_bias:.2e})")
@@ -908,10 +970,13 @@ class TestFwdBiasGpu(unittest.TestCase):
         self._check(_spec(_p3(groups=2), dtype="bf16", tile=_T256, epi_store_fast=True))
 
 
-def _run_split(spec, degree, *, full_tiles=None, launches=2):
+def _run_split(
+    spec, degree, *, full_tiles=None, launches=2, act=_IDENT, with_bias=True
+):
     """Build and launch a split-K forward with bias at ``degree`` (the
     two-stage split with its bias Stage 2, or a split_det form with its bias
-    fold) and verify it; returns the error pair of :func:`_run`. Every launch
+    fold) and verify it; returns :func:`_errs` (``act`` / ``with_bias`` as in
+    :func:`_run`: the clamp is applied where the bias is). Every launch
     takes the one kernarg block (bias tail included) the form shares between
     its launches; D is poisoned before each launch."""
     import torch
@@ -977,7 +1042,7 @@ def _run_split(spec, degree, *, full_tiles=None, launches=2):
     bias = torch.empty(p.K).uniform_(-16, 16).to(tdt)
     D = torch.empty(p.N, *out_depth, p.Ho, p.Wo, p.K, dtype=tdt)
     conv = conv_reference(A, B, p).cpu().float()
-    ref = (conv + bias.float()).to(tdt).float()
+    ref = _act_ref(conv, bias if with_bias else None, act, tdt)
     args = ConvArgs.from_problem(
         p, tile_m=spec.tile_m, tile_n=spec.tile_n, tile_k=spec.tile_k
     )
@@ -1016,6 +1081,13 @@ def _run_split(spec, degree, *, full_tiles=None, launches=2):
         rt.memcpy_h2d(ptrs[1], _u8(B), B.nbytes)
         rt.memcpy_h2d(ptrs[3], _u8(bias), bias.nbytes)
         rt.memset(ws, 0, ws_bytes)
+        # The bias tail every launch of the form takes.
+        tail = dict(
+            Bias=ptrs[3] if with_bias else 0,
+            Bias_bytes=bias.nbytes if with_bias else 0,
+            Act_lo=act[0],
+            Act_hi=act[1],
+        )
         split = (
             dict(
                 sk_flags=int(ws),
@@ -1031,8 +1103,10 @@ def _run_split(spec, degree, *, full_tiles=None, launches=2):
             B.nbytes,
             D.nbytes,
             split_k=degree,
-            bias_ptr=ptrs[3],
-            bias_bytes=bias.nbytes,
+            bias_ptr=tail["Bias"],
+            bias_bytes=tail["Bias_bytes"],
+            act_lo=act[0],
+            act_hi=act[1],
             **split,
         )
         fold = None
@@ -1059,8 +1133,7 @@ def _run_split(spec, degree, *, full_tiles=None, launches=2):
                     ws_bytes=part_bytes,
                     dw_bytes=D.nbytes,
                     groups=1,
-                    Bias=ptrs[3],
-                    Bias_bytes=bias.nbytes,
+                    **tail,
                 ),
                 LaunchConfig(
                     grid=wgrad_reduce_grid(fspec),
@@ -1088,8 +1161,7 @@ def _run_split(spec, degree, *, full_tiles=None, launches=2):
                     d_bytes=D.nbytes,
                     ks_count=degree,
                     K=p.K,
-                    Bias=ptrs[3],
-                    Bias_bytes=bias.nbytes,
+                    **tail,
                 ),
                 LaunchConfig(
                     grid=fwd_split_k_reduce_grid(rspec, elems),
@@ -1117,11 +1189,7 @@ def _run_split(spec, degree, *, full_tiles=None, launches=2):
             rt.free(q)
     for o in outs[1:]:
         assert bool((o == outs[0]).all()), "split-K bias output not reproducible"
-    out = outs[0]
-    scale = ref.abs().max().clamp(min=1.0)
-    err = float((out - ref).abs().max() / scale)
-    no_bias = float((out - conv.to(tdt).float()).abs().max() / scale)
-    return err, no_bias
+    return _errs(outs[0], conv, bias if with_bias else None, act, tdt, ref)
 
 
 @pytest.mark.gpu
@@ -1134,7 +1202,7 @@ class TestFwdBiasSplitKGpu(unittest.TestCase):
         tol = _TOL[spec.data.dtype_d]
         for degree in degrees:
             with self.subTest(name=spec.kernel_name(), degree=degree):
-                err, no_bias = _run_split(spec, degree, **kw)
+                err, no_bias, _ = _run_split(spec, degree, **kw)
                 print(
                     f"  {spec.kernel_name()} s{degree}: rel err {err:.2e} "
                     f"(without bias {no_bias:.2e})"

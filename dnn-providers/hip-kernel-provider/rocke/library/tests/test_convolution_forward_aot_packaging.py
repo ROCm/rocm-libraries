@@ -1544,7 +1544,7 @@ def test_every_catalog_implicit_gemm_bias_twin_is_packaged(catalog_identities):
         assert spec.launch_signature() == conv_args_signature(spec.dtype, bias=True)
         assert [a["name"] for a in spec.launch_signature()] == [
             a["name"] for a in plain.launch_signature()
-        ] + ["Bias", "Bias_bytes"]
+        ] + ["Bias", "Bias_bytes", "Act_lo", "Act_hi"]
 
 
 def test_a_bias_instance_is_the_sweeps_bias_twin_up_to_its_symbol(
@@ -1593,6 +1593,8 @@ def test_every_catalog_direct_and_split_c_bias_twin_is_packaged(catalog_identiti
         assert names == [a["name"] for a in plain.launch_signature()] + [
             "Bias",
             "Bias_bytes",
+            "Act_lo",
+            "Act_hi",
         ]
         assert [p.name for p in build_gfx950_conv_fwd_aot(spec).params] == names
         if spec.is_split_c:
@@ -1660,12 +1662,24 @@ def test_a_bias_instance_launches_with_the_bias_tail(catalog_identities):
         **plain.launch_values(problem, 0, 0, 0, 1, 2, 3),
         "Bias": 7,
         "Bias_bytes": 128,
+        "Act_lo": float("-inf"),
+        "Act_hi": float("inf"),
     }
     assert list(values) == [a["name"] for a in spec.launch_signature()]
+    # ReLU6 without a bias: Bias_bytes 0, the conv and the clamp only.
+    relu6 = spec.launch_values(
+        problem, 0, 0, 0, 1, 2, 3, bias_ptr=0, bias_bytes=0, act_lo=0.0, act_hi=6.0
+    )
+    assert [relu6[n] for n in ("Bias", "Bias_bytes", "Act_lo", "Act_hi")] == [
+        0,
+        0,
+        0.0,
+        6.0,
+    ]
     with pytest.raises(ValueError, match="takes bias_ptr"):
         spec.launch_values(problem, 0, 0, 0, 1, 2, 3)
-    # Bias_bytes bounds the kernel's bias reads: K fp16 values, no fewer.
-    for short in (None, 0, 2 * 64 - 1):
+    # Bias_bytes bounds the kernel's bias reads: exactly K fp16 values, or 0.
+    for short in (None, 2, 2 * 64 - 1, 2 * 64 + 2):
         with pytest.raises(ValueError, match="bias of K=64 channels is 128 bytes"):
             spec.launch_values(problem, 0, 0, 0, 1, 2, 3, bias_ptr=7, bias_bytes=short)
     with pytest.raises(ValueError, match="takes no bias_ptr"):

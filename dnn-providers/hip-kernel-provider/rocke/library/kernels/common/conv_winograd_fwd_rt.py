@@ -45,6 +45,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType, Value
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common._conv_implicit_gemm_common import ConvProblem
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_signature
 from kernels.common.conv_winograd_fwd import (
     _CPOL_NT,
     _MAX_BUFFER_BYTES,
@@ -1254,7 +1255,7 @@ def output_signature(spec: RtOutputSpec) -> list:
         sb = sb.scalar(nm, "i32")
     sb = _run_sig(sb)
     if spec.bias:
-        sb = sb.ptr("Bias", spec.io_dtype).scalar("Bias_bytes", "i32")
+        sb = conv_bias_signature(sb, spec.io_dtype)
     return sb.build()
 
 
@@ -1347,7 +1348,7 @@ def build_output(
             if scale is not None:
                 vals = [b.fmul(x_, scale) for x_ in vals]
             if bias is not None:
-                vals = [b.fadd(x_, bv) for x_, bv in zip(vals, bias)]
+                vals = [add_conv_bias(b, x_, bv) for x_, bv in zip(vals, bias)]
             pending.append(
                 (b.add(yrow[i], ycol[j]), _pack_vec_f32(b, vals, spec.io_dtype))
             )

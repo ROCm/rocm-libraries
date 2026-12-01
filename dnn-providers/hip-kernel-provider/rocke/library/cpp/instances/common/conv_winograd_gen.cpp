@@ -25,6 +25,7 @@
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_spec_set_reason */
+#include "rocke/instance_conv_bias.h" /* rocke_conv_bias_add */
 #include "rocke/instance_conv_winograd_internal.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
 
@@ -582,7 +583,7 @@ void build_output(Ctx& c)
             }
             if(!bias.empty())
                 for(int ch = 0; ch < vec; ++ch)
-                    vals[ch] = rocke_b_fadd(b, vals[ch], bias[ch]);
+                    vals[ch] = rocke_conv_bias_add(b, vals[ch], bias[ch]);
             rocke_value_t* off = rocke_b_add(b, yrow[i], ycol[j]);
             rocke_value_t* packed = rocke_wino::pack_vec_f32(b, vals, io_dt(s));
             pending.emplace_back(off, packed);

@@ -477,7 +477,7 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_tiled(
                 }
                 safe_d = rocke_b_select(b, ok, rocke_b_mul(b, d_off, c.c_half), c.oob_sentinel);
                 if(bias_f32 != NULL)
-                    acc = rocke_b_fadd(b, acc, bias_f32);
+                    acc = rocke_conv_bias_add(b, acc, bias_f32);
                 rocke_dconv_scalar_store(b, c.dtype, d_rsrc, safe_d, c.c0, acc);
             }
         }

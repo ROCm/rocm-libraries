@@ -116,7 +116,12 @@ from rocke.core.ir import (
 )
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common._conv_implicit_gemm_common import ConvProblem
-from kernels.conv.conv_bias import conv_bias_rsrc, declare_conv_bias_params
+from kernels.conv.conv_bias import (
+    add_conv_bias,
+    conv_bias_rsrc,
+    conv_bias_signature,
+    declare_conv_bias_params,
+)
 
 # Interpolation points of the Toom-Cook construction (plus the point at
 # infinity).
@@ -1838,7 +1843,7 @@ def output_transform_signature(spec: WinogradFwdSpec) -> list:
         .scalar("y_bytes", "i32")
     )
     if spec.bias:
-        sb = sb.ptr("Bias", spec.io_dtype).scalar("Bias_bytes", "i32")
+        sb = conv_bias_signature(sb, spec.io_dtype)
     return sb.build()
 
 
@@ -1948,7 +1953,7 @@ def build_winograd_output_transform(
             if scale is not None:
                 vals = [b.fmul(x_, scale) for x_ in vals]
             if bias is not None:
-                vals = [b.fadd(x_, bv) for x_, bv in zip(vals, bias)]
+                vals = [add_conv_bias(b, x_, bv) for x_, bv in zip(vals, bias)]
             pending.append(
                 (b.add(yrow[i], ycol[j]), _pack_vec_f32(b, vals, spec.io_dtype))
             )

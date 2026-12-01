@@ -382,7 +382,7 @@ rocke_kernel_def_t* rocke_dconv_build_depthwise_packed(rocke_ir_builder_t* b,
             {
                 vals_t out_pairs;
                 for(int k = 0; k < NP; ++k)
-                    out_pairs.push_back(rocke_b_fadd(b, slots[f * NP + k], bias_pairs[k]));
+                    out_pairs.push_back(rocke_conv_bias_add(b, slots[f * NP + k], bias_pairs[k]));
                 h.store(d_rsrc, safe, out_pairs.data());
             }
             else
@@ -788,7 +788,7 @@ rocke_kernel_def_t* rocke_dconv_build_depthwise_tiled_packed(
             {
                 vals_t out_pairs;
                 for(int k = 0; k < NP; ++k)
-                    out_pairs.push_back(rocke_b_fadd(b, accs[base + k], bias_pairs[k]));
+                    out_pairs.push_back(rocke_conv_bias_add(b, accs[base + k], bias_pairs[k]));
                 h.store(d_rsrc, safe, out_pairs.data());
             }
             else

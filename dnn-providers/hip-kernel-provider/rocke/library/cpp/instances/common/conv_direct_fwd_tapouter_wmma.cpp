@@ -774,7 +774,7 @@ rocke_kernel_def_t* rocke_build_fwd_tapouter_wmma(rocke_ir_builder_t* b,
                 V px = tile_row(wave_p, TN, tn, l16);
                 V acc = accs[m * TN + tn];
                 if(spec->bias)
-                    acc = rocke_b_fadd(b, acc, bv);
+                    acc = rocke_conv_bias_add(b, acc, bv);
                 V val = rocke_b_vec_cast_f32_to(b, acc, io_type);
                 V x = rocke_b_mul(b, px, ci(b, EPITCH));
                 V y = rocke_b_add(b, x, col);

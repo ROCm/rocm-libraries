@@ -57,6 +57,7 @@ from rocke.core.ir import F32, I32, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import align_up, ceil_div
 
 from kernels.conv.conv_bias import (
+    add_conv_bias,
     conv_bias_rsrc,
     load_conv_bias_f32,
     load_conv_bias_vec_f32,
@@ -411,7 +412,7 @@ def build_fwd_smallc_wmma(spec: FwdSmallcWmmaSpec, arch: str = "gfx1250") -> Ker
 
     def _biased(acc: Value, m: int) -> Value:
         """Accumulator ``acc`` of M tile ``m``, plus the bias when there is one."""
-        return acc if bias_k[m] is None else b.fadd(acc, bias_k[m])
+        return acc if bias_k[m] is None else add_conv_bias(b, acc, bias_k[m])
 
     def _tile_geom(tile: Value):
         tw = b.mod(tile, n_wt)
@@ -1056,7 +1057,7 @@ def build_fwd_smallk_wmma(spec: FwdSmallkWmmaSpec, arch: str = "gfx1250") -> Ker
                         )
                         acc = z if acc is None else b.vector_add(acc, z)
                 if bias_s is not None:
-                    acc = b.fadd(acc, b.vec_pack(bias_s[k0 : k0 + nk], F32))
+                    acc = add_conv_bias(b, acc, b.vec_pack(bias_s[k0 : k0 + nk], F32))
                 if out is None:
                     out = b.add(
                         b.add(

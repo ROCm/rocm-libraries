@@ -57,6 +57,8 @@ from rocke.core.ir import BF16, F32, I32, IRBuilder, KernelDef, PtrType, VectorT
 from rocke.helpers.atoms import MfmaAtom
 from rocke.helpers.spec import SignatureBuilder, kernel_name_join
 
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_act
+
 # Largest buffer (bytes, exclusive) a kernel of this module may address: offsets and
 # buffer-descriptor sizes are 32-bit, and index arithmetic is signed i32.
 BUFFER_LIMIT = 1 << 31
@@ -949,8 +951,9 @@ class WinogradYxSpec:
     name: str = "conv3d_winoyx"
     # per-output-channel conv bias (forward): the epilogue adds bias[k] in fp32 to every
     # output before the bf16 rounding (after oscale / the bps scale, before the bps_out
-    # amax); trailing Bias / Bias_bytes kernargs (kernels.conv.conv_bias). With ksplit
-    # the main kernel writes raw partials and the reduction adds it (KsReduceSpec.bias).
+    # amax), clamped to [Act_lo, Act_hi]; trailing Bias / Bias_bytes / Act_lo / Act_hi
+    # kernargs (kernels.conv.conv_bias). With ksplit the main kernel writes raw partials and
+    # the reduction adds (and clamps) it (KsReduceSpec.bias).
     bias: bool = False
 
     @property
@@ -1471,7 +1474,7 @@ def _pack4_f16_rtz(b, vals):
 
 
 def _yx_bias_rsrc(b, spec):
-    """``spec.bias``: declare the ``Bias`` / ``Bias_bytes`` kernargs (after every other
+    """``spec.bias``: declare the bias kernargs (``declare_conv_bias_params``, after every other
     one) and return the bias buffer resource; else None (also for a ksplit main kernel,
     whose raw partials the reduction adds the bias to)."""
     if not getattr(spec, "bias", False) or getattr(spec, "ksplit", 1) > 1:
@@ -1763,7 +1766,7 @@ def _yx_epi_store(
                     )
                 xo = b.add(b.mul(ttx, ci(2)), ci(ox))
                 if hasattr(ld, "bias"):
-                    out = b.vector_add(out, ld.bias)
+                    out = conv_bias_act(b, b.vector_add(out, ld.bias))
                 obf = None
                 if hasattr(ld, "amax"):
                     obf = b.vec_trunc_f32_to_bf16(out)
@@ -1841,7 +1844,7 @@ def _yx_epi_store(
                     )
                 xo = b.add(b.mul(ttx, ci(2)), ci(ox))
                 if hasattr(ld, "bias"):
-                    out = b.fadd(out, ld.bias)
+                    out = add_conv_bias(b, out, ld.bias)
                 yoff = b.add(
                     b.mul(
                         b.add(b.mul(b.add(b.mul(zz, ci(Ho)), yo), ci(Wo)), xo), ci(K)
@@ -1966,8 +1969,8 @@ def _yx_epi_store16(b, spec, zo, ld, wbase, ih, oy, coef, tb, z0, ry, mask=None)
         lo = b.select(is1, ob, oa)
         hi = b.select(is1, oa, ob)
         if hasattr(ld, "bias"):
-            lo = b.vector_add(lo, ld.bias[0])
-            hi = b.vector_add(hi, ld.bias[1])
+            lo = conv_bias_act(b, b.vector_add(lo, ld.bias[0]))
+            hi = conv_bias_act(b, b.vector_add(hi, ld.bias[1]))
         obf = None
         if hasattr(ld, "amax"):
             obf = b.vec_trunc_f32_to_bf16(b.vec_concat(lo, hi))
@@ -5746,11 +5749,18 @@ def build_ks_reduce(spec: KsReduceSpec, *, arch: str = "gfx942") -> KernelDef:
         # 8 consecutive elements of one voxel: channels e % K .. +7
         bv = _bf16x_f32(b, bias_rsrc, b.mod(eo, ci(spec.K)), 8)
         acc = (
-            b.vector_add(
-                acc[0], b.vec_pack([b.vec_extract(bv, i) for i in range(4)], F32)
+            conv_bias_act(
+                b,
+                b.vector_add(
+                    acc[0], b.vec_pack([b.vec_extract(bv, i) for i in range(4)], F32)
+                ),
             ),
-            b.vector_add(
-                acc[1], b.vec_pack([b.vec_extract(bv, i) for i in range(4, 8)], F32)
+            conv_bias_act(
+                b,
+                b.vector_add(
+                    acc[1],
+                    b.vec_pack([b.vec_extract(bv, i) for i in range(4, 8)], F32),
+                ),
             ),
         )
     b.buffer_store_vN_bf16(

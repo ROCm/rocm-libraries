@@ -654,7 +654,7 @@ rocke_kernel_def_t* rocke_dconv4c_stream_h_loop(rocke_dconv_4c_ctx_t* ctx)
             int flat = qt * KH + P_FLUSH;
             rocke_value_t* acc = accs_flat[flat];
             if(ctx->bias_acc != NULL)
-                acc = rocke_b_fadd(b, acc, ctx->bias_acc);
+                acc = rocke_conv_bias_add(b, acc, ctx->bias_acc);
             rocke_value_t* q_base = rocke_b_add(b, ctx->q_tile_start, rocke_b_const_i32(b, qt * 4));
             rocke_value_t* out_q = rocke_b_add(b, q_base, ctx->lane_q);
             rocke_value_t* store_ok = rocke_b_land(b, row_ok, rocke_b_cmp_lt(b, out_q, ctx->c_W));

@@ -282,6 +282,8 @@ const char* rocke_conv_arg_kind_str(rocke_conv_arg_kind_t kind)
         return "i32";
     case ROCKE_CONV_ARG_BIAS:
         return "bias";
+    case ROCKE_CONV_ARG_F32:
+        return "f32";
     }
     return "?";
 }
@@ -379,6 +381,8 @@ void rocke_conv_append_bias_args(rocke_conv_arg_list_t* out)
 {
     push(out, "Bias", ROCKE_CONV_ARG_BIAS);
     push_i32(out, "Bias_bytes");
+    push(out, "Act_lo", ROCKE_CONV_ARG_F32);
+    push(out, "Act_hi", ROCKE_CONV_ARG_F32);
 }
 
 void rocke_conv_fwd_problem_block(bool is_3d, rocke_conv_arg_list_t* out)

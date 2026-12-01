@@ -156,7 +156,7 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     emit_direct_params,
 )
-from kernels.conv.conv_bias import conv_bias_rsrc, load_conv_bias_vec_f32
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_rsrc, load_conv_bias_vec_f32
 
 # Global load width for the activation staging path, in halves (dwordx4).
 _X_LOAD_VEC = 8
@@ -1717,7 +1717,7 @@ def build_direct_conv_nongrouped(
                         [b.vec_extract(acc, 4 * q + j) for j in range(4)], F32
                     )
                     if bias_q is not None:
-                        quad = b.fadd(quad, bias_q[mt][q])
+                        quad = add_conv_bias(b, quad, bias_q[mt][q])
                     if F32S:
                         _store_from_f32(b, dtype, d_rsrc, safe, c0, quad, 4)
                         continue
@@ -1859,7 +1859,7 @@ def build_direct_conv_split_reduce(
         # multiple of 16, elem of 8): bias[k .. k+8) once, after the fold.
         bias_rsrc = conv_bias_rsrc(b, params["Bias"], params["Bias_bytes"])
         bias_v = load_conv_bias_vec_f32(b, bias_rsrc, k, _REDUCE_VEC, io_type, c0)
-        total_sum = b.fadd(total_sum, bias_v)
+        total_sum = add_conv_bias(b, total_sum, bias_v)
     out = _trunc_f32(b, dtype, total_sum)
     _buf_store_vN(b, dtype, d_rsrc, d_off, c0, out, 4)
     return b.kernel

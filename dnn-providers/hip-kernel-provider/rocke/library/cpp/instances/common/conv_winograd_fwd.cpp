@@ -29,6 +29,7 @@
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
+#include "rocke/instance_conv_bias.h" /* rocke_conv_bias_add */
 #include "rocke/instance_conv_winograd_internal.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
 #include "rocke/lower_llvm.h"
@@ -1799,7 +1800,7 @@ bool emit_output(E& e, std::string* err)
                     x = rocke_b_fmul(b, x, scale);
             if(!bias.empty())
                 for(int ch = 0; ch < vec; ++ch)
-                    vals[ch] = rocke_b_fadd(b, vals[ch], bias[ch]);
+                    vals[ch] = rocke_conv_bias_add(b, vals[ch], bias[ch]);
             V off = rocke_b_add(b, yrow[i], ycol[j]);
             V pk = rocke_wino::pack_vec_f32(b, vals, io_dt(s));
             pending.push_back({off, pk});

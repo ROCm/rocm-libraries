@@ -715,7 +715,7 @@ rocke_kernel_def_t* rocke_dconv8c_stream_h_loop(rocke_dconv_8c_ctx_t* ctx)
             int flat = qt * KH + P_FLUSH;
             rocke_value_t* acc_to_flush = accs_flat[flat];
             if(ctx->bias_acc != NULL)
-                acc_to_flush = rocke_b_fadd(b, acc_to_flush, ctx->bias_acc);
+                acc_to_flush = rocke_conv_bias_add(b, acc_to_flush, ctx->bias_acc);
             rocke_value_t* out_q;
             rocke_value_t* out_q_valid;
             rocke_value_t* k_val;

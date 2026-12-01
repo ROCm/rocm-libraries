@@ -63,7 +63,7 @@ from rocke.core.codegen_policy import (
 from rocke.core.ir import I32, IRBuilder, KernelDef
 from rocke.helpers.spec import align_up, ceil_div
 
-from kernels.conv.conv_bias import conv_bias_rsrc, load_conv_bias_vec_f32
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_rsrc, load_conv_bias_vec_f32
 from kernels.common.conv_direct_fwd_wmma import (
     _lds_frag16,
     _tdm_descriptor_3d,
@@ -672,7 +672,7 @@ def build_fwd_gstream_wmma(
                 voff = b.select(okm, off, params["D_bytes"])
                 acc = accs[m * TN + tn]
                 if ep_bias[m] is not None:
-                    acc = b.fadd(acc, ep_bias[m])
+                    acc = add_conv_bias(b, acc, ep_bias[m])
                 val = b.vec_cast_f32_to(acc, io_type)
                 _buf_store_vN(b, p.dtype, y_rsrc, voff, c0, val, 4)
 

@@ -682,7 +682,7 @@ struct sc_ctx
 /* Accumulator acc of M tile m, plus the bias when there is one. */
 static rocke_value_t* sc_biased(sc_ctx& c, rocke_value_t* acc, int m)
 {
-    return c.bias_k[m] == NULL ? acc : rocke_b_fadd(c.b, acc, c.bias_k[m]);
+    return c.bias_k[m] == NULL ? acc : rocke_conv_bias_add(c.b, acc, c.bias_k[m]);
 }
 
 struct sc_geom
@@ -1807,7 +1807,7 @@ rocke_kernel_def_t*
                 if(!bias_s.empty())
                 {
                     rocke_value_t* bv = rocke_b_vec_pack(b, &bias_s[k0], nk, rocke_f32());
-                    acc = rocke_b_fadd(b, acc, bv);
+                    acc = rocke_conv_bias_add(b, acc, bv);
                 }
                 if(out == NULL)
                     out = nhw_off(b,

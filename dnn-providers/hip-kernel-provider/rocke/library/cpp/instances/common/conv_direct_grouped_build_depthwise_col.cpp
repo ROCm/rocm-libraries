@@ -456,7 +456,7 @@ rocke_kernel_def_t* rocke_dconv_dwcol_col_loop(rocke_dconv_dwcol_ctx_t* ctx)
                 b, ctx->d_desc, d_names, d_vals, 4, &d_off, &d_valid);
             rocke_value_t* acc_val = final_accs[h_out * BLOCK_W + w_out];
             if(bias_f32 != NULL)
-                acc_val = rocke_b_fadd(b, acc_val, bias_f32);
+                acc_val = rocke_conv_bias_add(b, acc_val, bias_f32);
             dwcol_store_elem(ctx, ctx->d_rsrc, dwcol_addr(ctx, d_off, store_ok), acc_val);
         }
     }

@@ -949,7 +949,7 @@ rocke_kernel_def_t* rocke_build_fwd_gstream_wmma(rocke_ir_builder_t* b,
                 V voff = rocke_b_select(b, okm, off, prm.D_bytes);
                 V acc = accs[m * TN + tn];
                 if(ep_bias[m] != NULL)
-                    acc = rocke_b_fadd(b, acc, ep_bias[m]);
+                    acc = rocke_conv_bias_add(b, acc, ep_bias[m]);
                 V val = rocke_b_vec_cast_f32_to(b, acc, io_type);
                 rocke_dconv_buf_store_vN(b, bf16, y_rsrc, voff, c0, val, 4);
             }

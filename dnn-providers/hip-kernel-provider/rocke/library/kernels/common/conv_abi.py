@@ -59,6 +59,7 @@ _LEADING_ARGS = 6
 #                       the output (D) dtype
 #   "f32*" / "i32*"  -- global pointer with a fixed element type
 #   "i32"            -- scalar
+#   "f32"            -- fp32 scalar (the bias tail's clamp bounds)
 ArgSpec = Tuple[str, str]
 
 
@@ -160,10 +161,17 @@ def conv_bias_arg_names() -> List[ArgSpec]:
     ``Bias`` points at a contiguous vector of K (= groups * kpg) values in the
     output dtype; ``Bias_bytes`` sizes the buffer resource the kernel reads it
     through, so a channel past it reads 0 (the A/B/D pointer + bytes
-    convention). Appended after every other argument, split-K tails included,
-    so a kernel without bias keeps its list unchanged.
+    convention) and 0 bytes is a conv without bias. ``Act_lo`` / ``Act_hi``
+    clamp the biased fp32 sum before the rounding (``(-inf, +inf)``: none,
+    ``(0, +inf)``: ReLU). Appended after every other argument, split-K tails
+    included, so a kernel without bias keeps its list unchanged.
     """
-    return [("Bias", "bias"), ("Bias_bytes", "i32")]
+    return [
+        ("Bias", "bias"),
+        ("Bias_bytes", "i32"),
+        ("Act_lo", "f32"),
+        ("Act_hi", "f32"),
+    ]
 
 
 def conv_fwd_problem_block(*, is_3d: bool = False) -> List[ArgSpec]:
@@ -566,11 +574,13 @@ def _conv_signature(
         "f32*": "ptr<f32, global>",
         "i32*": "ptr<i32, global>",
         "i32": "i32",
+        "f32": "f32",
     }
     out: List[Dict[str, Any]] = []
     for name, kind in arg_names:
         ty = kind_to_type[kind]
-        out.append({"name": name, "type": ty, "size_bytes": 4 if ty == "i32" else 8})
+        size = 4 if ty in ("i32", "f32") else 8
+        out.append({"name": name, "type": ty, "size_bytes": size})
     return out
 
 

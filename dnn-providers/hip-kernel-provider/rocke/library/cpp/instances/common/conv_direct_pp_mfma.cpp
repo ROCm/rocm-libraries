@@ -739,7 +739,7 @@ rocke_kernel_def_t* emit_pp_mfma(rocke_ir_builder_t* b, const PpSpec& spec, PpWe
             V acc = accs[kf * 8 + jb];
             if(!bias_kf.empty())
             {
-                acc = rocke_b_fadd(b, acc, bias_kf[(size_t)kf]);
+                acc = rocke_conv_bias_add(b, acc, bias_kf[(size_t)kf]);
             }
             V val = rocke_dconv_trunc_f32(b, bf16, acc);
             rocke_dconv_buf_store_vN(b, bf16, d_rsrc, voff, c0, val, 2);

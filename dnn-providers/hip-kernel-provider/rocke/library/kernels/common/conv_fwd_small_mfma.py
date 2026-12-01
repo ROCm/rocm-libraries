@@ -59,6 +59,7 @@ from rocke.core.ir import IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div
 
 from kernels.conv.conv_bias import (
+    add_conv_bias,
     conv_bias_rsrc,
     load_conv_bias_f32,
     load_conv_bias_vec_f32,
@@ -527,7 +528,7 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
                 with b.scf_if(b.land(px_ok, b.cmp_lt(k, c_K))):
                     acc = accs[m * TN + tn]
                     if bias_m is not None:
-                        acc = b.fadd(acc, bias_m[m])
+                        acc = add_conv_bias(b, acc, bias_m[m])
                     b.global_store_vN(
                         D,
                         b.add(px_off, k),
@@ -872,7 +873,7 @@ def build_fwd_smallk_mfma(spec: FwdSmallkMfmaSpec, arch: str = "gfx950") -> Kern
                     v = b.vec_extract(b.smem_load_vN(zl, c0, zi, dtype=F32, n=1), 0)
                     acc = v if acc is None else b.fadd(acc, v)
             if bias_k is not None:
-                acc = b.fadd(acc, bias_k[k])
+                acc = add_conv_bias(b, acc, bias_k[k])
             sums.append(acc)
         y_off = b.add(
             b.add(

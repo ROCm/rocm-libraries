@@ -367,7 +367,7 @@ static void dw_flush(rocke_dconv_dw_ctx_t* ctx,
         safe_d = rocke_b_select(
             b, store_ok, rocke_b_mul(b, d_off, ctx->c_half_bytes), ctx->oob_sentinel);
         if(ctx->bias_f32 != NULL)
-            acc_val = rocke_b_fadd(b, acc_val, ctx->bias_f32);
+            acc_val = rocke_conv_bias_add(b, acc_val, ctx->bias_f32);
         rocke_dconv_scalar_store(b, ctx->dtype, ctx->d_rsrc, safe_d, ctx->c0, acc_val);
     }
 

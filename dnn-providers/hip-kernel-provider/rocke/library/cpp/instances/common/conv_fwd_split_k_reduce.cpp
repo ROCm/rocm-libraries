@@ -279,7 +279,7 @@ rocke_kernel_def_t* rocke_build_conv_fwd_split_k_reduce(rocke_ir_builder_t* b,
             rocke_value_t* k = rocke_b_mod(b, e, p_K);
             rocke_value_t* bv
                 = rocke_conv_bias_load_f32(b, rsrc, k, rocke_b_io_ir_type(b, dtype_d), c0);
-            total[i] = rocke_b_fadd(b, total[i], bv);
+            total[i] = rocke_conv_bias_add(b, total[i], bv);
         }
     }
     if(vec == 1)
@@ -372,6 +372,8 @@ rocke_status_t rocke_fwd_split_k_reduce_signature(rocke_arena_t* arena,
         rocke_signature_builder_scalar(&sb, "K", "i32");
         rocke_signature_builder_ptr(&sb, "Bias", spec->dtype_d, NULL);
         rocke_signature_builder_scalar(&sb, "Bias_bytes", "i32");
+        rocke_signature_builder_scalar(&sb, "Act_lo", "f32");
+        rocke_signature_builder_scalar(&sb, "Act_hi", "f32");
     }
     return rocke_signature_builder_build(&sb, out_items, out_count);
 }

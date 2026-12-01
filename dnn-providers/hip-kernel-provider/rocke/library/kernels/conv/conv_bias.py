@@ -5,28 +5,37 @@
 
 A conv + bias forward computes, for every output element,
 
-    y[n, (d,) h, w, g*kpg + k] = round(acc_fp32 + float(bias[g*kpg + k]))
+    y[n, (d,) h, w, g*kpg + k] = round(clamp(acc_fp32 + float(bias[g*kpg + k]),
+                                             Act_lo, Act_hi))
 
-with one rounding: the bias is added to the fp32 accumulator before any
+with one rounding: the bias is added to the fp32 accumulator, the sum clamped
+to ``[Act_lo, Act_hi]`` (``min(max(x, Act_lo), Act_hi)``), both before any
 scalar accumulator epilogue and before the conversion to the output dtype.
+``(-inf, +inf)`` is no activation, ``(0, +inf)`` ReLU, ``(0, 6)`` ReLU6; the
+clamp is ``maxnum`` / ``minnum``, so a NaN sum becomes ``Act_lo``.
 
 The bias vector has K (= groups * kpg) entries in the output dtype. A kernel
-built with a bias takes it as a trailing ``Bias`` / ``Bias_bytes`` kernarg
-pair (:func:`kernels.common.conv_abi.conv_bias_arg_names`) and reads it
-through a buffer resource sized by ``Bias_bytes``, so a channel past the end
-reads 0. Nothing here is emitted for a kernel without bias.
+built with a bias takes the trailing ``Bias`` / ``Bias_bytes`` / ``Act_lo`` /
+``Act_hi`` kernargs (:func:`kernels.common.conv_abi.conv_bias_arg_names`) and
+reads the bias through a buffer resource sized by ``Bias_bytes``, so a
+channel past the end reads 0 -- and ``Bias_bytes`` = 0 is a conv + clamp
+without bias on the same kernel. Nothing here is emitted for a kernel without
+bias.
 
 The pieces are generic, so every conv family uses the same ones:
 
-* :func:`declare_conv_bias_params` -- the two kernargs, after every other one;
+* :func:`declare_conv_bias_params` -- the four kernargs, after every other one;
+* :func:`conv_bias_signature` -- the same four in a launch signature;
 * :func:`conv_bias_rsrc` -- the buffer resource over them;
 * :func:`load_conv_bias_f32` -- ``bias[k]`` as an fp32 value;
 * :func:`load_conv_bias_vec_f32` -- ``bias[k .. k+n)`` as an ``<n x f32>``
   vector (the direct kernels, which store runs of channels);
 * :func:`load_conv_bias_run_f32` -- the same run read one element at a time,
   for a run whose start is not aligned to the vector load;
-* :func:`add_conv_bias_to_accs` -- add one value per fragment column to MMA
-  accumulator fragments;
+* :func:`add_conv_bias` -- the bias add and the clamp, at every site that
+  adds the bias (scalar or vector);
+* :func:`add_conv_bias_to_accs` -- the same, one value per fragment column of
+  MMA accumulator fragments;
 * :func:`load_implicit_gemm_conv_bias` -- the implicit-GEMM forward's bias of
   each of a lane's fragment columns (a kernel may issue it before its K loop);
 * :func:`apply_implicit_gemm_conv_bias` -- that load, then the add to the
@@ -40,12 +49,25 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Tuple
 
-from rocke.core.ir import BF16, F16, F32, I32, IRBuilder, PtrType, Type, Value
+from rocke.core.ir import (
+    BF16,
+    F16,
+    F32,
+    I32,
+    IRBuilder,
+    PtrType,
+    Type,
+    Value,
+    VectorType,
+)
 
 __all__ = [
+    "add_conv_bias",
     "add_conv_bias_to_accs",
     "apply_implicit_gemm_conv_bias",
+    "conv_bias_act",
     "conv_bias_rsrc",
+    "conv_bias_signature",
     "declare_conv_bias_params",
     "load_conv_bias_f32",
     "load_conv_bias_run_f32",
@@ -55,13 +77,47 @@ __all__ = [
 
 
 def declare_conv_bias_params(b: IRBuilder, elem: Type) -> Tuple[Value, Value]:
-    """Declare the ``Bias`` pointer (``elem`` = the output dtype) and its
-    ``Bias_bytes`` size. Call after every other kernarg is declared."""
+    """Declare the ``Bias`` pointer (``elem`` = the output dtype), its
+    ``Bias_bytes`` size and the ``Act_lo`` / ``Act_hi`` fp32 clamp bounds.
+    Call after every other kernarg is declared. Returns the first two;
+    :func:`conv_bias_act` finds the bounds by name."""
     bias = b.param(
         "Bias", PtrType(elem, "global"), noalias=True, readonly=True, align=16
     )
     bias_bytes = b.param("Bias_bytes", I32)
+    b.param("Act_lo", F32)
+    b.param("Act_hi", F32)
     return bias, bias_bytes
+
+
+def conv_bias_signature(sig, dtype: str):
+    """Append the bias kernargs (:func:`declare_conv_bias_params`) to the
+    ``SignatureBuilder`` ``sig``; ``dtype`` is the output dtype."""
+    return (
+        sig.ptr("Bias", dtype)
+        .scalar("Bias_bytes", "i32")
+        .scalar("Act_lo", "f32")
+        .scalar("Act_hi", "f32")
+    )
+
+
+def conv_bias_act(b: IRBuilder, v: Value) -> Value:
+    """``min(max(v, Act_lo), Act_hi)`` for an fp32 scalar or each slot of an
+    fp32 vector; the bounds are the kernel's ``Act_lo`` / ``Act_hi``."""
+    lo, hi = b.get_param("Act_lo"), b.get_param("Act_hi")
+    if isinstance(v.type, VectorType):
+        return b.vec_pack(
+            [b.clamp_f32(b.vec_extract(v, i), lo, hi) for i in range(v.type.count)],
+            F32,
+        )
+    return b.clamp_f32(v, lo, hi)
+
+
+def add_conv_bias(b: IRBuilder, acc: Value, bias: Value) -> Value:
+    """``acc + bias`` (fp32, scalar or vector of one type), then
+    :func:`conv_bias_act`: every bias site goes through here, so the clamp is
+    applied exactly where the bias is (never on a split partial)."""
+    return conv_bias_act(b, b.fadd(acc, bias))
 
 
 def conv_bias_rsrc(b: IRBuilder, bias: Value, bias_bytes: Value) -> Value:
@@ -96,7 +152,7 @@ def add_conv_bias_to_accs(
     mfmas_n: int,
 ) -> List[Value]:
     """Add ``bias_per_ni[ni]`` (an fp32 scalar) to every slot of the
-    accumulator fragments ``accs[mi * mfmas_n + ni]``.
+    accumulator fragments ``accs[mi * mfmas_n + ni]`` (:func:`add_conv_bias`).
 
     Valid when a lane's fragment slots all lie in one output column, which
     holds for every MFMA / WMMA fp32 accumulator layout the conv kernels use
@@ -110,7 +166,7 @@ def add_conv_bias_to_accs(
     splat = [
         b.vec_pack([v] * accs[ni].type.count, F32) for ni, v in enumerate(bias_per_ni)
     ]
-    return [b.fadd(acc, splat[i % mfmas_n]) for i, acc in enumerate(accs)]
+    return [add_conv_bias(b, acc, splat[i % mfmas_n]) for i, acc in enumerate(accs)]
 
 
 def load_implicit_gemm_conv_bias(

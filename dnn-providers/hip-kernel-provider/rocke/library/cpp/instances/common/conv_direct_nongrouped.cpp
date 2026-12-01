@@ -1932,7 +1932,7 @@ void nongrouped_epilogue(nongrouped_ctx& c, const std::vector<rocke_value_t*>& a
                     quad = rocke_b_vec_pack(b, comps, 4, rocke_f32());
                     if(!bias_q.empty())
                     {
-                        quad = rocke_b_fadd(b, quad, bias_q[(size_t)mt * c.QUADS + q]);
+                        quad = rocke_conv_bias_add(b, quad, bias_q[(size_t)mt * c.QUADS + q]);
                     }
                     if(c.F32S)
                     {
@@ -2299,7 +2299,7 @@ rocke_kernel_def_t* rocke_build_direct_conv_split_reduce(
         rocke_value_t* bias_rsrc = rocke_conv_bias_rsrc(b, params.Bias, params.Bias_bytes);
         rocke_value_t* bias_v = rocke_conv_bias_load_vec_f32(
             b, bias_rsrc, kk, ROCKE_DCONV_SPLIT_REDUCE_VEC, io_type, c0);
-        t = rocke_b_fadd(b, t, bias_v);
+        t = rocke_conv_bias_add(b, t, bias_v);
     }
     if(bf16)
     {

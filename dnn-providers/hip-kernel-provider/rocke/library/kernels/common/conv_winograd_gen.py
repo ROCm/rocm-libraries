@@ -53,6 +53,7 @@ from typing import List, Optional, Tuple
 from rocke.core.ir import I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common._conv_implicit_gemm_common import ConvProblem
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_signature
 from kernels.common.conv_winograd_fwd import (
     _CPOL_NT,
     _MAX_BUFFER_BYTES,
@@ -673,7 +674,7 @@ def output_transform_signature(spec: WinogradGenSpec) -> list:
         .scalar("y_bytes", "i32")
     )
     if spec.bias:
-        sb = sb.ptr("Bias", spec.io_dtype).scalar("Bias_bytes", "i32")
+        sb = conv_bias_signature(sb, spec.io_dtype)
     return sb.build()
 
 
@@ -769,7 +770,7 @@ def build_output_transform(
                 for ch in range(vec)
             ]
             if bias is not None:
-                vals = [b.fadd(x_, bv) for x_, bv in zip(vals, bias)]
+                vals = [add_conv_bias(b, x_, bv) for x_, bv in zip(vals, bias)]
             pending.append(
                 (b.add(yrow[i], ycol[j]), _pack_vec_f32(b, vals, spec.io_dtype))
             )

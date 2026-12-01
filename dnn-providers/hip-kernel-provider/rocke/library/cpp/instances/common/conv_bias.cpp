@@ -31,6 +31,29 @@ void rocke_conv_bias_declare_params(rocke_ir_builder_t* b,
     o.align_set = true;
     *bias = rocke_b_param(b, "Bias", rocke_ptr_type(b, elem, "global"), &o);
     *bias_bytes = rocke_b_param(b, "Bias_bytes", rocke_i32(), NULL);
+    rocke_b_param(b, "Act_lo", rocke_f32(), NULL);
+    rocke_b_param(b, "Act_hi", rocke_f32(), NULL);
+}
+
+rocke_value_t* rocke_conv_bias_act(rocke_ir_builder_t* b, rocke_value_t* v)
+{
+    rocke_value_t* lo = rocke_b_get_param(b, "Act_lo");
+    rocke_value_t* hi = rocke_b_get_param(b, "Act_hi");
+    if(v == NULL || v->type->kind != ROCKE_TYPE_VECTOR)
+        return rocke_b_clamp_f32(b, v, lo, hi);
+    const int count = v->type->count;
+    if(count > ROCKE_CONV_BIAS_MAX_SLOTS)
+        return (rocke_value_t*)rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "conv_bias_act: a vector of %d slots", count);
+    rocke_value_t* comps[ROCKE_CONV_BIAS_MAX_SLOTS];
+    for(int i = 0; i < count; ++i)
+        comps[i] = rocke_b_clamp_f32(b, rocke_b_vec_extract(b, v, i), lo, hi);
+    return rocke_b_vec_pack(b, comps, count, rocke_f32());
+}
+
+rocke_value_t* rocke_conv_bias_add(rocke_ir_builder_t* b, rocke_value_t* acc, rocke_value_t* bias)
+{
+    return rocke_conv_bias_act(b, rocke_b_fadd(b, acc, bias));
 }
 
 rocke_value_t*
@@ -161,7 +184,7 @@ void rocke_conv_bias_add_to_accs(rocke_ir_builder_t* b,
         splat[ni] = rocke_b_vec_pack(b, elems, count, rocke_f32());
     }
     for(int i = 0; i < mfmas_m * mfmas_n; ++i)
-        out[i] = rocke_b_fadd(b, accs[i], splat[i % mfmas_n]);
+        out[i] = rocke_conv_bias_add(b, accs[i], splat[i % mfmas_n]);
 }
 
 void rocke_conv_bias_load_implicit_gemm(rocke_ir_builder_t* b,

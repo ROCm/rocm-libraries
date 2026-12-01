@@ -714,7 +714,7 @@ rocke_kernel_def_t*
             auto acc_of = [&](int i) -> V {
                 if(bias_kt.empty())
                     return accs[i];
-                return rocke_b_fadd(b, accs[i], bias_kt[(size_t)(i % KT)]);
+                return rocke_conv_bias_add(b, accs[i], bias_kt[(size_t)(i % KT)]);
             };
             for(int xt = 0; xt < kXT; ++xt)
             {

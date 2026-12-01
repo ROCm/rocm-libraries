@@ -1283,7 +1283,7 @@ void epilogue(fww_ctx& c, V const* accs)
             }
             V acc = accs[m * c.TN + tn];
             if(c.BIAS)
-                acc = rocke_b_fadd(b, acc, bv);
+                acc = rocke_conv_bias_add(b, acc, bv);
             V val = rocke_b_vec_cast_f32_to(b, acc, c.io_type);
             V y = mulk(c, px, c.EPITCH);
             V z = add(c, y, col);
@@ -1381,7 +1381,7 @@ void epilogue_wave(fww_ctx& c, V const* accs)
             }
             V acc = accs[m * c.TN + tn];
             if(c.BIAS)
-                acc = rocke_b_fadd(b, acc, bv);
+                acc = rocke_conv_bias_add(b, acc, bv);
             V val = rocke_b_vec_cast_f32_to(b, acc, c.io_type);
             V y = mulk(c, px, EP);
             V z = add(c, y, col);

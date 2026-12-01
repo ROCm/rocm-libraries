@@ -46,6 +46,7 @@ from rocke.core.arch import ArchTarget
 from rocke.core.ir import F16, F32, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common._conv_implicit_gemm_common import ConvProblem
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_signature
 from kernels.common.conv_winograd_fwd import (
     _OOB,
     _bias_f32,
@@ -306,7 +307,7 @@ def fused_signature(spec: FusedWino1DSpec) -> list:
         .scalar("y_bytes", "i32")
     )
     if spec.bias:
-        sb = sb.ptr("Bias", "fp16").scalar("Bias_bytes", "i32")
+        sb = conv_bias_signature(sb, "fp16")
     return sb.build()
 
 
@@ -694,7 +695,7 @@ def build_fused_wino_1d(spec: FusedWino1DSpec, *, arch: str = "gfx1250") -> Kern
                             acc = b.fma(b.const_f32(cf), mv, acc)
                     vals.append(acc if acc is not None else b.const_f32(0.0))
                 if bias is not None:
-                    vals = [b.fadd(v_, bv) for v_, bv in zip(vals, bias)]
+                    vals = [add_conv_bias(b, v_, bv) for v_, bv in zip(vals, bias)]
                 wo = b.add(a, b.mul(b.add(b.mul(tile, ci(m)), ci(i)), ci(d)))
                 ok = b.land(okit, b.cmp_lt(wo, ci(p.Wo)))
                 off = b.mul(b.add(b.mul(b.add(yimg, wo), ci(K)), b.add(k0, kc)), ci(2))

@@ -59,7 +59,7 @@ from rocke.core.ir import BF16, F16, I32, I64, IRBuilder, KernelDef, Value
 from rocke.core.ir import VectorType
 from rocke.helpers.spec import ceil_div
 
-from kernels.conv.conv_bias import conv_bias_rsrc, load_conv_bias_vec_f32
+from kernels.conv.conv_bias import add_conv_bias, conv_bias_rsrc, load_conv_bias_vec_f32
 from kernels.common.conv_direct_grouped import (
     I32_MAX,
     DirectConvProblem,
@@ -513,7 +513,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             def acc_of(i: int) -> Value:
                 if bias_kt is None:
                     return accs[i]
-                return b.fadd(accs[i], bias_kt[i % KT])
+                return add_conv_bias(b, accs[i], bias_kt[i % KT])
 
             for xt in range(_XT):
                 x = b.add(xbase, ci(xt * 16))

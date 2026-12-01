@@ -69,7 +69,11 @@ from dispatch.grouped_convolution import _admits as _dispatcher_admits
 from kernels.common import conv_direct_grouped as _direct
 from kernels.common import conv_direct_nongrouped as _nongrouped
 from kernels.common import conv_implicit_gemm as _conv
-from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
+from kernels.common.conv_abi import (
+    conv_args_signature,
+    conv_bias_arg_names,
+    conv_direct_args_signature,
+)
 from kernels.common.conv_args import MUL24_REDUCTION_LIMIT, ConvArgs
 from kernels.conv.aot_jobs import _probe_problem as _aot_probe_problem
 from kernels.conv.aot_jobs import job_for_identity
@@ -849,8 +853,8 @@ AOT_REFUSED_SPLIT_REDUCE = (
 )
 
 #: Instance families (:func:`aot_bias_family`) whose bias twin (``bias`` = 1:
-#: the per-output-channel bias added to the fp32 accumulator, and the trailing
-#: ``(Bias, Bias_bytes)`` kernargs) is packaged. The others are refused with
+#: the per-output-channel bias added to the fp32 accumulator and clamped, and
+#: the trailing ``(Bias, Bias_bytes, Act_lo, Act_hi)`` kernargs) is packaged. The others are refused with
 #: :func:`aot_bias_error`'s reason; packaging one is adding it here. A split-C
 #: instance's conv pass and fold both take the tail, and only the fold adds it.
 AOT_BIAS_FAMILIES = ("implicit_gemm", "direct", "split_c")
@@ -974,8 +978,9 @@ class Gfx950ConvFwdAotSpec:
 
     ``bias`` (last, 0 by default) is 1 for an instance built with the
     per-output-channel bias epilogue (``KernelIdentity.bias``): its kernel
-    adds ``bias[k]`` to the fp32 accumulator before the store and takes the
-    trailing ``(Bias, Bias_bytes)`` kernargs. Only the families in
+    adds ``bias[k]`` to the fp32 accumulator and clamps it before the store,
+    and takes the trailing ``(Bias, Bias_bytes, Act_lo, Act_hi)`` kernargs.
+    Only the families in
     ``AOT_BIAS_FAMILIES`` package it.
 
     :meth:`identity` is the rocKE ``KernelIdentity`` the fields spell; a
@@ -1363,10 +1368,12 @@ class Gfx950ConvFwdAotSpec:
 
     def launch_signature(self) -> list[dict]:
         """The kernel's arguments; a bias instance's end in the
-        ``(Bias, Bias_bytes)`` tail, the same for both families."""
+        ``(Bias, Bias_bytes, Act_lo, Act_hi)`` tail, the same for both
+        families."""
         bias = bool(self.bias)
         if self.is_direct:
-            tail = conv_args_signature(self.dtype, bias=True)[-2:] if bias else []
+            n_tail = len(conv_bias_arg_names())
+            tail = conv_args_signature(self.dtype, bias=True)[-n_tail:] if bias else []
             return conv_direct_args_signature(self.dtype) + tail
         return conv_args_signature(self.dtype, bias=bias)
 
@@ -1382,10 +1389,14 @@ class Gfx950ConvFwdAotSpec:
         *,
         bias_ptr: int | None = None,
         bias_bytes: int | None = None,
-    ) -> dict[str, int]:
+        act_lo: float = float("-inf"),
+        act_hi: float = float("inf"),
+    ) -> dict[str, int | float]:
         """Every kernel argument for ``problem``: the dispatcher's launch plan,
         computed by rocKE's ``ConvArgs``. A bias instance takes the bias
-        vector's pointer and byte size, and only it does."""
+        vector's pointer and byte size, and only it does: ``bias_bytes`` is the
+        whole bias (K values) or 0 (no bias: the conv and the clamp only).
+        ``act_lo`` / ``act_hi`` clamp its fp32 result (identity by default)."""
         if bool(self.bias) != (bias_ptr is not None):
             raise ValueError(
                 "a bias instance takes bias_ptr and bias_bytes"
@@ -1397,12 +1408,14 @@ class Gfx950ConvFwdAotSpec:
             # The kernel reads bias[0, K) of the io dtype (2 bytes) through a
             # buffer resource of bias_bytes; a smaller one reads 0 past its end.
             need = 2 * problem.K
-            if bias_bytes is None or bias_bytes < need:
+            if bias_bytes not in (0, need):
                 raise ValueError(
                     f"bias_bytes={bias_bytes}: the {self.dtype} bias of "
-                    f"K={problem.K} channels is {need} bytes"
+                    f"K={problem.K} channels is {need} bytes (or 0: no bias)"
                 )
-            bias = dict(bias_ptr=bias_ptr, bias_bytes=bias_bytes)
+            bias = dict(
+                bias_ptr=bias_ptr, bias_bytes=bias_bytes, act_lo=act_lo, act_hi=act_hi
+            )
         step = self.launch_step(problem)
         return step.args.to_launch_values(
             a_ptr, b_ptr, d_ptr, a_bytes, b_bytes, d_bytes, **bias

@@ -52,8 +52,8 @@ forward): its per-slice ``[M][K]`` f32 slabs are this kernel's replicas, with
 ``bias`` (that forward built with ``ImplicitGemmConvSpec.bias``) adds
 ``bias[n]`` -- ``n`` is the output channel -- to the folded fp32 sum before
 the cast, the one place the whole sum exists; the kernel then takes the
-``Bias`` / ``Bias_bytes`` pair (conv_abi ``conv_bias_arg_names``) after
-``groups``.
+``Bias`` / ``Bias_bytes`` / ``Act_lo`` / ``Act_hi`` tail (conv_abi
+``conv_bias_arg_names``) after ``groups``.
 """
 
 from __future__ import annotations
@@ -66,7 +66,9 @@ from rocke.helpers.io import store_scalar_from_f32
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common._conv_implicit_gemm_common import ConvProblem
 from kernels.conv.conv_bias import (
+    add_conv_bias,
     conv_bias_rsrc,
+    conv_bias_signature,
     declare_conv_bias_params,
     load_conv_bias_f32,
 )
@@ -360,10 +362,12 @@ def build_conv_wgrad_workspace_reduce(
 
 
 def _add_bias(b, bias, tot, c_n):
-    """``tot[i] + bias[c_n + i]`` in fp32 (``bias`` = (rsrc, c0, elem))."""
+    """``tot[i] + bias[c_n + i]`` in fp32, clamped (``add_conv_bias``;
+    ``bias`` = (rsrc, c0, elem))."""
     rsrc, c0, elem = bias
     return [
-        b.fadd(
+        add_conv_bias(
+            b,
             t,
             load_conv_bias_f32(
                 b, rsrc, c_n if i == 0 else b.add(c_n, b.const_i32(i)), elem, c0
@@ -602,5 +606,5 @@ def wgrad_reduce_signature(spec: WgradReduceSpec) -> list:
         .scalar("groups", "i32")
     )
     if spec.bias:
-        sig = sig.ptr("Bias", spec.dtype_d).scalar("Bias_bytes", "i32")
+        sig = conv_bias_signature(sig, spec.dtype_d)
     return sig.build()

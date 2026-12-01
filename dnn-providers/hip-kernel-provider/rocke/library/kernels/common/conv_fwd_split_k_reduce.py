@@ -14,8 +14,9 @@ slab). The result is deterministic.
 two-stage split): Stage 1 keeps storing raw partial sums and this kernel adds
 ``bias[k]`` (``k = idx % K``, the output channel of the packed ``[M][K]``
 element) to the folded fp32 sum before the cast, so the bias is added exactly
-once with one rounding. The variant takes ``K`` and the ``Bias`` /
-``Bias_bytes`` pair (conv_abi ``conv_bias_arg_names``) after ``ks_count``.
+once with one rounding (and clamped there to ``[Act_lo, Act_hi]``). The
+variant takes ``K`` and the bias tail (conv_abi ``conv_bias_arg_names``)
+after ``ks_count``.
 Each of a thread's ``vec`` elements takes its own channel, so any ``vec``
 that divides the element count serves any ``K``.
 
@@ -34,7 +35,9 @@ Kernel signature::
     ks_count : i32 -- number of slabs (the split-K degree)
     K          : i32 -- (bias only) output channels per row (groups * kpg)
     Bias       : dtype_d global ptr, readonly -- (bias only) bias[K]
-    Bias_bytes : i32 -- (bias only) the bias byte size
+    Bias_bytes : i32 -- (bias only) the bias byte size (0: no bias)
+    Act_lo     : f32 -- (bias only) the clamp of the biased sum, low bound
+    Act_hi     : f32 -- (bias only) the clamp of the biased sum, high bound
 
 Grid: ``(ceil(elems / (vec * block_size)), 1, 1)``; block ``(block_size, 1, 1)``.
 """
@@ -49,7 +52,9 @@ from rocke.helpers.io import io_ir_type, pack_f32_to, store_scalar_from_f32
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.conv.conv_bias import (
+    add_conv_bias,
     conv_bias_rsrc,
+    conv_bias_signature,
     declare_conv_bias_params,
     load_conv_bias_f32,
 )
@@ -153,7 +158,8 @@ def build_conv_fwd_split_k_reduce(
             rsrc = conv_bias_rsrc(b, p_bias, p_bias_bytes)
             c0 = b.const_i32(0)
             total = [
-                b.fadd(
+                add_conv_bias(
+                    b,
                     t,
                     load_conv_bias_f32(
                         b,
@@ -191,9 +197,7 @@ def fwd_split_k_reduce_signature(spec: FwdSplitKReduceSpec) -> list:
         .scalar("ks_count", "i32")
     )
     if spec.bias:
-        sig = (
-            sig.scalar("K", "i32").ptr("Bias", spec.dtype_d).scalar("Bias_bytes", "i32")
-        )
+        sig = conv_bias_signature(sig.scalar("K", "i32"), spec.dtype_d)
     return sig.build()
 
 

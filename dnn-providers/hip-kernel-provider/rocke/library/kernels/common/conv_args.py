@@ -738,6 +738,8 @@ class ConvArgs:
         full_tiles: Optional[int] = None,
         bias_ptr: Optional[int] = None,
         bias_bytes: Optional[int] = None,
+        act_lo: float = float("-inf"),
+        act_hi: float = float("inf"),
     ) -> Dict[str, int]:
         """Return the ``values`` dict for ``KernelLauncher.__call__()``.
 
@@ -758,7 +760,9 @@ class ConvArgs:
           ``sk_partials`` (see ``wgrad_streamk_workspace_layout``).
         * ``bias_ptr`` / ``bias_bytes`` -- the per-output-channel bias vector
           of a fwd kernel built with ``bias``. Passing ``bias_ptr`` selects its
-          ABI.
+          ABI; ``bias_bytes`` = 0 runs it without a bias. ``act_lo`` /
+          ``act_hi`` (that ABI only) clamp the biased fp32 result; the default
+          ``(-inf, +inf)`` leaves it unchanged.
 
         Anything the ABI needs but was not passed, and anything passed that
         the ABI does not have, is an error here rather than a misread on the
@@ -800,11 +804,16 @@ class ConvArgs:
             # output dtype is not known here, so the floor is K values of the
             # narrowest output (2 bytes); a caller that knows the dtype checks
             # the exact size (Gfx950ConvFwdAotSpec.launch_values).
+            # 0 bytes is no bias at all (every channel reads 0): the conv and
+            # the clamp only.
             need = self.geom.K * _BIAS_MIN_ELEM_BYTES
-            if bias_bytes is None or not need <= bias_bytes <= _I32_MAX:
+            if bias_bytes is None or not (
+                bias_bytes == 0 or need <= bias_bytes <= _I32_MAX
+            ):
                 raise ValueError(
                     f"bias_bytes={bias_bytes}: the bias of K={self.geom.K} "
-                    f"channels needs at least {need} bytes (and fits an i32)"
+                    f"channels needs at least {need} bytes (and fits an i32), "
+                    f"or 0 for none"
                 )
         abi = self.arg_names(
             two_stage=ws_ptr is not None and streamk is None,
@@ -852,6 +861,8 @@ class ConvArgs:
             "full_tiles": full_tiles,
             "Bias": bias_ptr,
             "Bias_bytes": bias_bytes,
+            "Act_lo": act_lo if bias_ptr is not None else None,
+            "Act_hi": act_hi if bias_ptr is not None else None,
         }
         supplied = {k: v for k, v in supplied.items() if v is not None}
         named = self._named_values()

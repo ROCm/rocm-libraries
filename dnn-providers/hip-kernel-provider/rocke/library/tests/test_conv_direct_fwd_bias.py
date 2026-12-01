@@ -81,11 +81,13 @@ class TestDirectBiasAbi(unittest.TestCase):
         from kernels.common.conv_abi import conv_direct_args_signature
 
         sig = conv_direct_args_signature("bf16", bias=True)
-        self.assertEqual(sig[-2]["name"], "Bias")
-        self.assertEqual(sig[-2]["type"], sig[0]["type"].replace("A", "A"))
-        self.assertEqual(sig[-1]["name"], "Bias_bytes")
         self.assertEqual(
-            conv_direct_args_signature("bf16"), sig[:-2], "no-bias ABI unchanged"
+            [a["name"] for a in sig[-4:]], ["Bias", "Bias_bytes", "Act_lo", "Act_hi"]
+        )
+        self.assertEqual(sig[-4]["type"], sig[0]["type"])
+        self.assertEqual([a["type"] for a in sig[-2:]], ["f32", "f32"])
+        self.assertEqual(
+            conv_direct_args_signature("bf16"), sig[:-4], "no-bias ABI unchanged"
         )
 
     def test_launch_values(self):
@@ -96,9 +98,15 @@ class TestDirectBiasAbi(unittest.TestCase):
         vals = args.to_launch_values(
             1, 2, 3, 10, 20, 30, bias_ptr=0xB00, bias_bytes=128
         )
-        self.assertEqual(list(vals)[:-2], list(plain))
+        self.assertEqual(list(vals)[:-4], list(plain))
         self.assertEqual(
-            list(vals.items())[-2:], [("Bias", 0xB00), ("Bias_bytes", 128)]
+            list(vals.items())[-4:],
+            [
+                ("Bias", 0xB00),
+                ("Bias_bytes", 128),
+                ("Act_lo", float("-inf")),
+                ("Act_hi", float("inf")),
+            ],
         )
         # Bias_bytes bounds the kernel's bias reads: K values, no fewer.
         for short in (None, 127):
@@ -275,11 +283,29 @@ def _valid_and_builder(variant, spec, arch):
     )
 
 
-def _run(variant, spec, problem=None):
+# (Act_lo, Act_hi) clamps of the biased fp32 sum: no activation, ReLU, ReLU6
+# and an asymmetric clamp whose bounds both cut.
+_IDENT = (float("-inf"), float("inf"))
+_RELU = (0.0, float("inf"))
+_RELU6 = (0.0, 6.0)
+_CLAMP = (-2.5, 3.5)
+
+
+def _act_ref(conv, bias, act, tdt):
+    """``round(clamp(conv_fp32 + bias, *act))``, one rounding (``bias`` None:
+    the conv + clamp without bias)."""
+    t = conv if bias is None else conv + bias.float()
+    return t.clamp(min=act[0], max=act[1]).to(tdt).float()
+
+
+def _run(variant, spec, problem=None, act=_IDENT, with_bias=True):
     """Build, launch and verify ``spec`` (of ``variant``) with a bias; returns
-    the peak-relative error against ``round(conv_fp32 + bias)`` and the same
-    error against the convolution alone. ``problem`` is the convolution the
-    kernel computes when the spec's own problem is a transformed one."""
+    the peak-relative error against ``round(clamp(conv_fp32 + bias, *act))``,
+    and the same error against the reference without the bias (None when
+    ``with_bias`` is False: Bias_bytes 0 and a null Bias, the conv + clamp)
+    and without the clamp (None for the identity). ``problem`` is the
+    convolution the kernel computes when the spec's own problem is a
+    transformed one."""
     import torch
     import torch.nn.functional as F
     from kernels.common.conv_abi import conv_direct_args_signature
@@ -317,7 +343,13 @@ def _run(variant, spec, problem=None):
         .permute(0, 2, 3, 1)
         .contiguous()
     )
-    ref = (conv + bias.float()).to(tdt).float()
+    ref = _act_ref(conv, bias if with_bias else None, act, tdt)
+    tail = dict(
+        bias_ptr=None,
+        bias_bytes=bias.nbytes if with_bias else 0,
+        act_lo=act[0],
+        act_hi=act[1],
+    )
     split = getattr(spec, "split_c", 1) > 1
     ws_bytes = spec.workspace_bytes if split else 0
     rt = Runtime()
@@ -327,6 +359,7 @@ def _run(variant, spec, problem=None):
         rt.memcpy_h2d(ptrs[0], _u8(A), A.nbytes)
         rt.memcpy_h2d(ptrs[1], _u8(B), B.nbytes)
         rt.memcpy_h2d(ptrs[3], _u8(bias), bias.nbytes)
+        tail["bias_ptr"] = ptrs[3] if with_bias else 0
         # NaN in every float dtype: an output never written fails.
         rt.memset(ptrs[2], 0xFF, D.nbytes)
         if split:
@@ -342,8 +375,7 @@ def _run(variant, spec, problem=None):
                 A.nbytes,
                 B.nbytes,
                 out_bytes,
-                bias_ptr=ptrs[3],
-                bias_bytes=bias.nbytes,
+                **tail,
             ),
             config=LaunchConfig(grid=grid, block=block, fence=True),
         )
@@ -363,8 +395,7 @@ def _run(variant, spec, problem=None):
                     ws_bytes,
                     B.nbytes,
                     D.nbytes,
-                    bias_ptr=ptrs[3],
-                    bias_bytes=bias.nbytes,
+                    **tail,
                 ),
                 config=LaunchConfig(
                     grid=red.grid(p), block=(red.threads, 1, 1), fence=True
@@ -377,21 +408,30 @@ def _run(variant, spec, problem=None):
             rt.free(q)
     out = out.float()
     scale = ref.abs().max().clamp(min=1.0)
-    err = float((out - ref).abs().max() / scale)
-    no_bias = float((out - conv.to(tdt).float()).abs().max() / scale)
-    return err, no_bias
+
+    def err(r):
+        return float((out - r).abs().max() / scale)
+
+    no_bias = err(_act_ref(conv, None, act, tdt)) if with_bias else None
+    no_act = None if act == _IDENT else err(_act_ref(conv, bias, _IDENT, tdt))
+    return err(ref), no_bias, no_act
 
 
 class _GpuCase(unittest.TestCase):
-    def _check(self, variant, spec, problem=None, *, arches=None):
+    def _check(
+        self, variant, spec, problem=None, *, arches=None, act=_IDENT, with_bias=True
+    ):
         if arches is not None and _ARCH not in arches:
             self.skipTest(f"{spec.kernel_name()}: {'/'.join(arches)} only")
-        err, no_bias = _run(variant, spec, problem)
+        err, no_bias, no_act = _run(variant, spec, problem, act, with_bias)
         tol = _TOL[(problem or spec.problem).dtype]
         name = spec.kernel_name()
-        self.assertLess(err, tol, f"{name}: rel err {err:.3e}")
-        print(f"  {name}: rel err {err:.2e} (without bias {no_bias:.2e})")
-        self.assertGreater(no_bias, 2 * tol, f"{name}: the bias did not move it")
+        self.assertLess(err, tol, f"{name} act={act}: rel err {err:.3e}")
+        print(f"  {name} act={act} bias={with_bias}: rel err {err:.2e}")
+        if no_bias is not None:
+            self.assertGreater(no_bias, 2 * tol, f"{name}: the bias did not move it")
+        if no_act is not None:
+            self.assertGreater(no_act, 2 * tol, f"{name}: the clamp did not move it")
 
 
 @pytest.mark.gpu

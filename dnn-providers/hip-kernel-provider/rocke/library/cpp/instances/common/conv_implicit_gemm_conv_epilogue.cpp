@@ -1200,7 +1200,7 @@ static void rocke_conv_emit_cluster_fold(rocke_conv_build_ctx_t* ctx)
                     }
                     rocke_value_t* bv
                         = rocke_conv_bias_load_f32(b, bias_rsrc, k_i, bias_elem, bias_c0);
-                    tot[i] = rocke_b_fadd(b, tot[i], bv);
+                    tot[i] = rocke_conv_bias_add(b, tot[i], bv);
                 }
             }
             rocke_value_t* packed = rocke_b_pack_f32_to(b, tot, 4, spec->dtype_d);

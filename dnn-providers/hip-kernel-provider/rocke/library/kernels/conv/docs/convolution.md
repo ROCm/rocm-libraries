@@ -294,8 +294,8 @@ for each thread's coalesced output chunk:
 
 With `ImplicitGemmConvSpec.bias` (the conv + bias forward, tag `cbias`) the epilogue first adds
 `Bias[k_out]` (absolute output channel, output dtype, read through a buffer resource of the trailing
-`Bias_bytes` kernarg) to every fp32 slot, then stores as above. The split forms add it once, in the
-kernel that holds the whole sum (see `README_conv_implicit_gemm.md`, "Per-output-channel bias").
+`Bias_bytes` kernarg) to every fp32 slot and clamps it to the trailing `[Act_lo, Act_hi]`, then stores as
+above. The split forms add (and clamp) it once, in the kernel that holds the whole sum (see `README_conv_implicit_gemm.md`, "Per-output-channel bias").
 
 ### Split-K Forward (gfx1250, gfx950)
 
