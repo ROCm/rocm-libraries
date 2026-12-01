@@ -561,6 +561,10 @@ def dcpThinFirstUnsupportedReason(ks):
         return ("needs four waves at TDMFuse=%u with MX scales on both tensors when the double-buffered %s carries "
                 "them: on two waves %s fills from a stash of its own, which the last-trip NULL fill does not cover"
                 % (ks["TDMFuse"], dcpThickTensor(ks), tdmStashedMembers(ks)[0]))
+    if tdmStashedMembers(ks) and ks["HalfPLR"]:
+        return ("needs HalfPLR=0 with a stashed MX scale (two waves at TDMFuse %u with MX scales on both tensors): the "
+                "stash issues through a descriptor of its own, so HalfPLR's last-trip disable would need one more mask on "
+                "every trip" % ks["TDMFuse"])
     if ks["HalfPLR"]:
         # Halving the single-buffered tensor moves its refill to the end of the trip (KernelWriter).
         if clusterEnabled(ks.get("ClusterDim", [1, 1])):

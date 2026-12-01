@@ -49,7 +49,7 @@ from ..Common.LdsPaddingLimits import B128_PAD_STEP_BYTES, LDS_PAD_STEP_BYTES, \
 from ..Common.LdsReadPlan import effective_lrvw_tile, fp32_lds_read_bytes
 from ..Components.DecouplePGR import dcpSharedDescriptorSetReason, pgrLevelsForTensors, ldsBlocksForPgrLevel, \
                                        dcpLdsSide, \
-                                       decoupledOneBlockBoth, decouplePGRBlocks, \
+                                       decoupledOneBlockBoth, \
                                        equalPairDegeneratesToScalar, \
                                        divergentPairUnsupportedReason, \
                                        dcpRidingScale, dcpThinSideAndAxis, \
@@ -4078,16 +4078,6 @@ class Solution(collections.abc.Mapping):
                % (tdmFuse, state["NumWaves"], TDM_FUSE_GROUPING[tdmFuse],
                   "A" if tdmFuse == 2 else "B"))
         return
-      if tdmFuse in (2, 3) and bothScales:
-        decoupled, blkA, blkB = decouplePGRBlocks(state)
-        if decoupled and blkA != blkB and state["HalfPLR"]:
-          reject(state, printRejectionReason,
-                 "TDMFuse=%d with MX scales on both tensors is not implemented with HalfPLR=%d at a "
-                 "divergent decoupled pair (PGRA=%d, PGRB=%d -> %d and %d LDS blocks). Use HalfPLR=0, an "
-                 "equal pair, or TDMFuse=1: a divergent pair needs TDMFuse 1-3"
-                 % (tdmFuse, state["HalfPLR"], state["PrefetchGlobalReadA"], state["PrefetchGlobalReadB"],
-                    blkA, blkB))
-          return
     tdmSharedSet = dcpSharedDescriptorSetReason(state)
     if tdmSharedSet:
       reject(state, printRejectionReason, "PrefetchGlobalReadA/B: a divergent pair (PGRA=%d, PGRB=%d) %s"

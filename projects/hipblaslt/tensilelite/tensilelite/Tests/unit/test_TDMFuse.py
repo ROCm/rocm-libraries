@@ -2278,10 +2278,6 @@ _LIMIT_MESSAGES = {
                              _HEAD["mx_a"] + " are not implemented with UseSubtileImpl: the subtile "
                              "scale loads always set up both MXSA and MXSB. Use UseSubtileImpl=0 (the "
                              "gfx1250 TDM path)"),
-    "r15_divergent_halfplr": (2, {"PrefetchGlobalReadA": 1, "PrefetchGlobalReadB": 2, "HalfPLR": 1},
-                              "TDMFuse=2 with MX scales on both tensors is not implemented with HalfPLR=1 at a "
-                              "divergent decoupled pair (PGRA=1, PGRB=2 -> 1 and 2 LDS blocks). Use "
-                              "HalfPLR=0, an equal pair, or TDMFuse=1: a divergent pair needs TDMFuse 1-3"),
     "r18_onesided_divergent_pair": (0, {"ProblemType": _MXSB_ONLY, "PrefetchGlobalReadA": 1,
                                         "PrefetchGlobalReadB": 2},
                                     "a divergent pair (PGRA=1, PGRB=2) needs TDMFuse 1-3: at TDMFuse 0 A "
