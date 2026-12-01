@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -143,10 +144,94 @@ void removeDuplicateSgprAssignment(Function& func) {
     }
 }
 
+// gfx1250 logical-IR migration (Phase 4): asm-layer port of KernelWriter's
+// remapMXScaleInterleave (KernelWriter.py). MXScaleVgprInterleave lays the MXSA
+// and MXSB scale VGPRs on disjoint banks: every scale reference that lands in
+// piece k > 0 of its block must point at that piece's own symbol
+// (vgprValuMXS<tc>_X*_I*_P<k>) instead of the shared BASE symbol + a large
+// offset. The Python pass does this operand rewrite on the rocisa tree; a logical
+// leaf (MXMFMA, packs) converted eagerly was built before it ran, so its scale
+// operands still read the BASE symbol. This reproduces the rewrite on the lowered
+// asm operands.
+//
+// `planSerialized` is "<base>=<pieceSize>;..." (KernelWriter serializes one entry
+// per interleaved MXS block, base name WITHOUT the "vgpr" prefix). A scale operand
+// carries the full symbolic name "vgprValuMXSA_X0_I0+<off>" (rocisa
+// RegName::toString concatenates every offset as "+N"); strip "vgpr", split the
+// base off the first '+', sum the offsets, then k,local = divmod(off, pieceSize)
+// and -- for k > 0 -- rename to "vgprValuMXSA_X0_I0_P<k>+<local>", byte-for-byte
+// what the Python pass + rocisa conversion produce on the lazy path. Piece 0 keeps
+// the base symbol, and an already-remapped "..._P<k>" name (lazy path, or a second
+// run) is not a known base, so both are left untouched -- the pass is idempotent.
+void remapMxScaleInterleaveSymbols(Function& func, const std::string& planSerialized) {
+    if (planSerialized.empty()) return;
+
+    std::unordered_map<std::string, int> pieceByBase;
+    for (size_t i = 0; i < planSerialized.size();) {
+        size_t semi = planSerialized.find(';', i);
+        if (semi == std::string::npos) semi = planSerialized.size();
+        const std::string entry = planSerialized.substr(i, semi - i);
+        i = semi + 1;
+        const size_t eq = entry.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        const int size = std::atoi(entry.c_str() + eq + 1);
+        if (size > 0) pieceByBase[entry.substr(0, eq)] = size;
+    }
+    if (pieceByBase.empty()) return;
+
+    // Rewrite one operand, or return nullopt when it is not an interleaved MXS
+    // scale reference that lands in piece k > 0.
+    auto remapOperand = [&](const StinkyRegister& reg) -> std::optional<StinkyRegister> {
+        if (!reg.isRegister() || !reg.hasSymbolicName()) return std::nullopt;
+        const std::string sym = reg.getSymbolicName();  // "vgprValuMXSA_X0_I0+4"
+        static const std::string kPrefix = "vgpr";
+        if (sym.compare(0, kPrefix.size(), kPrefix) != 0) return std::nullopt;
+        const std::string body = sym.substr(kPrefix.size());
+        const size_t firstPlus = body.find('+');
+        const std::string base =
+            (firstPlus == std::string::npos) ? body : body.substr(0, firstPlus);
+        auto it = pieceByBase.find(base);
+        if (it == pieceByBase.end()) return std::nullopt;  // not interleaved, or already "..._P<k>"
+        const int size = it->second;
+        int offset = 0;
+        for (size_t p = firstPlus; p != std::string::npos && p < body.size();) {
+            const size_t next = body.find('+', p + 1);
+            offset += std::atoi(body.c_str() + p + 1);
+            p = next;
+        }
+        const int num = reg.reg.num > 0 ? static_cast<int>(reg.reg.num) : 1;
+        const int k = offset / size;
+        const int local = offset % size;
+        // A reference must stay inside one piece (mirror of the Python assert).
+        if (local + num > size) {
+            std::cerr << "logical-IR migration: MXScaleVgprInterleave reference crosses a " << size
+                      << "-VGPR piece: " << sym << "\n";
+            std::abort();
+        }
+        if (k == 0) return std::nullopt;  // piece 0 keeps the base symbol, as in Python.
+        StinkyRegister updated = reg;
+        updated.setSymbolicName(kPrefix + base + "_P" + std::to_string(k) + "+" +
+                                std::to_string(local));
+        return updated;
+    };
+
+    for (BasicBlock& bb : func) {
+        for (IRBase& ir : bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst == nullptr) continue;
+            for (size_t o = 0; o < inst->getNumDestRegs(); ++o)
+                if (auto up = remapOperand(inst->getDestRegs()[o])) inst->setDestReg(o, *up);
+            for (size_t o = 0; o < inst->getNumSrcRegs(); ++o)
+                if (auto up = remapOperand(inst->getSrcRegs()[o])) inst->setSrcReg(o, *up);
+        }
+    }
+}
+
 }  // namespace
 
 void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
-                                const AsmCapsConfig& caps, bool removeDupAssign) {
+                                const AsmCapsConfig& caps, bool removeDupAssign,
+                                const std::string& mxScaleInterleavePlan) {
     PassManager pm;
     pm.setGemmTileConfig(config);
     pm.setAsmCapsConfig(caps);
@@ -166,6 +251,18 @@ void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
     pm.addPass(createCompositeInstructionLoweringPass());
     pm.addPass(createToStinkyAsmPass());
     pm.run(func);
+
+    // gfx1250 logical-IR migration (Phase 4): asm-layer port of KernelWriter's
+    // in-path remapMXScaleInterleave. On the native/lazy path that pass runs on
+    // the rocisa tree (in Python, before conversion) and rewrites every MXS scale
+    // operand's symbolic name to its interleave piece; an eagerly-converted
+    // logical leaf was built BEFORE that pass, so its scale operands still carry
+    // the base symbol. Re-run the identical rewrite here, over the whole asm
+    // function once operands are concrete, so the leaf path matches the Python
+    // path. Must run BEFORE resolveSymbolicOperands so the deferred (-1) leaf
+    // index is resolved from the piece symbol. Empty plan (non-interleave kernel)
+    // => no-op, leaving every other kernel byte-identical.
+    remapMxScaleInterleaveSymbols(func, mxScaleInterleavePlan);
 
     // gfx1250 logical-IR migration (Step A): now that ToStinkyAsmPass has lowered
     // the function to asm-form StinkyInstructions, resolve symbolic SGPR operand
@@ -470,7 +567,8 @@ std::shared_ptr<StinkyAsmModule> lowerLogicalModuleToAsm(
         const AsmCapsConfig loweringCaps = capsFromOptions(arch, moduleOptions);
         for (Function* function : asmModule->getFunctions()) {
             runLogicalLoweringPipeline(*function, loweringConfig, loweringCaps,
-                                       moduleOptions.RemoveDupAssign);
+                                       moduleOptions.RemoveDupAssign,
+                                       moduleOptions.MxScaleInterleavePlan);
         }
     }
 
