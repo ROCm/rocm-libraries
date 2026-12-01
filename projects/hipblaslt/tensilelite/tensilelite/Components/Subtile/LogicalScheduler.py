@@ -87,6 +87,12 @@ def _checkin_tile(tile):
     tile.regList.pool.checkIn(tile.regList.indices[0])
 
 
+def _mfmaScaleOperands(module):
+    """The scale registers of each scaled MFMA in a scheduled region, in order."""
+    return [(str(inst.mxsa), str(inst.mxsb)) for inst in module.flatitems()
+            if hasattr(inst, "mxsa") and hasattr(inst, "mxsb")]
+
+
 def _hoistSetupBeforeLastMFMA(loopBody, setupInsts):
     """Move loop-control setup (dec + compare) above the body's last MFMA.
 
@@ -205,6 +211,51 @@ class MFMATileRange:
         return f"[{self.tileId_start}-{self.tileId_end - 1}]"
 
 
+class HalfDisjointPlanRefused(RuntimeError):
+    """A uniformPgrEpoch schedule has no half-disjoint load plan.
+
+    Kernel.mainLoop skips the partition candidate, and rejects the kernel when
+    no candidate is left.
+    """
+
+
+BALANCE_MIN_LEAD_MFMAS = 6
+BALANCE_MIN_HALF_MFMAS = 28
+
+
+def planHalfDisjointBalance(firstHalfMfmas, secondHalfMfmas, wrapTiles, ownTiles,
+                            wrapA, partitionZeroB, grAmn, lrAmn,
+                            wrapLoads, ownLoads, loadsPerATile):
+    """A tiles [ts, te) to move from the wrap prefetch to partition 0, or None.
+
+    Each moved tile shifts its loads from the first half to the second and its reads the other
+    way, so only an even MFMA split can balance both; k = (wrapTiles - ownTiles) // 2 tiles
+    then even the reads (to within one tile).  The move must also leave the first-half and
+    second-half load counts (wrapLoads, ownLoads; loadsPerATile per moved tile) strictly
+    closer, since A and B tiles need not cost the same number of buffer loads.  The last k
+    wrap A tiles move, and the range must keep the A load and read atoms whole and leave
+    every moved tile at least BALANCE_MIN_LEAD_MFMAS partition-0 MFMAs before its first use
+    (tile j feeds MFMA j * partitionZeroB).  Halves shorter than BALANCE_MIN_HALF_MFMAS are
+    left alone: the move adds issue work to the barrier gap, which only pays off when the
+    long load stream of a long half is what stalls.
+    """
+    if firstHalfMfmas != secondHalfMfmas or firstHalfMfmas < BALANCE_MIN_HALF_MFMAS:
+        return None
+    k = (wrapTiles - ownTiles) // 2
+    if k <= 0:
+        return None
+    shifted = k * loadsPerATile
+    if abs(wrapLoads - ownLoads - 2 * shifted) >= abs(wrapLoads - ownLoads):
+        return None
+    start, end = wrapA
+    ts = end - k
+    if ts <= start or (ts - start) * partitionZeroB < BALANCE_MIN_LEAD_MFMAS:
+        return None
+    if (ts - start) % grAmn or (ts - start) % lrAmn or k % grAmn or k % lrAmn:
+        return None
+    return ts, end
+
+
 # ── Config ──────────────────────────────────────────────────
 
 @dataclass
@@ -285,8 +336,16 @@ class SchedulerConfig:
     # partitions load n+1, wrapping partitions load n+2).  Uniform epoch mode
     # makes every A/B GR in a body target n+2, while preserving the independent
     # scale cadence.  The preloop correspondingly seeds a complete n+1 A/B
-    # epoch so the first steady-state wrap has a producer.
+    # epoch so the first steady-state wrap has a producer.  Each K iteration
+    # splits into two halves of the partition sequence.  A tile's
+    # direct-to-LDS load goes in the half that does not read it, and one VMEM
+    # wait and barrier open each half.  Every A/B tile must be read in a
+    # single half: place_LRs raises HalfDisjointPlanRefused for any other
+    # schedule.
     uniformPgrEpoch: bool = False
+    # Buffer loads one GR atom issues, per tensor.  A tensor missing here
+    # issues one load per atom.
+    grLoadsPerAtom: Dict[str, int] = field(default_factory=dict)
     # Physical traversal of the 2-D partition grid.  "m-major" preserves the
     # legacy order (M varies fastest).  "n-major" visits the 2x2 grid as
     # c00,c01,c10,c11 (N varies fastest).
@@ -458,18 +517,6 @@ class SchedulerConfig:
         self._prefixN = self._build_prefix(self._partitionSizesN)
         assert self.partitionOrder in ("m-major", "n-major"), \
             f"partitionOrder must be m-major or n-major, got {self.partitionOrder}"
-        if self.uniformPgrEpoch:
-            # The derived cohort exists to make the epoch span the slots
-            # without saturating the last one.  State that as the contract so
-            # a future change to either side has to keep it.  Needs the
-            # partition sizes, hence its position here.
-            slots = self.numPartitions * self.numSubIterK
-            atoms = self.uniformEpochVmemAtoms
-            cohort = self.uniformEpochVmemCohortSize
-            assert cohort >= 1, "uniform epoch cohort must be >= 1"
-            assert (atoms - 1) // cohort <= slots - 1, \
-                (f"uniform epoch cohort {cohort} overflows the last of "
-                 f"{slots} slots with {atoms} atoms")
 
         # plr=-1 auto-derives from pgr (legacy: 0 when pgr==0, else 1).
         if self.plr == -1:
@@ -560,39 +607,6 @@ class SchedulerConfig:
     def numPartitions(self) -> int:
         return self.numPartitionsM * self.numPartitionsN
 
-    @property
-    def uniformEpochVmemAtoms(self) -> int:
-        """Atomic VMEM requests one uniform epoch issues.
-
-        A and B contribute one request per `gr*.mn` tiles; the two scale
-        tensors contribute one each, since a scale dword covers the whole
-        epoch.  This is the closed form of what _distribute_grs explodes the
-        epoch's GR entries into.
-        """
-        atoms = (-(-self.numMFMATilesM // self.grA.mn)
-                 + -(-self.numMFMATilesN // self.grB.mn))
-        return atoms + (2 if self.hasScale else 0)
-
-    @property
-    def uniformEpochVmemCohortSize(self) -> int:
-        """Atomic A/B VMEM requests per non-frontier cohort.
-
-        _distribute_grs sends atom i to slot `i // cohort`, so the epoch
-        spans every slot exactly when the cohort is the atom count divided
-        over the slots.  A larger cohort leaves late slots empty and piles
-        the epoch into the early ones; a smaller one overflows the last slot,
-        because the slot index saturates.
-
-        The same width selects the partition-zero overwrite cohort, so it
-        also decides how many current-epoch local reads get hoisted ahead of
-        the first future write -- and hoisted reads serialize against the
-        MFMAs they were previously interleaved with.  Deriving the width
-        rather than fixing it keeps that hoist no larger than the overwrite
-        it has to protect.
-        """
-        slots = self.numPartitions * self.numSubIterK
-        return max(1, -(-self.uniformEpochVmemAtoms // slots))
-
     def partition_coords(self, pi: int) -> Tuple[int, int]:
         """Return (M-partition, N-partition) in configured execution order."""
         assert 0 <= pi < self.numPartitions
@@ -662,7 +676,7 @@ class LRPlacement(Emittable):
     subIterK_slot: int         # which subIterK this LR is placed in
     partition: int = 0         # which partition this LR belongs to
     targetPartition: int = 0   # partition that consumes the loaded operands
-    mustPrecedeP0Overwrite: bool = False  # hoisted read protecting p0 future write
+    balancedCurrentCell: bool = False  # half-disjoint balance: wrap tile read in its own first half
     deps: List['Dep'] = field(default_factory=list)      # populated by annotate_deps()
     preOps: List['BaseOp'] = field(default_factory=list)     # populated by remove_cross_deps()
     postOps: List['BaseOp'] = field(default_factory=list)    # populated by insert_gr_lr_inc()
@@ -774,6 +788,8 @@ class WaitGROp(BaseOp):
     # and force_drain survives _merge_preops so the min-count merge cannot
     # silently weaken the drain back to a partial vmcnt.
     force_drain: bool = False
+    # Half (0 or 1) whose opening wait this is in a half-disjoint body.
+    halfOpener: Optional[int] = None
 
     def __post_init__(self):
         self.kind = 'wait_gr'
@@ -941,6 +957,9 @@ class EmittedModule:
     """
     moduleId: int = -1
     instructions: list = field(default_factory=list)
+    # Optional per-instruction scheduler metadata populated by the concrete
+    # emitter. Entries stay aligned with ``instructions``.
+    instructionMetadata: list = field(default_factory=list)
     before: Optional[int] = None   # moduleId that must complete before this module
     source: Optional[Emittable] = None
 
@@ -1038,6 +1057,20 @@ class LogicalScheduler:
         self._partitions: Optional[Union[LogicalSchedule, AnnotatedSchedule, AugmentedSchedule]] = None
         self._emitted: Optional[EmittedSchedule] = None
         self._preloop_emitted: Optional[EmittedSchedule] = None
+        # MT1 GR atoms the preloop issues after every MT0 load: a wait that leaves
+        # at most these in flight on its skip to NGLL drains MT0. None when the
+        # preloop does not bound them.
+        self._preloopNgllInflight: Optional[WaitGRCounts] = None
+        # True when the preloop's MT1 arm leaves MT0 loads its own reads do not
+        # use in flight (_order_preloop_mt0_by_first_reads).
+        self._preloopDefersMt0 = False
+        # True when the preloop's skip to NLL is only taken after a vmcnt(0) and
+        # its barrier, so dropRedundantExitSyncs may carry that state into NLL.
+        self._preloopNllSkipDrained = False
+        # Exit-body label -> C0 entry scale VGPRs the body ahead of it refreshed.
+        self._entryScalesRefreshedBefore: Dict[str, set] = {}
+        # (leftovers, C1 MFMA count) of the C1 tail refreshes NGLL_C1 re-places.
+        self._ngllC1Spill = None
         self._ngll_emitted: Optional[EmittedSchedule] = None
         self._nll_emitted: Optional[EmittedSchedule] = None
         # The four-deep tail (see build_tail_merged) and the scheduler that
@@ -1058,6 +1091,39 @@ class LogicalScheduler:
         self._tail_freed_tile_ids: Dict[str, set] = {'A': set(), 'B': set(),
                                                      'SA': set(), 'SB': set()}
         self._kernel = None
+        # Scale VGPRs are only known after population. The plan stays empty
+        # until emit, and stays empty for every schedule that is not the
+        # gfx950 dual-period uniform epoch.
+        self._scaleShadowPlan = None
+        self._mainloopC0Schedule = None
+        # The labels _emitLoop has emitted a region module under.
+        self._regionLabels = set()
+        # id of each main-loop LR/GR instruction -> (label, kind, tensor,
+        # mtIteration, tiles) of its placement, for checkMainLoopLdsOverwrites.
+        self._mainLoopOrigins = {}
+        # The A/B ds_reads emitted into _mainloopC0Schedule.
+        self._mainloopC0DataReads = []
+        # (tensor, atom tile start) -> half its GR issues in, or None without
+        # a uniform epoch.  Set by place_LRs.
+        self._halfLoadHalf: Optional[Dict[Tuple[str, int], int]] = None
+
+    @property
+    def halfDisjoint(self) -> bool:
+        return self._halfLoadHalf is not None
+
+    @staticmethod
+    def _isSteadyBody(label) -> bool:
+        """Mainloop copies and the NGLL copies: full bodies that run back to back.
+
+        The NGLL is a mainloop body without its loads, so the body passes that
+        place reads and trim waits apply to it as well.
+        """
+        return label.startswith("MAINLOOP") or (
+            label.startswith("NGLL_C") and label[len("NGLL_C"):].isdigit())
+
+    @staticmethod
+    def _isNllBody(label) -> bool:
+        return label.startswith("NLL_C") and label[len("NLL_C"):].isdigit()
 
     # ── Place LRs ─────────────────────────────────────────
 
@@ -1072,6 +1138,125 @@ class LogicalScheduler:
         piM, piN = cfg.partition_coords(pi)
         return {'A': (cfg._prefixM[piM], cfg._prefixM[piM + 1]),
                 'B': (cfg._prefixN[piN], cfg._prefixN[piN + 1])}
+
+    def _first_half_mfmas(self) -> int:
+        """MFMAs one body issues in partitions [0, P/2)."""
+        cfg = self.config
+        total = 0
+        for pi in range(cfg.numPartitions // 2):
+            tiles = self._partition_tile_range(pi)
+            total += ((tiles['A'][1] - tiles['A'][0])
+                      * (tiles['B'][1] - tiles['B'][0])
+                      * cfg.numSubIterK)
+        return total
+
+    @staticmethod
+    def _flatEmittedInstructions(emitted_3d):
+        """Yield concrete instructions from a populated emitted schedule."""
+        for partition in emitted_3d:
+            for em_list in partition:
+                for emitted in em_list:
+                    for inst in emitted.instructions:
+                        if isinstance(inst, Module):
+                            yield from inst.flatitems()
+                        else:
+                            yield inst
+
+    def _prepareScaleShadowPlan(self):
+        """Derive the C0-entry scales that move to the preloop and C1 tail."""
+        if self._scaleShadowPlan is not None:
+            return self._scaleShadowPlan
+
+        cfg = self.config
+        first = self._partition_tile_range(0)
+        candidate = (
+            tuple(self._kernel.get("ISA", (9, 5, 0))) == (9, 5, 0)
+            and cfg.dualPeriodScale
+            and cfg.scaleReuse == 2
+            and cfg.pgr == 2
+            and cfg.prefetchNextPartition
+            and cfg.uniformPgrEpoch
+            and cfg.numSubIterK == 1
+            and cfg.numPartitionsM > 1
+            and cfg.numPartitionsN > 1
+            and first['A'][0] == 0
+            and first['B'][0] == 0
+            and (first['A'][1] - first['A'][0]) % cfg.lrSA.mn == 0
+            and (first['B'][1] - first['B'][0]) % cfg.lrSB.mn == 0
+            and cfg.lrSA.mn == 2
+            and cfg.lrSB.mn == 2
+            and self.unroll_factor == 2
+        )
+        if not candidate:
+            self._scaleShadowPlan = []
+            return self._scaleShadowPlan
+
+        from .InstructionScheduler import selectScaleShadowPlan
+
+        firstPartitionMfmas = (
+            (first['A'][1] - first['A'][0])
+            * (first['B'][1] - first['B'][0])
+            * cfg.numSubIterK
+        )
+        plan = selectScaleShadowPlan(
+            list(self._flatEmittedInstructions(
+                self._emitted_per_unroll[0])),
+            list(self._flatEmittedInstructions(
+                self._emitted_per_unroll[1])),
+            firstPartitionMfmas,
+            (
+                (first['A'][1] - first['A'][0]) // cfg.lrSA.mn,
+                (first['B'][1] - first['B'][0]) // cfg.lrSB.mn,
+            ),
+        )
+        expectedReads = (
+            (first['A'][1] - first['A'][0]) // cfg.lrSA.mn
+            + (first['B'][1] - first['B'][0]) // cfg.lrSB.mn
+        )
+        assert plan and len(plan["entry"]) == expectedReads, \
+            "supported scale-shadow topology did not cover C0 P0 scales"
+        self._scaleShadowPlan = plan
+        return plan
+
+    @staticmethod
+    def _makeScaleShadowSeed(plan):
+        """Build the preloop reads that initialize C0-entry scale VGPRs."""
+        module = Module("Preloop C0-entry scale seed")
+        module.addComment0(
+            "Seed ScaleA/ScaleB reads needed by C0 partition zero")
+        for entry in plan:
+            read = copy.deepcopy(entry["readTemplate"])
+            read.comment = (
+                "preloop seed for C0 entry scale; "
+                f"{entry['tensor']} canonical=v{entry['canonicalVgpr']}"
+            )
+            module.add(read)
+        return module
+
+    @classmethod
+    def _insertScaleShadowSeed(cls, preloop, emitted3d, plan):
+        """Insert entry scales before the NLL/NGLL preloop dispatch.
+
+        emitted3d is what preloop was emitted from; its skip to NLL marks
+        the dispatch.
+        """
+        guards = [
+            em.instructions[0]
+            for partition in emitted3d for slot in partition for em in slot
+            if em.opType == "skip" and em.source.target == "NLL"
+            and not em.source.rawLabel and em.instructions]
+        assert len(guards) == 1, \
+            "scale shadowing could not find the preloop NLL dispatch"
+        items = list(preloop.flatitems())
+        at = next(
+            (index for index, inst in enumerate(items) if inst is guards[0]),
+            None)
+        assert at is not None, \
+            "scale shadowing could not find the preloop NLL dispatch"
+        seed = list(cls._makeScaleShadowSeed(plan).flatitems())
+        items[at:at] = seed
+        preloop.setItems(items)
+        return preloop
 
     @pipeline_pass(Pass.LR)
     def place_LRs(self) -> LogicalSchedule:
@@ -1137,91 +1322,142 @@ class LogicalScheduler:
         if cfg.dualPeriodScale:
             self._place_scale_LRs_epoch(partitions)
 
-        if cfg.uniformPgrEpoch:
-            self._move_uniform_epoch_p0_overwrite_reads(partitions)
+        self._balance_half_disjoint_reads(partitions)
+        self._halfLoadHalf = self._plan_half_disjoint_loads(partitions)
+        if self._halfLoadHalf is None and cfg.uniformPgrEpoch:
+            failures = self._half_disjoint_gate_failures()
+            raise HalfDisjointPlanRefused(
+                "half-disjoint plan refused: "
+                + ("config lacks " + ", ".join(failures) if failures else
+                   f"partitions {cfg.partitionSizesM}x{cfg.partitionSizesN} "
+                   f"({cfg.partitionOrder}) read an A/B tile outside one half"))
 
         self._partitions = partitions
         return partitions
 
-    def _move_uniform_epoch_p0_overwrite_reads(self, partitions):
-        """Make the first future-write cohort legal in partition zero.
+    def _half_disjoint_gate_failures(self) -> List[str]:
+        """The config terms that rule the half-disjoint plan out before any layout check."""
+        cfg = self.config
+        numP = cfg.numPartitions
+        terms = (
+            ("uniformPgrEpoch", cfg.uniformPgrEpoch),
+            ("dualPeriodScale", cfg.dualPeriodScale),
+            (f"numSubIterK == 1 (got {cfg.numSubIterK})", cfg.numSubIterK == 1),
+            (f"an even partition count >= 2 (got {numP})", numP >= 2 and numP % 2 == 0),
+            ("SPREAD GR placement", cfg.grPlacement == GRPlacementStrategy.SPREAD),
+            ("single-DU data", not self._is_multi_du()),
+        )
+        return [name for name, ok in terms if not ok]
 
-        Uniform epochs are ordered canonically as A then B.  The first
-        cohort is therefore the first configured number of atomic A/B requests.
-        Pull any current-epoch local-read placement overlapping that cohort
-        into partition zero.  Those reads can then drain LDS before the
-        overwrite instead of deferring the whole cohort to partition one.
+    def _balance_half_disjoint_reads(self, partitions):
+        """Read late partition-0 A tiles in their own first half instead of the wrap prefetch.
 
-        A logical LR may cover more than one atomic GR tile.  Split at the
-        selected GR boundaries and hoist only the overlapping segment.  VGPR
-        tiles have not been assigned at this pass, so the split is lossless.
+        On the half-disjoint path a tile's load and its read sit in opposite halves: a tile the
+        previous iteration's wrap prefetch reads (second half) loads in the first half, one read
+        in its own first half loads in the second.  The first half therefore issues one load per
+        wrap tile and the second one per own tile, whatever the MFMA split.  With an even split
+        and more wrap tiles than own ones, moving k = (wrap - own) // 2 A tiles from the wrap
+        prefetch to a read in partition 0 itself evens both: k loads move to the second half and
+        2 * k reads per tile to the first.  The read stays legal there: its LDS data has been
+        visible since the previous mid barrier, its registers are free after the previous
+        iteration's last reader, and its overwriting load now issues after the mid barrier.
+        Only A tiles with at least BALANCE_MIN_LEAD_MFMAS partition-0 MFMAs ahead of their first
+        use move (partition MFMAs run A-outer, so A tile j of the partition first feeds MFMA
+        j * nB).
         """
         cfg = self.config
-        if len(partitions) < 2:
+        numP = cfg.numPartitions
+        if self._half_disjoint_gate_failures():
             return
-
-        first_atoms = []
-        cohortSize = cfg.uniformEpochVmemCohortSize
-        for tensor, gran, num_tiles in (
-                ('A', cfg.grA, cfg.numMFMATilesM),
-                ('B', cfg.grB, cfg.numMFMATilesN)):
-            for tile in range(0, num_tiles, gran.mn):
-                first_atoms.append((tensor, tile, tile + gran.mn))
-                if len(first_atoms) == cohortSize:
-                    break
-            if len(first_atoms) == cohortSize:
-                break
-
-        selected = {}
-        for tensor, tile_start, tile_end in first_atoms:
-            selected.setdefault(tensor, []).append((tile_start, tile_end))
-
-        p0 = partitions[0][0]
-        for partition in partitions[1:]:
-            for slot in partition:
-                for index in range(len(slot.lrs) - 1, -1, -1):
-                    lr = slot.lrs[index]
-                    if lr.mtIteration != 0 or lr.tensor not in ('A', 'B'):
+        half = numP // 2
+        ranges = [self._partition_tile_range(pi) for pi in range(numP)]
+        mfmas = [(r['A'][1] - r['A'][0]) * (r['B'][1] - r['B'][0]) for r in ranges]
+        perTile = {t: max(1, int(cfg.grLoadsPerAtom.get(t, 1))) / g.mn
+                   for t, g in (('A', cfg.grA), ('B', cfg.grB))}
+        wrapTiles, ownTiles, wrapLoads, ownLoads, wrapA = 0, 0, 0, 0, None
+        for pi, slots in enumerate(partitions):
+            for slot in slots:
+                for lr in slot.lrs:
+                    if lr.tensor not in ('A', 'B'):
                         continue
-                    target_ranges = selected.get(lr.tensor, [])
-                    if not any(
-                            lr.tiles.tileId_start < tile_end
-                            and tile_start < lr.tiles.tileId_end
-                            for tile_start, tile_end in target_ranges):
+                    n = lr.tiles.tileId_end - lr.tiles.tileId_start
+                    if lr.mtIteration == 1 and pi >= half:
+                        wrapTiles += n
+                        wrapLoads += n * perTile[lr.tensor]
+                        if lr.tensor == 'A':
+                            wrapA = lr
+                    elif lr.mtIteration == 0 and pi < half and lr.targetPartition != pi:
+                        ownTiles += n
+                        ownLoads += n * perTile[lr.tensor]
+                    else:
+                        return
+        if wrapA is None:
+            return
+        moved = planHalfDisjointBalance(
+            sum(mfmas[:half]), sum(mfmas[half:]), wrapTiles, ownTiles,
+            (wrapA.tiles.tileId_start, wrapA.tiles.tileId_end),
+            ranges[0]['B'][1] - ranges[0]['B'][0], cfg.grA.mn, cfg.lrA.mn,
+            wrapLoads, ownLoads, perTile['A'])
+        if moved is None:
+            return
+        ts, te = moved
+        k = wrapA.tiles
+        wrapA.tiles = MFMATileRange(k.subIterK_start, k.subIterK_end, k.tileId_start, ts)
+        balanced = LRPlacement(
+            tensor='A', mtIteration=0,
+            tiles=MFMATileRange(k.subIterK_start, k.subIterK_end, ts, te),
+            subIterK_slot=0, partition=0, targetPartition=0, balancedCurrentCell=True)
+        partitions[0][0].lrs.insert(0, balanced)
+
+    def _plan_half_disjoint_loads(self, partitions):
+        """Return the load half of every A/B GR atom, or None.
+
+        Partitions [0, P/2) are the first half and the rest the second.  A
+        tile read only by the previous iteration's wrap prefetch, in the
+        second half, loads in the first half.  A tile read only in the first
+        half of its own iteration loads in the second.  Either way the read
+        and the overwrite sit in different halves, and the load is three
+        half barriers ahead of the next read of the tile.
+
+        Any other read, a current-cell A/B read, an atom covering tiles of
+        both kinds, or a tensor whose first load does not start at tile zero
+        (where its SRD advance sits) returns None.
+        """
+        cfg = self.config
+        numP = cfg.numPartitions
+        if self._half_disjoint_gate_failures():
+            return None
+        half = numP // 2
+        readHalf = {}
+        for pi, slots in enumerate(partitions):
+            for slot in slots:
+                for lr in slot.lrs:
+                    if lr.tensor not in ('A', 'B'):
                         continue
+                    if (lr.mtIteration == 0 and pi < half
+                            and (lr.targetPartition != pi or lr.balancedCurrentCell)):
+                        loadHalf = 1
+                    elif lr.mtIteration == 1 and pi >= half:
+                        loadHalf = 0
+                    else:
+                        return None
+                    for tile in lr.tiles.tileId_list:
+                        if readHalf.setdefault((lr.tensor, tile), loadHalf) != loadHalf:
+                            return None
 
-                    cuts = {lr.tiles.tileId_start, lr.tiles.tileId_end}
-                    for tile_start, tile_end in target_ranges:
-                        if lr.tiles.tileId_start < tile_start < lr.tiles.tileId_end:
-                            cuts.add(tile_start)
-                        if lr.tiles.tileId_start < tile_end < lr.tiles.tileId_end:
-                            cuts.add(tile_end)
-
-                    remaining = []
-                    boundaries = sorted(cuts)
-                    for tile_start, tile_end in zip(boundaries, boundaries[1:]):
-                        segment = copy.copy(lr)
-                        segment.deps = []
-                        segment.preOps = []
-                        segment.postOps = []
-                        segment.vgpr_tile_map = []
-                        segment.tiles = MFMATileRange(
-                            lr.tiles.subIterK_start,
-                            lr.tiles.subIterK_end,
-                            tile_start,
-                            tile_end)
-                        is_selected = any(
-                            tile_start < target_end
-                            and target_start < tile_end
-                            for target_start, target_end in target_ranges)
-                        if is_selected:
-                            segment.partition = 0
-                            segment.subIterK_slot = 0
-                            segment.mustPrecedeP0Overwrite = True
-                            p0.lrs.append(segment)
-                        else:
-                            remaining.append(segment)
-                    slot.lrs[index:index + 1] = remaining
+        plan = {}
+        for tensor, gran, numTiles in (('A', cfg.grA, cfg.numMFMATilesM),
+                                       ('B', cfg.grB, cfg.numMFMATilesN)):
+            for start in range(0, numTiles, gran.mn):
+                halves = {readHalf.get((tensor, tile))
+                          for tile in range(start, min(start + gran.mn, numTiles))}
+                if len(halves) != 1 or None in halves:
+                    return None
+                plan[(tensor, start)] = halves.pop()
+            if plan[(tensor, 0)] != min(
+                    h for (t, _), h in plan.items() if t == tensor):
+                return None
+        return plan
 
     def _place_scale_LRs_epoch(self, partitions):
         """Place the per-epoch scale LRs for the dual-period MXFP8 path.
@@ -2021,26 +2257,6 @@ class LogicalScheduler:
                         upper[key] = flat
         return lower, upper
 
-    def _uniform_epoch_frontier_slot(self) -> int:
-        """Return the first flat slot that consumes the next A/B epoch.
-
-        Uniform PGR2 issues a complete future epoch before this frontier.  A
-        single VMEM wait there can then publish that epoch for every later
-        consumer and, on the next body, for consumers in the prefix.
-        """
-        numK = self.config.numSubIterK
-        frontiers = [
-            pi * numK + slot.subIterK
-            for pi, partition_slots in enumerate(self._partitions)
-            for slot in partition_slots
-            for lr in slot.lrs
-            if lr.tensor in ('A', 'B') and lr.mtIteration > 0
-        ]
-        if not frontiers:
-            raise ValueError(
-                "uniformPgrEpoch requires an A/B next-epoch LR frontier")
-        return min(frontiers)
-
     @staticmethod
     def _has_lr_conflict(lr_lower, tensor, mt_val, flat,
                          gr_t_start, gr_t_end, gr_k_start, gr_k_end):
@@ -2127,13 +2343,6 @@ class LogicalScheduler:
             if cfg.grPlacement == GRPlacementStrategy.BUNCHED:
                 # TDM: pin every GR atom to partition 0, subIterK 0.
                 rel = 0
-            elif cfg.uniformPgrEpoch:
-                # Bound each non-frontier cohort by the configured size.  The
-                # frontier receives the remainder immediately before its epoch
-                # wait.  Do not shrink the chunk to a small partition's MFMA
-                # count; that moves the scale request across the wait.
-                nonfrontier_chunk = cfg.uniformEpochVmemCohortSize
-                rel = min(i // nonfrontier_chunk, len(dist_slots) - 1)
             else:
                 rel = min(bisect_left(slot_boundaries, i * total_weight + 1),
                           len(dist_slots) - 1) if nAtoms else 0
@@ -2150,13 +2359,6 @@ class LogicalScheduler:
             if slot_idx >= len(dist_slots):
                 slot = min(last, dist_slots[-1])
             dest = collapse_slot if collapse_slot is not None else slot
-            if (cfg.uniformPgrEpoch
-                    and self._has_lr_conflict(
-                        lower, tensor, mt_val, dest, ts, te, ks, ke)):
-                raise ValueError(
-                    "uniformPgrEpoch cannot place the complete future epoch "
-                    f"before its LR frontier: {tensor} mt={mt_val} "
-                    f"tiles=[{ts},{te}) K=[{ks},{ke}) at flat slot {dest}")
             entry = ((slot, tensor, mt_val, ts, te, ks, ke)
                      if collapse_slot is not None
                      else (tensor, mt_val, ts, te, ks, ke))
@@ -2200,6 +2402,65 @@ class LogicalScheduler:
                         partition=pi,
                         unrollId=uid))
 
+    def _distribute_grs_half_disjoint(self, gr_list, unrollId=0):
+        """Place each GR atom in its planned half.
+
+        Scale atoms lead the second half: they overwrite the scale buffer
+        the first half reads.  A half's atoms then spread over its
+        partitions by MFMA count, in buffer loads, keeping the epoch's
+        tensor and tile order.  Consecutive atoms in one partition remerge.
+        """
+        cfg = self.config
+        numP = cfg.numPartitions
+        half = numP // 2
+        mfmas = []
+        for pi in range(numP):
+            piM, piN = cfg.partition_coords(pi)
+            mfmas.append(cfg.partitionSizesM[piM] * cfg.partitionSizesN[piN])
+
+        streams = {0: [], 1: []}
+        for tensor, mt_val, t_start, t_end, k_start, k_end, gr_gran in gr_list:
+            for pos in range(t_start, t_end, gr_gran.mn):
+                atom = (tensor, mt_val, pos, pos + gr_gran.mn, k_start, k_end)
+                if tensor in ('SA', 'SB'):
+                    streams[1].insert(
+                        sum(a[0] in ('SA', 'SB') for a in streams[1]), atom)
+                else:
+                    streams[self._halfLoadHalf[(tensor, pos)]].append(atom)
+
+        for h, parts in ((0, range(half)), (1, range(half, numP))):
+            atoms = streams[h]
+            weights = [max(1, int(cfg.grLoadsPerAtom.get(a[0], 1)))
+                       for a in atoms]
+            totalLoads = sum(weights)
+            totalMfmas = sum(mfmas[pi] for pi in parts)
+            bounds = []
+            acc = 0
+            for pi in parts:
+                acc += mfmas[pi]
+                bounds.append(acc)
+            issued = 0
+            for atom, weight in zip(atoms, weights):
+                center = (2 * issued + weight) * totalMfmas
+                rel = next(i for i, b in enumerate(bounds)
+                           if center < 2 * b * totalLoads or i == len(bounds) - 1)
+                issued += weight
+                pi = parts[rel]
+                tensor, mt_val, ts, te, ks, ke = atom
+                grs = self._partitions[pi][0].grs_by_unroll.setdefault(unrollId, [])
+                prev = grs[-1] if grs else None
+                if (prev is not None and prev.tensor == tensor
+                        and prev.mtIteration == mt_val
+                        and prev.tiles.subIterK_start == ks
+                        and prev.tiles.subIterK_end == ke
+                        and prev.tiles.tileId_end == ts):
+                    prev.tiles = MFMATileRange(ks, ke, prev.tiles.tileId_start, te)
+                    continue
+                grs.append(GRPlacement(
+                    tensor=tensor, mtIteration=mt_val,
+                    tiles=MFMATileRange(ks, ke, ts, te),
+                    subIterK_slot=0, partition=pi, unrollId=unrollId))
+
     @pipeline_pass(Pass.GR)
     def place_GRs(self) -> PartitionSchedule:
         """Place Global Reads by iterating MFMAs across partitions.
@@ -2223,13 +2484,6 @@ class LogicalScheduler:
         maxUnroll = max(self.config.numUnroll.values())
         gr_slot_bounds = self._build_gr_slot_bounds()
         numK = self.config.numSubIterK
-        uniform_slots = None
-        if self.config.uniformPgrEpoch:
-            frontier = self._uniform_epoch_frontier_slot()
-            # Include the frontier slot itself.  Its future-epoch GR cohort is
-            # ordered before the epoch wait, and the wait's vmcnt adjustment
-            # accounts for those same-slot requests.
-            uniform_slots = list(range(0, frontier + 1))
         last_uid_slot = None
         if maxUnroll > 1 and pgr == 1:
             # Multi-DU shares one SRD: all uid=0 GRs must finish (and
@@ -2247,10 +2501,8 @@ class LogicalScheduler:
             if uid > 0 and last_uid_slot is not None:
                 self._distribute_grs(gr_list, gr_slot_bounds, unrollId=uid,
                                       allowed_slots=[last_uid_slot])
-            elif uniform_slots is not None:
-                self._distribute_grs(
-                    gr_list, gr_slot_bounds, unrollId=uid,
-                    allowed_slots=uniform_slots)
+            elif self.halfDisjoint:
+                self._distribute_grs_half_disjoint(gr_list, unrollId=uid)
             else:
                 self._distribute_grs(gr_list, gr_slot_bounds, unrollId=uid)
 
@@ -2634,7 +2886,6 @@ class LogicalScheduler:
 
                 if prev_eo is not None and prev_eo >= cur_eo:
                     gr.deps.clear()
-
 
     # ── Remove cross-subIterK deps ─────────────────────────
 
@@ -3025,69 +3276,76 @@ class LogicalScheduler:
                         for d in same + cross)
                     gr.preOps = [WaitLROp(has_sync=True)] if has_lr_dep else []
 
-        if self.config.uniformPgrEpoch:
-            self._apply_uniform_epoch_wait()
+        if self.halfDisjoint:
+            self._apply_half_disjoint_sync()
 
-    def _apply_uniform_epoch_wait(self):
-        """Replace per-partition VMEM waits with one complete-epoch frontier.
+    def _half_loads(self, body: int, h: int) -> WaitGRCounts:
+        """GR atoms one half of unroll body ``body`` issues."""
+        cfg = self.config
+        half = cfg.numPartitions // 2
+        parts = range(half) if h == 0 else range(half, cfg.numPartitions)
+        counts = WaitGRCounts()
+        for pi in parts:
+            for slot in self._partitions[pi]:
+                for gr in slot.grs:
+                    if gr.tensor in ('SA', 'SB') and body > 0:
+                        continue
+                    setattr(counts, gr.tensor,
+                            getattr(counts, gr.tensor) + self._count_gr_atoms(gr))
+        return counts
 
-        All requests for the body's future A/B epoch have already been
-        constrained to the slots preceding the first next-epoch LR.  At that
-        LR, requests from the prior body are older in the VMEM FIFO than every
-        current-body future request.  Waiting with the number of those younger
-        requests therefore retires the complete producer epoch without
-        draining the prefetch epoch.
+    def _apply_half_disjoint_sync(self):
+        """Open each half with one VMEM wait, local-read drain, and barrier.
 
-        Dual-period scale requests are absent from unroll body C1, so retain a
-        per-body count instead of weakening C1 with C0's two extra requests.
-        LDS read-before-overwrite synchronization on GR placements is left
-        untouched; this only consolidates producer-completion waits.
+        No load writes a tile its own half reads, so the per-request
+        read-before-overwrite barriers and per-read VMEM waits go.  The wait
+        opening a half leaves the previous two halves' loads in flight;
+        every older load wrote a tile this half reads.  Dual-period scale
+        requests exist only in body 0, so each body keeps its own count.
         """
         cfg = self.config
-        frontier_flat = self._uniform_epoch_frontier_slot()
-        numK = cfg.numSubIterK
-        frontier_pi, frontier_si = divmod(frontier_flat, numK)
-        frontier_slot = self._partitions[frontier_pi][frontier_si]
-        consumers = [
-            lr for lr in frontier_slot.lrs
-            if lr.tensor in ('A', 'B') and lr.mtIteration > 0
-        ]
-        if not consumers:
-            raise ValueError(
-                "uniformPgrEpoch frontier has no next-epoch A/B consumer")
-
+        half = cfg.numPartitions // 2
         for partition_slots in self._partitions:
             for slot in partition_slots:
                 for lr in slot.lrs:
-                    lr.preOps = [
-                        op for op in lr.preOps
-                        if not isinstance(op, WaitGROp)
-                    ]
+                    lr.preOps = [op for op in lr.preOps
+                                 if not isinstance(op, WaitGROp)]
+                    lr.deps = [d for d in lr.deps
+                               if not isinstance(d.ref, GRPlacement)]
+                for gr in slot.grs:
+                    gr.preOps = [op for op in gr.preOps
+                                 if not isinstance(op, (WaitLROp, SyncOp))]
+                    gr.deps = [d for d in gr.deps
+                               if not isinstance(d.ref, LRPlacement)]
 
-        num_bodies = cfg.scaleReuse if cfg.dualPeriodScale else 1
-        counts_by_unroll = []
-        for unroll_iter in range(num_bodies):
-            counts = WaitGRCounts()
-            for flat in range(frontier_flat):
-                pi, si = divmod(flat, numK)
-                for gr in self._partitions[pi][si].grs:
-                    if gr.mtIteration < cfg.pgr:
-                        continue
-                    if (gr.tensor in ('SA', 'SB')
-                            and cfg.dualPeriodScale
-                            and unroll_iter > 0):
-                        continue
-                    setattr(
-                        counts, gr.tensor,
-                        getattr(counts, gr.tensor)
-                        + self._count_gr_atoms(gr))
-            counts_by_unroll.append(counts)
+        def _sum(a, b):
+            return WaitGRCounts(**{t: getattr(a, t) + getattr(b, t)
+                                   for t in ('A', 'B', 'SA', 'SB')})
 
-        consumers[0].preOps.append(WaitGROp(
-            wait_gr_counts=counts_by_unroll[0],
-            wait_gr_counts_by_unroll=tuple(counts_by_unroll),
-            has_sync=True,
-            adjustVmcnt=True))
+        num_bodies = cfg.scaleReuse
+        for h, opener in ((0, 0), (1, half)):
+            by_unroll = []
+            for body in range(num_bodies):
+                prev = (body - 1) % num_bodies
+                if h == 0:
+                    by_unroll.append(_sum(self._half_loads(prev, 0),
+                                          self._half_loads(prev, 1)))
+                else:
+                    by_unroll.append(_sum(self._half_loads(prev, 1),
+                                          self._half_loads(body, 0)))
+            slot = self._partitions[opener][0]
+            if slot.lrs:
+                target = slot.lrs[0]
+            elif slot.grs:
+                target = min(slot.grs, key=self._gr_sort_key)
+            else:
+                target = slot.mfma
+            target.preOps[0:0] = [
+                WaitGROp(wait_gr_counts=by_unroll[0],
+                         wait_gr_counts_by_unroll=tuple(by_unroll),
+                         has_sync=False, adjustVmcnt=True, halfOpener=h),
+                WaitLROp(has_sync=True),
+            ]
 
     def _per_uid_k(self, tensor: str) -> int:
         """Number of subIterK slots per unrollId for a tensor."""
@@ -3322,21 +3580,24 @@ class LogicalScheduler:
             # vmcnt and re-introduce the wrap-LR race).
             merged_force_drain = any(
                 getattr(op, 'force_drain', False) for op, _ in wait_gr_by_lr)
-            dynamic_counts = [
-                op.wait_gr_counts_by_unroll
-                for op, _ in wait_gr_by_lr
+            dynamic_ops = [
+                op for op, _ in wait_gr_by_lr
                 if op.wait_gr_counts_by_unroll is not None
             ]
-            if len(dynamic_counts) > 1:
+            if len(dynamic_ops) > 1:
                 raise ValueError(
                     "cannot merge multiple body-specific wait_gr frontiers")
+            # The emitter reads the body-specific counts, so the merged wait
+            # is still that frontier's.
             result.append(WaitGROp(wait_gr_counts=merged_counts,
                                    wait_gr_counts_by_unroll=(
-                                       dynamic_counts[0]
-                                       if dynamic_counts else None),
+                                       dynamic_ops[0].wait_gr_counts_by_unroll
+                                       if dynamic_ops else None),
                                    has_sync=has_wait_gr_sync,
                                    adjustVmcnt=adjust,
-                                   force_drain=merged_force_drain))
+                                   force_drain=merged_force_drain,
+                                   halfOpener=(dynamic_ops[0].halfOpener
+                                               if dynamic_ops else None)))
         result.extend(others)
         return result
 
@@ -3740,7 +4001,8 @@ class LogicalScheduler:
     def build_ngll(self) -> EmittedSchedule:
         """NGLL (No Global Load Loop): mainloop without GR(n+2), GR_INC.
 
-        WaitGR inflight counts are zeroed since no new GRs are in flight.
+        WaitGR inflight counts are zeroed since the NGLL issues no GRs, except
+        a half-disjoint body's first-half opener (_keepsNgllOpenerCount).
         """
         assert self._emitted is not None, "call build() first"
 
@@ -3748,6 +4010,7 @@ class LogicalScheduler:
             self._ngll_emitted = [[[]]]
             return self._ngll_emitted
 
+        keepOpener = self._keepsNgllOpenerCount()
         ngll = []
         for partition_emitted in self._emitted:
             part_ngll = []
@@ -3761,6 +4024,8 @@ class LogicalScheduler:
                     elif em.opType in ('gl2_prefetch', 'gl2_prefetch_inc'):
                         removed.add(em.moduleId)
                     elif em.opType == 'wait_gr':
+                        if keepOpener and getattr(src, 'halfOpener', None) == 0:
+                            continue
                         if src.wait_gr_counts is not None:
                             src.wait_gr_counts = WaitGRCounts()
                             src.wait_gr_counts_by_unroll = None
@@ -3769,6 +4034,37 @@ class LogicalScheduler:
 
         self._ngll_emitted = ngll
         return ngll
+
+    def _keepsNgllOpenerCount(self) -> bool:
+        """True when the NGLL can open its first half with the mainloop's count.
+
+        That count leaves the previous body's GRs in flight: they fill the NLL's
+        tile, which the NGLL first reads behind its second-half opener, and that
+        opener still drains. NGLL_C{ui} is populated at the unroll the body after
+        mainloop copy ui uses, so each exit path sees its own copy's loads. The
+        preloop's skip to NGLL enters at unroll 0 with the MT1 loads in flight;
+        the count must not exceed them, or an MT0 load could stay outstanding.
+        """
+        if not self.halfDisjoint:
+            return False
+        bound = self._preloopNgllInflight
+        if bound is None:
+            return False
+        openers = [em.source
+                   for partition_emitted in self._emitted
+                   for emitted in partition_emitted
+                   for em in emitted
+                   if em.opType == 'wait_gr'
+                   and getattr(em.source, 'halfOpener', None) == 0]
+        if len(openers) != 1 or openers[0].force_drain:
+            return False
+        opener = openers[0]
+        counts = (opener.wait_gr_counts_by_unroll[0]
+                  if opener.wait_gr_counts_by_unroll else opener.wait_gr_counts)
+        if counts is None or counts.use_num_gr_total or counts.use_gr_placement_counts:
+            return False
+        return all(getattr(counts, t) <= getattr(bound, t)
+                   for t in ('A', 'B', 'SA', 'SB'))
 
     def build_nll(self, dropRedundantSync: bool = False,
                   keepLastSync: bool = True) -> EmittedSchedule:
@@ -4490,7 +4786,114 @@ class LogicalScheduler:
                             partition=pi,
                             unrollId=uid,
                         ))
+        if self.halfDisjoint:
+            result = self._order_preloop_mt1_by_half(result)
         return result
+
+    def _order_preloop_mt1_by_half(self, grs: List[GRPlacement]) -> List[GRPlacement]:
+        """Issue the first half's n+1 atoms, then the second half's.
+
+        C0's second-half barrier leaves the youngest second-half load count
+        of the preloop in flight, while C0's wrap reads need the first-half
+        tiles of n+1.  Scales stay with the first half.
+        """
+        first, second = [], []
+        for gr in grs:
+            if gr.tensor in ('SA', 'SB'):
+                first.append(gr)
+                continue
+            gran = self._gr_granularity(gr.tensor)
+            for pos in range(gr.tiles.tileId_start, gr.tiles.tileId_end, gran.mn):
+                atom = GRPlacement(
+                    tensor=gr.tensor, mtIteration=gr.mtIteration,
+                    tiles=MFMATileRange(gr.tiles.subIterK_start,
+                                        gr.tiles.subIterK_end,
+                                        pos, pos + gran.mn),
+                    subIterK_slot=gr.subIterK_slot,
+                    partition=gr.partition, unrollId=gr.unrollId)
+                if self._halfLoadHalf[(gr.tensor, pos)] == 0:
+                    first.append(atom)
+                else:
+                    second.append(atom)
+        return first + second
+
+    def _defersPreloopMt0(self) -> bool:
+        """May the preloop's MT1 arm leave MT0 loads its reads do not use in flight?
+
+        The PAP preloop issues its MT0 loads in the previous tile, and the
+        PostLoopStoreInNll exits change what follows SkipToNGLL, so both keep
+        the full MT0 drain.
+        """
+        kernel = self._kernel
+        if not (kernel and self.config.uniformPgrEpoch):
+            return False
+        pap = (kernel.get("UseSubtileImpl") and kernel.get("PrefetchAcrossPersistent")
+               and hasStaticAssignment(kernel))
+        return not pap and not kernel.get("PostLoopStoreInNll", False)
+
+    def _c0ReadsBehindMt1Wait(self, mt1_counts: WaitGRCounts) -> bool:
+        """Does every MT0 read of C0's first slot follow a barrier behind a
+        WaitGR that leaves at most the MT1 loads in flight?
+
+        _checkPreloopDeferredMt0 checks the emitted code again.
+        """
+        ems = self._emitted[0][0]
+        byId = {em.moduleId: em for em in ems}
+
+        def within(source):
+            if getattr(source, 'force_drain', False):
+                return True
+            byUnroll = getattr(source, 'wait_gr_counts_by_unroll', None)
+            counts = byUnroll[0] if byUnroll else source.wait_gr_counts
+            if counts is None or counts.use_gr_placement_counts or counts.use_num_gr_total:
+                return False
+            return all(getattr(counts, t) <= getattr(mt1_counts, t)
+                       for t in ('A', 'B', 'SA', 'SB'))
+
+        def behind(em):
+            synced = False
+            while em.before is not None:
+                em = byId.get(em.before)
+                if em is None:
+                    return False
+                if em.opType == 'sync':
+                    synced = True
+                elif em.opType == 'wait_gr' and synced:
+                    return within(em.source)
+            return False
+
+        reads = [em for em in ems if em.opType == 'lr'
+                 and getattr(em.source, 'mtIteration', None) == 0]
+        return bool(reads) and all(behind(em) for em in reads)
+
+    def _order_preloop_mt0_by_first_reads(self, grs: List[GRPlacement],
+                                          lr_tiles: dict):
+        """Split the MT0 GRs into the atoms the preloop reads and the rest.
+
+        The preloop reads partition 0's tiles and seeds the scales, so those
+        atoms issue first and the MT1 arm's wait can leave the rest in flight
+        behind them. MAINLOOP_C0 and the NGLL behind SkipToNGLL drain the rest
+        before their first read (_checkPreloopDeferredMt0). Scale placements
+        stay whole, since each emits a single request. -> (first, rest)
+        """
+        first, rest = [], []
+        for gr in grs:
+            read = lr_tiles.get(gr.tensor)
+            if gr.tensor in ('SA', 'SB') or read is None:
+                first.append(gr)
+                continue
+            gran = self._gr_granularity(gr.tensor)
+            for pos in range(gr.tiles.tileId_start, gr.tiles.tileId_end, gran.mn):
+                for k in range(gr.tiles.subIterK_start, gr.tiles.subIterK_end, gran.k):
+                    atom = GRPlacement(
+                        tensor=gr.tensor, mtIteration=gr.mtIteration,
+                        tiles=MFMATileRange(k, k + gran.k, pos, pos + gran.mn),
+                        subIterK_slot=k, partition=gr.partition,
+                        unrollId=gr.unrollId)
+                    used = (pos < read.tileId_end and read.tileId_start < pos + gran.mn
+                            and k < read.subIterK_end and read.subIterK_start < k + gran.k)
+                    (first if used else rest).append(atom)
+        return first, rest
 
     def _make_preloop_mt1_grs_uid(self, uid: int) -> List[GRPlacement]:
         """Create MT1 GRs for a single uid in the PGR=2 preloop.
@@ -4807,6 +5210,9 @@ class LogicalScheduler:
 
         Returns [1 partition][1 subIterK][EmittedModules] to match emit() shape.
         """
+        self._preloopNgllInflight = None
+        self._preloopNllSkipDrained = False
+        self._preloopDefersMt0 = False
         if self.config.pgr == 0:
             # PGR=0 has no GR/LR pipeline, but the mainloop's first MFMA still
             # accumulates into D, so the accumulators must be zeroed first.
@@ -4914,6 +5320,10 @@ class LogicalScheduler:
                         SkipOp(compare='LE', value=2, target='NGLL'),
                     ])
                 else:
+                    self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_ops)
+                    # Both arms below reach skip(LE 1, NLL) only through a zero-count
+                    # WaitGR and the barrier: the MT1 arm is entered on LoopCounter > 1.
+                    self._preloopNllSkipDrained = True
                     if self.config.uniformPgrEpoch:
                         mt1_counts = self._wait_gr_counts_for_ops(mt1_ops)
                         no_mt1_label = "SubtilePreloopNoMT1"
@@ -4972,13 +5382,25 @@ class LogicalScheduler:
                         SkipOp(compare='LE', value=2, target='NGLL'),
                     ])
                 else:
+                    self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_grs)
+                    # As above: skip(LE 1, NLL) is reached only through a zero-count
+                    # WaitGR and the barrier.
+                    self._preloopNllSkipDrained = True
                     if self.config.uniformPgrEpoch:
                         mt1_ops = self._make_preloop_mt1_grs()
-                        mt1_counts = self._wait_gr_counts_for_ops(mt1_ops)
+                        mt0_grs = self._make_gr_all_tensors(0, all_tiles)
+                        deferred = []
+                        if (self._defersPreloopMt0() and self._c0ReadsBehindMt1Wait(
+                                self._wait_gr_counts_for_ops(mt1_ops))):
+                            mt0_grs, deferred = self._order_preloop_mt0_by_first_reads(
+                                mt0_grs, lr_tiles)
+                            self._preloopDefersMt0 = bool(deferred)
+                        mt1_counts = self._wait_gr_counts_for_ops([*deferred, *mt1_ops])
                         no_mt1_label = "SubtilePreloopNoMT1"
                         wait_done_label = "SubtilePreloopWaitDone"
                         emitted = self._to_emitted([
-                            *self._make_gr_all_tensors(0, all_tiles),
+                            *mt0_grs,
+                            *deferred,
                             *self._make_depops_all_tensors(GRIncOp,
                                                            skipScale=skipScaleInc),
                             initC_op,
@@ -5037,8 +5459,20 @@ class LogicalScheduler:
         for interleaving. When schedule=False, emits instructions sequentially.
         """
         from .InstructionScheduler import (
+            appendC1ScaleShadowReads,
+            deferBalancedCurrentCellWait,
+            dropEntryScaleReads,
             instructionSchedule,
+            instructionScheduleHalf,
+            issueSaluFirst,
+            keepValuBehindLeader,
+            lateScaleReadsPrecedeSecondHalf,
+            readInOpeningBarrierGap,
+            dropDominatedLgkmWaits,
             relaxWaitGrForOutstandingStores,
+            retireScaleLoadsBeforeShadowReads,
+            spillC0ScaleRefreshes,
+            _isDsRead,
             _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
             _MIN_MFMA_GAP_DS_READ_TO_WAIT_GFX1250,
         )
@@ -5055,6 +5489,7 @@ class LogicalScheduler:
                               else _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT)
 
         module = Module(label)
+        self._regionLabels.add(label)
         module.addComment0(f"{label} start")
         use_pap_preloop_skip = (
             label == "PRELOOP"
@@ -5071,6 +5506,60 @@ class LogicalScheduler:
         # holding it longer would keep the store's source registers live across more
         # of the loop for no extra cover.
         pendingDrain = None
+        write_floor = {}
+        body_mfma_base = 0
+        if schedule and label == "MAINLOOP_C0" and self._scaleShadowPlan:
+            # Entry scales are preloop-seeded. Drop those rereads before
+            # placement so data reads can take the early shadows, and hand
+            # the placer the C1-derived overwrite floor for what remains.
+            emitted_3d = copy.deepcopy(emitted_3d)
+            dropEntryScaleReads(
+                emitted_3d,
+                {
+                    entry["canonicalVgpr"]
+                    for entry in self._scaleShadowPlan["entry"]
+                })
+            write_floor = self._scaleShadowPlan.get("writeFloor", {})
+        elif (schedule and self._scaleShadowPlan
+                and label in self._entryScalesRefreshedBefore):
+            # An exit body that consumes the C0 entry scales after the tail of
+            # a C1-shaped body: only the reads that tail refreshed go; the
+            # preloop seeds every entry scale on its skip paths.
+            emitted_3d = copy.deepcopy(emitted_3d)
+            dropEntryScaleReads(emitted_3d, self._entryScalesRefreshedBefore[label])
+            write_floor = self._scaleShadowPlan.get("writeFloor", {})
+        if schedule and label.startswith("MAINLOOP"):
+            self._mainLoopOrigins.update(
+                (id(inst), (label, em.opType, em.source.tensor,
+                            em.source.mtIteration, em.source.tiles))
+                for partition_emitted in emitted_3d
+                for em_list in partition_emitted
+                for em in em_list if em.opType in ("lr", "gr")
+                for inst in em.instructions)
+        # A half-disjoint main loop schedules all cells of a half with more
+        # than one partition together, so its loads and reads share the
+        # half's MFMA gaps.
+        half_cells = {}
+        steady = self._isSteadyBody(label)
+        if (schedule and self.halfDisjoint and steady
+                and injectAfterPartition is None and injectBeforeSlot is None):
+            numP = len(emitted_3d)
+            for half in (range(numP // 2), range(numP // 2, numP)):
+                cells = [(pi, k) for pi in half
+                         for k in range(len(emitted_3d[pi]))]
+                if len(half) > 1 and all(
+                        any(em.opType == "mfma" for em in emitted_3d[pi][k])
+                        for pi, k in cells):
+                    for cell in cells:
+                        half_cells[cell] = cells
+        # appendC1ScaleShadowReads refreshes the C0 entry scales in the C1
+        # tail, the second half of a half-disjoint body. Its cells keep the
+        # gaps those reads take free of loads.
+        numP = self.config.numPartitions
+        shadow_tail = range(numP // 2, numP)
+        shadow_entries = None
+        if self._scaleShadowPlan and label in ("MAINLOOP_C1", "NGLL_C0"):
+            shadow_entries = list(self._scaleShadowPlan["entry"])
         for pi, partition_emitted in enumerate(emitted_3d):
             # Partition 0 has no inbound drain, so it used to write straight into
             # the loop module and could not be woven into. Its own stage is the one
@@ -5079,6 +5568,9 @@ class LogicalScheduler:
             _ownModule = pendingDrain is not None or injectAfterPartition is not None
             partModule = Module(f"{label}_part{pi}") if _ownModule else module
             for k, em_list in enumerate(partition_emitted):
+                half_group = half_cells.get((pi, k))
+                if half_group is not None and half_group[0] != (pi, k):
+                    continue
                 partModule.addComment0(f"partition={pi} subIterK={k}")
                 if injectBeforeSlot is not None:
                     _pre = injectBeforeSlot.get((pi, k))
@@ -5087,10 +5579,39 @@ class LogicalScheduler:
                 has_mfma = any(em.opType == 'mfma' for em in em_list)
 
                 if schedule and em_list and has_mfma:
+                    current_mfmas = sum(
+                        len(em.instructions)
+                        for em in em_list
+                        if em.opType == "mfma")
+                    if half_group is not None:
+                        markers = Module()
+                        for gpi, gk in half_group[1:]:
+                            markers.addComment0(f"partition={gpi} subIterK={gk}")
+                        group_lists = [emitted_3d[gpi][gk] for gpi, gk in half_group]
+                        partModule.add(instructionScheduleHalf(
+                            group_lists,
+                            minGapDsReadToWait=minGapDsReadToWait,
+                            earliestWriteShadow=write_floor,
+                            mfmaBase=body_mfma_base,
+                            scaleShadows=(
+                                shadow_entries if pi in shadow_tail else None),
+                            cellComments=markers.items()))
+                        body_mfma_base += sum(
+                            len(em.instructions)
+                            for group_list in group_lists
+                            for em in group_list if em.opType == "mfma")
+                        continue
                     scheduled = instructionSchedule(
                         em_list,
                         multiDU=self._is_multi_du(),
-                        minGapDsReadToWait=minGapDsReadToWait)
+                        minGapDsReadToWait=minGapDsReadToWait,
+                        partitionPrefetch=self.config.prefetchNextPartition,
+                        earliestWriteShadow=write_floor,
+                        mfmaBase=body_mfma_base,
+                        halfDisjoint=self.halfDisjoint,
+                        scaleShadows=(
+                            shadow_entries if pi in shadow_tail else None))
+                    body_mfma_base += current_mfmas
                     partModule.add(scheduled)
                 else:
                     for em in em_list:
@@ -5161,6 +5682,63 @@ class LogicalScheduler:
                             module.add(staged)
             if selfCover is not None:
                 module.add(selfCover)
+        if self._scaleShadowPlan and label == "MAINLOOP_C1":
+            # A half-disjoint body's last barrier opens its second half.
+            finalPartitionMfmas = 0
+            for pi in shadow_tail:
+                final = self._partition_tile_range(pi)
+                finalPartitionMfmas += (
+                    (final['A'][1] - final['A'][0])
+                    * (final['B'][1] - final['B'][0])
+                    * self.config.numSubIterK
+                )
+            placed = appendC1ScaleShadowReads(
+                module,
+                self._scaleShadowPlan["entry"],
+                finalPartitionMfmas)
+            assert placed is not None, \
+                "scale shadowing could not place C1 tail refreshes"
+            leftovers, c1Mfmas = placed
+            # NGLL_C1 follows this tail like the next C0 does, so it drops every
+            # entry read and takes the same spills.
+            self._entryScalesRefreshedBefore["NGLL_C1"] = {
+                entry["canonicalVgpr"] for entry in self._scaleShadowPlan["entry"]}
+            self._ngllC1Spill = (leftovers, c1Mfmas)
+            self._c1ScaleOperands = _mfmaScaleOperands(module)
+            if leftovers:
+                # spillC0ScaleRefreshes MUTATES _mainloopC0Schedule (it inserts
+                # the C1-tail-overflow refresh writes), so it must run even under
+                # `python -O`; an `assert` would strip the spill and silently drop
+                # those refreshes. Call it, then raise on failure.
+                if not spillC0ScaleRefreshes(
+                        self._mainloopC0Schedule, leftovers, c1Mfmas):
+                    raise RuntimeError(
+                        "scale shadowing could not spill C1 tail refreshes")
+        if self._scaleShadowPlan and label == "NGLL_C0":
+            # C0 leaves the current scale epoch in the entry VGPRs. NGLL
+            # still consumes that epoch. NLL is the next epoch, and its
+            # opening wait retires these reads before its first scaled MFMA.
+            # With C1's MFMA order the plan's last uses hold here, so the
+            # refreshes take C1's tail shadows; the rest follow the last MFMA.
+            entries = list(self._scaleShadowPlan["entry"])
+            if _mfmaScaleOperands(module) == getattr(self, "_c1ScaleOperands", None):
+                finalPartitionMfmas = sum(
+                    (r['A'][1] - r['A'][0]) * (r['B'][1] - r['B'][0])
+                    * self.config.numSubIterK
+                    for r in map(self._partition_tile_range, shadow_tail))
+                placed = appendC1ScaleShadowReads(module, entries, finalPartitionMfmas)
+                if placed is not None:
+                    entries = placed[0]
+                self._entryScalesRefreshedBefore["NLL_C0"] = {
+                    entry["canonicalVgpr"] for entry in self._scaleShadowPlan["entry"]}
+            for entry in entries:
+                read = copy.deepcopy(entry["readTemplate"])
+                read.comment = (
+                    f"{getattr(read, 'comment', '')}; "
+                    "load next scale epoch for NLL after NGLL; "
+                    f"{entry['tensor']} canonical=v{entry['canonicalVgpr']}"
+                )
+                module.add(read)
         if use_pap_preloop_skip and skipping_first_gr_group and not first_gr_group_done:
             module.add(pap_merge_label)
             module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0,
@@ -5170,6 +5748,12 @@ class LogicalScheduler:
         # so this is the first point at which the D stores and the wait_gr counts
         # are visible together.
         module = relaxWaitGrForOutstandingStores(module)
+        if (self._scaleShadowPlan and label == "MAINLOOP_C1"
+                and self.config.dualPeriodScale
+                and self._mainloopC0Schedule is not None):
+            retireScaleLoadsBeforeShadowReads(
+                self._mainloopC0Schedule, module,
+                {entry["canonicalVgpr"] for entry in self._scaleShadowPlan["entry"]})
         # SCHED_MODE 2: guard the LR offset-swap -> ds_read RAW hazard once, against
         # the final post-schedule order (no-op on other archs).
         module = insertLRSwapRawWaitAlu(module, writer, kernel)
@@ -5186,7 +5770,103 @@ class LogicalScheduler:
         # that sync); the wait is appended at the end to hide its cross-CU latency.
         from .ClusterBarrier import insertClusterBarrier
         module = insertClusterBarrier(module, writer, kernel)
+
+        def lr_reads(selected):
+            return [inst
+                    for partition_emitted in emitted_3d
+                    for em_list in partition_emitted
+                    for em in em_list
+                    if em.opType == "lr" and selected(em.source)
+                    for inst in em.instructions if _isDsRead(inst)]
+
+        def is_data_lr(lr):
+            return lr.tensor in ("A", "B")
+
+        if label == "MAINLOOP_C0":
+            self._mainloopC0Schedule = module
+            self._mainloopC0DataReads = lr_reads(is_data_lr)
+            if self._scaleShadowPlan and self.halfDisjoint:
+                # Pure check (no side effect): stripped under `python -O`, unlike
+                # the spill above which must always run.
+                assert lateScaleReadsPrecedeSecondHalf(
+                    module,
+                    {entry["canonicalVgpr"]
+                     for entry in self._scaleShadowPlan["deferred"]},
+                    self._first_half_mfmas()), \
+                    "a late C0 scale read is not ahead of the second-half barrier"
+        # The NLL keeps its exit schedule but takes the same body post-passes.
+        # Its FUSED copy is excluded: the woven stores are placed against it.
+        bodyPasses = steady or self._isNllBody(label)
+        # The deferral removes a drain and moves reads behind it, so it runs
+        # before dropDominatedLgkmWaits proves drops against the final order.
+        if self.halfDisjoint and bodyPasses:
+            balanced_reads = lr_reads(lambda lr: lr.balancedCurrentCell)
+            # The deferral skips the barrier gap and the gap after it, then keeps
+            # each read minGapDsReadToWait MFMAs ahead of its consumer. Dual-period
+            # is gfx950-only, where the gap is 4.
+            # Pure check (no side effect): stripped under `python -O`.
+            assert not balanced_reads or BALANCE_MIN_LEAD_MFMAS >= minGapDsReadToWait + 2, \
+                "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read"
+            # planHalfDisjointBalance only pays off once the reads leave the
+            # partition-0 prefix; kept there they are slower than no balance.
+            # An exit body that refuses keeps the prefix, as it had before.
+            if (balanced_reads and not deferBalancedCurrentCellWait(
+                    module, balanced_reads, minGapDsReadToWait)
+                    and label.startswith("MAINLOOP")):
+                raise RuntimeError(
+                    f"{label}: the balanced current-cell reads could not leave "
+                    "partition 0's prefix (deferBalancedCurrentCellWait refused)")
+        if (bodyPasses
+                and self.config.uniformPgrEpoch
+                and self.config.dualPeriodScale):
+            dropDominatedLgkmWaits(module)
+        if self.halfDisjoint and bodyPasses:
+            barrier_gap_reads = (label == "MAINLOOP_C1" and self.config.dualPeriodScale
+                                 and self._mainloopC0Schedule is not None)
+            # The moved read can leave a VALU leading its old gap, so the
+            # VALU-leader pass sees each body after the move.
+            if barrier_gap_reads:
+                readInOpeningBarrierGap(module, lr_reads(is_data_lr))
+            issueSaluFirst(module)
+            keepValuBehindLeader(module)
+            # C1 still places scale refreshes in C0, so C0 is final only here.
+            if barrier_gap_reads:
+                readInOpeningBarrierGap(self._mainloopC0Schedule, self._mainloopC0DataReads)
+                keepValuBehindLeader(self._mainloopC0Schedule)
+        if label == "NGLL_C1" and self._ngllC1Spill is not None:
+            self._placeNgllC1Spill(module, *self._ngllC1Spill)
+            if self.halfDisjoint:
+                keepValuBehindLeader(module)
         return module
+
+    def _placeNgllC1Spill(self, module, leftovers, c1Mfmas):
+        """Re-read in NGLL_C1 the entry scales C1's tail could not refresh.
+
+        Spilled as in the next C0 when NGLL_C1 runs C0's MFMA order, which
+        the spill's first-use positions assume; otherwise the reads go ahead
+        of partition 0's LDS drain, which retires them before the first MFMA.
+        """
+        from rocisa.instruction import SWaitCnt
+        from .InstructionScheduler import _isFullLgkmDrain, _isMfma, spillC0ScaleRefreshes
+        if not leftovers:
+            return
+        mainC0 = self._mainloopC0Schedule
+        if (mainC0 is not None and _mfmaScaleOperands(module) == _mfmaScaleOperands(mainC0)
+                and spillC0ScaleRefreshes(module, leftovers, c1Mfmas)):
+            return
+        items = list(module.flatitems())
+        first = next(k for k, inst in enumerate(items) if _isMfma(inst))
+        drain = max((k for k in range(first) if _isFullLgkmDrain(items[k])), default=None)
+        reads = []
+        for entry in leftovers:
+            read = copy.deepcopy(entry["readTemplate"])
+            read.comment = (f"{getattr(read, 'comment', '')}; entry scale C1's tail did not refresh; "
+                            f"{entry['tensor']} canonical=v{entry['canonicalVgpr']}")
+            reads.append(read)
+        if drain is None:
+            reads.append(SWaitCnt(dscnt=0, comment="Wait entry scales C1's tail did not refresh"))
+            drain = first
+        module.setItems(items[:drain] + reads + items[drain:])
 
     def _emit_pgr2_tail_lw_align(self, kernel):
         """Re-align LW_base parity with the LR vgpr at the tail entry.
@@ -7096,8 +7776,15 @@ class LogicalScheduler:
                 before=None,
                 source=None))
 
-        module.add(self._emitLoop(writer, kernel, "PRELOOP",
-                                  preloop_emitted, schedule=False))
+        preloop = self._emitLoop(writer, kernel, "PRELOOP",
+                                 preloop_emitted, schedule=False)
+        if self._scaleShadowPlan:
+            # Seed before the short-loop dispatch so mainloop, NLL, and NGLL
+            # entries all reach their first scaled MFMA with initialized data.
+            self._insertScaleShadowSeed(
+                preloop, preloop_emitted, self._scaleShadowPlan["entry"])
+        self._preloopSchedule = preloop
+        module.add(preloop)
         return module
 
     def _emitMainloopPhase(self, writer, kernel, plsin, isGfx1250, exitLabels):
@@ -7127,24 +7814,20 @@ class LogicalScheduler:
             from rocisa.container import mgpr
             from rocisa.instruction import SMovB32 as _SMovB32
             from rocisa.instruction import STtraceData as _STtraceData
+        bodies = []
+        setups = []
+        branches = []
         for ui in range(uf):
-            if emitTraceMarker:
-                # Mainloop iteration marker for SQTT / trace decoder: write
-                # LoopCounterL into M0 then emit it via s_ttracedata. Decoder
-                # only uses low 8 bits, so M0 wrap past 256 is fine.
-                module.add(_SMovB32(dst=mgpr(0), src=sgpr("LoopCounterL"),
-                                    comment="trace: M0 = LoopCounterL"))
-                module.add(_STtraceData(comment="trace: emit M0 to SQTT"))
-            loopBody = self._emitLoop(writer, kernel, f"MAINLOOP_C{ui}",
-                                      self._emitted_per_unroll[ui])
+            bodies.append(self._emitLoop(writer, kernel, f"MAINLOOP_C{ui}",
+                                         self._emitted_per_unroll[ui]))
             # dec + compare that produce the SCC the loop-control branch reads.
-            setupInsts = [
+            setups.append([
                 SSubU32(dst=sgpr("LoopCounterL"),
                         src0=sgpr("LoopCounterL"), src1=1,
                         comment=f"dec counterL (copy {ui})"),
                 SCmpEQU32(src0=sgpr("LoopCounterL"), src1=exitValue,
                           comment=f"counterL == {exitValue}? (copy {ui} exit)"),
-            ]
+            ])
             if ui < uf - 1:
                 if plsin:
                     branch = writer.longBranchScc1(
@@ -7158,7 +7841,17 @@ class LogicalScheduler:
                 branch = SCBranchSCC0(
                     labelName=loopBegin.getLabelName(),
                     comment="restart mainloop")
-            _emitBodySetupBranch(module, loopBody, setupInsts, branch, hoist=isGfx1250)
+            branches.append(branch)
+        for ui in range(uf):
+            if emitTraceMarker:
+                # Mainloop iteration marker for SQTT / trace decoder: write
+                # LoopCounterL into M0 then emit it via s_ttracedata. Decoder
+                # only uses low 8 bits, so M0 wrap past 256 is fine.
+                module.add(_SMovB32(dst=mgpr(0), src=sgpr("LoopCounterL"),
+                                    comment="trace: M0 = LoopCounterL"))
+                module.add(_STtraceData(comment="trace: emit M0 to SQTT"))
+            _emitBodySetupBranch(
+                module, bodies[ui], setups[ui], branches[ui], hoist=isGfx1250)
         return module
 
     def emitMainAndExitLoops(self, writer, kernel, tensorParametersA=None, tensorParametersB=None):
@@ -7185,8 +7878,17 @@ class LogicalScheduler:
         assert self._emitter is not None, \
             "populate_instructions() must be called first"
 
+        from .InstructionScheduler import clearRelaxedFenceMarks
+        clearRelaxedFenceMarks()
+        self._preloopSchedule = None
+        self._mainLoopOrigins = {}
+        self._entryScalesRefreshedBefore = {}
+        self._c1ScaleOperands = None
+        self._ngllC1Spill = None
+
         module = Module("MainAndExitLoops")
         uf = self.unroll_factor
+        self._prepareScaleShadowPlan()
 
         # gfx1250 requires a loop-back/exit s_cbranch to be alone/first after an
         # MFMA, so hoist the per-copy dec+compare above the body's last MFMA.
@@ -7266,8 +7968,10 @@ class LogicalScheduler:
         module.add(self._emitPreloopPhase(writer, kernel, plsin, endLabel))
 
         exitLabels = [Label(f"ExitC{ui}", "") for ui in range(uf - 1)]
-        module.add(self._emitMainloopPhase(writer, kernel, plsin,
-                                           isGfx1250, exitLabels))
+        mainloop = self._emitMainloopPhase(writer, kernel, plsin,
+                                           isGfx1250, exitLabels)
+        module.add(mainloop)
+        firstExitItem = len(module.items())
 
         # ── NGLL + NLL exit paths ──
         hasNGLL = self.config.pgr >= 2
@@ -7375,8 +8079,114 @@ class LogicalScheduler:
                                        comment="skip other exit paths"))
 
         module.add(endLabel)
+        if self.halfDisjoint:
+            from .InstructionScheduler import dropRelaxedFencesThatRetireNothing
+            dropRelaxedFencesThatRetireNothing(self._mainLoopBodies(mainloop))
+        clearRelaxedFenceMarks()
+        self._dropExitDominatedLgkmWaits(module)
+        self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
+        self._checkPreloopDeferredMt0(module, mainloop)
+        if self.halfDisjoint:
+            from .InstructionScheduler import (
+                checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
+            bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
+            checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins)
+            checkMainLoopLdsReads(bodies, self._mainLoopOrigins)
+        self._mainLoopOrigins = {}
 
         return module
+
+    def _mainLoopBodies(self, mainloop):
+        """The MAINLOOP_C* region modules of mainloop, in emit order."""
+        from .InstructionScheduler import _isCodeModule
+        bodies = []
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                if (getattr(item, "name", "").startswith("MAINLOOP_C")
+                        and item.name in self._regionLabels):
+                    bodies.append(item)
+                else:
+                    walk(item)
+
+        walk(mainloop)
+        return bodies
+
+    def _dropExitDominatedLgkmWaits(self, module):
+        """Run dropDominatedLgkmWaits on every exit and tail region of module.
+
+        The main-loop bodies run it in _emitLoop. Each region starts with
+        nothing proven, so a wait right after a region's entry label stays.
+        """
+        from .InstructionScheduler import _isCodeModule, dropDominatedLgkmWaits
+        if not (self.config.uniformPgrEpoch and self.config.dualPeriodScale):
+            return
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                name = getattr(item, "name", None)
+                if name in self._regionLabels:
+                    if not name.startswith(("MAINLOOP", "PRELOOP")):
+                        dropDominatedLgkmWaits(item)
+                else:
+                    walk(item)
+
+        walk(module)
+
+    def _dropRedundantExitSyncs(self, writer, kernel, module, firstExitItem):
+        """Run dropRedundantExitSyncs on the exits that follow the main loop.
+
+        The preloop's skip to NLL carries its drained state into NLL only when
+        build_preloop vouched for it and the skip is a short branch. The PAP
+        preloop leaves the previous tile's prefetch in flight, so it never does.
+        """
+        from rocisa.code import Label
+        from .InstructionScheduler import dropRedundantExitSyncs
+        if not (self.config.uniformPgrEpoch and self.config.dualPeriodScale):
+            return
+        papPreloop = (kernel.get("UseSubtileImpl")
+                      and kernel.get("PrefetchAcrossPersistent")
+                      and hasStaticAssignment(kernel))
+        drained = set()
+        if (self._preloopNllSkipDrained and not papPreloop
+                and not getattr(writer.states, "postLoopStoreInNll", False)):
+            drained.add(Label("SkipToNLL", "").getLabelName())
+        dropRedundantExitSyncs(module, firstExitItem, drained)
+
+    def _checkPreloopDeferredMt0(self, module, mainloop):
+        """Make the preloop's MT1 arm drain MT0 unless both bodies it enters do.
+
+        The MT1 arm leaves part of MT0 in flight, older than every MT1 load.
+        MAINLOOP_C0 and the code behind SkipToNGLL must reach a wait that
+        leaves at most the MT1 loads outstanding, then a barrier, before their
+        first LDS read. Only a leading repeat of a read the preloop made behind
+        its barrier may come first. Otherwise the arm's wait goes back to the MT1
+        count.
+        """
+        if not self._preloopDefersMt0:
+            return
+        from rocisa.code import Label
+        from .InstructionScheduler import (
+            loadsAfterBranch, readsAfterBarrier, readsBehindVmemWait)
+        mt1, wait = loadsAfterBranch(self._preloopSchedule,
+                                     Label("SubtilePreloopNoMT1", "").getLabelName())
+        landed = readsAfterBarrier(self._preloopSchedule,
+                                   Label("SubtilePreloopWaitDone", "").getLabelName())
+        entries = [list(self._mainLoopBodies(mainloop)[0].flatitems())]
+        items = list(module.flatitems())
+        ngll = Label("SkipToNGLL", "").getLabelName()
+        at = next((i for i, inst in enumerate(items)
+                   if isinstance(inst, Label) and inst.getLabelName() == ngll), None)
+        if at is not None:
+            entries.append(items[at + 1:])
+        if not all(readsBehindVmemWait(entry, mt1, landed) for entry in entries):
+            wait.vlcnt = mt1
+            wait.comment = f"Wait GR: MT0 landed, {mt1} MT1 loads in flight"
+            self._preloopDefersMt0 = False
 
     def emitTailLoop(self, writer, kernel):
         """Emit the tail loop body only (no counter setup, no skip branch).
@@ -7410,6 +8220,7 @@ class LogicalScheduler:
                                   schedule=False))
         for inst in self._emitter.emit_mask_k_done():
             module.add(inst)
+        self._dropExitDominatedLgkmWaits(module)
         return module
 
     # ── VGPR tile allocation ──────────────────────────────
