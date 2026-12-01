@@ -2779,7 +2779,6 @@ namespace TensileLite
         calculateInternalArgs<T_Debug>(internalArg0, internalArg1, &hardware, problem.getParams(), autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK, autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift, autoGsuVal, ntab);
 
         uint32_t debugPattern = 0xDB000001;
-        bool appendedInternalArgs = false;
 
         // For multi-buffer GSU and Stream-K parallel reduction, the kernel
         // writes to the GSU/SK workspace and expects strides derived from
@@ -3333,24 +3332,11 @@ namespace TensileLite
                     rv.args.appendCustomType("GemmCount", 1, arg.type);
                     break;
                 case CustomArgSemantic::InternalArgs:
-                {
-                    auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-                        = calculateAutoWGM(problem, &hardware, launch.grid);
-                    auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-                        = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
-                    kernelArgs<T_Debug, true>(1, 0, rv.args, getNumWorkGroups(rv),
-                                             &hardware, problem.getParams(),
-                                             autoWGM, autoWGMXCC, autoWGMXCCCHUNK,
-                                             autoWGMXCCSPLITK,
-                                             autoStaggerUMapping, autoStaggerU,
-                                             autoStaggerUStrideShift, autoGsuVal, ntab);
-                    appendedInternalArgs = true;
+                    rv.args.appendCustomType("InternalArgs", internalArg0, arg.type);
                     break;
-                }
                 case CustomArgSemantic::InternalArgs1:
-                    if(!appendedInternalArgs)
-                        rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
-                    break; // handled by InternalArgs via kernelArgs when present
+                    rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
+                    break;
                 case CustomArgSemantic::TensileInternalArg0:
                     rv.args.appendCustomType("TensileInternalArg0", internalArg0, arg.type);
                     break;
@@ -3358,9 +3344,8 @@ namespace TensileLite
                     rv.args.appendCustomType("TensileInternalArg1", internalArg1, arg.type);
                     break;
                 case CustomArgSemantic::NumWorkGroups:
-                    if(!appendedInternalArgs)
-                        rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
-                    break; // handled by InternalArgs via kernelArgs when present
+                    rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
+                    break;
 
                 // ---- DataParallel scheduling args ----
                 case CustomArgSemantic::ItersPerTile:
