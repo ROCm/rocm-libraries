@@ -1429,7 +1429,8 @@ namespace
                          const std::string&                         name,
                          const TensileLite::ContractionProblemGemm& tensile,
                          const TensileLite::Hardware&               hardware,
-                         size_t                                     queriedWorkspace)
+                         size_t                                     queriedWorkspace,
+                         const Problem&                             problem)
         {
             std::string   reason;
             LaunchedSplit launched;
@@ -1453,6 +1454,13 @@ namespace
                               << parts << " launched parts need";
                 return false;
             }
+            if(problem.smCountTarget > 0 && parts > static_cast<size_t>(problem.smCountTarget))
+            {
+                ADD_FAILURE() << name << " launched " << launched.tiles << " tiles in "
+                              << launched.split << " parts under a " << problem.smCountTarget
+                              << "-CU hint";
+                return false;
+            }
             return true;
         }
 
@@ -1461,8 +1469,9 @@ namespace
         // it for this problem) splits tiles, and requires D row-uniform.
         // Each runs with the whole workspace, so the launch resolves the split
         // predicted here; a run counts as honored only once its kernel arguments
-        // carry a split and the workspace hipBLASLt asked for holds exactly its
-        // parts. A clean refusal is allowed, but on a 256-CU gfx950 at least one
+        // carry a split, the workspace hipBLASLt asked for holds exactly its
+        // parts, and, under a CU-count hint (smCountTarget), the parts fit the
+        // hint. A clean refusal is allowed, but on a 256-CU gfx950 at least one
         // split solution must be honored; elsewhere none is a skip.
         void checkDynamicSplitUniform(const Problem& problem)
         {
@@ -1519,7 +1528,8 @@ namespace
                     << "Row " << bad << " of D differs bitwise from row 0 for " << name
                     << ", a split dynamic StreamK launch, with uniform "
                        "summation order enabled";
-                if(bad < 0 && launchSplit(candidate, name, tensile, *hardware, queriedWorkspace))
+                if(bad < 0
+                   && launchSplit(candidate, name, tensile, *hardware, queriedWorkspace, problem))
                     ++honored;
             }
 
@@ -1560,6 +1570,14 @@ namespace
     {
         checkDynamicSplitUniform(
             {1152, 1152, 16384, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1});
+    }
+
+    // A 128-CU hint: the split follows static StreamK's grid for 128 CUs, so
+    // the launched parts fit the hint. gfx950: MT128x128 kernels give 42 tiles.
+    TEST_F(RowUniformity_pre_checkin, HybridDynamicSplit_896x768x16384_SmCount128)
+    {
+        checkDynamicSplitUniform(
+            {896, 768, 16384, HIP_R_32F, 128, false, HIPBLAS_OP_N, HIP_R_32F, 1});
     }
 
     // Shapes the logic files route to the gfx950 skinny TN custom kernels, which
