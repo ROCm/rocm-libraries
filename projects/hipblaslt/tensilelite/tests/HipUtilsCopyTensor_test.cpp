@@ -46,6 +46,7 @@ TEST(HipUtilsCopyTensor, CopiesPaddedSourceWithoutChangingPadding)
 
 TEST(HipUtilsCopyTensor, TypedCopyRepeatsAZeroStrideDimension)
 {
+    SKIP_IF_NO_DEVICE();
     // A 4-element bias shared by 3 batches. Coalescing the batch dimension would copy
     // 3 elements instead of 4; the last element of dst is a canary.
     std::array<int32_t, 4> const src{1, 2, 3, 4};
@@ -61,6 +62,7 @@ TEST(HipUtilsCopyTensor, TypedCopyRepeatsAZeroStrideDimension)
 
 TEST(HipUtilsCopyTensor, TypedCopyDoesNotReadPastAZeroStrideTensor)
 {
+    SKIP_IF_NO_DEVICE();
     // A 2-element tensor shared by 5 batches. Coalescing the batch dimension would copy
     // 5 elements; the elements of src past the tensor are never copied.
     std::array<int32_t, 6> const src{1, 2, 77, 77, 77, 77};
@@ -76,6 +78,7 @@ TEST(HipUtilsCopyTensor, TypedCopyDoesNotReadPastAZeroStrideTensor)
 
 TEST(HipUtilsCopyTensor, VoidCopyRepeatsAZeroStrideDimension)
 {
+    SKIP_IF_NO_DEVICE();
     // TypedCopyRepeatsAZeroStrideDimension through CopyTensorVoid.
     std::array<int32_t, 4> const src{1, 2, 3, 4};
     std::array<int32_t, 5>       dst;
@@ -90,6 +93,7 @@ TEST(HipUtilsCopyTensor, VoidCopyRepeatsAZeroStrideDimension)
 
 TEST(HipUtilsCopyTensor, VoidCopyDoesNotReadPastAZeroStrideTensor)
 {
+    SKIP_IF_NO_DEVICE();
     // TypedCopyDoesNotReadPastAZeroStrideTensor through CopyTensorVoid.
     std::array<int32_t, 6> const src{1, 2, 77, 77, 77, 77};
     std::array<int32_t, 6>       dst;
@@ -104,6 +108,7 @@ TEST(HipUtilsCopyTensor, VoidCopyDoesNotReadPastAZeroStrideTensor)
 
 TEST(HipUtilsCopyTensor, TypedCopyOfAZeroStrideFirstDimensionCopiesOneElement)
 {
+    SKIP_IF_NO_DEVICE();
     // One element shared by every coordinate of the only dimension. Coalescing that
     // dimension would copy zero bytes.
     std::array<int32_t, 4> const src{7, 77, 77, 77};
@@ -119,6 +124,7 @@ TEST(HipUtilsCopyTensor, TypedCopyOfAZeroStrideFirstDimensionCopiesOneElement)
 
 TEST(HipUtilsCopyTensor, TypedCopyOfAZeroStrideFirstDimensionKeepsTheOtherStrides)
 {
+    SKIP_IF_NO_DEVICE();
     // Element (i, j) is at 4 * j, so only the first of every 4 elements is read.
     // Coalescing the zero-stride first dimension would copy zero bytes.
     std::array<int32_t, 8> const src{1, 77, 77, 77, 5, 77, 77, 77};
@@ -134,6 +140,7 @@ TEST(HipUtilsCopyTensor, TypedCopyOfAZeroStrideFirstDimensionKeepsTheOtherStride
 
 TEST(HipUtilsCopyTensor, VoidCopyOfAZeroStrideFirstDimensionCopiesOneElement)
 {
+    SKIP_IF_NO_DEVICE();
     // One element shared by every coordinate of the only dimension. Coalescing that
     // dimension would copy zero bytes.
     std::array<int32_t, 4> const src{7, 77, 77, 77};
@@ -149,6 +156,7 @@ TEST(HipUtilsCopyTensor, VoidCopyOfAZeroStrideFirstDimensionCopiesOneElement)
 
 TEST(HipUtilsCopyTensor, VoidCopyOfAZeroStrideFirstDimensionKeepsTheOtherStrides)
 {
+    SKIP_IF_NO_DEVICE();
     // Element (i, j) is at 4 * j, so only the first of every 4 elements is read.
     // Coalescing the zero-stride first dimension would copy zero bytes.
     std::array<int32_t, 8> const src{1, 77, 77, 77, 5, 77, 77, 77};
