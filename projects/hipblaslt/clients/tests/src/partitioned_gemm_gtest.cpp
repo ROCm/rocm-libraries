@@ -10,12 +10,15 @@
 //  partitioned_gemm_ext_*_multi_gpu  run on two devices that can reach each other's memory: the
 //                                    two partitions of a GPU in DPX mode when there is one (two
 //                                    HIP devices with the same PCI domain, bus and device), else
-//                                    two separate GPUs with peer access between them. Without
-//                                    such a pair, the ones that can run on one device put both
-//                                    partitions on it (SPX) and the others skip.
+//                                    the first two devices with peer access between them. The
+//                                    first test prints which. Without such a pair, the ones that
+//                                    can run on one device put both partitions on it (SPX) and
+//                                    the others skip.
 
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #include "experimental/contract_partitioned_gemm_helpers.hpp"
+
+#include <algorithm>
 
 using namespace partitioned_gemm_test;
 
@@ -23,12 +26,38 @@ namespace
 {
     constexpr const char* kNeedsTwoDevices
         = "needs two devices that can reach each other's memory (the partitions of a DPX GPU, or "
-          "two GPUs with peer access)";
+          "two devices with peer access)";
+
+    // The pair of devices the multi-device tests use, or nothing. The first call prints it, so
+    // that a CI log shows whether they are the partitions of one GPU or two GPUs.
+    std::optional<std::pair<int, int>> testPair()
+    {
+        static const auto pair = [] {
+            const auto found = hipblaslt_partitions::devicePair();
+            if(!found)
+                return found;
+            bool oneGpu = false;
+            for(auto const& group : hipblaslt_partitions::partitionGroups())
+                oneGpu = oneGpu
+                         || (std::count(group.begin(), group.end(), found->first)
+                             && std::count(group.begin(), group.end(), found->second));
+            char busA[64] = {}, busB[64] = {};
+            static_cast<void>(hipDeviceGetPCIBusId(busA, sizeof(busA), found->first));
+            static_cast<void>(hipDeviceGetPCIBusId(busB, sizeof(busB), found->second));
+            hipblaslt_cout << "partitioned_gemm_ext multi-device tests: HIP devices "
+                           << found->first << " (PCI " << busA << ") and " << found->second
+                           << " (PCI " << busB << "), "
+                           << (oneGpu ? "two partitions of one GPU" : "two separate GPUs")
+                           << std::endl;
+            return found;
+        }();
+        return pair;
+    }
 
     // Two devices that can reach each other's memory, or both partitions on device 0 (SPX).
     std::vector<int> twoPartitionDevices()
     {
-        if(auto pair = hipblaslt_partitions::devicePair())
+        if(auto pair = testPair())
             return {pair->first, pair->second};
         return {0, 0};
     }
@@ -41,7 +70,7 @@ namespace
 TEST(partitioned_gemm_ext_streams_multi_gpu, RejectsAStreamOnAnotherDeviceThanItsHandle)
 {
     SKIP_UNLESS_TESTED_ARCH();
-    const auto pair = hipblaslt_partitions::devicePair();
+    const auto pair = testPair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
 
@@ -301,7 +330,7 @@ namespace
 TEST_P(partitioned_gemm_ext_placement_multi_gpu, SlicesFollowThePages)
 {
     SKIP_UNLESS_TESTED_ARCH();
-    const auto pair = hipblaslt_partitions::devicePair();
+    const auto pair = testPair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
     const std::vector<int> devices = {pair->first, pair->second};
@@ -398,7 +427,7 @@ INSTANTIATE_TEST_SUITE_P(partitioned_gemm_ext_placement_multi_gpu,
 TEST(partitioned_gemm_ext_copies_multi_gpu, SwappedCopiesAreMatchedByDevice)
 {
     SKIP_UNLESS_TESTED_ARCH();
-    const auto pair = hipblaslt_partitions::devicePair();
+    const auto pair = testPair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
     Partitions        parts({pair->first, pair->second});
@@ -435,7 +464,7 @@ TEST(partitioned_gemm_ext_copies_multi_gpu, SwappedCopiesAreMatchedByDevice)
 TEST(partitioned_gemm_ext_copies_multi_gpu, CopiesInDifferentOrdersAreRejected)
 {
     SKIP_UNLESS_TESTED_ARCH();
-    const auto pair = hipblaslt_partitions::devicePair();
+    const auto pair = testPair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
     Partitions        parts({pair->first, pair->second});

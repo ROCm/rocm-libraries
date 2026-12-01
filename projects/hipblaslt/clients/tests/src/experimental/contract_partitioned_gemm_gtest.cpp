@@ -13,7 +13,7 @@
 // gfx1250 the tests of its behavior run, and on any other architecture
 // NotSupportedOnOtherArchitectures checks that setProblem refuses. gfx950 runs both: the behavior
 // tests turn on an internal switch that lets PartitionedGemm accept gfx950 devices (see
-// SKIP_UNLESS_TESTED_ARCH), because CI has two gfx950 GPUs and no two gfx1250 partitions.
+// SKIP_UNLESS_TESTED_ARCH), because CI has two gfx950 HIP devices and no two gfx1250 partitions.
 
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #include "contract_partitioned_gemm_helpers.hpp"

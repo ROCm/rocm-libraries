@@ -104,7 +104,7 @@ namespace partitioned_gemm_test
 
     // PartitionedGemm is supported on gfx1250 only. With this internal switch set, a PartitionedGemm
     // created afterwards also accepts gfx950 devices, so that the tests can run on CI's two gfx950
-    // GPUs: CI has no two gfx1250 partitions.
+    // HIP devices: CI has no two gfx1250 partitions.
     inline constexpr const char* kUnsupportedGfx950Switch
         = "HIPBLASLT_PARTITIONED_GEMM_UNSUPPORTED_GFX950";
 

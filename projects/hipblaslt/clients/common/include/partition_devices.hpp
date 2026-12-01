@@ -12,8 +12,9 @@
 // partitionDevices(count): the partitions of one GPU when the machine has a GPU with exactly
 // `count` partitions, otherwise `count` times the same device (SPX: no speed benefit, but the
 // result is the same). dpxPair() is the pair itself. devicePair() is two devices that can reach
-// each other's memory: the DPX pair, or else two separate GPUs with peer access between them,
-// for the tests that only mean something across two devices.
+// each other's memory: the DPX pair, or else the first two devices with peer access between them
+// (two GPUs, or two partitions of a GPU in a mode with more partitions), for the tests that only
+// mean something across two devices.
 
 #pragma once
 
@@ -72,7 +73,7 @@ namespace hipblaslt_partitions
         return first;
     }
 
-    // The two partitions of a GPU in DPX mode, or else the first two GPUs that can access each
+    // The two partitions of a GPU in DPX mode, or else the first two devices that can access each
     // other's memory (hipDeviceCanAccessPeer both ways), or nothing. The caller enables the peer
     // access it needs.
     inline std::optional<std::pair<int, int>> devicePair()
