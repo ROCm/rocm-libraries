@@ -7620,11 +7620,8 @@ namespace TensileLite
                     // hipExtModuleLaunchKernel takes uint32 work-item counts.
                     // Whole-tile scheduling still needs this launch bound even
                     // though it does not use StreamK's tree-fixup arithmetic.
-                    const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
-                                                      * self.sizeMapping.workGroupSize.y
-                                                      * self.sizeMapping.workGroupSize.z;
                     const size_t maxGrid = std::numeric_limits<uint32_t>::max()
-                                           / std::max(threadsPerWorkGroup, size_t{1});
+                                           / std::max(self.threadsPerWorkGroup(), size_t{1});
                     if(grid > maxGrid)
                     {
                         const size_t occupancy = std::max(self.sizeMapping.CUOccupancy, 1);
@@ -7804,9 +7801,7 @@ namespace TensileLite
             {
                 const size_t itersPerTile = problem.getItersPerTile(self.sizeMapping);
                 // numWorkItems = grid * threadsPerWorkGroup
-                const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
-                                                    * self.sizeMapping.workGroupSize.y
-                                                    * self.sizeMapping.workGroupSize.z;
+                const size_t threadsPerWorkGroup = self.threadsPerWorkGroup();
                 const size_t maxTiles = StreamK::treeFixupMaxTiles(threadsPerWorkGroup);
 
                 if(StreamK::exceedsTreeFixupBounds(tiles, itersPerTile, grid, threadsPerWorkGroup))
@@ -7925,6 +7920,12 @@ namespace TensileLite
         return getPersistentGridImpl(*this, problem, hardware, tiles, reductionStrat, nullptr);
     }
 
+    size_t ContractionSolution::threadsPerWorkGroup() const
+    {
+        return sizeMapping.workGroupSize.x * sizeMapping.workGroupSize.y
+               * sizeMapping.workGroupSize.z;
+    }
+
     size_t ContractionSolution::partialTileSize(size_t skGrid) const
     {
         // Partials tile per WG.
@@ -8008,11 +8009,8 @@ namespace TensileLite
                 // of the split it keeps against the workspace.
                 const size_t grid = selectStaticGrid(
                     *this, problem, hardware, origami::reduction_t::tree, nullptr);
-                const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
-                                                   * sizeMapping.workGroupSize.y
-                                                   * sizeMapping.workGroupSize.z;
                 in.staticGrid = StreamK::exceedsTreeFixupBounds(
-                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup())
                                     ? tiles
                                     : grid;
             }
