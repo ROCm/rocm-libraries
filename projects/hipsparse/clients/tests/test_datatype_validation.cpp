@@ -45,75 +45,61 @@
 //
 // The compute routines receive otherwise valid arguments (a real handle, real
 // descriptors and a real buffer), so the datatype is the only reason for the
-// error. Rejected calls run before the supported call at every stage of a
-// multi-stage routine. A rejected call that modified a descriptor would break
-// the supported call that follows it.
+// error. Each test loops over type_cases and calls the routine once per entry.
+// The supported value comes last at every stage of a multi-stage routine, so a
+// rejected call that modified a descriptor would break the supported call.
 //
 // The pre_checkin prefix is the name CI selects. TheRock matches pre_checkin/*
 // and Jenkins matches *checkin*. A plain TEST() has no such prefix, so it never
 // runs in either lane.
-//
-// Each API is guarded with the CUDART_VERSION range of its declaration in the
-// public headers.
-
-// Version-gated guards below compare against this value. It is larger than any
-// real CUDA version for the AMD backend, which never defines CUDART_VERSION.
-#if defined(CUDART_VERSION)
-#define DTV_CUDART CUDART_VERSION
-#else
-#define DTV_CUDART 2147483647
-#endif
 
 using namespace hipsparse_test;
 
-#if(DTV_CUDART > 10010)
-
 namespace
 {
-    constexpr hipDataType supported_type      = HIP_R_32F;
-    const hipDataType     unsupported_types[] = {HIP_R_8U, HIP_C_16F};
-    const hipDataType     not_a_type          = static_cast<hipDataType>(-1);
+    constexpr hipDataType supported_type = HIP_R_32F;
+    const hipDataType     not_a_type     = static_cast<hipDataType>(-1);
 
     constexpr hipsparseOperation_t op_n  = HIPSPARSE_OPERATION_NON_TRANSPOSE;
     constexpr hipsparseIndexType_t idx32 = HIPSPARSE_INDEX_32I;
     constexpr hipsparseIndexBase_t base0 = HIPSPARSE_INDEX_BASE_ZERO;
 
-    // Calls call(type) for the unsupported and invalid values and checks the
-    // status of each.
-    template <typename Call>
-    void expect_rejected(Call&& call)
+    // A hipDataType and the status that every routine returns for it.
+    struct type_case
     {
-        for(hipDataType type : unsupported_types)
-        {
-            SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
-            EXPECT_EQ(call(type), HIPSPARSE_STATUS_NOT_SUPPORTED);
-        }
-        {
-            SCOPED_TRACE("hipDataType -1");
-            EXPECT_EQ(call(not_a_type), HIPSPARSE_STATUS_INVALID_VALUE);
-        }
-    }
+        hipDataType       type;
+        hipsparseStatus_t status;
+    };
 
-    // Checks a descriptor creation routine. create(&descr, type) creates the
-    // descriptor and destroy(descr) releases it. A rejected call must leave the
+    // Every test calls its routine once for each entry. The supported type comes last, so a
+    // rejected call that changed an argument would make the supported call fail.
+    const type_case type_cases[] = {{HIP_R_8U, HIPSPARSE_STATUS_NOT_SUPPORTED},
+                                    {HIP_C_16F, HIPSPARSE_STATUS_NOT_SUPPORTED},
+                                    {not_a_type, HIPSPARSE_STATUS_INVALID_VALUE},
+                                    {supported_type, HIPSPARSE_STATUS_SUCCESS}};
+
+    // SpGEMM does not execute the integer types HIP_R_8I and HIP_R_32I, which are valid
+    // hipDataType values that other routines accept.
+    const type_case spgemm_type_cases[] = {{HIP_R_8U, HIPSPARSE_STATUS_NOT_SUPPORTED},
+                                           {HIP_C_16F, HIPSPARSE_STATUS_NOT_SUPPORTED},
+                                           {HIP_R_8I, HIPSPARSE_STATUS_NOT_SUPPORTED},
+                                           {HIP_R_32I, HIPSPARSE_STATUS_NOT_SUPPORTED},
+                                           {not_a_type, HIPSPARSE_STATUS_INVALID_VALUE},
+                                           {supported_type, HIPSPARSE_STATUS_SUCCESS}};
+
+    // A descriptor creation call that succeeds returns a descriptor. A rejected call leaves the
     // output descriptor untouched.
-    template <typename Descr, typename Create, typename Destroy>
-    void expect_create(Create&& create, Destroy&& destroy)
+    template <typename Descr>
+    void expect_created(const type_case& c, Descr descr)
     {
-        Descr descr = nullptr;
-        EXPECT_EQ(create(&descr, supported_type), HIPSPARSE_STATUS_SUCCESS);
-        EXPECT_NE(descr, nullptr);
-        if(descr != nullptr)
+        if(c.status == HIPSPARSE_STATUS_SUCCESS)
         {
-            EXPECT_EQ(destroy(descr), HIPSPARSE_STATUS_SUCCESS);
+            EXPECT_NE(descr, nullptr);
         }
-
-        expect_rejected([&](hipDataType type) {
-            Descr rejected = nullptr;
-            auto  status   = create(&rejected, type);
-            EXPECT_EQ(rejected, nullptr);
-            return status;
-        });
+        else
+        {
+            EXPECT_EQ(descr, nullptr);
+        }
     }
 
     template <typename T>
@@ -202,276 +188,431 @@ class datatype_validation : public testing::TestWithParam<int>
 // Descriptor creation
 //
 
-#if(DTV_CUDART > 10010)
 TEST_P(datatype_validation, hipsparseCreateSpVec)
 {
     problem p;
-    expect_create<hipsparseSpVecDescr_t>(
-        [&](hipsparseSpVecDescr_t* d, hipDataType t) {
-            return hipsparseCreateSpVec(d, 2, 1, p.idx1.get(), p.val1.get(), idx32, base0, t);
-        },
-        [](hipsparseSpVecDescr_t d) { return hipsparseDestroySpVec(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpVecDescr_t descr = nullptr;
+        EXPECT_EQ(
+            hipsparseCreateSpVec(&descr, 2, 1, p.idx1.get(), p.val1.get(), idx32, base0, c.type),
+            c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpVec(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateDnVec)
 {
     problem p;
-    expect_create<hipsparseDnVecDescr_t>(
-        [&](hipsparseDnVecDescr_t* d, hipDataType t) {
-            return hipsparseCreateDnVec(d, 2, p.vec_x.get(), t);
-        },
-        [](hipsparseDnVecDescr_t d) { return hipsparseDestroyDnVec(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseDnVecDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateDnVec(&descr, 2, p.vec_x.get(), c.type), c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroyDnVec(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-#if(DTV_CUDART >= 12000)
 TEST_P(datatype_validation, hipsparseCreateConstSpVec)
 {
     problem p;
-    expect_create<hipsparseConstSpVecDescr_t>(
-        [&](hipsparseConstSpVecDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstSpVec(d, 2, 1, p.idx1.get(), p.val1.get(), idx32, base0, t);
-        },
-        [](hipsparseConstSpVecDescr_t d) { return hipsparseDestroySpVec(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpVecDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstSpVec(
+                      &descr, 2, 1, p.idx1.get(), p.val1.get(), idx32, base0, c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpVec(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstDnVec)
 {
     problem p;
-    expect_create<hipsparseConstDnVecDescr_t>(
-        [&](hipsparseConstDnVecDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstDnVec(d, 2, p.vec_x.get(), t);
-        },
-        [](hipsparseConstDnVecDescr_t d) { return hipsparseDestroyDnVec(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstDnVecDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstDnVec(&descr, 2, p.vec_x.get(), c.type), c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroyDnVec(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstDnMat)
 {
     problem p;
-    expect_create<hipsparseConstDnMatDescr_t>(
-        [&](hipsparseConstDnMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstDnMat(d, 2, 2, 2, p.mat_x.get(), t, HIPSPARSE_ORDER_COL);
-        },
-        [](hipsparseConstDnMatDescr_t d) { return hipsparseDestroyDnMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstDnMatDescr_t descr = nullptr;
+        EXPECT_EQ(
+            hipsparseCreateConstDnMat(&descr, 2, 2, 2, p.mat_x.get(), c.type, HIPSPARSE_ORDER_COL),
+            c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroyDnMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstCoo)
 {
     problem p;
-    expect_create<hipsparseConstSpMatDescr_t>(
-        [&](hipsparseConstSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstCoo(
-                d, 2, 2, 2, p.idx2.get(), p.idx2.get(), p.val2.get(), idx32, base0, t);
-        },
-        [](hipsparseConstSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(
+            hipsparseCreateConstCoo(
+                &descr, 2, 2, 2, p.idx2.get(), p.idx2.get(), p.val2.get(), idx32, base0, c.type),
+            c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstCsc)
 {
     problem p;
-    expect_create<hipsparseConstSpMatDescr_t>(
-        [&](hipsparseConstSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstCsc(
-                d, 2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, t);
-        },
-        [](hipsparseConstSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstCsc(&descr,
+                                          2,
+                                          2,
+                                          2,
+                                          p.ptr3.get(),
+                                          p.idx2.get(),
+                                          p.val2.get(),
+                                          idx32,
+                                          idx32,
+                                          base0,
+                                          c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstBlockedEll)
 {
     problem p;
-    expect_create<hipsparseConstSpMatDescr_t>(
-        [&](hipsparseConstSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstBlockedEll(
-                d, 2, 2, 1, 2, p.idx4.get(), p.val4.get(), idx32, base0, t);
-        },
-        [](hipsparseConstSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstBlockedEll(
+                      &descr, 2, 2, 1, 2, p.idx4.get(), p.val4.get(), idx32, base0, c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-#if(DTV_CUDART >= 12001)
 TEST_P(datatype_validation, hipsparseCreateConstCsr)
 {
     problem p;
-    expect_create<hipsparseConstSpMatDescr_t>(
-        [&](hipsparseConstSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstCsr(
-                d, 2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, t);
-        },
-        [](hipsparseConstSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstCsr(&descr,
+                                          2,
+                                          2,
+                                          2,
+                                          p.ptr3.get(),
+                                          p.idx2.get(),
+                                          p.val2.get(),
+                                          idx32,
+                                          idx32,
+                                          base0,
+                                          c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-#if(DTV_CUDART >= 10010)
 TEST_P(datatype_validation, hipsparseCreateDnMat)
 {
     problem p;
-    expect_create<hipsparseDnMatDescr_t>(
-        [&](hipsparseDnMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateDnMat(d, 2, 2, 2, p.mat_x.get(), t, HIPSPARSE_ORDER_COL);
-        },
-        [](hipsparseDnMatDescr_t d) { return hipsparseDestroyDnMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseDnMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateDnMat(&descr, 2, 2, 2, p.mat_x.get(), c.type, HIPSPARSE_ORDER_COL),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroyDnMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateCoo)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateCoo(
-                d, 2, 2, 2, p.idx2.get(), p.idx2.get(), p.val2.get(), idx32, base0, t);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(
+            hipsparseCreateCoo(
+                &descr, 2, 2, 2, p.idx2.get(), p.idx2.get(), p.val2.get(), idx32, base0, c.type),
+            c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateCsr)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateCsr(
-                d, 2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, t);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateCsr(&descr,
+                                     2,
+                                     2,
+                                     2,
+                                     p.ptr3.get(),
+                                     p.idx2.get(),
+                                     p.val2.get(),
+                                     idx32,
+                                     idx32,
+                                     base0,
+                                     c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-// The AMD backend never defines CUDART_VERSION and always has this routine.
-#if(!defined(CUDART_VERSION) || (CUDART_VERSION >= 10010 && CUDART_VERSION < 12000))
 TEST_P(datatype_validation, hipsparseCreateCooAoS)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateCooAoS(d, 2, 2, 2, p.idx4.get(), p.val2.get(), idx32, base0, t);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateCooAoS(
+                      &descr, 2, 2, 2, p.idx4.get(), p.val2.get(), idx32, base0, c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-#if(DTV_CUDART >= 11020)
 TEST_P(datatype_validation, hipsparseCreateCsc)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateCsc(
-                d, 2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, t);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateCsc(&descr,
+                                     2,
+                                     2,
+                                     2,
+                                     p.ptr3.get(),
+                                     p.idx2.get(),
+                                     p.val2.get(),
+                                     idx32,
+                                     idx32,
+                                     base0,
+                                     c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-#if(DTV_CUDART >= 11021)
 TEST_P(datatype_validation, hipsparseCreateBlockedEll)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateBlockedEll(
-                d, 2, 2, 1, 2, p.idx4.get(), p.val4.get(), idx32, base0, t);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateBlockedEll(
+                      &descr, 2, 2, 1, 2, p.idx4.get(), p.val4.get(), idx32, base0, c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
-#if(DTV_CUDART >= 12011)
 TEST_P(datatype_validation, hipsparseCreateSlicedEll)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateSlicedEll(d,
-                                            2,
-                                            2,
-                                            2,
-                                            2,
-                                            2,
-                                            p.slice_offsets.get(),
-                                            p.idx2.get(),
-                                            p.val2.get(),
-                                            idx32,
-                                            idx32,
-                                            base0,
-                                            t);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateSlicedEll(&descr,
+                                           2,
+                                           2,
+                                           2,
+                                           2,
+                                           2,
+                                           p.slice_offsets.get(),
+                                           p.idx2.get(),
+                                           p.val2.get(),
+                                           idx32,
+                                           idx32,
+                                           base0,
+                                           c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstSlicedEll)
 {
     problem p;
-    expect_create<hipsparseConstSpMatDescr_t>(
-        [&](hipsparseConstSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstSlicedEll(d,
-                                                 2,
-                                                 2,
-                                                 2,
-                                                 2,
-                                                 2,
-                                                 p.slice_offsets.get(),
-                                                 p.idx2.get(),
-                                                 p.val2.get(),
-                                                 idx32,
-                                                 idx32,
-                                                 base0,
-                                                 t);
-        },
-        [](hipsparseConstSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstSlicedEll(&descr,
+                                                2,
+                                                2,
+                                                2,
+                                                2,
+                                                2,
+                                                p.slice_offsets.get(),
+                                                p.idx2.get(),
+                                                p.val2.get(),
+                                                idx32,
+                                                idx32,
+                                                base0,
+                                                c.type),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateBsr)
 {
     problem p;
-    expect_create<hipsparseSpMatDescr_t>(
-        [&](hipsparseSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateBsr(d,
-                                      1,
-                                      1,
-                                      1,
-                                      2,
-                                      2,
-                                      p.ptr3.get(),
-                                      p.idx2.get(),
-                                      p.val4.get(),
-                                      idx32,
-                                      idx32,
-                                      base0,
-                                      t,
-                                      HIPSPARSE_ORDER_ROW);
-        },
-        [](hipsparseSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateBsr(&descr,
+                                     1,
+                                     1,
+                                     1,
+                                     2,
+                                     2,
+                                     p.ptr3.get(),
+                                     p.idx2.get(),
+                                     p.val4.get(),
+                                     idx32,
+                                     idx32,
+                                     base0,
+                                     c.type,
+                                     HIPSPARSE_ORDER_ROW),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCreateConstBsr)
 {
     problem p;
-    expect_create<hipsparseConstSpMatDescr_t>(
-        [&](hipsparseConstSpMatDescr_t* d, hipDataType t) {
-            return hipsparseCreateConstBsr(d,
-                                           1,
-                                           1,
-                                           1,
-                                           2,
-                                           2,
-                                           p.ptr3.get(),
-                                           p.idx2.get(),
-                                           p.val4.get(),
-                                           idx32,
-                                           idx32,
-                                           base0,
-                                           t,
-                                           HIPSPARSE_ORDER_ROW);
-        },
-        [](hipsparseConstSpMatDescr_t d) { return hipsparseDestroySpMat(d); });
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        hipsparseConstSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(hipsparseCreateConstBsr(&descr,
+                                          1,
+                                          1,
+                                          1,
+                                          2,
+                                          2,
+                                          p.ptr3.get(),
+                                          p.idx2.get(),
+                                          p.val4.get(),
+                                          idx32,
+                                          idx32,
+                                          base0,
+                                          c.type,
+                                          HIPSPARSE_ORDER_ROW),
+                  c.status);
+        expect_created(c, descr);
+        if(descr != nullptr)
+        {
+            EXPECT_EQ(hipsparseDestroySpMat(descr), HIPSPARSE_STATUS_SUCCESS);
+        }
+    }
 }
-#endif
 
 //
 // Conversion
 //
 
-#if(DTV_CUDART >= 10010)
 TEST_P(datatype_validation, hipsparseCsr2cscEx2_bufferSize)
 {
     problem p;
@@ -480,26 +621,26 @@ TEST_P(datatype_validation, hipsparseCsr2cscEx2_bufferSize)
     auto    csc_ind = make_device(std::vector<int>{0, 0});
     size_t  size    = 0;
 
-    auto call = [&](hipDataType t) {
-        return hipsparseCsr2cscEx2_bufferSize(p.handle,
-                                              2,
-                                              2,
-                                              2,
-                                              p.val2.get(),
-                                              static_cast<const int*>(p.ptr3.get()),
-                                              static_cast<const int*>(p.idx2.get()),
-                                              csc_val.get(),
-                                              static_cast<int*>(csc_ptr.get()),
-                                              static_cast<int*>(csc_ind.get()),
-                                              t,
-                                              HIPSPARSE_ACTION_NUMERIC,
-                                              base0,
-                                              HIPSPARSE_CSR2CSC_ALG_DEFAULT,
-                                              &size);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseCsr2cscEx2_bufferSize(p.handle,
+                                                 2,
+                                                 2,
+                                                 2,
+                                                 p.val2.get(),
+                                                 static_cast<const int*>(p.ptr3.get()),
+                                                 static_cast<const int*>(p.idx2.get()),
+                                                 csc_val.get(),
+                                                 static_cast<int*>(csc_ptr.get()),
+                                                 static_cast<int*>(csc_ind.get()),
+                                                 c.type,
+                                                 HIPSPARSE_ACTION_NUMERIC,
+                                                 base0,
+                                                 HIPSPARSE_CSR2CSC_ALG_DEFAULT,
+                                                 &size),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseCsr2cscEx2)
@@ -528,28 +669,27 @@ TEST_P(datatype_validation, hipsparseCsr2cscEx2)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseCsr2cscEx2(p.handle,
-                                   2,
-                                   2,
-                                   2,
-                                   p.val2.get(),
-                                   static_cast<const int*>(p.ptr3.get()),
-                                   static_cast<const int*>(p.idx2.get()),
-                                   csc_val.get(),
-                                   static_cast<int*>(csc_ptr.get()),
-                                   static_cast<int*>(csc_ind.get()),
-                                   t,
-                                   HIPSPARSE_ACTION_NUMERIC,
-                                   base0,
-                                   HIPSPARSE_CSR2CSC_ALG_DEFAULT,
-                                   buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseCsr2cscEx2(p.handle,
+                                      2,
+                                      2,
+                                      2,
+                                      p.val2.get(),
+                                      static_cast<const int*>(p.ptr3.get()),
+                                      static_cast<const int*>(p.idx2.get()),
+                                      csc_val.get(),
+                                      static_cast<int*>(csc_ptr.get()),
+                                      static_cast<int*>(csc_ind.get()),
+                                      c.type,
+                                      HIPSPARSE_ACTION_NUMERIC,
+                                      base0,
+                                      HIPSPARSE_CSR2CSC_ALG_DEFAULT,
+                                      buffer.get()),
+                  c.status);
+    }
 }
-#endif
 
 //
 // SpVV
@@ -561,12 +701,12 @@ TEST_P(datatype_validation, hipsparseSpVV_bufferSize)
     float   result = 0;
     size_t  size   = 0;
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpVV_bufferSize(p.handle, op_n, p.sx, p.x, &result, t, &size);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpVV_bufferSize(p.handle, op_n, p.sx, p.x, &result, c.type, &size),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpVV)
@@ -579,12 +719,12 @@ TEST_P(datatype_validation, hipsparseSpVV)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpVV(p.handle, op_n, p.sx, p.x, &result, t, buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpVV(p.handle, op_n, p.sx, p.x, &result, c.type, buffer.get()),
+                  c.status);
+    }
 }
 
 //
@@ -596,13 +736,21 @@ TEST_P(datatype_validation, hipsparseSpMV_bufferSize)
     problem p;
     size_t  size = 0;
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpMV_bufferSize(
-            p.handle, op_n, &p.alpha, p.A, p.x, &p.beta, p.y, t, HIPSPARSE_SPMV_ALG_DEFAULT, &size);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpMV_bufferSize(p.handle,
+                                           op_n,
+                                           &p.alpha,
+                                           p.A,
+                                           p.x,
+                                           &p.beta,
+                                           p.y,
+                                           c.type,
+                                           HIPSPARSE_SPMV_ALG_DEFAULT,
+                                           &size),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpMV_preprocess)
@@ -623,21 +771,21 @@ TEST_P(datatype_validation, hipsparseSpMV_preprocess)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpMV_preprocess(p.handle,
-                                        op_n,
-                                        &p.alpha,
-                                        p.A,
-                                        p.x,
-                                        &p.beta,
-                                        p.y,
-                                        t,
-                                        HIPSPARSE_SPMV_ALG_DEFAULT,
-                                        buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpMV_preprocess(p.handle,
+                                           op_n,
+                                           &p.alpha,
+                                           p.A,
+                                           p.x,
+                                           &p.beta,
+                                           p.y,
+                                           c.type,
+                                           HIPSPARSE_SPMV_ALG_DEFAULT,
+                                           buffer.get()),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpMV)
@@ -658,21 +806,21 @@ TEST_P(datatype_validation, hipsparseSpMV)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpMV(p.handle,
-                             op_n,
-                             &p.alpha,
-                             p.A,
-                             p.x,
-                             &p.beta,
-                             p.y,
-                             t,
-                             HIPSPARSE_SPMV_ALG_DEFAULT,
-                             buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpMV(p.handle,
+                                op_n,
+                                &p.alpha,
+                                p.A,
+                                p.x,
+                                &p.beta,
+                                p.y,
+                                c.type,
+                                HIPSPARSE_SPMV_ALG_DEFAULT,
+                                buffer.get()),
+                  c.status);
+    }
 }
 
 //
@@ -684,25 +832,24 @@ TEST_P(datatype_validation, hipsparseSpMM_bufferSize)
     problem p;
     size_t  size = 0;
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpMM_bufferSize(p.handle,
-                                        op_n,
-                                        op_n,
-                                        &p.alpha,
-                                        p.A,
-                                        p.X,
-                                        &p.beta,
-                                        p.Y,
-                                        t,
-                                        HIPSPARSE_SPMM_ALG_DEFAULT,
-                                        &size);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpMM_bufferSize(p.handle,
+                                           op_n,
+                                           op_n,
+                                           &p.alpha,
+                                           p.A,
+                                           p.X,
+                                           &p.beta,
+                                           p.Y,
+                                           c.type,
+                                           HIPSPARSE_SPMM_ALG_DEFAULT,
+                                           &size),
+                  c.status);
+    }
 }
 
-#if(DTV_CUDART >= 11021)
 TEST_P(datatype_validation, hipsparseSpMM_preprocess)
 {
     problem p;
@@ -722,24 +869,23 @@ TEST_P(datatype_validation, hipsparseSpMM_preprocess)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpMM_preprocess(p.handle,
-                                        op_n,
-                                        op_n,
-                                        &p.alpha,
-                                        p.A,
-                                        p.X,
-                                        &p.beta,
-                                        p.Y,
-                                        t,
-                                        HIPSPARSE_SPMM_ALG_DEFAULT,
-                                        buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpMM_preprocess(p.handle,
+                                           op_n,
+                                           op_n,
+                                           &p.alpha,
+                                           p.A,
+                                           p.X,
+                                           &p.beta,
+                                           p.Y,
+                                           c.type,
+                                           HIPSPARSE_SPMM_ALG_DEFAULT,
+                                           buffer.get()),
+                  c.status);
+    }
 }
-#endif
 
 TEST_P(datatype_validation, hipsparseSpMM)
 {
@@ -760,50 +906,49 @@ TEST_P(datatype_validation, hipsparseSpMM)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpMM(p.handle,
-                             op_n,
-                             op_n,
-                             &p.alpha,
-                             p.A,
-                             p.X,
-                             &p.beta,
-                             p.Y,
-                             t,
-                             HIPSPARSE_SPMM_ALG_DEFAULT,
-                             buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpMM(p.handle,
+                                op_n,
+                                op_n,
+                                &p.alpha,
+                                p.A,
+                                p.X,
+                                &p.beta,
+                                p.Y,
+                                c.type,
+                                HIPSPARSE_SPMM_ALG_DEFAULT,
+                                buffer.get()),
+                  c.status);
+    }
 }
 
 //
 // SDDMM
 //
 
-#if(DTV_CUDART >= 11022)
 TEST_P(datatype_validation, hipsparseSDDMM_bufferSize)
 {
     problem p;
     size_t  size = 0;
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSDDMM_bufferSize(p.handle,
-                                         op_n,
-                                         op_n,
-                                         &p.alpha,
-                                         p.X,
-                                         p.Y,
-                                         &p.beta,
-                                         p.C_pattern,
-                                         t,
-                                         HIPSPARSE_SDDMM_ALG_DEFAULT,
-                                         &size);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSDDMM_bufferSize(p.handle,
+                                            op_n,
+                                            op_n,
+                                            &p.alpha,
+                                            p.X,
+                                            p.Y,
+                                            &p.beta,
+                                            p.C_pattern,
+                                            c.type,
+                                            HIPSPARSE_SDDMM_ALG_DEFAULT,
+                                            &size),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSDDMM_preprocess)
@@ -825,22 +970,22 @@ TEST_P(datatype_validation, hipsparseSDDMM_preprocess)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSDDMM_preprocess(p.handle,
-                                         op_n,
-                                         op_n,
-                                         &p.alpha,
-                                         p.X,
-                                         p.Y,
-                                         &p.beta,
-                                         p.C_pattern,
-                                         t,
-                                         HIPSPARSE_SDDMM_ALG_DEFAULT,
-                                         buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSDDMM_preprocess(p.handle,
+                                            op_n,
+                                            op_n,
+                                            &p.alpha,
+                                            p.X,
+                                            p.Y,
+                                            &p.beta,
+                                            p.C_pattern,
+                                            c.type,
+                                            HIPSPARSE_SDDMM_ALG_DEFAULT,
+                                            buffer.get()),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSDDMM)
@@ -862,43 +1007,49 @@ TEST_P(datatype_validation, hipsparseSDDMM)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSDDMM(p.handle,
-                              op_n,
-                              op_n,
-                              &p.alpha,
-                              p.X,
-                              p.Y,
-                              &p.beta,
-                              p.C_pattern,
-                              t,
-                              HIPSPARSE_SDDMM_ALG_DEFAULT,
-                              buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSDDMM(p.handle,
+                                 op_n,
+                                 op_n,
+                                 &p.alpha,
+                                 p.X,
+                                 p.Y,
+                                 &p.beta,
+                                 p.C_pattern,
+                                 c.type,
+                                 HIPSPARSE_SDDMM_ALG_DEFAULT,
+                                 buffer.get()),
+                  c.status);
+    }
 }
-#endif
 
 //
 // SpSV
 //
 
-#if(DTV_CUDART >= 11030)
 TEST_P(datatype_validation, hipsparseSpSV_bufferSize)
 {
     problem                 p;
     hipsparseLocalSpSVDescr descr;
     size_t                  size = 0;
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpSV_bufferSize(
-            p.handle, op_n, &p.alpha, p.A, p.x, p.y, t, HIPSPARSE_SPSV_ALG_DEFAULT, descr, &size);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpSV_bufferSize(p.handle,
+                                           op_n,
+                                           &p.alpha,
+                                           p.A,
+                                           p.x,
+                                           p.y,
+                                           c.type,
+                                           HIPSPARSE_SPSV_ALG_DEFAULT,
+                                           descr,
+                                           &size),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpSV_analysis)
@@ -920,21 +1071,21 @@ TEST_P(datatype_validation, hipsparseSpSV_analysis)
               HIPSPARSE_STATUS_SUCCESS);
     auto buffer = make_buffer(size);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpSV_analysis(p.handle,
-                                      op_n,
-                                      &p.alpha,
-                                      p.A,
-                                      p.x,
-                                      p.y,
-                                      t,
-                                      HIPSPARSE_SPSV_ALG_DEFAULT,
-                                      descr,
-                                      buffer.get());
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpSV_analysis(p.handle,
+                                         op_n,
+                                         &p.alpha,
+                                         p.A,
+                                         p.x,
+                                         p.y,
+                                         c.type,
+                                         HIPSPARSE_SPSV_ALG_DEFAULT,
+                                         descr,
+                                         buffer.get()),
+                  c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpSV_solve)
@@ -967,21 +1118,20 @@ TEST_P(datatype_validation, hipsparseSpSV_solve)
                                      buffer.get()),
               HIPSPARSE_STATUS_SUCCESS);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpSV_solve(
-            p.handle, op_n, &p.alpha, p.A, p.x, p.y, t, HIPSPARSE_SPSV_ALG_DEFAULT, descr);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(
+            hipsparseSpSV_solve(
+                p.handle, op_n, &p.alpha, p.A, p.x, p.y, c.type, HIPSPARSE_SPSV_ALG_DEFAULT, descr),
+            c.status);
+    }
 }
-#endif
 
 //
 // SpSM
 //
 
-#if(DTV_CUDART >= 11031)
 namespace
 {
     // Runs the stages of SpSM in order. Every member that takes a type returns
@@ -1069,44 +1219,50 @@ namespace
 TEST_P(datatype_validation, hipsparseSpSM_bufferSize)
 {
     spsm_problem s;
-    expect_rejected([&](hipDataType t) { return s.buffer_size(t); });
-    EXPECT_EQ(s.buffer_size(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.buffer_size(c.type), c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpSM_analysis)
 {
     spsm_problem s;
     ASSERT_NO_FATAL_FAILURE(s.prepare_buffer());
-    expect_rejected([&](hipDataType t) { return s.analysis(t); });
-    EXPECT_EQ(s.analysis(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.analysis(c.type), c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpSM_solve)
 {
     spsm_problem s;
     ASSERT_NO_FATAL_FAILURE(s.prepare_analysis());
-    expect_rejected([&](hipDataType t) { return s.solve(t); });
-    EXPECT_EQ(s.solve(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.solve(c.type), c.status);
+    }
 }
 
-#if(DTV_CUDART >= 12000)
-// The CUDA 11.x definition of hipsparseSpSM_solve_ex is not exercised here. See
-// the version ranges in hipsparse_spsm.h and nvidia_detail/generic/hipsparse_spsm.cpp.
 TEST_P(datatype_validation, hipsparseSpSM_solve_ex)
 {
     spsm_problem s;
     ASSERT_NO_FATAL_FAILURE(s.prepare_analysis());
-    expect_rejected([&](hipDataType t) { return s.solve_ex(t); });
-    EXPECT_EQ(s.solve_ex(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.solve_ex(c.type), c.status);
+    }
 }
-#endif
-#endif
 
 //
 // SpGEMM
 //
 
-#if(DTV_CUDART >= 11000)
 namespace
 {
     // Runs the stages of SpGEMM in order. Every member that takes a type returns
@@ -1190,45 +1346,31 @@ namespace
                                         descr);
         }
 
-        void query_work_estimation()
+        void run_work_estimation()
         {
             ASSERT_EQ(work_estimation(supported_type, nullptr), HIPSPARSE_STATUS_SUCCESS);
             buffer1 = make_buffer(size1);
-        }
-
-        void run_work_estimation()
-        {
-            ASSERT_NO_FATAL_FAILURE(query_work_estimation());
             ASSERT_EQ(work_estimation(supported_type, buffer1.get()), HIPSPARSE_STATUS_SUCCESS);
-        }
-
-        void query_compute()
-        {
-            ASSERT_NO_FATAL_FAILURE(run_work_estimation());
-            ASSERT_EQ(compute(supported_type, nullptr), HIPSPARSE_STATUS_SUCCESS);
-            buffer2 = make_buffer(size2);
         }
 
         void run_compute()
         {
-            ASSERT_NO_FATAL_FAILURE(query_compute());
+            ASSERT_NO_FATAL_FAILURE(run_work_estimation());
+            ASSERT_EQ(compute(supported_type, nullptr), HIPSPARSE_STATUS_SUCCESS);
+            buffer2 = make_buffer(size2);
             ASSERT_EQ(compute(supported_type, buffer2.get()), HIPSPARSE_STATUS_SUCCESS);
         }
 
-        void set_c_pointers()
+        void prepare_copy()
         {
+            ASSERT_NO_FATAL_FAILURE(run_compute());
+
             int64_t rows = 0, cols = 0, nnz = 0;
             ASSERT_EQ(hipsparseSpMatGetSize(C, &rows, &cols, &nnz), HIPSPARSE_STATUS_SUCCESS);
             c_col = make_buffer(sizeof(int) * nnz);
             c_val = make_buffer(sizeof(float) * nnz);
             ASSERT_EQ(hipsparseCsrSetPointers(C, c_ptr.get(), c_col.get(), c_val.get()),
                       HIPSPARSE_STATUS_SUCCESS);
-        }
-
-        void prepare_copy()
-        {
-            ASSERT_NO_FATAL_FAILURE(run_compute());
-            ASSERT_NO_FATAL_FAILURE(set_c_pointers());
         }
     };
 }
@@ -1237,11 +1379,20 @@ TEST_P(datatype_validation, hipsparseSpGEMM_workEstimation)
 {
     spgemm_problem s;
 
-    // Size query, then the call that runs with the buffer.
-    expect_rejected([&](hipDataType t) { return s.work_estimation(t, nullptr); });
-    ASSERT_NO_FATAL_FAILURE(s.query_work_estimation());
-    expect_rejected([&](hipDataType t) { return s.work_estimation(t, s.buffer1.get()); });
-    EXPECT_EQ(s.work_estimation(supported_type, s.buffer1.get()), HIPSPARSE_STATUS_SUCCESS);
+    // The size query. Its supported call sets size1.
+    for(const type_case& c : spgemm_type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.work_estimation(c.type, nullptr), c.status);
+    }
+    s.buffer1 = make_buffer(s.size1);
+
+    // The call that runs with the buffer.
+    for(const type_case& c : spgemm_type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.work_estimation(c.type, s.buffer1.get()), c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpGEMM_compute)
@@ -1249,11 +1400,30 @@ TEST_P(datatype_validation, hipsparseSpGEMM_compute)
     spgemm_problem s;
     ASSERT_NO_FATAL_FAILURE(s.run_work_estimation());
 
-    expect_rejected([&](hipDataType t) { return s.compute(t, nullptr); });
-    ASSERT_EQ(s.compute(supported_type, nullptr), HIPSPARSE_STATUS_SUCCESS);
+    // The size query. Its supported call sets size2.
+    for(const type_case& c : spgemm_type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.compute(c.type, nullptr), c.status);
+    }
     s.buffer2 = make_buffer(s.size2);
-    expect_rejected([&](hipDataType t) { return s.compute(t, s.buffer2.get()); });
-    EXPECT_EQ(s.compute(supported_type, s.buffer2.get()), HIPSPARSE_STATUS_SUCCESS);
+
+    // The call that runs with the buffer.
+    for(const type_case& c : spgemm_type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.compute(c.type, s.buffer2.get()), c.status);
+    }
+}
+
+namespace
+{
+    std::vector<int> read_ints(const void* device, size_t count)
+    {
+        std::vector<int> host(count);
+        CHECK_HIP_ERROR(hipMemcpy(host.data(), device, sizeof(int) * count, hipMemcpyDeviceToHost));
+        return host;
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpGEMM_copy)
@@ -1261,16 +1431,88 @@ TEST_P(datatype_validation, hipsparseSpGEMM_copy)
     spgemm_problem s;
     ASSERT_NO_FATAL_FAILURE(s.prepare_copy());
 
-    expect_rejected([&](hipDataType t) { return s.copy(t); });
-    EXPECT_EQ(s.copy(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : spgemm_type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.copy(c.type), c.status);
+
+        // A rejected copy leaves C untouched. C starts as all zeros, and a copy that ran would
+        // write the row pointer array.
+        if(c.status != HIPSPARSE_STATUS_SUCCESS)
+        {
+            EXPECT_EQ(read_ints(s.c_ptr.get(), 3), (std::vector<int>{0, 0, 0}));
+            EXPECT_EQ(read_ints(s.c_col.get(), 2), (std::vector<int>{0, 0}));
+        }
+    }
+
+    EXPECT_EQ(read_ints(s.c_ptr.get(), 3), (std::vector<int>{0, 1, 2}));
 }
-#endif
+
+// SpGEMM does not execute a C with integer values. Each stage checks the value type of C with a
+// compute type that is supported.
+TEST_P(datatype_validation, hipsparseSpGEMM_integer_value_type_of_C)
+{
+    const hipDataType integer_types[] = {HIP_R_8I, HIP_R_32I};
+
+    problem           p;
+    hipsparseLocalCsr B(
+        2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, supported_type);
+    hipsparse_unique_ptr      c_ptr = make_device(std::vector<int>{0, 0, 0});
+    hipsparseLocalSpGEMMDescr descr;
+    size_t                    size = 0;
+
+    for(hipDataType type : integer_types)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
+        hipsparseLocalCsr C(2, 2, 0, c_ptr.get(), nullptr, nullptr, idx32, idx32, base0, type);
+
+        EXPECT_EQ(hipsparseSpGEMM_workEstimation(p.handle,
+                                                 op_n,
+                                                 op_n,
+                                                 &p.alpha,
+                                                 p.A,
+                                                 B,
+                                                 &p.beta,
+                                                 C,
+                                                 supported_type,
+                                                 HIPSPARSE_SPGEMM_DEFAULT,
+                                                 descr,
+                                                 &size,
+                                                 nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMM_compute(p.handle,
+                                          op_n,
+                                          op_n,
+                                          &p.alpha,
+                                          p.A,
+                                          B,
+                                          &p.beta,
+                                          C,
+                                          supported_type,
+                                          HIPSPARSE_SPGEMM_DEFAULT,
+                                          descr,
+                                          &size,
+                                          nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMM_copy(p.handle,
+                                       op_n,
+                                       op_n,
+                                       &p.alpha,
+                                       p.A,
+                                       B,
+                                       &p.beta,
+                                       C,
+                                       supported_type,
+                                       HIPSPARSE_SPGEMM_DEFAULT,
+                                       descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+    }
+}
 
 //
 // SpGEMM with reuse
 //
 
-#if(DTV_CUDART >= 11031)
 TEST_P(datatype_validation, hipsparseSpGEMMreuse_compute)
 {
     problem           p;
@@ -1346,21 +1588,77 @@ TEST_P(datatype_validation, hipsparseSpGEMMreuse_compute)
                   p.handle, op_n, op_n, p.A, B, C, alg, descr, &size5, buffer5.get()),
               HIPSPARSE_STATUS_SUCCESS);
 
-    auto call = [&](hipDataType t) {
-        return hipsparseSpGEMMreuse_compute(
-            p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, t, alg, descr);
-    };
-
-    expect_rejected(call);
-    EXPECT_EQ(call(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(hipsparseSpGEMMreuse_compute(
+                      p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, c.type, alg, descr),
+                  c.status);
+    }
 }
-#endif
+
+// SpGEMMreuse does not execute the 16 bit floating point types or the integer types.
+TEST_P(datatype_validation, hipsparseSpGEMMreuse_unsupported_valid_types)
+{
+    const hipDataType types[] = {HIP_R_16F, HIP_R_16BF, HIP_R_8I, HIP_R_32I};
+
+    problem           p;
+    hipsparseLocalCsr B(
+        2, 2, 2, p.ptr3.get(), p.idx2.get(), p.val2.get(), idx32, idx32, base0, supported_type);
+    auto                      c_ptr = make_device(std::vector<int>{0, 0, 0});
+    hipsparseLocalSpGEMMDescr descr;
+    const auto                alg   = HIPSPARSE_SPGEMM_DEFAULT;
+    size_t                    size1 = 0, size2 = 0, size3 = 0, size4 = 0, size5 = 0;
+
+    // The value type of C is checked at every stage.
+    for(hipDataType type : types)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
+        hipsparseLocalCsr C(2, 2, 0, c_ptr.get(), nullptr, nullptr, idx32, idx32, base0, type);
+
+        EXPECT_EQ(hipsparseSpGEMMreuse_workEstimation(
+                      p.handle, op_n, op_n, p.A, B, C, alg, descr, &size1, nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(hipsparseSpGEMMreuse_nnz(p.handle,
+                                           op_n,
+                                           op_n,
+                                           p.A,
+                                           B,
+                                           C,
+                                           alg,
+                                           descr,
+                                           &size2,
+                                           nullptr,
+                                           &size3,
+                                           nullptr,
+                                           &size4,
+                                           nullptr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(
+            hipsparseSpGEMMreuse_copy(p.handle, op_n, op_n, p.A, B, C, alg, descr, &size5, nullptr),
+            HIPSPARSE_STATUS_NOT_SUPPORTED);
+        EXPECT_EQ(
+            hipsparseSpGEMMreuse_compute(
+                p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, supported_type, alg, descr),
+            HIPSPARSE_STATUS_NOT_SUPPORTED);
+    }
+
+    // The compute type is checked with a C that has a supported value type.
+    hipsparseLocalCsr C(
+        2, 2, 0, c_ptr.get(), nullptr, nullptr, idx32, idx32, base0, supported_type);
+    for(hipDataType type : types)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(type));
+        EXPECT_EQ(hipsparseSpGEMMreuse_compute(
+                      p.handle, op_n, op_n, &p.alpha, p.A, B, &p.beta, C, type, alg, descr),
+                  HIPSPARSE_STATUS_NOT_SUPPORTED);
+    }
+}
 
 //
 // SpGEAM
 //
 
-#if(DTV_CUDART >= 13030)
 namespace
 {
     // Runs the stages of SpGEAM in order. Every member that takes a type returns
@@ -1466,27 +1764,33 @@ namespace
 TEST_P(datatype_validation, hipsparseSpGEAM_bufferSize)
 {
     spgeam_problem s;
-    expect_rejected([&](hipDataType t) { return s.buffer_size(t); });
-    EXPECT_EQ(s.buffer_size(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.buffer_size(c.type), c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpGEAM_nnz)
 {
     spgeam_problem s;
     ASSERT_NO_FATAL_FAILURE(s.prepare_buffer());
-    expect_rejected([&](hipDataType t) { return s.nnz(t); });
-    EXPECT_EQ(s.nnz(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.nnz(c.type), c.status);
+    }
 }
 
 TEST_P(datatype_validation, hipsparseSpGEAM)
 {
     spgeam_problem s;
     ASSERT_NO_FATAL_FAILURE(s.prepare_compute());
-    expect_rejected([&](hipDataType t) { return s.compute(t); });
-    EXPECT_EQ(s.compute(supported_type), HIPSPARSE_STATUS_SUCCESS);
+    for(const type_case& c : type_cases)
+    {
+        SCOPED_TRACE(testing::Message() << "hipDataType " << static_cast<int>(c.type));
+        EXPECT_EQ(s.compute(c.type), c.status);
+    }
 }
-#endif
 
 INSTANTIATE_TEST_SUITE_P(pre_checkin, datatype_validation, testing::Values(0));
-
-#endif // DTV_CUDART > 10010

@@ -593,6 +593,29 @@ namespace hipsparse
         }
     }
 
+    // Checks that SpGEMM and SpGEMMreuse execute a hipDataType that they use as a compute type
+    // or as the value type of C. It returns HIPSPARSE_STATUS_SUCCESS or
+    // HIPSPARSE_STATUS_NOT_SUPPORTED. The caller has already checked that the value is a
+    // hipDataType with hipDataTypeToHCCDataType. The 16 bit floating point types are executed by
+    // SpGEMM but not by SpGEMMreuse, so SpGEMMreuse passes allow16bit = false.
+    inline hipsparseStatus_t hipSpGEMMDataTypeSupportCheck(hipDataType datatype,
+                                                           bool        allow16bit = true)
+    {
+        switch(datatype)
+        {
+        case HIP_R_32F:
+        case HIP_R_64F:
+        case HIP_C_32F:
+        case HIP_C_64F:
+            return HIPSPARSE_STATUS_SUCCESS;
+        case HIP_R_16F:
+        case HIP_R_16BF:
+            return allow16bit ? HIPSPARSE_STATUS_SUCCESS : HIPSPARSE_STATUS_NOT_SUPPORTED;
+        default:
+            return HIPSPARSE_STATUS_NOT_SUPPORTED;
+        }
+    }
+
     inline hipDataType HCCDataTypeToHIPDataType(rocsparse_datatype_ datatype)
     {
         switch(datatype)

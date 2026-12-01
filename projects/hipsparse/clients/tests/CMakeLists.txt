@@ -44,10 +44,16 @@ set(_hipsparse_test_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/hipsparse_gtest_main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_device_malloc.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_check_error.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_status_handling.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_datatype_validation.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_get_version.cpp")
+
+# These standalone pre_checkin tests check the status codes of the rocSPARSE
+# backend, so only the HIP build compiles them.
+if(HIPSPARSE_ENABLE_HIP)
+  list(APPEND _hipsparse_test_sources
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_status_handling.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_datatype_validation.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp")
+endif()
 foreach(_src IN LISTS HIPSPARSE_TEST_SOURCES)
   list(APPEND _hipsparse_test_sources "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
 endforeach()

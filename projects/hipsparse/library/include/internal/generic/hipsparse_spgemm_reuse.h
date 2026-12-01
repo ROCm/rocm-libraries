@@ -72,7 +72,8 @@ extern "C" {
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or the value type of \p matC is
+*          currently not supported.
 *
 *  \par Example (see full example below)
 *  \code{.c}
@@ -167,7 +168,8 @@ hipsparseStatus_t hipsparseSpGEMMreuse_workEstimation(hipsparseHandle_t      han
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or the value type of \p matC is
+*          currently not supported.
 *
 *  \par Example (see full example below)
 *  \code{.c}
@@ -265,7 +267,8 @@ hipsparseStatus_t hipsparseSpGEMMreuse_nnz(hipsparseHandle_t      handle,
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or the value type of \p matC is
+*          currently not supported.
 *
 *  \par Example (see full example below)
 *  \code{.c}
@@ -361,8 +364,8 @@ hipsparseStatus_t hipsparseSpGEMMreuse_copy(hipsparseHandle_t      handle,
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or \p computeType is currently not
-*          supported.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or \p computeType or the value type of
+*          \p matC is currently not supported.
 */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpGEMMreuse_compute(hipsparseHandle_t          handle,

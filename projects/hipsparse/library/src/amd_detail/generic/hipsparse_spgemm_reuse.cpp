@@ -152,6 +152,12 @@ hipsparseStatus_t hipsparseSpGEMMreuse_workEstimation(hipsparseHandle_t         
                                               &idxBaseC,
                                               &csrValueTypeC));
 
+    // SpGEMMreuse does not support the 16 bit floating point types.
+    rocsparse_datatype_ backend_value_type_C{};
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::hipDataTypeToHCCDataType(csrValueTypeC, &backend_value_type_C));
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEMMDataTypeSupportCheck(csrValueTypeC, false));
+
     hipDataType computeType = csrValueTypeC;
 
     return hipsparseSpGEMM_workEstimation(handle,
@@ -277,6 +283,7 @@ hipsparseStatus_t hipsparseSpGEMMreuse_nnz(hipsparseHandle_t          handle,
 
     rocsparse_datatype_ backend_data_type{};
     RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipDataTypeToHCCDataType(computeType, &backend_data_type));
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEMMDataTypeSupportCheck(computeType, false));
 
     size_t csrRowOffsetsTypeSizeC;
     size_t csrColIndTypeSizeC;
@@ -421,6 +428,12 @@ hipsparseStatus_t hipsparseSpGEMMreuse_copy(hipsparseHandle_t          handle,
                                               &idxBaseC,
                                               &csrValueTypeC));
 
+    // Check the value type of C before anything is copied into C.
+    rocsparse_datatype_ backend_value_type_C{};
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::hipDataTypeToHCCDataType(csrValueTypeC, &backend_value_type_C));
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEMMDataTypeSupportCheck(csrValueTypeC, false));
+
     size_t csrRowOffsetsTypeSizeC;
     size_t csrColIndTypeSizeC;
     size_t csrValueTypeSizeC;
@@ -514,6 +527,9 @@ hipsparseStatus_t hipsparseSpGEMMreuse_compute(hipsparseHandle_t          handle
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
+    // Every input is valid at this point, so check whether SpGEMMreuse supports the compute type.
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEMMDataTypeSupportCheck(computeType, false));
+
     // Get data stored in C matrix
     int64_t              rowsC, colsC, nnzC;
     void*                csrRowOffsetsC;
@@ -534,6 +550,11 @@ hipsparseStatus_t hipsparseSpGEMMreuse_compute(hipsparseHandle_t          handle
                                               &csrColIndTypeC,
                                               &idxBaseC,
                                               &csrValueTypeC));
+
+    rocsparse_datatype_ backend_value_type_C{};
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::hipDataTypeToHCCDataType(csrValueTypeC, &backend_value_type_C));
+    RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpGEMMDataTypeSupportCheck(csrValueTypeC, false));
 
     size_t csrRowOffsetsTypeSizeC;
     size_t csrColIndTypeSizeC;

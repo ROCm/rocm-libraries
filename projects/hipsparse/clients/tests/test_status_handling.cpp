@@ -36,16 +36,10 @@ class status_handling : public testing::TestWithParam<int>
 
 TEST_P(status_handling, error_name_and_string)
 {
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10000)
     const char* success_name = hipsparseGetErrorName(HIPSPARSE_STATUS_SUCCESS);
     ASSERT_NE(success_name, nullptr);
-#if defined(CUDART_VERSION)
-    EXPECT_NE(std::string(success_name).find("CUSPARSE_STATUS_SUCCESS"), std::string::npos)
-        << success_name;
-#else
     EXPECT_NE(std::string(success_name).find("rocsparse_status_success"), std::string::npos)
         << success_name;
-#endif
 
     const char* success_string = hipsparseGetErrorString(HIPSPARSE_STATUS_SUCCESS);
     ASSERT_NE(success_string, nullptr);
@@ -58,7 +52,6 @@ TEST_P(status_handling, error_name_and_string)
     const hipsparseStatus_t unknown = static_cast<hipsparseStatus_t>(-1);
     EXPECT_STREQ(hipsparseGetErrorName(unknown), "Unrecognized status code");
     EXPECT_STREQ(hipsparseGetErrorString(unknown), "Unrecognized status code");
-#endif
 }
 
 TEST_P(status_handling, mat_descr_setters_reject_invalid_enum)
@@ -95,8 +88,6 @@ TEST_P(status_handling, mat_descr_setters_reject_invalid_enum)
 
 TEST_P(status_handling, dnvec_rejects_unsupported_datatype)
 {
-#if(!defined(CUDART_VERSION) || CUDART_VERSION > 10010 \
-    || (CUDART_VERSION == 10010 && CUDART_10_1_UPDATE_VERSION == 1))
     float                 value      = 1.0f;
     hipsparseDnVecDescr_t descr      = nullptr;
     const hipDataType     not_a_type = static_cast<hipDataType>(-1);
@@ -113,7 +104,6 @@ TEST_P(status_handling, dnvec_rejects_unsupported_datatype)
     ASSERT_EQ(hipsparseCreateDnVec(&descr, 1, &value, HIP_R_32F), HIPSPARSE_STATUS_SUCCESS);
     EXPECT_EQ(hipsparseDestroyDnVec(descr), HIPSPARSE_STATUS_SUCCESS);
 
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
     hipsparseConstDnVecDescr_t const_descr = nullptr;
     EXPECT_EQ(hipsparseCreateConstDnVec(&const_descr, 1, &value, HIP_R_8U),
               HIPSPARSE_STATUS_NOT_SUPPORTED);
@@ -131,13 +121,10 @@ TEST_P(status_handling, dnvec_rejects_unsupported_datatype)
     ASSERT_EQ(hipsparseCreateConstDnVec(&const_descr, 1, &value, HIP_R_32F),
               HIPSPARSE_STATUS_SUCCESS);
     EXPECT_EQ(hipsparseDestroyDnVec(const_descr), HIPSPARSE_STATUS_SUCCESS);
-#endif
-#endif
 }
 
 TEST_P(status_handling, spmat_rejects_unsupported_datatype)
 {
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
     const hipDataType not_a_type = static_cast<hipDataType>(-1);
 
     hipsparseSpMatDescr_t coo = nullptr;
@@ -193,12 +180,10 @@ TEST_P(status_handling, spmat_rejects_unsupported_datatype)
                                  not_a_type),
               HIPSPARSE_STATUS_INVALID_VALUE);
     EXPECT_EQ(csr, nullptr);
-#endif
 }
 
 TEST_P(status_handling, csr2csc_ex2_rejects_unsupported_datatype)
 {
-#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 10010)
     // The valType check runs before the handle and the arrays are used, so this
     // test passes none of them.
     const hipDataType not_a_type  = static_cast<hipDataType>(-1);
@@ -272,7 +257,6 @@ TEST_P(status_handling, csr2csc_ex2_rejects_unsupported_datatype)
                                   HIPSPARSE_CSR2CSC_ALG_DEFAULT,
                                   nullptr),
               HIPSPARSE_STATUS_INVALID_VALUE);
-#endif
 }
 
 INSTANTIATE_TEST_SUITE_P(pre_checkin, status_handling, testing::Values(0));
