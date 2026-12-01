@@ -70,7 +70,8 @@ _UNIFIED_CAPABILITY = Capability(
     # cross-length selects the ``causal_top_left`` kernel variant on gfx950 and
     # the scalar kernel elsewhere (tiled gates reject it off gfx950). Every
     # unified kernel reads paged K/V, so an explicit ``layout="paged"`` request
-    # that no dense kernel takes falls back here. Additive bias runs on the
+    # that no dense kernel takes falls back here unless unified would compute
+    # another mask (``common.unified_band_refusal``). Additive bias runs on the
     # tiled kernels only; the tiled gate limits it to gfx950.
     supports_features=ATTENTION_FEATURES | {"layout_paged", "attn_bias"},
 )

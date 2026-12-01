@@ -310,3 +310,33 @@ def test_bottom_right_lengths_refuse_only_a_negative_shift():
     check_bottom_right_lengths([16, 0, 32], [16, 8, 64])
     with pytest.raises(ValueError, match="sequence 2: q_len=33 > kv_len=32"):
         check_bottom_right_lengths([16, 0, 33], [16, 8, 32])
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_spec_refuses_lse_with_paged_varlen(arch):
+    with pytest.raises(ValueError, match="not yet supported with paged varlen"):
+        dataclasses.replace(_spec(arch), emit_lse=True)
+
+
+# The packed-Q rules guard Q/out reads the kernel bounds only by cu_seqlens_q, so
+# they hold with the synchronized value checks off too.
+_PACKED_Q_REFUSALS = {
+    "rank": (dict(q=CacheStandIn((_TOTAL, _HQ, _D, 1))), "must be packed"),
+    "heads": (dict(q=CacheStandIn((_TOTAL, _HQ + 1, _D))), "must be packed"),
+    "head_size": (dict(q=CacheStandIn((_TOTAL, _HQ, _D * 2))), "must be packed"),
+    "total_q": (
+        dict(q=CacheStandIn((_B * _SQ + 1, _HQ, _D))),
+        "must be packed",
+    ),
+    "no_q": (dict(q=None), "needs q and out"),
+    "no_out": (dict(out=None), "needs q and out"),
+}
+
+
+@pytest.mark.parametrize("validate_paged", [True, False])
+@pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("case", list(_PACKED_Q_REFUSALS))
+def test_packed_query_rules_hold_without_value_validation(arch, case, validate_paged):
+    overrides, error = _PACKED_Q_REFUSALS[case]
+    with pytest.raises(ValueError, match=error):
+        _launch(arch, **_inputs(**overrides), validate_paged=validate_paged)

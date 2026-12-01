@@ -55,16 +55,16 @@ listed separately in the inventory, not added to the workload rows.
 | gfx942 binary reuse across shapes | 2 shapes in 1 test | No reuse assertion or larger shape | Skipped |
 | gfx942 non-default tile | 1 | No | Skipped |
 | gfx942 forced exp2 A/B | 2 | No A/B assertion | Skipped |
-| gfx942 dense paged K/V | 92 (28 packed multi-sequence) | No: paged cache and block table | Skipped |
-| gfx942 dense paged K/V with i64 K/V addressing | 32 (11 packed multi-sequence) | No: paged cache and i64 K/V addressing | Skipped |
+| gfx942 dense paged K/V | 92 (28 packed multi-sequence) | No: paged cache and block table | Original suite skips; [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) runs 2 torch-free packed cases (top-left with q_len > kv_len and a sequence without keys, bottom-right) |
+| gfx942 dense paged K/V with i64 K/V addressing | 32 (11 packed multi-sequence) | No: paged cache and i64 K/V addressing | Original suite skips; [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) runs 1 torch-free packed case with i64 forced |
 | gfx942 paged D128 ring regression | 12 | No: different path | Skipped |
 | gfx942 paged GQA head-fold | 4 | No: different path | Skipped |
 | gfx942 paged decode with i64 K/V addressing | 4 | No: different path | Skipped |
 | gfx942/gfx950 paged reads past the sequence (Q, stale K/V slots, block table) | 39 | No: different path | Skipped |
 | gfx950 dense attention | Historical inventory: 51 shapes in 50 configurations | Base causal configurations on gfx950 | Device-gated on gfx942; see gfx950 validation below |
-| gfx950 dense paged K/V | 104 (32 packed multi-sequence, 6 of them bottom-right) | No: paged cache and block table | Device-gated on gfx942 |
+| gfx950 dense paged K/V | 104 (32 packed multi-sequence, 6 of them bottom-right) | No: paged cache and block table | Device-gated on gfx942; torch-free subset [test_attention_dense_paged_gfx950_gpu.py](../library/tests/test_attention_dense_paged_gfx950_gpu.py) (3 cases, as on gfx942) |
 | gfx950 dense paged K/V with i64 K/V addressing | 34 (13 packed multi-sequence, 2 of them bottom-right) | No: paged cache and i64 K/V addressing | Device-gated on gfx942 |
-| Dense paged K/V through dispatch | 16 (4 gfx942, 12 gfx950) | No: paged cache and block table | Skipped |
+| Dense paged K/V through dispatch | 16 (4 gfx942, 12 gfx950) | No: paged cache and block table | Original suite skips; the torch-free paged files launch the specs unpinned dispatch serves (3 on gfx942) |
 | gfx1151 standalone WMMA attention | Pinned cohort | Yes: FP16 D64/D128 × MHA/GQA × full/causal; source and installed validation passed | Device-gated on gfx942; local artifact routing checked |
 | gfx1200 standalone WMMA attention compiled for gfx12-generic | Adapter cohort | Pending GPU qualification; host selection, ABI, and contract tests only | No installed pinned CTest |
 | gfx1201 standalone WMMA attention compiled for gfx12-generic | Pinned cohort | Yes: FP16 D64/D128 × MHA/GQA × full/causal; source and installed validation passed | Device-gated on gfx942; local artifact routing checked |
@@ -207,6 +207,8 @@ See [the SDPA guide](../library/tests/sdpa_reference/docs/sdpa-test-reference.md
 | [test_attention_dense_gfx942_numeric.py](../library/tests/test_attention_dense_gfx942_numeric.py) | 17 | Selected by library CTest file list |
 | [test_attention_dense_gfx950_numeric.py](../library/tests/test_attention_dense_gfx950_numeric.py) | 19 | Selected by library CTest file list |
 | [test_dense_paged_dispatch_numeric.py](../library/tests/dispatch/attention/test_dense_paged_dispatch_numeric.py) | 2 | Selected by library CTest file list |
+| [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) | 1 | Selected by library CTest file list |
+| [test_attention_dense_paged_gfx950_gpu.py](../library/tests/test_attention_dense_paged_gfx950_gpu.py) | 1 | Selected by library CTest file list |
 | [test_attn_bf16_d128_ring.py](../library/tests/test_attn_bf16_d128_ring.py) | 1 | Selected by library CTest file list |
 | [test_extended_parity_attention.py](../library/tests/test_extended_parity_attention.py) | 1 | Selected by library CTest file list |
 | [test_gdn_decode_gfx950_numeric.py](../library/tests/test_gdn_decode_gfx950_numeric.py) | 13 | Selected by library CTest file list |

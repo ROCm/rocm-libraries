@@ -230,6 +230,7 @@ from kernels.common.attention_dense_spec import (
 # C-output lane maps: IDENTICAL between the 32x32x8 (gfx942) and 32x32x16 (gfx950)
 # atoms (mfma_atom_catalog.md), so the softmax reductions + epilogue port verbatim.
 from kernels.gfx942.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.common._attention_kv_seq_tail import buffer_offset_in_sequence
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_ceil_tiles,
@@ -238,7 +239,6 @@ from kernels.common._attention_dense_paged import (
     paged_page_bytes_ir,
     paged_launch_args,
     paged_seq_setup,
-    paged_v_tail_offset,
     paged_wave_view,
     validate_paged_launch,
 )
@@ -2366,7 +2366,8 @@ def _build_attention_dense_single_buffer(
             wave_lds=None,
         ):
             """Async DMA one K/V tile into LDS. With ``tail_len``, keys at or past
-            it copy zeros (:func:`paged_v_tail_offset`)."""
+            it copy zeros: they read stale page rows (or block 0), whose scores are
+            masked, but P = 0 times a NaN V row is still NaN in P*V."""
             # Only the pipelined K path passes kbuf; the default emission is
             # unchanged (no extra IR operations and the same LDS addresses). The
             # pipeline never reads the strides, so kbuf never meets STRIDED.
@@ -2406,7 +2407,9 @@ def _build_attention_dense_single_buffer(
                     voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
                     voff_bytes = b.mul(voff, b.const_i32(2))
                     if tail_len is not None:
-                        voff_bytes = paged_v_tail_offset(b, voff_bytes, gkey, tail_len)
+                        voff_bytes = buffer_offset_in_sequence(
+                            b, voff_bytes, gkey, tail_len
+                        )
                     b.async_buffer_load_lds_addr(
                         rsrc, row_base, voff_bytes, zero_soff, _DMA_DWORDS
                     )
@@ -2445,7 +2448,9 @@ def _build_attention_dense_single_buffer(
                     voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
                     voff_bytes = b.mul(voff, b.const_i32(2))
                     if tail_len is not None:
-                        voff_bytes = paged_v_tail_offset(b, voff_bytes, key, tail_len)
+                        voff_bytes = buffer_offset_in_sequence(
+                            b, voff_bytes, key, tail_len
+                        )
                     b.async_buffer_load_lds_addr(
                         rsrc, row_base, voff_bytes, zero_soff, _DMA_DWORDS
                     )
@@ -2522,8 +2527,7 @@ def _build_attention_dense_single_buffer(
             D128), with the lane as the dim pair. Those are the rows its async K copy
             takes, so they sit in one page (spec paged validation) and one block-table
             lookup per wave serves them, instead of one per thread and item. Paged
-            varlen zeroes V past the sequence's ``kv_len``
-            (:func:`paged_v_tail_offset`)."""
+            varlen zeroes V past the sequence's ``kv_len``, as the async copy does."""
             if V_DIM_PAIRS != 64:
                 raise ValueError("paged cfvst V needs one dim pair per lane (D=128)")
             w_row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
@@ -2550,7 +2554,7 @@ def _build_attention_dense_single_buffer(
                     eoff = b.add(b.add(k_base, b.mul(row_of(gk), _stride_k())), d0)
                     off = b.mul(eoff, b.const_i32(2))
                     if varlen:
-                        off = paged_v_tail_offset(b, off, gk, _pg_kv_len)
+                        off = buffer_offset_in_sequence(b, off, gk, _pg_kv_len)
                     x = b.buffer_load_vN(rsrc, off, zero_soff, dtype, 2)
                     xs.append(b.bitcast(x, I32))
                 payload.append((d0, t0, xs[0], xs[1]))

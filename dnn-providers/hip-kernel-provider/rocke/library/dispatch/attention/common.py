@@ -55,7 +55,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from enum import IntEnum
 from operator import index
-from typing import Any, Tuple
+from typing import Any, Optional, Tuple
 
 from kernels.common._attention_dense_paged import paged_page_bytes
 from kernels.common._spec_checks import kv_cache_needs_i64_addr, require_bool
@@ -823,6 +823,34 @@ def normalize_band(
     if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
         align = Alignment.BOTTOM_RIGHT
     return AttentionBand(left_bound, right_bound, align)
+
+
+def unified_band_refusal(req: AttentionRequest) -> Optional[str]:
+    """Why the unified kernels may compute another mask than ``req`` names (the
+    known gaps of ``normalize_band`` on arches without a top-left body), or
+    ``None``. A caller that would otherwise refuse the request (an explicit paged
+    layout no dense body admits) refuses it with this reason instead of serving
+    it."""
+    if _has_no_mask_kernel(req.arch) or int(req.seqlen_q) <= 1:
+        return None
+    mask_type = _parse_attention_mask_type(req.mask_type)
+    if mask_type == AttentionMaskType.NO_MASK and int(req.right_bound) == -1:
+        return f"the {req.arch} unified kernels serve NO_MASK by their causal body"
+    try:
+        band = normalize_band(req)
+    except ValueError:
+        return None  # the unified candidates refuse it themselves
+    # Even one sequence: its kv_len is runtime data and may differ from seqlen_k.
+    if (
+        band.alignment is Alignment.BOTTOM_RIGHT
+        and requested_alignment(req) is Alignment.TOP_LEFT
+        and (band.left_bound is not None or band.right_bound is not None)
+    ):
+        return (
+            f"the {req.arch} unified kernels serve top-left by their bottom-right "
+            "body, wrong for a sequence with q_len != kv_len"
+        )
+    return None
 
 
 def attention_band(req: AttentionRequest) -> AttentionBand:

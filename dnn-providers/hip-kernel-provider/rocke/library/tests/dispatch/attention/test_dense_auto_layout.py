@@ -16,6 +16,7 @@ import dataclasses
 import pytest
 
 from dispatch.attention import AttentionRequest, dispatch_attention
+from kernels.common._spec_checks import I32_KV_BUFFER_BYTES
 
 
 def _request(arch, **overrides):
@@ -252,18 +253,48 @@ def test_fp8_keeps_the_unified_route_off_the_dense_layout():
         assert result.candidate.name == "attention_unified_2d"
 
 
+# Paged requests no dense body admits.
+_PAGED_OUTSIDE_DENSE = {
+    "non_causal_sinks": {"use_sinks": True, "mask_type": 0},
+    "decode": {"seqlen_q": 1, "mask_type": 0},
+    "multiseq_lse": {"batch": 4, "emit_lse": True},
+    "multiseq_d256": {
+        "batch": 2,
+        "seqlen_q": 512,
+        "seqlen_k": 512,
+        "hdim_q": 256,
+        "hdim_v": 256,
+    },
+}
+
+
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        # Paged dense is causal-only, with or without sinks.
-        pytest.param({"use_sinks": True, "mask_type": 0}, id="non_causal_sinks"),
-        pytest.param({"seqlen_q": 1, "mask_type": 0}, id="decode"),
-        pytest.param({"batch": 4, "emit_lse": True}, id="multiseq_lse"),
-    ],
-)
-def test_paged_outside_dense_falls_back_to_unified(arch, overrides):
-    result = dispatch_attention(_request(arch, layout="paged", **overrides))
+@pytest.mark.parametrize("case", list(_PAGED_OUTSIDE_DENSE))
+def test_paged_outside_dense_falls_back_to_unified(arch, case):
+    req = _request(arch, layout="paged", **_PAGED_OUTSIDE_DENSE[case])
+    if arch == "gfx942" and case != "decode":
+        # gfx942 unified serves NO_MASK causally and top-left by its bottom-right
+        # body (normalize_band): refused rather than computed with another mask.
+        with pytest.raises(ValueError, match="no candidate supports request"):
+            dispatch_attention(req)
+        return
+    result = dispatch_attention(req)
+    assert result.candidate.name in ("attention_unified_2d", "attention_unified_3d")
+
+
+def test_gfx942_paged_single_sequence_outside_dense_is_refused():
+    # The one sequence's kv_len is runtime data: below seqlen_k the folded band
+    # shifts the diagonal.
+    with pytest.raises(ValueError, match="no candidate supports request"):
+        dispatch_attention(_request("gfx942", layout="paged", hdim_q=256, hdim_v=256))
+
+
+def test_gfx942_paged_unequal_maxima_outside_dense_falls_back_to_unified():
+    # Unequal maxima keep top-left, which the scalar unified kernel serves.
+    req = _request(
+        "gfx942", layout="paged", batch=2, seqlen_q=512, hdim_q=256, hdim_v=256
+    )
+    result = dispatch_attention(req)
     assert result.candidate.name in ("attention_unified_2d", "attention_unified_3d")
 
 
@@ -286,3 +317,40 @@ def test_paged_page_size_no_kernel_serves_is_refused(arch):
     # Page size 8: below dense's minimum and outside unified's block sizes.
     with pytest.raises(ValueError):
         dispatch_attention(_request(arch, layout="paged", kv_block_size=8))
+
+
+# 16-token pages of 4 KV heads at D128 bf16.
+_PAGE_BYTES = 16 * 4 * 128 * 2
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+@pytest.mark.parametrize(
+    "extra, i64", [(0, False), (1, True)], ids=["fits_i32", "needs_i64"]
+)
+def test_unpinned_paged_request_takes_i64_addressing_past_the_i32_limit(
+    arch, extra, i64
+):
+    num_kv_blocks = I32_KV_BUFFER_BYTES // _PAGE_BYTES + extra
+    req = _request(
+        arch,
+        layout="paged",
+        nhead_k=4,
+        kv_block_size=16,
+        seqlen_k=num_kv_blocks * 16,
+    )
+    result = dispatch_attention(req)
+    assert result.candidate.name.startswith(f"attention_{arch}_dense")
+    assert result.spec.kernel_spec.use_i64_kv_addr is i64
+    assert ("i64kv" in result.spec.kernel_name()) is i64
+
+
+def test_unpinned_gfx942_paged_d128_takes_the_conflict_free_v_path():
+    result = dispatch_attention(_request("gfx942", layout="paged"))
+    assert result.spec.kernel_spec.resolved_use_cfvst() is True
+
+
+def test_gfx90a_explicit_paged_layout_routes_like_auto():
+    paged = dispatch_attention(_request("gfx90a", layout="paged"))
+    auto = dispatch_attention(_request("gfx90a", layout="auto"))
+    assert paged.candidate.name in ("attention_unified_2d", "attention_unified_3d")
+    assert (paged.candidate.name, paged.spec) == (auto.candidate.name, auto.spec)

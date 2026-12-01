@@ -436,7 +436,7 @@ fed on the long-context, large-cache regime where it wins (§ README).
 A paged-KV byte offset is `physical_block · (block_size · num_kv_heads ·
 head_size · dtype_bytes)`. That product overflows a 32-bit hardware buffer
 voffset once the cache reaches about **2 GiB** (~65 K bf16 / ~131 K fp8 blocks) —
-and production caches are far larger (captured traces ~350 K blocks ≈ 11 GiB).
+and production caches are far larger.
 `_enable_i64_kv_addr` switches the load paths to fold `block · stride` into a
 **64-bit base** (only a small within-block offset stays in the 32-bit field)
 when `kv_cache_needs_i64_addr` holds: `num_kv_blocks · block_stride` bytes above

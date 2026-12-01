@@ -688,9 +688,9 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # Library GPU numeric suites: convolution, attention, KDA, and GDN. The gfx950
 # dense numeric and extended-parity attention tests run only in
 # rocke_library_attention_gpu_pytest above, not again here; the exception is
-# the dense additive-bias torch-free subsets (test_attention_dense_bias_gfx950_gpu.py
-# and test_attention_dense_bias_gfx942_gpu.py), which run here because this lane
-# has no torch.
+# the torch-free dense additive-bias and paged K/V subsets
+# (test_attention_dense_{bias,paged}_gfx9{42,50}_gpu.py), which run here
+# because this lane has no torch.
 # Select files rather than the "gpu" pytest marker because several runtime
 # tests lack that marker. Their dependency and architecture checks report
 # skips when the required torch installation or GPU is unavailable; the
@@ -726,6 +726,8 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_attention_scalar_block_table_numeric.py"
     "tests/library/tests/test_attention_dense_bias_gfx942_gpu.py"
     "tests/library/tests/test_attention_dense_bias_gfx950_gpu.py"
+    "tests/library/tests/test_attention_dense_paged_gfx942_gpu.py"
+    "tests/library/tests/test_attention_dense_paged_gfx950_gpu.py"
     "tests/library/tests/test_attention_unified_lse_numeric.py"
     "tests/library/tests/test_fmha_mfma_free_stride_numeric.py"
     "tests/library/tests/sdpa/test_unified_sdpa_numeric.py"

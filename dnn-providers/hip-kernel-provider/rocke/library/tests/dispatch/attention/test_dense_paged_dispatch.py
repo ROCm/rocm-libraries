@@ -546,6 +546,29 @@ def test_binding_views_one_packed_sequence_as_the_single_sequence_layout(arch, s
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
+@pytest.mark.parametrize(
+    "out_shape",
+    [(_SQ - 64, _HQ, _D), (_SQ, _HQ // 2, _D)],
+    ids=["shorter_out", "fewer_heads"],
+)
+def test_binding_refuses_an_out_that_differs_from_the_packed_q(
+    arch, spec_id, out_shape
+):
+    result = dispatch_attention(pinned(_request(arch), spec_id))
+    cache = CacheStandIn((_SQ // _BS, _BS, _HKV, _D))
+    tensors = {
+        "q": CacheStandIn((_SQ, _HQ, _D)),
+        "k": cache,
+        "v": cache,
+        "out": CacheStandIn(out_shape),
+        "block_tables": I32DeviceTensor([list(range(_SQ // _BS))]),
+        "kv_lens": I32DeviceTensor([_SQ]),
+    }
+    with pytest.raises(ValueError, match="packed paged q/out"):
+        result.bind_torch(tensors)
+
+
+@pytest.mark.parametrize("arch,spec_id", _CASES)
 def test_binding_packs_one_sequence_for_the_varlen_body(arch, spec_id):
     """One sequence on the varlen body: its [1, Sq, Hq, D] form is viewed packed,
     and cu_seqlens_q = [0, Sq] is built once at bind time when none is given."""

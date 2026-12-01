@@ -220,18 +220,6 @@ def paged_kv_tail_tile(b, tile, kv_len, block_n: int):
     return b.select(b.cmp_lt(tile, full), tile, full)
 
 
-def paged_v_tail_offset(b, voff_bytes, key, kv_len):
-    """V copy byte offset of logical key ``key``, out of range past ``kv_len``.
-
-    Keys past the sequence's end read stale rows of its last page, or block 0 past
-    its last page, which may hold anything. Their scores are masked, but P = 0 times
-    a NaN V row is still NaN in P*V, so V must be zero there: an offset past the
-    buffer bound makes the async copy write zeros into LDS. K needs no such offset,
-    since the causal select replaces a stale key's score.
-    """
-    return b.select(b.cmp_lt(key, kv_len), voff_bytes, b.const_i32(0x7FFFFFFF))
-
-
 def validate_paged_launch(
     spec,
     k,
@@ -265,7 +253,8 @@ def validate_paged_launch(
     to span the packed Q in order, and each sequence's lengths within the spec maxima
     (``q_len <= kv_len`` under ``causal_bottom_right``, where a negative shift would
     hide keys). Without ``validate_paged`` nothing checks the contents: the caller
-    guarantees them, and a violation reads wrong pages without a fault.
+    guarantees them. A bad block id reads a wrong page; bad ``cu_seqlens_q`` /
+    ``kv_lens`` values can read and write out of bounds.
     """
     if type(validate_paged) is not bool:
         raise ValueError(

@@ -74,6 +74,7 @@ from .common import (
     attention_problem,
     canonical_arch,
     dense_scale_range,
+    unified_band_refusal,
 )
 
 # Every algorithm that routes through the unified launch path
@@ -387,9 +388,9 @@ _DENSE_AUTO_ORDER = {
 # The same for unpinned paged requests; an empty order keeps unified. A body's
 # spec admission leaves the requests it refuses to the grid.
 _DENSE_PAGED_AUTO_ORDER = {
-    # Dense keeps every paged request it supports: unified serves top-left with
-    # its bottom-right body (wrong for any sequence with q_len != kv_len) or, for
-    # unequal maxima, its scalar kernel.
+    # gfx942 keeps every paged request dense admits: unified would serve top-left
+    # at equal maxima with its bottom-right body and at unequal maxima with its
+    # slow scalar kernel.
     "gfx942": _DENSE_AUTO_ORDER["gfx942"],
     "gfx950": gfx950_dense.dense_paged_auto_order,
 }
@@ -404,7 +405,9 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     use any ``[B, S, H, D]`` strides the runner admits (see
     :func:`kernels.common._attention_dense_strides.dense_strides_admit`); paged
     bodies read packed tensors only. A paged request no candidate of its arch's
-    paged order admits keeps the unified route, which reads paged K/V too.
+    paged order admits keeps the unified route, which reads paged K/V too,
+    unless unified would compute another mask (:func:`.common.unified_band_refusal`):
+    that raises ``ValueError``.
     Single-row (decode) requests go to the strided split-KV decode kernel
     (dense K/V, read as a strided view) or to unified (paged K/V).
     """
@@ -425,6 +428,11 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
         pinned = replace(req, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
         if candidate.admits(pinned)[0]:
             return pinned
+    # Raised here: the registry would select unified, whose candidates do not
+    # check this.
+    refusal = unified_band_refusal(req) if layout == "paged" else None
+    if refusal is not None:
+        raise ValueError(f"no candidate supports request: {refusal}")
     return None
 
 

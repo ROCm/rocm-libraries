@@ -1706,6 +1706,9 @@ def cases():
 
     # Paged cases both arches build with the same kwargs.
     _paged_shared_cases = (
+        # Paged varlen: packed sequences with per-sequence Q/KV tails (bounded Q
+        # loads, zeroed V tail rows, guarded store). sq500 adds maxima that are no
+        # tile multiple, which the varlen body takes instead of the ragged one.
         (
             "paged_varlen_causal_fp16_sq512",
             {
@@ -1732,6 +1735,7 @@ def cases():
                 "sliding_window": 256,
             },
         ),
+        # Per-page i64 K/V resources, forced on a small cache.
         (
             "paged_i64_swa_fp16_sq512",
             {
@@ -1743,6 +1747,8 @@ def cases():
                 "use_i64_kv_addr": True,
             },
         ),
+        # ... and on the varlen body, at D64, where the V tail tests the logical
+        # key while the i64 address takes its in-page row.
         (
             "paged_varlen_i64_swa_fp16_d64_sq500",
             {
@@ -2015,12 +2021,6 @@ def cases():
                 "sliding_window": 256,
             },
         ),
-        # Paged varlen: packed sequences with per-sequence Q/KV tails (bounded Q
-        # loads, zeroed V tail rows, guarded store). sq500 adds maxima that are no
-        # tile multiple, which the varlen body takes instead of the ragged one.
-        # Per-page i64 K/V resources, forced on a small cache.
-        # ... and on the varlen body, at D64, where the V tail tests the logical
-        # key while the i64 address takes its in-page row.
         # Paged varlen bottom-right: per-sequence shift kv_lens[b] - q_len.
         (
             "paged_varlen_bottom_right_fp16_sq512",
@@ -2529,6 +2529,29 @@ def cases():
                 "paged": True,
                 "block_size": 16,
                 "num_kv_blocks": 32,
+            },
+        ),
+        # The persistent paged flags, in bf16 as the default persistent route.
+        (
+            "persist_paged_i64_causal_bf16_sq512",
+            {
+                **_persist942,
+                "dtype": "bf16",
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 32,
+                "use_i64_kv_addr": True,
+            },
+        ),
+        (
+            "persist_paged_sinks_causal_bf16_sq512",
+            {
+                **_persist942,
+                "dtype": "bf16",
+                "paged": True,
+                "block_size": 16,
+                "num_kv_blocks": 32,
+                "use_sinks": True,
             },
         ),
     ):

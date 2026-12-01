@@ -130,6 +130,7 @@ from kernels.common.attention_dense_decode import (
     make_fastdiv,
 )
 from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.common._attention_kv_seq_tail import buffer_offset_in_sequence
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_ceil_tiles,
@@ -139,7 +140,6 @@ from kernels.common._attention_dense_paged import (
     paged_page_bytes_ir,
     paged_launch_args,
     paged_seq_setup,
-    paged_v_tail_offset,
     paged_wave_view,
     validate_paged_launch,
 )
@@ -1525,7 +1525,8 @@ def build_attention_dense(
         tail_len=None,
     ):
         """Async DMA one K/V tile into its LDS layout. With ``tail_len``, keys at or
-        past it copy zeros (:func:`paged_v_tail_offset`).
+        past it copy zeros: they read stale page rows (or block 0), whose scores are
+        masked, but P = 0 times a NaN V row is still NaN in P*V.
 
         ROWS_PER_INSTR==1 (D==128): one instr per padded row -- 64 lanes x 2 bf16
         fill exactly one D-wide row (the original byte-identical fast path), and
@@ -1567,7 +1568,9 @@ def build_attention_dense(
                 voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
                 voff_bytes = b.mul(voff, b.const_i32(2))
                 if tail_len is not None:
-                    voff_bytes = paged_v_tail_offset(b, voff_bytes, gkey, tail_len)
+                    voff_bytes = buffer_offset_in_sequence(
+                        b, voff_bytes, gkey, tail_len
+                    )
                 b.async_buffer_load_lds_addr(
                     rsrc, row_base, voff_bytes, zero_soff, _DMA_DWORDS
                 )
@@ -1593,7 +1596,7 @@ def build_attention_dense(
                 voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
                 voff_bytes = b.mul(voff, b.const_i32(2))
                 if tail_len is not None:
-                    voff_bytes = paged_v_tail_offset(b, voff_bytes, key, tail_len)
+                    voff_bytes = buffer_offset_in_sequence(b, voff_bytes, key, tail_len)
                 b.async_buffer_load_lds_addr(
                     rsrc, row_base, voff_bytes, zero_soff, _DMA_DWORDS
                 )
