@@ -7382,8 +7382,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # gfx1250 moves SK constants to VGPRs inside defineAndResources so the
     # freed SGPR slots can be reused before defineVariableSgprs runs.
 
-    # Initialize stream-k loop
-    module.add(Component.PersistentLoop.find(self).initialize(self, kernel))
+    # Initialize stream-k loop. PersistentLoop.initialize delegates to
+    # WorkAssignment/StreamK partition setup: a prologue subtree of neutral SALU
+    # (SMov/SAdd/SAnd/SLShift...) interleaved with control flow (longBranch to
+    # KernelEnd) and non-_MIGRATED ops (VMov/SCmpLtU32). Opening a logical_region
+    # flips only the _MIGRATED SALU to LogicalLeaf; branches/labels/VMov/SCmpLt
+    # and any s_load stay rocisa. This runs before the main loop, so no main-loop
+    # scheduling seam applies, and the KernelEnd long-branch distance measurement
+    # is already leaf-aware (P3-13). subtile uses its own emitter/scheduler and
+    # never opens a region, so guard the region on not-subtile (the KW:5555
+    # subtile call site is intentionally left as pure rocisa).
+    skInitRegion = (logical_region("persistentLoopInit")
+                    if not kernel["UseSubtileImpl"] else contextlib.nullcontext())
+    with skInitRegion:
+      module.add(Component.PersistentLoop.find(self).initialize(self, kernel))
     if self.isPrefetchAcrossPersistentEnabled(kernel):
       module.add(SMovB32(dst=sgpr("PersistentPrefetchState"), src=0, comment="PrefetchAcrossPersistent: not primed at kernel entry"))
 
