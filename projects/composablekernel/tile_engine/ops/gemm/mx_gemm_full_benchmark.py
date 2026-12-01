@@ -34,6 +34,10 @@ Examples:
     python mx_gemm_full_benchmark.py default_config_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --verify
 
+    # Problems with any K, each kernel padding K with zeros to the smallest K it runs:
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_k_tails_gfx1250.json \\
+        --dtype fp6 --c-dtype bf16 --pad-k kernel --max-instances 200 --problems my_problems.json
+
 A bare config file name is looked up in mx_gemm/configs/. When no config is
 given the driver uses bridge_ci_config_<arch>.json, a small sweep covering every
 MX pipeline of the arch; default_config[_<arch>].json is the Old-TE full sweep.
@@ -158,6 +162,16 @@ def main():
         "random E2M3 codes with the exponent's top bit clear, scales 2^-3..2^3)",
     )
     parser.add_argument(
+        "--pad-k",
+        choices=("storage", "kernel"),
+        default="storage",
+        help="The K each kernel runs: storage pads a problem's K to whole A and B storage "
+        "elements (fp6 to a multiple of 16, fp4 to an even K); kernel pads it further to "
+        "the smallest K the kernel runs, so kernels without the problem's K tail run it too. "
+        "The padding is zeros: C, --verify and the TFLOPS are the problem's own K; the CSV "
+        "column run_k gives the K run",
+    )
+    parser.add_argument(
         "--compile-only",
         action="store_true",
         help="Run Phase 1 only (compile all kernels, skip benchmarking)",
@@ -238,7 +252,7 @@ def main():
     print(f"{'=' * 80}")
 
     problems = gfb.load_problems(args.problems, gfb.DEFAULT_VARIANT)
-    print(f"  Problems: {len(problems)}  Init: {args.init}")
+    print(f"  Problems: {len(problems)}  Init: {args.init}  Pad K: {args.pad_k}")
     print(
         f"  Total measurements: {len(built_kernels)} x {len(problems)} = "
         f"{len(built_kernels) * len(problems)}"
@@ -263,7 +277,9 @@ def main():
             "c_dtype": args.c_dtype,
             "arch": arch,
             "init": args.init,
+            "pad_k": args.pad_k,
         },
+        extra_fields=("run_k",),
     )
     gfb.print_summary(build_time, stats, devices, csv_path)
     if n_build_fail:

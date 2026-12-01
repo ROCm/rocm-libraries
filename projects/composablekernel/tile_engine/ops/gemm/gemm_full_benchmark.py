@@ -313,11 +313,12 @@ class _Workers:
 
 def _run_batch_on_device(
     device_id, unit, args, worker_path, base_env, extra=None, failures=None,
-    workers=None,
+    workers=None, extra_fields=(),
 ):
     """Run one (problem, kernel-batch) unit in a device-pinned subprocess.
 
-    ``extra`` holds op-specific keys added to the worker payload. Returns
+    ``extra`` holds op-specific keys added to the worker payload, and
+    ``extra_fields`` the op-specific result keys copied into each row. Returns
     (rows, lines, n_fail, n_skip) where rows are dicts ready for the CSV writer,
     lines are formatted strings to print, n_fail counts failures and n_skip
     counts kernels the worker reported as unsupported for the problem. When
@@ -443,6 +444,7 @@ def _run_batch_on_device(
                         "non_zero": result.get("non_zero", 0),
                         "max_rel": result.get("max_rel", ""),
                         "verified": result.get("verified", ""),
+                        **{f: result.get(f, "") for f in extra_fields},
                     }
                 )
                 if mismatch:
@@ -766,12 +768,13 @@ def worker_setup():
 
 def benchmark_on_devices(problems, pairs, built_kernels, devices, args, worker_path,
                          base_env, csv_path, extra=None, *, record_failures=None,
-                         measured=None, device_of=None, title=None):
+                         measured=None, device_of=None, title=None, extra_fields=()):
     """Phase 3: fan (problem, kernel-batch) units out over device-pinned workers.
 
     ``pairs[i]`` lists the indices into ``built_kernels`` to run on
     ``problems[i]``. Rows go to ``csv_path`` as they arrive. Returns a stats
-    dict with measurements, failures, skipped and seconds.
+    dict with measurements, failures, skipped and seconds. ``extra_fields``
+    names worker result keys written as CSV columns after CSV_FIELDS.
 
     ``record_failures``, if given, is called with each batch's FAILURE_FIELDS
     dicts (under the output lock); ``measured``, if given, is a list every CSV
@@ -790,7 +793,7 @@ def benchmark_on_devices(problems, pairs, built_kernels, devices, args, worker_p
         print(f"  {title} (timeout {args.kernel_timeout}s per kernel)", flush=True)
 
     csv_file = open(csv_path, "w", newline="")
-    writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS)
+    writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS + list(extra_fields))
     writer.writeheader()
 
     work_q = queue.Queue()
@@ -820,7 +823,7 @@ def benchmark_on_devices(problems, pairs, built_kernels, devices, args, worker_p
             kw = {} if fails is None else {"failures": fails}
             rows, lines, n_fail, n_skip = _run_batch_on_device(
                 device_id, unit, args, worker_path, base_env, extra, **kw,
-                workers=workers,
+                workers=workers, extra_fields=extra_fields,
             )
             if workers.cancelled:
                 return

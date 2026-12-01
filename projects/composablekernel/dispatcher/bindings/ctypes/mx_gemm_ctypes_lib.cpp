@@ -54,6 +54,7 @@
 #include <cstring>
 #include <exception>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -96,6 +97,99 @@ struct runs_mx_tdm_k_checks<Kernel, std::void_t<decltype(Kernel::kRequiresGfx125
 
 template <typename Kernel>
 inline constexpr bool runs_mx_tdm_k_checks_v = runs_mx_tdm_k_checks<Kernel>::value;
+
+#ifdef CK_TILE_SINGLE_KERNEL_INCLUDE
+// The scale pre-shuffle pack params of a kernel, derived from its tile dims at compile time,
+// exactly mirroring mx_gemm_profiler.hpp.
+template <typename Kernel>
+struct ScalePacking
+{
+    static constexpr ck_tile::index_t m_per_xdl = Kernel::WarpTileM;
+    static constexpr ck_tile::index_t n_per_xdl = Kernel::WarpTileN;
+    static constexpr ck_tile::index_t k_per_xdl = Kernel::WarpTileK;
+    static constexpr ck_tile::index_t m_iter_per_warp =
+        Kernel::TileM / (Kernel::WarpPerBlock_M * m_per_xdl);
+    static constexpr ck_tile::index_t n_iter_per_warp =
+        Kernel::TileN / (Kernel::WarpPerBlock_N * n_per_xdl);
+    static constexpr ck_tile::index_t k_iter_per_warp = Kernel::TileK / k_per_xdl;
+    static constexpr ck_tile::index_t m_xdl_pack =
+        (m_iter_per_warp >= 2 && m_iter_per_warp % 2 == 0) ? 2 : 1;
+    static constexpr ck_tile::index_t n_xdl_pack =
+        (n_iter_per_warp >= 2 && n_iter_per_warp % 2 == 0) ? 2 : 1;
+    static constexpr ck_tile::index_t k_xdl_pack =
+        (k_iter_per_warp >= 2 && k_iter_per_warp % 2 == 0) ? 2 : 1;
+};
+
+// Whether the bridge refuses an M x N x K problem before the launch: the shapes its scale layouts
+// and B reshuffle cannot represent. TDM V1/V2 and comp_tdm_scheduled check K in the kernel.
+template <typename Kernel>
+bool bridge_refuses(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
+{
+    using P = ScalePacking<Kernel>;
+    // shuffle_b forms complete native warp tiles before the device launch.
+    if constexpr(Kernel::Preshuffle)
+    {
+        if(n % P::n_per_xdl != 0 || k % P::k_per_xdl != 0)
+            return true;
+    }
+    if constexpr(ck_tile::uses_kmajor_mx_scales_v<Kernel>)
+    {
+        // The kernel checks its own K tails in GetUnsupportedReason.
+        return false;
+    }
+    else if constexpr(is_gfx1250 && runs_mx_tdm_k_checks_v<Kernel>)
+    {
+        // MxGemmKernel's TDM checks (IsMxTdmShapeSupported) take K tails, the partial last scale
+        // group included, with the scales padded as in dispatcher_run_mx_gemm, and reject the K
+        // they cannot run.
+        return false;
+    }
+    else if constexpr(is_gfx1250)
+    {
+        return k % 128 != 0 || k % Kernel::TileK != 0;
+    }
+    else
+    {
+        return m % (P::m_per_xdl * P::m_xdl_pack) != 0 || n % (P::n_per_xdl * P::n_xdl_pack) != 0 ||
+               k % Kernel::TileK != 0;
+    }
+}
+
+// Whether a kernel runs an M x N x K problem, as far as the host can tell without a device: the
+// bridge's checks, and the kernel's own K checks for comp_tdm_scheduled (its pipeline's
+// GetUnsupportedReason) and TDM V1/V2 (IsMxTdmShapeSupported with 32-value scales packed by 4).
+template <typename Kernel>
+bool kernel_takes(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
+{
+    if(bridge_refuses<Kernel>(m, n, k))
+        return false;
+    if constexpr(ck_tile::uses_kmajor_mx_scales_v<Kernel>)
+    {
+        return Kernel::Pipeline::GetUnsupportedReason(m, n, k) == nullptr;
+    }
+    else if constexpr(is_gfx1250 && runs_mx_tdm_k_checks_v<Kernel>)
+    {
+        const auto stride_a = ck_tile::get_default_stride(m, k, 0, is_row_major(ALayout{}));
+        const auto stride_b = ck_tile::get_default_stride(k, n, 0, is_row_major(BLayout{}));
+        return ck_tile::IsMxTdmShapeSupported<ADataType,
+                                              BDataType,
+                                              ALayout,
+                                              BLayout,
+                                              Kernel::TileK,
+                                              32,
+                                              4,
+                                              true>(m,
+                                                    n,
+                                                    k,
+                                                    static_cast<ck_tile::index_t>(stride_a),
+                                                    static_cast<ck_tile::index_t>(stride_b));
+    }
+    else
+    {
+        return true;
+    }
+}
+#endif
 
 int env_int(const char* name, int fallback)
 {
@@ -244,53 +338,20 @@ int dispatcher_run_mx_gemm(const void* A,
     // The gfx1250 MN-major scales: four scales a packed int32, so whole packs per row.
     const ck_tile::index_t scale_k_packed = ck_tile::integer_least_multiple(scale_k_size, 4);
 
-    // ---- Scale pre-shuffle pack params, derived from SelectedKernel (compile
-    // time), exactly mirroring mx_gemm_profiler.hpp. ----
-    constexpr ck_tile::index_t m_per_xdl = SelectedKernel::WarpTileM;
-    constexpr ck_tile::index_t n_per_xdl = SelectedKernel::WarpTileN;
-    constexpr ck_tile::index_t k_per_xdl = SelectedKernel::WarpTileK;
-    constexpr ck_tile::index_t m_iter_per_warp =
-        SelectedKernel::TileM / (SelectedKernel::WarpPerBlock_M * m_per_xdl);
-    constexpr ck_tile::index_t n_iter_per_warp =
-        SelectedKernel::TileN / (SelectedKernel::WarpPerBlock_N * n_per_xdl);
-    constexpr ck_tile::index_t k_iter_per_warp = SelectedKernel::TileK / k_per_xdl;
-
-    constexpr ck_tile::index_t m_xdl_pack =
-        (m_iter_per_warp >= 2 && m_iter_per_warp % 2 == 0) ? 2 : 1;
-    constexpr ck_tile::index_t n_xdl_pack =
-        (n_iter_per_warp >= 2 && n_iter_per_warp % 2 == 0) ? 2 : 1;
-    constexpr ck_tile::index_t k_xdl_pack =
-        (k_iter_per_warp >= 2 && k_iter_per_warp % 2 == 0) ? 2 : 1;
+    // ---- Scale pre-shuffle pack params (ScalePacking). ----
+    using Packing                         = ScalePacking<SelectedKernel>;
+    constexpr ck_tile::index_t m_per_xdl  = Packing::m_per_xdl;
+    constexpr ck_tile::index_t n_per_xdl  = Packing::n_per_xdl;
+    constexpr ck_tile::index_t m_xdl_pack = Packing::m_xdl_pack;
+    constexpr ck_tile::index_t n_xdl_pack = Packing::n_xdl_pack;
+    constexpr ck_tile::index_t k_xdl_pack = Packing::k_xdl_pack;
 
     constexpr ck_tile::index_t xdl_mn_thread = SelectedKernel::WarpTileM;
     constexpr ck_tile::index_t xdl_k_thread  = 64 / xdl_mn_thread;
 
     // Validate before reshuffling: packed scale descriptors cannot represent K tails.
-    if constexpr(SelectedKernel::Preshuffle)
-    {
-        // shuffle_b forms complete native warp tiles before the device launch.
-        if(n % n_per_xdl != 0 || k % k_per_xdl != 0)
-            return -2;
-    }
-    if constexpr(ck_tile::uses_kmajor_mx_scales_v<SelectedKernel>)
-    {
-        // The kernel checks its own K tails in GetUnsupportedReason.
-    }
-    else if constexpr(is_gfx1250 && runs_mx_tdm_k_checks_v<SelectedKernel>)
-    {
-        // MxGemmKernel's TDM checks (IsMxTdmShapeSupported) take K tails, the partial last scale
-        // group included, with the scales padded as below, and reject the K they cannot run.
-    }
-    else if constexpr(is_gfx1250)
-    {
-        if(k % 128 != 0 || k % SelectedKernel::TileK != 0)
-            return -2;
-    }
-    else if(m % (m_per_xdl * m_xdl_pack) != 0 || n % (n_per_xdl * n_xdl_pack) != 0 ||
-            k % SelectedKernel::TileK != 0)
-    {
+    if(bridge_refuses<SelectedKernel>(m, n, k))
         return -2;
-    }
 
     // ---- Build unshuffled scale HostTensors from the incoming raw e8m0 bytes.
     // scale_a: [M, ceil(K/32)] row-major; scale_b: [N, ceil(K/32)] row-major. ----
@@ -476,6 +537,46 @@ int dispatcher_run_mx_gemm(const void* A,
         *time_ms = exec_time;
 
     return 0;
+#endif // CK_TILE_SINGLE_KERNEL_INCLUDE
+}
+
+/**
+ * The smallest K' >= K that this kernel runs for an M x N x K' problem, as far as the host can
+ * tell without a device: a whole number of A and B storage elements that passes the bridge's
+ * checks and, for comp_tdm_scheduled and TDM V1/V2, the kernel's own K checks. A caller pads K to
+ * it with zero A and B values past K (and finite scales), which leaves C unchanged.
+ *
+ * Returns K', -2 if there is none within the kernel's limits (it refuses the problem for a reason
+ * a larger K does not remove, such as M, N or a 2^31 offset limit), or -1 for bad arguments.
+ */
+int dispatcher_mx_run_k(int M, int N, int K)
+{
+#ifndef CK_TILE_SINGLE_KERNEL_INCLUDE
+    (void)M;
+    (void)N;
+    (void)K;
+    return -2;
+#else
+    if(M <= 0 || N <= 0 || K <= 0)
+        return -1;
+    constexpr ck_tile::long_index_t pack = ck_tile::numeric_traits<ADataType>::PackedSize;
+    // Every K rule repeats with a period of lcm(128, TileK): the int32 scale packs, the whole K
+    // tiles and the K tail in 128-wide steps. A K shorter than the K tile may need to grow to it.
+    constexpr ck_tile::long_index_t period =
+        std::lcm(ck_tile::long_index_t{128}, ck_tile::long_index_t{SelectedKernel::TileK});
+    const ck_tile::long_index_t last =
+        ck_tile::integer_least_multiple(
+            std::max(ck_tile::long_index_t{K}, ck_tile::long_index_t{SelectedKernel::TileK}),
+            period) +
+        period;
+    for(ck_tile::long_index_t k = ck_tile::integer_least_multiple(ck_tile::long_index_t{K}, pack);
+        k <= last && k <= ck_tile::numeric<ck_tile::index_t>::max();
+        k += pack)
+    {
+        if(kernel_takes<SelectedKernel>(M, N, static_cast<ck_tile::index_t>(k)))
+            return static_cast<int>(k);
+    }
+    return -2;
 #endif // CK_TILE_SINGLE_KERNEL_INCLUDE
 }
 

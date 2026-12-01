@@ -64,9 +64,10 @@ last E8M0 scale of a row covers the K % 32 values left, and the host pads each r
 scales to whole packs of four with 0x00, a finite scale, as K tails require.
 `comp_tdm_scheduled`'s shape traits decide its K. The other gfx1250 pipelines need K
 divisible by both 128 and the block tile K. A kernel that does not run a K reports it
-unsupported.
-Split-K, persistent execution, and K padding are not supported by this bridge's
-gfx1250 path.
+unsupported. The sweep takes a problem's K as given and pads it with zeros where a kernel
+needs it (see [Problems](#problems)).
+Split-K, persistent execution, and the kernels' own K padding (`pad_k`) are not supported
+by this bridge's gfx1250 path.
 
 The FP8 32 × 32 warp tile is implemented by four 16 × 16 × 128 WMMA operations.
 The dedicated FP4 32 × 32 specialization uses two scaled 32 × 16 × 128 FP4
@@ -208,7 +209,12 @@ python3 mx_gemm_full_benchmark.py default_config_gfx1250.json \
 ```
 
 On `comp_tdm_scheduled`, these are the values each key takes with FP6 (the policy's rules
-drop combinations that do not build; `mx_gemm/mx_tdm_scheduled.py` holds them):
+drop combinations that do not build; `mx_gemm/mx_tdm_scheduled.py` holds them). Each
+instance runs one K tail (`tail_steps`), and its cluster must divide the problem's tile grid:
+`mx_gemm/configs/comp_tdm_scheduled_fp6_k_tails_gfx1250.json` sweeps every `tail_steps`
+with clusters one M tile high (1 × 1, 2 × 1, 4 × 1) and M tiles from 16, so every K tail,
+K below `tile_k` and an M of a single row all have kernels (about 4,700; sample them with
+`--max-instances`):
 
 | Key | FP6 values | Limits |
 | --- | --- | --- |
@@ -248,7 +254,10 @@ python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_sm_fp6_gfx1250.json \
 Python callers that build their own problems with a K that is not a multiple of 32 pass
 the type's K multiple, whole storage elements (1 for FP8, 2 for FP4, 16 for FP6):
 `MxGemmProblem(M, N, K, k_multiple=k_multiple("fp6"))`. Without it `MxGemmProblem` keeps K
-a multiple of 32.
+a multiple of 32. `run_k` pads K: `MxGemmProblem(M, N, 24, k_multiple=16,
+run_k=storage_k(24, "fp6"))` runs K = 32 with zero A and B values past 24 (`make_inputs`
+writes them), and the reference and `flops` stay those of K = 24. A runner's
+`run_k(M, N, K)` gives the smallest K the kernel runs.
 
 ## Run the bridge
 
@@ -416,10 +425,16 @@ file with `--problems`:
 }
 ```
 
-K must be a whole number of A and B storage elements (any K for FP8, an even K for FP4,
-a multiple of 16 for FP6). TDM V1 and V2 run every such K; `comp_tdm_scheduled` runs the K
-its shape traits allow; the other pipelines need K a multiple of the block tile K, and of
-128 on gfx1250. On gfx1250,
+A problem's K is taken as given. Each kernel runs it padded with zero A and B values,
+which leave C unchanged: always to whole storage elements (FP6 to a multiple of 16, FP4 to an
+even K; FP8 runs any K), and with `--pad-k kernel` further to the smallest K the kernel runs
+(`dispatcher_mx_run_k` in the library). TDM V1 and V2 run every K the type stores;
+`comp_tdm_scheduled` runs the K its shape traits allow (for FP4 and FP8 a K that is a
+multiple of 32 and at least `tile_k`; the instance's K tail), and its cluster must divide the
+problem's tile grid, which padding K does not change; the other pipelines need K a multiple of
+the block tile K, and of 128 on gfx1250. Without `--pad-k kernel` the kernels that do not run the K are skipped; with
+it they run the padded K and their time includes the padding. TFLOPS and `--verify` use the
+problem's own K, and the CSV column `run_k` gives the K each kernel ran. On gfx1250,
 M/N tails are supported even with `pad_m=pad_n=false`; weight preshuffle also
 requires N divisible by 16. gfx950 retains the bridge's scale-packing and native
 kernel alignment checks. A kernel that rejects a problem shape is
@@ -436,6 +451,7 @@ CSV row.
 | `--arch` | detected | `gfx950` or `gfx1250`. |
 | `--problems` | `example_problems.json` | Problem shapes. |
 | `--csv` | `mx_gemm_results.csv` | Results file. |
+| `--pad-k storage\|kernel` | `storage` | The K each kernel runs: the problem's K padded with zeros to whole storage elements, or further to the smallest K the kernel runs (kernels without the problem's K tail then run it too). |
 | `--init grid\|trig\|random` | `grid` | Inputs. `grid`: random values exact in FP4, FP6 and FP8, E8M0 scales between 2^-3 and 2^2 (2^-5 and 2^0 for an FP8 C, which saturates at 448). `random` (FP6 only): example 56's FP6 timing data, random E2M3 codes with the exponent's top bit clear, scales between 2^-3 and 2^3. `trig` (FP4 only): example 56's `-data=trig`, the E2M1 code of sin (A) or cos (B) of each element's linear index, scales between 2^-3 and 2^3. Random codes switch more bits and draw more power, so `grid` times slower than `trig` on the same kernel. |
 | `--verify` | off | Compare each result with the numpy microscaled reference. A mismatch is a failure. |
 | `--verify-tol` | `2e-2` (`0.125` for an FP8 C) | Tolerance for `max\|out - ref\| / max\|ref\|`; for an FP8 C, one E4M3 step at the largest value. |
@@ -484,7 +500,8 @@ status:
 | `SKIPPED` | The kernel does not support the problem shape. |
 
 The CSV has the columns `kernel, problem_idx, M, N, K, device, latency_ms,
-tflops, non_zero, max_rel, verified`. The driver exits with 1 if any
+tflops, non_zero, max_rel, verified, run_k`; K is the problem's, `run_k` the padded K the
+kernel ran. The driver exits with 1 if any
 measurement or kernel build failed. To list the fastest kernel per shape:
 
 ```bash
