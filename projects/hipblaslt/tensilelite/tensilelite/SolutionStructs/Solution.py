@@ -8080,8 +8080,8 @@ class Solution(collections.abc.Mapping):
         # Don't need to calculate lds bias
         if tile01 > -1:
           maxKId = state["WavefrontSize"] // ((state["MatrixInstM"] if (tile01 == 0) else state["MatrixInstN"]) * state["MatrixInstB"])
-          # Every LocalSplitU group stores its own partial sums, in ComputeDataType
-          # whatever the bias types (SumUnroll.storeSumLDS).
+          # SumUnroll.storeSumLDS writes one ComputeDataType sum per bias element
+          # and K group in each LocalSplitU group. BiasDataTypeList is for the output.
           epilogueSize = max(epilogueSize, int(state["MacroTile%d"%tile01] * maxKId * state["LocalSplitU"] * state["ProblemType"]["ComputeDataType"].numBytes()))
       else:
         epilogueSize = int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.bias(0).turn)
@@ -8102,6 +8102,9 @@ class Solution(collections.abc.Mapping):
         if afterReduction + epilogueSize <= state["MaxLDS"]:
           biasOffset = afterReduction
         else:
+          if state["UseSubtileImpl"]:
+            reject(state, printRejectionReason, "Subtile LocalSplitU cannot defer the bias-gradient LDS stores.")
+            return
           state["_BiasSumAfterLSU"] = True
       # The sums are stored before the runtime GlobalSplitU branch selects an epilogue.
       state["LdsOffsetBias"] = biasOffset

@@ -1,7 +1,5 @@
-################################################################################
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-################################################################################
 """Check bias-gradient writes for partial tiles and LocalSplitU LDS reuse."""
 
 import os
@@ -45,6 +43,25 @@ def test_bias_gradient_write_covers_tile_and_local_split_u():
     assert mask is not None
     assert mask.end() < remaining.index("ds_read")
     assert re.search(r"s_waitcnt lgkmcnt\(0\)[^\n]*\ns_barrier\b", tail)
+
+    # The partial-pass mask must stay active through the ShiftPtr reads and
+    # both bias stores, including when the branch skips the shift.
+    masked_pass, restore, _ = remaining[mask.end():].partition("s_mov_b64 exec, -1")
+    assert restore
+    assert len(re.findall(r"^buffer_store_dword .*// global store bias$", masked_pass, re.MULTILINE)) == 2
+    assert not re.search(r"^(?:\w+ exec(?:_lo|_hi)?,|\w*saveexec\w* |v_cmpx_)", masked_pass, re.MULTILINE)
+
+    shifted = re.search(
+        r"^s_cbranch_scc1 (label_ShiftPtrSkip_\d+)\n(.*?)^\1:",
+        masked_pass,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert shifted is not None
+    shifted_reads = list(re.finditer(r"^ds_read_b64 v\[\d+:\d+\], (v\d+)\b", shifted[2], re.MULTILINE))
+    assert len({read[1] for read in shifted_reads}) == 2
+    for read in shifted_reads:
+        # Four K groups per element. The last element starts at (640 - 1) * 4.
+        assert re.search(rf"^v_min_i32 {read[1]}, 0x9fc, {read[1]}\b", shifted[2][:read.start()], re.MULTILINE)
 
     bias_loads = re.findall(r"ds_read_b64 v\[(\d+):(\d+)\], v(\d+)", tail)
     assert bias_loads

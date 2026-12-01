@@ -1,7 +1,5 @@
-################################################################################
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-################################################################################
 # Gradient + BiasSrc=B configs for gfx942 that exercise the bias-gradient write:
 #   - MT 48x640 with 256 threads: two bias values per thread cover only 512 of
 #     the 640, so the write takes a second pass.
