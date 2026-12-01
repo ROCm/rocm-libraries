@@ -119,6 +119,7 @@ using native::HAS_BIAS_FIELD;
 using native::HEAD_DIM_FIELD;
 using native::INT32_LIMIT;
 using native::LADDER;
+using native::launchAxisFits;
 using native::PADDED_FIELD;
 using native::REDUCE_LAUNCH;
 using native::REDUCE_SYMBOL_FIELD;
@@ -404,8 +405,9 @@ native::WorkspaceLayout provenLayout(const bwd::SdpaBwdProblem& problem, std::st
 /// architecture the engine knows no such rows for.
 std::vector<bwd::HeadDimBand> parityBandsOf(std::string_view arch)
 {
-    // gfx90a and gfx942 ship gfx11-style padded rows for these graphs.
-    if(arch.rfind("gfx11", 0) == 0 || arch.rfind("gfx90a", 0) == 0 || arch.rfind("gfx942", 0) == 0)
+    // gfx12, gfx90a and gfx942 ship gfx11-style padded rows for these graphs.
+    if(arch.rfind("gfx11", 0) == 0 || arch.rfind("gfx12", 0) == 0 || arch.rfind("gfx90a", 0) == 0
+       || arch.rfind("gfx942", 0) == 0)
     {
         return {bwd::GFX11_PARITY_BANDS.begin(), bwd::GFX11_PARITY_BANDS.end()};
     }
@@ -899,8 +901,10 @@ std::optional<Grid>
         x = facts.numHeads;
         y = blocks(facts.seqLenQ, row.blockM);
     }
-    // x may be as wide as int32; y and z are limited to 65535.
-    if(!x || !y || *x > INT32_LIMIT || *y > GRID_YZ_LIMIT || facts.batch > GRID_YZ_LIMIT)
+    // x may be as wide as int32 workgroups and 32 bits of work-items; y and z are limited to
+    // 65535.
+    if(!x || !y || *x > INT32_LIMIT || !launchAxisFits(*x, blockThreadsOf(slot, row))
+       || *y > GRID_YZ_LIMIT || facts.batch > GRID_YZ_LIMIT)
     {
         return std::nullopt;
     }
