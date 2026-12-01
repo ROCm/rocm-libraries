@@ -766,6 +766,144 @@ void weighSweep(hipdnn_corpus_gen::SourcePools& pools,
                  "not at equal shares\n";
 }
 
+/// The focused searches of one operation's regimes short of their quota or floor.
+///
+/// `--focus-queries` (ExplorationRequest::focusQueryLimit) is split evenly over the regimes still
+/// to search, and what one leaves unspent is carried to the next: a NAIVE engine's focus over
+/// every regime ran past 12 hours with each lane bounded but nothing bounding their sum. Each
+/// problem found is handed to @p keep; @p pooledBefore gets each regime's count before its search.
+std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult>
+    searchShortRegimes(const hipdnn_corpus_gen::OperationMetadata& metadata,
+                       const std::string& operation,
+                       const std::map<std::string, int64_t>& quotas,
+                       const std::map<std::string, std::set<std::string>>& byRegime,
+                       bool coverageIsPack,
+                       const ExplorationRequest& exploration,
+                       const std::map<std::string, hipdnn_corpus_gen::RegimeFocus>& focus,
+                       const hipdnn_corpus_gen::ProblemOracle& admits,
+                       const hipdnn_corpus_gen::ProblemOracle& held,
+                       const std::vector<ProblemPoint>& anchors,
+                       std::map<std::string, int64_t>& pooledBefore,
+                       const std::function<void(hipdnn_corpus_gen::PoolEntry)>& keep)
+{
+    const auto pooled = [&byRegime](const std::string& regime) {
+        const auto counted = byRegime.find(regime);
+        return counted == byRegime.end() ? int64_t{0}
+                                         : static_cast<int64_t>(counted->second.size());
+    };
+    const auto focusLimit = exploration.focusQueryLimit;
+    int64_t focusLeft = focusLimit;
+    int64_t regimesLeft = 0;
+    for(const auto& [regime, asked] : quotas)
+    {
+        if(pooled(regime) < asked && !coverageIsPack)
+        {
+            ++regimesLeft;
+        }
+    }
+
+    std::map<std::string, hipdnn_corpus_gen::RegimeSearchResult> focused;
+    for(const auto& [regime, asked] : quotas)
+    {
+        const auto have = pooled(regime);
+        pooledBefore[regime] = have;
+        if(have >= asked || coverageIsPack)
+        {
+            // A pack-coverage engine serves only its pack; searching cannot help.
+            continue;
+        }
+        auto request = exploration;
+        if(focusLimit > 0)
+        {
+            request.focusQueryLimit = focusLeft / regimesLeft;
+        }
+        --regimesLeft;
+        hipdnn_corpus_gen::RegimeSearchResult found;
+        if(focusLimit > 0 && request.focusQueryLimit == 0)
+        {
+            // Too little left to ask the engine once: short, as a spent search is.
+            found.queryLimitReached = true;
+        }
+        else
+        {
+            found = hipdnn_corpus_gen::exploreRegime(
+                metadata, focus.at(regime), request, asked - have, admits, held, anchors);
+        }
+        focusLeft -= found.queries;
+        size_t draw = 0;
+        for(const auto& point : found.problems)
+        {
+            hipdnn_corpus_gen::PoolEntry entry;
+            entry.point = point;
+            entry.source = "sweep";
+            entry.origin = operation;
+            entry.origin += " focus ";
+            entry.origin += regime;
+            entry.origin += " draw ";
+            entry.origin += std::to_string(draw++);
+            entry.regime = hipdnn_corpus_gen::regimeLabel(metadata, entry.point);
+            entry.owed = true;
+            keep(std::move(entry));
+        }
+        const char* stop = "";
+        if(found.saturated)
+        {
+            stop = ", saturated";
+        }
+        else if(found.queryLimitReached)
+        {
+            stop = ", stopped at its share of --focus-queries";
+        }
+        else if(found.searchCapped)
+        {
+            stop = ", budget limit";
+        }
+        else if(static_cast<int64_t>(found.problems.size()) < asked - have)
+        {
+            stop = ", not reached";
+        }
+        std::cerr << "  focus " << regime << ": " << have << " pooled, " << asked - have
+                  << " wanted, " << found.problems.size() << " found (" << found.inRegime << " of "
+                  << found.proposed << " proposals in the regime, " << found.queries
+                  << " engine queries)" << stop << "\n";
+        focused.emplace(regime, std::move(found));
+    }
+    return focused;
+}
+
+/// The SHORT line of a quota its regime did not fill, saying why when @p search (the regime's
+/// focused search, or null when none ran) stopped at a limit.
+std::string shortQuotaLine(const std::string& operation,
+                           const std::string& regime,
+                           int64_t taken,
+                           int64_t asked,
+                           const hipdnn_corpus_gen::RegimeSearchResult* search)
+{
+    std::string line = operation;
+    line += ' ';
+    line += regime;
+    line += ": ";
+    line += std::to_string(taken);
+    line += " of ";
+    line += std::to_string(asked);
+    if(search != nullptr && search->queryLimitReached)
+    {
+        line += " (focused search spent its share of --focus-queries (";
+        line += std::to_string(search->queries);
+        line += " engine queries); raise --focus-queries)";
+    }
+    else if(search != nullptr && search->searchCapped)
+    {
+        line += " (focused search stopped at its budget limit while still finding points; "
+                "raise --budget)";
+    }
+    else
+    {
+        line += " (not reached)";
+    }
+    return line;
+}
+
 /// One line per operation searched against an engine: its queries, and their cost per query.
 void printQueryTiming(const std::string& operation,
                       const hipdnn_corpus_gen::OracleTiming& timing,
@@ -1776,91 +1914,25 @@ int runGenerator(const std::vector<std::string>& args)
                 return everything.count(hipdnn_corpus_gen::detail::describe(point)) > 0
                        || excludedPoint(result.operation, point);
             };
-            // --focus-queries is split evenly over the regimes still to search, and what one
-            // leaves unspent is carried to the next: a NAIVE engine's focus over every regime
-            // ran past 12 hours with each lane bounded but nothing bounding their sum.
-            const auto focusLimit = options.exploration.focusQueryLimit;
-            int64_t focusLeft = focusLimit;
-            int64_t regimesLeft = 0;
-            for(const auto& [regime, asked] : quotas->second)
-            {
-                if(static_cast<int64_t>(byRegime[regime].size()) < asked && !coverageIsPack)
-                {
-                    ++regimesLeft;
-                }
-            }
-            for(const auto& [regime, asked] : quotas->second)
-            {
-                const auto have = static_cast<int64_t>(byRegime[regime].size());
-                pooledBefore[regime] = have;
-                if(have >= asked || coverageIsPack)
-                {
-                    // A pack-coverage engine serves only its pack; searching cannot help.
-                    continue;
-                }
-                auto exploration = options.exploration;
-                if(focusLimit > 0)
-                {
-                    exploration.focusQueryLimit = focusLeft / regimesLeft;
-                }
-                --regimesLeft;
-                hipdnn_corpus_gen::RegimeSearchResult found;
-                if(focusLimit > 0 && exploration.focusQueryLimit == 0)
-                {
-                    // Too little left to ask the engine once: short, as a spent search is.
-                    found.queryLimitReached = true;
-                }
-                else
-                {
-                    found
-                        = hipdnn_corpus_gen::exploreRegime(metadata,
-                                                           focusFor.at(result.operation).at(regime),
-                                                           exploration,
-                                                           asked - have,
-                                                           admits,
-                                                           alreadyHave,
-                                                           anchors);
-                }
-                focusLeft -= found.queries;
-                size_t draw = 0;
-                for(const auto& point : found.problems)
-                {
-                    hipdnn_corpus_gen::PoolEntry entry;
-                    entry.point = point;
-                    entry.source = "sweep";
-                    entry.origin
-                        = result.operation + " focus " + regime + " draw " + std::to_string(draw++);
-                    entry.regime = hipdnn_corpus_gen::regimeLabel(metadata, entry.point);
-                    entry.owed = true;
+            focused = searchShortRegimes(
+                metadata,
+                result.operation,
+                quotas->second,
+                byRegime,
+                coverageIsPack,
+                options.exploration,
+                focusFor.at(result.operation),
+                admits,
+                alreadyHave,
+                anchors,
+                pooledBefore,
+                [&](hipdnn_corpus_gen::PoolEntry entry) {
                     if(admit(entry, true))
                     {
                         everything.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                         pools["sweep"].push_back(std::move(entry));
                     }
-                }
-                const char* stop = "";
-                if(found.saturated)
-                {
-                    stop = ", saturated";
-                }
-                else if(found.queryLimitReached)
-                {
-                    stop = ", stopped at its share of --focus-queries";
-                }
-                else if(found.searchCapped)
-                {
-                    stop = ", budget limit";
-                }
-                else if(static_cast<int64_t>(found.problems.size()) < asked - have)
-                {
-                    stop = ", not reached";
-                }
-                std::cerr << "  focus " << regime << ": " << have << " pooled, " << asked - have
-                          << " wanted, " << found.problems.size() << " found (" << found.inRegime
-                          << " of " << found.proposed << " proposals in the regime, "
-                          << found.queries << " engine queries)" << stop << "\n";
-                focused.emplace(regime, std::move(found));
-            }
+                });
         }
 
         // The served edges, reported always and taken first with --include-extremes.
@@ -1997,21 +2069,11 @@ int runGenerator(const std::vector<std::string>& args)
                 {"focus_query_limit_reached", focusSearched && search->second.queryLimitReached}};
             if(outcome.taken < outcome.asked && !saturated && !floor)
             {
-                std::string why = " (not reached)";
-                if(focusSearched && search->second.queryLimitReached)
-                {
-                    why = " (focused search spent its share of --focus-queries ("
-                          + std::to_string(search->second.queries)
-                          + " engine queries); raise --focus-queries)";
-                }
-                else if(focusSearched && search->second.searchCapped)
-                {
-                    why = " (focused search stopped at its budget limit while still finding "
-                          "points; raise --budget)";
-                }
-                quotaShort.push_back(result.operation + " " + regime + ": "
-                                     + std::to_string(outcome.taken) + " of "
-                                     + std::to_string(outcome.asked) + why);
+                quotaShort.push_back(shortQuotaLine(result.operation,
+                                                    regime,
+                                                    outcome.taken,
+                                                    outcome.asked,
+                                                    focusSearched ? &search->second : nullptr));
             }
         }
 
