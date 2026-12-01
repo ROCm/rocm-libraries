@@ -47,7 +47,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -447,12 +447,30 @@ def test_the_registry_accounts_for_a_case_by_its_lane_quarantine_or_runner():
         )
         is runner
     )
-    # The registered quarantines are found the same way.
+    # The registered quarantines are found the same way, by the reason their
+    # skip gives where they hold their test out.
     for entry in QUARANTINED:
         node = entry.test_nodes[0]
         if entry.params:
             node += "[" + "-".join(entry.params) + "]"
-        reason = f"quarantined: {entry.issue} on {(entry.arches or ('gfx942',))[0]}"
+        build = (
+            CompilerBuild(
+                entry.compilers.llvm_major,
+                (
+                    entry.compilers.llvm_commits[0]
+                    if entry.compilers.llvm_commits
+                    else None
+                ),
+            )
+            if entry.compilers
+            else CompilerBuild(None, None)
+        )
+        reason = quarantine_skip_reason(
+            entry,
+            device_arch=_probe(entry.arches[0] if entry.arches else None),
+            compiler_build=_probe(build),
+            today=utc_today(),
+        )
         assert waiting_entry(entry.path, node, reason) is entry
 
 
@@ -1329,6 +1347,37 @@ def test_every_quarantine_tree_configures_itself_as_a_pytest_root():
         f"quarantine trees whose conftest.py does not call "
         f"configure_pytest_root with its path: {unconfigured}"
     )
+
+
+@dataclass
+class _CollectedItem:
+    """What skip_quarantined_items reads of a collected pytest item: its file,
+    its node id and the markers added to it."""
+
+    path: Path
+    nodeid: str
+    markers: list = field(default_factory=list)
+
+    def add_marker(self, marker) -> None:
+        self.markers.append(marker)
+
+
+def test_a_root_skips_a_quarantined_item_with_its_issue_on_any_host(monkeypatch):
+    """skip_quarantined_items marks an item a quarantine without arches or
+    compilers covers to be skipped with ``quarantined: <issue>``, and leaves
+    the file's other items alone, on any host."""
+    tree = ROCKE / "platform/tests"
+    entry = _quarantined("platform/tests/tools/test_x.py::test_y")
+    held_out = _CollectedItem(tree / "tools/test_x.py", "tools/test_x.py::test_y")
+    kept = _CollectedItem(tree / "tools/test_x.py", "tools/test_x.py::test_z")
+    monkeypatch.delenv("ROCKE_QUARANTINE", raising=False)
+    skip_quarantined_items(
+        [held_out, kept], tree, "platform/tests", quarantined=[entry]
+    )
+    (marker,) = held_out.markers
+    assert marker.name == "skip"
+    assert marker.kwargs["reason"] == f"quarantined: {entry.issue}"
+    assert kept.markers == []
 
 
 @pytest.mark.skipif(not QUARANTINED, reason="no test is quarantined")

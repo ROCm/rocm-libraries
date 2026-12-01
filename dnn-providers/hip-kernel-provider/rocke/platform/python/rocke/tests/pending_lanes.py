@@ -154,6 +154,7 @@ __all__ = [
     "measured_budget_kernels",
     "measured_scratch_allowance",
     "python_files_under_test_roots",
+    "quarantine_entries",
     "quarantined_test",
     "tree_test_files",
     "utc_today",
@@ -744,8 +745,22 @@ def quarantined_test(
     directory), or None. No two entries overlap
     (:meth:`QuarantinedTest.overlaps`; the registry check refuses them), so at
     most one covers the item."""
-    entries = QUARANTINED if quarantined is None else quarantined
-    return next((entry for entry in entries if entry.covers(path, node_name)), None)
+    return next(
+        (
+            entry
+            for entry in quarantine_entries(quarantined)
+            if entry.covers(path, node_name)
+        ),
+        None,
+    )
+
+
+def quarantine_entries(
+    quarantined: Sequence[QuarantinedTest] | None = None,
+) -> Sequence[QuarantinedTest]:
+    """``quarantined``, or the registry's ``QUARANTINED`` when it is None: the
+    entries a quarantine lookup searches."""
+    return QUARANTINED if quarantined is None else quarantined
 
 
 def held_out_test_count(entries: Iterable[QuarantinedTest]) -> int:
@@ -1981,7 +1996,7 @@ def waiting_entry(
     quarantined), or by an entry that covers it (:meth:`PendingTest.covers`),
     the one that names its test first.
     """
-    entries = QUARANTINED if quarantined is None else quarantined
+    entries = quarantine_entries(quarantined)
     quarantine = quarantined_test(path, node_name, quarantined=entries) or next(
         (entry for entry in entries if path in entry.runs_files), None
     )
