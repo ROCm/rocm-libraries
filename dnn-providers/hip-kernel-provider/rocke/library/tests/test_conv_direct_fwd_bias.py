@@ -831,6 +831,58 @@ def _dwp(C=64, *, N=2, H=11, W=13, KH=3, stride=1, dtype="fp16"):
 
 @pytest.mark.gpu
 @unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
+class TestDirectActGpu(_GpuCase):
+    """The Act_lo / Act_hi clamp of the biased fp32 sum on the direct
+    families, with the bias and with Bias_bytes 0 (conv + clamp): applied
+    where the bias is -- the split-C fold, never the raw slabs."""
+
+    def _acts(self, variant, spec, acts, **kw):
+        for act in acts:
+            with self.subTest(name=spec.kernel_name(), act=act, **kw):
+                self._check(variant, spec, act=act, **kw)
+
+    def test_nongrouped(self):
+        narrow = _ARCH == "gfx942"
+        for dtype in ("fp16", "bf16"):
+            spec = _ng(_p(dtype=dtype), atom="32x32x8" if narrow else "32x32x16", ck=16)
+            self._acts("direct_nongrouped", spec, (_RELU, _RELU6, _CLAMP))
+            self._acts("direct_nongrouped", spec, (_RELU, _IDENT), with_bias=False)
+
+    def test_split_c_fold(self):
+        narrow = _ARCH == "gfx942"
+        for dtype in ("fp16", "bf16"):
+            spec = _ng(
+                _p(H=7, W=7, C=256, K=64, dtype=dtype),
+                atom="32x32x8" if narrow else "32x32x16",
+                ck=16,
+                split_c=4,
+            )
+            self._acts("direct_nongrouped", spec, (_RELU6, _CLAMP))
+            self._acts("direct_nongrouped", spec, (_RELU,), with_bias=False)
+
+    def test_grouped_and_depthwise(self):
+        from kernels.common.conv_direct_grouped import (
+            DirectConv16cSpec,
+            DirectDepthwiseSpec,
+        )
+
+        for dtype in ("fp16", "bf16"):
+            p = _p(N=2, H=9, W=20, C=16, K=20, groups=4, dtype=dtype)
+            self._acts("direct_grouped", _gen(p, block_groups=2), (_RELU, _CLAMP))
+            spec = DirectDepthwiseSpec(
+                problem=_dwp(C=96, dtype=dtype), block_w=8, bias=True
+            )
+            self._acts("direct_depthwise", spec, (_RELU6,))
+            self._acts("direct_depthwise", spec, (_CLAMP,), with_bias=False)
+            p16 = _p(2, 9, 20, 16, 16, groups=8, dtype=dtype)
+            spec = DirectConv16cSpec(
+                problem=p16, block_groups=4, fold_k32=_ARCH == "gfx950", bias=True
+            )
+            self._acts("16c", spec, (_RELU,))
+
+
+@pytest.mark.gpu
+@unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
 class TestDirectDepthwiseBiasGpu(_GpuCase):
     """The depthwise forward kernels: bias[ch] per lane, added to every
     flushed output (scalar and channel-packed)."""

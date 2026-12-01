@@ -367,6 +367,26 @@ def test_winograd2d_output_transform_bias_gpu(case):
     assert no_bias > 0.1, no_bias  # the bias moved the output
 
 
+@pytest.mark.parametrize("act", [_RELU, _RELU6, _CLAMP], ids=["relu", "relu6", "clamp"])
+@pytest.mark.parametrize(
+    "case",
+    [_K4_CASES[i] for i in (0, 1, 4, 7)],
+    ids=[_K4_CASES[i][0] for i in (0, 1, 4, 7)],
+)
+@pytest.mark.gpu
+@pytest.mark.skipif(not _gfx942(), reason="needs torch and a gfx942 device")
+def test_winograd2d_output_transform_act_gpu(case, act):
+    """The Act_lo / Act_hi clamp after the bias add, before the one rounding."""
+    from kernels.common import conv_winograd_gen as gen
+
+    _, kind, io, op, ps, pk, tile = case
+    if tile == "5x5":
+        tile = (gen.WinoAxis(2, 5), gen.WinoAxis(2, 5))
+    err, _, no_act = _k4_case(kind, io, op, ps, _p2(**pk), tile, act)
+    assert err < 1e-2, err
+    assert no_act > 0.1, no_act  # the clamp moved the output
+
+
 def _shipped_fwd_specs():
     from dispatch import conv_routes as cr
 
@@ -461,3 +481,28 @@ def test_winograd3d_epi_vec_bias_gpu():
     err, no_bias, _ = _yx_dropin_err(dict(sel.SPEC_B), 3, 1, 1.0)
     assert err < 5e-2, err
     assert no_bias > 0.2, no_bias
+
+
+@pytest.mark.parametrize("act", [_RELU, _CLAMP], ids=["relu", "clamp"])
+@pytest.mark.parametrize("ksplit", [False, True], ids=["main", "ks_reduce"])
+@pytest.mark.gpu
+@pytest.mark.skipif(not _gfx942(), reason="needs torch and a gfx942 device")
+def test_winograd3d_act_gpu(ksplit, act):
+    """The clamp where the bias is added: the main kernel's epilogue, or the
+    split-K reduction (never the raw partials)."""
+    from kernels.conv import conv_winograd3d_select as sel
+
+    if ksplit:
+        picked = [
+            (k, v) for k, v in _SHIPPED_FWD if json.loads(k[1]).get("ksplit", 1) > 1
+        ]
+        if not picked:
+            pytest.skip("no shipped split-K forward spec")
+        (pd, spec_json), (_, wtv) = picked[0]
+        spec = json.loads(spec_json)
+    else:
+        spec, wtv, pd = dict(sel.SPEC_B), 3, 1
+    # The clamp bounds are in units of the output scale (1 here).
+    err, _, no_act = _yx_dropin_err(spec, wtv, pd, 1.0, act)
+    assert err < 5e-2, err
+    assert no_act > 0.2, no_act  # the clamp moved the output

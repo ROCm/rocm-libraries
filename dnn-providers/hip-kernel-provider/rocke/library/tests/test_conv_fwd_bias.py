@@ -1260,5 +1260,70 @@ class TestFwdBiasSplitKGpu(unittest.TestCase):
         )
 
 
+@pytest.mark.gpu
+@unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
+class TestFwdBiasActGpu(unittest.TestCase):
+    """The Act_lo / Act_hi clamp of the biased fp32 sum, one rounding: no
+    activation, ReLU, ReLU6 and a two-sided clamp, with the bias and with
+    Bias_bytes 0 (conv + clamp), on the unsplit and the split forms."""
+
+    def _verify(self, name, dtype, act, with_bias, errs):
+        err, no_bias, no_act = errs
+        tol = _TOL[dtype]
+        print(f"  {name} act={act} bias={with_bias}: rel err {err:.2e}")
+        self.assertLess(err, tol, f"{name}: rel err {err:.3e}")
+        if no_bias is not None:
+            self.assertGreater(no_bias, 3 * tol, "the bias did not change the output")
+        if no_act is not None:
+            self.assertGreater(no_act, 3 * tol, "the clamp did not change the output")
+
+    def _check(self, spec, acts, with_bias=True):
+        for act in acts:
+            with self.subTest(name=spec.kernel_name(), act=act, bias=with_bias):
+                errs = _run(spec, act=act, with_bias=with_bias)
+                self._verify(
+                    spec.kernel_name(), spec.data.dtype_d, act, with_bias, errs
+                )
+
+    def _check_split(self, spec, degree, acts, with_bias=True, **kw):
+        for act in acts:
+            with self.subTest(name=spec.kernel_name(), act=act, bias=with_bias):
+                errs = _run_split(spec, degree, act=act, with_bias=with_bias, **kw)
+                self._verify(
+                    spec.kernel_name(), spec.data.dtype_d, act, with_bias, errs
+                )
+
+    def test_unsplit(self):
+        for dtype in ("fp16", "bf16"):
+            for epi in ("default", "cshuffle"):
+                spec = _spec(_problem(), dtype=dtype, epilogue=epi)
+                self._check(spec, (_IDENT, _RELU, _RELU6, _CLAMP))
+        # The 32x32 atom (16 slots per lane, K 40 of the 64-wide tile), grouped.
+        self._check(
+            _spec(_problem(), dtype="bf16", tile=(64, 64, 32, 2, 2, 32, 8)), (_RELU6,)
+        )
+        self._check(_spec(_problem(groups=2, K=40), dtype="bf16"), (_CLAMP,))
+        self._check(_spec(_p3(groups=2), dtype="bf16", tile=_T256), (_RELU, _CLAMP))
+
+    def test_unsplit_without_bias(self):
+        for dtype in ("fp16", "bf16"):
+            spec = _spec(_problem(), dtype=dtype, epilogue="cshuffle")
+            self._check(spec, (_RELU, _CLAMP, _IDENT), with_bias=False)
+
+    def test_two_stage(self):
+        for dtype in ("fp16", "bf16"):
+            spec = _spec(_problem(), dtype=dtype, epilogue="cshuffle", split_k=2)
+            self._check_split(spec, 3, (_RELU, _RELU6))
+            self._check_split(spec, 2, (_RELU,), with_bias=False)
+
+    def test_split_det(self):
+        for mode in (1, 3):
+            spec = _spec(_p3_det(), dtype="bf16", tile=_T256, split_k=2, split_det=mode)
+            self._check_split(spec, 3, (_RELU, _CLAMP))
+        # split_det stores bf16 D only.
+        spec = _spec(_p3_det(), dtype="bf16", tile=_T256, split_k=2, split_det=3)
+        self._check_split(spec, 2, (_RELU6,), with_bias=False)
+
+
 if __name__ == "__main__":
     unittest.main()
