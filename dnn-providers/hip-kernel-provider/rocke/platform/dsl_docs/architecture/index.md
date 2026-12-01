@@ -38,6 +38,9 @@ builders are cataloged separately in [`../instances/index.md`](../instances/inde
   family policy.
 - [`adding_an_arch.md`](adding_an_arch.md) — route map for enabling a new gfx
   target: which files it touches, in what order, and which gates prove it.
+- [`multi_arch_kernel_organization_rfc.md`](multi_arch_kernel_organization_rfc.md)
+  — proposed family-first layout, strategy/skeleton/tuning split, and lint
+  rules for multi-arch kernels; GEMM is the pilot.
 
 ## Code-generation controls
 
