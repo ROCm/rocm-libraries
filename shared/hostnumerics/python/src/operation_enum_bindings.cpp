@@ -27,7 +27,8 @@ void registerOperationEnumBindings(nb::module_& module) {
 
     nb::enum_<OutputConversion>(module, "OutputConversion")
         .value("Default", OutputConversion::Default)
-        .value("SaturatingInt8", OutputConversion::SaturatingInt8);
+        .value("SaturatingInt8", OutputConversion::SaturatingInt8)
+        .value("InfinityToNaN", OutputConversion::InfinityToNaN);
 
     nb::enum_<Activation>(module, "Activation")
         .value("None_", Activation::None)
@@ -47,7 +48,8 @@ void registerOperationEnumBindings(nb::module_& module) {
 
     nb::enum_<ActivationApplication>(module, "ActivationApplication")
         .value("Forward", ActivationApplication::Forward)
-        .value("Gradient", ActivationApplication::Gradient);
+        .value("Gradient", ActivationApplication::Gradient)
+        .value("MultiplyByActivatedAuxiliary", ActivationApplication::MultiplyByActivatedAuxiliary);
 
     nb::enum_<ReductionOperation>(module, "ReductionOperation")
         .value("Sum", ReductionOperation::Sum)

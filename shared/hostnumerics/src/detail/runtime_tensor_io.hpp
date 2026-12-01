@@ -163,14 +163,48 @@ class RuntimeMatrixBlockReader {
 };
 
 template <typename Accumulator>
+RuntimeStoreFunction<Accumulator> epilogueStoreFunction(ScalarType type,
+                                                        OutputConversion conversion) {
+    switch (conversion) {
+        case OutputConversion::Default:
+            return runtimeStoreFunction<Accumulator>(type);
+        case OutputConversion::SaturatingInt8:
+            if (type != ScalarType::Int8)
+                throw std::runtime_error(
+                    "Saturating output conversion requires an Int8 output tensor.");
+            return [](std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
+                preparedEncodeScalarKnown<ScalarTag<ScalarType::Int8>>(
+                    storage, offset, value,
+                    {IntegerRounding::NearestEven, IntegerOverflow::Saturate});
+            };
+        case OutputConversion::InfinityToNaN:
+            if (!scalarTypeInfo(type).supportsNaN || scalarTypeInfo(type).supportsInfinity)
+                throw std::runtime_error(
+                    "Infinity-to-NaN output conversion requires a format with NaN and no "
+                    "infinity.");
+            return visitScalarType(type, []<typename Tag>() -> RuntimeStoreFunction<Accumulator> {
+                return [](std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
+                    if constexpr (std::is_floating_point_v<Accumulator>)
+                        if (std::isinf(value))
+                            value =
+                                std::copysign(std::numeric_limits<Accumulator>::quiet_NaN(), value);
+                    preparedEncodeScalarKnown<Tag>(storage, offset, value);
+                };
+            });
+    }
+    throw std::runtime_error("Invalid epilogue output conversion.");
+}
+
+template <typename Accumulator>
 class RuntimeMatrixWriter {
    public:
-    explicit RuntimeMatrixWriter(const Tensor& view)
+    explicit RuntimeMatrixWriter(const Tensor& view,
+                                 OutputConversion conversion = OutputConversion::Default)
         : m_storage(view.rawEncodedBackingStorage()),
           m_offset(view.layout().offset()),
           m_rowStride(view.layout().strides()[0]),
           m_columnStride(view.layout().strides()[1]),
-          m_store(runtimeStoreFunction<Accumulator>(view.type())) {}
+          m_store(epilogueStoreFunction<Accumulator>(view.type(), conversion)) {}
 
     void store(size_t row, size_t column, Accumulator value) const {
         m_store(m_storage,
@@ -185,69 +219,6 @@ class RuntimeMatrixWriter {
     ptrdiff_t m_rowStride;
     ptrdiff_t m_columnStride;
     RuntimeStoreFunction<Accumulator> m_store;
-};
-
-template <typename Accumulator>
-class RuntimeOutputConverter {
-   public:
-    RuntimeOutputConverter(ScalarType outputType, OutputConversion conversion)
-        : m_outputType(outputType),
-          m_conversion(conversion),
-          m_load(runtimeLoadFunction<Accumulator>(outputType)),
-          m_store(runtimeStoreFunction<Accumulator>(outputType)) {
-        if (m_conversion == OutputConversion::SaturatingInt8 && m_outputType != ScalarType::Int8)
-            throw std::runtime_error(
-                "Saturating output conversion requires an Int8 output tensor.");
-    }
-
-    Accumulator operator()(Accumulator value) const {
-        if (m_conversion == OutputConversion::Default) {
-            std::array<std::byte, 16> storage{};
-            m_store(storage, 0, value);
-            return m_load(storage, 0);
-        }
-
-        if constexpr (IsComplex<Accumulator>::value) {
-            throw std::runtime_error(
-                "Saturating output conversion does not accept complex values.");
-        } else if constexpr (std::is_integral_v<Accumulator>) {
-            const Accumulator clamped =
-                std::clamp(value, static_cast<Accumulator>(-128), static_cast<Accumulator>(127));
-            return static_cast<Accumulator>(static_cast<int8_t>(clamped));
-        } else {
-            const long double rounded = std::nearbyint(static_cast<long double>(value));
-            const long double clamped =
-                std::clamp(rounded, static_cast<long double>(-128), static_cast<long double>(127));
-            return static_cast<Accumulator>(static_cast<int8_t>(clamped));
-        }
-    }
-
-   private:
-    ScalarType m_outputType;
-    OutputConversion m_conversion;
-    RuntimeLoadFunction<Accumulator> m_load;
-    RuntimeStoreFunction<Accumulator> m_store;
-};
-
-template <typename Accumulator>
-class RuntimeMatrixOutputWriter {
-   public:
-    RuntimeMatrixOutputWriter(const Tensor& output, OutputConversion conversion)
-        : m_defaultWriter(output),
-          m_converter(output.type(), conversion),
-          m_conversion(conversion) {}
-
-    void store(size_t row, size_t column, Accumulator value) const {
-        if (m_conversion == OutputConversion::Default)
-            m_defaultWriter.store(row, column, value);
-        else
-            m_defaultWriter.store(row, column, m_converter(value));
-    }
-
-   private:
-    RuntimeMatrixWriter<Accumulator> m_defaultWriter;
-    RuntimeOutputConverter<Accumulator> m_converter;
-    OutputConversion m_conversion;
 };
 
 template <typename Accumulator>

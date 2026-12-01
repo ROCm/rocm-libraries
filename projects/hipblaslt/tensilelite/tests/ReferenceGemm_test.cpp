@@ -975,6 +975,10 @@ TEST(ReferenceStandaloneEpilogue, HandlesGradientAuxiliaryInput)
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::all(), roc::hostnumerics::GemmBackend::Automatic);
+    EXPECT_EQ(d, (std::vector<float>{0, 40}));
+    problem.setActivationType(ActivationType::DRelu);
+    executeReferenceGemm(
+        problem, inputs, ReferenceElements::all(), roc::hostnumerics::GemmBackend::Automatic);
     EXPECT_EQ(d, (std::vector<float>{0, 20}));
     EXPECT_EQ(e, (std::vector<float>{-1, 2}));
 }
@@ -2088,7 +2092,7 @@ TEST(ReferenceRuntimeGemm, AppliesScalarScaleBeforeComputeQuantization)
     EXPECT_EQ(d[0], 6.5f);
 }
 
-TEST(ReferenceRuntimeGemm, AppliesVectorScaleBeforeComputeQuantization)
+TEST(ReferenceRuntimeGemm, AppliesVectorScaleAfterComputeQuantization)
 {
     auto problem = makePackedProblem(
         rocisa::DataType::Half, rocisa::DataType::Float, rocisa::DataType::Float, 2, 1, 1);
@@ -2109,10 +2113,10 @@ TEST(ReferenceRuntimeGemm, AppliesVectorScaleBeforeComputeQuantization)
 
     executeReferenceGemm(
         problem, inputs, ReferenceElements::all(), roc::hostnumerics::GemmBackend::Automatic);
-    EXPECT_EQ(d, (std::vector<float>{3.25f, 4.5f}));
+    EXPECT_EQ(d, (std::vector<float>{3.375f, 4.5f}));
     d.assign(2, -99);
     executeReferenceGemm(problem, inputs, ReferenceElements::all(), requireBlockedExecution);
-    EXPECT_EQ(d, (std::vector<float>{3.25f, 4.5f}));
+    EXPECT_EQ(d, (std::vector<float>{3.375f, 4.5f}));
 }
 
 TEST(ReferenceRuntimeGemm, SupportsEveryConfiguredActivation)

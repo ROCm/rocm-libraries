@@ -486,6 +486,13 @@ namespace TensileLite::Client::hostnumerics
                    && !assignType(computeTypeB, problem.computeInputTypeB())))
                 return failure(TranslationFailureCode::UnsupportedDataType,
                                "rocisa data type has no scalar HostNumerics mapping.");
+            // These homogeneous low-precision GEMMs select their arithmetic with HPA.
+            if(typeA == typeB && typeA == typeC && typeA == typeD && computeTypeA == typeA
+               && computeTypeB == typeB && alphaType == betaType
+               && ((typeA == ScalarType::Float16 && betaType == ScalarType::Float16)
+                   || (typeA == ScalarType::BFloat16 && betaType == ScalarType::Float32)))
+                operationAccumulatorType
+                    = problem.highPrecisionAccumulate() ? ScalarType::Float32 : typeA;
             // Int8 MACs reduce in wrapping Int32, like the kernels, even when alpha, beta and
             // the epilogue use a floating type. The completed sum is converted once.
             productType = typeA == ScalarType::Int8 && typeB == ScalarType::Int8
@@ -527,15 +534,17 @@ namespace TensileLite::Client::hostnumerics
                            ? MathMode::XFloat32
                            : MathMode::Default;
             preQuantizationScaleA
-                = scalarTypeInfo(typeA).storageBits > scalarTypeInfo(computeTypeA).storageBits;
+                = scaleABMode == detail::ScaleABMode::Scalar
+                  && scalarTypeInfo(typeA).storageBits > scalarTypeInfo(computeTypeA).storageBits;
             preQuantizationScaleB
-                = scalarTypeInfo(typeB).storageBits > scalarTypeInfo(computeTypeB).storageBits;
+                = scaleABMode == detail::ScaleABMode::Scalar
+                  && scalarTypeInfo(typeB).storageBits > scalarTypeInfo(computeTypeB).storageBits;
 
             ActivationType concreteActivation = problem.activationType();
             if(concreteActivation == ActivationType::All
                || concreteActivation == ActivationType::Hipblaslt_all)
                 concreteActivation = problem.getParams().activationEnum();
-            auto mappedActivation = getHostNumericsActivation(concreteActivation, useGradient);
+            auto mappedActivation = getHostNumericsActivation(concreteActivation);
             if(!mappedActivation)
                 return failure(TranslationFailureCode::UnsupportedActivation,
                                "Activation has no runtime HostNumerics mapping.");
@@ -1564,8 +1573,18 @@ namespace TensileLite::Client::hostnumerics
                 epilogue.options.activation);
             epilogue.options.outputScale
                 = Tensor::scalar(accumulatorType, m_state->outputScale, castConversion);
-            if(m_state->typeD == ScalarType::Int8)
-                epilogue.options.outputConversion = OutputConversion::SaturatingInt8;
+            auto outputConversion = [](ScalarType type) {
+                if(type == ScalarType::Int8)
+                    return OutputConversion::SaturatingInt8;
+                const auto& info = scalarTypeInfo(type);
+                if(info.supportsNaN && !info.supportsInfinity)
+                    return OutputConversion::InfinityToNaN;
+                return OutputConversion::Default;
+            };
+            epilogue.options.outputConversion = outputConversion(m_state->typeD);
+            if(source.auxiliaryOutput)
+                epilogue.options.auxiliaryOutputConversion
+                    = outputConversion(source.auxiliaryOutput->type());
 
             if(m_state->useGradient && m_state->useBias
                && m_state->biasSource == ContractionProblemGemm::D)
@@ -1574,12 +1593,16 @@ namespace TensileLite::Client::hostnumerics
             }
             epilogue.options.auxiliaryInput  = source.auxiliaryInput;
             epilogue.outputs.auxiliaryOutput = source.auxiliaryOutput;
-            if(m_state->useGradient)
+            if(m_state->useGradient
+               && !std::holds_alternative<roc::hostnumerics::IdentityActivation>(
+                   epilogue.options.activation))
             {
-                epilogue.options.activationApplication = ActivationApplication::Gradient;
+                epilogue.options.activationApplication
+                    = ActivationApplication::MultiplyByActivatedAuxiliary;
                 if(!epilogue.options.auxiliaryInput)
-                    epilogue.options.auxiliaryInput.emplace(accumulatorType,
-                                                            Shape{m_state->m, m_state->n});
+                    epilogue.options.auxiliaryInput
+                        = Tensor(accumulatorType, Shape{})
+                              .broadcastTo(Shape{m_state->m, m_state->n});
             }
             epilogue.options.gateResidual = source.gateResidual;
             if(m_state->amax)

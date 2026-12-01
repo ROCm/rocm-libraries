@@ -258,7 +258,7 @@ namespace TensileLite::Client
     }
 
     inline std::optional<roc::hostnumerics::ActivationFunction>
-        getHostNumericsActivation(ActivationType activation, bool gradientApplication)
+        getHostNumericsActivation(ActivationType activation)
     {
         switch(activation)
         {
@@ -283,15 +283,9 @@ namespace TensileLite::Client
         case ActivationType::Tanh:
             return roc::hostnumerics::ActivationFunction(roc::hostnumerics::TanhActivation{});
         case ActivationType::DGelu:
-            return gradientApplication
-                       ? roc::hostnumerics::ActivationFunction(roc::hostnumerics::GeluActivation{})
-                       : roc::hostnumerics::ActivationFunction(
-                           roc::hostnumerics::GeluDerivativeActivation{});
+            return roc::hostnumerics::GeluDerivativeActivation{};
         case ActivationType::DRelu:
-            return gradientApplication
-                       ? roc::hostnumerics::ActivationFunction(roc::hostnumerics::ReluActivation{})
-                       : roc::hostnumerics::ActivationFunction(
-                           roc::hostnumerics::ReluDerivativeActivation{});
+            return roc::hostnumerics::ReluDerivativeActivation{};
         case ActivationType::Silu:
             return roc::hostnumerics::ActivationFunction(roc::hostnumerics::SiluActivation{});
         case ActivationType::Swish:
@@ -301,15 +295,6 @@ namespace TensileLite::Client
         default:
             return std::nullopt;
         }
-    }
-
-    inline roc::hostnumerics::ActivationFunction toHostNumericsActivation(ActivationType activation,
-                                                                          bool gradientApplication)
-    {
-        auto result = getHostNumericsActivation(activation, gradientApplication);
-        if(!result)
-            throw std::runtime_error("Activation has no runtime HostNumerics mapping.");
-        return std::move(*result);
     }
 
     inline roc::hostnumerics::ComparisonOptions validationComparisonOptions(rocisa::DataType type,

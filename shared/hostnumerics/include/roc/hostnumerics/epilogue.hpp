@@ -12,8 +12,9 @@
 
 namespace roc::hostnumerics {
 enum class ActivationApplication {
-    Forward,   // Writes activation(value).
-    Gradient,  // Multiplies input by activation'(auxiliaryInput).
+    Forward,                       // Writes activation(value).
+    Gradient,                      // Multiplies input by activation'(auxiliaryInput).
+    MultiplyByActivatedAuxiliary,  // Multiplies input by activation(auxiliaryInput).
 };
 
 // Numerical policy and optional inputs for the standalone rank-two epilogue.
@@ -37,6 +38,7 @@ struct EpilogueOptions {
     Tensor outputScale;
     Tensor auxiliaryScale;
     OutputConversion outputConversion = OutputConversion::Default;
+    OutputConversion auxiliaryOutputConversion = OutputConversion::Default;
     ActivationFunction activation;
     ActivationApplication activationApplication = ActivationApplication::Forward;
     bool accumulateAmax = false;
@@ -55,6 +57,8 @@ struct EpilogueOutputs {
     Tensor output;
     std::optional<Tensor> rawOutput;
     std::optional<Tensor> auxiliaryOutput;
+    // Int32 computation reduces the full magnitude of INT32_MIN. An integer amax
+    // destination saturates when it cannot represent that magnitude.
     std::optional<Tensor> amax;
 };
 

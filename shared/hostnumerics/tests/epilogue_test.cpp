@@ -175,6 +175,17 @@ void testReferenceEpilogue() {
                 .passed(),
             "Reference epilogue Int8 saturation mismatch.");
 
+    const auto minimum = Tensor::copyNativeValues<int32_t>(
+        Shape{1, 1}, std::array{std::numeric_limits<int32_t>::min()});
+    for (auto type : {ScalarType::Int32, ScalarType::Int64}) {
+        auto result = referenceEpilogue(minimum, {.output = ScalarType::Int32, .amax = type},
+                                        EpilogueOptions(ScalarType::Int32));
+        const int64_t expected = int64_t{1} << 31;
+        require(result.amax->loadAs<int64_t>({0}, truncateAndWrap) ==
+                    (type == ScalarType::Int32 ? expected - 1 : expected),
+                "Int32 epilogue lost the magnitude of its minimum value.");
+    }
+
     constexpr double highPrecisionInput = 1.0000000001;
     const std::array<double, 1> highPrecisionValues{highPrecisionInput};
     Tensor highPrecisionOutput(ScalarType::Float64, Shape{1, 1});

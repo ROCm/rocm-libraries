@@ -82,7 +82,8 @@ enum class MathMode {
 // Selects the final conversion performed before writing an output tensor.
 enum class OutputConversion {
     Default,
-    SaturatingInt8,  // Round and clamp to [-128, 127].
+    SaturatingInt8,  // Round to nearest even and clamp to [-128, 127].
+    InfinityToNaN,   // Preserve nonfinite results in a format with NaN but no infinity.
 };
 
 }  // namespace roc::hostnumerics

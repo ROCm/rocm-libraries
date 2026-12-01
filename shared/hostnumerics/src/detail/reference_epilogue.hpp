@@ -122,6 +122,7 @@ inline void validateEpilogueActivation(const EpilogueOptions& problem) {
     switch (problem.activationApplication) {
         case ActivationApplication::Forward:
         case ActivationApplication::Gradient:
+        case ActivationApplication::MultiplyByActivatedAuxiliary:
             break;
         default:
             throw std::runtime_error("Reference epilogue activation application is invalid.");
@@ -168,18 +169,6 @@ inline EpiloguePlan validateEpilogueInvocation(const EpilogueInvocation& problem
     if (complexCompute && problem.amaxType)
         throw std::runtime_error("Complex reference epilogue does not support AMax.");
     validateEpilogueActivation(problem);
-    switch (problem.outputConversion) {
-        case OutputConversion::Default:
-            break;
-        case OutputConversion::SaturatingInt8:
-            if (problem.outputType != ScalarType::Int8)
-                throw std::runtime_error(
-                    "Saturating output conversion requires an Int8 output tensor.");
-            break;
-        default:
-            throw std::runtime_error("Reference epilogue output conversion is invalid.");
-    }
-
     if (problem.computeType == ScalarType::Int32) {
         const bool integerActivation =
             std::holds_alternative<IdentityActivation>(problem.activation) ||
@@ -192,8 +181,6 @@ inline EpiloguePlan validateEpilogueInvocation(const EpilogueInvocation& problem
         if (!integerActivation)
             throw std::runtime_error(
                 "Int32 reference epilogue does not support floating-point activation.");
-        if (problem.amaxType)
-            throw std::runtime_error("Int32 reference epilogue does not support AMax.");
         validateEpilogueScalars<int32_t>(problem);
     } else if (problem.computeType == ScalarType::Float16 ||
                problem.computeType == ScalarType::BFloat16 ||
@@ -217,8 +204,8 @@ inline EpiloguePlan validateEpilogueInvocation(const EpilogueInvocation& problem
     if (problem.addend) validateMatrix(*problem.addend, "addend");
     if (problem.auxiliaryInput) validateMatrix(*problem.auxiliaryInput, "auxiliary input");
     if (problem.gateResidual) validateMatrix(*problem.gateResidual, "gate residual");
-    if (problem.activationApplication == ActivationApplication::Gradient && !problem.auxiliaryInput)
-        throw std::runtime_error("Gradient epilogue requires an auxiliary input tensor.");
+    if (problem.activationApplication != ActivationApplication::Forward && !problem.auxiliaryInput)
+        throw std::runtime_error("Activation on an auxiliary input requires that tensor.");
     if (problem.bias) {
         if (!detail::canBroadcastTo(problem.bias->shape().dimensions(),
                                     problem.input.shape().dimensions())) {
@@ -326,7 +313,7 @@ inline void initializeOwnedEpilogueTensor(Tensor tensor) {
 template <typename Accumulator, bool QuantizeResult>
 void referenceEpilogueTyped(const EpilogueInvocation& problem) {
     const RuntimeMatrixReader<Accumulator> input(problem.input);
-    const RuntimeMatrixOutputWriter<Accumulator> output(problem.output, problem.outputConversion);
+    const RuntimeMatrixWriter<Accumulator> output(problem.output, problem.outputConversion);
     std::optional<RuntimeMatrixWriter<Accumulator>> rawOutput;
     std::optional<RuntimeMatrixWriter<Accumulator>> auxiliaryOutput;
     std::optional<RuntimeMatrixReader<Accumulator>> auxiliaryInput;
@@ -335,7 +322,8 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
     std::optional<RuntimeMatrixReader<Accumulator>> addend;
     std::vector<RuntimeMatrixReader<Accumulator>> inputScaleFactors;
     if (problem.rawOutput) rawOutput.emplace(*problem.rawOutput);
-    if (problem.auxiliaryOutput) auxiliaryOutput.emplace(*problem.auxiliaryOutput);
+    if (problem.auxiliaryOutput)
+        auxiliaryOutput.emplace(*problem.auxiliaryOutput, problem.auxiliaryOutputConversion);
     if (problem.auxiliaryInput) auxiliaryInput.emplace(*problem.auxiliaryInput);
     if (problem.gateResidual) gateResidual.emplace(*problem.gateResidual);
     if (problem.bias) bias.emplace(problem.bias->broadcastTo(problem.input.shape()));
@@ -357,9 +345,13 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
         runtimeActivation<Accumulator>(problem.activation);
     const RuntimeQuantizer<Accumulator> quantize(
         QuantizeResult ? std::optional<ScalarType>(problem.computeType) : std::nullopt);
-    Accumulator maximum = Accumulator(0);
+    // |INT32_MIN| is exactly representable in the wider reduction.
+    using Magnitude =
+        std::conditional_t<std::is_same_v<Accumulator, int32_t>, int64_t, Accumulator>;
+    Magnitude maximum{};
+    const std::vector<size_t> amaxIndex(problem.amax ? problem.amax->shape().rank() : 0, 0);
     if (problem.amax && problem.accumulateAmax)
-        maximum = problem.amax->loadAs<Accumulator>({0}, detail::operationLoadOptions());
+        maximum = problem.amax->loadAs<Magnitude>(amaxIndex, detail::operationLoadOptions());
 
     const size_t rows = problem.output.shape()[0];
     const size_t columns = problem.output.shape()[1];
@@ -388,15 +380,21 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
                     activationGradientFactor(activation.kind, (*auxiliaryInput)(row, column),
                                              activation.parameter0, activation.parameter1);
                 value = quantize(wrappingMultiply(value, factor));
+            } else if (problem.activationApplication ==
+                       ActivationApplication::MultiplyByActivatedAuxiliary) {
+                const Accumulator factor =
+                    applyActivation(activation.kind, (*auxiliaryInput)(row, column),
+                                    activation.parameter0, activation.parameter1);
+                value = quantize(wrappingMultiply(value, factor));
             } else {
                 value = quantize(applyActivation(activation.kind, value, activation.parameter0,
                                                  activation.parameter1));
             }
         }
 
-        Accumulator magnitude = Accumulator(0);
+        Magnitude magnitude{};
         if constexpr (!IsComplex<Accumulator>::value)
-            if (problem.amax) magnitude = static_cast<Accumulator>(std::abs(value));
+            if (problem.amax) magnitude = std::abs(static_cast<Magnitude>(value));
 
         value = quantize(wrappingMultiply(value, outputScale));
         if (rawOutput) rawOutput->store(row, column, value);
@@ -428,7 +426,7 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
                 maximum = transformReduceParallelIndices(
                     logicalElements, logicalElements, independentOutputs, minimumElementsPerThread,
                     maximum, computeLinearOutput,
-                    [](Accumulator left, Accumulator right) { return std::max(left, right); });
+                    [](Magnitude left, Magnitude right) { return std::max(left, right); });
             } else {
                 forEachParallelIndex(
                     logicalElements, logicalElements, independentOutputs, minimumElementsPerThread,
@@ -453,7 +451,7 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
                 maximum = transformReduceParallelIndices(
                     selectedCount, selectedCount, independentOutputs, minimumElementsPerThread,
                     maximum, computeSelectedOutput,
-                    [](Accumulator left, Accumulator right) { return std::max(left, right); });
+                    [](Magnitude left, Magnitude right) { return std::max(left, right); });
             } else {
                 forEachParallelIndex(
                     selectedCount, selectedCount, independentOutputs, minimumElementsPerThread,
@@ -467,9 +465,10 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
     }
 
     if (problem.amax) {
-        const std::vector<size_t> indices(problem.amax->shape().rank(), 0);
-        problem.amax->storeFrom(std::span<const size_t>(indices), maximum,
-                                detail::operationStoreOptions(problem.amax->type()));
+        auto conversion = detail::operationStoreOptions(problem.amax->type());
+        if constexpr (std::is_same_v<Accumulator, int32_t>)
+            conversion.integerOverflow = IntegerOverflow::Saturate;
+        problem.amax->storeFrom(amaxIndex, maximum, conversion);
     }
 }
 }  // namespace detail

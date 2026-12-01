@@ -990,16 +990,9 @@ if(NOT WIN32)
                 set(SCALAR_NARROWING_ARGS -M 2 -N 2 -K ${NARROWING_K}
                     --typeA ${TYPE_A} --typeB ${TYPE_B} --typeCD ${TYPE_CD}
                     ${COMPUTE_FLAGS} --alpha 0.01 --useScaleAB Scalar --validate ${PATH_FLAGS})
-                if("${PATH}" STREQUAL "fast")
-                    add_cpu_gemm_test(${PATH}_${NAME}_ScaleAB_Scalar_Rejected
-                        EXPECTED_ERROR "Scalar scaling before Half-to-Float8 input narrowing requires the slow path"
-                        ARGS ${SCALAR_NARROWING_ARGS}
-                    )
-                else()
-                    add_cpu_gemm_test(${PATH}_${NAME}_ScaleAB_Scalar
-                        ARGS ${SCALAR_NARROWING_ARGS}
-                    )
-                endif()
+                add_cpu_gemm_test(${PATH}_${NAME}_ScaleAB_Scalar
+                    ARGS ${SCALAR_NARROWING_ARGS}
+                )
                 add_cpu_gemm_test(${PATH}_${NAME}_ScaleAB_Vector
                     ARGS ${F8OUT_ARGS} --useScaleAB Vector
                 )
@@ -1244,7 +1237,6 @@ foreach(CASE
         "F8_F8CDOtherFamily;--type f8 --typeCD f8fnuz;Error: unsupported --typeCD f8fnuz for typeA=f8 typeB=f8"
         "F8_F8CDTypeAlpha;--type f8 --typeCD f8 --typeAlpha f64;Error: --typeCD f8 / --typeAlpha f64 is only supported for i8 inputs"
         "B8H_B8CD;--typeA bf8 --typeB f16 --computeInputA f16 --typeCD bf8;Error: unsupported --typeCD bf8 for typeA=bf8 typeB=f16"
-        "F8H_F8CDNoTypeId;--typeA f8 --typeB f16 --typeCD f8;Runtime Error: Data type not implemented. [typeA=f8, typeB=f16, computeInputA=f8, computeInputB=f16, typeCD=f8, typeAlpha=f32]"
         "C_MixedZ;--typeA c --typeB z;Error: complex inputs need the same complex type for A and B"
         "C_MixedF32;--typeA c --typeB f32;Error: complex inputs need the same complex type for A and B"
         "C_TypeCD;--type c --typeCD f32;Error: --typeCD f32 / --typeAlpha c is only supported for i8 inputs"
@@ -1273,16 +1265,16 @@ add_cpu_gemm_test(slow_I8_I32_I32_Int32BetaBoundary
     ARGS -M 1 -N 1 -K 0 --type i8 --typeCD i32 --typeAlpha i32 --alpha 0 --beta 2147483647 --validate
 )
 
-# A valid GEMM can still require the slow path; explain why forcing fast fails.
-add_cpu_gemm_test(fast_ScalarHalfToFloat8_Rejected
-    EXPECTED_ERROR "Scalar scaling before Half-to-Float8 input narrowing requires the slow path"
+add_cpu_gemm_test(F8H_F8CD
+    ARGS -M 16 -N 16 -K 16 --typeA f8 --typeB f16 --typeCD f8 --validate
+)
+add_cpu_gemm_test(fast_ScalarHalfToFloat8
     ARGS -M 1 -N 1 -K 1 --typeA f8fnuz --typeB f16 --computeInputB f8fnuz
         --typeCD f8fnuz --useScaleAB Scalar --tryFastPath --validate
 )
 
 if(NOT WIN32)
-    add_cpu_gemm_test(fast_f4_MX4_Rejected
-        EXPECTED_ERROR "mxBlockA must be a multiple of the 8-element K tile"
+    add_cpu_gemm_test(fast_f4_MX4
         ARGS -M 1 -N 1 -K 16 --type f4 --mxBlockA 4 --mxBlockB 4 --tryFastPath --validate
     )
 endif()
