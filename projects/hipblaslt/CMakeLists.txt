@@ -293,8 +293,13 @@ set(hipblaslt_python_dev Development.Module)
 hipblaslt_find_python("${hipblaslt_python_dev}")
 hipblaslt_configure_bundled_python_command("${CMAKE_CURRENT_BINARY_DIR}/tensilelite/rocisa;${CMAKE_CURRENT_BINARY_DIR}/tensilelite" "${san_opts}")
 
-if(HIPBLASLT_ENABLE_DEVICE OR TENSILELITE_ENABLE_CLIENT
-        OR HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS)
+# The installed test artifact is the only consumer of the release wheel.
+set(_tensilelite_needs_canonical_wheel FALSE)
+if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
+    set(_tensilelite_needs_canonical_wheel TRUE)
+endif()
+
+if(_tensilelite_needs_canonical_wheel OR TENSILELITE_ENABLE_CLIENT)
     set(_tensilelite_source_root "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
     set(TENSILELITE_SOURCE_REVISION "" CACHE STRING
         "rocm-libraries commit to record when building from a tree without git")
@@ -914,14 +919,11 @@ hipblaslt_add_version_resource(hipblaslt-test-hostunit "AMD hipBLASLt Host Unit 
 hipblaslt_add_version_resource(hipblaslt-test-tuning-store "AMD hipBLASLt Tuning Store Tests")
 
 # Build the hermetic tensilelite release wheel from refreshed build metadata.
-if(HIPBLASLT_ENABLE_DEVICE OR TENSILELITE_ENABLE_CLIENT
-        OR HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS)
+if(_tensilelite_needs_canonical_wheel)
     set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
     include(cmake/TensileLiteWheel.cmake)
     hipblaslt_add_tensilelite_release_wheel("${_tensilelite_src}")
-    if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS)
-        add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
-    endif()
+    add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
 endif()
 
 # Install ROCm-versioned wheels and installed tests for artifact-based testing.
