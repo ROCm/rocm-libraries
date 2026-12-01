@@ -773,7 +773,11 @@ try
         {
             try
             {
-                log_error("hipblasLtCreate", "hipFree during cleanup", hipGetErrorString(e));
+                log_error("hipblasLtCreate",
+                          "hipFree during cleanup",
+                          hipGetErrorString(e),
+                          "hipError",
+                          int(e));
             }
             catch(...)
             {
