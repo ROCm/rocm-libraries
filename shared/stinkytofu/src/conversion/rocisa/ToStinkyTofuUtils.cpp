@@ -183,6 +183,21 @@ static SchedCategory schedCategoryForOpcode(stinkytofu::logical::Opcode op) {
         case Logical::BufferLoadD16B16:
         case Logical::BufferLoadD16HIB16:
             return SchedCategory::GlobalRead;
+        // --- kernarg s_load (SMemLoadInstruction), [A] prologue P3-18. rocisa
+        //     SMemLoadInstruction inherits GlobalReadInstruction, so schedCategory is
+        //     GlobalRead (matching today's countGlobalRead); the leaf must match or the
+        //     makeLogicalLeaf oracle trips. ArgumentLoader emits widths B32..B512.
+        //     schedExactKind/schedWeight use the Instruction base -> no entry there.
+        //     NOTE: deliberately NOT added to the prefetch leaf-detection lists
+        //     (itemContainsPrefetchLoad / containsPrefetchLoad) -- rocisa
+        //     isPrefetchLoadInst excludes SMemLoad, so a prologue s_load leaf must not
+        //     count as a prefetch load either. ---
+        case Logical::SLoadB32:
+        case Logical::SLoadB64:
+        case Logical::SLoadB128:
+        case Logical::SLoadB256:
+        case Logical::SLoadB512:
+            return SchedCategory::GlobalRead;
         default:
             // rocisa Instruction::schedCategory() base answer. GlobalRead
             // opcodes get explicit cases as their regions flip.
