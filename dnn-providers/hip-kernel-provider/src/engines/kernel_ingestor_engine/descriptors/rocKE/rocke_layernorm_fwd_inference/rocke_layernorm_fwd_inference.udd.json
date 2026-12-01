@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "503cfdaa-2142-435c-ab48-9b1d5a4f6bcf",
+  "name": "RockeLayernormFwdInference dispatch",
+  "dispatch_symbol": "hipkernel.rocke_layernorm_fwd_inference.dispatch"
+}

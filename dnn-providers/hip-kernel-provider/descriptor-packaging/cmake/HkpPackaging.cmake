@@ -1537,6 +1537,17 @@ function(hkp_gfx950_conv_dgrad_aot_available out_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# hkp_rocke_layernorm_fwd_inference_available(<out>)
+#   The same predicate for the rocKE-kind engine hipkernel:RockeLayernormFwdInference,
+#   which ships its own bundle (the `product` root) under
+#   descriptors/rocKE/rocke_layernorm_fwd_inference/.
+# ---------------------------------------------------------------------------
+function(hkp_rocke_layernorm_fwd_inference_available out_var)
+    hkp_product_ships_engine_for_arch(_ships "hipkernel:RockeLayernormFwdInference" gfx950)
+    set(${out_var} "${_ships}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # _hkp_resolve_rocke_args(out_args out_comgr_lib)
 #   Resolve the rocKE toolchain once and return the keyword list every pack target is
 #   wired with, plus the comgr library the ctest entries forward. Called once for all

@@ -1,0 +1,3412 @@
+{
+  "version": "1.0",
+  "id": "01ad7cba-b747-5c45-831f-a8750878021d",
+  "name": "hipkernel:rocke_layernorm_fwd_inference_gfx950",
+  "matchers": [
+    "ffb00024-6c6b-4308-a9fc-69e54fc267a0"
+  ],
+  "engine": "7c03dc11-6d05-4f2e-9a25-f12cde5cbce4",
+  "dispatch": "503cfdaa-2142-435c-ab48-9b1d5a4f6bcf",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "7c03dc11-6d05-4f2e-9a25-f12cde5cbce4",
+          "kmd_id": "6ddceb01-258a-4ec0-b240-bd467ed026a6",
+          "metadata_fields": [
+            "dtype",
+            "block_threads",
+            "vec",
+            "fast_reduce",
+            "cheap_reduce"
+          ],
+          "matcher_only_fields": [],
+          "bindings": {
+            "dtype": {
+              "field": "dtype"
+            },
+            "block_threads": {
+              "field": "block_size"
+            },
+            "vec": {
+              "field": "vec"
+            },
+            "fast_reduce": {
+              "field": "fast_reduce"
+            },
+            "cheap_reduce": {
+              "field": "cheap_reduce"
+            }
+          },
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "f11540ba-da96-5e6f-bcf5-054dfca02be6",
+      "name": "rocke_layernorm2d_fwd_f16_N8192_b1024_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 53
+    },
+    {
+      "version": "1.0",
+      "id": "c662d7b7-53d2-5133-b6ce-c86944c07d11",
+      "name": "rocke_layernorm2d_fwd_f16_N8192_b1024_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2053
+    },
+    {
+      "version": "1.0",
+      "id": "3630f9d1-f408-5e40-80fe-51590a83397f",
+      "name": "rocke_layernorm2d_fwd_f16_N8192_b1024_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1053
+    },
+    {
+      "version": "1.0",
+      "id": "9f95f156-ff64-53a4-b963-36c008a6a84c",
+      "name": "rocke_layernorm2d_fwd_f16_N8192_b1024_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3053
+    },
+    {
+      "version": "1.0",
+      "id": "fd8896cf-d06f-5f64-9eff-66bb59aa05ce",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b1024_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 52
+    },
+    {
+      "version": "1.0",
+      "id": "0cf1835b-cae6-5543-920e-38a7a3d0df2c",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b1024_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2052
+    },
+    {
+      "version": "1.0",
+      "id": "1353dcee-5092-5003-8040-17b197476f08",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b1024_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1052
+    },
+    {
+      "version": "1.0",
+      "id": "3ec4c01a-2036-54df-bb2f-0e80cdbb69bf",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b1024_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3052
+    },
+    {
+      "version": "1.0",
+      "id": "a9e5c784-e889-5782-b7c1-d5b4e254998b",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b1024_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 51
+    },
+    {
+      "version": "1.0",
+      "id": "7863bdd6-cca7-5e82-a486-175b00337b52",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b1024_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2051
+    },
+    {
+      "version": "1.0",
+      "id": "9e4f9449-a617-5ff3-8bac-a9e71ab6bc35",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b1024_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1051
+    },
+    {
+      "version": "1.0",
+      "id": "c6e54ec9-f10a-5c14-876c-e744310cd298",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b1024_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3051
+    },
+    {
+      "version": "1.0",
+      "id": "f5f2a974-efe3-5344-b2d9-3b60676f5f9f",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b512_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 43
+    },
+    {
+      "version": "1.0",
+      "id": "d2377745-0c43-5b1b-9192-de123ed152b3",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b512_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2043
+    },
+    {
+      "version": "1.0",
+      "id": "84596151-df35-597a-93ea-757ba06614c4",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b512_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1043
+    },
+    {
+      "version": "1.0",
+      "id": "8563b76d-9af5-5999-b540-3a5d389efa12",
+      "name": "rocke_layernorm2d_fwd_f16_N4096_b512_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3043
+    },
+    {
+      "version": "1.0",
+      "id": "841e7c71-382e-57c1-9a58-fc4e73ae3bdb",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b512_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 42
+    },
+    {
+      "version": "1.0",
+      "id": "7f7827a7-a3d2-508e-9ab0-cb45ca50994f",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b512_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2042
+    },
+    {
+      "version": "1.0",
+      "id": "1723e096-3a93-54ea-bb5a-97fd7f78a857",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b512_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1042
+    },
+    {
+      "version": "1.0",
+      "id": "ab72623f-b9b4-50e7-a14b-b3f5eb3c8a18",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b512_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3042
+    },
+    {
+      "version": "1.0",
+      "id": "3bfea1c7-f817-5ae7-91b5-735c0e76cc39",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b512_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 41
+    },
+    {
+      "version": "1.0",
+      "id": "166ad236-fec9-5832-bcd9-7224a2021b87",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b512_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2041
+    },
+    {
+      "version": "1.0",
+      "id": "38ea2d10-b704-5fbc-a5c9-9d55c5759059",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b512_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1041
+    },
+    {
+      "version": "1.0",
+      "id": "4095c6b4-5011-519c-b745-75ebab287d17",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b512_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3041
+    },
+    {
+      "version": "1.0",
+      "id": "c676417f-c4b1-5651-a87b-508541789aa9",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b256_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 33
+    },
+    {
+      "version": "1.0",
+      "id": "743990a7-42dc-52d7-8b5e-1e7b0b9ec931",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b256_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2033
+    },
+    {
+      "version": "1.0",
+      "id": "6b568ffa-6002-5fd6-806e-34bb032c3336",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b256_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1033
+    },
+    {
+      "version": "1.0",
+      "id": "24c241c1-34ef-57e8-8e29-1651a637877c",
+      "name": "rocke_layernorm2d_fwd_f16_N2048_b256_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3033
+    },
+    {
+      "version": "1.0",
+      "id": "b083a677-9f70-54cf-8ac8-79942f1875f1",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b256_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 32
+    },
+    {
+      "version": "1.0",
+      "id": "f2164168-1816-5abd-bd9b-c8a54fafc458",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b256_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2032
+    },
+    {
+      "version": "1.0",
+      "id": "f225957e-f5f4-5eb4-a49f-388092ed04db",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b256_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1032
+    },
+    {
+      "version": "1.0",
+      "id": "26674a84-3976-5970-8f2b-0a1720e57751",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b256_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3032
+    },
+    {
+      "version": "1.0",
+      "id": "4e120a32-6df8-54a6-9bc6-57e716ab38e9",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b256_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 31
+    },
+    {
+      "version": "1.0",
+      "id": "a1c8b82b-8eb4-5fe5-8679-42649caeefe4",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b256_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2031
+    },
+    {
+      "version": "1.0",
+      "id": "36a806df-9a8f-52ea-99c9-1771a269fd9b",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b256_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1031
+    },
+    {
+      "version": "1.0",
+      "id": "903dd62b-536a-5dee-8a9d-6d31de2e1027",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b256_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3031
+    },
+    {
+      "version": "1.0",
+      "id": "636a073a-1a83-5c63-b93e-c11e0200f0cc",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b128_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 23
+    },
+    {
+      "version": "1.0",
+      "id": "c7d801ae-2158-54c7-87d7-4d96071e0834",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b128_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2023
+    },
+    {
+      "version": "1.0",
+      "id": "b86b991e-1133-5a39-a25d-ef377e4e73a1",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b128_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1023
+    },
+    {
+      "version": "1.0",
+      "id": "8b04fa88-68fc-52a1-8a4c-15788beefd84",
+      "name": "rocke_layernorm2d_fwd_f16_N1024_b128_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3023
+    },
+    {
+      "version": "1.0",
+      "id": "d7327e90-0fde-5361-aa48-1d7464618cf7",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b128_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 22
+    },
+    {
+      "version": "1.0",
+      "id": "4e1cfcf4-1f32-558a-a963-fc8887cd4492",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b128_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2022
+    },
+    {
+      "version": "1.0",
+      "id": "0381a889-1878-5527-9bfd-f7e633bd10ff",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b128_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1022
+    },
+    {
+      "version": "1.0",
+      "id": "b14359db-33d4-5a12-81b8-7ad81d165fbc",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b128_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3022
+    },
+    {
+      "version": "1.0",
+      "id": "58a42974-f077-5b50-8eb0-5157c4af4840",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b128_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 21
+    },
+    {
+      "version": "1.0",
+      "id": "d70bd432-4ed8-5365-bf6b-b25dcc8718eb",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b128_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2021
+    },
+    {
+      "version": "1.0",
+      "id": "55ce04c3-3839-5e4b-b8a4-0a4a8f6151bb",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b128_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1021
+    },
+    {
+      "version": "1.0",
+      "id": "1ced46b4-afa7-5355-8f3f-2160bab61519",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b128_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3021
+    },
+    {
+      "version": "1.0",
+      "id": "bd3cdd3d-d902-573d-9cea-0cb09792ac35",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b64_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 13
+    },
+    {
+      "version": "1.0",
+      "id": "789f2ae6-0192-5212-b5c1-37109a8617b7",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b64_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2013
+    },
+    {
+      "version": "1.0",
+      "id": "97899e56-377d-5745-9d81-4e689ceb5b45",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b64_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1013
+    },
+    {
+      "version": "1.0",
+      "id": "c69d8d02-13bd-5a97-a96f-2fe45785f0e2",
+      "name": "rocke_layernorm2d_fwd_f16_N512_b64_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3013
+    },
+    {
+      "version": "1.0",
+      "id": "89d90f09-6e69-54bd-8da1-ecfbddaf4b70",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b64_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 12
+    },
+    {
+      "version": "1.0",
+      "id": "d20af07a-4bc9-55df-b14e-ea94fedbb070",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b64_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2012
+    },
+    {
+      "version": "1.0",
+      "id": "99b9153b-9a03-584f-8006-35cafc89b27f",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b64_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1012
+    },
+    {
+      "version": "1.0",
+      "id": "49b66605-5483-5416-b14f-7448d116b16a",
+      "name": "rocke_layernorm2d_fwd_f16_N256_b64_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3012
+    },
+    {
+      "version": "1.0",
+      "id": "9510cc60-a71c-5b2b-989f-d0d084bcc908",
+      "name": "rocke_layernorm2d_fwd_f16_N128_b64_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 11
+    },
+    {
+      "version": "1.0",
+      "id": "08f7eca8-de78-59f7-bf8d-c4e39c0280f5",
+      "name": "rocke_layernorm2d_fwd_f16_N128_b64_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2011
+    },
+    {
+      "version": "1.0",
+      "id": "37a95269-e714-5d1c-b856-a5e17595de32",
+      "name": "rocke_layernorm2d_fwd_f16_N128_b64_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1011
+    },
+    {
+      "version": "1.0",
+      "id": "672ffaeb-f5ca-5166-8a8c-bcef38eee572",
+      "name": "rocke_layernorm2d_fwd_f16_N128_b64_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "f16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "f16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3011
+    },
+    {
+      "version": "1.0",
+      "id": "b3cf5770-4294-5199-9603-3b88a7c5fca6",
+      "name": "rocke_layernorm2d_fwd_bf16_N8192_b1024_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 53
+    },
+    {
+      "version": "1.0",
+      "id": "060bf710-bcb4-516f-a959-e5d6483e9d81",
+      "name": "rocke_layernorm2d_fwd_bf16_N8192_b1024_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2053
+    },
+    {
+      "version": "1.0",
+      "id": "8acc8354-9875-5c83-9ad2-559b1fdf2996",
+      "name": "rocke_layernorm2d_fwd_bf16_N8192_b1024_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1053
+    },
+    {
+      "version": "1.0",
+      "id": "bd1bf751-d0f3-5fcd-9cf2-3f51ef6abc0f",
+      "name": "rocke_layernorm2d_fwd_bf16_N8192_b1024_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 8192,
+          "block_size": 1024,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3053
+    },
+    {
+      "version": "1.0",
+      "id": "18456e75-5b48-5737-8ec9-a819a3ec998d",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b1024_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 52
+    },
+    {
+      "version": "1.0",
+      "id": "069304db-867f-529a-9985-45412df704ef",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b1024_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2052
+    },
+    {
+      "version": "1.0",
+      "id": "fcf15006-eff9-5e77-93c7-62e4e02002a3",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b1024_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1052
+    },
+    {
+      "version": "1.0",
+      "id": "f73f0c6b-96d8-5908-b9a6-f6dfa54344e1",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b1024_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 1024,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3052
+    },
+    {
+      "version": "1.0",
+      "id": "81414c53-0b17-5cdc-9cb9-424f9010426b",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b1024_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 51
+    },
+    {
+      "version": "1.0",
+      "id": "471e48ba-202c-57ff-96a9-65f436fb0d63",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b1024_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2051
+    },
+    {
+      "version": "1.0",
+      "id": "ea1068e7-82e5-5091-8c8f-9e50debbf808",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b1024_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1051
+    },
+    {
+      "version": "1.0",
+      "id": "9b0409a6-931c-5cde-96a0-dbbaa555fd0b",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b1024_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 1024,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 1024,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3051
+    },
+    {
+      "version": "1.0",
+      "id": "cb2f31db-31e2-596a-9b44-7fd630a9402c",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b512_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 43
+    },
+    {
+      "version": "1.0",
+      "id": "f2c40a2f-5eac-5436-a9c3-75ca67ed3738",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b512_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2043
+    },
+    {
+      "version": "1.0",
+      "id": "e201652f-0f7a-5815-b2fe-6b294708d66d",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b512_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1043
+    },
+    {
+      "version": "1.0",
+      "id": "3a02d7c1-aa91-52be-b407-64eef51d7780",
+      "name": "rocke_layernorm2d_fwd_bf16_N4096_b512_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 4096,
+          "block_size": 512,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3043
+    },
+    {
+      "version": "1.0",
+      "id": "75b0f79d-0107-5677-a0ed-7b6a24f2db28",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b512_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 42
+    },
+    {
+      "version": "1.0",
+      "id": "bb783059-de48-53ff-9ea7-b338c4e2dbce",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b512_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2042
+    },
+    {
+      "version": "1.0",
+      "id": "42d393e1-9e06-591e-9908-5150828d289e",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b512_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1042
+    },
+    {
+      "version": "1.0",
+      "id": "894e8d04-b5b4-5b31-a71f-5d4f7f3218c8",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b512_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 512,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3042
+    },
+    {
+      "version": "1.0",
+      "id": "15ae8b97-dc50-582a-b952-995c29469759",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b512_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 41
+    },
+    {
+      "version": "1.0",
+      "id": "9ab68c6d-5815-5dcc-85e9-3271e7bb945c",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b512_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2041
+    },
+    {
+      "version": "1.0",
+      "id": "77f437b9-f4fc-5caa-a782-5abd86b922b7",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b512_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1041
+    },
+    {
+      "version": "1.0",
+      "id": "a4421016-adec-59e7-8500-314e3613c3ee",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b512_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 512,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 512,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3041
+    },
+    {
+      "version": "1.0",
+      "id": "4e5c60e1-12e7-54fc-af31-a708144f93b1",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b256_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 33
+    },
+    {
+      "version": "1.0",
+      "id": "837b18c0-598a-5948-aa2c-fe0531968e75",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b256_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2033
+    },
+    {
+      "version": "1.0",
+      "id": "136c2fb2-d9ea-5e91-8e24-54af133a7422",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b256_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1033
+    },
+    {
+      "version": "1.0",
+      "id": "c580058a-7897-52a3-b01a-da5f70dad864",
+      "name": "rocke_layernorm2d_fwd_bf16_N2048_b256_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 2048,
+          "block_size": 256,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3033
+    },
+    {
+      "version": "1.0",
+      "id": "0133e938-4b09-5585-90d5-2f46382d8f09",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b256_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 32
+    },
+    {
+      "version": "1.0",
+      "id": "ea58bdc9-0596-5b52-b331-39b53826193b",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b256_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2032
+    },
+    {
+      "version": "1.0",
+      "id": "2f15d76f-31e8-5280-9cee-5bf5db5b99cf",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b256_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1032
+    },
+    {
+      "version": "1.0",
+      "id": "bf71a3b3-2ae2-5c0a-aa34-a51618531360",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b256_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 256,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3032
+    },
+    {
+      "version": "1.0",
+      "id": "5545c7c7-3a0a-5b59-9aba-ef6f45f447e9",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b256_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 31
+    },
+    {
+      "version": "1.0",
+      "id": "62a46fa9-78e0-5515-9143-081702c1a48b",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b256_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2031
+    },
+    {
+      "version": "1.0",
+      "id": "dfcabeee-1166-5b5f-9708-2ef6c9279acd",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b256_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1031
+    },
+    {
+      "version": "1.0",
+      "id": "d6d7cca9-fb68-5ac0-84f7-4142a73f76b3",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b256_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 256,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 256,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3031
+    },
+    {
+      "version": "1.0",
+      "id": "6ff3a669-2762-50ac-bb78-7bf51d92b60c",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b128_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 23
+    },
+    {
+      "version": "1.0",
+      "id": "8423264e-9313-5328-82dc-04a32950318d",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b128_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2023
+    },
+    {
+      "version": "1.0",
+      "id": "d46e35de-12d9-59a8-afbc-ce7677d2a1b4",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b128_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1023
+    },
+    {
+      "version": "1.0",
+      "id": "39d45750-bbaf-5793-ba97-3366755fadcb",
+      "name": "rocke_layernorm2d_fwd_bf16_N1024_b128_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 1024,
+          "block_size": 128,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3023
+    },
+    {
+      "version": "1.0",
+      "id": "8d128d74-ceda-5fe2-8de0-544ee3305206",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b128_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 22
+    },
+    {
+      "version": "1.0",
+      "id": "85ac8580-f6ab-55fb-87af-ff1f9b62f042",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b128_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2022
+    },
+    {
+      "version": "1.0",
+      "id": "b91ac7bf-9208-5699-89d5-909753bb07a4",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b128_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1022
+    },
+    {
+      "version": "1.0",
+      "id": "f96fdeae-401f-58d2-8305-ca425466dad9",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b128_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 128,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3022
+    },
+    {
+      "version": "1.0",
+      "id": "add922d3-beac-5996-ae4c-657d7c59a567",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b128_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 21
+    },
+    {
+      "version": "1.0",
+      "id": "45317722-6b9f-5172-898d-5c8f80c1b145",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b128_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2021
+    },
+    {
+      "version": "1.0",
+      "id": "296cf575-c63e-5ac1-8554-f61b94b9dfbb",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b128_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1021
+    },
+    {
+      "version": "1.0",
+      "id": "4bdb4bbd-e0b7-5168-b847-0ca18610fb28",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b128_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 128,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 128,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3021
+    },
+    {
+      "version": "1.0",
+      "id": "d6f19b58-12e1-5669-ac24-b9d2ab1db4a0",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b64_v8_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 13
+    },
+    {
+      "version": "1.0",
+      "id": "298dd656-2e68-5a8b-9e38-c12dd784743b",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b64_v8_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2013
+    },
+    {
+      "version": "1.0",
+      "id": "16acba65-7126-5cc5-bc1f-b5a9d0636fa2",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b64_v8_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1013
+    },
+    {
+      "version": "1.0",
+      "id": "8fc44669-988d-57ac-8ebd-982adf2b1b2c",
+      "name": "rocke_layernorm2d_fwd_bf16_N512_b64_v8_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 512,
+          "block_size": 64,
+          "vec": 8,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 8,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3013
+    },
+    {
+      "version": "1.0",
+      "id": "76bea5d9-a7dc-5d8b-a3ab-cf48c556a73d",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b64_v4_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 12
+    },
+    {
+      "version": "1.0",
+      "id": "a4e08d2c-5c3c-5045-b500-ed8168e2eae0",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b64_v4_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2012
+    },
+    {
+      "version": "1.0",
+      "id": "66d808cb-8e61-599a-8d5d-ab8bcbc3e9e7",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b64_v4_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1012
+    },
+    {
+      "version": "1.0",
+      "id": "189eb8ba-c8a2-5f4d-aa22-8c9bb9c15131",
+      "name": "rocke_layernorm2d_fwd_bf16_N256_b64_v4_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 256,
+          "block_size": 64,
+          "vec": 4,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 4,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3012
+    },
+    {
+      "version": "1.0",
+      "id": "f140c11c-99fe-5dbc-9773-2c3b1d4ea80e",
+      "name": "rocke_layernorm2d_fwd_bf16_N128_b64_v2_dyn",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 0
+      },
+      "priority": 11
+    },
+    {
+      "version": "1.0",
+      "id": "f99b5945-9c64-5351-8f23-d75946750df3",
+      "name": "rocke_layernorm2d_fwd_bf16_N128_b64_v2_dyn_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": false,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 0,
+        "cheap_reduce": 1
+      },
+      "priority": 2011
+    },
+    {
+      "version": "1.0",
+      "id": "d27b2654-50fd-53d0-aed8-7b27f5656c6f",
+      "name": "rocke_layernorm2d_fwd_bf16_N128_b64_v2_dyn_fr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": false
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 0
+      },
+      "priority": 1011
+    },
+    {
+      "version": "1.0",
+      "id": "86b3c577-36e5-50af-859c-6a108821d95f",
+      "name": "rocke_layernorm2d_fwd_bf16_N128_b64_v2_dyn_fr_cr",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "rocke/instances/common/layernorm2d.py",
+        "builder": "build_rocke_layernorm_fwd_inference",
+        "spec": {
+          "n_per_block": 128,
+          "block_size": 64,
+          "vec": 2,
+          "dtype": "bf16",
+          "wave_size": 64,
+          "dynamic": true,
+          "fast_reduce": true,
+          "cheap_reduce": true
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "block_threads": 64,
+        "vec": 2,
+        "fast_reduce": 1,
+        "cheap_reduce": 1
+      },
+      "priority": 3011
+    }
+  ],
+  "arch": [
+    "gfx950"
+  ]
+}

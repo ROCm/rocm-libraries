@@ -464,6 +464,19 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
     return b.kernel
 
 
+def build_rocke_layernorm_fwd_inference(spec: LayerNorm2DSpec, *, arch: str = "gfx950") -> KernelDef:
+    """``(spec, *, arch)`` wrapper around :func:`build_layernorm2d` for
+    ``descriptor-packaging/python/hkp_pack/rocke_compile.py``, which requires
+    every KDP-referenced builder to take the spec positionally and the arch
+    as a keyword (``_require_spec_arch_signature``). ``arch`` is unused: a
+    dynamic layernorm2d kernel declares every arch in ``spec.wave_size``
+    alone and has no arch-specific lowering, matching
+    ``dispatch.families.norm._build``'s identical disregard of its own
+    ``_arch`` parameter.
+    """
+    return build_layernorm2d(spec)
+
+
 def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
     """AOT-generic LayerNorm2D: one compiled binary serves any runtime row
     width ``cols`` (the real ``N`` kernarg), up to ``spec.n_per_block``'s
