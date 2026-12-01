@@ -143,7 +143,8 @@ namespace partitioned_gemm_test
         std::optional<std::string> previous;
     };
 
-    // The architecture of the current device, without its feature flags.
+    // The base architecture of the current device: without its target features
+    // (gfx950:sramecc+:xnack-) or its stepping (gfx1250-strict), as PartitionedGemm compares it.
     inline std::string currentArch()
     {
         hipDeviceProp_t props;
@@ -151,9 +152,11 @@ namespace partitioned_gemm_test
         if(hipGetDevice(&device) != hipSuccess
            || hipGetDeviceProperties(&props, device) != hipSuccess)
             return {};
-        return std::string(props.gcnArchName, std::strcspn(props.gcnArchName, ":"));
+        const std::string name(props.gcnArchName, std::strcspn(props.gcnArchName, ":"));
+        return name.substr(0, name.find('-'));
     }
 
+    // Either stepping, gfx1250 or gfx1250-strict.
     inline bool isGfx1250()
     {
         return currentArch() == "gfx1250";
