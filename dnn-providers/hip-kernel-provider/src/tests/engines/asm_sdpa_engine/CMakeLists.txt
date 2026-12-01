@@ -8,6 +8,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/TestAsmKernelPath.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/TestAsmKpackArchive.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/TestAsmKpackLoading.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/AsmSdpaFwdLaunchLimitRows.cpp
 )
 
 # Paths to the kpack archives for real loading tests: the build-tree copies, and the
@@ -51,7 +52,6 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/TestSdpaModuleCache.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/TestSdpaFwdCase.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/AsmSdpaConfigHelpers.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/AsmSdpaFwdLaunchLimitRows.cpp
 )
 
 # ============================================================================
