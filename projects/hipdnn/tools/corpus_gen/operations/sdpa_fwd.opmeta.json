@@ -2761,6 +2761,7 @@
         160,
         192,
         256,
+        512,
         576
       ]
     }
@@ -2771,6 +2772,6 @@
     "exploration": 0.2
   },
   "// archetypes": "Recorded transformer configurations (RFC 0019.13 \u00a712.3). Decode and prefill are the same operation and different problems -- seqlen_q of 1 against a long cache is memory bound, and a square prefill is compute bound -- so each is anchored separately rather than left to a range over seqlen_q.",
-  "// neighbourhood": "head_dim moves among the widths shipped models use rather than scaling, since an interpolated 100 or 144 is not a configuration anyone ships; 576 is absorbed MLA's Q and K, which the constraints keep to value_head_dim mla. seqlen_k mirrors seqlen_q at ratios >= 1, the relation of decoder attention (prefill and append); more queries than keys comes from exploration and the cross attention archetype.",
+  "// neighbourhood": "head_dim moves among the widths shipped models use rather than scaling, since an interpolated 100 or 144 is not a configuration anyone ships; 512 is the shared-KV width (Q, K and V alike), and 576 is absorbed MLA's Q and K, which the constraints keep to value_head_dim mla. seqlen_k mirrors seqlen_q at ratios >= 1, the relation of decoder attention (prefill and append); more queries than keys comes from exploration and the cross attention archetype.",
   "// mixture": "Same shares as conv_fwd; see the note there."
 }
