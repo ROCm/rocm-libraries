@@ -333,23 +333,23 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
     set(MIOPENPROVIDER_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_external.yaml")
     set(MIOPENPROVIDER_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_integration.yaml")
     set(MIOPENPROVIDER_CTEST_INSTALL_FILE "")
-    set(MIOPENPROVIDER_YAML_CATEGORIZATION_ENABLED FALSE)
-    if(EXISTS "${MIOPENPROVIDER_GTEST_CATEGORIES_YAML}"
-       AND EXISTS "${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
-       AND EXISTS "${MIOPENPROVIDER_INTEGRATION_CATEGORIES_YAML}"
-       AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
-        include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
-        set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}")
-        set(DNN_PROVIDER_TEST_CATEGORY_YAMLS
-            "${MIOPENPROVIDER_GTEST_CATEGORIES_YAML}"
-            "${MIOPENPROVIDER_INTEGRATION_CATEGORIES_YAML}"
-            "${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
-        )
-        set(MIOPENPROVIDER_YAML_CATEGORIZATION_ENABLED TRUE)
-        message(STATUS "miopen-provider: YAML-based CTest categorization enabled")
-    else()
-        message(STATUS "miopen-provider: shared/ctest or test category YAML not found, using legacy CTest labels")
-    endif()
+    foreach(_required_file "${MIOPENPROVIDER_GTEST_CATEGORIES_YAML}"
+                           "${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
+                           "${MIOPENPROVIDER_INTEGRATION_CATEGORIES_YAML}"
+                           "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
+        if(NOT EXISTS "${_required_file}")
+            message(FATAL_ERROR "miopen-provider: required test category file not found: "
+                                "${_required_file}")
+        endif()
+    endforeach()
+    include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
+    set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}")
+    set(DNN_PROVIDER_TEST_CATEGORY_YAMLS
+        "${MIOPENPROVIDER_GTEST_CATEGORIES_YAML}"
+        "${MIOPENPROVIDER_INTEGRATION_CATEGORIES_YAML}"
+        "${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
+    )
+    set(MIOPENPROVIDER_YAML_CATEGORIZATION_ENABLED TRUE)
 
     add_subdirectory(tests)
     add_subdirectory(integration_tests)
@@ -600,19 +600,12 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
         endif()
     endif()
 
-    # Install the ctest files. When YAML-based categorization is active, install the
-    # generated install_CTestTestfile.cmake to bin/miopen_plugin/ so TheRock CI's
+    # Install the generated install_CTestTestfile.cmake to bin/miopen_plugin/ so TheRock CI's
     # test_runner.py can drive `ctest -L quick` (etc.) from the artifact's install tree.
-    # Otherwise, fall back to the project's own install_provider_ctest_files() which
-    # emits an unlabeled CTestTestfile.cmake.
-    if(MIOPENPROVIDER_CTEST_INSTALL_FILE)
-        install(FILES "${MIOPENPROVIDER_CTEST_INSTALL_FILE}"
-                DESTINATION "${CMAKE_INSTALL_BINDIR}/miopen_plugin"
-                RENAME "CTestTestfile.cmake"
-        )
-    else()
-        install_provider_ctest_files("miopen_plugin")
-    endif()
+    install(FILES "${MIOPENPROVIDER_CTEST_INSTALL_FILE}"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/miopen_plugin"
+            RENAME "CTestTestfile.cmake"
+    )
 endif()
 
 install(TARGETS miopen_plugin EXPORT miopen-plugin

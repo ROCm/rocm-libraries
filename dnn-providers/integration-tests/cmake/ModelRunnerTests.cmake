@@ -35,14 +35,27 @@ function(hipdnn_model_runner_stage_models models_source_dir)
         COMMENT "Staging model runner model files")
 endfunction()
 
-# Cumulative tier labels: a tier carries its own label and the labels of every tier above it.
-function(_hipdnn_model_runner_tier_labels tier out_var)
-    set(_tiers quick standard comprehensive full)
-    list(FIND _tiers "${tier}" _index)
-    if(_index LESS 0)
-        message(FATAL_ERROR "hipdnn_add_model_runner_test: unknown TIER '${tier}'")
+# Gives <test_name> the tier labels from test_categories_model_runner.yaml, then <labels>, and
+# SKIP_RETURN_CODE 77. Returns the resulting label list in <out_var>. The source tree keeps the
+# YAML in the parent directory of this file. The install tree keeps it next to this file.
+function(_hipdnn_model_runner_label_test test_name labels out_var)
+    if(NOT COMMAND apply_ctest_category_labels OR NOT Python3_FOUND)
+        message(FATAL_ERROR "hipdnn_add_model_runner_test: the tier labels need Python3 and "
+                            "shared/ctest/TestCategories.cmake in this directory scope.")
     endif()
-    list(SUBLIST _tiers ${_index} -1 _labels)
+    set(_yaml "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/test_categories_model_runner.yaml")
+    if(NOT EXISTS "${_yaml}")
+        get_filename_component(_yaml
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../test_categories_model_runner.yaml" ABSOLUTE)
+    endif()
+    if(NOT EXISTS "${_yaml}")
+        message(FATAL_ERROR "hipdnn_add_model_runner_test: test_categories_model_runner.yaml not "
+                            "found next to or above ${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    endif()
+    apply_ctest_category_labels("${_yaml}" EXPLICIT_TESTS ${test_name})
+    set_property(TEST ${test_name} APPEND PROPERTY LABELS ${labels})
+    set_tests_properties(${test_name} PROPERTIES SKIP_RETURN_CODE 77)
+    get_property(_labels TEST ${test_name} PROPERTY LABELS)
     set(${out_var} "${_labels}" PARENT_SCOPE)
 endfunction()
 
@@ -70,18 +83,19 @@ endfunction()
 # Adds a CTest that runs `--op <op> --tier <tier> --increment --generator <generator>` (default
 # generator: plan). Without ENGINE the test lists the cases (--list). With ENGINE the test runs
 # the cases against the engine. PLUGIN_TARGET gives --test-article, TEST_CONFIG gives
-# --test-config, and EXTRA_ARGS follow them. The labels are the cumulative tier labels,
-# model_runner, <op> and, with ENGINE, the engine name with each character outside
-# [A-Za-z0-9_.-] changed to '_'. The install-tree entry goes to bin/<INSTALL_SUBDIR>/ (default
-# hipdnn_integration_tests_ctest). The TOML is installed next to it, or to CONFIG_INSTALL_DIR
-# (relative to the install prefix) when given.
+# --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml gives the tier
+# labels. The other labels are model_runner, <op> and, with ENGINE, the engine name with each
+# character outside [A-Za-z0-9_.-] changed to '_'. The install-tree entry has the same labels.
+# It goes to bin/<INSTALL_SUBDIR>/ (default hipdnn_integration_tests_ctest). The TOML is
+# installed next to it, or to CONFIG_INSTALL_DIR (relative to the install prefix) when given.
 # ~~~
 function(hipdnn_add_model_runner_test)
     cmake_parse_arguments(ARG ""
         "OP;TIER;GENERATOR;ENGINE;PLUGIN_TARGET;TEST_CONFIG;INSTALL_SUBDIR;CONFIG_INSTALL_DIR"
         "EXTRA_ARGS" ${ARGN})
-    if(NOT ARG_OP OR NOT ARG_TIER)
-        message(FATAL_ERROR "hipdnn_add_model_runner_test: OP and TIER are required")
+    if(NOT ARG_OP OR NOT ARG_TIER MATCHES "^(quick|standard|comprehensive|full)$")
+        message(FATAL_ERROR "hipdnn_add_model_runner_test: OP and TIER (quick, standard, "
+                            "comprehensive or full) are required")
     endif()
     if(NOT ARG_GENERATOR)
         set(ARG_GENERATOR plan)
@@ -90,8 +104,7 @@ function(hipdnn_add_model_runner_test)
         set(ARG_INSTALL_SUBDIR "${HIPDNN_MODEL_RUNNER_INSTALL_SUBDIR}")
     endif()
 
-    _hipdnn_model_runner_tier_labels(${ARG_TIER} _labels)
-    list(APPEND _labels model_runner ${ARG_OP})
+    set(_labels model_runner ${ARG_OP})
     string(REGEX REPLACE "^_" "" _op_name "${ARG_OP}")
 
     set(_args --op ${ARG_OP} --tier ${ARG_TIER} --increment --generator ${ARG_GENERATOR})
@@ -133,7 +146,7 @@ function(hipdnn_add_model_runner_test)
     endif()
 
     add_test(NAME ${_test_name} COMMAND hipdnn_model_runner_tests ${_args})
-    set_tests_properties(${_test_name} PROPERTIES LABELS "${_labels}" SKIP_RETURN_CODE 77)
+    _hipdnn_model_runner_label_test(${_test_name} "${_labels}" _labels)
 
     _hipdnn_model_runner_stage_install("${_test_name}" "${_install_bin}" "${_install_args}"
         "${_labels}" "${ARG_INSTALL_SUBDIR}")

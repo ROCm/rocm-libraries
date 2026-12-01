@@ -597,17 +597,13 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # The TOML goes to the reservation as well as TEST_CONFIG; hkp_reserve_census_shard()
     # says why.
     #
-    # Both YAML modes. Each gets a common entrypoint further down -- the categorized file,
-    # or the one install_provider_ctest_files() writes -- and the discovery stub is
-    # appended to whichever it is, so a sharded entry is reachable either way. Both
-    # keywords move together: the staging key alone would divert the uncategorized
-    # fallback out of the drain that serves that path.
+    # The discovery stub is appended to the common entrypoint further down, so a sharded
+    # entry is reachable from it.
     #
     # GTEST_FILTER, ENVIRONMENT and ENVIRONMENT_MODIFICATION belong in the call rather than
-    # in _category_args: that list is populated only under YAML categorization, so anything
-    # folded into it is absent from a legacy-label build, which then enumerates the whole
-    # bundle tree pinned to this engine and runs without TEST_ENVIRONMENT (ASAN symbolizer,
-    # HSA_XNACK).
+    # in _category_args: that list is empty for an engine without a category YAML. Without
+    # them, such an engine enumerates the whole bundle tree pinned to it and runs without
+    # TEST_ENVIRONMENT (ASAN symbolizer, HSA_XNACK).
     #
     # Of these engines only the ones in _graph_capture_attention_engines report
     # SUPPORTS_GRAPH_CAPTURE, so only they get a graph-capture lane.
@@ -880,10 +876,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # anything here is by definition late. Nothing is today, every gfx950 and gfx942
     # registration routing to its own architecture's shard, but an external target
     # registered below that first drain would otherwise never reach the install tree.
-    #
-    # Only the YAML path needs it. Without categorization there is no common file to
-    # append to and install_provider_ctest_files() below does its own drain, which
-    # already runs after every registration.
     if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED AND HIPKERNELPROVIDER_CTEST_INSTALL_FILE)
         get_property(_late_external_staging GLOBAL
             PROPERTY "EXTERNAL_TEST_INSTALL_STAGING_hip_kernel_provider"
@@ -917,37 +909,19 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         endif()
     endif()
 
-    # Install the ctest files. When YAML-based categorization is active, install the
-    # generated install_CTestTestfile.cmake to bin/hip_kernel_provider/ so TheRock CI's
-    # test_runner.py can drive `ctest -L quick` (etc.) from the artifact's install tree.
-    # Otherwise, fall back to the project's own install_provider_ctest_files() which
-    # emits an unlabeled CTestTestfile.cmake.
-    #
-    # Either way the result is the common entrypoint the census discovery stub is
-    # appended to.
-    if(HIPKERNELPROVIDER_CTEST_INSTALL_FILE)
-        install(FILES "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
-                DESTINATION "${CMAKE_INSTALL_BINDIR}/hip_kernel_provider"
-                RENAME "CTestTestfile.cmake"
-        )
-        set(_hkp_common_ctest "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}")
-    else()
-        install_provider_ctest_files("hip_kernel_provider")
-        # The name that function writes in its caller's binary directory. Both modes
-        # ship their entrypoint with install(FILES), which copies at install time rather
-        # than at configure time, so appending below still reaches the artifact.
-        set(_hkp_common_ctest "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake.install")
-    endif()
+    # Install the generated install_CTestTestfile.cmake to bin/hip_kernel_provider/ so
+    # TheRock CI's test_runner.py can drive `ctest -L quick` (etc.) from the artifact's
+    # install tree. It is the common entrypoint the census discovery stub is appended to.
+    # install(FILES) copies at install time, so the append below still reaches the artifact.
+    install(FILES "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/hip_kernel_provider"
+            RENAME "CTestTestfile.cmake"
+    )
 
-    # Materialise the installed census now that every registration has run and the
-    # common entrypoint exists.
-    #
-    # Placed after the install block, not before it, because the non-categorized
-    # entrypoint does not exist until install_provider_ctest_files() writes it -- and
-    # that function truncates, so a stub appended earlier would be lost.
+    # Materialise the installed census now that every registration has run.
     if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         hkp_finalize_census_install(
-            COMMON_TEST_FILE   "${_hkp_common_ctest}"
+            COMMON_TEST_FILE   "${HIPKERNELPROVIDER_CTEST_INSTALL_FILE}"
             BINDIR             "${CMAKE_INSTALL_BINDIR}"
             PLUGIN_ENGINE_DIR  "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}"
         )

@@ -1,0 +1,27 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# hipdnn_model_runner_tests CTest categories.
+#
+# hipdnn_add_model_runner_test() (cmake/ModelRunnerTests.cmake) labels each runner CTest from
+# this file. It applies the file to the build-tree test and copies the result to the
+# install-tree entry. A runner test name ends in its tier. Each test runs one tier increment.
+# The shared parser gives a tier the labels of every tier above it. For example, a quick test
+# gets quick, standard, comprehensive and full.
+test_categories:
+  quick:
+    description: "Model runner quick increments"
+    test_patterns:
+      - "hipdnn_model_runner_.+_quick"
+  standard:
+    description: "Model runner standard increments"
+    test_patterns:
+      - "hipdnn_model_runner_.+_standard"
+  comprehensive:
+    description: "Model runner comprehensive increments"
+    test_patterns:
+      - "hipdnn_model_runner_.+_comprehensive"
+  full:
+    description: "Model runner full increments"
+    test_patterns:
+      - "hipdnn_model_runner_.+_full"
