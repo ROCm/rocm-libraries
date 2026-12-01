@@ -3,8 +3,9 @@
 
 """A torch-free device buffer for the attention launch helpers.
 
-``run_unified_attention_torch`` and ``KernelLauncher`` read only a few tensor
-attributes (``shape``, ``stride``, ``data_ptr``, ``device``), so a
+The attention launch helpers read only a few tensor attributes (``shape``,
+``stride``, ``data_ptr``, ``device``, and for LSE ``dtype``, ``is_cuda``,
+``is_contiguous``, ``numel``, ``element_size``), so a
 ``rocke.runtime`` device copy of a numpy array can stand in for a torch tensor.
 This lets numeric tests run in GPU lanes that have no torch.
 """
@@ -34,8 +35,24 @@ class DeviceArray:
         self.write(self._host)
         self.shape = self._host.shape if shape is None else shape
 
-    def stride(self, dim):
-        return self._host.strides[dim] // self._host.itemsize
+    is_cuda = True
+
+    def stride(self, dim=None):
+        strides = tuple(s // self._host.itemsize for s in self._host.strides)
+        return strides if dim is None else strides[dim]
+
+    @property
+    def dtype(self):
+        return self._host.dtype
+
+    def is_contiguous(self):
+        return tuple(self.shape) == self._host.shape
+
+    def numel(self):
+        return int(np.prod(self.shape))
+
+    def element_size(self):
+        return self._host.itemsize
 
     def data_ptr(self):
         return self._mem.ptr()
