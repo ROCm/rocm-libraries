@@ -127,9 +127,8 @@ if ! bash "${SCRIPT_DIR}/smart_build_ci.sh"; then
     echo ""
     echo "Regenerating dependency map..."
     if [ ! -f "compile_commands.json" ] || [ ! -f "build.ninja" ]; then
-        echo "Warning: compile_commands.json or build.ninja not found - falling back to full test suite"
-        CTEST_PARALLEL_LEVEL=4 ctest --output-on-failure
-        exit 0
+echo "Error: compile_commands.json or build.ninja not found; cannot select PR-affected tests" >&2
+        exit 1
     fi
 
     python3 "${SCRIPT_DIR}/main.py" cmake-parse \
