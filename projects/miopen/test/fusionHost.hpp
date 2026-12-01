@@ -656,6 +656,7 @@ void batchNormPerActHostBwdTrain(const tensor<XDataType>& x_input,
                                  const tensor<ScaleDataType>& scale,
                                  tensor<RefDataType>& dscale,
                                  tensor<RefDataType>& dbias,
+                                 double epsilon,
                                  const tensor<AccDataType>& savedMean,
                                  const tensor<AccDataType>& savedInvVar)
 {
@@ -707,7 +708,7 @@ void batchNormPerActHostBwdTrain(const tensor<XDataType>& x_input,
                     variance_accum += (-mean_accum * mean_accum);
 
                     mean       = mean_accum;
-                    elemInvVar = 1.0 / sqrt(variance_accum);
+                    elemInvVar = 1.0 / sqrt(variance_accum + epsilon);
                 }
 
                 for(int bidx = 0; bidx < n_batch; bidx++)
