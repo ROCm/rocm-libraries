@@ -443,14 +443,19 @@ parity runs on the matching device and is not implied by the ✅ here.
     (admitted only for tensors of at least 8,000,000 bytes with a per-channel
     split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32`, except flat
     inference and NHWC (`f16` / `bf16`). All per-channel parameters
-    and statistics are `f32` (ABI `hipkg-batchnorm2d/v2`). Training updates
+    and statistics are `f32` (ABI `hipkg-batchnorm2d/v3`). Training updates
     the running variance with the unbiased variance (every kind); the
     running-statistics update (null `RunningMeanOut` skips it) and the saved
     mean / inverse standard deviation (null `SavedMean` skips them) are
     optional at run time, and the running In / Out buffers may alias.
     Inference takes `stat_form` (`var_eps`: variance and `eps`; `inv_var`:
     inverse standard deviation). A tensor of `N*C*H*W >= 2**31` elements is
-    refused (documented limit). Byte-identity-verified in both engines
+    refused (documented limit). Backward runs without
+    saved statistics too (either saved tensor absent: both recomputed from `x`
+    with a caller-supplied `eps`): an extra statistics pass, the training twin of
+    the backward candidate launched with a null `Y`, writes `f32` mean / inverse
+    standard deviation into a caller workspace for every backward kind
+    (`bwd_recompute_plan` gives launches and workspace). Byte-identity-verified in both engines
     (`batchnorm2d_{flat,dyn_split,bwd,nhwc,mcw,ro}_emit.py`/`.c` and the
     extended `batchnorm2d_emit.py`/`.c`, all 4 LLVM flavors) and
     GPU-numeric-verified against an fp64 numpy reference without torch

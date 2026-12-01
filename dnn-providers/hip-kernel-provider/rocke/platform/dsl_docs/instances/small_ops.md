@@ -690,7 +690,7 @@ are always `f32`, the MIOpen / hipDNN contract. A tensor of `N*C*H*W >= 2**31`
 elements is refused by every kind (flat `i32` element indexes); this is a documented
 limit, not a gap.
 
-ABI of the forward kinds (`hipkg-batchnorm2d/v2`). Training: `X, Gamma, Beta, Y,
+ABI of the forward kinds (`hipkg-batchnorm2d/v3`). Training: `X, Gamma, Beta, Y,
 RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut, SavedMean, SavedInvStd,
 N, C, H, W, eps, momentum` (the multi-launch kinds add their workspace / geometry).
 The In and Out running buffers may alias (every channel is read, then written, by the
@@ -728,6 +728,26 @@ dx     = scale * invstd / M * (M * dy - dbias - xhat * dscale)
 ```
 
 Both reductions are plain sums, so the partials of any split merge by addition.
+
+**Backward without saved statistics.** The backward kernels always read `f32`
+`Mean` / `InvStd`. When either saved tensor is absent, both are recomputed from `x`:
+a statistics pass runs in front of the backward launch(es) and writes
+`mean` and `invstd = rsqrt(var + eps)` (biased variance, caller-supplied `eps`,
+default `1e-5`) into a workspace the backward kernels then read. The pass is the
+training twin of the backward candidate (same block / vec / tile geometry and the same
+launch plan) launched with a null `Y`, null running statistics and `SavedMean` /
+`SavedInvStd` pointing into the workspace; the training kernels that serve as twins
+(one-block dynamic, dynamic split, NHWC, multi-channel-per-wave, read-once) skip their
+write pass when `Y` is null (ABI `v3`; `Gamma` / `Beta` are still loaded and must be
+valid pointers). `bwd_recompute_plan` returns the extra launches and the workspace:
+`bwd_stats_floats(C)` words (`Mean` then `InvStd`) followed by the split partials both
+phases share (the larger of the training and backward partials); read-once kinds need
+two zeroed barrier regions (`sync_ints`). Launch count is that of the backward
+candidate plus that of its twin (single launch 2, split 4, NHWC split 4, multi-channel
+2, read-once 2). `BatchNormRequest(backward=True, saved=False, eps=...)` selects this
+path; the backward candidate lists and plans are the same as with saved statistics.
+`norm_split_launch.bwd_recompute_run` composes the passes for the benchmark and the
+validators.
 
 - **Flat inference.** A pure elementwise stream over the whole tensor (grid sized
   from the element count), `unroll` vectors per thread. `aligned=True` needs
