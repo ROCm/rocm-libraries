@@ -61,7 +61,7 @@ SOURCE_TREE_FILE = min(
     == {(SOURCE_TREE.name, False, "")}
 )
 GFX950_FILE = "platform/tests/instances/test_gfx950_mxfp4_numeric.py"
-QUARANTINED_TEST = "platform/tests/portable_ir/test_portable_ir.py"
+QUARANTINED_TEST = "library/tests/test_conv_dgrad_correctness.py"
 # A source test file that no registry entry names.
 UNREGISTERED_FILE = "platform/tests/analysis/test_kernel_arguments.py"
 
@@ -348,9 +348,10 @@ def test_a_quarantined_test_is_accounted_for(tmp_path):
             QUARANTINED_TEST: """
 import pytest
 
-@pytest.mark.skip(reason="quarantined: AICK-2863")
-def test_record_coverage():
-    pass
+class TestConvDgradCorrectnessFullSample:
+    @pytest.mark.skip(reason="quarantined: LCOMPILER-3317")
+    def test_fp16_depthwise_stride2(self):
+        pass
 """,
         },
     )
