@@ -338,7 +338,7 @@ inline std::vector<std::string> failures(const hipdnn_plugin_sdk::ingestor::Desc
     const auto buffer = buildStampedCumulativeLengthForwardGraph();
     const GraphWrapper graph(buffer.GetBufferPointer(), buffer.GetSize());
     const auto expectMatcherDecline = [&](const char* path, const auto& ask) {
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
         if(ask() || recorder.hasLogContaining(HIPDNN_SEV_INFO, SCHEMA_GATE_LOG)
            || !recorder.hasLogContaining(HIPDNN_SEV_INFO, GRAPH_MATCH_DECLINE_LOG))
