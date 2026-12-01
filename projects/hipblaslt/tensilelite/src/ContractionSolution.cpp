@@ -7869,7 +7869,9 @@ namespace TensileLite
             = prefixEntries < StreamKFlagElements ? StreamKFlagElements - prefixEntries : 0;
         in.workspaceBytes   = problem.workspaceSize();
         in.partialTileBytes = partialTileSize(1);
-        if(in.allowSplit && pAMDGPU != nullptr)
+        // Without a hip AMDGPU there is no origami input for the static grid,
+        // so every tile stays whole.
+        if(in.allowSplit && dynamic_cast<hip::HipAMDGPU const*>(&hardware) != nullptr)
         {
             // Static StreamK's tree-reduction grid, through the fallbacks that
             // keep its tiles whole: the tree-fixup bounds (getPersistentGridImpl())
