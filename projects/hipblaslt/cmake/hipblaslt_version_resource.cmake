@@ -11,7 +11,7 @@ include_guard(GLOBAL)
 #
 #   hipblaslt_add_version_resource(<target> <file-description>)
 
-include("${ROCM_LIBRARIES_ROOT}/cmake/modules/rocm_libraries_version_resource.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/modules/rocm_libraries_version_resource.cmake")
 
 if(WIN32)
     set(HIPBLASLT_VERSION_RESOURCE_COMMIT "unknown")
