@@ -1155,9 +1155,11 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
                 for k in sorted(lib.solutions, key=lambda idx: lib.solutions[idx].srcName)
             }
             ordered.extend(lib.solutions.values())
-    # Stock solutions take the indices a stock-only build gives them;
-    # BespokeNarrowing solutions follow in the same order (stable sort), so
-    # adding them never moves an index hipBLASLt users may have pinned.
+    # Stock (tuned, non-fallback) solutions take the indices a stock-only
+    # build gives them; BespokeNarrowing solutions follow in the same order
+    # (stable sort), so adding them never moves an index hipBLASLt users may
+    # have pinned. Fallback-architecture solutions are merged afterwards (see
+    # below) and are numbered after all of these, not interleaved here.
     for solnReIndex, sol in enumerate(sorted(ordered, key=lambda s: s.bespokeNarrowing)):
         sol.index = solnReIndex
 
