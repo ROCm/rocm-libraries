@@ -182,8 +182,8 @@ hipblasLtExperimentalGetFeatureRevision()
 Experimental feature PARTITIONED_GEMM
 -------------------------------------
 
-``PartitionedGemm`` is supported on gfx1250 and gfx950 devices; revision 1 supported gfx1250
-only. On any other architecture ``setProblem`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.
+``PartitionedGemm`` is supported on gfx1250 devices only. On any other architecture
+``setProblem`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.
 
 ``hipblaslt_experimental::PartitionedGemm`` (C++ only) runs one GEMM as slices on the devices of a
 partitioned GPU, for example the two partitions of a DPX card, where each partition is a separate

@@ -40,7 +40,7 @@ namespace
 
 TEST(partitioned_gemm_ext_streams_multi_gpu, RejectsAStreamOnAnotherDeviceThanItsHandle)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     const auto pair = hipblaslt_partitions::devicePair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
@@ -91,7 +91,7 @@ namespace
 
 TEST_P(partitioned_gemm_ext_multi_gpu, MatchesGemmOnOneDevice)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     const auto  devs = twoPartitionDevices();
     const Combo cs   = GetParam();
 
@@ -300,7 +300,7 @@ namespace
 // order the halves are in, each partition must compute the slice on its own device.
 TEST_P(partitioned_gemm_ext_placement_multi_gpu, SlicesFollowThePages)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     const auto pair = hipblaslt_partitions::devicePair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
@@ -397,7 +397,7 @@ INSTANTIATE_TEST_SUITE_P(partitioned_gemm_ext_placement_multi_gpu,
 // swapped back; lists that disagree are an error.
 TEST(partitioned_gemm_ext_copies_multi_gpu, SwappedCopiesAreMatchedByDevice)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     const auto pair = hipblaslt_partitions::devicePair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
@@ -434,7 +434,7 @@ TEST(partitioned_gemm_ext_copies_multi_gpu, SwappedCopiesAreMatchedByDevice)
 
 TEST(partitioned_gemm_ext_copies_multi_gpu, CopiesInDifferentOrdersAreRejected)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     const auto pair = hipblaslt_partitions::devicePair();
     if(!pair)
         GTEST_SKIP() << kNeedsTwoDevices;
@@ -461,7 +461,7 @@ TEST(partitioned_gemm_ext_copies_multi_gpu, CopiesInDifferentOrdersAreRejected)
 // Two partitions, 5 batches split 2 + 3: each partition computes its batches into its own D.
 TEST(partitioned_gemm_ext_batch_multi_gpu, EachPartitionComputesItsBatches)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     const auto devs = twoPartitionDevices();
 
     // op(A)=T: A is K x M; op(B)=N: B is K x N. A holds ones and column j of batch b of B holds
@@ -545,7 +545,7 @@ TEST(partitioned_gemm_ext_batch_multi_gpu, EachPartitionComputesItsBatches)
 // A batch split gives different batches of D to different partitions, so D needs a batch stride.
 TEST(pre_checkin_partitioned_gemm_ext, BatchSplitNeedsABatchStrideOfD)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -606,7 +606,7 @@ TEST(pre_checkin_partitioned_gemm_ext, BatchSplitNeedsABatchStrideOfD)
 // A setProblem that fails must not leave the previous problem usable.
 TEST(pre_checkin_partitioned_gemm_ext, FailedSetProblemClearsTheProblem)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -628,7 +628,7 @@ TEST(pre_checkin_partitioned_gemm_ext, FailedSetProblemClearsTheProblem)
 // A moved-from PartitionedGemm and one built with a null handle are unusable, not crashes.
 TEST(pre_checkin_partitioned_gemm_ext, MovedFromAndNullHandlesAreRejected)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;

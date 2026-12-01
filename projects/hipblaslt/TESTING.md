@@ -384,6 +384,13 @@ all-to-all cases, built only with `HIPBLASLT_ENABLE_GEMM_A2A_FUSION` (off by def
 experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`), which put the two
 partitions on the two GPUs when there is no GPU in DPX mode.
 
+`PartitionedGemm` is supported on gfx1250 only, and CI has no two gfx1250 partitions. Its tests
+also run on gfx950: they set `HIPBLASLT_PARTITIONED_GEMM_UNSUPPORTED_GFX950`, an internal switch
+that makes a `PartitionedGemm` created while it is set accept gfx950 devices, and restore its
+previous value after each test. `NotSupportedOnOtherArchitectures` runs with the switch off, so gfx950 also checks
+the refusal. Set it by hand to run `hipblaslt-bench --partitions` or the
+`sample_hipblaslt_gemm_partitioned_ext` sample on gfx950.
+
 **How the tiers are applied in CI.** TheRock's test lane runs hipBLASLt through the CTest presets
 built from this file ([TheRock#5230](https://github.com/ROCm/TheRock/pull/5230)), so the tiers above
 are what CI actually runs. A pull request to this repository gets the `standard` tier in Multi-Arch

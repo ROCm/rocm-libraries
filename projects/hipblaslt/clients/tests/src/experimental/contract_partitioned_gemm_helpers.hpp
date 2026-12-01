@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -101,17 +102,68 @@ namespace partitioned_gemm_test
         return v;
     }
 
-    // PartitionedGemm is supported on gfx1250 and gfx950; the tests of its behavior skip on any
-    // other architecture.
-    inline bool isSupportedArch()
+    // PartitionedGemm is supported on gfx1250 only. With this internal switch set, a PartitionedGemm
+    // created afterwards also accepts gfx950 devices, so that the tests can run on CI's two gfx950
+    // GPUs: CI has no two gfx1250 partitions.
+    inline constexpr const char* kUnsupportedGfx950Switch
+        = "HIPBLASLT_PARTITIONED_GEMM_UNSUPPORTED_GFX950";
+
+    // Sets an environment variable, or clears it for a null value, until the end of the scope.
+    class ScopedEnv
+    {
+    public:
+        ScopedEnv(const char* name, const char* value)
+            : name(name)
+        {
+            if(const char* old = std::getenv(name))
+                previous = old;
+            set(value);
+        }
+        ~ScopedEnv()
+        {
+            set(previous ? previous->c_str() : nullptr);
+        }
+        ScopedEnv(const ScopedEnv&)            = delete;
+        ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+    private:
+        void set(const char* value)
+        {
+#ifdef _WIN32
+            _putenv_s(name, value ? value : ""); // an empty value removes the variable
+#else
+            if(value)
+                setenv(name, value, 1);
+            else
+                unsetenv(name);
+#endif
+        }
+
+        const char*                name;
+        std::optional<std::string> previous;
+    };
+
+    // The architecture of the current device, without its feature flags.
+    inline std::string currentArch()
     {
         hipDeviceProp_t props;
         int             device = 0;
         if(hipGetDevice(&device) != hipSuccess
            || hipGetDeviceProperties(&props, device) != hipSuccess)
-            return false;
-        return std::strncmp(props.gcnArchName, "gfx1250", 7) == 0
-               || std::strncmp(props.gcnArchName, "gfx950", 6) == 0;
+            return {};
+        return std::string(props.gcnArchName, std::strcspn(props.gcnArchName, ":"));
+    }
+
+    inline bool isGfx1250()
+    {
+        return currentArch() == "gfx1250";
+    }
+
+    // The tests of PartitionedGemm's behavior run on gfx1250, and on gfx950 with the internal
+    // switch on. They skip on any other architecture.
+    inline bool isTestedArch()
+    {
+        return isGfx1250() || currentArch() == "gfx950";
     }
 
     inline std::vector<half_t> randomHalf(size_t count, unsigned seed)
@@ -339,10 +391,11 @@ namespace partitioned_gemm_test
     }
 } // namespace partitioned_gemm_test
 
-// Skips the rest of the test unless the device is a gfx1250 or a gfx950.
-#define SKIP_UNLESS_SUPPORTED_ARCH()                                                   \
-    do                                                                                 \
-    {                                                                                  \
-        if(!isSupportedArch())                                                         \
-            GTEST_SKIP() << "PartitionedGemm is supported on gfx1250 and gfx950 only"; \
-    } while(0)
+// Skips the rest of the test unless the device is a gfx1250 or a gfx950, and turns the internal
+// switch on until the end of the test (it changes nothing on gfx1250). Use it once, as the first
+// statement of a test, so that it comes before any PartitionedGemm is created.
+#define SKIP_UNLESS_TESTED_ARCH()                                                               \
+    if(!isTestedArch())                                                                         \
+        GTEST_SKIP() << "PartitionedGemm is tested on gfx1250, and on gfx950 with an internal " \
+                        "switch";                                                               \
+    ScopedEnv unsupportedGfx950Switch(kUnsupportedGfx950Switch, "1")

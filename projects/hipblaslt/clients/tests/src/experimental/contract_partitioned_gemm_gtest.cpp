@@ -9,9 +9,11 @@
 // HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM, the feature's revision. The same goes for the helpers
 // in contract_partitioned_gemm_helpers.hpp.
 //
-// The feature is supported on gfx1250 and gfx950, so every CI lane checks part of the contract:
-// on those two the tests of its behavior run, and on any other architecture
-// NotSupportedOnOtherArchitectures checks that setProblem refuses.
+// The feature is supported on gfx1250 only, so every CI lane checks part of the contract: on
+// gfx1250 the tests of its behavior run, and on any other architecture
+// NotSupportedOnOtherArchitectures checks that setProblem refuses. gfx950 runs both: the behavior
+// tests turn on an internal switch that lets PartitionedGemm accept gfx950 devices (see
+// SKIP_UNLESS_TESTED_ARCH), because CI has two gfx950 GPUs and no two gfx1250 partitions.
 
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #include "contract_partitioned_gemm_helpers.hpp"
@@ -20,7 +22,7 @@ using namespace partitioned_gemm_test;
 
 TEST(pre_checkin_partitioned_gemm_contract, PartitionCountAndSliceRule)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto parts = onDeviceZero(3);
     auto gemm  = makeGemm(parts);
     EXPECT_EQ(gemm.getPartitionCount(), 3u);
@@ -44,7 +46,7 @@ TEST(pre_checkin_partitioned_gemm_contract, PartitionCountAndSliceRule)
 
 TEST(pre_checkin_partitioned_gemm_contract, MSlicesRoundTo256BytesWithinOnePercent)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     // fp16, lda = 128 (op T), ldc = ldd = 256: the M offset moves 2 bytes per row in C and D, so
     // the slice is rounded up to 128 rows. It is used only when the last slice is at most 1%
     // smaller than the others; otherwise the plain size/N split is kept.
@@ -77,7 +79,7 @@ TEST(pre_checkin_partitioned_gemm_contract, MSlicesRoundTo256BytesWithinOnePerce
 
 TEST(pre_checkin_partitioned_gemm_contract, GetSliceNeedsAProblem)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto    parts = onDeviceZero(2);
     auto    gemm  = makeGemm(parts);
     int64_t offset, size;
@@ -86,7 +88,7 @@ TEST(pre_checkin_partitioned_gemm_contract, GetSliceNeedsAProblem)
 
 TEST(pre_checkin_partitioned_gemm_contract, StorePeerDNeedsTwoDifferentDs)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -118,10 +120,12 @@ TEST(pre_checkin_partitioned_gemm_contract, StorePeerDNeedsTwoDifferentDs)
 // without that second store would leave the peer D unwritten and still report success, so it is
 // never used for such a problem: the heuristic leaves it out, and isAlgoSupported and initialize
 // refuse it. The heuristic never gives a plain problem a kernel with the second store, so a plain
-// problem's algorithm is one without it.
+// problem's algorithm is one without it. gfx950 has no kernels with the second store, so there the
+// storePeerD heuristic returns nothing and only the isAlgoSupported and initialize checks apply;
+// the heuristic check needs a device library that has such kernels.
 TEST(pre_checkin_partitioned_gemm_contract, StorePeerDRefusesKernelsWithoutThePeerStore)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -153,7 +157,7 @@ TEST(pre_checkin_partitioned_gemm_contract, StorePeerDRefusesKernelsWithoutThePe
 
 TEST(pre_checkin_partitioned_gemm_contract, RejectsWrongPointerCounts)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -177,7 +181,7 @@ TEST(pre_checkin_partitioned_gemm_contract, RejectsWrongPointerCounts)
 
 TEST(pre_checkin_partitioned_gemm_contract, RejectsBadSizesAndScalars)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -201,7 +205,7 @@ TEST(pre_checkin_partitioned_gemm_contract, RejectsBadSizesAndScalars)
 
 TEST(pre_checkin_partitioned_gemm_contract, UserArgsAreNotSupportedYet)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto parts = onDeviceZero(2);
     auto gemm  = makeGemm(parts);
 
@@ -217,7 +221,7 @@ TEST(pre_checkin_partitioned_gemm_contract, UserArgsAreNotSupportedYet)
 
 TEST(pre_checkin_partitioned_gemm_contract, TwoPartitionsOnOneDeviceMatchGemm)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     // SPX mode: both partitions are on the same device, so their streams share it. Speed does
     // not matter there, the result must still be right.
     for(SplitDim dim : {SplitDim::N, SplitDim::M})
@@ -249,7 +253,7 @@ TEST(pre_checkin_partitioned_gemm_contract, TwoPartitionsOnOneDeviceMatchGemm)
 
 TEST(pre_checkin_partitioned_gemm_contract, RejectsWrongStreamAndWorkspaceCounts)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -272,7 +276,7 @@ TEST(pre_checkin_partitioned_gemm_contract, RejectsWrongStreamAndWorkspaceCounts
 // One partition is a plain GEMM: it must match Gemm exactly.
 TEST(pre_checkin_partitioned_gemm_contract, OnePartitionMatchesGemm)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(1);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -297,13 +301,15 @@ TEST(pre_checkin_partitioned_gemm_contract, OnePartitionMatchesGemm)
     expectSlicesMatch(gemm, parts, buffers, ref, SplitDim::N);
 }
 
-// PartitionedGemm is supported on gfx1250 and gfx950. On any other architecture setProblem must
-// return NOT_SUPPORTED, with and without storePeerD, and leave the object without a problem. This
-// runs on one device of any other architecture, so that the CI lanes of the others cover it.
+// PartitionedGemm is supported on gfx1250 only. On any other architecture setProblem must return
+// NOT_SUPPORTED, with and without storePeerD, and leave the object without a problem. This runs on
+// one device of any other architecture, with the internal switch off, so that the CI lanes of the
+// others cover it.
 TEST(pre_checkin_partitioned_gemm_contract, NotSupportedOnOtherArchitectures)
 {
-    if(isSupportedArch())
+    if(isGfx1250())
         GTEST_SKIP() << "PartitionedGemm is supported on this architecture";
+    ScopedEnv         switchOff(kUnsupportedGfx950Switch, nullptr);
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
@@ -330,7 +336,7 @@ TEST(pre_checkin_partitioned_gemm_contract, NotSupportedOnOtherArchitectures)
 // Batch split: whole matrices, the first partitions take batch_count / N batches, the last the rest.
 TEST(pre_checkin_partitioned_gemm_contract, BatchSplitSlices)
 {
-    SKIP_UNLESS_SUPPORTED_ARCH();
+    SKIP_UNLESS_TESTED_ARCH();
     auto              parts = onDeviceZero(2);
     auto              gemm  = makeGemm(parts);
     Operands          op;
