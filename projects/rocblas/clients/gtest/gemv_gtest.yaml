@@ -46,6 +46,14 @@ Definitions:
     - { M:  1025, N:  12289, lda:  1025, stride_a:  12596225 } # outside gate: real tiles=9 > 8
     - { M:     7, N:  20480, lda:     7, stride_a:    143360 } # outside gate: m*n < 2^20
 
+  - &internal_workspace_size_range
+    # every (m, n) below these sizes is checked, so keep M * N moderate
+    - { M: 70000, N:    40, batch_count: 1 } # skinny n: m/2048 and crossover both bind
+    - { M: 12000, N:   300, batch_count: 3 } # skinny n: crossover binds for every type
+    - { M:  1100, N:  9000, batch_count: 3 } # skinny m: tile limit and split floor
+    - { M:   600, N:  2000, batch_count: 1 } # skinny m: crossover only, n_split = 1
+    - { M:     7, N: 20000, batch_count: 1 } # skinny m: m * n below the element floor
+
   - &double_buffered_loads_size_range
     # (n <= 3000 && n >= m) || (n %128 == 0 && m==n)
     - { M:  256, N:  256, lda:  256, stride_a:   65536 }
@@ -386,6 +394,17 @@ Tests:
   matrix_size: *skinny_m_matrix_size_range
   incx_incy: *incx_incy_range_small
   alpha_beta: *alpha_beta_range
+
+# explicit tests for gemv max_size interface
+- name: gemv_internal_interfaces_tests
+  category: quick
+  function:
+    - gemv_internal_interfaces
+    - gemv_batched_internal_interfaces
+  precision: *single_double_precisions_complex_real
+  transA: [ N, T, C ]
+  matrix_size: *internal_workspace_size_range
+  # api implied to be internal
 
 - name: gemv_size_t_non_transpose_90a
   category: stress

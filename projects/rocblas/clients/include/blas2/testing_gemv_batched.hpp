@@ -280,6 +280,38 @@ void testing_gemv_batched_bad_arg(const Arguments& arg)
 //The Template parameter Ti, Tex and To is to test the special cases where the input/compute/output types could be HSH (Half, single, half), HSS (Half, single, single),
 // TST (rocblas_bfloat16, single, rocblas_bfloat16), TSS (rocblas_bfloat16, single, single)
 // Ti==Tex==To (float, double, rocblas_complex_float, rocblas_complex double)
+template <typename T>
+void testing_gemv_batched_internal_interfaces(const Arguments& arg)
+{
+    // testing rocblas_internal_gemv_batched_workspace_max_size_64 to ensure that the size it
+    // gives is large enough for all sizes below the sizes given
+
+    int64_t M           = arg.M;
+    int64_t N           = arg.N;
+    int64_t batch_count = arg.batch_count;
+
+    rocblas_operation transA = char2rocblas_operation(arg.transA);
+
+    size_t w_size;
+
+    CHECK_ROCBLAS_ERROR(
+        rocblas_internal_gemv_batched_workspace_max_size_64<T>(transA, M, N, batch_count, &w_size));
+
+    // test out below for all sizes below M and N
+    for(int64_t m_smaller = M; m_smaller > 0; m_smaller--)
+    {
+        for(int64_t n_smaller = N; n_smaller > 0; n_smaller--)
+        {
+            size_t w_size2 = rocblas_internal_gemv_kernel_workspace_size_64<T>(
+                transA, m_smaller, n_smaller, batch_count);
+
+#ifdef GOOGLE_TEST
+            ASSERT_TRUE(w_size2 <= w_size);
+#endif
+        }
+    }
+}
+
 template <typename Ti, typename Tex = Ti, typename To = Tex>
 void testing_gemv_batched(const Arguments& arg)
 {
