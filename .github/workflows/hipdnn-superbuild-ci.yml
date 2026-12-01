@@ -34,6 +34,9 @@ jobs:
   #     docs-only PR never sits at "Expected - Waiting for status".
   # Docs cannot be excluded in layer 1: a workflow skipped by `paths:` never
   # reports a status at all.
+  # jitkc's KB pages and kernel-tree NOTES.md files are Markdown, but nogpu
+  # ctests check them (jitkc_check_kb, jitkc_kernels_tree), so the
+  # `jitkc_checked_docs` filter counts them as code.
   changes:
     name: Detect hipDNN changes
     runs-on: ubuntu-24.04
@@ -41,7 +44,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      run: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+      run: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' || steps.filter.outputs.jitkc_checked_docs == 'true' }}
     steps:
       # No checkout: on pull_request, paths-filter reads the changed-file list
       # from the GitHub REST API (hence `pull-requests: read`), and the filters
@@ -65,6 +68,8 @@ jobs:
               - '!**/*.rst'
               - '!projects/hipdnn/docs/**'
               - '!dnn-providers/**/docs/**'
+            jitkc_checked_docs:
+              - 'dnn-providers/hip-kernel-provider/jitkc/{kb/**/*.md,**/NOTES.md}'
 
   hipdnn-windows-superbuild:
     name: HipDNN Windows Superbuild
@@ -264,6 +269,10 @@ jobs:
         run: |
           "$VENV_PYTHON" -m pip install --upgrade -r .github/requirements-hipdnn-superbuild-ci.txt
 
+      # HIPKERNELPROVIDER_ENABLE_JITKC stays at its default, OFF. jitkc's compile
+      # worker links LLVM's C API as a shared library (LLVM-C.dll on Windows), and
+      # the Windows ROCm SDK builds LLVM statically and ships none. This lane is
+      # the one that guards the OFF build; the Linux lane builds jitkc.
       - name: Configure superbuild
         run: |
           cmake --preset hipdnn-dev-all -GNinja \
@@ -583,6 +592,8 @@ jobs:
             -DENABLE_CLANG_FORMAT=OFF \
             -DENABLE_CLANG_TIDY=ON \
             -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
+            -DHIPKERNELPROVIDER_ENABLE_JITKC=ON \
+            -DHIPKERNELPROVIDER_JITKC_TESTS=ON \
             -DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON \
             -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \
             -DHIPDNN_ENABLE_TOOLING_TESTS=ON \
@@ -603,6 +614,7 @@ jobs:
             -DHIPKERNELPROVIDER_MIN_PACKAGING_PROBES=1
 
       - name: Build
+        id: build
         run: cmake --build build
 
       # The touch makes the build run flatc again, also when the checkout gives the committed
@@ -631,7 +643,8 @@ jobs:
       # shared/ctest registers each gtest binary once per tier (quick, standard, comprehensive,
       # ffm-quick, full) with the same or a narrower filter, and `full` runs a superset, so the
       # `full` label selects each binary once. Entries with no tier label (rocke_*, hkp-probe-*,
-      # shared_ctest_*, ...) are selected by the second call. Both calls always run.
+      # shared_ctest_*, ...) are selected by the second call, except jitkc's, which the next
+      # step runs. Both calls always run.
       - name: Run tests
         env:
           # Native rocKE AUTO detection must see the wheel COMGR used by packaging.
@@ -645,8 +658,29 @@ jobs:
         run: |
           rc=0
           ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -L '^full$' || rc=$?
-          ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -LE '^(quick|standard|comprehensive|ffm-quick|full)$' || rc=$?
+          ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -LE '^(quick|standard|comprehensive|ffm-quick|full|jitkc)$' || rc=$?
           exit $rc
+
+      # jitkc's own tests and the jitkc_aot_verify_<engine> checks carry the `jitkc` label, plus
+      # `nogpu`, `gpu` or `slow`. The untiered call above excludes them all, and this step runs
+      # the CPU-only ones (ctest selects a test only when it matches every -L). The jitkc
+      # integration lanes also carry `jitkc`, but they have a tier label, so the `full` call
+      # above runs them.
+      #
+      # `slow` tests (over ~30 s each) run nightly only. The `gpu` tests do not run in this
+      # job: nothing here shows the runner has a GPU.
+      #
+      # Runs after a failed "Run tests" too, as long as the build succeeded, so one failure
+      # does not hide the other.
+      - name: Run jitkc tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          exclude_slow=(-LE '^slow$')
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            exclude_slow=()
+          fi
+          ctest --test-dir build/dnn-providers/hip-kernel-provider --output-on-failure --no-tests=error --parallel 16 \
+            -L '^jitkc$' -L '^nogpu$' "${exclude_slow[@]}"
 
       # The full support matrix is too large to commit (only its overview is,
       # in dnn-providers/integration-tests/), so publish it from every run.
