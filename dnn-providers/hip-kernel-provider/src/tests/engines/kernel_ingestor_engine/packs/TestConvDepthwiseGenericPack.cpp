@@ -750,6 +750,43 @@ TEST(TestConvDepthwiseGenericShapeGate, RefusesAPaddedInputExtentAboveThirtyTwoB
     EXPECT_FALSE(rules::shapeSupported(width));
 }
 
+TEST(TestConvDepthwiseGenericShapeGate, RefusesAnInputPlaneAboveThirtyTwoBits)
+{
+    // 1x1 filter at stride 2: the input plane is past INT32_MAX while the output plane
+    // (23171 * 23171) is not, so only the input half of the per-plane check can refuse it.
+    auto a = unitArgs();
+    a.sh = 2;
+    a.sw = 2;
+    a.hi = 46341; // 46341 * 46341 = 2147488281
+    a.wi = 46341;
+    a.ho = 23171;
+    a.wo = 23171;
+    EXPECT_FALSE(rules::shapeSupported(a));
+    a.hi = 46340; // 46340 * 46340 = 2147395600
+    a.wi = 46340;
+    a.ho = 23170;
+    a.wo = 23170;
+    EXPECT_TRUE(rules::shapeSupported(a));
+}
+
+TEST(TestConvDepthwiseGenericShapeGate, RefusesAnOutputPlaneAboveThirtyTwoBits)
+{
+    // A 1x1 input with 23170 rows and columns of padding gives a 46341x46341 output plane. The
+    // input plane is a single element, so only the output half of the per-plane check can
+    // refuse it.
+    auto a = unitArgs();
+    a.ph = 23170;
+    a.pw = 23170;
+    a.ho = 46341; // 46341 * 46341 = 2147488281
+    a.wo = 46341;
+    EXPECT_FALSE(rules::shapeSupported(a));
+    a.ph = 23169;
+    a.pw = 23169;
+    a.ho = 46339; // 46339 * 46339 = 2147302921
+    a.wo = 46339;
+    EXPECT_TRUE(rules::shapeSupported(a));
+}
+
 TEST(TestConvDepthwiseGenericGraphMatcher, RefusesAPaddedInputRowAboveThirtyTwoBits)
 {
     // x is 1x1x2^30x1 with a 1x1 filter at stride 2. Padding 2^29 makes the padded height
