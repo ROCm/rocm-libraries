@@ -210,9 +210,8 @@ bool isResampleBwdConfigApplicable(const ResampleBwdParams& params, const Resamp
     }
     const auto dxDims = tensorDims(*params.dx());
     const auto numDxElements
-        = std::accumulate(dxDims.begin(), dxDims.end(), 1ULL, std::multiplies<>());
-    const auto shapes
-        = resampleBwdLaunchShapes(static_cast<int64_t>(numDxElements), config.blockSize);
+        = std::accumulate(dxDims.begin(), dxDims.end(), int64_t{1}, std::multiplies<>());
+    const auto shapes = resampleBwdLaunchShapes(numDxElements, config.blockSize);
     return std::all_of(shapes.begin(), shapes.end(), [](const KernelLaunchShape& shape) {
         return launchFitsThreadLimit(shape.blocks, shape.threadsPerBlock);
     });
@@ -238,9 +237,8 @@ ResampleKernelBuild buildResampleBwdKernel(const ResampleBwdParams& params,
     }
 
     const auto numDxElements
-        = std::accumulate(dxDims.begin(), dxDims.end(), 1ULL, std::multiplies<>());
-    const auto shapes
-        = resampleBwdLaunchShapes(static_cast<int64_t>(numDxElements), config.blockSize);
+        = std::accumulate(dxDims.begin(), dxDims.end(), int64_t{1}, std::multiplies<>());
+    const auto shapes = resampleBwdLaunchShapes(numDxElements, config.blockSize);
     for(const auto& shape : shapes)
     {
         checkLaunchFitsThreadLimit(shape);

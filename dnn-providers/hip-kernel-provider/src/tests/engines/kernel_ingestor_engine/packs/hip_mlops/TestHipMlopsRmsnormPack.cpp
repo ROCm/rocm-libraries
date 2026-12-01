@@ -289,9 +289,9 @@ flatbuffers::FlatBufferBuilder buildRmsnormGraph(const RmsnormGraph& spec)
         std::reverse(nodes.begin(), nodes.end());
     }
 
-    auto name = builder.CreateString("hip_mlops_rmsnorm");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_mlops_rmsnorm");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);

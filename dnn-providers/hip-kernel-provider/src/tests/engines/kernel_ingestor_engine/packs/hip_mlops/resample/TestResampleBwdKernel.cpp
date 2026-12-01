@@ -58,17 +58,19 @@ flatbuffers::FlatBufferBuilder createCustomResampleBwdGraph(
                 builder, 3, "index", *indexDataType, &dyStrides, &dyDims));
     }
 
-    auto resampleAttr = hipdnn_flatbuffers_sdk::data_objects::CreateResampleBwdAttributesDirect(
-        builder,
-        1,
-        2,
-        indexDataType.has_value() ? ::flatbuffers::Optional<int64_t>(3) : ::flatbuffers::nullopt,
-        &prePadding,
-        &postPadding,
-        &stride,
-        &window,
-        hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL,
-        hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD);
+    const auto resampleAttr
+        = hipdnn_flatbuffers_sdk::data_objects::CreateResampleBwdAttributesDirect(
+            builder,
+            1,
+            2,
+            indexDataType.has_value() ? ::flatbuffers::Optional<int64_t>(3)
+                                      : ::flatbuffers::nullopt,
+            &prePadding,
+            &postPadding,
+            &stride,
+            &window,
+            hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL,
+            hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -78,7 +80,7 @@ flatbuffers::FlatBufferBuilder createCustomResampleBwdGraph(
         hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ResampleBwdAttributes,
         resampleAttr.Union()));
 
-    auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builder,
         "test",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -135,7 +137,7 @@ bool hasOption(const std::vector<std::string>& options, const std::string& optio
 
 TEST(TestResampleBwdParams, ConstructsFromSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -148,7 +150,7 @@ TEST(TestResampleBwdParams, ConstructsFromSingleNodeGraph)
 
 TEST(TestResampleBwdParams, HasCorrectTensorPointers)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(false);
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(false);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -170,7 +172,7 @@ TEST(TestResampleBwdParams, HasCorrectTensorPointers)
 
 TEST(TestResampleBwdParams, TensorPointersMatchExpectedUids)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -185,7 +187,7 @@ TEST(TestResampleBwdParams, TensorPointersMatchExpectedUids)
 
 TEST(TestResampleBwdParams, HasOptionalIndexTensor)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(true);
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph(true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -200,7 +202,7 @@ TEST(TestResampleBwdParams, HasOptionalIndexTensor)
 
 TEST(TestResampleBwdParams, IsMoveConstructible)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 

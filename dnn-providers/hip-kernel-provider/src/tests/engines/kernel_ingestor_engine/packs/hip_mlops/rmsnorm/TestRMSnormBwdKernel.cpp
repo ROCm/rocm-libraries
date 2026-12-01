@@ -26,7 +26,7 @@ using namespace hip_kernel_provider::rmsnorm;
 
 TEST(TestRMSnormBwdParams, ConstructsFromSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -38,7 +38,7 @@ TEST(TestRMSnormBwdParams, ConstructsFromSingleNodeGraph)
 
 TEST(TestRMSnormBwdParams, ConstructsFromDoubleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -52,7 +52,7 @@ TEST(TestRMSnormBwdParams, ConstructsFromDoubleNodeGraph)
 
 TEST(TestRMSnormBwdParams, ConstructsFromUnaryIdentityGraph)
 {
-    auto original = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph();
+    const auto original = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph();
     auto nativeGraph
         = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(original.GetBufferPointer());
     auto* activation = nativeGraph->nodes[0]->attributes.AsPointwiseAttributes();
@@ -74,7 +74,7 @@ TEST(TestRMSnormBwdParams, ConstructsFromUnaryIdentityGraph)
 
 TEST(TestRMSnormBwdParams, HasCorrectTensorPointersWithOptionalAttributesForSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
         {150528, 50176, 224, 1}, {1, 3, 224, 224}, true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -97,7 +97,7 @@ TEST(TestRMSnormBwdParams, HasCorrectTensorPointersWithOptionalAttributesForSing
 
 TEST(TestRMSnormBwdParams, HasCorrectTensorPointersWithOptionalAttributesForDoubleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
         {150528, 50176, 224, 1}, {1, 3, 224, 224}, true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -122,7 +122,7 @@ TEST(TestRMSnormBwdParams, HasCorrectTensorPointersWithOptionalAttributesForDoub
 
 TEST(TestRMSnormBwdParams, TensorPointersMatchExpectedUidsForSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
         {150528, 50176, 224, 1}, {1, 3, 224, 224}, true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -143,7 +143,7 @@ TEST(TestRMSnormBwdParams, TensorPointersMatchExpectedUidsForSingleNodeGraph)
 
 TEST(TestRMSnormBwdParams, TensorPointersMatchExpectedUidsForDoubleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
         {150528, 50176, 224, 1}, {1, 3, 224, 224}, true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -167,7 +167,7 @@ TEST(TestRMSnormBwdParams, TensorPointersMatchExpectedUidsForDoubleNodeGraph)
 
 TEST(TestRMSnormBwdParams, OptionalTensorsAreNullWhenNotProvidedForSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
         {150528, 50176, 224, 1}, {1, 3, 224, 224}, false);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -190,7 +190,7 @@ TEST(TestRMSnormBwdParams, OptionalTensorsAreNullWhenNotProvidedForSingleNodeGra
 
 TEST(TestRMSnormBwdParams, OptionalTensorsAreNullWhenNotProvidedForDoubleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
         {150528, 50176, 224, 1}, {1, 3, 224, 224}, false);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -215,7 +215,7 @@ TEST(TestRMSnormBwdParams, OptionalTensorsAreNullWhenNotProvidedForDoubleNodeGra
 
 TEST(TestRMSnormBwdParams, IsMoveConstructibleForSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -231,7 +231,7 @@ TEST(TestRMSnormBwdParams, IsMoveConstructibleForSingleNodeGraph)
 
 TEST(TestRMSnormBwdParams, IsMoveConstructibleForDoubleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -267,7 +267,7 @@ RMSnormKernelBuild buildFromGraph(const std::vector<int64_t>& strides = {150528,
                                   bool hasOptionalAttributes = true,
                                   DataType inputDataType = DataType::FLOAT)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
         strides, dims, hasOptionalAttributes, inputDataType);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -284,7 +284,7 @@ RMSnormKernelBuild
                                   bool hasOptionalAttributes = true,
                                   DataType inputDataType = DataType::FLOAT)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormBwdActivationGraph(
         strides, dims, hasOptionalAttributes, inputDataType);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());

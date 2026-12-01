@@ -1258,7 +1258,7 @@ public:
         void* result = buffer(_resultUid);
 
         // Changing these argument lists means changing the kernel sources with them.
-        auto& kernel = _code.kernelForStream(stream);
+        const auto& kernel = _code.kernelForStream(stream);
         if(_backward)
         {
             kernel.launch(stream, source, index, result);
@@ -1744,7 +1744,7 @@ public:
         const Buffers buffer(deviceBuffers, numDeviceBuffers);
         const auto [channelStride, spatialStride, batchStride] = _strides;
         const auto [alpha, beta] = _activation;
-        auto& kernel = _code.kernelForStream(stream);
+        const auto& kernel = _code.kernelForStream(stream);
         // Changing these argument lists means changing BatchNormFwdInferSpatial.cpp with them.
         if(_epsilon.has_value())
         {
@@ -1991,7 +1991,7 @@ public:
         // Changing these argument lists means changing BatchNormFwdTrainSpatial.cpp with them.
         if(_variant != 2)
         {
-            auto& kernel = _codes[0].kernelForStream(stream);
+            const auto& kernel = _codes[0].kernelForStream(stream);
             if(saved && running)
             {
                 kernel.launch(stream,
@@ -2039,7 +2039,7 @@ public:
         }
 
         _codes[0].kernelForStream(stream).launch(stream, x, y);
-        auto& finalKernel = _codes[1].kernelForStream(stream);
+        const auto& finalKernel = _codes[1].kernelForStream(stream);
         if(saved && running)
         {
             finalKernel.launch(stream,

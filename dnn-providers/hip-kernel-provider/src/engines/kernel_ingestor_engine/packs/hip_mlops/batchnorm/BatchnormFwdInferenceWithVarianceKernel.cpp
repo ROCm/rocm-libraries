@@ -136,8 +136,8 @@ InferenceShape inferenceShape(const hipdnn_flatbuffers_sdk::data_objects::Tensor
     {
         shape.batches = checkedNarrowToInt(xDims->Get(0), "batches");
         shape.channels = checkedNarrowToInt(xDims->Get(1), "channels");
-        auto height = checkedNarrowToInt(xDims->Get(2), "height");
-        auto width = checkedNarrowToInt(xDims->Get(3), "width");
+        const auto height = checkedNarrowToInt(xDims->Get(2), "height");
+        const auto width = checkedNarrowToInt(xDims->Get(3), "width");
         shape.spatialSize = height * width;
 
         shape.batchStride = checkedNarrowToInt(xStrides->Get(0), "batchStride");
@@ -148,9 +148,9 @@ InferenceShape inferenceShape(const hipdnn_flatbuffers_sdk::data_objects::Tensor
     {
         shape.batches = checkedNarrowToInt(xDims->Get(0), "batches");
         shape.channels = checkedNarrowToInt(xDims->Get(1), "channels");
-        auto depth = checkedNarrowToInt(xDims->Get(2), "depth");
-        auto height = checkedNarrowToInt(xDims->Get(3), "height");
-        auto width = checkedNarrowToInt(xDims->Get(4), "width");
+        const auto depth = checkedNarrowToInt(xDims->Get(2), "depth");
+        const auto height = checkedNarrowToInt(xDims->Get(3), "height");
+        const auto width = checkedNarrowToInt(xDims->Get(4), "width");
         // For 5D, combine D*H*W into spatial dimension
         shape.spatialSize = depth * height * width;
 
@@ -205,7 +205,7 @@ BatchnormInferenceKernelBuild buildBatchnormFwdInferenceWithVarianceKernel(
     const int channelStride = shape.channelStride;
     const int spatialStride = shape.spatialStride;
 
-    auto inSpatialSize = static_cast<unsigned int>(spatialSize);
+    const auto inSpatialSize = static_cast<unsigned int>(spatialSize);
 
     // Detect layout: NLC/NHWC/NDHWC has C dimension (index 1) with stride 1, NCL/NCHW/NCDHW has stride L/H*W/D*H*W
     const bool isLayoutChannelLast = isChannelLastLayout(params.x());
@@ -242,7 +242,7 @@ BatchnormInferenceKernelBuild buildBatchnormFwdInferenceWithVarianceKernel(
 
     zlocalsize = 1;
     const size_t activeThreadsXy = xgridsize * ygridsize;
-    auto maxActiveThreads
+    const auto maxActiveThreads
         = static_cast<size_t>(multiProcessorCount) * 32 * static_cast<size_t>(warpSize);
 
     if(activeThreadsXy < maxActiveThreads)
@@ -264,10 +264,10 @@ BatchnormInferenceKernelBuild buildBatchnormFwdInferenceWithVarianceKernel(
     }
 
     // Determine data type configuration
-    auto xDataType = params.x()->data_type();
-    auto yDataType = params.optActivation().has_value() ? params.activationOut()->data_type()
-                                                        : params.y()->data_type();
-    auto scaleDataType = params.scale()->data_type();
+    const auto xDataType = params.x()->data_type();
+    const auto yDataType = params.optActivation().has_value() ? params.activationOut()->data_type()
+                                                              : params.y()->data_type();
+    const auto scaleDataType = params.scale()->data_type();
 
     const bool useFp16Mix
         = xDataType == hipdnn_flatbuffers_sdk::data_objects::DataType::HALF

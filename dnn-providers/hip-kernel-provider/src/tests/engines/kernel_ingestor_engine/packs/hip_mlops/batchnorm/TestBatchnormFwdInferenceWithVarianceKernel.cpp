@@ -27,7 +27,8 @@ namespace hip_kernel_provider::batchnorm::test
 
 TEST(TestBatchnormFwdInferenceWithVarianceParams, ConstructsFromSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+    const auto builder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -40,7 +41,8 @@ TEST(TestBatchnormFwdInferenceWithVarianceParams, ConstructsFromSingleNodeGraph)
 
 TEST(TestBatchnormFwdInferenceWithVarianceParams, HasCorrectTensorPointersForSingleNode)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+    const auto builder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -63,7 +65,8 @@ TEST(TestBatchnormFwdInferenceWithVarianceParams, HasCorrectTensorPointersForSin
 
 TEST(TestBatchnormFwdInferenceWithVarianceParams, TensorPointersMatchExpectedUids)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+    const auto builder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -82,7 +85,8 @@ TEST(TestBatchnormFwdInferenceWithVarianceParams, TensorPointersMatchExpectedUid
 
 TEST(TestBatchnormFwdInferenceWithVarianceParams, IsMoveConstructible)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+    const auto builder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -103,7 +107,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceParams, IsNotCopyConstructible)
 
 TEST(TestBatchnormFwdInferenceWithVarianceParams, ConstructGraphWithActivation)
 {
-    auto builder
+    const auto builder
         = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceActivGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -120,7 +124,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceParams, ConstructGraphWithActivation)
 
 TEST(TestBatchnormFwdInferenceWithVarianceParams, HasCorrectTensorPointersForGraphWithActivation)
 {
-    auto builder
+    const auto builder
         = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceActivGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -146,7 +150,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceParams, HasCorrectTensorPointersForGra
 TEST(TestBatchnormFwdInferenceWithVarianceParams,
      TensorPointersMatchExpectedUidsForGraphWithActivation)
 {
-    auto builder
+    const auto builder
         = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceActivGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -233,7 +237,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceKernelFp32, BuildDefaultSetsCorrectDef
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -276,7 +280,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceKernelFp32, BuildSetsCorrectDefines)
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -302,7 +306,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceKernelFp16, BuildSetsCorrectDefines)
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -329,7 +333,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceKernelBfp16, BuildSetsCorrectDefines)
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -354,7 +358,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceKernel, BuildNchwLayoutSetsCorrectDefi
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -369,7 +373,7 @@ TEST(TestBatchnormFwdInferenceWithVarianceKernel, BuildNhwcLayoutSetsCorrectDefi
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };

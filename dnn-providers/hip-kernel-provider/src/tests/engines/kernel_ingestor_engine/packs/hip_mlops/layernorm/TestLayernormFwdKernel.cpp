@@ -20,7 +20,7 @@ using namespace hip_kernel_provider::layernorm;
 TEST(TestLayernormFwdParams, InitializesAllTensorsFromValidGraph)
 {
     // Create a valid layernorm graph
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -36,7 +36,7 @@ TEST(TestLayernormFwdParams, InitializesAllTensorsFromValidGraph)
 TEST(TestLayernormFwdParams, HasCorrectTensorPointersForSingleNode)
 {
     // Create a valid layernorm graph
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -55,7 +55,7 @@ TEST(TestLayernormFwdParams, HasCorrectTensorPointersForSingleNode)
 
 TEST(TestLayernormFwdParams, TensorPointersMatchExpectedUids)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -72,7 +72,7 @@ TEST(TestLayernormFwdParams, TensorPointersMatchExpectedUids)
 
 TEST(TestLayernormFwdParams, IsMoveConstructible)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -93,7 +93,7 @@ TEST(TestLayernormFwdParams, IsNotCopyConstructible)
 
 TEST(TestLayernormProblemDescription, ComputesExecutionGeometry)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormFpropGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
     const auto& attr = *graph.getNode(0).attributes_as_LayernormAttributes();

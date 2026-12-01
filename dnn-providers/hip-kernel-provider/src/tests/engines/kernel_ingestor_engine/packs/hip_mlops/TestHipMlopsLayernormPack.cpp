@@ -197,9 +197,9 @@ flatbuffers::FlatBufferBuilder buildLayernormGraph(const LayernormGraph& spec)
             builder, "layernorm2", spec.computeType, type, attributes));
     }
 
-    auto name = builder.CreateString("hip_mlops_layernorm");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_mlops_layernorm");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);

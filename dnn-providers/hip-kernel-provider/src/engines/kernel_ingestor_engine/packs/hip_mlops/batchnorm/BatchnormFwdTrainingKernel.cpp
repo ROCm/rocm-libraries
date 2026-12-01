@@ -178,10 +178,10 @@ ProblemDescription fwdTrainingProblem(const BatchnormFwdTrainingParams& params,
                                       int multiProcessorCount)
 {
     // Determine data type configuration
-    auto xDataType = params.x()->data_type();
-    auto yDataType = params.optActivation().has_value() ? params.activationOut()->data_type()
-                                                        : params.y()->data_type();
-    auto scaleDataType = params.scale()->data_type();
+    const auto xDataType = params.x()->data_type();
+    const auto yDataType = params.optActivation().has_value() ? params.activationOut()->data_type()
+                                                              : params.y()->data_type();
+    const auto scaleDataType = params.scale()->data_type();
 
     // NOTE: Although the batchnorm spatial training kernel support the
     // FP16 IO and FP16 scale/bias data types, the hip kernel plugin
@@ -221,8 +221,8 @@ ProblemDescription fwdTrainingProblem(const BatchnormFwdTrainingParams& params,
     {
         batches = static_cast<size_t>(xDims->Get(0));
         channels = static_cast<size_t>(xDims->Get(1));
-        auto height = static_cast<size_t>(xDims->Get(2));
-        auto width = static_cast<size_t>(xDims->Get(3));
+        const auto height = static_cast<size_t>(xDims->Get(2));
+        const auto width = static_cast<size_t>(xDims->Get(3));
         // For 4D, combine H*W into spatial dimension
         spatialSize = height * width;
     }
@@ -230,9 +230,9 @@ ProblemDescription fwdTrainingProblem(const BatchnormFwdTrainingParams& params,
     {
         batches = static_cast<size_t>(xDims->Get(0));
         channels = static_cast<size_t>(xDims->Get(1));
-        auto depth = static_cast<size_t>(xDims->Get(2));
-        auto height = static_cast<size_t>(xDims->Get(3));
-        auto width = static_cast<size_t>(xDims->Get(4));
+        const auto depth = static_cast<size_t>(xDims->Get(2));
+        const auto height = static_cast<size_t>(xDims->Get(3));
+        const auto width = static_cast<size_t>(xDims->Get(4));
         // For 5D, combine D*H*W into spatial dimension
         spatialSize = depth * height * width;
     }

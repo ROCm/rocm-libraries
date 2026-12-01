@@ -28,7 +28,7 @@ namespace hip_kernel_provider::batchnorm::test
 
 TEST(TestBatchnormFwdTrainingParams, ConstructsFromSingleNodeGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -40,7 +40,7 @@ TEST(TestBatchnormFwdTrainingParams, ConstructsFromSingleNodeGraph)
 
 TEST(TestBatchnormFwdTrainingParams, HasCorrectTensorPointersForSingleNode)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -59,7 +59,7 @@ TEST(TestBatchnormFwdTrainingParams, HasCorrectTensorPointersForSingleNode)
 
 TEST(TestBatchnormFwdTrainingParams, TensorPointersMatchExpectedUids)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -78,7 +78,7 @@ TEST(TestBatchnormFwdTrainingParams, TensorPointersMatchExpectedUids)
 
 TEST(TestBatchnormFwdTrainingParams, IsMoveConstructible)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -94,7 +94,7 @@ TEST(TestBatchnormFwdTrainingParams, IsMoveConstructible)
 
 TEST(TestBatchnormFwdTrainingParams, HandlesMeanVariancePresent)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
         {1, 3, 14, 14}, {1, 3, 14, 14}, true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -112,7 +112,7 @@ TEST(TestBatchnormFwdTrainingParams, HandlesMeanVariancePresent)
 
 TEST(TestBatchnormFwdTrainingParams, HandlesMeanVarianceMissing)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
         {1, 3, 14, 14}, {1, 3, 14, 14}, false);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -128,9 +128,9 @@ TEST(TestBatchnormFwdTrainingParams, HandlesMeanVarianceMissing)
 
 TEST(TestBatchnormFwdTrainingParams, LeavesSavedStatisticsUnsetWhenBothVirtual)
 {
-    auto base = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
+    const auto base = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(
         {1, 3, 14, 14}, {1, 3, 14, 14}, true);
-    auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+    const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
         base, [](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
             auto* attrs = graph.nodes.at(0)->attributes.AsBatchnormAttributes();
             for(auto& tensor : graph.tensors)
@@ -158,7 +158,7 @@ TEST(TestBatchnormFwdTrainingParams, LeavesSavedStatisticsUnsetWhenBothVirtual)
 
 TEST(TestBatchnormFwdTrainingParams, HasRunningStatsReturnsFalseWhenNotProvided)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -259,7 +259,7 @@ TEST(TestBatchnormFwdTrainingKernel, BuildDefaultSetsCorrectDefines)
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -349,7 +349,7 @@ TEST(TestBatchnormFwdTrainingKernel, BuildNchwLayoutSetsCorrectDefine)
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -374,7 +374,7 @@ TEST(TestBatchnormFwdTrainingKernel, HasNoSaveStatsSetsCorrectDefines)
     const std::vector<std::string> capturedOptions
         = defaultBuild(params, createTestDeviceProps()).options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };

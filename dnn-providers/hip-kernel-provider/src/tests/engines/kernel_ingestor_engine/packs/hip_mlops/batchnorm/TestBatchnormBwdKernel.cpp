@@ -20,7 +20,7 @@ namespace hip_kernel_provider::batchnorm
 
 TEST(TestBatchnormBwdParams, InitializesAllTensorsFromValidBwdGraph)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -44,7 +44,7 @@ TEST(TestBatchnormBwdParams, InitializesAllTensorsFromValidBwdGraph)
 
 TEST(TestBatchnormBwdParams, HandlesMissingOptionalSavedStats)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph(
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph(
         {1, 1, 1, 1}, {1, 1, 1, 1}, false);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
@@ -61,7 +61,7 @@ TEST(TestBatchnormBwdParams, HandlesMissingOptionalSavedStats)
 
 TEST(TestBatchnormBwdParams, InitializesFusedActivationWithAllTensors)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -96,7 +96,7 @@ TEST(TestBatchnormBwdParams, InitializesFusedActivationWithAllTensors)
 
 TEST(TestBatchnormBwdParams, FusedModeHasActivationAndBias)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -120,7 +120,7 @@ TEST(TestBatchnormBwdParams, FusedModeHasActivationAndBias)
 
 TEST(TestBatchnormBwdKernel, BuildDefaultSetsCorrectDefines)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferActBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -140,7 +140,7 @@ TEST(TestBatchnormBwdKernel, BuildDefaultSetsCorrectDefines)
               params, std::string(deviceProps.gcnArchName), defaultBatchnormBwdConfig(params))
               .options;
 
-    auto hasOption = [&](const std::string& opt) {
+    const auto hasOption = [&](const std::string& opt) {
         return std::find(capturedOptions.begin(), capturedOptions.end(), opt)
                != capturedOptions.end();
     };
@@ -187,7 +187,7 @@ TEST(TestBatchnormBwdKernel, BuildDefaultSetsCorrectDefines)
 TEST(TestBatchnormBwdKernel, BuildWithUnsupportedDimensionThrows)
 {
     // 2D tensor is not supported
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph({4, 1}, {1, 4});
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormBwdGraph({4, 1}, {1, 4});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 

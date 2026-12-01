@@ -212,7 +212,7 @@ bool isResampleFwdConfigApplicable(const ResampleFwdParams& params, const Resamp
         return false;
     }
     uint64_t totalElements = 1;
-    for(auto dim : *params.y()->dims())
+    for(const auto dim : *params.y()->dims())
     {
         totalElements *= static_cast<uint64_t>(dim);
     }

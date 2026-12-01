@@ -278,9 +278,9 @@ flatbuffers::FlatBufferBuilder buildGraph(const DeterminismCase& testCase)
     }
     const auto nodes = testCase.nodes(builder);
 
-    auto name = builder.CreateString("hip_mlops_determinism");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("hip_mlops_determinism");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);

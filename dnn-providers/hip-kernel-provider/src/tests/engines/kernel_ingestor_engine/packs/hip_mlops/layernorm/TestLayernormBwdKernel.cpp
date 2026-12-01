@@ -20,7 +20,7 @@ using namespace hip_kernel_provider::layernorm;
 TEST(TestLayernormBwdParams, InitializesAllTensorsFromValidGraph)
 {
     // Create a valid layernorm graph
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -36,7 +36,7 @@ TEST(TestLayernormBwdParams, InitializesAllTensorsFromValidGraph)
 TEST(TestLayernormBwdParams, HasCorrectTensorPointersForSingleNode)
 {
     // Create a valid layernorm graph
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -56,7 +56,7 @@ TEST(TestLayernormBwdParams, HasCorrectTensorPointersForSingleNode)
 
 TEST(TestLayernormBwdParams, TensorPointersMatchExpectedUids)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -75,7 +75,7 @@ TEST(TestLayernormBwdParams, TensorPointersMatchExpectedUids)
 
 TEST(TestLayernormBwdParams, IsMoveConstructible)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidLayernormBwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
