@@ -520,76 +520,67 @@ void testing_geql2_geqlf(Arguments& argus)
 
     if(BATCHED)
     {
-        // memory allocations
-        host_batch_vector<T> hA(size_A, 1, bc);
-        host_batch_vector<T> hARes(size_ARes, 1, bc);
-        host_strided_batch_vector<T> hIpiv(size_P, 1, stP, bc);
-        device_batch_vector<T> dA(size_A, 1, bc);
-        device_strided_batch_vector<T> dIpiv(size_P, 1, stP, bc);
-        if(size_A)
-            CHECK_DEVICE_ALLOCATION(dA.memcheck());
-        if(size_P)
-            CHECK_DEVICE_ALLOCATION(dIpiv.memcheck());
+        CHECK_HOST_ALLOCATION(
+            // memory allocations
+            host_batch_vector<T> hA(size_A, 1, bc); host_batch_vector<T> hARes(size_ARes, 1, bc);
+            host_strided_batch_vector<T> hIpiv(size_P, 1, stP, bc);
+            device_batch_vector<T> dA(size_A, 1, bc);
+            device_strided_batch_vector<T> dIpiv(size_P, 1, stP, bc);
+            if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
+            if(size_P) CHECK_DEVICE_ALLOCATION(dIpiv.memcheck());
 
-        // check quick return
-        if(m == 0 || n == 0 || bc == 0)
-        {
-            EXPECT_ROCBLAS_STATUS(rocsolver_geql2_geqlf(STRIDED, GEQLF, handle, m, n, dA.data(),
-                                                        lda, stA, dIpiv.data(), stP, bc),
-                                  rocblas_status_success);
-            if(argus.timing)
-                rocsolver_bench_inform(inform_quick_return);
+            // check quick return
+            if(m == 0 || n == 0 || bc == 0) {
+                EXPECT_ROCBLAS_STATUS(rocsolver_geql2_geqlf(STRIDED, GEQLF, handle, m, n, dA.data(),
+                                                            lda, stA, dIpiv.data(), stP, bc),
+                                      rocblas_status_success);
+                if(argus.timing)
+                    rocsolver_bench_inform(inform_quick_return);
 
-            return;
-        }
+                return;
+            }
 
-        // check computations
-        if(argus.unit_check || argus.norm_check)
-            geql2_geqlf_getError<STRIDED, GEQLF, T>(handle, matrix, m, n, dA, lda, stA, dIpiv, stP,
-                                                    bc, hA, hARes, hIpiv, max_errors);
+            // check computations
+            if(argus.unit_check || argus.norm_check) geql2_geqlf_getError<STRIDED, GEQLF, T>(
+                handle, matrix, m, n, dA, lda, stA, dIpiv, stP, bc, hA, hARes, hIpiv, max_errors);
 
-        // collect performance data
-        if(argus.timing && hot_calls > 0)
-            geql2_geqlf_getPerfData<STRIDED, GEQLF, T>(
+            // collect performance data
+            if(argus.timing && hot_calls > 0) geql2_geqlf_getPerfData<STRIDED, GEQLF, T>(
                 handle, matrix, m, n, dA, lda, stA, dIpiv, stP, bc, hA, hIpiv, &gpu_time_used,
-                &cpu_time_used, hot_calls, argus.profile, argus.profile_kernels, argus.perf);
+                &cpu_time_used, hot_calls, argus.profile, argus.profile_kernels, argus.perf););
     }
 
     else
     {
-        // memory allocations
-        host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
-        host_strided_batch_vector<T> hARes(size_ARes, 1, stARes, bc);
-        host_strided_batch_vector<T> hIpiv(size_P, 1, stP, bc);
-        device_strided_batch_vector<T> dA(size_A, 1, stA, bc);
-        device_strided_batch_vector<T> dIpiv(size_P, 1, stP, bc);
-        if(size_A)
-            CHECK_DEVICE_ALLOCATION(dA.memcheck());
-        if(size_P)
-            CHECK_DEVICE_ALLOCATION(dIpiv.memcheck());
+        CHECK_HOST_ALLOCATION(
+            // memory allocations
+            host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
+            host_strided_batch_vector<T> hARes(size_ARes, 1, stARes, bc);
+            host_strided_batch_vector<T> hIpiv(size_P, 1, stP, bc);
+            device_strided_batch_vector<T> dA(size_A, 1, stA, bc);
+            device_strided_batch_vector<T> dIpiv(size_P, 1, stP, bc);
+            if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
+            if(size_P) CHECK_DEVICE_ALLOCATION(dIpiv.memcheck());
 
-        // check quick return
-        if(m == 0 || n == 0 || bc == 0)
-        {
-            EXPECT_ROCBLAS_STATUS(rocsolver_geql2_geqlf(STRIDED, GEQLF, handle, m, n, dA.data(),
-                                                        lda, stA, dIpiv.data(), stP, bc),
-                                  rocblas_status_success);
-            if(argus.timing)
-                rocsolver_bench_inform(inform_quick_return);
+            // check quick return
+            if(m == 0 || n == 0 || bc == 0) {
+                EXPECT_ROCBLAS_STATUS(rocsolver_geql2_geqlf(STRIDED, GEQLF, handle, m, n, dA.data(),
+                                                            lda, stA, dIpiv.data(), stP, bc),
+                                      rocblas_status_success);
+                if(argus.timing)
+                    rocsolver_bench_inform(inform_quick_return);
 
-            return;
-        }
+                return;
+            }
 
-        // check computations
-        if(argus.unit_check || argus.norm_check)
-            geql2_geqlf_getError<STRIDED, GEQLF, T>(handle, matrix, m, n, dA, lda, stA, dIpiv, stP,
-                                                    bc, hA, hARes, hIpiv, max_errors);
+            // check computations
+            if(argus.unit_check || argus.norm_check) geql2_geqlf_getError<STRIDED, GEQLF, T>(
+                handle, matrix, m, n, dA, lda, stA, dIpiv, stP, bc, hA, hARes, hIpiv, max_errors);
 
-        // collect performance data
-        if(argus.timing && hot_calls > 0)
-            geql2_geqlf_getPerfData<STRIDED, GEQLF, T>(
+            // collect performance data
+            if(argus.timing && hot_calls > 0) geql2_geqlf_getPerfData<STRIDED, GEQLF, T>(
                 handle, matrix, m, n, dA, lda, stA, dIpiv, stP, bc, hA, hIpiv, &gpu_time_used,
-                &cpu_time_used, hot_calls, argus.profile, argus.profile_kernels, argus.perf);
+                &cpu_time_used, hot_calls, argus.profile, argus.profile_kernels, argus.perf););
     }
 
     // validate results for rocsolver-test
