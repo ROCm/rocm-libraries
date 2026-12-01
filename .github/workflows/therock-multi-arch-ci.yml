@@ -51,7 +51,7 @@ on:
       prebuilt_stages:
         type: string
         default: ""
-        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead"
+        description: "Comma-separated build stages to skip (or 'all' for all stages); artifacts are copied from baseline_run_id instead. math-libs is always rebuilt (rocKE is built with it), so a run that would copy math-libs fails its guard job"
       baseline_run_id:
         type: string
         default: ""
