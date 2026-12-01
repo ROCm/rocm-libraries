@@ -147,7 +147,11 @@ def pytest_addoption(parser):
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     path = config.getoption("--rocjitsu-durations")
-    durations = json.loads(Path(path).read_text()) if path and Path(path).is_file() else {}
+    # A missing durations file would silently shard every test by count and lose the
+    # longest-first order, so a named file that does not exist is an error.
+    if path and not Path(path).is_file():
+        raise pytest.UsageError(f"--rocjitsu-durations: no such file: {path}")
+    durations = json.loads(Path(path).read_text()) if path else {}
     index, total = env_shard()
     if total > 1:
         keep = shard_items(items, durations, index, total)

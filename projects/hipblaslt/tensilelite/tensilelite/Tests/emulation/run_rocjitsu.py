@@ -173,6 +173,11 @@ def emulation_setup(env, cores, report_dir, memory=None):
     gtest = env.get("ROCJITSU_GTEST") == "1"
     # A gtest binary is one process: give it every core.
     workers, budget = (1, cores) if gtest else split_cpus(cores, memory)
+    if not gtest and env.get("PYTEST_NUM_WORKERS"):
+        # A job that fixes the worker count gets the cores shared among that many workers,
+        # e.g. 96 cores and 32 workers -> 3 emulator threads each, not the default split's 6.
+        workers = int(env["PYTEST_NUM_WORKERS"])
+        budget = max(1, cores // workers)
     report_dir.mkdir(parents=True, exist_ok=True)
     run_config = report_dir / "rocjitsu-config.json"
     compute_units = write_config(config, run_config, budget)
@@ -196,7 +201,6 @@ def emulation_setup(env, cores, report_dir, memory=None):
         env["GTEST_OUTPUT"] = f"xml:{report_dir / 'gtest'}/"
     else:
         # Read by pytest_runner.py and the rocjitsu_pytest plugin (on PYTHONPATH).
-        workers = int(env.get("PYTEST_NUM_WORKERS") or workers)
         env.update(
             PYTEST_NUM_WORKERS=str(workers),
             PYTEST_TEST_TIMEOUT=env.get("PYTEST_TEST_TIMEOUT") or str(DEFAULT_TEST_TIMEOUT),
@@ -370,6 +374,10 @@ def main(argv=None, env=None):
     if not memory:
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     prefix, run_env = emulation_setup(env, cores, report_dir, memory)
+    # Every rocjitsu build reports the same release (0.3.0 since July); only the
+    # git revision it prints tells two CI runs' emulators apart.
+    version = subprocess.run([prefix[0], "--version"], env=run_env, capture_output=True, text=True, check=True)
+    print(f"rocjitsu version: {' '.join(version.stdout.split())}", flush=True)
     timeout = float(env.get("ROCJITSU_SUITE_TIMEOUT") or DEFAULT_SUITE_TIMEOUT)
     try:
         result = supervise([*prefix, *command], run_env, timeout, SUITE_GRACE)
