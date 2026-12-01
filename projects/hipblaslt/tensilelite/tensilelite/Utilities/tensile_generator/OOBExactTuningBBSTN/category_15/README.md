@@ -1,5 +1,42 @@
 # OOB BBS TN exact tuning, category 15 (N = 1; gfx1250, BF16 in/out, FP32 compute, TN)
 
+## 2026-12-01 update: new `fused_ldaPadded/`
+
+- **Requires** develop with TailFolding (PR #16312) and TDMStoreInst (PR #15133); both are merged.
+  Checked on develop dcf16fde1c0: TensileCreateLibrary --architecture=gfx1250 on the logic file gives 0 rejects,
+  and every size maps to its ExactLogic kernel.
+- Kernels: the fused GEMM kernels (Bias + ScaleAlphaVec + hipblaslt_all activation, ActivationFuncCall true,
+  CompactLoopStore 1), no SwizzleTensorA/B, called as the **pure GEMM problem**:
+  bias / ScaleAlphaVec null, activation none, LDA = LDB = ceil(K/128)*128 (256 B), LDC = LDD = M.
+- `fused_ldaPadded/logic/`: the 20261127 winners, ExactLogic [M, N, 1, K] for the 10 sizes, 6 solutions.
+  They are the kernels of the Excel column "20261127 Winner (g04-2 gpu0) - 256B alignment (Fused GEMM kernel + Pure GEMM problem)".
+- `fused_ldaPadded/tuning/M<m>_N<n>_K<k>.yaml`: the TailFolding retune of each winner (Tensile client, 2026-12-01).
+  - Step 1 (round 1): one-parameter forks of the winner over MT, DepthU, PrefetchGlobalRead 1/2, HalfPLR, PrefetchGL2,
+    ClusterDim, TileProcessingStrategy None / DataParallel / StreamK, GlobalSplitU and WorkGroup[2] (LSU).
+  - Step 2 (round 2, only where a round-1 fork beat the winner by > 0.2%): those forks alone, in pairs and all together.
+  - Group 1 of each step is the winner. The client call is the fused problem (f32 bias + ScaleAlphaVec, activation none).
+- The retune winners are being evaluated with hipblaslt-bench on the pure problem (GPU0); this logic is updated when that is done.
+
+Category geomean vs MAIDAS (20261127 column): **122.3%**.
+
+hipblaslt-bench, g04-2 GPU0, 2026-11-27, develop c94083386fe, ROCm 10.3.0a20261126:
+`--rotating 384 --use_gpu_timer --api_method cpp -i 1000`, median of 3 reps, no epilogue flags. vs MAIDAS = MAIDAS us / us.
+
+| size (MxNxK) | LDA=LDB | sol | MAIDAS us | us | vs MAIDAS | kernel |
+|---|---|---|---|---|---|---|
+| 732000x1x4896 | 4992 | 0 | 498.81 | 392.98 | 126.9% | MT64x16x256, MIWT1_1, WG64_2_1, TPSN, GSU1, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 578352x1x14768 | 14848 | 0 | 1203.74 | 916.66 | 131.3% | MT64x16x256, MIWT1_1, WG64_2_1, TPSN, GSU1, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 5040x1x571264 | 571264 | 1 | 424.14 | 310.97 | 136.4% | MT64x16x256, MIWT1_1, WG64_2_1, TPSN, GSU8, CD1_1, PGR2, PGL1, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 32528x1x247840 | 247936 | 2 | 1146.70 | 846.79 | 135.4% | MT256x16x256, MIWT4_1, WG64_2_1, TPSN, GSU2, CD1_1, PGR2, PGL1, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 2240x1x922208 | 922240 | 3 | 279.18 | 241.30 | 115.7% | MT128x16x512, MIWT2_1, WG64_2_1, TPSSK, GSU0, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI0 |
+| 596864x1x11200 | 11264 | 4 | 746.76 | 716.89 | 104.2% | MT64x16x256, MIWT1_1, WG64_2_1, TPSSK, GSU0, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 42720x1x18784 | 18816 | 4 | 113.21 | 96.53 | 117.3% | MT64x16x256, MIWT1_1, WG64_2_1, TPSSK, GSU0, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 540080x1x6768 | 6784 | 0 | 526.15 | 392.71 | 134.0% | MT64x16x256, MIWT1_1, WG64_2_1, TPSN, GSU1, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 12928x1x240752 | 240768 | 5 | 355.90 | 357.42 | 99.6% | MT64x16x512, MIWT1_1, WG64_2_1, TPSN, GSU1, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+| 42128x1x114480 | 114560 | 0 | 683.69 | 529.40 | 129.1% | MT64x16x256, MIWT1_1, WG64_2_1, TPSN, GSU1, CD1_1, PGR2, PGL2, HPLR0, CLS1, AG0, LDSSI0, SU0, WGM1, TDMSI0 |
+
+## 2026-11-12 sets (`gfx1250_*.yaml` + `tuning/`, `fused_ldaK/` + `tuning_fused_ldaK/`)
+
 Two sets, as agreed for every category: pure GEMM with LDA/LDB padded to 256 B, and fused GEMM with LDA = LDB = K.
 Both logic files hold only the 10 sizes of this category (no older library), every kernel ActivationFuncCall 1 (AFC1).
 
