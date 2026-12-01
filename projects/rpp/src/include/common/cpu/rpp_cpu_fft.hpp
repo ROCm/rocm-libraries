@@ -261,12 +261,11 @@ inline void rpp_simd_fft_cmul(__m256d ar, __m256d ai, __m256d br, __m256d bi, __
     ci = _mm256_add_pd(_mm256_mul_pd(ar, bi), _mm256_mul_pd(ai, br));
 }
 
-// Radix-4 form of the four-lane butterfly. Each pass fuses what were two consecutive radix-2
-// stages, so the intermediate results stay in registers instead of being written out and read
-// back. The arithmetic and its order are unchanged, only the memory traffic halves. Fusing
-// stage pairs also means the existing base-2 bit-reversal still applies - a textbook radix-4
-// would need base-4 digit reversal. When log2(len) is odd one radix-2 stage runs first, and its
-// twiddles are all tw[0] == 1 so it carries no multiply.
+// Radix-4 form of the four-lane butterfly: each pass fuses two consecutive radix-2 stages, so
+// intermediates stay in registers instead of round-tripping through memory. Same arithmetic in
+// the same order, half the traffic. Fusing pairs also keeps the base-2 bit-reversal valid, where
+// a textbook radix-4 would need base-4 digit reversal. When log2(len) is odd one radix-2 stage
+// runs first; its twiddles are all tw[0] == 1, so it carries no multiply.
 inline void rpp_simd_fft_radix4_forward(Rpp64f* re, Rpp64f* im, Rpp32s len,
                                         const std::vector<Rpp32u>& bitRev,
                                         const std::vector<RppFftComplex>& tw) {

@@ -75,7 +75,8 @@ RppStatus spectrogram_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     const Rpp32s inWindowStart = windowLength < nfft ? (nfft - windowLength) / 2 : 0;
     const Rpp32s maxNumWindows = (vertical) ? dstDescPtr->w : dstDescPtr->h;
     const Rpp32u windowOutputStride = maxNumWindows * nfft;
-    if (windowOutputStride > 99532800) return RPP_ERROR_OUT_OF_BOUND_SCRATCH_MEMORY_SIZE;
+    if (windowOutputStride > RPP_HOST_SCRATCH_ELEMENTS_PER_SAMPLE)
+        return RPP_ERROR_OUT_OF_BOUND_SCRATCH_MEMORY_SIZE;
 
     // One read-only plan is shared across OpenMP threads (nfft is constant across the batch).
     RppCpuFftPlan fftPlan;
