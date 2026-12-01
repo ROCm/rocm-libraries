@@ -279,29 +279,55 @@ def test_persistent():
     _check(_run_case(persistent=True, heads=(8, 2)), "bf16")
 
 
-@pytest.mark.parametrize("design", ["seed_tile", "fma_tile", "seed_split", "fma_split"])
+@pytest.mark.parametrize("mode", ["pre_qk", "post_qk"])
 @pytest.mark.parametrize("head_size", [64, 128])
 @pytest.mark.parametrize("causal", [True, False], ids=["causal", "full"])
 @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
-def test_designs(design, head_size, causal, persistent):
-    # Every design on every body, not only each family's default.
+def test_modes(mode, head_size, causal, persistent):
+    # Every mode on every body, not only each family's default
+    # (pre_qk_invariant: test_pre_qk_invariant, on more shapes).
     case = _run_case(
         dtype="bf16",
         head_size=head_size,
         heads=(8, 2),
         causal=causal,
         persistent=persistent,
-        alibi_design=design,
+        alibi_mode=mode,
     )
     _check(case, "bf16")
 
 
-@pytest.mark.parametrize("design", ["seed_tile", "fma_tile", "seed_split", "fma_split"])
+@pytest.mark.parametrize("head_size", [64, 128])
+@pytest.mark.parametrize("causal", [True, False], ids=["causal", "full"])
+@pytest.mark.parametrize(
+    "shape",
+    [dict(), dict(sq=1024, skv=4096), dict(sq=256, skv=8192), dict(sq=1024, skv=512)],
+    ids=str,
+)
+@pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
+def test_pre_qk_invariant(head_size, causal, shape, persistent):
+    # The long rows check that the split into a column seed and a wave offset
+    # keeps the far keys' precision; Sq > Skv puts whole sub-blocks past every
+    # row's anchor (unclamped offsets).
+    case = _run_case(
+        dtype="bf16",
+        head_size=head_size,
+        heads=(8, 2),
+        causal=causal,
+        persistent=persistent,
+        alibi_mode="pre_qk_invariant",
+        **shape,
+    )
+    _check(case, "bf16")
+
+
+@pytest.mark.parametrize("mode", ["pre_qk", "post_qk", "pre_qk_invariant"])
 @pytest.mark.parametrize("head_size", [64, 128])
 @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
-def test_designs_window_keyless(design, head_size, persistent):
-    # A window unfolds the scale on the gfx950 persistent body, so the split designs
-    # take other paths there; Sq > Skv + W - 1 adds rows without keys.
+def test_modes_window_keyless(mode, head_size, persistent):
+    # A window unfolds the scale on the gfx950 persistent body, so the modes
+    # take other paths there; Sq > Skv + W - 1 adds rows without keys, where the
+    # sentinel must absorb pre_qk_invariant's positive offsets.
     sq, skv, window = 1024, 256, 128
     out, lse_v, ref_o, ref_lse = _run_case(
         dtype="bf16",
@@ -311,7 +337,7 @@ def test_designs_window_keyless(design, head_size, persistent):
         skv=skv,
         window=window,
         persistent=persistent,
-        alibi_design=design,
+        alibi_mode=mode,
     )
     first = skv + window - 1
     assert not np.any(out[:, first:])

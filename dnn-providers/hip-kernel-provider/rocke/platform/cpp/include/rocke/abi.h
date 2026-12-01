@@ -152,7 +152,7 @@ extern "C" {
  *     rocke_gfx942_attention_tiled_2d_supports_args_t gained use_d256_fast; the
  *     unified-attention selectors take an explicit arch argument, and
  *     rocke_unified_attn_set_resolved_arch is gone.
- * 23: rocke_attention_tiled_2d_spec_t gained alibi_design (const char*, NULL
+ * 23: rocke_attention_tiled_2d_spec_t gained alibi_mode (const char*, NULL
  *     = the path's default) after use_additive_bias, at its end, which
  *     changes its size. */
 #define ROCKE_ABI_VERSION 23

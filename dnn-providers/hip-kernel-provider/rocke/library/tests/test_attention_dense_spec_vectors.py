@@ -96,7 +96,7 @@ CPP_MIRROR = "platform/cpp/instances/common/attention_dense_spec.cpp"
 # defaults): kept out of the vectors (fields, defaults, case specs) and their
 # rejects out of the reject sites. Each must default to a value that leaves every
 # mirrored answer unchanged.
-_NON_MIRRORED_FIELDS = ("alibi_design",)
+_NON_MIRRORED_FIELDS = ("alibi_mode",)
 
 _BASE = dict(
     batch=1,

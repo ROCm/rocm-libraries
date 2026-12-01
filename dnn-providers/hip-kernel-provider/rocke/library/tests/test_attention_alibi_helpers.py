@@ -109,6 +109,25 @@ def test_tile_bias_layout():
                 assert bias[nsub][i] == pytest.approx(0.25 * (key - 150))
 
 
+def test_invariant_seed_plus_offset_is_the_tile_bias():
+    # Rows of one wave have their own anchors; the seed carries each row's
+    # distance to the wave's first anchor, so seed + offset must equal the
+    # per-row term, also for a sub-block past the anchor (positive offset).
+    b = _NumpyBuilder()
+    slope = np.float32(0.25)
+    tile_key0, anchor0 = np.int32(128), np.int32(150)
+    offs = alibi.alibi_invariant_tile_offsets(b, slope, tile_key0, anchor0, n_sub=2)
+    for lane in (0, 5, 31, 32, 63):
+        anchor = anchor0 + np.int32(lane % 32)
+        lane_off = np.int32((lane // 32) * 4)
+        seed = alibi.alibi_invariant_lane_terms(b, slope, lane_off - (anchor - anchor0))
+        for nsub in range(2):
+            for i in range(16):
+                key = 128 + nsub * 32 + (i // 4) * 8 + (lane // 32) * 4 + i % 4
+                assert seed[i] + offs[nsub] == pytest.approx(0.25 * (key - anchor))
+    assert offs[1] > 0
+
+
 def test_lse_shift():
     b = _NumpyBuilder()
     assert alibi.alibi_lse_shift(b, np.float32(0.5), np.int32(9), np.int32(4)) == 2.5
@@ -139,6 +158,77 @@ def test_tiled_spec_alibi_name_token(spec_cls, extra):
 
     assert "alibi" in tokens(use_alibi=True)
     assert "alibi" not in tokens()
+
+
+# Names before the rename and the removed split modes.
+_OLD_MODES = ["seed_tile", "fma_tile", "seed_split", "seed_inv", "fma_split"]
+
+
+@pytest.mark.parametrize("mode", _OLD_MODES)
+@pytest.mark.parametrize("spec_cls", [Gfx942Spec2D, Gfx950Spec2D])
+def test_tiled_2d_spec_refuses_an_unknown_alibi_mode(spec_cls, mode):
+    with pytest.raises(ValueError, match="alibi_mode must be one of"):
+        spec_cls(**_SPEC_BASE, use_alibi=True, alibi_mode=mode)
+
+
+# A gfx942 tiled 2D spec on the 16x16 path without ALiBi-specific flags.
+_GFX942_16X16 = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    use_alibi=True,
+    num_warps=2,
+    waves_per_eu=2,
+)
+
+
+def _lowered_gfx942_2d(spec):
+    from kernels.gfx942.attention_tiled_2d import build_unified_attention_2d_tiled
+    from rocke.helpers.compile import _lower_llvm_via_backend
+
+    kernel = build_unified_attention_2d_tiled(spec, arch="gfx942")
+    llvm = _lower_llvm_via_backend(kernel, arch="gfx942", backend="python", spec=None)
+    return llvm.replace(kernel.name, "KERNEL")
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        dict(),
+        dict(dtype="bf16"),
+        dict(num_warps=1),
+        dict(block_size=16, tile_size=64),
+        dict(head_size=64),
+        dict(use_sinks=True),
+        dict(sliding_window=128),
+    ],
+    ids=["plain", "bf16", "w1", "b16", "d64", "sinks", "window"],
+)
+def test_gfx942_16x16_default_mode_is_post_qk(over):
+    from kernels.gfx942.attention_tiled_2d import _alibi_mode
+
+    spec = Gfx942Spec2D(**{**_GFX942_16X16, **over})
+    assert _alibi_mode(spec) == "post_qk"
+    assert _lowered_gfx942_2d(spec) == _lowered_gfx942_2d(
+        Gfx942Spec2D(**{**_GFX942_16X16, **over}, alibi_mode="post_qk")
+    )
+
+
+# Softcap and QQ bias refuse a named mode; KV block 32 keeps the add by choice.
+@pytest.mark.parametrize(
+    "over",
+    [dict(has_softcap=True), dict(use_qq_bias=True), dict(block_size=32, tile_size=64)],
+    ids=["softcap", "qq_bias", "b32"],
+)
+def test_gfx942_16x16_variants_that_keep_the_per_score_add(over):
+    from kernels.gfx942.attention_tiled_2d import _alibi_mode
+
+    assert _alibi_mode(Gfx942Spec2D(**{**_GFX942_16X16, **over})) is None
 
 
 class _FakeSlopes:

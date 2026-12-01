@@ -52,30 +52,31 @@ static bool rocke_a2d_streq(const char* a, const char* c)
     return strcmp(a, c) == 0;
 }
 
-/* Python _alibi_design(spec): the spec's alibi_design, else the measured
+/* Python _alibi_mode(spec): the spec's alibi_mode, else the measured
  * default of the paths that took ALiBi only with the arms (mask-limit softmax of
- * the x8 flash family, 16x16 register-P). NONE keeps the per-score add of the
- * paths that took ALiBi before. Runs after validation, so a set design is a
- * known one. */
-static int rocke_gfx942_attn2d_resolve_alibi_design(const rocke_attention_tiled_2d_spec_t* spec)
+ * the x8 flash family, per head size; 16x16 register-P; the 16x16 kernel). NONE
+ * keeps the per-score add of the paths that took ALiBi before. Runs after
+ * validation, so a set mode is a known one. */
+static int rocke_gfx942_attn2d_resolve_alibi_mode(const rocke_attention_tiled_2d_spec_t* spec)
 {
-    const char* design = spec->alibi_design;
-    if(design == NULL && spec->use_alibi)
+    const char* mode = spec->alibi_mode;
+    if(mode == NULL && spec->use_alibi)
     {
         if(spec->use_transposed_mask_limit)
-            design = "fma_split";
+            mode = spec->head_size == 64 ? "pre_qk_invariant" : "pre_qk";
         else if(spec->use_register_pv && !spec->use_mfma_32x32x8)
-            design = "fma_tile";
+            mode = "post_qk";
+        else if(spec->block_m_per_warp == 16 && spec->block_size != 32 && !spec->has_softcap
+                && !spec->use_qq_bias)
+            mode = "post_qk";
     }
-    if(design == NULL)
-        return ROCKE_GFX942_ATTN2D_AD_NONE;
-    if(strcmp(design, "seed_tile") == 0)
-        return ROCKE_GFX942_ATTN2D_AD_SEED_TILE;
-    if(strcmp(design, "fma_tile") == 0)
-        return ROCKE_GFX942_ATTN2D_AD_FMA_TILE;
-    if(strcmp(design, "seed_split") == 0)
-        return ROCKE_GFX942_ATTN2D_AD_SEED_SPLIT;
-    return ROCKE_GFX942_ATTN2D_AD_FMA_SPLIT;
+    if(mode == NULL)
+        return ROCKE_GFX942_ATTN2D_ALIBI_NONE;
+    if(strcmp(mode, "pre_qk") == 0)
+        return ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK;
+    if(strcmp(mode, "post_qk") == 0)
+        return ROCKE_GFX942_ATTN2D_ALIBI_POST_QK;
+    return ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK_INVARIANT;
 }
 
 /* ===================================================================== *
@@ -97,49 +98,49 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->spec = spec;
     ctx->arch = arch;
 
-    /* ---- alibi_design (Python __post_init__): a known design, on ALiBi, and
+    /* ---- alibi_mode (Python __post_init__): a known mode, on ALiBi, and
      * only where the arms run. The arms fold the term into the scale op or the
      * QK accumulator, so nothing may sit between the scale and the term. ---- */
-    if(spec->alibi_design != NULL)
+    if(spec->alibi_mode != NULL)
     {
         const char* why = NULL;
         char msg[ROCKE_ERR_MSG_CAP];
-        if(rocke_attn_alibi_design_token(spec->alibi_design) == NULL)
+        if(rocke_attn_alibi_mode_token(spec->alibi_mode) == NULL)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design must be one of ['fma_split', 'fma_tile', 'seed_split', "
-                     "'seed_tile'] or None (got '%s')",
-                     spec->alibi_design);
+                     "alibi_mode must be one of ['post_qk', 'pre_qk', 'pre_qk_invariant'] or "
+                     "None (got '%s')",
+                     spec->alibi_mode);
             why = msg;
         }
         else if(!spec->use_alibi)
-            why = "alibi_design requires use_alibi";
+            why = "alibi_mode requires use_alibi";
         else if(spec->has_softcap)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design=%s is not supported on softcap: softcap applies between "
+                     "alibi_mode=%s is not supported on softcap: softcap applies between "
                      "the scale and the ALiBi term",
-                     spec->alibi_design);
+                     spec->alibi_mode);
             why = msg;
         }
         else if(spec->use_qq_bias)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design=%s is not supported with QQ bias: ALiBi plus a score bias "
+                     "alibi_mode=%s is not supported with QQ bias: ALiBi plus a score bias "
                      "is out of scope",
-                     spec->alibi_design);
+                     spec->alibi_mode);
             why = msg;
         }
         else if((spec->use_mfma_32x32 || spec->use_mfma_32x32x8) && !spec->use_transposed_qk_32x32)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design=%s is not supported on the non-transposed 32x32 path: no "
+                     "alibi_mode=%s is not supported on the non-transposed 32x32 path: no "
                      "fast variant runs on it",
-                     spec->alibi_design);
+                     spec->alibi_mode);
             why = msg;
         }
         if(why != NULL)
@@ -221,12 +222,10 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->USE_SINKS = spec->use_sinks;
     ctx->USE_ALIBI = spec->use_alibi;
     ctx->USE_QQ_BIAS = spec->use_qq_bias;
-    ctx->ALIBI_DESIGN = rocke_gfx942_attn2d_resolve_alibi_design(spec);
-    ctx->LEGACY_ALIBI = spec->use_alibi && ctx->ALIBI_DESIGN == ROCKE_GFX942_ATTN2D_AD_NONE;
-    ctx->AD_SEED = ctx->ALIBI_DESIGN == ROCKE_GFX942_ATTN2D_AD_SEED_TILE
-                   || ctx->ALIBI_DESIGN == ROCKE_GFX942_ATTN2D_AD_SEED_SPLIT;
-    ctx->AD_SPLIT = ctx->ALIBI_DESIGN == ROCKE_GFX942_ATTN2D_AD_SEED_SPLIT
-                    || ctx->ALIBI_DESIGN == ROCKE_GFX942_ATTN2D_AD_FMA_SPLIT;
+    ctx->ALIBI_MODE = rocke_gfx942_attn2d_resolve_alibi_mode(spec);
+    ctx->LEGACY_ALIBI = spec->use_alibi && ctx->ALIBI_MODE == ROCKE_GFX942_ATTN2D_ALIBI_NONE;
+    ctx->ALIBI_INVARIANT = ctx->ALIBI_MODE == ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK_INVARIANT;
+    ctx->ALIBI_PRE_QK = ctx->ALIBI_MODE == ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK || ctx->ALIBI_INVARIANT;
 
     ctx->TRANSPOSED_SCALAR_STATE = spec->use_transposed_scalar_state;
     ctx->TRANSPOSED_INVARIANT_HOIST = spec->use_transposed_invariant_hoist;
@@ -1064,10 +1063,20 @@ rocke_value_t* rocke_gfx942_attn2d_f32_vec(rocke_ir_builder_t* b, rocke_value_t*
 static void rocke_gfx942_attn2d_emit_alibi_arm_state(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
     rocke_ir_builder_t* b = ctx->b;
-    if(ctx->ALIBI_DESIGN == ROCKE_GFX942_ATTN2D_AD_NONE)
+    if(ctx->ALIBI_MODE == ROCKE_GFX942_ATTN2D_ALIBI_NONE)
         return;
     rocke_value_t* qk_scale = ctx->qk_scale_v;
-    if(ctx->AD_TRANSPOSED)
+    if(ctx->ALIBI_INVARIANT)
+    {
+        /* pre_qk_invariant: the offsets take the wave's first anchor, the seed each
+         * query's distance to it (packed GQA rows share a query position, so the
+         * distance stays below the wave's row count). */
+        rocke_value_t* nqk = rocke_b_const_i32(b, ctx->NQK);
+        rocke_value_t* row0 = rocke_b_div(b, ctx->wave_row_base, nqk);
+        rocke_value_t* qp0 = rocke_b_add(b, ctx->qb_start_pos, row0);
+        ctx->alibi_anchor0 = rocke_b_add(b, ctx->context_len, qp0);
+    }
+    if(ctx->ALIBI_TRANSPOSED)
     {
         rocke_value_t* row
             = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
@@ -1076,54 +1085,65 @@ static void rocke_gfx942_attn2d_emit_alibi_arm_state(rocke_gfx942_attn2d_build_c
         rocke_value_t* qh_mul = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
         rocke_value_t* qh_mod = rocke_b_mod(b, row, rocke_b_const_i32(b, ctx->NQK));
         rocke_value_t* qh = rocke_b_add(b, qh_mul, qh_mod);
-        ctx->ad_anchor = rocke_b_add(b, ctx->context_len, qp);
-        ctx->ad_slope_l2 = rocke_attn_alibi_slope_log2(b, qh, ctx->num_qh_p, ctx->alibi_slopes_ptr);
-        ctx->ad_u = ctx->AD_SEED ? rocke_b_fdiv(b, ctx->ad_slope_l2, qk_scale) : ctx->ad_slope_l2;
+        ctx->alibi_anchor = rocke_b_add(b, ctx->context_len, qp);
+        ctx->alibi_log2_slope
+            = rocke_attn_alibi_slope_log2(b, qh, ctx->num_qh_p, ctx->alibi_slopes_ptr);
+        ctx->alibi_term_slope = ctx->ALIBI_PRE_QK ? rocke_b_fdiv(b, ctx->alibi_log2_slope, qk_scale)
+                                                  : ctx->alibi_log2_slope;
         rocke_value_t* lane_half32 = (ctx->lane_half32_v != NULL)
                                          ? ctx->lane_half32_v
                                          : rocke_b_div(b, ctx->lane, rocke_b_const_i32(b, 32));
-        ctx->ad_key_off = rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4));
-        if(ctx->AD_SPLIT)
+        ctx->alibi_key_off = rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4));
+        if(ctx->ALIBI_INVARIANT)
         {
-            rocke_attn_alibi_split_lane_terms(b, ctx->ad_u, ctx->ad_key_off, ctx->ad_e);
+            rocke_value_t* dist = rocke_b_sub(b, ctx->alibi_anchor, ctx->alibi_anchor0);
+            rocke_value_t* lane_key = rocke_b_sub(b, ctx->alibi_key_off, dist);
+            rocke_attn_alibi_invariant_lane_terms(
+                b, ctx->alibi_term_slope, lane_key, ctx->alibi_lane_terms);
             /* One accumulator init shared by every 32-key block. */
-            if(ctx->AD_SEED)
-                ctx->ad_seed = rocke_gfx942_attn2d_f32_vec(b, ctx->ad_e, 16);
+            ctx->alibi_seed = rocke_gfx942_attn2d_f32_vec(b, ctx->alibi_lane_terms, 16);
         }
         return;
     }
     const int REGS_PER_LANE = ctx->REGS_PER_LANE;
     const int QK_N_TILES = ctx->QK_N_TILES;
     for(int r = 0; r < REGS_PER_LANE; ++r)
-        ctx->ad_slope_l2_r[r] = rocke_b_fmul(b, ctx->hoist_q_head[r], ctx->rcp_ln2_v);
+        ctx->alibi_log2_slope_r[r] = rocke_b_fmul(b, ctx->hoist_q_head[r], ctx->rcp_ln2_v);
     for(int r = 0; r < REGS_PER_LANE; ++r)
-        ctx->ad_u_r[r] = ctx->AD_SEED ? rocke_b_fdiv(b, ctx->ad_slope_l2_r[r], qk_scale)
-                                      : ctx->ad_slope_l2_r[r];
+        ctx->alibi_term_slope_r[r] = ctx->ALIBI_PRE_QK
+                                         ? rocke_b_fdiv(b, ctx->alibi_log2_slope_r[r], qk_scale)
+                                         : ctx->alibi_log2_slope_r[r];
     rocke_value_t* lane_col = (ctx->lane_col_v != NULL)
                                   ? ctx->lane_col_v
                                   : rocke_b_mod(b, ctx->lane, rocke_b_const_i32(b, 16));
-    if(ctx->AD_SPLIT)
+    if(ctx->ALIBI_INVARIANT)
     {
+        rocke_value_t* lane_key[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+        for(int r = 0; r < REGS_PER_LANE; ++r)
+        {
+            rocke_value_t* dist = rocke_b_sub(b, ctx->hoist_state_row[r], ctx->alibi_anchor0);
+            lane_key[r] = rocke_b_sub(b, lane_col, dist);
+        }
         for(int r = 0; r < REGS_PER_LANE; ++r)
             for(int n = 0; n < QK_N_TILES; ++n)
             {
-                rocke_value_t* key = rocke_b_add(b, lane_col, rocke_b_const_i32(b, n * 16));
-                ctx->ad_e16[r][n] = rocke_b_fmul(b, ctx->ad_u_r[r], rocke_b_sitofp_f32(b, key));
+                rocke_value_t* key = rocke_b_add(b, lane_key[r], rocke_b_const_i32(b, n * 16));
+                ctx->alibi_lane_terms16[r][n]
+                    = rocke_b_fmul(b, ctx->alibi_term_slope_r[r], rocke_b_sitofp_f32(b, key));
             }
-        if(ctx->AD_SEED)
-            for(int atom = 0; atom < ctx->M_ATOMS_PER_WARP; ++atom)
-                for(int n = 0; n < QK_N_TILES; ++n)
-                {
-                    rocke_value_t* vals[4];
-                    for(int i = 0; i < 4; ++i)
-                        vals[i] = ctx->ad_e16[atom * 4 + i][n];
-                    ctx->ad_seed16[atom][n] = rocke_gfx942_attn2d_f32_vec(b, vals, 4);
-                }
+        for(int atom = 0; atom < ctx->M_ATOMS_PER_WARP; ++atom)
+            for(int n = 0; n < QK_N_TILES; ++n)
+            {
+                rocke_value_t* vals[4];
+                for(int i = 0; i < 4; ++i)
+                    vals[i] = ctx->alibi_lane_terms16[atom * 4 + i][n];
+                ctx->alibi_seed16[atom][n] = rocke_gfx942_attn2d_f32_vec(b, vals, 4);
+            }
     }
     else
     {
         for(int r = 0; r < REGS_PER_LANE; ++r)
-            ctx->ad_rel_r[r] = rocke_b_sub(b, lane_col, ctx->hoist_state_row[r]);
+            ctx->alibi_rel_key_r[r] = rocke_b_sub(b, lane_col, ctx->hoist_state_row[r]);
     }
 }
 
@@ -1182,9 +1202,9 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
     }
 
     /* The transposed arms take one slope per lane below, not per reg. */
-    ctx->AD_TRANSPOSED = ctx->ALIBI_DESIGN != ROCKE_GFX942_ATTN2D_AD_NONE && ctx->USE_MFMA_32X32
-                         && ctx->TRANSPOSED_QK_32X32;
-    if(ctx->USE_ALIBI && !ctx->AD_TRANSPOSED)
+    ctx->ALIBI_TRANSPOSED = ctx->ALIBI_MODE != ROCKE_GFX942_ATTN2D_ALIBI_NONE && ctx->USE_MFMA_32X32
+                            && ctx->TRANSPOSED_QK_32X32;
+    if(ctx->USE_ALIBI && !ctx->ALIBI_TRANSPOSED)
     {
         rocke_value_t* slopes = ctx->alibi_slopes_ptr;
         for(reg = 0; reg < ctx->REGS_PER_LANE; ++reg)

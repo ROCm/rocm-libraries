@@ -262,10 +262,10 @@ from kernels.common._attention_additive_bias import (
     validate_dense_additive_bias,
 )
 from kernels.common._attention_alibi import (
+    alibi_invariant_lane_terms,
+    alibi_invariant_tile_offsets,
     alibi_lse_shift,
     alibi_slope_log2,
-    alibi_split_lane_terms,
-    alibi_split_tile_offsets,
     alibi_tile_bias,
     check_alibi_slopes,
 )
@@ -1608,12 +1608,16 @@ def supports_attention_dense(
     return True, ""
 
 
-def _alibi_design(spec: Gfx942AttentionDenseSpec) -> str:
-    """How the ALiBi term enters the scores (``ALIBI_DESIGNS``): the spec's
-    ``alibi_design``, else the family's measured default."""
-    if spec.alibi_design is not None:
-        return spec.alibi_design
-    return "fma_tile" if spec.head_size == 64 else "seed_tile"
+def _alibi_mode(spec: Gfx942AttentionDenseSpec) -> str:
+    """How the ALiBi term enters the scores (``ALIBI_MODES``): the spec's
+    ``alibi_mode``, else the measured pick of its family."""
+    if spec.alibi_mode is not None:
+        return spec.alibi_mode
+    if spec.head_size == 64:
+        return "post_qk" if spec.causal else "pre_qk_invariant"
+    if spec.causal and not spec.causal_bottom_right:
+        return "pre_qk"
+    return "pre_qk_invariant"
 
 
 def build_attention_dense(
@@ -1780,9 +1784,8 @@ def _build_attention_dense_single_buffer(
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
     ALIBI = spec.use_alibi
-    # ALiBi design (see alibi_split_tile_offsets).
-    AD = _alibi_design(spec) if ALIBI else None
-    AD_SPLIT = AD in ("seed_split", "fma_split")
+    ALIBI_MODE = _alibi_mode(spec) if ALIBI else None
+    ALIBI_INVARIANT = ALIBI_MODE == "pre_qk_invariant"
     alibi_slopes = None
     if spec.use_alibi:
         alibi_slopes = b.param(
@@ -2297,12 +2300,19 @@ def _build_attention_dense_single_buffer(
             else:
                 alibi_anchor = alibi_query
             alibi_lane_key = b.mul(lane_h, b.const_i32(4))
-            if AD == "seed_split":
-                alibi_split_seed = b.vec_pack(
-                    alibi_split_lane_terms(b, alibi_slope_raw, alibi_lane_key), F32
+            if ALIBI_INVARIANT:
+                # The seed takes the lane's query column, the offsets the wave's
+                # first anchor (causal anchors are the query plus diag_off).
+                if causal:
+                    alibi_anchor0 = b.add(q_tok0, diag_off) if BR else q_tok0
+                    alibi_seed_key = b.sub(
+                        alibi_lane_key, _mfma_32x32_c_col(b, lane, 0)
+                    )
+                else:
+                    alibi_anchor0, alibi_seed_key = alibi_anchor, alibi_lane_key
+                alibi_seed = b.vec_pack(
+                    alibi_invariant_lane_terms(b, alibi_slope_raw, alibi_seed_key), F32
                 )
-            elif AD == "fma_split":
-                alibi_split_d = alibi_split_lane_terms(b, alibi_slope, alibi_lane_key)
         if STRIDED:
             # One slab per tensor and work item: K and V get their own buffer
             # resource, Q its own slab pointer (O's is formed at the epilogue), each
@@ -2547,31 +2557,32 @@ def _build_attention_dense_single_buffer(
         def do_qk(tile_idx, kbuf=None):
             """S^T = K@Q^T via the 32x32x8 atom (K-doubled)."""
             s_reg = []
-            if ALIBI and not AD_SPLIT:
+            if ALIBI and not ALIBI_INVARIANT:
                 bias = alibi_tile_bias(
                     b,
-                    alibi_slope_raw if AD == "seed_tile" else alibi_slope,
+                    alibi_slope_raw if ALIBI_MODE == "pre_qk" else alibi_slope,
                     b.mul(tile_idx, b.const_i32(BN)),
                     alibi_lane_key,
                     alibi_anchor,
                     N_SUB,
                 )
-            if AD_SPLIT:
-                # Log2 units. seed_split folds it into the scale FMA (no max/exp2
-                # change); fma_split moves the sub-block max and exp2 offset by it.
-                offs = alibi_split_tile_offsets(
+            if ALIBI_INVARIANT:
+                # Log2 units, folded into the scale FMA (no max/exp2 change; the
+                # unclamped offsets reach masked keys only before do_mask
+                # overwrites them).
+                offs = alibi_invariant_tile_offsets(
                     b,
                     alibi_slope,
                     b.mul(tile_idx, b.const_i32(BN)),
-                    alibi_anchor,
+                    alibi_anchor0,
                     N_SUB,
                 )
             for nsub in range(N_SUB):
                 # ALiBi seeds the accumulator, so the MFMA adds the bias for free.
-                if ALIBI and AD == "seed_tile":
+                if ALIBI and ALIBI_MODE == "pre_qk":
                     acc = b.vec_pack(bias[nsub], F32)
-                elif ALIBI and AD == "seed_split":
-                    acc = alibi_split_seed
+                elif ALIBI_INVARIANT:
+                    acc = alibi_seed
                 else:
                     acc = b.zero_vec_f32(16)
                 krow = b.add(b.const_i32(nsub * 32), lane_m)
@@ -2605,11 +2616,9 @@ def _build_attention_dense_single_buffer(
                     acc = mfma_32x32x8_for_dtype(b, dtype, k_pack, q_packs[ks], acc)
                 # Into the log2 domain in fp32, so masking, the row max and
                 # exp2(s - m) all see the same rounded score (s - m <= 0).
-                if ALIBI and AD == "fma_tile":
+                if ALIBI and ALIBI_MODE == "post_qk":
                     term = bias[nsub]
-                elif ALIBI and AD == "fma_split":
-                    term = alibi_split_d
-                elif ALIBI and AD == "seed_split":
+                elif ALIBI_INVARIANT:
                     term = [offs[nsub]] * 16
                 else:
                     term = None
@@ -2624,9 +2633,7 @@ def _build_attention_dense_single_buffer(
                             for i in range(16)
                         ]
                     )
-            if ALIBI and AD == "fma_split":
-                return s_reg, offs
-            return s_reg, None
+            return s_reg
 
         def do_mask(s_reg, tile_idx, lower=False, upper=True):
             # upper: causal bound (ktok <= query_tok). lower: sliding-window bound
@@ -2803,7 +2810,7 @@ def _build_attention_dense_single_buffer(
                             floor=bias_floor,
                         )
 
-        def softmax_pv(s, offs, j, m_i, l_i, o_acc, masked):
+        def softmax_pv(s, j, m_i, l_i, o_acc, masked):
             """One KV tile's mask -> online softmax -> PV update, shared by the
             single-buffer ``tile_compute`` and the KDB/VPF pipeline so both
             honour the same exp2, fused-rescale and PV scheduling knobs. Returns
@@ -2833,15 +2840,8 @@ def _build_attention_dense_single_buffer(
             # tile max over keys (both lane-halves) for this query.
             local_max = neg_inf
             for nsub in range(N_SUB):
-                if offs is None:
-                    for i in range(16):
-                        local_max = b.fmax(local_max, s[nsub][i])
-                    continue
-                # Split arms: the sub-block's offset completes the term of its max.
-                sub_max = neg_inf
                 for i in range(16):
-                    sub_max = b.fmax(sub_max, s[nsub][i])
-                local_max = b.fmax(local_max, b.fadd(sub_max, offs[nsub]))
+                    local_max = b.fmax(local_max, s[nsub][i])
             tile_max = b.fmax(local_max, b.warp_shuffle_xor(local_max, 32))
             m_new = b.fmax(m_i, tile_max)
             # P2: exp2_fast (llvm.amdgcn.exp2.f32 -> one v_exp_f32) drops the ~5-VALU
@@ -2909,7 +2909,6 @@ def _build_attention_dense_single_buffer(
 
             if pv_in_issue_order:
                 o_acc = _rescale_o(o_acc)
-            m_subs = [b.fsub(m_new, t) for t in offs] if offs else [m_new] * N_SUB
             l_local = b.const_f32(0.0)
             p_packs = []
             n_pv = 0
@@ -2918,7 +2917,7 @@ def _build_attention_dense_single_buffer(
                 base_i = (kk % 4) * 4
                 elems = []
                 for j2 in range(4):
-                    pv = exp2(b.fsub(s[nsub][base_i + j2], m_subs[nsub]))
+                    pv = exp2(b.fsub(s[nsub][base_i + j2], m_new))
                     l_local = b.fadd(l_local, pv)
                     elems.append(pv if PACK_P_BF16 else b.cast_f32_to(pv, dtype))
                 if PACK_P_BF16:
@@ -2956,8 +2955,8 @@ def _build_attention_dense_single_buffer(
             m_i = carry[0]
             l_i = carry[1]
             o_acc = list(carry[2 : 2 + D_TILES])
-            s, offs = do_qk(j)
-            m_new, l_new, o_acc = softmax_pv(s, offs, j, m_i, l_i, o_acc, masked)
+            s = do_qk(j)
+            m_new, l_new, o_acc = softmax_pv(s, j, m_i, l_i, o_acc, masked)
             return (m_new, l_new, *o_acc)
 
         # Wave-uniform skip of (wave, tile) pairs a sliding window fully masks.
@@ -3114,7 +3113,7 @@ def _build_attention_dense_single_buffer(
                 # or the preceding iteration. With one K slot, do not overwrite
                 # it until *all* waves have completed current-tile LDS reads.
                 kbuf = b.mod(j, b.const_i32(K_BUFS))
-                s, offs = do_qk(j, kbuf)
+                s = do_qk(j, kbuf)
                 next_j = b.add(j, b.const_i32(1))
                 next_kbuf = b.mod(next_j, b.const_i32(K_BUFS))
                 if USE_KDB:
@@ -3125,7 +3124,7 @@ def _build_attention_dense_single_buffer(
                     v_next = _cfvst_load_v_pipeline(next_j)
                 # The pipeline cohort has no sliding window, so masked=True
                 # applies only the causal upper bound.
-                m_new, l_new, o_acc = softmax_pv(s, offs, j, m_i, l_i, o_acc, masked)
+                m_new, l_new, o_acc = softmax_pv(s, j, m_i, l_i, o_acc, masked)
 
                 # WAR: finish all waves' K/V LDS reads before a single K slot
                 # or the (always single-buffered) V slot can be overwritten.
@@ -3197,8 +3196,8 @@ def _build_attention_dense_single_buffer(
             l_i = loop_res[1]
             o_acc = list(loop_res[2 : 2 + D_TILES])
             last_kbuf = b.mod(last_j, b.const_i32(K_BUFS))
-            s, offs = do_qk(last_j, last_kbuf)
-            m_i, l_i, o_acc = softmax_pv(s, offs, last_j, m_i, l_i, o_acc, True)
+            s = do_qk(last_j, last_kbuf)
+            m_i, l_i, o_acc = softmax_pv(s, last_j, m_i, l_i, o_acc, True)
             b.sync_lds_only()
 
         elif causal and not SW and DIAG_SPLIT:

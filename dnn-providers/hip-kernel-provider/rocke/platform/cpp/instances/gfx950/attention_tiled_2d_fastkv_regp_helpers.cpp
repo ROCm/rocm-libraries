@@ -54,20 +54,20 @@ static rocke_status_t rocke__fastkv_gfx950_base_name(const rocke_attention_tiled
                                                      size_t out_cap)
 {
     char t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64], sw_buf[32], w_buf[32], mw_buf[32];
-    char d_buf[16], b_buf[16], ad_buf[8];
+    char d_buf[16], b_buf[16], alibi_buf[8];
 
     /* The name carries the GQA ratio; reject a spec it cannot be formed for. */
     if(s == NULL || out == NULL || s->num_kv_heads <= 0)
         return ROCKE_ERR_VALUE;
-    if(s->alibi_design != NULL)
+    if(s->alibi_mode != NULL)
     {
-        const char* ad_token = rocke_attn_alibi_design_token(s->alibi_design);
-        if(ad_token == NULL)
+        const char* alibi_token = rocke_attn_alibi_mode_token(s->alibi_mode);
+        if(alibi_token == NULL)
             return ROCKE_ERR_VALUE;
-        snprintf(ad_buf, sizeof(ad_buf), "ad%s", ad_token);
+        snprintf(alibi_buf, sizeof(alibi_buf), "am%s", alibi_token);
     }
     else
-        ad_buf[0] = '\0';
+        alibi_buf[0] = '\0';
 
     snprintf(d_buf, sizeof(d_buf), "d%d", s->head_size);
     snprintf(b_buf, sizeof(b_buf), "b%d", s->block_size);
@@ -135,7 +135,7 @@ static rocke_status_t rocke__fastkv_gfx950_base_name(const rocke_attention_tiled
             s->use_fp8_mfma_pv ? "fp8pv" : "",
             s->use_register_pv ? "regpv" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
-            ad_buf,
+            alibi_buf,
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(

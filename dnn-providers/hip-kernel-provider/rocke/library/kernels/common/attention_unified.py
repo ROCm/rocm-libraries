@@ -2110,7 +2110,7 @@ def _enable_single_batch_combo(problem: UnifiedAttentionProblem, arch: str) -> b
         early-V, V double-buffer, Q direct-reg) stay off for it.
       * no softcap.
       * ALiBi / QQ bias ARE admitted: the transposed softmax body applies
-        them (ALiBi by the path's design, ``_alibi_design``), so biased
+        them (ALiBi by the path's mode, ``_alibi_mode``), so biased
         single-batch prefill takes the combo path instead of the fallback.
       * sliding window and sinks: D64 and D128, both dtypes, every block size.
         The narrow 16x16 path they otherwise take is far slower there. The
@@ -2301,7 +2301,7 @@ def _enable_transposed_qk_32x32(problem: UnifiedAttentionProblem, arch: str) -> 
       * ALiBi / QQ bias ARE admitted: ``_enable_combo_2d`` and
         ``_enable_single_batch_combo`` short-circuit to True for biased
         problems, routing them onto the transposed path (whose softmax body
-        applies them; ALiBi by the path's design). Only softcap/sinks stay
+        applies them; ALiBi by the path's mode). Only softcap/sinks stay
         excluded below.
 
     The validated ``_enable_combo_2d`` family is a superset that DOES wire

@@ -72,19 +72,18 @@ rocke_value_t* rocke_attn_alibi_slope(rocke_ir_builder_t* b,
     return branch.op->results[0];
 }
 
-const char* rocke_attn_alibi_design_token(const char* design)
+const char* rocke_attn_alibi_mode_token(const char* mode)
 {
-    static const char* const designs[4][2] = {
-        {"seed_tile", "st"},
-        {"fma_tile", "ft"},
-        {"seed_split", "ss"},
-        {"fma_split", "fs"},
+    static const char* const modes[3][2] = {
+        {"pre_qk", "pre"},
+        {"post_qk", "post"},
+        {"pre_qk_invariant", "prei"},
     };
-    if(design == NULL)
+    if(mode == NULL)
         return NULL;
-    for(int i = 0; i < 4; ++i)
-        if(strcmp(design, designs[i][0]) == 0)
-            return designs[i][1];
+    for(int i = 0; i < 3; ++i)
+        if(strcmp(mode, modes[i][0]) == 0)
+            return modes[i][1];
     return NULL;
 }
 
@@ -131,10 +130,10 @@ void rocke_attn_alibi_tile_bias(rocke_ir_builder_t* b,
     }
 }
 
-void rocke_attn_alibi_split_lane_terms(rocke_ir_builder_t* b,
-                                       rocke_value_t* slope,
-                                       rocke_value_t* lane_key,
-                                       rocke_value_t** out)
+void rocke_attn_alibi_invariant_lane_terms(rocke_ir_builder_t* b,
+                                           rocke_value_t* slope,
+                                           rocke_value_t* lane_key,
+                                           rocke_value_t** out)
 {
     rocke_value_t* base = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, lane_key));
     for(int i = 0; i < 16; ++i)
@@ -150,24 +149,23 @@ void rocke_attn_alibi_split_lane_terms(rocke_ir_builder_t* b,
     }
 }
 
-void rocke_attn_alibi_split_tile_offsets(rocke_ir_builder_t* b,
-                                         rocke_value_t* slope,
-                                         rocke_value_t* tile_key0,
-                                         rocke_value_t* anchor,
-                                         int n_sub,
-                                         rocke_value_t** out)
+void rocke_attn_alibi_invariant_tile_offsets(rocke_ir_builder_t* b,
+                                             rocke_value_t* slope,
+                                             rocke_value_t* tile_key0,
+                                             rocke_value_t* anchor0,
+                                             int n_sub,
+                                             rocke_value_t** out)
 {
-    rocke_value_t* d0 = rocke_b_sub(b, tile_key0, anchor);
-    rocke_value_t* zero = rocke_b_const_i32(b, 0);
+    rocke_value_t* d0 = rocke_b_sub(b, tile_key0, anchor0);
+    rocke_value_t* base = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, d0));
     for(int n = 0; n < n_sub; ++n)
     {
-        rocke_value_t* d = d0;
-        if(n != 0)
+        if(n == 0)
         {
-            rocke_value_t* off = rocke_b_const_i32(b, 32 * n);
-            d = rocke_b_add(b, d0, off);
+            out[n] = base;
+            continue;
         }
-        rocke_value_t* clamped = rocke_b_smin(b, d, zero);
-        out[n] = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, clamped));
+        rocke_value_t* c_f = rocke_b_const_f32(b, 32.0 * n);
+        out[n] = rocke_b_fma(b, slope, c_f, base);
     }
 }

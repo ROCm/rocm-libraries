@@ -39,11 +39,11 @@ import os
 from typing import ClassVar, Optional, Tuple
 
 from kernels.common._attention_alibi import (
-    ALIBI_DESIGNS,
+    ALIBI_MODES,
+    alibi_invariant_lane_terms,
+    alibi_invariant_tile_offsets,
     alibi_slope,
     alibi_slope_log2,
-    alibi_split_lane_terms,
-    alibi_split_tile_offsets,
 )
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._lse_store import lse_row_has_mass, lse_store
@@ -518,9 +518,9 @@ class UnifiedAttention2DTiledSpec:
     # only when the kernel is VALU/throughput-bound (the x8 conflict-free-V
     # path); no-op-guarded to sliding_window==0.
     use_causal_mask_phase_split: bool = False
-    # How the ALiBi term enters the scores (``ALIBI_DESIGNS``). None = the
-    # path's default (``_alibi_design``).
-    alibi_design: Optional[str] = None
+    # How the ALiBi term enters the scores (``ALIBI_MODES``). None = the
+    # path's default (``_alibi_mode``).
+    alibi_mode: Optional[str] = None
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
     #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
     #   Off by default; off emits no new IR, so shipped kernels are unchanged.
@@ -530,31 +530,31 @@ class UnifiedAttention2DTiledSpec:
         require_bool("emit_lse", self.emit_lse)
         if self.block_size <= 0:
             raise ValueError(f"block_size must be positive, got {self.block_size}")
-        if self.alibi_design is not None:
-            if self.alibi_design not in ALIBI_DESIGNS:
+        if self.alibi_mode is not None:
+            if self.alibi_mode not in ALIBI_MODES:
                 raise ValueError(
-                    f"alibi_design must be one of {sorted(ALIBI_DESIGNS)} or None "
-                    f"(got {self.alibi_design!r})"
+                    f"alibi_mode must be one of {sorted(ALIBI_MODES)} or None "
+                    f"(got {self.alibi_mode!r})"
                 )
             if not self.use_alibi:
-                raise ValueError("alibi_design requires use_alibi")
+                raise ValueError("alibi_mode requires use_alibi")
             # The arms fold the term into the scale op or the QK accumulator, so
             # nothing may sit between the scale and the term.
             if self.has_softcap:
                 raise ValueError(
-                    f"alibi_design={self.alibi_design} is not supported on softcap: "
+                    f"alibi_mode={self.alibi_mode} is not supported on softcap: "
                     "softcap applies between the scale and the ALiBi term"
                 )
             if self.use_qq_bias:
                 raise ValueError(
-                    f"alibi_design={self.alibi_design} is not supported with QQ "
+                    f"alibi_mode={self.alibi_mode} is not supported with QQ "
                     "bias: ALiBi plus a score bias is out of scope"
                 )
             if (
                 self.use_mfma_32x32 or self.use_mfma_32x32x8
             ) and not self.use_transposed_qk_32x32:
                 raise ValueError(
-                    f"alibi_design={self.alibi_design} is not supported on the "
+                    f"alibi_mode={self.alibi_mode} is not supported on the "
                     "non-transposed 32x32 path: no fast variant runs on it"
                 )
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
@@ -1160,8 +1160,8 @@ class UnifiedAttention2DTiledSpec:
             "k1buf" if self.use_k_single_buffer else "",
             "lse" if self.emit_lse else "",
             (
-                "ad" + ALIBI_DESIGNS[self.alibi_design]
-                if self.alibi_design is not None
+                "am" + ALIBI_MODES[self.alibi_mode]
+                if self.alibi_mode is not None
                 else ""
             ),
         )
@@ -1422,18 +1422,27 @@ def supports_tiled_2d(
 # ---------------------------------------------------------------------------
 
 
-def _alibi_design(spec: UnifiedAttention2DTiledSpec) -> Optional[str]:
-    """How the ALiBi term enters the scores (``ALIBI_DESIGNS``): the spec's
-    ``alibi_design``, else the measured default of the paths that took ALiBi
-    only with the arms (mask-limit softmax of the x8 flash family, 16x16
-    register-P). None keeps the per-score add of the paths that took ALiBi
-    before."""
-    if spec.alibi_design is not None or not spec.use_alibi:
-        return spec.alibi_design
+def _alibi_mode(spec: UnifiedAttention2DTiledSpec) -> Optional[str]:
+    """How the ALiBi term enters the scores (``ALIBI_MODES``): the spec's
+    ``alibi_mode``, else the measured default of the paths that took ALiBi
+    only with the arms (mask-limit softmax of the x8 flash family, per head
+    size; 16x16 register-P; the 16x16 kernel). None keeps the per-score add of
+    the paths that took ALiBi before."""
+    if spec.alibi_mode is not None or not spec.use_alibi:
+        return spec.alibi_mode
     if spec.use_transposed_mask_limit:
-        return "fma_split"
+        return "pre_qk_invariant" if spec.head_size == 64 else "pre_qk"
     if spec.use_register_pv and not spec.use_mfma_32x32x8:
-        return "fma_tile"
+        return "post_qk"
+    # The 16x16 path takes post_qk wherever a named mode is accepted (one FMA
+    # per element instead of the per-score add); softcap and QQ bias refuse one.
+    # KV block 32 keeps the add: post_qk measured slower there on one compiler.
+    if (
+        spec.block_m_per_warp == 16
+        and spec.block_size != 32
+        and not (spec.has_softcap or spec.use_qq_bias)
+    ):
+        return "post_qk"
     return None
 
 
@@ -1511,10 +1520,10 @@ def build_unified_attention_2d_tiled(
     USE_SINKS = spec.use_sinks
     USE_ALIBI = spec.use_alibi
     USE_QQ_BIAS = spec.use_qq_bias
-    ALIBI_DESIGN = _alibi_design(spec)
-    LEGACY_ALIBI = USE_ALIBI and ALIBI_DESIGN is None
-    AD_SEED = ALIBI_DESIGN in ("seed_tile", "seed_split")
-    AD_SPLIT = ALIBI_DESIGN in ("seed_split", "fma_split")
+    ALIBI_MODE = _alibi_mode(spec)
+    LEGACY_ALIBI = USE_ALIBI and ALIBI_MODE is None
+    ALIBI_PRE_QK = ALIBI_MODE in ("pre_qk", "pre_qk_invariant")
+    ALIBI_INVARIANT = ALIBI_MODE == "pre_qk_invariant"
     TRANSPOSED_SCALAR_STATE = spec.use_transposed_scalar_state
     TRANSPOSED_INVARIANT_HOIST = spec.use_transposed_invariant_hoist
     TRANSPOSED_MASK_ONCE = spec.use_transposed_mask_once
@@ -4254,8 +4263,8 @@ def build_unified_attention_2d_tiled(
         hoist_row_ok.append(row_ok)
         hoist_causal_lim.append(causal_lim)
 
-    AD_TRANSPOSED = ALIBI_DESIGN is not None and USE_MFMA_32X32 and TRANSPOSED_QK_32X32
-    if USE_ALIBI and not AD_TRANSPOSED:
+    ALIBI_TRANSPOSED = ALIBI_MODE is not None and USE_MFMA_32X32 and TRANSPOSED_QK_32X32
+    if USE_ALIBI and not ALIBI_TRANSPOSED:
         hoist_alibi = []
         for reg in range(REGS_PER_LANE):
             slope = alibi_slope(
@@ -4306,14 +4315,23 @@ def build_unified_attention_2d_tiled(
     else:
         st_alibi_slope = None
 
-    # ALiBi design arms: loop-invariant state. ``ad_u`` is the slope in the
-    # units the term enters with (raw score units ``slope*log2e/qk_scale`` for a
-    # seed, log2 units for an FMA addend); ``ad_slope_l2`` (log2 units) builds
-    # the split arms' per-tile row offset. Transposed 32x32: one query per lane
+    # ALiBi mode state, loop-invariant. ``alibi_term_slope`` is the slope in
+    # the units the term enters with (raw score units ``slope*log2e/qk_scale``
+    # for the pre_qk modes, log2 units for post_qk); ``alibi_log2_slope``
+    # builds pre_qk_invariant's per-tile offset. Transposed 32x32: one query per lane
     # (per-lane scalars); 16x16: one query per accumulator row slot (per-reg
     # lists). The anchor is the query's causal diagonal, as in the per-score add.
-    ad_u = ad_slope_l2 = ad_anchor = ad_rel = ad_e = ad_seed = None
-    ad_key_off = None
+    alibi_term_slope = alibi_log2_slope = alibi_anchor = alibi_rel_key = (
+        alibi_lane_terms
+    ) = alibi_seed = None
+    alibi_key_off = alibi_anchor0 = None
+    if ALIBI_INVARIANT:
+        # pre_qk_invariant: the offsets take the wave's first anchor, the seed each
+        # query's distance to it (packed GQA rows share a query position, so
+        # the distance stays below the wave's row count).
+        alibi_anchor0 = b.add(
+            context_len, b.add(qb_start_pos, b.div(wave_row_base, b.const_i32(NQK)))
+        )
 
     def _f32_vec(vals):
         v = b.zero_vec_f32(len(vals))
@@ -4321,89 +4339,110 @@ def build_unified_attention_2d_tiled(
             v = b.vec_insert(v, x, i)
         return v
 
-    if ALIBI_DESIGN is not None:
+    if ALIBI_MODE is not None:
         assert not GROUPED_KV2 and not USE_SOFTCAP
-        if AD_TRANSPOSED:
-            _ad_row = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
-            _ad_qp = b.add(qb_start_pos, b.div(_ad_row, b.const_i32(NQK)))
-            _ad_qh = b.add(
+        if ALIBI_TRANSPOSED:
+            _alibi_row = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
+            _alibi_qp = b.add(qb_start_pos, b.div(_alibi_row, b.const_i32(NQK)))
+            _alibi_qh = b.add(
                 b.mul(kv_head_idx, b.const_i32(NQK)),
-                b.mod(_ad_row, b.const_i32(NQK)),
+                b.mod(_alibi_row, b.const_i32(NQK)),
             )
-            ad_anchor = b.add(context_len, _ad_qp)
-            ad_slope_l2 = alibi_slope_log2(
-                b, _ad_qh, num_heads=num_qh_p, slopes=alibi_slopes_ptr
+            alibi_anchor = b.add(context_len, _alibi_qp)
+            alibi_log2_slope = alibi_slope_log2(
+                b, _alibi_qh, num_heads=num_qh_p, slopes=alibi_slopes_ptr
             )
-            ad_u = b.fdiv(ad_slope_l2, qk_scale) if AD_SEED else ad_slope_l2
+            alibi_term_slope = (
+                b.fdiv(alibi_log2_slope, qk_scale) if ALIBI_PRE_QK else alibi_log2_slope
+            )
             # Key of C element ``reg`` of 32-key block ``n``: ``tile_off + n*32
-            # + ad_key_off + (reg//4)*8 + reg%4``.
-            ad_key_off = b.mul(lane_half32, b.const_i32(4))
-            if AD_SPLIT:
-                ad_e = alibi_split_lane_terms(b, ad_u, ad_key_off)
-                if AD_SEED:
-                    # One accumulator init shared by every 32-key block.
-                    ad_seed = _f32_vec(ad_e)
+            # + alibi_key_off + (reg//4)*8 + reg%4``.
+            alibi_key_off = b.mul(lane_half32, b.const_i32(4))
+            if ALIBI_INVARIANT:
+                alibi_lane_terms = alibi_invariant_lane_terms(
+                    b,
+                    alibi_term_slope,
+                    b.sub(alibi_key_off, b.sub(alibi_anchor, alibi_anchor0)),
+                )
+                # One accumulator init shared by every 32-key block.
+                alibi_seed = _f32_vec(alibi_lane_terms)
         else:
-            ad_anchor = hoist_causal_lim
-            ad_slope_l2 = [
+            alibi_anchor = hoist_causal_lim
+            alibi_log2_slope = [
                 b.fmul(hoist_alibi[r], rcp_ln2) for r in range(REGS_PER_LANE)
             ]
-            ad_u = (
-                [b.fdiv(x, qk_scale) for x in ad_slope_l2] if AD_SEED else ad_slope_l2
+            alibi_term_slope = (
+                [b.fdiv(x, qk_scale) for x in alibi_log2_slope]
+                if ALIBI_PRE_QK
+                else alibi_log2_slope
             )
-            if AD_SPLIT:
-                # Key of (reg, n) inside the tile: ``n*16 + lane_col``.
-                ad_e = {
+            if ALIBI_INVARIANT:
+                # Key of (reg, n) inside the tile, relative to the wave's first
+                # anchor: ``n*16 + lane_col - (anchor - anchor0)``.
+                alibi_lane_key = [
+                    b.sub(lane_col, b.sub(alibi_anchor[r], alibi_anchor0))
+                    for r in range(REGS_PER_LANE)
+                ]
+                alibi_lane_terms = {
                     (reg, n): b.fmul(
-                        ad_u[reg], b.sitofp_f32(b.add(lane_col, b.const_i32(n * 16)))
+                        alibi_term_slope[reg],
+                        b.sitofp_f32(b.add(alibi_lane_key[reg], b.const_i32(n * 16))),
                     )
                     for reg in range(REGS_PER_LANE)
                     for n in range(QK_N_TILES)
                 }
-                if AD_SEED:
-                    ad_seed = {
-                        (atom, n): _f32_vec([ad_e[(atom * 4 + i, n)] for i in range(4)])
-                        for atom in range(M_ATOMS_PER_WARP)
-                        for n in range(QK_N_TILES)
-                    }
+                alibi_seed = {
+                    (atom, n): _f32_vec(
+                        [alibi_lane_terms[(atom * 4 + i, n)] for i in range(4)]
+                    )
+                    for atom in range(M_ATOMS_PER_WARP)
+                    for n in range(QK_N_TILES)
+                }
             else:
-                ad_rel = [b.sub(lane_col, ad_anchor[r]) for r in range(REGS_PER_LANE)]
+                alibi_rel_key = [
+                    b.sub(lane_col, alibi_anchor[r]) for r in range(REGS_PER_LANE)
+                ]
 
-    def _ad_tile_base(tile_off):
-        """``*_tile`` arms: the term of the tile's first key per query (per lane
-        on the transposed path, per row slot on 16x16), in ``ad_u`` units."""
-        if AD_TRANSPOSED:
+    def _alibi_tile_base(tile_off):
+        """pre_qk and post_qk: the term of the tile's first key per query (per lane
+        on the transposed path, per row slot on 16x16), in ``alibi_term_slope`` units.
+        """
+        if ALIBI_TRANSPOSED:
             return b.fmul(
-                ad_u,
-                b.sitofp_f32(b.sub(b.add(tile_off, ad_key_off), ad_anchor)),
+                alibi_term_slope,
+                b.sitofp_f32(b.sub(b.add(tile_off, alibi_key_off), alibi_anchor)),
             )
         return [
-            b.fmul(ad_u[reg], b.sitofp_f32(b.add(tile_off, ad_rel[reg])))
+            b.fmul(
+                alibi_term_slope[reg], b.sitofp_f32(b.add(tile_off, alibi_rel_key[reg]))
+            )
             for reg in range(REGS_PER_LANE)
         ]
 
-    def _ad_tile_term(base, n, reg):
-        """``*_tile`` arms: the term of element ``(n, reg)``, one FMA against a
+    def _alibi_tile_term(base, n, reg):
+        """pre_qk and post_qk: the term of element ``(n, reg)``, one FMA against a
         compile-time key offset (emitted at its use to keep live ranges short)."""
-        if AD_TRANSPOSED:
+        if ALIBI_TRANSPOSED:
             c = n * 32 + (reg // 4) * 8 + reg % 4
-            u, b0 = ad_u, base
+            u, b0 = alibi_term_slope, base
         else:
             c = n * 16
-            u, b0 = ad_u[reg], base[reg]
+            u, b0 = alibi_term_slope[reg], base[reg]
         return b.fma(u, b.const_f32(float(c)), b0) if c else b0
 
-    def _ad_qk_init(seed_base, n, atom=0):
-        """QK accumulator init of block ``n`` (``atom`` on 16x16): the seed
-        arms' term in raw score units, else zero."""
-        if ALIBI_DESIGN == "seed_tile":
-            if AD_TRANSPOSED:
-                return _f32_vec([_ad_tile_term(seed_base, n, reg) for reg in range(16)])
+    def _alibi_qk_init(seed_base, n, atom=0):
+        """QK accumulator init of block ``n`` (``atom`` on 16x16): the pre_qk
+        modes' term in raw score units, else zero."""
+        if ALIBI_MODE == "pre_qk":
+            if ALIBI_TRANSPOSED:
+                return _f32_vec(
+                    [_alibi_tile_term(seed_base, n, reg) for reg in range(16)]
+                )
             return _f32_vec(
-                [_ad_tile_term(seed_base, n, atom * 4 + i) for i in range(4)]
+                [_alibi_tile_term(seed_base, n, atom * 4 + i) for i in range(4)]
             )
-        if ALIBI_DESIGN == "seed_split":
-            return ad_seed if AD_TRANSPOSED else ad_seed[(atom, n)]
+        if ALIBI_INVARIANT:
+            return alibi_seed if ALIBI_TRANSPOSED else alibi_seed[(atom, n)]
         return b.zero_vec_f32(16 if USE_MFMA_32X32 else 4)
 
     kv_step = b.const_i32(2 if GROUPED_KV2 else 1)
@@ -4449,7 +4488,7 @@ def build_unified_attention_2d_tiled(
         # the const-0 yield below.) Double-buffered K alternates 0<->1.
         nxt_buf = cur_buf if K_SINGLE_BUF else b.sub(b.const_i32(1), cur_buf)
         tile_off = b.mul(kv_tile_iv, b.const_i32(T))
-        ad_seed_base = _ad_tile_base(tile_off) if ALIBI_DESIGN == "seed_tile" else None
+        alibi_seed_base = _alibi_tile_base(tile_off) if ALIBI_MODE == "pre_qk" else None
         if GROUPED_KV2:
             tile1_iv_raw = b.add(kv_tile_iv, b.const_i32(1))
             tile1_in_range = b.cmp_lt(tile1_iv_raw, tile_end)
@@ -4602,7 +4641,9 @@ def build_unified_attention_2d_tiled(
                     # streaming beat-CK kernel: partial waits are FIFO-count
                     # fences, so the slot map must be pure kg % 3. The live set
                     # {kg, kg+1, kg+2} then occupies three distinct slots.
-                    ST32_n = [_ad_qk_init(ad_seed_base, n) for n in range(QK_N_TILES)]
+                    ST32_n = [
+                        _alibi_qk_init(alibi_seed_base, n) for n in range(QK_N_TILES)
+                    ]
                     k_groups = HD // K_SLICE_HD
                     k_steps_per_group = K_SLICE_HD // QK_K_STEP
 
@@ -4681,7 +4722,7 @@ def build_unified_attention_2d_tiled(
                 else:
                     ST32_n = [None] * QK_N_TILES
                     for n in range(QK_N_TILES):
-                        acc32 = _ad_qk_init(ad_seed_base, n)
+                        acc32 = _alibi_qk_init(alibi_seed_base, n)
                         # K row becomes the M dimension of the transposed score
                         # tile. K_lds layout is [T, HD], so A is K_lds[row, k].
                         k_row_t = b.add(b.const_i32(n * 32), lane_col32)
@@ -4745,9 +4786,9 @@ def build_unified_attention_2d_tiled(
                 # previous 5-stage per-row 32-lane butterfly.
                 st_local_max = neg_inf
                 st_scores = {}
-                ad_nmax = [neg_inf] * QK_N_TILES
-                ad_fma_base = (
-                    _ad_tile_base(tile_off) if ALIBI_DESIGN == "fma_tile" else None
+                alibi_block_max = [neg_inf] * QK_N_TILES
+                alibi_post_qk_base = (
+                    _alibi_tile_base(tile_off) if ALIBI_MODE == "post_qk" else None
                 )
                 st_groups = [(ST32_n, tile_off)]
                 if GROUPED_KV2:
@@ -4887,14 +4928,12 @@ def build_unified_attention_2d_tiled(
                                     dist = b.sub(causal_lim, col_abs)
                                     m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                             s_raw = b.vec_extract(st_regs[n], reg)
-                            if ALIBI_DESIGN == "fma_tile":
+                            if ALIBI_MODE == "post_qk":
                                 s_scaled = b.fma(
                                     s_raw,
                                     qk_scale,
-                                    _ad_tile_term(ad_fma_base, n, reg),
+                                    _alibi_tile_term(alibi_post_qk_base, n, reg),
                                 )
-                            elif ALIBI_DESIGN == "fma_split":
-                                s_scaled = b.fma(s_raw, qk_scale, ad_e[reg])
                             else:
                                 s_scaled = b.fmul(s_raw, qk_scale)
                             if USE_SOFTCAP:
@@ -4937,25 +4976,32 @@ def build_unified_attention_2d_tiled(
                                 )
                                 score = b.fadd(score, b.fmul(qq_v, rcp_ln2))
                             st_scores[(group_idx, n, reg)] = score
-                            if AD_SPLIT:
-                                ad_nmax[n] = b.fmax(ad_nmax[n], score)
+                            if ALIBI_INVARIANT:
+                                alibi_block_max[n] = b.fmax(alibi_block_max[n], score)
                             else:
                                 st_local_max = b.fmax(st_local_max, score)
-                if AD_SPLIT:
-                    # Split arms: the scores lack the per-row offset of each
-                    # 32-key block; add it to the block's max and fold it into
-                    # the exp2 offset below, so m and l stay exact.
-                    ad_T = alibi_split_tile_offsets(
-                        b, ad_slope_l2, tile_off, ad_anchor, QK_N_TILES
+                if ALIBI_INVARIANT:
+                    # The scores lack the per-tile offset of each 32-key block;
+                    # add it to the block's max and fold it into the exp2
+                    # offset below, so m and l stay exact. Unclamped offsets
+                    # past a row's anchor meet only -inf scores (masked keys).
+                    alibi_offsets = alibi_invariant_tile_offsets(
+                        b, alibi_log2_slope, tile_off, alibi_anchor0, QK_N_TILES
                     )
                     for n in range(QK_N_TILES):
-                        st_local_max = b.fmax(st_local_max, b.fadd(ad_nmax[n], ad_T[n]))
+                        st_local_max = b.fmax(
+                            st_local_max, b.fadd(alibi_block_max[n], alibi_offsets[n])
+                        )
                 st_remote_max = b.warp_shuffle_xor(st_local_max, 32)
                 st_tile_max = b.fmax(st_local_max, st_remote_max)
                 st_m_raw = b.fmax(m_vals[0], st_tile_max)
                 st_ok = b.fcmp("ogt", st_m_raw, neg_inf)
                 st_m_new = b.select(st_ok, st_m_raw, zero_f)
-                ad_moff = [b.fsub(st_m_new, t) for t in ad_T] if AD_SPLIT else None
+                alibi_max_offset = (
+                    [b.fsub(st_m_new, t) for t in alibi_offsets]
+                    if ALIBI_INVARIANT
+                    else None
+                )
                 cfvst_payload = (
                     _cfvst_load_v_regs(kv_tile_iv)
                     if TRANSPOSED_V_STORE and _CFV_STORE_SPLIT
@@ -4972,7 +5018,11 @@ def build_unified_attention_2d_tiled(
                             p_t = b.exp2(
                                 b.fsub(
                                     st_scores[(group_idx, n, reg)],
-                                    ad_moff[n] if AD_SPLIT else st_m_new,
+                                    (
+                                        alibi_max_offset[n]
+                                        if ALIBI_INVARIANT
+                                        else st_m_new
+                                    ),
                                 )
                             )
                             PT32_groups[group_idx][n][reg] = p_t
@@ -5060,7 +5110,7 @@ def build_unified_attention_2d_tiled(
             }
             for n in range(QK_N_TILES):
                 acc_per_atom = [
-                    _ad_qk_init(ad_seed_base, n, atom)
+                    _alibi_qk_init(alibi_seed_base, n, atom)
                     for atom in range(M_ATOMS_PER_WARP)
                 ]
                 for k in range(QK_K_ITERS):
@@ -5205,8 +5255,8 @@ def build_unified_attention_2d_tiled(
 
         else:
             masked = {}
-            ad_fma_base = (
-                _ad_tile_base(tile_off) if ALIBI_DESIGN == "fma_tile" else None
+            alibi_post_qk_base = (
+                _alibi_tile_base(tile_off) if ALIBI_MODE == "post_qk" else None
             )
             for reg in range(REGS_PER_LANE):
                 atom = reg // 4
@@ -5226,12 +5276,12 @@ def build_unified_attention_2d_tiled(
                         dist = b.sub(causal_lim, col_abs)
                         m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                     s_raw = b.vec_extract(S_n[atom][n], in_atom)
-                    if ALIBI_DESIGN == "fma_tile":
+                    if ALIBI_MODE == "post_qk":
                         s_scaled = b.fma(
-                            s_raw, qk_scale, _ad_tile_term(ad_fma_base, n, reg)
+                            s_raw,
+                            qk_scale,
+                            _alibi_tile_term(alibi_post_qk_base, n, reg),
                         )
-                    elif ALIBI_DESIGN == "fma_split":
-                        s_scaled = b.fma(s_raw, qk_scale, ad_e[(reg, n)])
                     else:
                         s_scaled = b.fmul(s_raw, qk_scale)
                     if USE_SOFTCAP:
@@ -5281,7 +5331,7 @@ def build_unified_attention_2d_tiled(
             m_new = []
             m_carry = []
             s_local = {}  # (reg, n) -> the lane's masked score (still owned per-lane)
-            ad_T16 = []
+            alibi_offsets16 = []
             for reg in range(REGS_PER_LANE):
                 local_max = neg_inf
                 for n in range(QK_N_TILES):
@@ -5289,15 +5339,15 @@ def build_unified_attention_2d_tiled(
                     s_local[(reg, n)] = v
                     local_max = b.fmax(local_max, v)
                 tile_max = _warp_xor_reduce_max(b, local_max)
-                if AD_SPLIT:
-                    # Split arms: add the row's tile offset (log2 units) to the
-                    # max; the exp2 below subtracts it from m (exact m and l).
-                    ad_T16.append(
-                        alibi_split_tile_offsets(
-                            b, ad_slope_l2[reg], tile_off, ad_anchor[reg], 1
+                if ALIBI_INVARIANT:
+                    # Add the row's tile offset (log2 units) to the max; the
+                    # exp2 below subtracts it from m (exact m and l).
+                    alibi_offsets16.append(
+                        alibi_invariant_tile_offsets(
+                            b, alibi_log2_slope[reg], tile_off, alibi_anchor0, 1
                         )[0]
                     )
-                    tile_max = b.fadd(tile_max, ad_T16[reg])
+                    tile_max = b.fadd(tile_max, alibi_offsets16[reg])
                 # Online softmax update (FlashAttention/Triton): see docstring.
                 full_max_raw = b.fmax(m_vals[reg], tile_max)
                 ok = b.fcmp("ogt", full_max_raw, neg_inf)
@@ -5316,7 +5366,11 @@ def build_unified_attention_2d_tiled(
                     p = b.exp2(
                         b.fsub(
                             s_local[(reg, n)],
-                            b.fsub(m_new[reg], ad_T16[reg]) if AD_SPLIT else m_new[reg],
+                            (
+                                b.fsub(m_new[reg], alibi_offsets16[reg])
+                                if ALIBI_INVARIANT
+                                else m_new[reg]
+                            ),
                         )
                     )
                     p_regs_f32[reg][n] = p
@@ -6320,8 +6374,8 @@ _4WGQA_LOG2E = 1.4426950408889634
 # lean body keeps Q streamed from global and fits. Other head sizes (e.g. D128)
 # are served by the general 4-warp body and the default tiled builder.
 _4WGQA_LEAN_HEAD_SIZES = (192, 256)
-_4WGQA_ALIBI_DESIGN_REFUSAL = (
-    "4-warp GQA kernel does not support alibi_design: it adds the ALiBi term to "
+_4WGQA_ALIBI_MODE_REFUSAL = (
+    "4-warp GQA kernel does not support alibi_mode: it adds the ALiBi term to "
     "each QK score only"
 )
 
@@ -6691,8 +6745,8 @@ def build_gfx942_4warp_gqa(
     from ..common.attention_unified import _GFX942_4WARP_LSE_REFUSAL
 
     require_tiled_attention_arch(arch)
-    if spec.alibi_design is not None:
-        raise ValueError(_4WGQA_ALIBI_DESIGN_REFUSAL)
+    if spec.alibi_mode is not None:
+        raise ValueError(_4WGQA_ALIBI_MODE_REFUSAL)
     if spec.emit_lse:
         # This body has no LSE store; refuse rather than build a kernel that
         # carries the "lse" name but takes no lse_ptr and writes nothing.

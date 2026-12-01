@@ -41,9 +41,9 @@
 #define FWG_MAX_APL 4
 #define FWG_MAX_NLOADS 8
 
-/* Python _4WGQA_ALIBI_DESIGN_REFUSAL. */
-#define FWG_ALIBI_DESIGN_REFUSAL                                                  \
-    "4-warp GQA kernel does not support alibi_design: it adds the ALiBi term to " \
+/* Python _4WGQA_ALIBI_MODE_REFUSAL. */
+#define FWG_ALIBI_MODE_REFUSAL                                                  \
+    "4-warp GQA kernel does not support alibi_mode: it adds the ALiBi term to " \
     "each QK score only"
 
 /* Head sizes the lean body is validated for (Python _4WGQA_LEAN_HEAD_SIZES). */
@@ -1476,9 +1476,9 @@ static rocke_kernel_def_t*
         return NULL;
     if(!rocke_require_tiled_attention_arch(b, arch))
         return NULL;
-    if(spec->alibi_design != NULL)
+    if(spec->alibi_mode != NULL)
     {
-        fwg_fail(b, ROCKE_ERR_VALUE, FWG_ALIBI_DESIGN_REFUSAL);
+        fwg_fail(b, ROCKE_ERR_VALUE, FWG_ALIBI_MODE_REFUSAL);
         return NULL;
     }
     if(spec->emit_lse)

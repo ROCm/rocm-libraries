@@ -173,15 +173,15 @@ class TestD256Gfx942BuilderContract(unittest.TestCase):
         )
         self.assertTrue(ok, msg=why)
 
-    def test_alibi_design_is_refused(self):
+    def test_alibi_mode_is_refused(self):
         # The 4-warp bodies have one ALiBi form (the term added to each QK score):
-        # an explicit design arm must fail loud rather than be ignored.
+        # an explicit mode arm must fail loud rather than be ignored.
         with _PinArch("gfx942"):
             spec = au._tiled_spec_from_problem(_d256_problem(use_alibi=True), "gfx942")
             t2d.build_gfx942_4warp_gqa(spec, arch="gfx942")
-            with self.assertRaisesRegex(ValueError, "alibi_design"):
+            with self.assertRaisesRegex(ValueError, "alibi_mode"):
                 t2d.build_gfx942_4warp_gqa(
-                    dataclasses.replace(spec, alibi_design="fma_tile"), arch="gfx942"
+                    dataclasses.replace(spec, alibi_mode="post_qk"), arch="gfx942"
                 )
 
     def test_d256_entry_delegates_to_lean_natural_qk_body(self):

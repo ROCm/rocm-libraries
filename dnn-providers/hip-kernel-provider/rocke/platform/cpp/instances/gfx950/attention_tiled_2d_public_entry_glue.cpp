@@ -293,31 +293,31 @@ bool rocke_gfx950_attention_tiled_2d_supports(
  *  helpers and the gfx950-specific "leave ctx->target / ctx->qk_atom NULL"
  *  derivation that the phase functions this driver calls expect.
  * ===================================================================== */
-/* Python _alibi_design(spec): the spec's alibi_design, else the measured
- * default of the paths that took ALiBi only with the arms (mask-limit softmax,
- * grouped_kv2, register-P). NONE keeps the per-score add of the paths that took
- * ALiBi before. Runs after validation, so a set design is a known one. */
-static int rocke_gfx950_attn2d_resolve_alibi_design(const rocke_attention_tiled_2d_spec_t* spec)
+/* Python _alibi_mode(spec): the spec's alibi_mode, else the measured
+ * default of the paths that took ALiBi only with the arms (mask-limit softmax per
+ * head size and K buffering, grouped_kv2, register-P). NONE keeps the per-score
+ * add of the paths that took ALiBi before. Runs after validation, so a set
+ * mode is a known one. */
+static int rocke_gfx950_attn2d_resolve_alibi_mode(const rocke_attention_tiled_2d_spec_t* spec)
 {
-    const char* design = spec->alibi_design;
-    if(design == NULL && spec->use_alibi)
+    const char* mode = spec->alibi_mode;
+    if(mode == NULL && spec->use_alibi)
     {
         if(spec->use_transposed_mask_limit)
-            design = spec->head_size == 256   ? "fma_split"
-                     : spec->head_size == 192 ? "seed_tile"
-                                              : "fma_tile";
+            mode = spec->head_size == 192 || spec->head_size == 256
+                           || (spec->head_size == 128 && !spec->use_k_single_buffer)
+                       ? "pre_qk"
+                       : "post_qk";
         else if(spec->use_grouped_kv2_softmax || spec->use_register_pv)
-            design = "fma_tile";
+            mode = "post_qk";
     }
-    if(design == NULL)
-        return ROCKE_GFX950_ATTN2D_AD_NONE;
-    if(strcmp(design, "seed_tile") == 0)
-        return ROCKE_GFX950_ATTN2D_AD_SEED_TILE;
-    if(strcmp(design, "fma_tile") == 0)
-        return ROCKE_GFX950_ATTN2D_AD_FMA_TILE;
-    if(strcmp(design, "seed_split") == 0)
-        return ROCKE_GFX950_ATTN2D_AD_SEED_SPLIT;
-    return ROCKE_GFX950_ATTN2D_AD_FMA_SPLIT;
+    if(mode == NULL)
+        return ROCKE_GFX950_ATTN2D_ALIBI_NONE;
+    if(strcmp(mode, "pre_qk") == 0)
+        return ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK;
+    if(strcmp(mode, "post_qk") == 0)
+        return ROCKE_GFX950_ATTN2D_ALIBI_POST_QK;
+    return ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT;
 }
 
 static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* ctx,
@@ -364,49 +364,49 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     const rocke_type_t* dtype = rocke_attention_tiled_2d_spec_dtype_ir(spec);
     ctx->dtype = dtype;
 
-    /* ---- alibi_design (Python __post_init__): a known design, on ALiBi, and
+    /* ---- alibi_mode (Python __post_init__): a known mode, on ALiBi, and
      * only where the arms run. The arms fold the term into the scale op or the
      * QK accumulator, so nothing may sit between the scale and the term. ---- */
-    if(spec->alibi_design != NULL)
+    if(spec->alibi_mode != NULL)
     {
-        if(rocke_attn_alibi_design_token(spec->alibi_design) == NULL)
+        if(rocke_attn_alibi_mode_token(spec->alibi_mode) == NULL)
         {
             char msg[160];
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design must be one of ['fma_split', 'fma_tile', 'seed_split', "
-                     "'seed_tile'] or None (got '%s')",
-                     spec->alibi_design);
+                     "alibi_mode must be one of ['post_qk', 'pre_qk', 'pre_qk_invariant'] or "
+                     "None (got '%s')",
+                     spec->alibi_mode);
             rocke_g950_fail(b, ROCKE_ERR_VALUE, msg);
         }
         if(!spec->use_alibi)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "alibi_design requires use_alibi");
+            rocke_g950_fail(b, ROCKE_ERR_VALUE, "alibi_mode requires use_alibi");
         char msg[192];
         if(spec->has_softcap)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design=%s is not supported on softcap: softcap applies between "
+                     "alibi_mode=%s is not supported on softcap: softcap applies between "
                      "the scale and the ALiBi term",
-                     spec->alibi_design);
+                     spec->alibi_mode);
             rocke_g950_fail(b, ROCKE_ERR_VALUE, msg);
         }
         if(spec->use_qq_bias || spec->use_additive_bias)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design=%s is not supported with QQ or additive bias: ALiBi plus "
+                     "alibi_mode=%s is not supported with QQ or additive bias: ALiBi plus "
                      "a score bias is out of scope",
-                     spec->alibi_design);
+                     spec->alibi_mode);
             rocke_g950_fail(b, ROCKE_ERR_VALUE, msg);
         }
         if(spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32)
         {
             snprintf(msg,
                      sizeof(msg),
-                     "alibi_design=%s is not supported on the non-transposed 32x32 path: no "
+                     "alibi_mode=%s is not supported on the non-transposed 32x32 path: no "
                      "fast variant runs on it",
-                     spec->alibi_design);
+                     spec->alibi_mode);
             rocke_g950_fail(b, ROCKE_ERR_VALUE, msg);
         }
     }
@@ -671,11 +671,9 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     ctx->USE_ALIBI = spec->use_alibi;
     ctx->USE_QQ_BIAS = spec->use_qq_bias;
     ctx->USE_ADDITIVE_BIAS = spec->use_additive_bias;
-    ctx->ALIBI_DESIGN = rocke_gfx950_attn2d_resolve_alibi_design(spec);
-    ctx->AD_SEED = ctx->ALIBI_DESIGN == ROCKE_GFX950_ATTN2D_AD_SEED_TILE
-                   || ctx->ALIBI_DESIGN == ROCKE_GFX950_ATTN2D_AD_SEED_SPLIT;
-    ctx->AD_SPLIT = ctx->ALIBI_DESIGN == ROCKE_GFX950_ATTN2D_AD_SEED_SPLIT
-                    || ctx->ALIBI_DESIGN == ROCKE_GFX950_ATTN2D_AD_FMA_SPLIT;
+    ctx->ALIBI_MODE = rocke_gfx950_attn2d_resolve_alibi_mode(spec);
+    ctx->ALIBI_INVARIANT = ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT;
+    ctx->ALIBI_PRE_QK = ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK || ctx->ALIBI_INVARIANT;
 
     /* transposed-softmax + experimental predicate aliases (Py768-777). */
     ctx->TRANSPOSED_SCALAR_STATE = spec->use_transposed_scalar_state;
@@ -1180,7 +1178,7 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
 {
     char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64];
     char sw_buf[32], w_buf[32], mw_buf[32], schedb_buf[32], smxil_buf[32], ring_buf[32];
-    char rb_buf[32], ad_buf[8];
+    char rb_buf[32], alibi_buf[8];
     int nqh, nkv;
 
     if(s == NULL || out == NULL)
@@ -1191,15 +1189,15 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
     /* The name carries the GQA ratio; reject a spec it cannot be formed for. */
     if(nkv <= 0)
         return ROCKE_ERR_VALUE;
-    /* alibi_design adds "ad<token>" only when set, so default names stay. An
-     * unknown design names no token here: the build refuses it with the Python
+    /* alibi_mode adds "am<token>" only when set, so default names stay. An
+     * unknown mode names no token here: the build refuses it with the Python
      * __post_init__ message. */
     {
-        const char* ad_token = rocke_attn_alibi_design_token(s->alibi_design);
-        if(ad_token != NULL)
-            snprintf(ad_buf, sizeof(ad_buf), "ad%s", ad_token);
+        const char* alibi_token = rocke_attn_alibi_mode_token(s->alibi_mode);
+        if(alibi_token != NULL)
+            snprintf(alibi_buf, sizeof(alibi_buf), "am%s", alibi_token);
         else
-            ad_buf[0] = '\0';
+            alibi_buf[0] = '\0';
     }
 
     snprintf(d_buf, sizeof(d_buf), "d%d", s->head_size);
@@ -1308,7 +1306,7 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_register_pv ? "regpv" : "",
             s->use_qblock_reverse ? "qrev" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
-            ad_buf,
+            alibi_buf,
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(

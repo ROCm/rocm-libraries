@@ -2022,11 +2022,11 @@ _CONFIGS[125] = {**_TRANSPOSED_ALIBI, "use_transposed_mask_once": True}
 _CONFIGS[126] = {**_TRANSPOSED_ALIBI, "use_transposed_invariant_hoist": True}
 _CONFIGS[127] = dict(_TRANSPOSED_ALIBI)
 
-# --- idx128-142: the ALiBi arms (alibi_design). 128-131 each arm on the transposed
-#     mask-limit softmax; default arms: 132 D256 mask-limit (fma_split), 133 D192
-#     mask-limit (seed_tile), 134 grouped_kv2 and 135 register-P (fma_tile); 136-139
-#     each arm on the 16x16 path (two atoms, four N-tiles); 140-142 the other arms
-#     on grouped_kv2 (second-tile seed, two split groups).
+# --- idx128-139: the ALiBi arms (alibi_mode). 128-130 each arm on the transposed
+#     mask-limit softmax; default arms: 131 D256 and 132 D192 mask-limit
+#     (pre_qk), 133 grouped_kv2 and 134 register-P (post_qk); 135-137 each arm
+#     on the 16x16 path (two atoms, four N-tiles); 138-139 the other arms on
+#     grouped_kv2 (second-tile seed, two offset groups).
 _MLIM_ALIBI = {
     **_TRANSPOSED_ALIBI,
     "use_transposed_scalar_state": True,
@@ -2048,14 +2048,13 @@ _ALIBI_16X16 = dict(
     block_m_per_warp=32,
     tile_size=64,
 )
-_CONFIGS[128] = {**_MLIM_ALIBI, "alibi_design": "seed_tile"}
-_CONFIGS[129] = {**_MLIM_ALIBI, "alibi_design": "fma_tile"}
-_CONFIGS[130] = {**_MLIM_ALIBI, "alibi_design": "seed_split"}
-_CONFIGS[131] = {**_MLIM_ALIBI, "alibi_design": "fma_split"}
-_CONFIGS[132] = {**_MLIM_ALIBI, "head_size": 256}
-_CONFIGS[133] = {**_MLIM_ALIBI, "head_size": 192}
-_CONFIGS[134] = {**_TRANSPOSED_ALIBI, "use_grouped_kv2_softmax": True}
-_CONFIGS[135] = dict(
+_CONFIGS[128] = {**_MLIM_ALIBI, "alibi_mode": "pre_qk"}
+_CONFIGS[129] = {**_MLIM_ALIBI, "alibi_mode": "post_qk"}
+_CONFIGS[130] = {**_MLIM_ALIBI, "alibi_mode": "pre_qk_invariant"}
+_CONFIGS[131] = {**_MLIM_ALIBI, "head_size": 256}
+_CONFIGS[132] = {**_MLIM_ALIBI, "head_size": 192}
+_CONFIGS[133] = {**_TRANSPOSED_ALIBI, "use_grouped_kv2_softmax": True}
+_CONFIGS[134] = dict(
     head_size=64,
     block_size=32,
     num_query_heads=32,
@@ -2070,13 +2069,22 @@ _CONFIGS[135] = dict(
     use_register_pv=True,
     tile_size=64,
 )
-_CONFIGS[136] = {**_ALIBI_16X16, "alibi_design": "seed_tile"}
-_CONFIGS[137] = {**_ALIBI_16X16, "alibi_design": "fma_tile"}
-_CONFIGS[138] = {**_ALIBI_16X16, "alibi_design": "seed_split"}
-_CONFIGS[139] = {**_ALIBI_16X16, "alibi_design": "fma_split"}
-_CONFIGS[140] = {**_CONFIGS[134], "alibi_design": "fma_split"}
-_CONFIGS[141] = {**_CONFIGS[134], "alibi_design": "seed_tile"}
-_CONFIGS[142] = {**_CONFIGS[134], "alibi_design": "seed_split"}
+_CONFIGS[135] = {**_ALIBI_16X16, "alibi_mode": "pre_qk"}
+_CONFIGS[136] = {**_ALIBI_16X16, "alibi_mode": "post_qk"}
+_CONFIGS[137] = {**_ALIBI_16X16, "alibi_mode": "pre_qk_invariant"}
+_CONFIGS[138] = {**_CONFIGS[133], "alibi_mode": "pre_qk"}
+_CONFIGS[139] = {**_CONFIGS[133], "alibi_mode": "pre_qk_invariant"}
+# idx140: pre_qk_invariant on the mask-limit softmax with GQA 32/8, sinks and
+# top-left.
+_CONFIGS[140] = {
+    **_MLIM_ALIBI,
+    "num_kv_heads": 8,
+    "use_sinks": True,
+    "causal_top_left": True,
+    "alibi_mode": "pre_qk_invariant",
+}
+# idx141: the default arm of the D128 mask-limit softmax without K single-buffer.
+_CONFIGS[141] = {**_MLIM_ALIBI, "head_size": 128}
 
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:

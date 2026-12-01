@@ -104,13 +104,12 @@ extern "C" {
 /* QK / PV N-tiles (T/16 or HD/16); <=16. */
 #define ROCKE_GFX942_ATTN2D_MAX_N_TILES 16
 
-/* Resolved ALiBi design (Python _alibi_design; ALIBI_DESIGNS). NONE = the
+/* Resolved ALiBi mode (Python _alibi_mode; ALIBI_MODES). NONE = the
  * per-score add of the paths that took ALiBi before the arms. */
-#define ROCKE_GFX942_ATTN2D_AD_NONE 0
-#define ROCKE_GFX942_ATTN2D_AD_SEED_TILE 1
-#define ROCKE_GFX942_ATTN2D_AD_FMA_TILE 2
-#define ROCKE_GFX942_ATTN2D_AD_SEED_SPLIT 3
-#define ROCKE_GFX942_ATTN2D_AD_FMA_SPLIT 4
+#define ROCKE_GFX942_ATTN2D_ALIBI_NONE 0
+#define ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK 1
+#define ROCKE_GFX942_ATTN2D_ALIBI_POST_QK 2
+#define ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK_INVARIANT 3
 
 /* ============================================================ *
  *  rocke_gfx942_attn2d_build_ctx_t
@@ -379,29 +378,34 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     rocke_value_t* st_causal_lim_hoist;
     rocke_value_t* st_alibi_slope_hoist;
 
-    /* ---- ALiBi arms (Python _alibi_design and the ad_* state) ---- *
-     * ALIBI_DESIGN is the resolved design (ROCKE_GFX942_ATTN2D_AD_*); NONE keeps
-     * the per-score add (LEGACY_ALIBI when ALiBi is on). The values are
-     * loop-invariant, set by the LICM hoist. ad_u is the slope in the units the
-     * term enters with (raw score units for a seed, log2 units for an FMA
-     * addend); ad_slope_l2 (log2 units) builds the split arms' per-tile row
-     * offset. Transposed 32x32 (AD_TRANSPOSED): one query per lane (scalars,
-     * ad_e[16] / ad_seed); 16x16: one query per accumulator row slot (the *_r
-     * arrays, ad_e16[reg][n], ad_seed16[atom][n]); the anchor is hoist_state_row. */
-    int ALIBI_DESIGN;
-    bool LEGACY_ALIBI, AD_SEED, AD_SPLIT, AD_TRANSPOSED;
-    rocke_value_t* ad_u;
-    rocke_value_t* ad_slope_l2;
-    rocke_value_t* ad_anchor;
-    rocke_value_t* ad_key_off;
-    rocke_value_t* ad_e[16];
-    rocke_value_t* ad_seed;
-    rocke_value_t* ad_u_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-    rocke_value_t* ad_slope_l2_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-    rocke_value_t* ad_rel_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-    rocke_value_t* ad_e16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE][ROCKE_GFX942_ATTN2D_MAX_N_TILES];
-    rocke_value_t* ad_seed16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
-                            [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
+    /* ---- ALiBi modes (Python _alibi_mode and the alibi_* state) ---- *
+     * ALIBI_MODE is the resolved mode (ROCKE_GFX942_ATTN2D_ALIBI_*); NONE
+     * keeps the per-score add (LEGACY_ALIBI when ALiBi is on). The values are
+     * loop-invariant, set by the LICM hoist. alibi_term_slope is the slope in
+     * the units the term enters with (raw score units for the pre_qk modes,
+     * log2 units for post_qk); alibi_log2_slope builds pre_qk_invariant's
+     * per-tile offset. Transposed 32x32 (ALIBI_TRANSPOSED): one query per lane
+     * (scalars, alibi_lane_terms[16] / alibi_seed); 16x16: one query per
+     * accumulator row slot (the *_r arrays, alibi_lane_terms16[reg][n],
+     * alibi_seed16[atom][n]); the anchor is hoist_state_row. ALIBI_INVARIANT
+     * (pre_qk_invariant): the offsets take the wave's first anchor
+     * alibi_anchor0. */
+    int ALIBI_MODE;
+    bool LEGACY_ALIBI, ALIBI_PRE_QK, ALIBI_INVARIANT, ALIBI_TRANSPOSED;
+    rocke_value_t* alibi_term_slope;
+    rocke_value_t* alibi_log2_slope;
+    rocke_value_t* alibi_anchor;
+    rocke_value_t* alibi_anchor0;
+    rocke_value_t* alibi_key_off;
+    rocke_value_t* alibi_lane_terms[16];
+    rocke_value_t* alibi_seed;
+    rocke_value_t* alibi_term_slope_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_log2_slope_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_rel_key_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+    rocke_value_t* alibi_lane_terms16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
+                                     [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
+    rocke_value_t* alibi_seed16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
+                               [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
 
     /* ---- KV-loop body live carry (set per _emit_kv_body invocation) ---- *
      * The current loop iter var + the unpacked m/l/acc carry the inner QK/mask/
@@ -460,8 +464,8 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
 
 /* ----- per-lane row map + bit helpers (lines 2031-2052) ----- */
 rocke_value_t* rocke_gfx942_attn2d_in_warp_row(rocke_gfx942_attn2d_build_ctx_t* ctx, int r);
-/* An f32 vector of the ``n`` values ``vals`` (Python _f32_vec): the ALiBi seed
- * arms' QK accumulator inits. */
+/* An f32 vector of the ``n`` values ``vals`` (Python _f32_vec): the ALiBi pre_qk
+ * modes' QK accumulator inits. */
 rocke_value_t*
     rocke_gfx942_attn2d_f32_vec(rocke_ir_builder_t* b, rocke_value_t* const* vals, int n);
 rocke_value_t* rocke_gfx942_attn2d_state_row(rocke_gfx942_attn2d_build_ctx_t* ctx, int r);

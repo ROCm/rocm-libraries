@@ -7,12 +7,12 @@
  *
  *   Python (_attention_alibi.py)                    C (this header)
  *   ----------------------------------------------  ----------------------------
- *   ALIBI_DESIGNS[design]                           rocke_attn_alibi_design_token(design)
+ *   ALIBI_MODES[mode]                           rocke_attn_alibi_mode_token(mode)
  *   alibi_slope(b, head, num_heads=H, slopes=p)     rocke_attn_alibi_slope(b, head, H, p)
  *   alibi_slope_log2(b, head, num_heads=H, ...)     rocke_attn_alibi_slope_log2(b, head, H, p)
  *   alibi_tile_bias(b, s, k0, lk, a, n_sub)         rocke_attn_alibi_tile_bias(b, s, k0, lk, a, n_sub, out)
- *   alibi_split_lane_terms(b, s, lane_key)          rocke_attn_alibi_split_lane_terms(b, s, lane_key, out)
- *   alibi_split_tile_offsets(b, s, k0, a, n_sub)    rocke_attn_alibi_split_tile_offsets(b, s, k0, a, n_sub, out)
+ *   alibi_invariant_lane_terms(b, s, lane_key)      rocke_attn_alibi_invariant_lane_terms(b, s, lane_key, out)
+ *   alibi_invariant_tile_offsets(b, s, k0, a0, n)   rocke_attn_alibi_invariant_tile_offsets(b, s, k0, a0, n, out)
  *
  * Only the runtime (i32 value) head count is ported: the tiled kernels read the
  * head count as a kernel argument, and the dense kernels that bake it have no
@@ -40,13 +40,10 @@ rocke_value_t* rocke_attn_alibi_slope(rocke_ir_builder_t* b,
                                       rocke_value_t* num_heads,
                                       rocke_value_t* slopes);
 
-/* The kernel-name token of an ALiBi design ("seed_tile" -> "st", "fma_tile" ->
- * "ft", "seed_split" -> "ss", "fma_split" -> "fs"), NULL for any other string.
- * ``seed``: the QK MFMA accumulator starts at the term in raw units; ``fma``:
- * the term joins the post-MFMA scale op. ``tile``: the whole term per KV tile;
- * ``split``: a loop-invariant per-key part plus a per-row offset per tile folded
- * into the row max and the exp2 offset. */
-const char* rocke_attn_alibi_design_token(const char* design);
+/* The kernel-name token of an ALiBi mode ("pre_qk" -> "pre", "post_qk" ->
+ * "post", "pre_qk_invariant" -> "prei"), NULL for any other string. The modes
+ * are described at ALIBI_MODES in the Python helper. */
+const char* rocke_attn_alibi_mode_token(const char* mode);
 
 /* slope(head) * log2(e): the slope in log2-domain score units. */
 rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
@@ -66,22 +63,25 @@ void rocke_attn_alibi_tile_bias(rocke_ir_builder_t* b,
                                 int n_sub,
                                 rocke_value_t** out);
 
-/* Split designs: the loop-invariant part slope * (lane_key + c_i) of the term
- * for one 32-key sub-block (c_i as in rocke_attn_alibi_tile_bias); out[16]. */
-void rocke_attn_alibi_split_lane_terms(rocke_ir_builder_t* b,
-                                       rocke_value_t* slope,
-                                       rocke_value_t* lane_key,
-                                       rocke_value_t** out);
+/* pre_qk_invariant: the loop-invariant accumulator seed slope * (lane_key + c_i)
+ * for one 32-key sub-block (c_i as in rocke_attn_alibi_tile_bias); lane_key is
+ * the lane's key offset minus its query's distance to the wave's first anchor;
+ * out[16]. */
+void rocke_attn_alibi_invariant_lane_terms(rocke_ir_builder_t* b,
+                                           rocke_value_t* slope,
+                                           rocke_value_t* lane_key,
+                                           rocke_value_t** out);
 
-/* Split designs: the per-row offset slope * min(tile_key0 + 32 n - anchor, 0)
- * of sub-block n, out[n_sub]. The clamp keeps it <= 0 for a sub-block without a
- * visible key, so exp2 stays finite for a row masked in the whole tile. */
-void rocke_attn_alibi_split_tile_offsets(rocke_ir_builder_t* b,
-                                         rocke_value_t* slope,
-                                         rocke_value_t* tile_key0,
-                                         rocke_value_t* anchor,
-                                         int n_sub,
-                                         rocke_value_t** out);
+/* pre_qk_invariant: the wave-uniform offset slope * (tile_key0 + 32 n - anchor0)
+ * of sub-block n, anchor0 the wave's first anchor; out[n_sub]. Unclamped: added
+ * after masking, masked keys' -inf or sentinel scores absorb a positive offset;
+ * added in the scale FMA before masking, the mask overwrites those keys. */
+void rocke_attn_alibi_invariant_tile_offsets(rocke_ir_builder_t* b,
+                                             rocke_value_t* slope,
+                                             rocke_value_t* tile_key0,
+                                             rocke_value_t* anchor0,
+                                             int n_sub,
+                                             rocke_value_t** out);
 
 #ifdef __cplusplus
 }

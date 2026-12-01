@@ -21,8 +21,7 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
-static const char* const alibi_design_order[4]
-    = {"seed_tile", "fma_tile", "seed_split", "fma_split"};
+static const char* const alibi_mode_order[3] = {"pre_qk", "post_qk", "pre_qk_invariant"};
 
 /* Fill `s` for config index `idx`. Returns 0 on success, -1 on unknown idx. */
 static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
@@ -1088,15 +1087,16 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_qk_32x32 = true;
         s->use_transposed_mask_once = true;
         break;
-    /* cfg58-61: each ALiBi arm on the x8 k1buf mask-limit softmax (bf16 D128);
-     * cfg62: x8 cfvst fp16 D128 default arm; cfg69: the k1buf default + LSE. */
+    /* cfg58-60: each ALiBi arm on the x8 k1buf mask-limit softmax (bf16 D128),
+     * cfg61 its D64 default; cfg62: x8 cfvst fp16 D128 default arm; cfg68: the
+     * k1buf default + LSE. */
     case 58:
     case 59:
     case 60:
     case 61:
     case 62:
-    case 69:
-        s->head_size = 128;
+    case 68:
+        s->head_size = idx == 61 ? 64 : 128;
         s->block_size = 64;
         s->num_query_heads = 32;
         s->num_kv_heads = 8;
@@ -1121,17 +1121,17 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_k_single_buffer = idx != 62;
         s->use_conflict_free_v_store = idx == 62;
         s->kv_cache_policy = "all";
-        s->emit_lse = idx == 69;
-        if(idx <= 61)
-            s->alibi_design = alibi_design_order[idx - 58];
+        s->emit_lse = idx == 68;
+        if(idx <= 60)
+            s->alibi_mode = alibi_mode_order[idx - 58];
         break;
-    /* cfg63: register-P D128 default arm; cfg65-68: each arm on the 16x16 path
-     * (fp16 D128). */
+    /* cfg63: register-P D128 default arm; cfg65-67: each arm on the 16x16 path
+     * (fp16 D128); cfg74: its default arm. */
     case 63:
     case 65:
     case 66:
     case 67:
-    case 68:
+    case 74:
         s->head_size = 128;
         s->block_size = 64;
         s->num_query_heads = 64;
@@ -1148,10 +1148,10 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_tile_size = true;
         s->tile_size = 64;
         s->use_register_pv = idx == 63;
-        if(idx >= 65)
-            s->alibi_design = alibi_design_order[idx - 65];
+        if(idx >= 65 && idx <= 67)
+            s->alibi_mode = alibi_mode_order[idx - 65];
         break;
-    case 64: /* register-P D256 mw32, seed_tile. */
+    case 64: /* register-P D256 mw32, pre_qk. */
         s->head_size = 256;
         s->block_size = 16;
         s->num_query_heads = 16;
@@ -1168,13 +1168,13 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_tile_size = true;
         s->tile_size = 32;
         s->block_m_per_warp = 32;
-        s->alibi_design = "seed_tile";
+        s->alibi_mode = "pre_qk";
         break;
-    /* cfg71-72: the x8 k1buf spec dispatch picks for bf16 D192 at block_size 64
-     * (full-mask transposed softmax, inline per-lane slope): 71 the per-score
-     * add, 72 fma_tile. */
+    /* cfg70-71: the x8 k1buf spec dispatch picks for bf16 D192 at block_size 64
+     * (full-mask transposed softmax, inline per-lane slope): 70 the per-score
+     * add, 71 post_qk. */
+    case 70:
     case 71:
-    case 72:
         s->head_size = 192;
         s->block_size = 64;
         s->num_query_heads = 32;
@@ -1195,12 +1195,27 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_qk_32x32 = true;
         s->use_k_single_buffer = true;
         s->kv_cache_policy = "all";
-        if(idx == 72)
-            s->alibi_design = "fma_tile";
+        if(idx == 71)
+            s->alibi_mode = "post_qk";
         break;
-    case 70: /* cfg57 (x8 mask-once, no mask limit) with seed_split. */
+    case 69: /* cfg57 (x8 mask-once, no mask limit) with pre_qk_invariant. */
         make_spec(57, s);
-        s->alibi_design = "seed_split";
+        s->alibi_mode = "pre_qk_invariant";
+        break;
+    /* cfg72-73: pre_qk_invariant on register-P (cfg63) and cfg58's spec with
+     * sinks. */
+    case 72:
+        make_spec(63, s);
+        s->alibi_mode = "pre_qk_invariant";
+        break;
+    case 73:
+        make_spec(58, s);
+        s->use_sinks = true;
+        s->alibi_mode = "pre_qk_invariant";
+        break;
+    case 75: /* cfg56 at block 64: the 16x16 default arm (post_qk). */
+        make_spec(56, s);
+        s->block_size = 64;
         break;
     default:
         return -1;

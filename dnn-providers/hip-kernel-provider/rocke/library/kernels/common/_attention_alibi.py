@@ -44,26 +44,27 @@ from __future__ import annotations
 from rocke.core.ir import F32, I32, IRBuilder, Value
 
 __all__ = [
-    "ALIBI_DESIGNS",
+    "ALIBI_MODES",
+    "alibi_invariant_lane_terms",
+    "alibi_invariant_tile_offsets",
     "alibi_lse_shift",
-    "alibi_split_lane_terms",
-    "alibi_split_tile_offsets",
     "alibi_slope",
     "alibi_slope_log2",
     "alibi_tile_bias",
     "check_alibi_slopes",
 ]
 
-# How the ALiBi term enters the scores, and the kernel-name tokens. ``seed``: the
-# QK MFMA accumulator starts at the term in raw units (free in the MFMA); ``fma``:
-# the term joins the post-MFMA scale op. ``tile``: the whole term per KV tile;
-# ``split``: a loop-invariant per-key part plus a per-row offset per tile folded
-# into the row max and the exp2 offset.
-ALIBI_DESIGNS = {
-    "seed_tile": "st",
-    "fma_tile": "ft",
-    "seed_split": "ss",
-    "fma_split": "fs",
+# How the ALiBi term enters the scores, and the kernel-name tokens.
+# ``pre_qk``: the QK MFMA accumulator starts at the term in raw units (free in the
+# MFMA), rebuilt per KV tile. ``post_qk``: the term joins the post-MFMA scale op.
+# ``pre_qk_invariant``: a loop-invariant accumulator seed holds the term relative
+# to the wave's first anchor; the rest is one wave-uniform offset per tile and
+# 32-key sub-block, folded into the row max and the exp2 offset, so the loop
+# does no per-lane ALiBi work.
+ALIBI_MODES = {
+    "pre_qk": "pre",
+    "post_qk": "post",
+    "pre_qk_invariant": "prei",
 }
 
 _LOG2E = 1.4426950408889634
@@ -181,11 +182,12 @@ def alibi_tile_bias(
     return out
 
 
-def alibi_split_lane_terms(b: IRBuilder, slope: Value, lane_key: Value) -> list:
-    """Split designs: the loop-invariant part ``slope * (lane_key + c_i)`` of the
-    ALiBi term for one 32-key sub-block (``c_i`` as in :func:`alibi_tile_bias`),
-    in the units of ``slope``. Computed once per work item; the per-tile rest is
-    :func:`alibi_split_tile_offsets`."""
+def alibi_invariant_lane_terms(b: IRBuilder, slope: Value, lane_key: Value) -> list:
+    """``pre_qk_invariant``: the loop-invariant accumulator seed ``slope *
+    (lane_key + c_i)`` for one 32-key sub-block (``c_i`` as in
+    :func:`alibi_tile_bias`), in the units of ``slope``. ``lane_key`` is the
+    lane's key offset minus its query's distance to the wave's first anchor;
+    the per-tile rest is :func:`alibi_invariant_tile_offsets`."""
     base = b.fmul(slope, b.sitofp_f32(lane_key))
     out = []
     for i in range(16):
@@ -194,21 +196,22 @@ def alibi_split_lane_terms(b: IRBuilder, slope: Value, lane_key: Value) -> list:
     return out
 
 
-def alibi_split_tile_offsets(
-    b: IRBuilder, slope: Value, tile_key0: Value, anchor: Value, n_sub: int
+def alibi_invariant_tile_offsets(
+    b: IRBuilder, slope: Value, tile_key0: Value, anchor0: Value, n_sub: int
 ) -> list:
-    """Split designs: the per-row offset ``slope * min(tile_key0 + 32 n - anchor,
-    0)`` of sub-block ``n``, folded into the row max and the exp2 offset (softmax
-    invariant). Exact for every sub-block that holds a visible key (none lies past
-    the anchor); the clamp keeps it <= 0 for sub-blocks without one, so exp2 stays
-    finite for a row masked in the whole tile (its max at the sentinel)."""
-    d0 = b.sub(tile_key0, anchor)
-    zero = b.const_i32(0)
-    out = []
-    for n in range(n_sub):
-        d = b.add(d0, b.const_i32(32 * n)) if n else d0
-        out.append(b.fmul(slope, b.sitofp_f32(b.smin(d, zero))))
-    return out
+    """``pre_qk_invariant``: the offset ``slope * (tile_key0 + 32 n - anchor0)``
+    of sub-block ``n``, ``anchor0`` the wave's first anchor (the seed of
+    :func:`alibi_invariant_lane_terms` carries each query's distance to it).
+    Wave-uniform, so no per-lane work in the loop. A body adds it either to the
+    row max and the exp2 offset after masking (softmax invariant; a sub-block
+    past every row's anchor holds only masked keys, whose -inf or sentinel scores
+    absorb a positive offset) or to the scores in the scale FMA before masking
+    (the mask then overwrites the keys past the anchor). Either way it needs no
+    clamp."""
+    base = b.fmul(slope, b.sitofp_f32(b.sub(tile_key0, anchor0)))
+    return [
+        b.fma(slope, b.const_f32(32.0 * n), base) if n else base for n in range(n_sub)
+    ]
 
 
 def alibi_lse_shift(b: IRBuilder, slope_log2: Value, anchor: Value, query: Value):

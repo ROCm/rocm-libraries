@@ -18,7 +18,7 @@ from typing import Optional
 from rocke.core.ir import BF16, F16
 from rocke.helpers.spec import kernel_name_join
 
-from kernels.common._attention_alibi import ALIBI_DESIGNS
+from kernels.common._attention_alibi import ALIBI_MODES
 from kernels.common._attention_dense_paged import paged_cache_bytes, paged_tile_check
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -149,10 +149,10 @@ class AttentionDenseSpec:
     # ``alibi_slopes_ptr`` kernel argument (fp32, one per query head) or, when it
     # is null, are hipDNN's, derived from the query head count.
     use_alibi: bool = field(default=False, kw_only=True)
-    # How the ALiBi term enters the scores (ALIBI_DESIGNS). None = the arch's
+    # How the ALiBi term enters the scores (ALIBI_MODES). None = the arch's
     # measured default for the body; a value overrides it (tuning and tests). Not
     # mirrored in C++ specs or hipDNN descriptors, which take the default.
-    alibi_design: Optional[str] = field(default=None, kw_only=True)
+    alibi_mode: Optional[str] = field(default=None, kw_only=True)
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
@@ -342,13 +342,13 @@ class AttentionDenseSpec:
                 raise ValueError(
                     "causal_bottom_right is not yet supported with paged KV"
                 )
-        if self.alibi_design is not None:
+        if self.alibi_mode is not None:
             if not self.use_alibi:
-                raise ValueError("alibi_design requires use_alibi")
-            if self.alibi_design not in ALIBI_DESIGNS:
+                raise ValueError("alibi_mode requires use_alibi")
+            if self.alibi_mode not in ALIBI_MODES:
                 raise ValueError(
-                    f"alibi_design must be one of {sorted(ALIBI_DESIGNS)}, "
-                    f"got {self.alibi_design!r}"
+                    f"alibi_mode must be one of {sorted(ALIBI_MODES)}, "
+                    f"got {self.alibi_mode!r}"
                 )
         if self.use_alibi:
             for name in ("paged", "varlen"):
@@ -604,8 +604,8 @@ class AttentionDenseSpec:
             parts.append("sinks")
         if self.use_alibi:
             parts.append("alibi")
-        if self.alibi_design is not None:
-            parts.append("ad" + ALIBI_DESIGNS[self.alibi_design])
+        if self.alibi_mode is not None:
+            parts.append("am" + ALIBI_MODES[self.alibi_mode])
         if self.varlen:
             parts.append("varlen")
         if self.paged:
@@ -708,8 +708,8 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
         if f.name not in skip
-        # Absent at its default, so ALiBi-off and default-design keys keep their form.
-        and not (f.name == "alibi_design" and spec.alibi_design is None)
+        # Absent at its default, so ALiBi-off and default-mode keys keep their form.
+        and not (f.name == "alibi_mode" and spec.alibi_mode is None)
     )
     return (arch, type(spec), rest)
 
@@ -824,7 +824,7 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
 
 
 __all__ = [
-    "ALIBI_DESIGNS",
+    "ALIBI_MODES",
     "AttentionDenseSpec",
     "DEFAULT_DENSE_TILE_GEOMETRY",
     "DENSE_MAX_SCALE",

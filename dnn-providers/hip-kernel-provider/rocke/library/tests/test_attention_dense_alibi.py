@@ -72,6 +72,11 @@ def _lowered(arch, spec):
             {"use_alibi": True, "use_additive_bias": True},
             "use_alibi is not supported with use_additive_bias",
         ),
+    ]
+    + [
+        # Names before the rename and the removed split modes.
+        ({"use_alibi": True, "alibi_mode": d}, "alibi_mode must be one of")
+        for d in ("seed_tile", "fma_tile", "seed_split", "seed_inv", "fma_split")
     ],
 )
 def test_spec_refusals(arch, over, match):
@@ -98,22 +103,36 @@ def test_sinks_with_alibi_on_top_left_causal(arch, over):
     assert "sink_ptr" in params and "alibi_slopes_ptr" in params
 
 
+_MASKS = {
+    "full": dict(causal=False),
+    "causal": dict(causal=True),
+    "bottom_right": dict(causal=True, causal_bottom_right=True, seqlen_q=256),
+}
+
+
 @pytest.mark.parametrize(
-    "arch,head_size,design",
+    "arch,head_size,mask,mode",
     [
-        ("gfx950", 64, "seed_split"),
-        ("gfx950", 128, "seed_tile"),
-        ("gfx942", 64, "fma_tile"),
-        ("gfx942", 128, "seed_tile"),
+        ("gfx950", 64, "full", "pre_qk_invariant"),
+        ("gfx950", 64, "causal", "pre_qk_invariant"),
+        ("gfx950", 128, "full", "pre_qk"),
+        ("gfx950", 128, "causal", "pre_qk_invariant"),
+        ("gfx942", 64, "full", "pre_qk_invariant"),
+        ("gfx942", 64, "causal", "post_qk"),
+        ("gfx942", 128, "full", "pre_qk_invariant"),
+        ("gfx942", 128, "causal", "pre_qk"),
+        ("gfx942", 128, "bottom_right", "pre_qk_invariant"),
     ],
 )
 @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
-def test_default_design_per_family(arch, head_size, design, persistent):
-    """Without ``alibi_design`` each body emits the design measured best for its
+def test_default_mode_per_family(arch, head_size, mask, mode, persistent):
+    """Without ``alibi_mode`` each body emits the mode measured best for its
     family: the same IR as naming it."""
-    base = dict(use_alibi=True, head_size=head_size, persistent=persistent)
+    base = dict(
+        use_alibi=True, head_size=head_size, persistent=persistent, **_MASKS[mask]
+    )
     assert _lowered(arch, _spec(arch, **base)) == _lowered(
-        arch, _spec(arch, alibi_design=design, **base)
+        arch, _spec(arch, alibi_mode=mode, **base)
     )
 
 

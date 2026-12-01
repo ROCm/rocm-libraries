@@ -1113,11 +1113,12 @@ _CONFIGS[50] = dict(
     use_q_major_grid=True,
 )
 
-# cfg58-70: the ALiBi arms (alibi_design) on the corpus specs of each family:
-# 58-61 each arm on the x8 k1buf mask-limit softmax (bf16 D128); default arms
-# 62 x8 cfvst fp16 D128 (mask-limit) and 63 register-P D128; 64 register-P D256
-# mw32 with seed_tile; 65-68 each arm on the 16x16 path (fp16 D128); 69 LSE on
-# the x8 k1buf default; 70 seed_split on the x8 mask-once softmax (no mask limit).
+# cfg58-69: the ALiBi arms (alibi_mode) on the corpus specs of each family:
+# 58-60 each arm on the x8 k1buf mask-limit softmax (bf16 D128) and 61 its D64
+# default (pre_qk_invariant); default arms 62 x8 cfvst fp16 D128 (mask-limit)
+# and 63 register-P D128; 64 register-P D256 mw32 with pre_qk; 65-67 each arm on
+# the 16x16 path (fp16 D128); 68 LSE on the x8 k1buf default; 69
+# pre_qk_invariant on the x8 mask-once softmax (no mask limit).
 _X8_MLIM_ALIBI = dict(
     head_size=128,
     block_size=64,
@@ -1157,10 +1158,10 @@ _ALIBI_16X16 = dict(
     waves_per_eu=2,
     tile_size=64,
 )
-_CONFIGS[58] = dict(_X8_MLIM_ALIBI, alibi_design="seed_tile")
-_CONFIGS[59] = dict(_X8_MLIM_ALIBI, alibi_design="fma_tile")
-_CONFIGS[60] = dict(_X8_MLIM_ALIBI, alibi_design="seed_split")
-_CONFIGS[61] = dict(_X8_MLIM_ALIBI, alibi_design="fma_split")
+_CONFIGS[58] = dict(_X8_MLIM_ALIBI, alibi_mode="pre_qk")
+_CONFIGS[59] = dict(_X8_MLIM_ALIBI, alibi_mode="post_qk")
+_CONFIGS[60] = dict(_X8_MLIM_ALIBI, alibi_mode="pre_qk_invariant")
+_CONFIGS[61] = dict(_X8_MLIM_ALIBI, head_size=64)
 _CONFIGS[62] = {
     **{k: v for k, v in _X8_MLIM_ALIBI.items() if k != "use_k_single_buffer"},
     "dtype": "fp16",
@@ -1183,17 +1184,16 @@ _CONFIGS[64] = dict(
     use_register_pv=True,
     tile_size=32,
     block_m_per_warp=32,
-    alibi_design="seed_tile",
+    alibi_mode="pre_qk",
 )
-_CONFIGS[65] = dict(_ALIBI_16X16, alibi_design="seed_tile")
-_CONFIGS[66] = dict(_ALIBI_16X16, alibi_design="fma_tile")
-_CONFIGS[67] = dict(_ALIBI_16X16, alibi_design="seed_split")
-_CONFIGS[68] = dict(_ALIBI_16X16, alibi_design="fma_split")
-_CONFIGS[69] = dict(_X8_MLIM_ALIBI, emit_lse=True)
-_CONFIGS[70] = dict(_CONFIGS[57], alibi_design="seed_split")
-# cfg71-72: the x8 k1buf spec dispatch picks for bf16 D192 at block_size 64, whose
-# transposed softmax has no sub-flags (full mask, inline per-lane slope): 71 the
-# per-score add (no design), 72 fma_tile on the same full-mask softmax.
+_CONFIGS[65] = dict(_ALIBI_16X16, alibi_mode="pre_qk")
+_CONFIGS[66] = dict(_ALIBI_16X16, alibi_mode="post_qk")
+_CONFIGS[67] = dict(_ALIBI_16X16, alibi_mode="pre_qk_invariant")
+_CONFIGS[68] = dict(_X8_MLIM_ALIBI, emit_lse=True)
+_CONFIGS[69] = dict(_CONFIGS[57], alibi_mode="pre_qk_invariant")
+# cfg70-71: the x8 k1buf spec dispatch picks for bf16 D192 at block_size 64, whose
+# transposed softmax has no sub-flags (full mask, inline per-lane slope): 70 the
+# per-score add (no mode), 71 post_qk on the same full-mask softmax.
 _D192_X8_FULL_MASK_ALIBI = dict(
     head_size=192,
     block_size=64,
@@ -1214,8 +1214,16 @@ _D192_X8_FULL_MASK_ALIBI = dict(
     use_k_single_buffer=True,
     kv_cache_policy="all",
 )
-_CONFIGS[71] = dict(_D192_X8_FULL_MASK_ALIBI)
-_CONFIGS[72] = dict(_D192_X8_FULL_MASK_ALIBI, alibi_design="fma_tile")
+_CONFIGS[70] = dict(_D192_X8_FULL_MASK_ALIBI)
+_CONFIGS[71] = dict(_D192_X8_FULL_MASK_ALIBI, alibi_mode="post_qk")
+# cfg72-73: pre_qk_invariant on register-P (cfg63) and the x8 k1buf with sinks.
+_CONFIGS[72] = dict(_CONFIGS[63], alibi_mode="pre_qk_invariant")
+_CONFIGS[73] = dict(_X8_MLIM_ALIBI, use_sinks=True, alibi_mode="pre_qk_invariant")
+# cfg74: the 16x16 spec of cfg65-67 without a mode (its default arm, post_qk).
+_CONFIGS[74] = dict(_ALIBI_16X16)
+# cfg75: cfg56 (16x16 at KV block 32, the per-score add) at block 64, where the
+# default is post_qk.
+_CONFIGS[75] = dict(_CONFIGS[56], block_size=64)
 
 
 def _kernel(idx: int):

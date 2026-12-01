@@ -1131,12 +1131,12 @@ class AttentionTuningSpec:
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) are left out the same way while they are off,
-            # and ``alibi_design`` while it is None (the path's default design).
+            # and ``alibi_mode`` while it is None (the path's default mode).
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
                 if not (
-                    f.name in ("emit_lse", "alibi_design", *QUERY_SIDE_OPTIONS)
+                    f.name in ("emit_lse", "alibi_mode", *QUERY_SIDE_OPTIONS)
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")

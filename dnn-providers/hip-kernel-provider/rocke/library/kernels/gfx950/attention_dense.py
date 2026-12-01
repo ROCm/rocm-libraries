@@ -160,10 +160,10 @@ from kernels.common._attention_additive_bias import (
     validate_dense_additive_bias,
 )
 from kernels.common._attention_alibi import (
+    alibi_invariant_lane_terms,
+    alibi_invariant_tile_offsets,
     alibi_lse_shift,
     alibi_slope_log2,
-    alibi_split_lane_terms,
-    alibi_split_tile_offsets,
     alibi_tile_bias,
     check_alibi_slopes,
 )
@@ -939,13 +939,13 @@ def _dense_lse_output(
                 )
 
 
-def _alibi_design(spec: AttentionDenseSpec) -> str:
-    """How the ALiBi term enters the scores (``ALIBI_DESIGNS``): the spec's
-    ``alibi_design``, else the family's measured default (grid and persistent
+def _alibi_mode(spec: AttentionDenseSpec) -> str:
+    """How the ALiBi term enters the scores (``ALIBI_MODES``): the spec's
+    ``alibi_mode``, else the measured pick of its family (grid and persistent
     alike)."""
-    if spec.alibi_design is not None:
-        return spec.alibi_design
-    return "seed_split" if spec.head_size == 64 else "seed_tile"
+    if spec.alibi_mode is not None:
+        return spec.alibi_mode
+    return "pre_qk_invariant" if spec.head_size == 64 or spec.causal else "pre_qk"
 
 
 def build_attention_dense(
@@ -1216,14 +1216,24 @@ def build_attention_dense(
         else:
             alibi_anchor = b.sub(seqlen_kv_p, b.const_i32(1))
         alibi_lane_key = b.mul(lane_h, b.const_i32(4))
-    # ALiBi design (see alibi_split_tile_offsets). This body keeps raw scores, so
-    # the fma designs add the term after the MFMA.
-    AD = _alibi_design(spec)
-    AD_SPLIT = ALIBI and AD in ("seed_split", "fma_split")
-    if AD_SPLIT:
-        alibi_split_d = alibi_split_lane_terms(b, alibi_slope_raw, alibi_lane_key)
-        if AD == "seed_split":
-            alibi_split_seed = b.vec_pack(alibi_split_d, F32)
+    # This body keeps raw scores, so post_qk adds the term after the MFMA.
+    ALIBI_MODE = _alibi_mode(spec)
+    ALIBI_INVARIANT = ALIBI and ALIBI_MODE == "pre_qk_invariant"
+    if ALIBI_INVARIANT:
+        # The seed takes the lane's query column, the offsets the wave's first
+        # anchor (causal anchors are the query plus DIAG_OFF + RIGHT).
+        if causal:
+            alibi_anchor0 = (
+                b.add(q_tok0, b.const_i32(DIAG_OFF + RIGHT))
+                if DIAG_OFF + RIGHT
+                else q_tok0
+            )
+            alibi_seed_key = b.sub(alibi_lane_key, _mfma_32x32_c_col(b, lane, 0))
+        else:
+            alibi_anchor0, alibi_seed_key = alibi_anchor, alibi_lane_key
+        alibi_seed = b.vec_pack(
+            alibi_invariant_lane_terms(b, alibi_slope_raw, alibi_seed_key), F32
+        )
 
     if STRIDED:
         # Per-tensor slab bases: the batch and head part of every address, one 64-bit
@@ -1696,7 +1706,7 @@ def build_attention_dense(
         in-lane reduce + one lane^32 exchange, and lets CK-1's transposed PV consume P
         with no relayout shuffle."""
         s_reg = []
-        if ALIBI and not AD_SPLIT:
+        if ALIBI and not ALIBI_INVARIANT:
             bias = alibi_tile_bias(
                 b,
                 alibi_slope_raw,
@@ -1707,10 +1717,10 @@ def build_attention_dense(
             )
         for nsub in range(N_SUB):
             # ALiBi seeds the accumulator, so the MFMA adds the bias for free.
-            if ALIBI and AD == "seed_tile":
+            if ALIBI and ALIBI_MODE == "pre_qk":
                 acc = b.vec_pack(bias[nsub], F32)
-            elif ALIBI and AD == "seed_split":
-                acc = alibi_split_seed
+            elif ALIBI_INVARIANT:
+                acc = alibi_seed
             else:
                 acc = b.zero_vec_f32(16)
             if K_GROUP == 1:
@@ -1729,18 +1739,16 @@ def build_attention_dense(
             # (max commutes with the scale); the runner enforces the
             # [DENSE_MIN_SCALE, DENSE_MAX_SCALE] range.
             vals = [b.vec_extract(acc, i) for i in range(16)]
-            if ALIBI and AD == "fma_tile":
+            if ALIBI and ALIBI_MODE == "post_qk":
                 vals = [b.fadd(v, bias[nsub][i]) for i, v in enumerate(vals)]
-            elif ALIBI and AD == "fma_split":
-                vals = [b.fadd(v, alibi_split_d[i]) for i, v in enumerate(vals)]
             s_reg.append(vals)
         offs = None
-        if AD_SPLIT:
-            offs = alibi_split_tile_offsets(
+        if ALIBI_INVARIANT:
+            offs = alibi_invariant_tile_offsets(
                 b,
                 alibi_slope_raw,
                 b.mul(tile_idx, b.const_i32(BN)),
-                alibi_anchor,
+                alibi_anchor0,
                 N_SUB,
             )
         return s_reg, offs
@@ -1865,7 +1873,7 @@ def build_attention_dense(
                 for i in range(16):
                     local_max = b.fmax(local_max, s_reg[nsub][i])
                 continue
-            # Split arms: the sub-block's own offset completes the term of its max.
+            # pre_qk_invariant: the sub-block's offset completes the term of its max.
             sub_max = neg_inf
             for i in range(16):
                 sub_max = b.fmax(sub_max, s_reg[nsub][i])
@@ -2671,9 +2679,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
     ALIBI = spec.use_alibi
-    # ALiBi design (see alibi_split_tile_offsets).
-    AD = _alibi_design(spec)
-    AD_SPLIT = ALIBI and AD in ("seed_split", "fma_split")
+    ALIBI_MODE = _alibi_mode(spec)
+    ALIBI_INVARIANT = ALIBI and ALIBI_MODE == "pre_qk_invariant"
     if ALIBI:
         alibi_slopes = b.param(
             "alibi_slopes_ptr",
@@ -2903,19 +2910,25 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             )
             alibi_slope_raw = b.fdiv(_slope, qk_scale)
             alibi_lane_key = b.mul(lane_h, b.const_i32(4))
-            # ALiBi designs: raw units where the body folds the scale, else log2.
-            if AD != "seed_tile":
+            # ALiBi modes: raw units where the body folds the scale, else log2.
+            if ALIBI_MODE != "pre_qk":
                 alibi_slope_t = alibi_slope_raw if FOLD_SCALE else _slope
-            if AD_SPLIT:
-                # Loop-invariant part: the seed in raw units, the fma addend in
-                # the score units of the body.
-                alibi_split_d = alibi_split_lane_terms(
-                    b,
-                    alibi_slope_raw if AD == "seed_split" else alibi_slope_t,
-                    alibi_lane_key,
+            if ALIBI_INVARIANT:
+                # The seed takes the lane's query column, the offsets the wave's
+                # first anchor (causal anchors are the query plus RIGHT).
+                if causal:
+                    alibi_anchor0 = (
+                        b.add(q_tok0, b.const_i32(RIGHT)) if RIGHT else q_tok0
+                    )
+                    alibi_seed_key = b.sub(
+                        alibi_lane_key, _mfma_32x32_c_col(b, lane, 0)
+                    )
+                else:
+                    alibi_anchor0, alibi_seed_key = alibi_anchor, alibi_lane_key
+                alibi_seed = b.vec_pack(
+                    alibi_invariant_lane_terms(b, alibi_slope_raw, alibi_seed_key),
+                    F32,
                 )
-                if AD == "seed_split":
-                    alibi_split_seed = b.vec_pack(alibi_split_d, F32)
         if STRIDED:
             # This work item's slabs: Q from its slab with its own token stride, K and V
             # buffer resources over their slabs (O's slab is rebuilt in the epilogue from
@@ -3315,31 +3328,31 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
 
         def do_qk(kbuf, tile_idx):
             s_reg = []
-            if ALIBI and not AD_SPLIT:
+            if ALIBI and not ALIBI_INVARIANT:
                 bias = alibi_tile_bias(
                     b,
-                    alibi_slope_raw if AD == "seed_tile" else alibi_slope_t,
+                    alibi_slope_raw if ALIBI_MODE == "pre_qk" else alibi_slope_t,
                     b.mul(tile_idx, b.const_i32(BN)),
                     alibi_lane_key,
                     alibi_anchor,
                     N_SUB,
                 )
-            if AD_SPLIT:
-                # seed_split on a scaled body folds the offset into the scale FMA
-                # (no max/exp2 change); otherwise it goes to the max and exp2 offset.
-                offs = alibi_split_tile_offsets(
+            if ALIBI_INVARIANT:
+                # A scaled body folds the offset into the scale FMA (no max/exp2
+                # change); a folded-scale body adds it to the max and exp2 offset.
+                offs = alibi_invariant_tile_offsets(
                     b,
                     alibi_slope_t,
                     b.mul(tile_idx, b.const_i32(BN)),
-                    alibi_anchor,
+                    alibi_anchor0,
                     N_SUB,
                 )
             for nsub in range(N_SUB):
                 # ALiBi seeds the accumulator, so the MFMA adds the bias for free.
-                if ALIBI and AD == "seed_tile":
+                if ALIBI and ALIBI_MODE == "pre_qk":
                     acc = b.vec_pack(bias[nsub], F32)
-                elif ALIBI and AD == "seed_split":
-                    acc = alibi_split_seed
+                elif ALIBI_INVARIANT:
+                    acc = alibi_seed
                 else:
                     acc = b.zero_vec_f32(16)
                 if WIDE_DMA:
@@ -3378,12 +3391,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                             K_lds, kbuf, krow, col, dtype=dtype, n=8
                         )
                     acc = mfma_32x32x16_for_dtype(b, dtype, k_pack, q_packs[ks], acc)
-                # The fma arms' term in the units of the score (raw or log2).
-                if ALIBI and AD == "fma_tile":
+                # The post_qk term or the pre_qk_invariant offset in the units of
+                # the score (raw or log2).
+                if ALIBI and ALIBI_MODE == "post_qk":
                     term = bias[nsub]
-                elif ALIBI and AD == "fma_split":
-                    term = alibi_split_d
-                elif AD_SPLIT and not FOLD_SCALE:
+                elif ALIBI_INVARIANT and not FOLD_SCALE:
                     term = [offs[nsub]] * 16
                 else:
                     term = None
@@ -3404,7 +3416,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     s_reg.append(
                         [b.fmul(b.vec_extract(acc, i), qk_scale) for i in range(16)]
                     )
-            if AD_SPLIT and (FOLD_SCALE or AD == "fma_split"):
+            if ALIBI_INVARIANT and FOLD_SCALE:
                 return s_reg, offs
             return s_reg, None
 
@@ -3460,7 +3472,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     for i in range(16):
                         local_max = b.fmax(local_max, s_reg[nsub][i])
                     continue
-                # Split arms: the sub-block's offset completes the term of its max.
+                # pre_qk_invariant: the sub-block's offset completes the term of its
+                # max.
                 sub_max = neg_inf
                 for i in range(16):
                     sub_max = b.fmax(sub_max, s_reg[nsub][i])
@@ -3496,8 +3509,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             return b.fsub(s_val, m_new)
 
         def exp_offsets(offs, m_new, neg_m):
-            """Per sub-block (m_new, neg_m) for exp_arg; the split arms move them by
-            the sub-block's offset."""
+            """Per sub-block (m_new, neg_m) for exp_arg; pre_qk_invariant moves them
+            by the sub-block's offset."""
             if offs is None:
                 return [(m_new, neg_m)] * N_SUB
             if FOLD_SCALE:

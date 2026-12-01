@@ -298,47 +298,47 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
 
     /* The ALiBi arms fold the term into the scale op or the QK accumulator, so
      * nothing may sit between the scale and the term. */
-    if(s->alibi_design != NULL)
+    if(s->alibi_mode != NULL)
     {
-        if(rocke_attn_alibi_design_token(s->alibi_design) == NULL)
+        if(rocke_attn_alibi_mode_token(s->alibi_mode) == NULL)
         {
             rocke_attn2d_set_err(b,
                                  ROCKE_ERR_VALUE,
-                                 "alibi_design must be one of ['fma_split', 'fma_tile', "
-                                 "'seed_split', 'seed_tile'] or None (got '%s')",
-                                 s->alibi_design);
+                                 "alibi_mode must be one of ['post_qk', 'pre_qk', "
+                                 "'pre_qk_invariant'] or None (got '%s')",
+                                 s->alibi_mode);
             return false;
         }
         if(!s->use_alibi)
         {
-            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "alibi_design requires use_alibi");
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "alibi_mode requires use_alibi");
             return false;
         }
         if(s->has_softcap)
         {
             rocke_attn2d_set_err(b,
                                  ROCKE_ERR_VALUE,
-                                 "alibi_design=%s is not supported on softcap: softcap applies "
+                                 "alibi_mode=%s is not supported on softcap: softcap applies "
                                  "between the scale and the ALiBi term",
-                                 s->alibi_design);
+                                 s->alibi_mode);
             return false;
         }
         if(s->use_qq_bias)
         {
             rocke_attn2d_set_err(b,
                                  ROCKE_ERR_VALUE,
-                                 "alibi_design=%s is not supported with QQ bias: ALiBi plus a "
+                                 "alibi_mode=%s is not supported with QQ bias: ALiBi plus a "
                                  "score bias is out of scope",
-                                 s->alibi_design);
+                                 s->alibi_mode);
             return false;
         }
         if((s->use_mfma_32x32 || s->use_mfma_32x32x8) && !s->use_transposed_qk_32x32)
         {
             rocke_attn2d_set_err(b,
                                  ROCKE_ERR_VALUE,
-                                 "alibi_design=%s is not supported on the non-transposed 32x32 "
+                                 "alibi_mode=%s is not supported on the non-transposed 32x32 "
                                  "path: no fast variant runs on it",
-                                 s->alibi_design);
+                                 s->alibi_mode);
             return false;
         }
     }
