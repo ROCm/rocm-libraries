@@ -1,13 +1,11 @@
 # Solution UID foundation
 
-`SolutionUID` is a stable 64-bit identifier for a hipBLASLt/TensileLite
-solution. This first migration step provides the identifier format and
-maintenance tooling, but does not assign or consume UIDs in library generation
-or at runtime.
-
-Geko assigns a fresh UID to solutions copied into `final_libs` or `full_libs`,
-including copies from Origami. These are new records, even when they describe
-the same GPU kernel.
+`SolutionUID` is a 64-bit identifier for a hipBLASLt/TensileLite solution. A
+UID is stable once it is stored in logic YAML. Tensile and
+`TensileMergeLibrary` claim UIDs in the files they write. Geko draws new UIDs on
+every export, including for solutions copied from Origami, so the UIDs in
+`final_libs` and `full_libs` change from run to run. A Geko UID becomes stable
+only after `TensileMergeLibrary` merges it into the library.
 
 ## Solution indices and the UID
 
@@ -78,12 +76,11 @@ python3 -m tensilelite.TensileGenerateUID path/to/logic.yaml --index 5 --inplace
 `--inplace`, the command prints the new canonical `0u` UID without modifying
 the file.
 
-One Tensile process and one Geko generation each give every solution they write
-a UID that is unique in that run. In a Tensile process, a solution keeps its
-UID when the UID is non-zero, well-formed, and not used yet in the run. A
-missing, zero, malformed, or colliding UID is replaced with a new one. A normal
-tuning config builds its solutions from parameters, so they carry no UID, and
-every winner in `3_LibraryLogic` gets a new one. Only
+One Tensile process gives every solution it writes a UID that is unique in that
+run. A solution keeps its UID when the UID is non-zero, well-formed, and not
+used yet in the run. A missing, zero, malformed, or colliding UID is replaced
+with a new one. A normal tuning config builds its solutions from parameters, so
+they carry no UID, and every winner in `3_LibraryLogic` gets a new one. Only
 `TensileRetuneLibrary`, which benchmarks the solutions of an existing logic file
 again, keeps their stored UIDs. When the tuned file is merged,
 `TensileMergeLibrary` matches solutions by `SolutionNameMin`. A kernel the
@@ -100,6 +97,12 @@ left unchanged unless the output path is one of them. The merge does not
 compare UIDs across output files. Uniqueness across the shipped logic tree is
 checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
 (`tox -e logic-corpus`).
+
+A Geko export replaces every UID: each solution written to `final_libs` or
+`full_libs` gets a new UID, drawn against one set for the output directory,
+whatever UID the source solution had. Before a Geko tune merges the
+`3_LibraryLogic` files its Tensile jobs wrote, it replaces UIDs that collide
+across those files.
 
 Runtime metadata, runtime selection, and mandatory uniqueness are introduced
 by later migration steps.
