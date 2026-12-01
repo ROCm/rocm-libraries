@@ -1,0 +1,78 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+kernel: lang
+language: lua
+code:
+  local tid = jitkc.thread_id(0)
+  local c = knob.case
+  if c == "ok" then
+    local A = jitkc.lds("f32", 64)
+    local B = jitkc.lds("f32", 32, {name = "named"})
+    local f = jitkc.func{name = "sq", params = {"f32"}, results = {"f32"}, body = function(x) return x * x end}
+    A[tid] = f(tid:cast("f32"))
+    B[tid % 32] = 1.0
+    jitkc.barrier()
+    local s = jitkc.schedule({{"valu", 2}, {"ds_read", 1}}, function() return A[(tid + 1) % 64] + B[tid % 32] end)
+    local t = jitkc.schedule({{"valu", 1}}, function() return s * 2.0 end)
+    jitkc.note("layout", {rows = 4, lanes = {0, 1, 2, 3}})
+    out[tid] = t + jitkc.num_groups(0):cast("f32")
+  elseif c == "lds_dup" then
+    jitkc.lds("f32", 4, {name = "x"}); jitkc.lds("f32", 4, {name = "x"})
+  elseif c == "func_kernel_value" then
+    local f = jitkc.func{name = "g", params = {"i32"}, results = {"i32"}, body = function(x) return x + n end}
+    out[tid] = f(tid):cast("f32")
+  elseif c == "func_ret" then
+    jitkc.func{name = "g", params = {}, body = function() jitkc.ret() end}
+  elseif c == "func_hook" then
+    jitkc.func{name = "g", params = {"f32"}, results = {"f32"}, body = function(x) return jitkc.epilogue("o", x, {i = 0}) end}
+  elseif c == "func_inline" then
+    local f = jitkc.func{name = "sq", params = {"f32"}, results = {"f32"}, inline = true, body = function(x) return x * x end}
+    out[tid] = f(tid:cast("f32"))
+  elseif c == "sched_loop" then
+    jitkc.schedule({{"valu", 1}}, function() jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end) end)
+  elseif c == "note_dup" then
+    jitkc.note("k", 1); jitkc.note("k", 2)
+  elseif c == "note_bad" then
+    jitkc.note("k", "{not json")
+  elseif c == "lds_moved_a" or c == "lds_moved_b" then
+    -- the same program with the allocation before / after unrelated code: the same code object
+    if c == "lds_moved_b" then local _ = jitkc.const("i32", 7) + tid end
+    local A = jitkc.lds("f32", 64)
+    local B = jitkc.lds("f32", 64)
+    A[tid] = tid:cast("f32"); B[tid] = 2.0
+    jitkc.barrier()
+    out[tid] = A[63 - tid] + B[(tid + 1) % 64]
+  elseif c == "uniform" then
+    local e = jitkc.uniform(idx[tid])
+    out[tid] = e:cast("f32")
+  elseif c == "range" then
+    local e = idx:load(tid, "i32", {range = {0, 15}})
+    out[tid] = (e % 16):cast("f32")
+  elseif c == "hooks" then
+    local h = jitkc.hooks()
+    assert(#h == 1 and h.o == h[1] and h.o.kind == "epilogue" and h.o.coords[1] == "i", "hooks table")
+    local v, contrib = jitkc.epilogue("o", tid:cast("f32"), {i = tid})
+    assert(type(contrib) == "table" and #contrib == 0)
+    out[tid] = jitkc.const("f32", h.o.requested and 1.0 or 0.0) + v
+  elseif c == "std_import" then
+    local v = jitkc.import("std")
+    v.pin(1)
+    out[tid] = jitkc.const("f32", v.MAJOR)
+  elseif c == "alias_inline" or c == "alias_noinline" then
+    -- alias scopes inside a device function called three times: inlined, every copy uses the
+    -- kernel's scope nodes (no per-call-site clones)
+    local A = jitkc.lds("f32", 256)
+    local dom = jitkc.alias_domain("tiles")
+    local sa, sb = jitkc.alias_scope(dom, "A"), jitkc.alias_scope(dom, "B")
+    local f = jitkc.func{name = "mv", params = {"i32"}, results = {"f32"}, inline = c == "alias_inline", body = function(i)
+      jitkc.alias({scope = {sa}, noalias = {sb}}, function() A[i] = 1.0 end)
+      return jitkc.alias({scope = {sb}, noalias = {sa}}, function() return A[128 + i] end)
+    end}
+    out[tid] = f(tid) + f(tid + 32) + f(tid + 64)
+  elseif c == "opcap" then
+    -- a runaway Lua unroll: 2 ops per step (the constants are interned), 300k ops in all
+    local x = tid
+    for _ = 1, 150000 do x = x * 3 + 1 end
+    out[tid] = x:cast("f32")
+  end

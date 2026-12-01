@@ -1,0 +1,318 @@
+# The command line: `jitkc`
+
+`jitkc` is jitkc's compiler as a command. Build systems use it to compile kernels ahead of time and to
+write hipDNN descriptor files; kernel authors use it to check knobs, list variants and inspect what the compiler
+built. Every compile runs in `jitkc-worker`, exactly as it does for a [C API](c-api.md) host: the same limits and
+the same bytes.
+
+```text
+jitkc {compile|check|enumerate|schema|key|bir} <descriptor.jitkcd.json> [--target T] [--knob k=v]... [--knobs JSON]
+     [-o OUT] [--emit bir,llvm,isa] [--fusion FILE] [--cache DIR] [--limit N]
+     [--std-dir DIR] [--module-path DIR]...
+jitkc hipdnn <descriptor.jitkcd.json> -o DIR [--arch gfx950,gfx1151] [--aot] [--depfile F] [--cache DIR]
+     [--aot-select all|defaults] [--artifact-fields|--no-artifact-fields] [--manifest F] [--verify|--verify-only]
+```
+
+Every command except a successful `bir` prints one JSON object on standard output, with `"ok": true` or `false`. On failure it also
+gives the `stage` that failed, the `status` and the `diagnostic`, and exits with status 1. A usage error exits
+with status 2.
+
+The examples below run from the jitkc source directory, with the build in `build/`.
+
+## Common options
+
+| Option | Meaning |
+|---|---|
+| `--target T` | A processor (`gfx1151`, `gfx942`, `gfx950`, ...) or generic target (`gfx11-generic`, `gfx12-generic`, `gfx9-4-generic`) |
+| `--knob k=v` | Set one knob. Integers, `true`/`false`, and otherwise enum strings. Repeatable |
+| `--knobs JSON` | Set several knobs from a JSON object; `--knob` values are applied after it |
+| `--std-dir DIR` | Find `std.*` modules in `DIR` instead of the built-in location |
+| `--module-path DIR` | An extra root for other `jitkc.import` names. Repeatable |
+| `--cache DIR` | A disk cache of code objects and metadata by content key. This is a `jitkc` convenience; the C API has no disk cache |
+
+Knobs not given take the descriptor's defaults.
+
+## `schema`: what a kernel declares
+
+```bash
+build/jitkc schema kernels/norm/rmsnorm/rmsnorm.jitkcd.json
+```
+
+Prints the kernel's knobs (type, domain, default, role), parameters (type, facts), constraints and applicability
+expressions.
+
+## `check`: validate knobs for a target, without compiling
+
+```bash
+build/jitkc check kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --knob dtype=bf16 --knob vec=8
+build/jitkc check kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --knob dtype=f32 --knob vec=8
+```
+
+The first succeeds. The second fails, naming the constraint:
+
+```json
+{
+  "diagnostic": "constraint violated: dtype != \"f32\" || vec <= 4  (knobs: {\"block\":256,\"dtype\":\"f32\",\"vec\":8}, target gfx942)",
+  "ok": false,
+  "stage": "check",
+  "status": "unsupported"
+}
+```
+
+## `enumerate`: list the valid variants
+
+```bash
+build/jitkc enumerate kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942
+build/jitkc enumerate kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --limit 3
+```
+
+Walks the Cartesian product of the knob domains and keeps every vector that passes `check` for the target. The
+result gives the size of the space, how many vectors were rejected, and the valid ones (`variants`). For
+`rmsnorm` on gfx942 the space is 60 vectors, 5 are rejected and 55 are valid. `--limit N` stops after `N` valid
+vectors (default 100,000). `enumerate` lists the whole space; `--knob` does not filter it.
+
+## `compile`: produce a code object
+
+```bash
+build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 \
+    --knobs '{"dtype": "bf16", "block": 256, "vec": 8}' -o out/rmsnorm
+```
+
+This writes `out/rmsnorm.co` (the code object) and `out/rmsnorm.json` (the launch metadata, the same JSON as
+`jitkc_artifact_metadata_json`), and prints a summary:
+
+```json
+{
+  "bytes": 6336,
+  "compile_ms": 55.3,
+  "files": ["out/rmsnorm.co", "out/rmsnorm.json"],
+  "key": "014e627656cef6afceb62a0b0990e89f",
+  "knobs": {"block": 256, "dtype": "bf16", "vec": 8},
+  "ok": true,
+  "resources": {"agpr": 0, "lds_bytes": 1024, "scratch_bytes": 0, "sgpr": 32, "sgpr_spill": 0,
+                "vgpr": 31, "vgpr_spill": 0, "wavefront_size": 64},
+  "symbol": "rmsnorm",
+  "target": "gfx942",
+  "warnings": []
+}
+```
+
+`jitkc key` prints the content key a `compile` of the same request would get (`{"key": ..., "target": ...}`),
+without compiling. `jitkc bir` runs the front end only and prints the BIR text, with no code generation and no
+worker; `--batch` reads one knob JSON object per line on standard input and prints a hash of each variant's BIR.
+
+Without `-o`, the files are named `<kernel>.<target>` in the current directory:
+
+```bash
+build/jitkc compile examples/vector_add/vector_add.jitkcd.json --target gfx1151   # vector_add.gfx1151.{co,json}
+```
+
+### `--emit`: see what the compiler built
+
+```bash
+build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx1151 --knob dtype=bf16 \
+    --emit bir,llvm,isa -o out/rmsnorm-gfx1151
+```
+
+Adds `out/rmsnorm-gfx1151.bir` (jitkc's own IR, as the front end built it), `.ll` (the optimized LLVM IR)
+and `.s` (the disassembly of the code object).
+
+### `--fusion`: compile with a fusion request
+
+Given `relu_scale.json`, which multiplies `rmsnorm`'s output by a per-column scale and applies ReLU:
+
+```json
+{"schema": "jitkc.fusion/v0",
+ "params": [{"name": "scale", "type": "ptr<f32,global>", "readonly": true}],
+ "hooks": {"y": [{"op": "mul", "rhs": {"param": "scale", "index": ["col"]}},
+                 {"op": "relu"}]}}
+```
+
+```bash
+build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx1151 --fusion relu_scale.json -o out/rmsnorm-fused
+```
+
+The added parameter `scale` follows the descriptor's parameters in the kernel arguments (offset 40 here), and the
+request is part of the content key. The format is in [`kb/language/fusion.md`](../kb/language/fusion.md).
+
+### `--cache` and the compile worker
+
+```bash
+build/jitkc compile examples/vector_add/vector_add.jitkcd.json --target gfx11-generic --cache out/cache -o out/vadd
+```
+
+Run the command twice: the second run is answered from `out/cache`, keyed by the request's content key
+(`jitkc_compile_key`). Requests that emit text (`--emit`) do not use the cache.
+
+`jitkc` compiles in `jitkc-worker`, under the worker's limits: a 120-second deadline per compile, a 4 GiB
+address-space cap, and at most 262,144 BIR operations per kernel. It uses the worker that `JITKC_WORKER_PATH`
+names; otherwise the one beside its own executable (the resolved file, also when `jitkc` runs from `PATH` or
+through a symlink), then the one in the installed library directory (`<prefix>/lib/jitkc-worker`), then the one in
+its build tree. `JITKC_WORKER_DEADLINE_MS` and `JITKC_WORKER_MEMORY_MB` change the limits, as for a C API host.
+
+## `hipdnn`: hipDNN descriptor files
+
+`jitkc hipdnn` turns a jitkc descriptor into the descriptor files hipDNN's kernel provider loads: the
+engine (UED), knob metadata (KMD), kernel matcher (UMD), heuristic (UHD), dispatch (UDD), and a kernel descriptor
+pack (KDP) listing one kernel descriptor (UKD) per variant. The [hipDNN integration](hipdnn-integration.md) guide
+explains how hipDNN uses them.
+
+The jitkc descriptor needs a `hipdnn` section. Its fields:
+
+| Field | Meaning |
+|---|---|
+| `symbols` | Required: the native symbols the provider registers for `graph_match`, `kernel_match`, `score` and `dispatch` |
+| `engine` | The engine name; default `jitkc:<kernel name>` |
+| `sdk_version` | The newest hipDNN graph schema version the engine's graph matcher handles |
+| `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
+| `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
+
+A descriptor may also name a per-target catalog file (`"catalog"` at the top level) that lists the variants to
+ship on each target, with names and priorities; without one, `jitkc` ships every valid vector the `hipdnn.catalog`
+filter keeps.
+
+hipDNN's descriptor loader keys each kernel by its **metadata tuple**: the value of every KMD field, or the
+field's default when the UKD omits it. When two kernels that reach one device at the same arch tier carry the same
+tuple, the loader drops the whole engine. The UKDs of one KDP share its arch, so `jitkc hipdnn` fails, before it
+compiles or writes anything, when two UKDs of one KDP (AOT or JIT) carry the same tuple. The tuple here leaves
+out `jitkc_artifact` and `jitkc_descriptor`. This happens when `metadata_knobs` leaves out a knob that tells two
+variants apart: add that knob to the KMD. The report lists every such UKD under `failures`.
+
+### Compile on demand (JIT)
+
+```bash
+build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-jit --arch gfx1151,gfx942
+```
+
+- Each UKD has `"kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json"}` and its knob vector as
+  metadata. hipDNN compiles it when a plan is built.
+- `--arch` lists the targets; a vector ships when it is valid on at least one of them. An unknown target is an
+  error.
+- The output directory is self-contained: it holds copies of the descriptor and kernel file and, under
+  `jitkc_modules/`, every module the kernel imports, so it compiles without the source tree.
+
+For `rmsnorm`, this writes 55 UKDs.
+
+### Prebuilt (AOT): `--aot`
+
+```bash
+build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-aot --arch gfx1151,gfx942 \
+    --aot --manifest out/rmsnorm-aot.manifest.json --verify --cache out/cache --depfile out/rmsnorm-aot.d
+```
+
+The variants that **ship** on a target are the same as for JIT: the catalog file's list for that target, or the
+valid vectors the `hipdnn.catalog` filter keeps. `--aot` compiles a selection of them and ships the rest for
+compiling on demand:
+
+| Option | Meaning |
+|---|---|
+| `--aot-select all` | Default. Compile every shipped variant |
+| `--aot-select defaults` | Compile the variants whose `tuning` knobs (the default role) are at their default values; the other knobs are enumerated. A catalog descriptor must then list only such variants: its variants have no tag to name a JIT UKD with |
+| `--artifact-fields` | Default. Each prebuilt UKD carries its launch metadata and its descriptor, so the provider can check it and compile fused variants of it |
+| `--no-artifact-fields` | Leave those two fields out. For catalogs too large to carry the metadata (`flydsl_sdpa_cdna`) |
+| `--manifest F` | Write the manifest to `F`, which must lie outside `-o`. Default: `<DIR>/<kernel>.manifest.json` |
+| `--verify` | Read the output back and check it (below), before writing the manifest. A failure exits with status 1 |
+| `--verify-only` | Check an existing output without compiling or writing anything. Takes the same `--arch`, `--manifest`, `--aot-select` and `--[no-]artifact-fields` as the run that wrote it |
+
+`--aot` writes:
+
+- **One KDP per target with prebuilt variants**, `<kernel>.<arch>.kdp.json`, with `"arch": [<arch>]` and one
+  `hsaco` UKD per compiled variant. A target whose selection is empty gets no KDP: a KDP must list at least one
+  UKD. Each code object holds one kernel and is named `<kernel>-<key>.co` by its content key:
+
+  ```json
+  {"version": "1.0", "id": "...", "name": "rmsnorm.dtype=f16_block=256_vec=4", "arch": ["gfx942"],
+   "kernel_source": {"kind": "hsaco", "file": "rmsnorm-<key>.co", "symbol": "<symbol>"},
+   "metadata": {"dtype": "f16", "block": 256, "vec": 4,
+                "jitkc_artifact": "{\"applicability\":[...],...,\"schema\":\"jitkc.artifact/v0\",...}",
+                "jitkc_descriptor": "rmsnorm.jitkcd.json"},
+   "priority": 0}
+  ```
+
+  This is the form the hip kernel provider's descriptor packer packs into per-architecture kernel packs. A
+  generic target's UKDs list every processor it runs on.
+- **With `--artifact-fields`**, two string fields in the KMD after the knob fields, both with default `""`:
+  - `jitkc_artifact`: the artifact's launch metadata (`jitkc_artifact_metadata_json`) without the module paths,
+    compact, with sorted keys. It holds the full knob vector the object was compiled from (`knobs`), so the UKD
+    metadata is always a subset of it.
+  - `jitkc_descriptor`: the bundled descriptor, relative to the KDP.
+
+  The UED's knob list never includes them, and every KDP's specialization contract lists them as matcher-only
+  fields. A `-generic` target is then an error, because an artifact names one processor. A descriptor knob whose
+  name starts with `jitkc_` is always an error.
+- **One JIT KDP**, `<kernel>.kdp.json`, only when some shipped variants are not compiled (`--aot-select
+  defaults`). Its UKDs are `jitkc` UKDs without `arch`; the KDP's `arch` lists the targets where at least one of
+  them is valid.
+- **The bundle** (the descriptor, the kernel file and `jitkc_modules/`), when the KMD has the artifact fields or a
+  JIT KDP is written.
+- **The manifest**, last. With `--aot` it also maps each code object to its SHA-256:
+  `"objects": {"rmsnorm-<key>.co": "<sha256>", ...}`. The packer writes the same digest into the object's kernel
+  pack entry.
+
+For `rmsnorm` on two targets with `--aot-select all`, this compiles 110 code objects. `--depfile` writes a
+Make-style dependency file: the descriptor, the kernel file, any catalog, and every imported module.
+
+`--verify` and `--verify-only` check, from the files on disk:
+
+1. Each prebuilt UKD's content key, computed from the bundled descriptor (or the source descriptor without a
+   bundle), its full knob vector and its target, equals the key in its object's name.
+2. Each object's SHA-256 equals the manifest's entry, so an object changed after the build is caught.
+3. `jitkc_artifact`, when present, names the object's key, the UKD's symbol and the KDP's target, and the UKD's
+   knob metadata is a subset of its `knobs`.
+4. Every `<kernel>-<key>.co` in the directory or the manifest is named by a UKD, every named object exists, and
+   exactly the targets with prebuilt variants have a KDP.
+5. When a UKD uses the bundle, the descriptor, the kernel file and every module are bundled, and every module
+   `digests.json` lists is present. A kernel whose imports cannot be resolved fails this check.
+6. No two UKDs of one KDP carry the same metadata tuple over `<kernel>.kmd.json`'s fields (as above).
+
+The report lists every failure under `failures`. `--verify` checks before the manifest is written: when a check
+fails, no manifest is left (an earlier run's is removed), so the next build reruns the step.
+
+In both modes `jitkc` writes the manifest last, listing the inputs it read and the files it wrote. The
+manifest's timestamp is the time `jitkc` started reading its inputs, not the time it was written, so a build system
+that uses the manifest as the rule's output reruns the rule when an input is saved while `jitkc` runs. Files whose
+content has not changed keep their timestamps, and unchanged inputs give identical outputs. Code objects and KDPs
+of the kernel that an earlier run wrote and this run did not (after an edit or a dropped target) are removed, as
+is a manifest an earlier run left in `-o`. Artifact metadata in the output names no build path.
+
+## Prebuilt catalogs in CMake
+
+The jitkc CMake package provides `jitkc_add_aot_catalog` (`cmake/Jitkc.cmake`), which runs
+`jitkc hipdnn --aot` at build time:
+
+```cmake
+find_package(jitkc REQUIRED)     # an installed jitkc (CMAKE_PREFIX_PATH)
+jitkc_add_aot_catalog(NAME rmsnorm_aot
+                    DESCRIPTOR kernels/norm/rmsnorm/rmsnorm.jitkcd.json
+                    ARCHS gfx1151 gfx942
+                    OUTPUT_DIR aot/rmsnorm
+                    MANIFEST aot_stamps/rmsnorm.manifest.json
+                    VERIFY)
+```
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | The custom target to create (built by `all`) |
+| `DESCRIPTOR` | The jitkc descriptor |
+| `ARCHS` | Targets to compile for. `JITKC_TARGETS` lists every target `jitkc` knows |
+| `OUTPUT_DIR` | Where to write; relative paths are under the current binary directory |
+| `MANIFEST` | Optional: passed as `--manifest`; relative paths are under the current binary directory. Default: in `OUTPUT_DIR` |
+| `AOT_SELECT` | Optional: `all` (default) or `defaults`, passed as `--aot-select` |
+| `ARTIFACT_FIELDS` | Optional: `ON` (default) or `OFF`, passed as `--artifact-fields` or `--no-artifact-fields`. Any other value is a configure error |
+| `VERIFY` | Optional: run `--verify` in the build step, and register a CTest (labels `nogpu;jitkc`) that runs `--verify-only` |
+| `TEST_NAME` | Optional: the name of that CTest. Default: `jitkc_aot_verify_<NAME>` |
+| `DEPENDS` | Optional: targets or files the build step runs after, such as generator checks |
+| `JITKC` | Optional: a `jitkc` path or target. Default: the `jitkc` target if this project builds jitkc, else the package's `jitkc::jitkc_cli`, else `jitkc` on the path |
+| `CACHE_DIR` | Optional: passed as `--cache` |
+
+- It sets `<NAME>_MANIFEST` and `<NAME>_DIR` in the caller's scope, and the target properties `JITKC_AOT_DIR` and
+  `JITKC_AOT_MANIFEST`.
+- The rule's output is the manifest; its dependencies come from `jitkc`'s depfile. So the catalog rebuilds only
+  when the descriptor, the kernel file, the catalog, an imported module, `jitkc` or `jitkc-worker` changes. Touching one kernel
+  rebuilds only its catalog, an edit saved while `jitkc` compiles is picked up by the next build, and a clean
+  rebuild gives identical file names and bytes. The generic descriptors (`<kernel>.{kmd,ued,umd,uhd,udd}.json`)
+  are byproducts, so deleting the output tree also reruns the rule. The `jitkc_cmake_aot` test checks all of
+  this, the output shapes above, `--verify` and `--verify-only` against changed inputs, a changed object, a stray
+  object, changed metadata and a missing module, and the option errors.
+- `jitkc`'s build id is the last commit that touched the jitkc directory, so commits elsewhere in the repository do
+  not change any content key or rebuild any catalog. `-DJITKC_BUILD_ID=<id>` sets it.

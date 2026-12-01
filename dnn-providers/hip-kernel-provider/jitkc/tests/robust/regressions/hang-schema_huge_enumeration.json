@@ -1,0 +1,14 @@
+{
+ "id": -14,
+ "api": "schema_huge_enumeration",
+ "found": {
+  "class": "hang",
+  "how": "no result within 8.0s",
+  "stderr": [],
+  "from": "hang--14.json"
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ]
+}

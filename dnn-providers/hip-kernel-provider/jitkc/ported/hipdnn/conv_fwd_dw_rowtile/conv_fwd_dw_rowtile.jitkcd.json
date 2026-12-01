@@ -1,0 +1,67 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_fwd_dw_rowtile",
+  "std": "1",
+  "kernel": "conv_fwd_dw_rowtile.jitkc",
+  "doc": "Depthwise 2-D convolution forward (groups == C == K), channels-last (NHWC x/y, C R S filter). Port of hip-kernel-provider CONV_DEPTHWISE_VALU_FWD 'rowtile' (v7_rowtile_core_nhwc). NCHW is not served: stage it to NHWC or use a channels-first kernel.",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "C", "H", "W"], "strides": ["H * W * C", "1", "W * C", "C"]}, "noalias": true, "readonly": true, "doc": "N,H,W,C packed"},
+    {"name": "w", "type": "ptr<${dtype},global>", "tensor": {"dims": ["K", "1", "R", "S"], "strides": ["R * S", "R * S", "S", "1"]}, "noalias": true, "readonly": true, "doc": "C,1,R,S packed (one filter per channel)"},
+    {"name": "y", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "K", "P", "Q"], "strides": ["P * Q * K", "1", "Q * K", "K"]}, "noalias": true, "writeonly": true, "doc": "N,P,Q,C packed"},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "H", "type": "i32", "facts": ["H >= 1"]},
+    {"name": "W", "type": "i32", "facts": ["W >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K == C"], "doc": "output channels (depthwise: K == C)"},
+    {"name": "P", "type": "i32", "facts": ["P == (H + 2 * pad_h - dil_h * (R - 1) - 1) / stride_h + 1"]},
+    {"name": "Q", "type": "i32", "facts": ["Q == (W + 2 * pad_w - dil_w * (S - 1) - 1) / stride_w + 1"]},
+    {"name": "pad_h", "type": "i32", "facts": ["pad_h >= 0"]},
+    {"name": "pad_w", "type": "i32", "facts": ["pad_w >= 0"]},
+    {"name": "stride_h", "type": "i32", "doc": "must equal the stride bucket"},
+    {"name": "stride_w", "type": "i32", "doc": "must equal the stride bucket"},
+    {"name": "dil_h", "type": "i32", "doc": "1 only"},
+    {"name": "dil_w", "type": "i32", "doc": "1 only"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16", "f32"], "default": "f16", "role": "semantic"},
+    {"name": "R", "type": "int", "values": [3, 5, 7], "default": 3, "role": "bucket", "doc": "filter height"},
+    {"name": "S", "type": "int", "values": [3, 5, 7], "default": 3, "role": "bucket", "doc": "filter width"},
+    {"name": "stride", "type": "int", "values": [1, 2], "default": 1, "role": "bucket", "doc": "stride on both axes"},
+    {"name": "th", "type": "int", "values": [2, 4, 7], "default": 4, "doc": "output rows per lane"},
+    {"name": "tw", "type": "int", "values": [4, 7, 8, 14], "default": 8, "doc": "output columns per lane"},
+    {"name": "vec", "type": "int", "values": [1, 2], "default": 1, "doc": "adjacent channels per lane"}
+  ],
+  "constraints": [
+    "R == S",
+    "th * tw * vec <= 98",
+    "stride == 1 || R <= 5"
+  ],
+  "applicability": [
+    "K == C",
+    "C % vec == 0",
+    "stride_h == stride", "stride_w == stride",
+    "dil_h == 1", "dil_w == 1",
+    "N * H * W * C < 2147483647",
+    "N * P * Q * C < 2147483647"
+  ],
+  "launch": {
+    "workgroup": ["64"],
+    "grid": ["ceil_div(Q, tw)", "ceil_div(C / vec, 64)", "N * ceil_div(P, th)"]
+  },
+  "fusion": {
+    "prologues": [{"name": "x", "param": "x", "coords": ["n", "h", "w", "c"], "compute": "f32"}],
+    "epilogues": [{"name": "y", "param": "y", "coords": ["n", "p", "q", "k"], "compute": "f32"}]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_fwd_dw_rowtile",
+    "sdk_version": "1.2.0",
+    "doc": "Escape-hatch symbols: native graph match / binding until RFC 0018/0020 declarative matching lands. Graph: ConvolutionFwd, groups == C == K, NHWC x/y, unit dilation, stride equal on both axes; optional pointwise tail as a fusion request on hook y.",
+    "symbols": {
+      "graph_match": "jitkc.conv_fwd_dw_rowtile.graph_match",
+      "kernel_match": "jitkc.conv_fwd_dw_rowtile.kernel_match",
+      "score": "jitkc.conv_fwd_dw_rowtile.score",
+      "dispatch": "jitkc.conv_fwd_dw_rowtile.dispatch"
+    }
+  },
+  "op": {"name": "conv2d_fwd", "bind": {"R": "R", "S": "S", "stride": "stride_h"}, "require": ["G == C", "stride_w == stride_h"]}
+}

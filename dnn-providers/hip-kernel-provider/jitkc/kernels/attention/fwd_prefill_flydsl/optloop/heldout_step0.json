@@ -1,0 +1,198 @@
+{
+ "descriptor": "../flydsl_sdpa_cdna.jitkcd.json",
+ "target": "gfx950",
+ "shapes": [
+  {
+   "name": "q25_7b_s6k_c",
+   "model": "Qwen2.5-7B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 28,
+    "heads_kv": 4,
+    "heads_v": 4,
+    "seqlen_q": 6144,
+    "seqlen_kv": 6144,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 128
+   }
+  },
+  {
+   "name": "l32_3b_s12k_c",
+   "model": "Llama-3.2-3B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 24,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 12288,
+    "seqlen_kv": 12288,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 128
+   }
+  },
+  {
+   "name": "phi3m_b2s3k_nc",
+   "model": "Phi-3-medium",
+   "problem": {
+    "batch": 2,
+    "heads_q": 40,
+    "heads_kv": 10,
+    "heads_v": 10,
+    "seqlen_q": 3072,
+    "seqlen_kv": 3072,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "block_m": 256,
+    "k_pipe": 1,
+    "kv_align": 64
+   }
+  },
+  {
+   "name": "oss20b_s12k_c_f16",
+   "model": "gpt-oss-20b",
+   "problem": {
+    "batch": 1,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 12288,
+    "seqlen_kv": 12288,
+    "head_dim_qk": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "f16",
+    "head_dim": 64,
+    "head_dim_v": 64,
+    "causal": 1,
+    "block_m": 128,
+    "k_pipe": 1
+   }
+  },
+  {
+   "name": "g3_4b_b4s4k_c",
+   "model": "Gemma-3-4B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 8,
+    "heads_kv": 4,
+    "heads_v": 4,
+    "seqlen_q": 4096,
+    "seqlen_kv": 4096,
+    "head_dim_qk": 256,
+    "head_dim_v": 256,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 256,
+    "head_dim_v": 256,
+    "causal": 1,
+    "block_m": 128,
+    "waves_per_eu": 1,
+    "k_pipe": 1
+   }
+  },
+  {
+   "name": "mis7b_s12k_sw_f16",
+   "model": "Mistral-7B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 12288,
+    "seqlen_kv": 12288,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": 4095,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "f16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 128
+   }
+  },
+  {
+   "name": "l70b_b2s2k_c",
+   "model": "Llama-3.1-70B",
+   "problem": {
+    "batch": 2,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 2048,
+    "seqlen_kv": 2048,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 1,
+    "block_m": 128
+   }
+  }
+ ],
+ "variants": {
+  "aa": {
+   "knobs": {}
+  }
+ }
+}

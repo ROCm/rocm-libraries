@@ -1,0 +1,72 @@
+---
+name: jitkc-port-kernel
+description: Port an existing GPU kernel (HIP C++, a FlyDSL kernel, another DSL's kernel) to a jitkc descriptor + Lua kernel file, keeping its numerics and matching or beating its speed. Use when asked to port, translate, re-implement or bring over a kernel into jitkc.
+---
+
+# Port a kernel to jitkc
+
+The original is the oracle: it defines correctness and the performance target. Read `kb/language/descriptor.md`,
+`kb/language/pitfalls.md`, and `kb/gpu/<target>.md`; use `jitkc-author-kernel` for the file and test mechanics.
+Start with the family's `B/kernels/<family>/NOTES.md` (`kb/policy/notes.md`). When the port is done, add the
+kernel to the family's members and its technique row, with the origin cited as repository, path and commit, and
+journal any finding the port produced (for example where it beat or lost to the original, and why).
+
+## 1. Extract the contract from the original (no code yet)
+
+| Item | Where it hides |
+|---|---|
+| params and kernarg order, pointer layouts, strides | HIP: kernel signature; FlyDSL or another DSL: the jit function signature or builder params |
+| what is baked vs runtime | template args / constexpr (HIP), `Constexpr` args or spec fields (FlyDSL, other DSLs) → jitkc knobs (`bucket`/`semantic`/`tuning`); runtime ints → params |
+| validity rules | `is_valid_spec`, static_asserts, host checks → constraints (knob/target-only) and applicability (per problem) |
+| launch geometry | host launch code → `launch.workgroup` (knobs only) and `launch.grid` (workgroups) |
+| numerics | accumulation type, conversion points, rounding, fast-math, special values → keep identical |
+| fusion points | epilogue functors / prologue transforms → descriptor hooks |
+
+## 2. Build and pin the oracle
+
+- HIP: `hipcc -O3 --offload-arch=gfx1151 --genco -save-temps orig.hip` (single kernel only; never build a large
+  library). FlyDSL or another DSL: use its compile entry point to produce the code object, or a frozen artifact.
+- Record the oracle's ISA summary: `python3 B/kb/tools/isa_stats.py orig-*.s --text`.
+- Time the oracle on the target shapes under `flock /tmp/jitkc-gpu.lock`; record with `perf_record.py`.
+- Capture reference outputs (or keep a CPU reference) for the correctness test.
+
+## 3. Translate structure, not syntax
+
+| Original construct | jitkc |
+|---|---|
+| `threadIdx/blockIdx/blockDim` | `jitkc.thread_id`, `jitkc.block_id`, `jitkc.block_size` (Lua integer) |
+| `if (cond)` on device values | `jitkc.if_(cond, fn)`; values used after it go through `jitkc.var` |
+| runtime loops | `jitkc.for_(lo, hi, step, fn)`; loop-carried values as `jitkc.var` |
+| `#pragma unroll` / constexpr loops / static_for | Lua `for` (compile-time unrolled) |
+| `__shared__ T s[N]` | `local s = jitkc.lds("T", N)` at the top level |
+| `__syncthreads()` | `jitkc.barrier()`; use `jitkc.barrier("lds")` when only LDS is ordered |
+| vector types (`half8`, `float4`) | `p:load(i, "vec<f16,8>")`, `v:extract`, `jitkc.vec`, `jitkc.splat` |
+| builtins / intrinsics (`__builtin_amdgcn_wmma_*`, `__shfl_xor`, `readfirstlane`, `sched_barrier`) | `jitkc.intrinsic("llvm.amdgcn....", T, args...)`; DPP/permlane by their LLVM names |
+| atomics | `jitkc.atomic_add(p:at(i), v)` (relaxed, agent scope) |
+| templates over dtype | `semantic` knob `dtype` + `${dtype}` in param types |
+| DSL helper abstractions (tiles, atoms, swizzles) | small Lua helper functions in the kernel file; keep index math explicit and commented |
+| FlyDSL layout algebra | write the resulting index expressions; comment the layout they implement |
+
+Unsupported today (work around or stop): unsigned integer ops, pointer reinterpretation, dynamic LDS, values
+escaping bodies without `jitkc.var`, `//` on device values. See pitfalls.md.
+
+## 4. Verify in this order
+
+1. Correctness against the oracle on every dtype and shape class (tails, padding, smallest shape).
+2. ISA parity on the inner loop: same matrix-op count per iteration, same load widths, comparable waits and
+   barriers, no spills where the original has none: `isa_stats.py --diff orig.s port.s --text` (names differ;
+   compare the loop counters).
+3. Time both interleaved under the lock. A gap with matching ISA points at launch geometry, traversal or
+   data placement; a gap with different ISA points at the translation.
+
+## 5. Report
+
+Side-by-side: source size (lines) and structure of the original vs the `.jitkc`, numerics parity, ISA parity
+table, times and speedup (oracle time / jitkc time), and every language gap hit (fixed / worked around / open).
+
+## Stop conditions
+
+- Done: correct, ISA parity on the loop, time within noise of the oracle or better.
+- Stop: a needed construct is missing from the language and is not a small additive change (write it up as a
+  gap with a minimal reproducer); or the original depends on hardware the target lacks (e.g. CDNA-only
+  instructions on gfx1151) and needs a redesign rather than a port.

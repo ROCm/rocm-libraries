@@ -1,0 +1,130 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// Shared GPU test helpers: HIP error checks, f16/bf16 host conversion, device buffers, target gates.
+#pragma once
+
+#include <hip/hip_runtime_api.h>
+
+#include "jitkc/jitkc.h"
+
+#include "core/portable_math.h" // f16 <-> f32 without _Float16 (MSVC has none); src/core, part of jitkc::test_support
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#define HIP_OK(x)                                                        \
+    do                                                                   \
+    {                                                                    \
+        hipError_t e_ = (x);                                             \
+        if(e_ != hipSuccess)                                             \
+        {                                                                \
+            std::fprintf(stderr, "%s: %s\n", #x, hipGetErrorString(e_)); \
+            std::exit(1);                                                \
+        }                                                                \
+    } while(0)
+
+namespace jitkc_test
+{
+
+// The exit code a gpu test returns when it does not apply to the target: ctest reports it as skipped
+// (SKIP_RETURN_CODE, cmake/JitkcTesting.cmake).
+constexpr int kSkipExit = 77;
+
+// For a test whose kernels are written for RDNA WMMA only: exits with kSkipExit unless `target` has WMMA with
+// one of `layouts` (target.wmma_layout: "gfx11", "gfx12"), the same facts the kernels' constraints read.
+inline void requireWmmaLayout(const std::string& target, std::initializer_list<const char*> layouts)
+{
+    const char* facts = jitkc_target_facts_json(target.c_str());
+    const std::string f = facts ? facts : "";
+    if(f.find("\"has_wmma\":true") != std::string::npos)
+        for(const char* l : layouts)
+            if(f.find(std::string("\"wmma_layout\":\"") + l + "\"") != std::string::npos)
+                return;
+    std::string want;
+    for(const char* l : layouts)
+        want += (want.empty() ? "" : " or ") + std::string(l);
+    std::printf(
+        "skipped: RDNA WMMA test (wmma_layout %s); target %s\n", want.c_str(), target.c_str());
+    std::exit(kSkipExit);
+}
+
+uint16_t toBits(float f, const std::string& dt)
+{
+    if(dt == "f16")
+    {
+        return jitkc::floatToHalfBits(f);
+    }
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return static_cast<uint16_t>((u + 0x7fff + ((u >> 16) & 1)) >> 16);
+}
+float fromBits(uint16_t b, const std::string& dt)
+{
+    if(dt == "f16")
+    {
+        return jitkc::halfBitsToFloat(b);
+    }
+    uint32_t u = static_cast<uint32_t>(b) << 16;
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+struct Buf
+{
+    std::string dt;
+    size_t n;
+    std::vector<uint8_t> host;
+    void* dev = nullptr;
+    size_t esz() const
+    {
+        return dt == "f32" ? 4 : 2;
+    }
+    Buf(const std::string& d, size_t count)
+        : dt(d)
+        , n(count)
+        , host(count * (d == "f32" ? 4 : 2))
+    {
+        HIP_OK(hipMalloc(&dev, host.size()));
+    }
+    ~Buf()
+    {
+        (void)hipFree(dev);
+    }
+    void set(size_t i, float v)
+    {
+        if(dt == "f32")
+            std::memcpy(&host[i * 4], &v, 4);
+        else
+        {
+            uint16_t b = toBits(v, dt);
+            std::memcpy(&host[i * 2], &b, 2);
+        }
+    }
+    float get(size_t i) const
+    {
+        if(dt == "f32")
+        {
+            float v;
+            std::memcpy(&v, &host[i * 4], 4);
+            return v;
+        }
+        uint16_t b;
+        std::memcpy(&b, &host[i * 2], 2);
+        return fromBits(b, dt);
+    }
+    void up()
+    {
+        HIP_OK(hipMemcpy(dev, host.data(), host.size(), hipMemcpyHostToDevice));
+    }
+    void down()
+    {
+        HIP_OK(hipMemcpy(host.data(), dev, host.size(), hipMemcpyDeviceToHost));
+    }
+};
+
+} // namespace jitkc_test

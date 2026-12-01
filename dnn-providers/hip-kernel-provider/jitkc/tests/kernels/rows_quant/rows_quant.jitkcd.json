@@ -1,0 +1,32 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "rows_quant",
+  "std": "1",
+  "kernel": "rows_quant.jitkc",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "rows x cols, row-major, packed"},
+    {"name": "residual", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "rows x cols"},
+    {"name": "gamma", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "align": 16, "doc": "cols"},
+    {"name": "residual_out", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "align": 16, "doc": "rows x cols: x + residual, rounded to dtype"},
+    {"name": "out", "type": "ptr<i8,global>", "noalias": true, "writeonly": true, "align": 16, "doc": "rows x cols int8"},
+    {"name": "scale", "type": "ptr<f32,global>", "noalias": true, "writeonly": true, "doc": "rows: per-token dequant scale (amax / 127)"},
+    {"name": "rows", "type": "i32", "facts": ["rows >= 1"]},
+    {"name": "cols", "type": "i32", "facts": ["cols >= 1"]},
+    {"name": "eps", "type": "f32"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
+    {"name": "block", "type": "int", "values": [64, 128, 256, 512, 1024], "default": 256, "doc": "threads per row"},
+    {"name": "vec", "type": "int", "values": [1, 2, 4, 8], "default": 8, "doc": "elements per thread per load"},
+    {"name": "cache", "type": "int", "values": [1, 2, 4, 8], "default": 2, "doc": "register chunks per thread: cols <= block * vec * cache"},
+    {"name": "reduce", "type": "enum", "values": ["tree", "waves", "wave0"], "default": "waves", "doc": "std.reduce.block strategy"}
+  ],
+  "constraints": ["block % target.wave_size == 0"],
+  "applicability": ["cols % vec == 0", "cols <= block * vec * cache"],
+  "launch": {"workgroup": ["block"], "grid": ["rows"]},
+  "fusion": {
+    "epilogues": [
+      {"name": "y", "param": "out", "coords": ["row", "col"], "vector_axis": "col", "compute": "f32"}
+    ]
+  }
+}

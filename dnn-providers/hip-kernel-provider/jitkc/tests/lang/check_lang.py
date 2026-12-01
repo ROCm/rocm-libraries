@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""CPU checks of the language features std builds on: stable LDS names, device
+functions, schedule regions, notes, hook introspection, uniform / range / num_groups, the std import and pin,
+the embedded std, jitkc key / bir. usage: check_lang.py BUILD_DIR (ctest jitkc_check_lang).
+"""
+import json, os, re, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+B = os.path.dirname(os.path.dirname(HERE))
+build = sys.argv[1]
+JITKC = os.path.join(build, "jitkc")
+DESC = os.path.join(HERE, "lang.jitkcd.json")
+tmp = tempfile.mkdtemp(prefix="jitkc-lang-")
+fails = []
+
+
+def check(name, ok, detail=""):
+    print("%-48s %s" % (name, "PASS" if ok else "FAIL  " + str(detail)[:400]))
+    if not ok:
+        fails.append(name)
+
+
+def jitkc(*args):
+    r = subprocess.run([JITKC] + list(args), capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout), r
+    except Exception:
+        return {"ok": False, "raw": r.stdout[:300] + r.stderr[:300]}, r
+
+
+def case(c, target="gfx1151", emit="bir,llvm,isa", extra=()):
+    o = os.path.join(tmp, c + "." + target)
+    j, _ = jitkc(
+        "compile",
+        DESC,
+        "--target",
+        target,
+        "--knob",
+        "case=" + c,
+        "-o",
+        o,
+        "--emit",
+        emit,
+        *extra
+    )
+    files = {}
+    for ext in ("bir", "ll", "s", "json"):
+        p = o + "." + ext
+        files[ext] = open(p).read() if os.path.exists(p) else ""
+    files["co"] = open(o + ".co", "rb").read() if os.path.exists(o + ".co") else b""
+    return j, files
+
+
+def fails_with(name, c, *subs):
+    j, _ = case(c)
+    d = j.get("diagnostic", "")
+    check(name, j.get("ok") is False and all(s in d for s in subs), d or j)
+
+
+# --- ok case: names, functions, schedule ids, notes, num_groups, std metadata
+j, f = case("ok")
+check("ok compiles", j.get("ok") is True, j)
+ll, bir, isa = f["ll"], f["bir"], f["s"]
+check(
+    "lds: unnamed by allocation order",
+    "@__jitkc_lds_0 " in ll and "@__jitkc_lds_named " in ll,
+    [l for l in ll.splitlines() if "__jitkc_lds" in l][:4],
+)
+check("lds: BIR prints the explicit name", "@named" in bir)
+check(
+    "func: internal noinline function",
+    "define internal" in ll and "__jitkc_fn_sq" in ll and "noinline" in ll,
+)
+check("func: called, not inlined (s_swappc)", "s_swappc" in isa)
+check("func: BIR prints the function", "func @sq(" in bir and "call @sq" in bir)
+syncs = [l for l in bir.splitlines() if "sched.group.barrier" in l]
+check("schedule: one group barrier per group", len(syncs) == 3, syncs)
+md = json.loads(f["json"]) if f["json"] else {}
+check(
+    "note: in metadata",
+    md.get("notes", {}).get("layout") == {"rows": 4, "lanes": [0, 1, 2, 3]},
+    md.get("notes"),
+)
+check(
+    "num_groups: hidden_block_count_x in kernargs",
+    any(
+        a.get(".value_kind") == "hidden_block_count_x"
+        for a in md.get("amdhsa", {}).get(".args", [])
+    ),
+)
+# the kernel file names jitkc.import("std") (in another case): modules are a superset, so std is "used"
+check(
+    "std_version = std/VERSION",
+    md.get("std_version") == open(os.path.join(B, "std", "VERSION")).read().strip(),
+    md.get("std_version"),
+)
+# the region sync ids: two regions -> sync 1 then sync 2 (third operand)
+lines = [
+    l
+    for l in ll.splitlines()
+    if "llvm.amdgcn.sched.group.barrier(" in l and "call" in l
+]
+check(
+    "schedule: sync ids 1, 1, 2",
+    [l.split(",")[-1].strip().rstrip(")") for l in lines]
+    == ["i32 1", "i32 1", "i32 2"],
+    lines,
+)
+
+# --- diagnostics
+fails_with("lds: duplicate name", "lds_dup", "already has an LDS array named 'x'")
+fails_with(
+    "func: kernel value inside",
+    "func_kernel_value",
+    "belongs to the kernel",
+    "device function 'g'",
+    "pass it as a parameter",
+)
+fails_with("func: jitkc.ret inside", "func_ret", "jitkc.ret ends the kernel")
+fails_with("func: hook inside", "func_hook", "fusion hooks are kernel-level")
+fails_with("schedule: loop inside", "sched_loop", "must be straight-line")
+fails_with("note: duplicate key", "note_dup", "already has a note 'k'")
+fails_with("note: bad JSON", "note_bad", "not valid JSON")
+
+j, f = case("func_inline")
+check(
+    "func: inline = true leaves no call",
+    j.get("ok") is True and "s_swappc" not in f["s"],
+    j,
+)
+
+# --- LDS placement does not reach the code object
+ja, fa = case("lds_moved_a")
+jb, fb = case("lds_moved_b")
+check(
+    "lds: moved allocation -> same code object",
+    ja.get("ok") and jb.get("ok") and fa["co"] == fb["co"],
+)
+
+# --- uniform, range, hooks, std import
+j, f = case("uniform")
+check("uniform: readfirstlane", j.get("ok") is True and "readfirstlane" in f["ll"], j)
+j, f = case("range", emit="llvm")
+check("range: !range on the load", j.get("ok") is True and "!range" in f["ll"], j)
+j, f = case("hooks")
+check("hooks: unfused (requested false)", j.get("ok") is True, j)
+j, f = case("hooks", extra=("--fusion", os.path.join(HERE, "relu.fusion.json")))
+check("hooks: fused request compiles", j.get("ok") is True, j)
+j, f = case("std_import")
+md = json.loads(f["json"]) if f["json"] else {}
+check(
+    'std import: jitkc.import("std") is std.version',
+    j.get("ok") is True and md.get("std_version"),
+    j,
+)
+check(
+    "std: embedded modules",
+    all(m["path"].startswith("embedded:") for m in md.get("modules", [])),
+    md.get("modules"),
+)
+check(
+    "std: pinned descriptor has no warning", not md.get("warnings"), md.get("warnings")
+)
+
+# --- descriptor pin syntax
+bad = os.path.join(tmp, "badpin")
+os.makedirs(bad)
+dj = json.load(open(DESC))
+dj["std"] = "v1"
+json.dump(dj, open(os.path.join(bad, "lang.jitkcd.json"), "w"))
+open(os.path.join(bad, "lang.jitkc"), "w").write(
+    open(os.path.join(HERE, "lang.jitkc")).read()
+)
+j, _ = jitkc(
+    "compile",
+    os.path.join(bad, "lang.jitkcd.json"),
+    "--target",
+    "gfx1151",
+    "-o",
+    os.path.join(tmp, "bp"),
+)
+check(
+    "std pin: bad value is a descriptor error",
+    j.get("ok") is False and '"std" must be' in j.get("diagnostic", ""),
+    j,
+)
+
+# --- jitkc key == compile key; jitkc bir
+jk, _ = jitkc("key", DESC, "--target", "gfx942", "--knob", "case=ok")
+jc, _ = case("ok", "gfx942", emit="")
+check(
+    "key: jitkc key equals the compile's key",
+    jk.get("key") and jk.get("key") == jc.get("key"),
+    (jk, jc.get("key")),
+)
+r = subprocess.run(
+    [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
+    capture_output=True,
+    text=True,
+)
+check(
+    "bir: front end only prints BIR",
+    r.returncode == 0 and r.stdout.startswith("bir.v0 kernel @lang"),
+    r.stdout[:200] + r.stderr[:200],
+)
+r = subprocess.run(
+    [JITKC, "bir", DESC, "--target", "gfx942", "--batch"],
+    input='{"case": "ok"}\n{"case": "lds_dup"}\n',
+    capture_output=True,
+    text=True,
+)
+out = r.stdout.splitlines()
+check(
+    "bir --batch: hash and FAIL lines",
+    len(out) == 2 and len(out[0]) == 16 and out[1].startswith("FAIL"),
+    out,
+)
+
+_re_bid = re.compile(r"jitkc-\d+\.\d+\.\d+\+[A-Za-z0-9._+-]+")
+# --- the build id: a git commit (+ -dirty), a packager's id, or unknown; never a placeholder
+bid = md.get("compiler", {}).get("jitkc", "")
+check(
+    "build id: jitkc-<version>+<commit>",
+    _re_bid.fullmatch(bid) is not None and not bid.endswith("+dev"),
+    bid,
+)
+
+# --- jitkc finds jitkc-worker beside the resolved jitkc executable, whatever the working directory and
+# however jitkc was named (a bare name found on PATH, a symlink elsewhere)
+link = os.path.join(tmp, "bin", "jitkc-link")
+os.makedirs(os.path.dirname(link), exist_ok=True)
+env = dict(
+    os.environ,
+    PATH=os.path.dirname(os.path.abspath(JITKC))
+    + os.pathsep
+    + os.environ.get("PATH", ""),
+)
+env.pop("JITKC_WORKER_PATH", None)
+if os.name == "nt":
+    # CreateProcess searches the parent's PATH, not env's: resolve the bare name the way a shell would. Symlinks
+    # need Developer Mode or elevation on Windows, so that case is Linux-only.
+    import shutil
+
+    print(
+        "SKIP jitkc from another directory (symlink): Linux-only (symlinks need privileges on Windows)"
+    )
+    launches = (
+        ("bare name on PATH", shutil.which("jitkc", path=env["PATH"]) or "jitkc"),
+    )
+else:
+    os.symlink(os.path.abspath(JITKC), link)
+    launches = (("bare name on PATH", "jitkc"), ("symlink", link))
+for name, argv0 in launches:
+    r = subprocess.run(
+        [
+            argv0,
+            "compile",
+            DESC,
+            "--target",
+            "gfx1151",
+            "--knob",
+            "case=ok",
+            "-o",
+            os.path.join(tmp, "wk"),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp,
+        env=env,
+    )
+    try:
+        jw = json.loads(r.stdout)
+    except Exception:
+        jw = {"raw": r.stdout[:200] + r.stderr[:200]}
+    check("jitkc from another directory (%s)" % name, jw.get("ok") is True, jw)
+
+# --- alias scopes in an inlined device function: one set of scope nodes, not one per call site
+import re as _re
+
+for c, attach in (("alias_inline", 6), ("alias_noinline", 2)):
+    j, f = case(c, "gfx942", "llvm")
+    ll = f["ll"]
+    dist = _re.findall(r"^!\d+ = distinct !\{", ll, _re.M)
+    check(
+        "alias: %s keeps the kernel's 3 scope nodes" % c,
+        j.get("ok") is True
+        and len(dist) == 3
+        and ll.count("!alias.scope") == attach
+        and "jitkc.alias" not in ll,
+        (len(dist), ll.count("!alias.scope")),
+    )
+
+# --- the op cap: 262,144 for every compile (all run in the compile worker, whose deadline and memory cap
+# bound the rest) and for the front end alone (jitkc bir)
+fails_with("op cap: compile", "opcap", "kernel too large: more than 262144 BIR ops")
+r = subprocess.run(
+    [JITKC, "bir", DESC, "--target", "gfx1151", "--knob", "case=opcap"],
+    capture_output=True,
+    text=True,
+)
+check(
+    "op cap: bir (front end only)",
+    r.returncode != 0 and "kernel too large: more than 262144 BIR ops" in r.stdout,
+    r.stdout[:300],
+)
+
+print("%d failure(s)" % len(fails))
+sys.exit(1 if fails else 0)

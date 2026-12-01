@@ -1,0 +1,17 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "diag",
+  "kernel": "diag.jitkc",
+  "params": [
+    {"name": "x", "type": "ptr<f32,global>"},
+    {"name": "y", "type": "ptr<i32,global>"},
+    {"name": "n", "type": "i32"},
+    {"name": "lds_n", "type": "i32"}
+  ],
+  "knobs": [
+    {"name": "case", "type": "enum", "role": "semantic", "default": "ok",
+     "values": ["ok", "eq", "lt", "escape", "print", "lds", "intops", "fidiv", "wmma", "lds_small"]},
+    {"name": "dyn", "type": "int", "values": [0, 65536], "default": 0}
+  ],
+  "launch": {"workgroup": [64], "grid": ["1"], "dynamic_lds": "lds_n * 4"}
+}

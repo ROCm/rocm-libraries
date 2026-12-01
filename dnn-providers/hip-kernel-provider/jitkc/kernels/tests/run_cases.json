@@ -1,0 +1,5 @@
+[
+ {"what": "rowwise: rmsnorm bf16, fused per-col scale + relu", "desc": "../norm/rmsnorm/rmsnorm.jitkcd.json",
+  "args": ["--knobs", "{\"dtype\":\"bf16\",\"vec\":8}", "--problem", "{\"rows\": 33, \"cols\": 1032}", "--fusion",
+           "{\"schema\":\"jitkc.fusion/v0\",\"params\":[{\"name\":\"s\",\"type\":\"ptr<f32,global>\"}],\"hooks\":{\"y\":[{\"op\":\"mul\",\"rhs\":{\"param\":\"s\",\"index\":[\"col\"]}},{\"op\":\"relu\"}]}}"]}
+]

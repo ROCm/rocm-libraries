@@ -1,0 +1,20 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# LDS bank-conflict probe: every lane reads `width` dwords at lane*stride (mod 8192) 4096 times.
+kernel: lds_probe
+code:
+  local tid = jitkc.thread_id(0)
+  local lane = tid % 32
+  local t = jitkc.lds("f32", 8192)
+  jitkc.for_(tid, 8192, 256, function(i) t[i] = i:cast("f32") end)
+  jitkc.barrier("lds")
+  local W = knob.width
+  local VT = W > 1 and ("vec<f32," .. W .. ">") or "f32"
+  local base = (lane * knob.stride) % 8192
+  local acc = jitkc.var("f32", 0.0)
+  jitkc.for_(0, 4096, 1, function(k)
+    local v = t:load(jitkc.max(base - (k * z), 0), VT)
+    acc:set(acc:get() + (W > 1 and v:extract(0) or v))
+  end)
+  out[jitkc.global_id(0)] = acc:get()

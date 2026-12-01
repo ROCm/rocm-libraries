@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Regression checks for jitkc's agent-facing diagnostics. CPU only (no GPU needed).
+
+Each case compiles tests/diagnostics/diag.jitkc (knob `case` picks one deliberate mistake) with jitkc
+and asserts the JSON result: status, and the diagnostic text including the kernel lines. The
+launch-time LDS check goes through libjitkc.so with ctypes.
+
+  python3 tests/diagnostics/check_diagnostics.py <build-dir>      # from the jitkc root
+"""
+import ctypes
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+DESC = os.path.join(HERE, "diag.jitkcd.json")
+DESC_DYN = os.path.join(HERE, "diag_dynparam.jitkcd.json")
+DESC_MOD = os.path.join(HERE, "mod.jitkcd.json")
+
+
+def jitkc(build, *args):
+    """Runs jitkc; returns (json, stderr). Fails the check if stdout is not one JSON document."""
+    p = subprocess.run(
+        [os.path.join(build, "jitkc"), *args], capture_output=True, text=True
+    )
+    try:
+        return json.loads(p.stdout), p.stderr
+    except json.JSONDecodeError:
+        return {
+            "ok": None,
+            "diagnostic": "stdout is not JSON: " + p.stdout[:200],
+        }, p.stderr
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    build = os.path.abspath(sys.argv[1])
+    tmp = tempfile.mkdtemp(prefix="jitkc-diag-")
+    failures = []
+
+    def check(name, ok, detail=""):
+        print(
+            "%-34s %s%s" % (name, "PASS" if ok else "FAIL", "" if ok else "  " + detail)
+        )
+        if not ok:
+            failures.append(name)
+
+    def compile_case(case, target="gfx1151", *extra, desc=DESC):
+        return jitkc(
+            build,
+            "compile",
+            desc,
+            "--target",
+            target,
+            "--knob",
+            "case=" + case,
+            "-o",
+            os.path.join(tmp, case + "." + target),
+            *extra
+        )
+
+    def expect(name, j, ok, status=None, *needles):
+        d = j.get("diagnostic", "")
+        good = (
+            j.get("ok") is ok
+            and (status is None or j.get("status") == status)
+            and all(n in d for n in needles)
+        )
+        check(name, good, json.dumps(j)[:400])
+
+    # 1. `==` / `<` on device values raise at the kernel line.
+    j, _ = compile_case("eq")
+    expect(
+        "eq: identity compare raises",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:12:",
+        "a:eq(b)",
+    )
+    j, _ = compile_case("lt")
+    expect(
+        "lt: relational op raises",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:14:",
+        "a:lt(b)",
+    )
+
+    # 2. A value escaping a for_ body names both kernel lines.
+    j, _ = compile_case("escape")
+    expect(
+        "escape: use and def lines",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:20:",
+        "defined at diag.jitkc:18",
+    )
+
+    # 3. print goes to stderr with the kernel line; stdout stays JSON.
+    j, err = compile_case("print")
+    check("print: stdout is JSON, ok", j.get("ok") is True, json.dumps(j)[:200])
+    check(
+        "print: stderr has kernel line",
+        "[diag.jitkc:22] tile\t16\t<%" in err,
+        repr(err[:200]),
+    )
+
+    # 4. Target table: explicit facts, unknown targets are errors.
+    j, _ = compile_case("ok", "gfx1037")
+    expect(
+        "target: unknown is an error",
+        j,
+        False,
+        "unsupported",
+        "unknown target 'gfx1037'",
+    )
+    j, _ = compile_case("wmma", "gfx1030")
+    expect("target: gfx1030 has no WMMA", j, False, None, "needs WMMA")
+    for t in ("gfx1151", "gfx1250", "gfx11-generic", "gfx12-generic"):
+        j, _ = compile_case("wmma", t)
+        expect("target: %s has WMMA" % t, j, True)
+    for t, wave in (("gfx90a", 64), ("gfx942", 64), ("gfx1201", 32)):
+        j, _ = compile_case("ok", t)
+        check(
+            "target: %s wave%d" % (t, wave),
+            j.get("ok") is True and j["resources"]["wavefront_size"] == wave,
+            json.dumps(j)[:300],
+        )
+
+    # 5. LDS over the target limit: JITKC_ERROR_UNSUPPORTED with the numbers.
+    j, _ = compile_case("lds")
+    expect(
+        "lds: static overflow (backend)",
+        j,
+        False,
+        "unsupported",
+        "resource limit: LDS",
+        "80000",
+        "65536",
+    )
+    j, _ = compile_case("lds", "gfx950")
+    check("lds: 80000 bytes fit gfx950", j.get("ok") is True, json.dumps(j)[:300])
+    j, _ = compile_case("lds_small", "gfx1151", "--knob", "dyn=65536")
+    expect(
+        "lds: static + dynamic (knob)",
+        j,
+        False,
+        "unsupported",
+        "256 bytes of static LDS + 65536 bytes of dynamic",
+    )
+    check_launch_lds(build, tmp, check)
+
+    # 6. jitkc hipdnn --arch: defaults to gfx1151, takes a list, rejects unknown archs.
+    rms = os.path.join(ROOT, "tests", "kernels", "rownorm", "rownorm.jitkcd.json")
+    j, _ = jitkc(build, "hipdnn", rms, "-o", os.path.join(tmp, "h1"))
+    check(
+        "hipdnn: default arch gfx1151",
+        j.get("ok") is True and j.get("archs") == ["gfx1151"],
+        json.dumps(j)[:300],
+    )
+    j, _ = jitkc(
+        build, "hipdnn", rms, "-o", os.path.join(tmp, "h2"), "--arch", "gfx1151,gfx950"
+    )
+    check(
+        "hipdnn: --arch list",
+        j.get("ok") is True and j.get("archs") == ["gfx1151", "gfx950"],
+        json.dumps(j)[:300],
+    )
+    j, _ = jitkc(
+        build, "hipdnn", rms, "-o", os.path.join(tmp, "h3"), "--arch", "gfx9999"
+    )
+    expect("hipdnn: unknown arch rejected", j, False, None, "unknown target 'gfx9999'")
+
+    # 7. Integer `//` and the unsigned ops lower to the expected LLVM instructions.
+    j, _ = compile_case("intops", "gfx1151", "--emit", "llvm")
+    ll = open(os.path.join(tmp, "intops.gfx1151.ll")).read() if j.get("ok") else ""
+    for ins in ("sdiv", "udiv", "urem", "lshr", "icmp ult"):
+        check("intops: llvm has '%s'" % ins, ins in ll, json.dumps(j)[:200])
+    j, _ = compile_case("fidiv")
+    expect(
+        "intops: float // raises",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:35:",
+        "use '/'",
+    )
+
+    # 7b. Explicit loop-carried values (jitkc.for_ iter_args): arity and type mismatches name the loop
+    # line and the body's lines; header phis come in declaration order after the induction variable.
+    j, _ = compile_case("iter_ok", "gfx1151", "--emit", "bir")
+    bir = open(os.path.join(tmp, "iter_ok.gfx1151.bir")).read() if j.get("ok") else ""
+    check(
+        "iter_args: compiles, BIR yields two",
+        j.get("ok") is True and "yield %" in bir,
+        json.dumps(j)[:300],
+    )
+    j, _ = compile_case("iter_arity")
+    expect(
+        "iter_args: arity mismatch",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:47:",
+        "returns 1 value(s) but the loop carries 2",
+        "loop body: diag.jitkc:47-52",
+    )
+    j, _ = compile_case("iter_type")
+    expect(
+        "iter_args: type mismatch",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:47:",
+        "carried value #2 is f32",
+        "returns i32",
+    )
+
+    # 7d. jitkc.var storage above the register file compiles (declared is not live), with a warning.
+    j, _ = compile_case("var_big", "gfx1151")
+    check(
+        "var_big: compiles with a warning",
+        j.get("ok") is True
+        and any("jitkc.var storage is 1280 bytes" in w for w in j.get("warnings", [])),
+        json.dumps(j)[:300],
+    )
+
+    # 7e. Native multi-index GEP: LLVM's multi-index IR form, and a diagnostic for too many indices.
+    j, _ = compile_case("gep", "gfx1151", "--emit", "llvm,bir")
+    ll = open(os.path.join(tmp, "gep.gfx1151.ll")).read() if j.get("ok") else ""
+    bir = open(os.path.join(tmp, "gep.gfx1151.bir")).read() if j.get("ok") else ""
+    check(
+        "gep: BIR gep over the array type",
+        "gep [16 x [8 x f32]]," in bir,
+        json.dumps(j)[:300],
+    )
+    os.environ["JITKC_LLVM_PREOPT"] = "1"  # the module as emitted, before O3
+    j2, _ = jitkc(
+        build,
+        "compile",
+        DESC,
+        "--target",
+        "gfx1151",
+        "--knob",
+        "case=gep",
+        "-o",
+        os.path.join(tmp, "gep_pre"),
+        "--emit",
+        "llvm",
+    )
+    del os.environ["JITKC_LLVM_PREOPT"]
+    pre = open(os.path.join(tmp, "gep_pre.ll")).read() if j2.get("ok") else ""
+    check(
+        "gep: emits getelementptr inbounds [16 x [8 x float]], p, 0, i, j",
+        j.get("ok") is True
+        and "getelementptr inbounds [16 x [8 x float]], ptr addrspace(3) @__jitkc_lds_"
+        in pre
+        and "getelementptr [16 x [8 x float]]" in pre,
+        json.dumps(j2)[:300],
+    )
+    j, _ = compile_case("gep_bad")
+    expect(
+        "gep: too many indices",
+        j,
+        False,
+        "kernel generation failed",
+        "4 indices for '[4 x [4 x f32]]' (1 to 3",
+    )
+
+    # 7f. Kernels contain no LLVM IR text: jitkc.ir_function does not exist, and jitkc.call takes only a
+    # jitkc.func handle. Both are clean diagnostics at the kernel line.
+    j, _ = compile_case("no_ir_text")
+    expect(
+        "no IR text: jitkc.ir_function is gone",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:74:",
+        "attempt to call a nil value (field 'ir_function')",
+    )
+    j, _ = compile_case("no_call_text")
+    expect(
+        "no IR text: jitkc.call needs a jitkc.func",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:76:",
+        "jitkc.call: the first argument must be a jitkc.func handle, got a string",
+    )
+
+    # 7g. If with results: one if.end phi per result in return order ([then value, then end], [else value,
+    # else end]); numbers take the other body's type; mismatches name the if line and both bodies' lines.
+    os.environ["JITKC_LLVM_PREOPT"] = "1"
+    j, _ = compile_case("ifres", "gfx1151", "--emit", "llvm,bir")
+    del os.environ["JITKC_LLVM_PREOPT"]
+    pre = open(os.path.join(tmp, "ifres.gfx1151.ll")).read() if j.get("ok") else ""
+    bir = open(os.path.join(tmp, "ifres.gfx1151.bir")).read() if j.get("ok") else ""
+    phis = re.findall(
+        r"= phi (\w+) \[ %\d+, %if\.then\d* \], \[ ([^,]+), %if\.else\d* \]", pre
+    )
+    check(
+        "if results: two merge phis in return order",
+        j.get("ok") is True and phis == [("float", "0.000000e+00"), ("i32", "7")],
+        json.dumps(j)[:300] + " " + str(phis),
+    )
+    check(
+        "if results: BIR if with two results and yields",
+        re.search(r"%\d+ : f32, %\d+ : i32 = if ", bir) is not None
+        and bir.count("yield ") >= 2,
+        bir[:400],
+    )
+    j, _ = compile_case("ifres_count")
+    expect(
+        "if results: count mismatch",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:78:",
+        "the then body returns 1 value(s) but the else body 2",
+        "then body: diag.jitkc:78-82, else body: diag.jitkc:82-85",
+    )
+    j, _ = compile_case("ifres_type")
+    expect(
+        "if results: type mismatch",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:78:",
+        "result #2 is f32 in the then body (built at diag.jitkc:",
+        "but i32 in the else body",
+        "then body: diag.jitkc:78-82",
+    )
+    j, _ = compile_case("ifres_noelse")
+    expect(
+        "if results: need an else body",
+        j,
+        False,
+        "kernel generation failed",
+        "diag.jitkc:89:",
+        "the then body returns 1 value(s) but the if has no else body",
+    )
+
+    # 8. Modules (jitkc.import): diagnostics name the module file and line, the key covers module text.
+    check_modules(build, tmp, check, expect)
+
+    # 9. jitkc hipdnn output is self-contained: imported modules go to <out>/jitkc_modules, and the
+    # copied descriptor compiles without the source tree's std with the same artifact key.
+    check_hipdnn_bundle(build, tmp, check)
+
+    print(
+        "%d failure(s)" % len(failures) if failures else "all diagnostics checks passed"
+    )
+    return 1 if failures else 0
+
+
+def check_modules(build, tmp, check, expect):
+    import shutil
+
+    def mod(case, target="gfx1151", *extra, desc=DESC_MOD):
+        return jitkc(
+            build,
+            "compile",
+            desc,
+            "--target",
+            target,
+            "--knob",
+            "case=" + case,
+            "-o",
+            os.path.join(tmp, "mod_" + case + "." + target),
+            *extra
+        )[0]
+
+    j = mod("ok")
+    check("modules: import runs", j.get("ok") is True, json.dumps(j)[:300])
+    meta = (
+        json.load(open(os.path.join(tmp, "mod_ok.gfx1151.json"))) if j.get("ok") else {}
+    )
+    check(
+        "modules: metadata lists them",
+        "diagmod.good" in [m["name"] for m in meta.get("modules", [])],
+        json.dumps(meta.get("modules"))[:300],
+    )
+    expect(
+        "modules: error names module line",
+        mod("err"),
+        False,
+        "kernel generation failed",
+        "diagmod/good.lua:7:",
+        "a:lt(b)",
+        "mod.jitkc:14",
+    )
+    expect(
+        "modules: escape names both",
+        mod("escape"),
+        False,
+        "kernel generation failed",
+        "mod.jitkc:18:",
+        "defined at mod.jitkc:17 via diagmod/good.lua:12",
+    )
+    expect(
+        "modules: missing lists paths",
+        mod("missing"),
+        False,
+        None,
+        "mod.jitkc:20:",
+        "module 'diagmod.nothere' not found (searched:",
+        "nothere.lua",
+    )
+    expect(
+        "modules: computed name rejected",
+        mod("dynamic"),
+        False,
+        None,
+        "mod.jitkc:23:",
+        "not named by a string literal",
+    )
+    expect(
+        "modules: import cycle",
+        mod("cycle"),
+        False,
+        None,
+        "import cycle: diagmod.cyc_a -> diagmod.cyc_b -> diagmod.cyc_a",
+    )
+    expect(
+        "modules: std not shadowed",
+        mod("shadow"),
+        False,
+        None,
+        "module 'std.shadowtest' not found",
+        "/std/shadowtest.lua",
+    )
+    expect(
+        "modules: std.wmma require",
+        mod("wmma", "gfx1030"),
+        False,
+        "unsupported",
+        "std/wmma.lua:",
+        "gfx1030",
+    )
+    expect("modules: std.wmma on gfx1201", mod("wmma", "gfx1201"), True)
+
+    # Key: same module text -> same key; any edit -> new key. Context roots (--module-path) and
+    # --std-dir work like the descriptor's.
+    work = os.path.join(tmp, "modkey")
+    shutil.copytree(HERE, work, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    d = os.path.join(work, "mod.jitkcd.json")
+    k1 = mod("ok", "gfx1151", desc=d).get("key")
+    k2 = mod("ok", "gfx1151", desc=d).get("key")
+    # A comment or layout edit keeps the key (the key hashes the module's token stream);
+    # a code edit changes it.
+    with open(os.path.join(work, "modules", "diagmod", "good.lua"), "a") as f:
+        f.write("-- edited\n\n   \n--[[ a long\ncomment ]]\n")
+    kc = mod("ok", "gfx1151", desc=d).get("key")
+    gp = os.path.join(work, "modules", "diagmod", "good.lua")
+    text = open(gp).read()
+    with open(gp, "w") as f:
+        f.write("local _edited = 1\n" + text)
+    k3 = mod("ok", "gfx1151", desc=d).get("key")
+    check("modules: key stable", k1 is not None and k1 == k2, "%s %s" % (k1, k2))
+    check(
+        "modules: comment edit keeps key",
+        kc is not None and kc == k1,
+        "%s %s" % (k1, kc),
+    )
+    check(
+        "modules: module edit changes key",
+        k3 is not None and k3 != k1,
+        "%s %s" % (k1, k3),
+    )
+    # A descriptor without module_paths, given the root through the context instead.
+    dj = json.load(open(d))
+    del dj["module_paths"]
+    d2 = os.path.join(work, "mod_ctx.jitkcd.json")
+    json.dump(dj, open(d2, "w"))
+    expect(
+        "modules: no root -> not found",
+        mod("ok", "gfx1151", desc=d2),
+        False,
+        None,
+        "no module search roots",
+    )
+    expect(
+        "modules: --module-path root",
+        mod("ok", "gfx1151", "--module-path", os.path.join(work, "modules"), desc=d2),
+        True,
+    )
+    std2 = os.path.join(tmp, "std2")
+    shutil.copytree(os.path.join(ROOT, "std"), std2)
+    j = mod("wmma", "gfx1151", "--std-dir", std2)
+    k4 = j.get("key")
+    with open(os.path.join(std2, "wmma.lua"), "a") as f:
+        f.write("-- edited\n")
+    k4c = mod("wmma", "gfx1151", "--std-dir", std2).get("key")
+    text = open(os.path.join(std2, "wmma.lua")).read()
+    with open(os.path.join(std2, "wmma.lua"), "w") as f:
+        f.write("local _edited = 1\n" + text)
+    k5 = mod("wmma", "gfx1151", "--std-dir", std2).get("key")
+    check(
+        "modules: --std-dir comment edit keeps key",
+        j.get("ok") is True and k4 == k4c,
+        "%s %s" % (k4, k4c),
+    )
+    check(
+        "modules: --std-dir edit changes key",
+        j.get("ok") is True and k4 != k5,
+        "%s %s" % (k4, k5),
+    )
+    # The std version is part of the key and must match the descriptor's pin.
+    with open(os.path.join(std2, "VERSION"), "w") as f:
+        f.write("1.99.0\n")
+    k6 = mod("wmma", "gfx1151", "--std-dir", std2).get("key")
+    check(
+        "modules: std version changes key",
+        k6 is not None and k6 != k5,
+        "%s %s" % (k5, k6),
+    )
+    with open(os.path.join(std2, "VERSION"), "w") as f:
+        f.write("2.0.0\n")
+    pinned = os.path.join(tmp, "pin2")
+    shutil.copytree(HERE, pinned, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    pj = json.load(open(os.path.join(pinned, "mod.jitkcd.json")))
+    pj["std"] = "1"
+    json.dump(pj, open(os.path.join(pinned, "mod.jitkcd.json"), "w"))
+    expect(
+        "modules: std pin mismatch declines",
+        mod(
+            "wmma",
+            "gfx1151",
+            "--std-dir",
+            std2,
+            desc=os.path.join(pinned, "mod.jitkcd.json"),
+        ),
+        False,
+        "unsupported",
+        "pins jitkc-std major 1",
+        "2.0.0",
+    )
+    jw = mod("wmma", "gfx1151", desc=os.path.join(pinned, "mod.jitkcd.json"))
+    check(
+        "modules: std pin matches embedded std",
+        jw.get("ok") is True and not jw.get("warnings"),
+        json.dumps(jw)[:300],
+    )
+    jn = mod("wmma", "gfx1151")
+    check(
+        "modules: no pin warns",
+        jn.get("ok") is True
+        and any("does not pin" in w for w in jn.get("warnings", [])),
+        json.dumps(jn)[:300],
+    )
+
+
+def check_hipdnn_bundle(build, tmp, check):
+    # Test kernels with hipDNN sections whose std imports nest (std.block.gemm imports further std modules).
+    for name in ("rownorm", "gemm_blocks"):
+        src = os.path.join(ROOT, "tests", "kernels", name, name + ".jitkcd.json")
+        out = os.path.join(tmp, "hb_" + name)
+        j, _ = jitkc(build, "hipdnn", src, "-o", out)
+        mods = j.get("modules") or []
+        files = [
+            os.path.join(
+                out, "jitkc_modules", *m.split(".")[:-1], m.split(".")[-1] + ".lua"
+            )
+            for m in mods
+        ]
+        check(
+            "bundle %s: modules copied" % name,
+            j.get("ok") is True and len(mods) > 0 and all(map(os.path.isfile, files)),
+            json.dumps(j)[:300],
+        )
+        copy = os.path.join(out, name + ".jitkcd.json")
+        check(
+            "bundle %s: descriptor byte-identical" % name,
+            os.path.isfile(copy) and open(copy, "rb").read() == open(src, "rb").read(),
+        )
+
+        def key(desc, tag, *extra):
+            r, _ = jitkc(
+                build,
+                "compile",
+                desc,
+                "--target",
+                "gfx1151",
+                "-o",
+                os.path.join(tmp, "hbk_" + name + tag),
+                *extra
+            )
+            meta = os.path.join(tmp, "hbk_" + name + tag + ".json")
+            paths = (
+                [m["path"] for m in json.load(open(meta)).get("modules", [])]
+                if r.get("ok")
+                else []
+            )
+            return r, paths
+
+        r0, _ = key(src, "src")
+        r1, p1 = key(copy, "bundle", "--std-dir", "/nonexistent")
+        check(
+            "bundle %s: compiles w/o std dir" % name,
+            r1.get("ok") is True,
+            json.dumps(r1)[:300],
+        )
+        check(
+            "bundle %s: same key" % name,
+            r0.get("key") is not None and r0.get("key") == r1.get("key"),
+            "%s %s" % (r0.get("key"), r1.get("key")),
+        )
+        check(
+            "bundle %s: modules from bundle" % name,
+            len(p1) > 0 and all(os.sep + "jitkc_modules" + os.sep in p for p in p1),
+            json.dumps(p1)[:300],
+        )
+        # The bundle records each module's digest (jitkc_modules/digests.json): its modules win over the std
+        # compiled into the compiler and are used only with that digest; an edited copy fails closed.
+        check(
+            "bundle %s: digests written" % name,
+            os.path.isfile(os.path.join(out, "jitkc_modules", "digests.json")),
+        )
+        if files:
+            with open(files[0], "a") as f:
+                f.write("-- edited bundle copy\n")
+        r2, p2 = key(copy, "edited")
+        check(
+            "bundle %s: edited bundle fails closed" % name,
+            r2.get("ok") is False
+            and "does not have the digest" in r2.get("diagnostic", ""),
+            json.dumps(r2)[:300],
+        )
+
+
+def check_launch_lds(build, tmp, check):
+    """Dynamic LDS that depends on a param can only be checked at launch: jitkc_artifact_launch_dims."""
+    lib = ctypes.CDLL(
+        os.path.join(build, "jitkc.dll" if os.name == "nt" else "libjitkc.so")
+    )
+    P = ctypes.c_void_p
+    lib.jitkc_diag_message.restype = ctypes.c_char_p
+    lib.jitkc_diag_message.argtypes = [P]
+    lib.jitkc_context_create.argtypes = [P, ctypes.POINTER(P)]
+    lib.jitkc_kernel_load_file.argtypes = [
+        P,
+        ctypes.c_char_p,
+        ctypes.POINTER(P),
+        ctypes.POINTER(P),
+    ]
+    lib.jitkc_knobs_create.argtypes = [P, ctypes.POINTER(P)]
+    lib.jitkc_knobs_set_enum.argtypes = [
+        P,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(P),
+    ]
+    lib.jitkc_compile.argtypes = [
+        P,
+        P,
+        P,
+        ctypes.c_char_p,
+        P,
+        ctypes.POINTER(P),
+        ctypes.POINTER(P),
+    ]
+    lib.jitkc_args_create.argtypes = [ctypes.POINTER(P)]
+    lib.jitkc_args_set_int.argtypes = [P, ctypes.c_char_p, ctypes.c_int64]
+    U3 = ctypes.c_uint32 * 3
+    lib.jitkc_artifact_launch_dims.argtypes = [
+        P,
+        P,
+        U3,
+        U3,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(P),
+    ]
+
+    class CtxOpts(ctypes.Structure):
+        _fields_ = [
+            ("struct_size", ctypes.c_size_t),
+            ("std_dir", ctypes.c_char_p),
+        ]  # a prefix of the struct
+
+    opts = CtxOpts(ctypes.sizeof(CtxOpts), None)
+    ctx, k, kn, art, args, diag = P(), P(), P(), P(), P(), P()
+    lib.jitkc_context_create(ctypes.byref(opts), ctypes.byref(ctx))
+    st = lib.jitkc_kernel_load_file(
+        ctx, DESC_DYN.encode(), ctypes.byref(k), ctypes.byref(diag)
+    )
+    lib.jitkc_knobs_create(k, ctypes.byref(kn))
+    lib.jitkc_knobs_set_enum(kn, b"case", b"lds_small", None)
+    st = st or lib.jitkc_compile(
+        ctx, k, kn, b"gfx1151", None, ctypes.byref(art), ctypes.byref(diag)
+    )
+    check(
+        "lds: param-dependent compiles",
+        st == 0,
+        lib.jitkc_diag_message(diag).decode() if st and diag else str(st),
+    )
+    if st:
+        return
+    grid, block, dyn = U3(), U3(), ctypes.c_uint32()
+    for lds_n, want in (
+        (1024, 0),
+        (16384, 3),
+    ):  # 256 + 4096 fits; 256 + 65536 does not (3 = UNSUPPORTED)
+        lib.jitkc_args_create(ctypes.byref(args))
+        lib.jitkc_args_set_int(args, b"lds_n", lds_n)
+        diag = P()
+        st = lib.jitkc_artifact_launch_dims(
+            art, args, grid, block, ctypes.byref(dyn), ctypes.byref(diag)
+        )
+        msg = lib.jitkc_diag_message(diag).decode() if diag else ""
+        check(
+            "lds: launch lds_n=%d -> status %d" % (lds_n, want),
+            st == want and (want == 0 or "resource limit: LDS" in msg),
+            "status %d: %s" % (st, msg),
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

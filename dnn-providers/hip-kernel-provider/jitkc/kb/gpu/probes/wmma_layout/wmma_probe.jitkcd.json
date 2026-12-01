@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "wmma_probe",
+  "kernel": "wmma_probe.jitkc",
+  "params": [
+    {"name": "a", "type": "ptr<f16,global>", "readonly": true, "doc": "32 lanes x 16 f16: lane l's A fragment"},
+    {"name": "b", "type": "ptr<f16,global>", "readonly": true, "doc": "32 lanes x 16 f16: lane l's B fragment"},
+    {"name": "d", "type": "ptr<f32,global>", "writeonly": true, "doc": "32 lanes x 8 f32: lane l's f32 accumulator"},
+    {"name": "h", "type": "ptr<f16,global>", "writeonly": true, "doc": "32 lanes x 16 f16: lane l's f16 accumulator (opsel=0)"}
+  ],
+  "knobs": [],
+  "constraints": ["target.has_wmma", "target.wave_size == 32"],
+  "launch": {"workgroup": [32], "grid": [1]}
+}

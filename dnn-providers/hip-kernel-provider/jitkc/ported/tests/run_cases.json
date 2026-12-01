@@ -1,0 +1,6 @@
+[
+ {"what": "conv: conv_fwd_igemm_wmma f16 3x3 pad 1", "desc": "../hipdnn/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkcd.json", "wmma_layout": ["gfx11"],
+  "args": ["--problem", "{\"N\": 2, \"C\": 64, \"H\": 14, \"W\": 14, \"K\": 96}"]},
+ {"what": "conv: conv_fwd_dw_rowtile f16 3x3 stride 2 (depthwise: G = C = K)", "desc": "../hipdnn/conv_fwd_dw_rowtile/conv_fwd_dw_rowtile.jitkcd.json",
+  "args": ["--knobs", "{\"stride\": 2}", "--problem", "{\"C\": 64, \"K\": 64, \"G\": 64}"]}
+]

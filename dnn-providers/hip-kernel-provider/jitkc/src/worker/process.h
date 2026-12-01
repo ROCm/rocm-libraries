@@ -1,0 +1,130 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// The platform half of the compile worker: spawning and supervising `jitkc-worker` from the host,
+// and the worker's own process setup. All of it lives in process.cpp, with a POSIX branch
+// (posix_spawn, a socketpair as the protocol channel, RLIMIT_AS) and a _WIN32 branch (CreateProcessW,
+// an overlapped duplex named pipe as the channel, a Job Object with a memory limit and kill-on-close,
+// DLLs loaded from computed directories only). The Windows branch is not run on Windows in CI.
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace jitkc::worker::proc
+{
+
+using Clock = std::chrono::steady_clock;
+
+struct SpawnOptions
+{
+    std::filesystem::path exe;
+    uint64_t memoryCapBytes = 0; // 0 = none
+};
+
+// Why a worker ended, as far as the host can tell.
+struct ExitStatus
+{
+    bool known = false; // reaped
+    bool signaled = false; // POSIX: ended by a signal
+    int code = 0; // exit code (POSIX) / process exit code (Windows)
+    int signal = 0; // POSIX signal number
+    bool abort = false; // SIGABRT / Windows abort() exit code 3
+    bool killedByHost = false;
+    std::string text; // "exit code 1", "signal 11 (Segmentation fault)", ...
+};
+
+class Child
+{
+public:
+    virtual ~Child() = default; // closes the channel, reaps or kills the worker
+    virtual uint64_t pid() const = 0;
+    enum class Io
+    {
+        Ok,
+        Timeout,
+        Closed, // the worker closed its end (usually: it exited)
+        Error
+    };
+    virtual Io write(const uint8_t* p, size_t n, Clock::time_point deadline) = 0;
+    virtual Io read(uint8_t* p, size_t n, Clock::time_point deadline) = 0;
+    // Kills the worker now (SIGKILL / TerminateJobObject) and reaps it.
+    virtual ExitStatus kill() = 0;
+    // Waits up to `grace` for the worker to exit on its own, then kills it; returns how it ended.
+    virtual ExitStatus reap(std::chrono::milliseconds grace) = 0;
+};
+
+// Starts `exe` with the protocol channel as its only inherited descriptor besides stdio: stdin is the
+// null device, stdout and stderr are the host's stderr. The channel's number (POSIX fd) or value
+// (Windows handle) is on the command line. The worker gets workerEnvironment(), not the host's
+// environment. The worker dies with the host. Never forks the host.
+std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
+
+// The worker's environment, as NAME=value entries, built from this process's environment. Only what
+// the worker needs passes: a process's essentials (PATH, HOME, temporary directories, locale; on
+// Windows also SystemRoot, USERPROFILE and the like), ROCM_PATH and HIP_PATH, every JITKC_* variable, and
+// the names listed in JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer
+// options). Everything else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker
+// finds its libraries through its RUNPATH (Linux) or its computed DLL directories (Windows). Then
+// adjustWorkerEnvironment() applies the code generator's own settings. Sorted by name.
+std::vector<std::string> workerEnvironment();
+// The one place for settings the code generator needs in the worker's environment (set or remove
+// variables with setEnvironmentEntry); workerEnvironment() calls it last.
+void adjustWorkerEnvironment(std::vector<std::string>& env);
+// Sets NAME in a NAME=value list (replacing it), or removes it when value is null. Names compare
+// case-insensitively on Windows.
+void setEnvironmentEntry(std::vector<std::string>& env, const std::string& name, const char* value);
+
+// Directory of the module (shared library or executable) holding this code, or empty.
+std::filesystem::path moduleDirectory();
+// "jitkc-worker" or "jitkc-worker.exe".
+const char* workerFileName();
+
+// Lists of this process's live child processes (tests: leak checks). POSIX only; empty elsewhere.
+std::vector<uint64_t> childProcesses();
+
+// ---- worker side --------------------------------------------------------------------------
+
+struct WorkerArgs
+{
+    uint64_t memoryCapBytes = 0;
+    uint64_t channel = 0; // POSIX: the channel's fd; Windows: the channel handle's value
+    bool haveChannel = false;
+    bool closeInheritedFds = false; // the host could not close them in the spawn
+};
+// Parses the worker's command line (--channel=N, required; --memory-cap=N; --close-inherited-fds).
+// Empty on success.
+std::string parseWorkerArgs(int argc, char** argv, WorkerArgs& out);
+// Process setup at worker start, before anything else runs. On Windows: restricts DLL loading to the
+// computed directories and loads the code generator's DLLs by absolute path (workerDllDirectories).
+// Points stdout at stderr, so stray output goes to the log and never near the channel. Closes inherited
+// descriptors beyond stdio and the channel (only when asked: normally the spawn already did), applies
+// the memory cap, disables core files, and on POSIX starts the watchdog that ends the worker when the
+// host closes its end of the channel (the host exited or died; on Windows the host's Job Object
+// kill-on-close does it).
+void workerSetup(const WorkerArgs& args);
+// Blocking channel I/O for frames. readChannel returns false on EOF or error.
+bool readChannel(uint8_t* p, size_t n);
+bool writeChannel(const uint8_t* p, size_t n);
+// Windows: where the worker loads its DLLs from, in order: its own directory, then <sdk>\bin and
+// <sdk>\lib\llvm\bin for each SDK root (JITKC_ROCM_PATH, ROCM_PATH, HIP_PATH from the environment, then
+// the ROCm path the worker was built against). Empty elsewhere.
+std::vector<std::filesystem::path> workerDllDirectories();
+// Windows: restricts this process's DLL search to the system directories plus workerDllDirectories()
+// (SetDefaultDllDirectories: no PATH, no current directory), then loads each DLL in `names`
+// (comma- or semicolon-separated, e.g. "amd_comgr.dll,LLVM-C.dll") that the executable delay-imports
+// (its delay-import table; others are skipped) by absolute path from the first of those
+// directories that has it, so a delay-loaded import binds to that file and never to an older copy
+// elsewhere (System32, PATH). Returns a diagnostic naming the DLL and the directories searched when
+// one is missing. Call first thing in main. Elsewhere a no-op: on Linux the worker's RUNPATH does this.
+std::string loadWorkerLibraries(const char* names);
+// Ends the worker immediately (no static destructors: state may be corrupt after a recovered error).
+[[noreturn]] void quickExit(int code);
+// Peak resident set of this process in KiB (0 if unknown).
+uint64_t maxRssKb();
+uint64_t currentPid();
+
+} // namespace jitkc::worker::proc

@@ -1,0 +1,1373 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "flydsl_sdpa_cdna",
+ "std": "1",
+ "entry": "flash_attn_generic_kernel_0",
+ "catalog": "flydsl_sdpa_cdna.catalog.json",
+ "params": [
+  {
+   "name": "Q",
+   "type": "ptr<${dtype},global>",
+   "tensor": {
+    "dims": [
+     "batch_size",
+     "num_heads_q",
+     "seq_len",
+     "d_qk"
+    ],
+    "strides": [
+     "stride_q_b",
+     "stride_q_h",
+     "stride_q_n",
+     "1"
+    ]
+   },
+   "doc": "[b, s, h, d] through stride_q_b/n/h; head-dim stride 1"
+  },
+  {
+   "name": "Q_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "q_e0",
+     "type": "i32"
+    },
+    {
+     "name": "q_e1",
+     "type": "i32"
+    },
+    {
+     "name": "q_e2",
+     "type": "i32"
+    },
+    {
+     "name": "q_e3",
+     "type": "i32"
+    },
+    {
+     "name": "q_s0",
+     "type": "i64"
+    },
+    {
+     "name": "q_s1",
+     "type": "i64"
+    },
+    {
+     "name": "q_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "K",
+   "type": "ptr<${dtype},global>",
+   "tensor": {
+    "dims": [
+     "batch_size",
+     "num_heads_kv",
+     "seq_len_kv",
+     "d_qk"
+    ],
+    "strides": [
+     "stride_kv_b",
+     "stride_kv_h",
+     "stride_kv_n",
+     "1"
+    ]
+   },
+   "doc": "through stride_kv_b/n/h"
+  },
+  {
+   "name": "K_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "k_e0",
+     "type": "i32"
+    },
+    {
+     "name": "k_e1",
+     "type": "i32"
+    },
+    {
+     "name": "k_e2",
+     "type": "i32"
+    },
+    {
+     "name": "k_e3",
+     "type": "i32"
+    },
+    {
+     "name": "k_s0",
+     "type": "i64"
+    },
+    {
+     "name": "k_s1",
+     "type": "i64"
+    },
+    {
+     "name": "k_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "V",
+   "type": "ptr<${dtype},global>",
+   "tensor": {
+    "dims": [
+     "batch_size",
+     "num_heads_q / v_group",
+     "seq_len_kv",
+     "d_v"
+    ],
+    "strides": [
+     "stride_v_b",
+     "stride_v_h",
+     "stride_v_n",
+     "1"
+    ]
+   },
+   "doc": "through stride_v_b/n/h"
+  },
+  {
+   "name": "V_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "v_e0",
+     "type": "i32"
+    },
+    {
+     "name": "v_e1",
+     "type": "i32"
+    },
+    {
+     "name": "v_e2",
+     "type": "i32"
+    },
+    {
+     "name": "v_e3",
+     "type": "i32"
+    },
+    {
+     "name": "v_s0",
+     "type": "i64"
+    },
+    {
+     "name": "v_s1",
+     "type": "i64"
+    },
+    {
+     "name": "v_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "O",
+   "type": "ptr<${dtype},global>",
+   "tensor": {
+    "dims": [
+     "batch_size",
+     "num_heads_q",
+     "seq_len",
+     "d_v"
+    ],
+    "strides": [
+     "stride_o_b",
+     "stride_o_h",
+     "stride_o_n",
+     "1"
+    ]
+   },
+   "doc": "through stride_o_b/n/h"
+  },
+  {
+   "name": "O_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "o_e0",
+     "type": "i32"
+    },
+    {
+     "name": "o_e1",
+     "type": "i32"
+    },
+    {
+     "name": "o_e2",
+     "type": "i32"
+    },
+    {
+     "name": "o_e3",
+     "type": "i32"
+    },
+    {
+     "name": "o_s0",
+     "type": "i64"
+    },
+    {
+     "name": "o_s1",
+     "type": "i64"
+    },
+    {
+     "name": "o_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "LSE",
+   "type": "ptr<f32,global>",
+   "tensor": {
+    "dims": [
+     "batch_size",
+     "num_heads_q",
+     "seq_len"
+    ],
+    "strides": [
+     "stride_lse_b",
+     "stride_lse_h",
+     "stride_lse_n"
+    ]
+   },
+   "doc": "natural-log LSE through stride_lse_*; written when lse_on"
+  },
+  {
+   "name": "LSE_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "lse_e0",
+     "type": "i32"
+    },
+    {
+     "name": "lse_e1",
+     "type": "i32"
+    },
+    {
+     "name": "lse_e2",
+     "type": "i32"
+    },
+    {
+     "name": "lse_e3",
+     "type": "i32"
+    },
+    {
+     "name": "lse_s0",
+     "type": "i64"
+    },
+    {
+     "name": "lse_s1",
+     "type": "i64"
+    },
+    {
+     "name": "lse_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "seq_len",
+   "type": "i32"
+  },
+  {
+   "name": "seq_len_kv",
+   "type": "i32"
+  },
+  {
+   "name": "SeqLenQ",
+   "type": "ptr<i32,global>",
+   "doc": "per-batch query lengths (varlen_flags bit 0)"
+  },
+  {
+   "name": "SeqLenQ_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "seqlenq_e0",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenq_e1",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenq_e2",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenq_e3",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenq_s0",
+     "type": "i64"
+    },
+    {
+     "name": "seqlenq_s1",
+     "type": "i64"
+    },
+    {
+     "name": "seqlenq_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "SeqLenKv",
+   "type": "ptr<i32,global>",
+   "doc": "per-batch key lengths (varlen_flags bit 0)"
+  },
+  {
+   "name": "SeqLenKv_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "seqlenkv_e0",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenkv_e1",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenkv_e2",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenkv_e3",
+     "type": "i32"
+    },
+    {
+     "name": "seqlenkv_s0",
+     "type": "i64"
+    },
+    {
+     "name": "seqlenkv_s1",
+     "type": "i64"
+    },
+    {
+     "name": "seqlenkv_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "BlockTable",
+   "type": "ptr<i32,global>",
+   "doc": "unused by the dense objects"
+  },
+  {
+   "name": "BlockTable_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "blocktable_e0",
+     "type": "i32"
+    },
+    {
+     "name": "blocktable_e1",
+     "type": "i32"
+    },
+    {
+     "name": "blocktable_e2",
+     "type": "i32"
+    },
+    {
+     "name": "blocktable_e3",
+     "type": "i32"
+    },
+    {
+     "name": "blocktable_s0",
+     "type": "i64"
+    },
+    {
+     "name": "blocktable_s1",
+     "type": "i64"
+    },
+    {
+     "name": "blocktable_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "varlen_flags",
+   "type": "i32",
+   "doc": "bit0 padded, bit1 bottom-right, bit2 packed (row offsets), bit3 query counts from the table"
+  },
+  {
+   "name": "sm_scale",
+   "type": "f32"
+  },
+  {
+   "name": "num_heads_q",
+   "type": "i32"
+  },
+  {
+   "name": "num_heads_kv",
+   "type": "i32"
+  },
+  {
+   "name": "stride_q_n",
+   "type": "i32"
+  },
+  {
+   "name": "stride_kv_n",
+   "type": "i32"
+  },
+  {
+   "name": "lse_on",
+   "type": "i32"
+  },
+  {
+   "name": "diag_offset",
+   "type": "i32",
+   "doc": "causal: row i sees keys j <= i + diag_offset"
+  },
+  {
+   "name": "stride_q_b",
+   "type": "i32"
+  },
+  {
+   "name": "stride_q_h",
+   "type": "i32"
+  },
+  {
+   "name": "stride_o_b",
+   "type": "i32"
+  },
+  {
+   "name": "stride_o_n",
+   "type": "i32"
+  },
+  {
+   "name": "stride_o_h",
+   "type": "i32"
+  },
+  {
+   "name": "stride_kv_b",
+   "type": "i32"
+  },
+  {
+   "name": "stride_kv_h",
+   "type": "i32"
+  },
+  {
+   "name": "window_lo",
+   "type": "i32",
+   "doc": "causal: row i sees no key j < i + window_lo (-(1<<30): none)"
+  },
+  {
+   "name": "Bias",
+   "type": "ptr<i8,global>",
+   "doc": "additive bias, read by has_bias objects"
+  },
+  {
+   "name": "Bias_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "bias_e0",
+     "type": "i32"
+    },
+    {
+     "name": "bias_e1",
+     "type": "i32"
+    },
+    {
+     "name": "bias_e2",
+     "type": "i32"
+    },
+    {
+     "name": "bias_e3",
+     "type": "i32"
+    },
+    {
+     "name": "bias_s0",
+     "type": "i64"
+    },
+    {
+     "name": "bias_s1",
+     "type": "i64"
+    },
+    {
+     "name": "bias_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "bias_stride0",
+   "type": "i32",
+   "doc": "bias query-row stride (elements)"
+  },
+  {
+   "name": "stride_bias_b",
+   "type": "i32"
+  },
+  {
+   "name": "stride_bias_h",
+   "type": "i32"
+  },
+  {
+   "name": "stride_v_n",
+   "type": "i32"
+  },
+  {
+   "name": "stride_v_b",
+   "type": "i32"
+  },
+  {
+   "name": "stride_v_h",
+   "type": "i32"
+  },
+  {
+   "name": "head_dim_qk",
+   "type": "i32",
+   "doc": "qk_mask objects: Q/K width (v_mask: low 16 bits Q/K, high 16 bits V)"
+  },
+  {
+   "name": "WsO",
+   "type": "ptr<f32,global>",
+   "doc": "split objects only"
+  },
+  {
+   "name": "WsO_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "wso_e0",
+     "type": "i32"
+    },
+    {
+     "name": "wso_e1",
+     "type": "i32"
+    },
+    {
+     "name": "wso_e2",
+     "type": "i32"
+    },
+    {
+     "name": "wso_e3",
+     "type": "i32"
+    },
+    {
+     "name": "wso_s0",
+     "type": "i64"
+    },
+    {
+     "name": "wso_s1",
+     "type": "i64"
+    },
+    {
+     "name": "wso_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "WsLse",
+   "type": "ptr<f32,global>",
+   "doc": "split objects only"
+  },
+  {
+   "name": "WsLse_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "wslse_e0",
+     "type": "i32"
+    },
+    {
+     "name": "wslse_e1",
+     "type": "i32"
+    },
+    {
+     "name": "wslse_e2",
+     "type": "i32"
+    },
+    {
+     "name": "wslse_e3",
+     "type": "i32"
+    },
+    {
+     "name": "wslse_s0",
+     "type": "i64"
+    },
+    {
+     "name": "wslse_s1",
+     "type": "i64"
+    },
+    {
+     "name": "wslse_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "num_splits",
+   "type": "i32"
+  },
+  {
+   "name": "Sink",
+   "type": "ptr<i16,global>",
+   "doc": "per-head logit, dtype by sink_on"
+  },
+  {
+   "name": "Sink_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "sink_e0",
+     "type": "i32"
+    },
+    {
+     "name": "sink_e1",
+     "type": "i32"
+    },
+    {
+     "name": "sink_e2",
+     "type": "i32"
+    },
+    {
+     "name": "sink_e3",
+     "type": "i32"
+    },
+    {
+     "name": "sink_s0",
+     "type": "i64"
+    },
+    {
+     "name": "sink_s1",
+     "type": "i64"
+    },
+    {
+     "name": "sink_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "sink_stride",
+   "type": "i32"
+  },
+  {
+   "name": "sink_on",
+   "type": "i32",
+   "doc": "0 off, 1 query dtype, 2 f32, 3 the other 16-bit dtype"
+  },
+  {
+   "name": "stride_lse_b",
+   "type": "i32"
+  },
+  {
+   "name": "stride_lse_h",
+   "type": "i32"
+  },
+  {
+   "name": "stride_lse_n",
+   "type": "i32"
+  },
+  {
+   "name": "stride_bias_k",
+   "type": "i32",
+   "doc": "bias_kstrided objects: key stride"
+  },
+  {
+   "name": "bias_f32",
+   "type": "i32",
+   "doc": "bias_kstrided objects: 1 = f32 bias"
+  },
+  {
+   "name": "RowOffQ",
+   "type": "ptr<i32,global>",
+   "doc": "packed sequences' first rows, [B + 1]"
+  },
+  {
+   "name": "RowOffQ_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "rowoffq_e0",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffq_e1",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffq_e2",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffq_e3",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffq_s0",
+     "type": "i64"
+    },
+    {
+     "name": "rowoffq_s1",
+     "type": "i64"
+    },
+    {
+     "name": "rowoffq_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "RowOffKv",
+   "type": "ptr<i32,global>"
+  },
+  {
+   "name": "RowOffKv_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "rowoffkv_e0",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffkv_e1",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffkv_e2",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffkv_e3",
+     "type": "i32"
+    },
+    {
+     "name": "rowoffkv_s0",
+     "type": "i64"
+    },
+    {
+     "name": "rowoffkv_s1",
+     "type": "i64"
+    },
+    {
+     "name": "rowoffkv_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "DropoutSeed",
+   "type": "ptr<i32,global>",
+   "doc": "8-byte Philox key"
+  },
+  {
+   "name": "DropoutSeed_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "dropoutseed_e0",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutseed_e1",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutseed_e2",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutseed_e3",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutseed_s0",
+     "type": "i64"
+    },
+    {
+     "name": "dropoutseed_s1",
+     "type": "i64"
+    },
+    {
+     "name": "dropoutseed_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "DropoutOffset",
+   "type": "ptr<i32,global>",
+   "doc": "8-byte Philox offset1"
+  },
+  {
+   "name": "DropoutOffset_layout",
+   "type": "struct",
+   "fields": [
+    {
+     "name": "dropoutoffset_e0",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutoffset_e1",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutoffset_e2",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutoffset_e3",
+     "type": "i32"
+    },
+    {
+     "name": "dropoutoffset_s0",
+     "type": "i64"
+    },
+    {
+     "name": "dropoutoffset_s1",
+     "type": "i64"
+    },
+    {
+     "name": "dropoutoffset_s2",
+     "type": "i64"
+    }
+   ],
+   "doc": "FlydslLayout4; not read by the kernel"
+  },
+  {
+   "name": "dropout_offset2_lo",
+   "type": "i32"
+  },
+  {
+   "name": "dropout_offset2_hi",
+   "type": "i32"
+  },
+  {
+   "name": "idropout_p",
+   "type": "i32",
+   "doc": "keep iff the Philox word (as i32) > idropout_p"
+  },
+  {
+   "name": "dropout_scale",
+   "type": "f32"
+  },
+  {
+   "name": "v_group",
+   "type": "i32",
+   "doc": "query heads per V head"
+  },
+  {
+   "name": "batch_size",
+   "type": "i32",
+   "host_only": true
+  }
+ ],
+ "knobs": [
+  {
+   "name": "dtype",
+   "type": "enum",
+   "values": [
+    "f16",
+    "bf16",
+    "f32"
+   ],
+   "default": "bf16",
+   "role": "semantic"
+  },
+  {
+   "name": "head_dim",
+   "values": [
+    64,
+    96,
+    128,
+    160,
+    192,
+    224,
+    256,
+    512
+   ],
+   "default": 128,
+   "role": "tuning",
+   "doc": "Q/K head dim (qk_mask: the bucket, runtime width head_dim_qk); a ranking key, as hipDNN's other attention engines expose it"
+  },
+  {
+   "name": "causal",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "semantic"
+  },
+  {
+   "name": "block_m",
+   "values": [
+    64,
+    128,
+    256
+   ],
+   "default": 128,
+   "role": "tuning",
+   "doc": "query rows per workgroup, 32 per wave"
+  },
+  {
+   "name": "kv_align",
+   "values": [
+    0,
+    64
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "64: no key-padding mask (seq_len_kv % 64 == 0); 0 also serves aligned graphs, so a ranking key"
+  },
+  {
+   "name": "waves_per_eu",
+   "values": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "0: FlyDSL's builder default (2)"
+  },
+  {
+   "name": "has_bias",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "semantic"
+  },
+  {
+   "name": "kv_gpfetch",
+   "values": [
+    0,
+    1
+   ],
+   "default": 1,
+   "role": "tuning",
+   "doc": "gfx942-class K/V global prefetch (no effect on gfx950)"
+  },
+  {
+   "name": "prefer_feature",
+   "type": "enum",
+   "values": [
+    "none",
+    "rows",
+    "seq_q"
+   ],
+   "default": "none",
+   "role": "semantic",
+   "doc": "matcher preference (no code effect)"
+  },
+  {
+   "name": "prefer_min",
+   "values": [
+    0,
+    49152
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "matcher preference (no code effect); a ranking key, so candidates stay distinct"
+  },
+  {
+   "name": "prefer_max",
+   "values": [
+    0,
+    256,
+    18432,
+    24576
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "matcher preference (no code effect); a ranking key, so candidates stay distinct"
+  },
+  {
+   "name": "head_dim_v",
+   "values": [
+    64,
+    96,
+    128,
+    160,
+    192,
+    224,
+    256,
+    512
+   ],
+   "default": 128,
+   "role": "tuning",
+   "doc": "V/O head dim; a ranking key"
+  },
+  {
+   "name": "qk_mask",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "runtime Q/K width head_dim_qk <= head_dim; a ranked alternative to the exact-width object"
+  },
+  {
+   "name": "dv_split",
+   "values": [
+    1,
+    2,
+    4
+   ],
+   "default": 1,
+   "role": "tuning",
+   "doc": "workgroups (grid z) sharing O's columns"
+  },
+  {
+   "name": "k_chunk",
+   "values": [
+    0,
+    64,
+    128,
+    256
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "K staged in column chunks of this width (0: whole)"
+  },
+  {
+   "name": "has_sink",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "semantic"
+  },
+  {
+   "name": "bias_kstrided",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "bias read one key at a time (any key stride, f32 or 16-bit); a ranking key"
+  },
+  {
+   "name": "has_dropout",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "semantic"
+  },
+  {
+   "name": "v_mask",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "V width of its own in head_dim_qk's high 16 bits; a ranked alternative to the exact-width object"
+  },
+  {
+   "name": "path",
+   "type": "enum",
+   "values": [
+    "auto",
+    "n32"
+   ],
+   "default": "auto",
+   "role": "tuning",
+   "doc": "jitkc: n32 = FlyDSL's path_tag N32 (no 128-key DMA path) for the causal head_dim 128 objects; auto = FlyDSL's choice"
+  },
+  {
+   "name": "k_pipe",
+   "values": [
+    0,
+    1
+   ],
+   "default": 0,
+   "role": "tuning",
+   "doc": "jitkc: 1 = load the next K tile into registers during this one (FlyDSL's gfx942 prefetch, on every path); 0 = FlyDSL's"
+  },
+  {
+   "name": "v_lds",
+   "type": "enum",
+   "values": [
+    "flydsl",
+    "tr32"
+   ],
+   "default": "tr32",
+   "role": "tuning",
+   "doc": "jitkc: the V tile's LDS layout for the gfx950 transposed read; tr32 = rows 32 elements apart mod the 64-bank period (pad on the staged path, a 32-element XOR on the DMA path), flydsl = FlyDSL's"
+  },
+  {
+   "name": "wg_order",
+   "type": "enum",
+   "values": [
+    "auto",
+    "flydsl",
+    "lpt",
+    "kvxcd",
+    "kvlpt"
+   ],
+   "default": "auto",
+   "role": "tuning",
+   "doc": "jitkc: work order of the workgroups; lpt = causal query tiles longest first (not under a window); kvxcd = each XCD runs whole (batch, KV head) groups, its GQA query heads together, causal tiles long/short alternating; kvlpt = lpt's order with each (batch, KV head) group on one XCD; auto = lpt on gfx950, kvlpt on gfx942, flydsl elsewhere"
+  },
+  {
+   "name": "lazy_rescale",
+   "values": [
+    0,
+    1
+   ],
+   "default": 1,
+   "role": "tuning",
+   "doc": "jitkc: 1 = keep the exponent anchor until a lane's max grows past it by 8 (log2), skipping the O rescale by a wave vote (gfx950 transposed-read paths and gfx942 16-bit paths, no bias)"
+  },
+  {
+   "name": "vt_lds",
+   "type": "enum",
+   "values": [
+    "flydsl",
+    "xor"
+   ],
+   "default": "xor",
+   "role": "tuning",
+   "doc": "jitkc: the transposed V tile's LDS layout on gfx942 16-bit paths; xor = no pad, keys XORed in 8-byte units by row, written by the permuting store at every V width 64-256; flydsl = FlyDSL's 2-element pad"
+  },
+  {
+   "name": "k_lds",
+   "type": "enum",
+   "values": [
+    "flydsl",
+    "x16"
+   ],
+   "default": "x16",
+   "role": "tuning",
+   "doc": "jitkc: the K tile's LDS XOR; x16 = 16-byte chunks by row (gfx950 power-of-two widths), flydsl = FlyDSL's 32-byte chunks"
+  }
+ ],
+ "constraints": [
+  "head_dim_v <= head_dim",
+  "head_dim_v % (dv_split * 32) == 0",
+  "k_chunk == 0 || head_dim % k_chunk == 0",
+  "bias_kstrided == 0 || has_bias == 1",
+  "v_mask == 0 || (qk_mask == 1 && head_dim_v == head_dim)",
+  "target.has_mfma && target.wave_size == 64"
+ ],
+ "let": {
+  "d_qk": "v_mask == 1 ? head_dim_qk % 65536 : head_dim_qk",
+  "d_v": "v_mask == 1 ? head_dim_qk / 65536 : (qk_mask == 1 ? head_dim_qk : head_dim_v)",
+  "workgroups": "batch_size * ((seq_len + block_m - 1) / block_m) * num_heads_q"
+ },
+ "applicability": [
+  "seq_len >= 1 && seq_len_kv >= 0 && num_heads_q >= 1 && num_heads_kv >= 1 && v_group >= 1",
+  "num_heads_q % num_heads_kv == 0",
+  "qk_mask == 1 || head_dim_qk == head_dim",
+  "workgroups < 2147483648"
+ ],
+ "launch": {
+  "workgroup": [
+   "block_m * 2"
+  ],
+  "grid": [
+   "workgroups",
+   "1",
+   "min(dv_split, ceil_div(d_v, head_dim_v / dv_split))"
+  ]
+ },
+ "op": {
+  "name": "sdpa_fwd",
+  "bind": {
+   "Q": "q",
+   "K": "k",
+   "V": "v",
+   "O": "o",
+   "LSE": "write_lse != 0 ? \"lse\" : \"o\"",
+   "SeqLenQ": "o",
+   "SeqLenKv": "o",
+   "BlockTable": "o",
+   "Bias": "o",
+   "WsO": "o",
+   "WsLse": "o",
+   "Sink": "o",
+   "RowOffQ": "o",
+   "RowOffKv": "o",
+   "DropoutSeed": "o",
+   "DropoutOffset": "o",
+   "q_e0": "batch",
+   "q_e1": "seqlen_q",
+   "q_e2": "heads_q",
+   "q_e3": "head_dim_qk",
+   "q_s0": "seqlen_q * heads_q * head_dim_qk",
+   "q_s1": "heads_q * head_dim_qk",
+   "q_s2": "head_dim_qk",
+   "k_e0": "batch",
+   "k_e1": "seqlen_kv",
+   "k_e2": "heads_kv",
+   "k_e3": "head_dim_qk",
+   "k_s0": "seqlen_kv * heads_kv * head_dim_qk",
+   "k_s1": "heads_kv * head_dim_qk",
+   "k_s2": "head_dim_qk",
+   "v_e0": "batch",
+   "v_e1": "seqlen_kv",
+   "v_e2": "heads_kv",
+   "v_e3": "head_dim_qk",
+   "v_s0": "seqlen_kv * heads_kv * head_dim_qk",
+   "v_s1": "heads_kv * head_dim_qk",
+   "v_s2": "head_dim_qk",
+   "o_e0": "batch",
+   "o_e1": "seqlen_q",
+   "o_e2": "heads_q",
+   "o_e3": "head_dim_qk",
+   "o_s0": "seqlen_q * heads_q * head_dim_qk",
+   "o_s1": "heads_q * head_dim_qk",
+   "o_s2": "head_dim_qk",
+   "lse_e0": "batch",
+   "lse_e1": "seqlen_q",
+   "lse_e2": "heads_q",
+   "lse_e3": "head_dim_qk",
+   "lse_s0": "seqlen_q * heads_q * head_dim_qk",
+   "lse_s1": "heads_q * head_dim_qk",
+   "lse_s2": "head_dim_qk",
+   "seqlenq_e0": "batch",
+   "seqlenq_e1": "seqlen_q",
+   "seqlenq_e2": "heads_q",
+   "seqlenq_e3": "head_dim_qk",
+   "seqlenq_s0": "seqlen_q * heads_q * head_dim_qk",
+   "seqlenq_s1": "heads_q * head_dim_qk",
+   "seqlenq_s2": "head_dim_qk",
+   "seqlenkv_e0": "batch",
+   "seqlenkv_e1": "seqlen_q",
+   "seqlenkv_e2": "heads_q",
+   "seqlenkv_e3": "head_dim_qk",
+   "seqlenkv_s0": "seqlen_q * heads_q * head_dim_qk",
+   "seqlenkv_s1": "heads_q * head_dim_qk",
+   "seqlenkv_s2": "head_dim_qk",
+   "blocktable_e0": "batch",
+   "blocktable_e1": "seqlen_q",
+   "blocktable_e2": "heads_q",
+   "blocktable_e3": "head_dim_qk",
+   "blocktable_s0": "seqlen_q * heads_q * head_dim_qk",
+   "blocktable_s1": "heads_q * head_dim_qk",
+   "blocktable_s2": "head_dim_qk",
+   "bias_e0": "batch",
+   "bias_e1": "seqlen_q",
+   "bias_e2": "heads_q",
+   "bias_e3": "head_dim_qk",
+   "bias_s0": "seqlen_q * heads_q * head_dim_qk",
+   "bias_s1": "heads_q * head_dim_qk",
+   "bias_s2": "head_dim_qk",
+   "wso_e0": "batch",
+   "wso_e1": "seqlen_q",
+   "wso_e2": "heads_q",
+   "wso_e3": "head_dim_qk",
+   "wso_s0": "seqlen_q * heads_q * head_dim_qk",
+   "wso_s1": "heads_q * head_dim_qk",
+   "wso_s2": "head_dim_qk",
+   "wslse_e0": "batch",
+   "wslse_e1": "seqlen_q",
+   "wslse_e2": "heads_q",
+   "wslse_e3": "head_dim_qk",
+   "wslse_s0": "seqlen_q * heads_q * head_dim_qk",
+   "wslse_s1": "heads_q * head_dim_qk",
+   "wslse_s2": "head_dim_qk",
+   "sink_e0": "batch",
+   "sink_e1": "seqlen_q",
+   "sink_e2": "heads_q",
+   "sink_e3": "head_dim_qk",
+   "sink_s0": "seqlen_q * heads_q * head_dim_qk",
+   "sink_s1": "heads_q * head_dim_qk",
+   "sink_s2": "head_dim_qk",
+   "rowoffq_e0": "batch",
+   "rowoffq_e1": "seqlen_q",
+   "rowoffq_e2": "heads_q",
+   "rowoffq_e3": "head_dim_qk",
+   "rowoffq_s0": "seqlen_q * heads_q * head_dim_qk",
+   "rowoffq_s1": "heads_q * head_dim_qk",
+   "rowoffq_s2": "head_dim_qk",
+   "rowoffkv_e0": "batch",
+   "rowoffkv_e1": "seqlen_q",
+   "rowoffkv_e2": "heads_q",
+   "rowoffkv_e3": "head_dim_qk",
+   "rowoffkv_s0": "seqlen_q * heads_q * head_dim_qk",
+   "rowoffkv_s1": "heads_q * head_dim_qk",
+   "rowoffkv_s2": "head_dim_qk",
+   "dropoutseed_e0": "batch",
+   "dropoutseed_e1": "seqlen_q",
+   "dropoutseed_e2": "heads_q",
+   "dropoutseed_e3": "head_dim_qk",
+   "dropoutseed_s0": "seqlen_q * heads_q * head_dim_qk",
+   "dropoutseed_s1": "heads_q * head_dim_qk",
+   "dropoutseed_s2": "head_dim_qk",
+   "dropoutoffset_e0": "batch",
+   "dropoutoffset_e1": "seqlen_q",
+   "dropoutoffset_e2": "heads_q",
+   "dropoutoffset_e3": "head_dim_qk",
+   "dropoutoffset_s0": "seqlen_q * heads_q * head_dim_qk",
+   "dropoutoffset_s1": "heads_q * head_dim_qk",
+   "dropoutoffset_s2": "head_dim_qk",
+   "seq_len": "seqlen_q",
+   "seq_len_kv": "seqlen_kv",
+   "varlen_flags": "0",
+   "sm_scale": "scale",
+   "num_heads_q": "heads_q",
+   "num_heads_kv": "heads_kv",
+   "lse_on": "write_lse",
+   "diag_offset": "causal == 0 ? 0 : (window_right < 0 || window_right > seqlen_kv - 1 - (bottom_right != 0 ? seqlen_kv - seqlen_q : 0) ? seqlen_kv - 1 : (bottom_right != 0 ? seqlen_kv - seqlen_q : 0) + window_right)",
+   "window_lo": "causal == 0 || window_left < 0 || window_left >= (bottom_right != 0 ? seqlen_kv - seqlen_q : 0) + seqlen_q - 1 ? -1073741824 : (bottom_right != 0 ? seqlen_kv - seqlen_q : 0) - window_left",
+   "bias_stride0": "0",
+   "stride_bias_b": "0",
+   "stride_bias_h": "0",
+   "head_dim_qk": "v_mask == 1 ? head_dim_qk + head_dim_v * 65536 : head_dim_qk",
+   "num_splits": "1",
+   "sink_stride": "0",
+   "sink_on": "0",
+   "stride_bias_k": "1",
+   "bias_f32": "0",
+   "dropout_offset2_lo": "0",
+   "dropout_offset2_hi": "0",
+   "idropout_p": "0",
+   "dropout_scale": "1",
+   "v_group": "heads_q / heads_v",
+   "batch_size": "batch",
+   "causal": "causal",
+   "has_bias": "0",
+   "has_sink": "0",
+   "has_dropout": "0"
+  }
+ },
+ "hipdnn": {
+  "engine": "jitkc:flydsl_sdpa_cdna",
+  "sdk_version": "1.6.0",
+  "doc": "Drop-in for hipkernel:flydsl_sdpa_cdna (generic prefill): FlyDSL's symbol, 70-argument 932-byte kernarg list (pointer + FlydslLayout4 per tensor), grid and KMD fields, plus jitkc's own tuning knobs as KMD fields.",
+  "symbols": {
+   "graph_match": "hipkernel.flydsl_sdpa_cdna.graph_match",
+   "kernel_match": "hipkernel.flydsl_sdpa_cdna.kernel_match",
+   "score": "hipkernel.flydsl_sdpa_cdna.score",
+   "dispatch": "hipkernel.flydsl_sdpa_cdna.dispatch"
+  }
+ }
+}

@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Descriptor loader checks for the "tensor", "let" and "op" sections and unknown keys. CPU only.
+
+Every validation rule has one mutation of a valid base descriptor that breaks exactly that rule and must be
+rejected with its diagnostic; then the base's lets, tensors and op binding are evaluated through the C API
+(jitkc_kernel_resolve_json, jitkc_kernel_bind_json, jitkc_kernel_check_args, jitkc_check) and one compile checks that
+an artifact carries its lets (launch dims from the artifact, and from its metadata alone).
+
+  python3 tests/diagnostics/check_descriptor.py <build-dir>
+"""
+import copy
+import ctypes
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+B = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(B, "tools"))
+from jitkc_run import capi  # noqa: E402
+
+KERNEL = """kernel: lets
+language: lua
+code:
+  local i = jitkc.global_id(0)
+  jitkc.if_(i:lt(n), function()
+    c[i] = a[i] + b[i]
+  end)
+"""
+
+BASE = {
+    "schema": "jitkc.descriptor/v0",
+    "name": "lets",
+    "params": [
+        {
+            "name": "a",
+            "type": "ptr<${dtype},global>",
+            "readonly": True,
+            "tensor": {"dims": ["n"]},
+        },
+        {
+            "name": "b",
+            "type": "ptr<${dtype},global>",
+            "readonly": True,
+            "tensor": {"dims": ["n"], "strides": ["1"]},
+        },
+        {
+            "name": "c",
+            "type": "ptr<${dtype},global>",
+            "writeonly": True,
+            "tensor": {"dims": ["blocks", "block"], "strides": ["block", "1"]},
+        },
+        {"name": "n", "type": "i32", "facts": ["n >= 1"]},
+        {"name": "alpha", "type": "f32"},
+        {"name": "lay", "type": "struct", "fields": [{"name": "lay_n", "type": "i32"}]},
+    ],
+    "knobs": [
+        {"name": "dtype", "type": "enum", "values": ["f16", "f32"], "default": "f32"},
+        {"name": "block", "type": "int", "values": [32, 64, 256], "default": 256},
+    ],
+    "let": {
+        "blocks": "ceil_div(n, block)",
+        "chain": "blocks * 2",
+        "threads": "block",
+        "wave_ok": "block % target.wave_size == 0",
+    },
+    "constraints": ["wave_ok"],
+    "applicability": ["chain >= 4"],
+    "launch": {"workgroup": ["threads"], "grid": ["blocks"]},
+    "op": {
+        "name": "add",
+        "bind": {
+            "n": "len",
+            "alpha": "scale",
+            "lay_n": "len",
+            "block": "lanes",
+            "c": "out",
+        },
+        "require": ["len >= 1"],
+    },
+}
+
+
+def mutate(path, value):
+    """BASE with the value at `path` (a list of keys and indices) replaced; value None deletes it."""
+    d = copy.deepcopy(BASE)
+    node = d
+    for k in path[:-1]:
+        node = node[k]
+    if value is None:
+        del node[path[-1]]
+    else:
+        node[path[-1]] = value
+    return d
+
+
+# (what, descriptor, diagnostic substring): one rule each.
+MUTATIONS = [
+    # unknown keys
+    (
+        "unknown top-level key",
+        mutate(["aplicability"], ["n > 0"]),
+        "unknown key 'aplicability' in the descriptor",
+    ),
+    (
+        "unknown param key",
+        mutate(["params", 3, "tensors"], {}),
+        "unknown key 'tensors' in param 'n'",
+    ),
+    (
+        "unknown field key",
+        mutate(["params", 5, "fields", 0, "align"], 4),
+        "unknown key 'align' in a field of 'lay'",
+    ),
+    (
+        "unknown knob key",
+        mutate(["knobs", 1, "defualt"], 64),
+        "unknown key 'defualt' in knob 'block'",
+    ),
+    (
+        "unknown launch key",
+        mutate(["launch", "grids"], ["1"]),
+        "unknown key 'grids' in launch",
+    ),
+    (
+        "unknown fusion key",
+        mutate(["fusion"], {"epilogue": []}),
+        "unknown key 'epilogue' in fusion",
+    ),
+    (
+        "unknown hook key",
+        mutate(
+            ["fusion"],
+            {"epilogues": [{"name": "c", "param": "c", "coords": ["i"], "coord": "i"}]},
+        ),
+        "unknown key 'coord' in fusion.epilogues",
+    ),
+    # tensor
+    (
+        "tensor on a scalar param",
+        mutate(["params", 3, "tensor"], {"dims": ["n"]}),
+        "is not a pointer",
+    ),
+    (
+        "tensor on a struct param",
+        mutate(["params", 5, "tensor"], {"dims": ["n"]}),
+        "is not a pointer",
+    ),
+    (
+        "tensor without dims",
+        mutate(["params", 0, "tensor"], {"strides": ["1"]}),
+        "needs dims",
+    ),
+    (
+        "tensor dims empty",
+        mutate(["params", 0, "tensor"], {"dims": []}),
+        "dims must be a non-empty list",
+    ),
+    (
+        "tensor dims vs strides count",
+        mutate(["params", 1, "tensor", "strides"], ["1", "n"]),
+        "has 1 dims but 2 strides",
+    ),
+    (
+        "tensor unknown name",
+        mutate(["params", 0, "tensor", "dims"], ["m"]),
+        "reads unknown name 'm'",
+    ),
+    (
+        "tensor unknown target fact",
+        mutate(["params", 0, "tensor", "dims"], ["target.lanes"]),
+        "reads unknown name 'target.lanes'",
+    ),
+    (
+        "tensor bad expression",
+        mutate(["params", 0, "tensor", "dims"], ["n +"]),
+        "param 'a' tensor.dims",
+    ),
+    (
+        "tensor unknown key",
+        mutate(["params", 0, "tensor", "shape"], ["n"]),
+        "unknown key 'shape' in param 'a' tensor",
+    ),
+    (
+        "tensor not an object",
+        mutate(["params", 0, "tensor"], ["n"]),
+        "must be an object",
+    ),
+    # let
+    ("let not an object", mutate(["let"], ["blocks"]), "let must be an object"),
+    (
+        "let name not an identifier",
+        mutate(["let", "two words"], "1"),
+        "is not an identifier",
+    ),
+    (
+        "let shadows a param",
+        mutate(["let", "n"], "1"),
+        "let 'n' is also a param or knob",
+    ),
+    (
+        "let shadows a knob",
+        mutate(["let", "block"], "1"),
+        "let 'block' is also a param or knob",
+    ),
+    (
+        "let unknown name",
+        mutate(["let", "chain"], "blocks * m"),
+        "let 'chain' reads unknown name 'm'",
+    ),
+    ("let cycle", mutate(["let", "blocks"], "chain + 1"), "depends on itself"),
+    ("let bad expression", mutate(["let", "chain"], "blocks *"), "let 'chain'"),
+    (
+        "constraint through a param-reading let",
+        mutate(["constraints"], ["chain > 0"]),
+        "constraint 'chain > 0' uses param 'n'",
+    ),
+    (
+        "workgroup through a param-reading let",
+        mutate(["launch", "workgroup"], ["blocks"]),
+        "launch.workgroup uses param 'n'",
+    ),
+    # op
+    ("op not an object", mutate(["op"], "add"), "op must be an object"),
+    ("op without a name", mutate(["op", "name"], None), "op needs a name"),
+    ("op unknown key", mutate(["op", "binds"], {}), "unknown key 'binds' in op"),
+    (
+        "op bind of an unknown name",
+        mutate(["op", "bind", "len"], "len"),
+        "'len', which is not a param, struct field or knob",
+    ),
+    (
+        "op bind of a let",
+        mutate(["op", "bind", "blocks"], "len"),
+        "'blocks', which is not a param",
+    ),
+    (
+        "op bind of a struct param",
+        mutate(["op", "bind", "lay"], "len"),
+        "bind its fields",
+    ),
+    (
+        "op bind not an object",
+        mutate(["op", "bind"], ["n"]),
+        "op.bind must be an object",
+    ),
+    ("op bind bad expression", mutate(["op", "bind", "n"], "len *"), "op.bind 'n'"),
+    ("op require bad expression", mutate(["op", "require"], ["len >="]), "op.require"),
+]
+
+FAILS = []
+
+
+def check(cond, what, detail=""):
+    print("%s %s%s" % ("PASS" if cond else "FAIL", what, "" if cond else "  " + detail))
+    if not cond:
+        FAILS.append(what)
+
+
+def load(api, desc):
+    return api.load_text(json.dumps(desc), KERNEL)
+
+
+def expect_error(what, fn, needle):
+    try:
+        fn()
+    except capi.JitkcError as e:
+        check(
+            needle in e.message, what, "diagnostic: %r (want %r)" % (e.message, needle)
+        )
+        return
+    check(False, what, "accepted")
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    api = capi.Api(os.path.abspath(sys.argv[1]))
+
+    k = load(api, BASE)
+    check(True, "base descriptor loads")
+    for what, desc, needle in MUTATIONS:
+        expect_error("rejects: " + what, lambda: load(api, desc), needle)
+
+    # schema
+    s = k.schema
+    check(
+        [p.get("tensor") for p in s["params"][:3]]
+        == [
+            {"dims": ["n"]},
+            {"dims": ["n"], "strides": ["1"]},
+            {"dims": ["blocks", "block"], "strides": ["block", "1"]},
+        ],
+        "schema: tensor per pointer param",
+        json.dumps(s["params"][:3]),
+    )
+    check(
+        [l["name"] for l in s["let"]].index("blocks")
+        < [l["name"] for l in s["let"]].index("chain"),
+        "schema: lets ordered by dependency",
+        json.dumps(s["let"]),
+    )
+    check(
+        s.get("op", {}).get("name") == "add"
+        and s["op"]["bind"]["n"] == "len"
+        and s["op"]["require"] == ["len >= 1"],
+        "schema: op binding",
+        json.dumps(s.get("op")),
+    )
+
+    # resolve: lets and tensors, null where a param is missing
+    kn = k.knobs({"block": 64})
+    r = k.resolve(kn, "gfx1151", {"n": 1000})
+    check(
+        r["let"] == {"blocks": 16, "chain": 32, "threads": 64, "wave_ok": True},
+        "resolve: lets",
+        json.dumps(r["let"]),
+    )
+    check(
+        r["tensors"]
+        == {
+            "a": {"dims": [1000], "strides": [1]},
+            "b": {"dims": [1000], "strides": [1]},
+            "c": {"dims": [16, 64], "strides": [64, 1]},
+        },
+        "resolve: tensors (packed strides where none are given)",
+        json.dumps(r["tensors"]),
+    )
+    r = k.resolve(kn, "gfx1151", {})
+    check(
+        r["let"]["blocks"] is None
+        and r["let"]["threads"] == 64
+        and r["tensors"]["c"]["dims"] == [None, 64],
+        "resolve: a let or dim over a missing param is null",
+        json.dumps(r),
+    )
+
+    # lets in constraints and applicability
+    expect_error(
+        "constraint through a let fails for the target",
+        lambda: k.check(k.knobs({"block": 32}), "gfx942"),
+        "constraint violated: wave_ok",
+    )
+    k.check_args(kn, "gfx1151", {"n": 1000})
+    check(True, "applicability through a let holds")
+    expect_error(
+        "applicability through a let fails",
+        lambda: k.check_args(kn, "gfx1151", {"n": 64}),
+        "applicability does not hold: chain >= 4",
+    )
+
+    # op binding
+    v = k.bind_op({"len": 1000, "scale": 0.5, "lanes": 64, "out": 0}, None, "gfx1151")
+    check(
+        v
+        == {
+            "n": 1000,
+            "alpha": 0.5,
+            "lay_n": 1000,
+            "block": 64,
+            "a": "a",
+            "b": "b",
+            "c": "out",
+        },
+        "bind: values, float by bare name, implicit pointer roles",
+        json.dumps(v),
+    )
+    v = k.bind_op({"scale": 0.5}, None, "gfx1151")
+    check(
+        v["n"] is None and v["block"] is None,
+        "bind: an entry over a missing role is null",
+        json.dumps(v),
+    )
+    expect_error(
+        "bind: a false require",
+        lambda: k.bind_op({"len": 0, "scale": 1.0}, None, "gfx1151"),
+        "lets computes add only when: len >= 1",
+    )
+    k2 = load(api, mutate(["op", "bind", "n"], "len * scale"))
+    expect_error(
+        "bind: a float role inside an expression",
+        lambda: k2.bind_op({"len": 4, "scale": 0.5}, None, "gfx1151"),
+        "reads role 'scale', which is not an integer",
+    )
+    k5 = load(api, mutate(["op", "bind", "c"], 'len > 4 ? "out" : "a"'))
+    v = k5.bind_op({"len": 8, "scale": 1.0}, None, "gfx1151")
+    w = k5.bind_op({"len": 2, "scale": 1.0}, None, "gfx1151")
+    check(
+        v["c"] == "out" and w["c"] == "a",
+        "bind: a pointer through an expression giving a role name",
+        json.dumps([v, w]),
+    )
+    k6 = load(api, mutate(["op", "bind", "c"], "len + 1"))
+    expect_error(
+        "bind: a pointer expression that gives no role name",
+        lambda: k6.bind_op({"len": 8, "scale": 1.0}, None, "gfx1151"),
+        "it must give a tensor role's name",
+    )
+    k3 = load(api, mutate(["op"], None))
+    expect_error(
+        "bind: a descriptor without op",
+        lambda: k3.bind_op({}, None, "gfx1151"),
+        "names no operation",
+    )
+    k4 = load(api, mutate(["op", "bind", "n"], 'dtype == "f32" ? len : 2 * len'))
+    try:
+        v = k4.bind_op({"len": 4, "scale": 1.0, "lanes": 64}, None, "gfx1151")
+        check(
+            v["n"] is None,
+            "bind: an entry reading an unset knob is null without knobs",
+            json.dumps(v),
+        )
+    except capi.JitkcError as e:
+        check(
+            False,
+            "bind: an entry reading an unset knob is null without knobs",
+            e.message,
+        )
+
+    # an artifact carries its lets: launch dims from the artifact and from its metadata alone
+    art = k.compile(kn, "gfx1151")
+    check(
+        art.meta.get("let")
+        and {l["name"]: l["expr"] for l in art.meta["let"]}["blocks"]
+        == "ceil_div(n, block)",
+        "artifact metadata: let",
+        json.dumps(art.meta.get("let")),
+    )
+    scalars = {"n": 1000, "alpha": 1.0, "lay_n": 0}
+    ptrs = {"a": 1 << 20, "b": 2 << 20, "c": 3 << 20}
+    _, grid, block, _ = art.bind(ptrs, scalars)
+    check(
+        grid == (16, 1, 1) and block == (64, 1, 1),
+        "launch dims through lets",
+        "%s %s" % (grid, block),
+    )
+    co = art.code_object()
+    h, d = ctypes.c_void_p(), ctypes.c_void_p()
+    buf = ctypes.create_string_buffer(co, len(co))
+    api._ok(
+        api.lib.jitkc_artifact_load(
+            buf,
+            len(co),
+            json.dumps(art.meta).encode(),
+            ctypes.byref(h),
+            ctypes.byref(d),
+        ),
+        d,
+        "artifact_load",
+    )
+    loaded = capi.Artifact(api, h)
+    _, grid, _, _ = loaded.bind(ptrs, scalars)
+    check(
+        grid == (16, 1, 1), "launch dims through lets of a loaded artifact", str(grid)
+    )
+    expect_error(
+        "applicability through lets of a loaded artifact",
+        lambda: loaded.bind(ptrs, dict(scalars, n=64)),
+        "applicability does not hold: chain >= 4",
+    )
+
+    print("%d failures" % len(FAILS))
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

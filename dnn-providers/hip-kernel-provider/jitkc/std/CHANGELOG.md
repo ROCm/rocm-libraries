@@ -1,0 +1,44 @@
+# jitkc-std changelog
+
+One line per API change: `[major|minor|patch] module: change`. The library version is in `VERSION`
+(and `version.lua`); each module's `M.VERSION` is its own API level.
+
+## Unreleased
+
+- [patch] sched: the `fence` header comment says what it does not do: instruction selection can still move pure
+  instructions such as MFMAs across it. Comment only; no code object changes.
+- [patch] sched: `prio(n)` emits `s_setprio` with an i16 immediate (through `jitkc.setprio`); LLVM 24 rejected the
+  i32 form. No kernel in this tree calls it, so no code object changes.
+
+## 1.1.0 (2026-11-19): adopts the compiler's device functions, schedule regions, LDS names, notes and hooks; every 1.0 kernel is byte-identical (std side)
+
+- [minor] sched (2): `region(pattern, fn, opts)` (jitkc.schedule); `wait_vm` / `wait_lgkm` / `wait_all` are
+  `jitkc.wait` (every generation; the same immediate on CDNA).
+- [minor] xwg (2): `last_block{...}` (single pass, acq_rel counter), `atomic_max`, `atomic_min`.
+- [minor] tiles (2): `groups(d)` (jitkc.num_groups), `persistent_carry` (iter_args).
+- [minor] copy (2): mode `"async"` (global -> LDS without a resource, CDNA); target: `global_load_lds_sizes`.
+- [minor] pipeline (2): `pingpong{...}` (two wave groups, schedule regions + s_setprio), `kloop_carry`.
+- [minor] lds (4): `Layout:alloc(elem, extra, name)`, `arena{name}` (named LDS symbols).
+- [minor] hook (1, new): fail-closed hook calls for blocks (jitkc.hooks); frag / epilogue / block.rows /
+  block.moe route their hook calls through it.
+- [minor] mma (2): `publish(atom)` (lane maps as an artifact note); wmma / mfma `lanes_static`.
+- [minor] block.moe (2): `entry` (uniform table entry with a range fact), `count` (expert counters).
+- [minor] version: `jitkc.import("std")` is this table; the descriptor `"std"` pin is declarative.
+
+## 1.0.0 (2026-11-19): first versioned release
+
+- [minor] version (1): `std/VERSION`, `pin(major)` (fail closed), `at_least(major, minor)`.
+- [minor] types (1), target (1): type-string helpers; derived per-arch facts and the hardware-verification table.
+- [minor] mma (1), mfma (1): one atom contract over wmma / mfma / dot; wave64 MFMA atoms (32x32x8, 16x16x16,
+  32x32x16, 16x16x32, 32x32x2, 16x16x4), `split`, `load`, lane-map accessors. wmma (2): contract fields.
+- [minor] buffer (3): `flags` / `pointee` / `unsigned` options, `load_elem` / `store_elem`, `load_lds` (CDNA DMA).
+- [minor] convert (2): bf16 rounding modes (rne, rne_nan, away, trunc, cast), `bf16_word` (mask | perm),
+  `bf16x2`, `sat`, `to_int_sat`.
+- [minor] math (1): exp2 / rcp / rsq (hw | ieee), max / min (propagate | number | maxnum), tanh, erf, sigmoid,
+  silu, gelu, dx10_clamp.
+- [minor] shuffle (1): `xor32`, `permlane32_swap`, `permlanex16{old}`; `from_lane` emits the address first.
+- [minor] index, view, copy, grid (1); lds (3): arena, `rows_per_key` swizzle, `read_tr16`.
+- [minor] reduce (1): `peer` exported; welford, scan, xwg, frag, mask (1); quant (2): `order = "clamp_first"`.
+- [minor] sched, tiles (1); pipeline (1) unchanged API.
+- [minor] block.rows, block.gemm, block.quant, block.moe, block.attn, block.igemm (1).
+- [minor] reduce, rng, convert, quant: from the std prototype.

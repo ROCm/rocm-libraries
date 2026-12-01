@@ -1,0 +1,13 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# gemm_blocks split-K reduce: one thread per C element, the splits summed in order (deterministic).
+kernel: gemm_blocks_reduce
+language: lua
+code:
+  local i = jitkc.global_id(0)
+  jitkc.if_(i:lt(M * N), function()
+    local s = jitkc.var("f32", 0.0)
+    jitkc.for_(0, splits, 1, function(k) s:set(s:get() + ws[k * M * N + i]) end)
+    c[i] = jitkc.epilogue("c", s:get(), {m = i / N, n = i % N}):cast(knob.dtype)
+  end)

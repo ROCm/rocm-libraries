@@ -1,0 +1,15 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "mod",
+  "kernel": "mod.jitkc",
+  "module_paths": ["modules"],
+  "params": [
+    {"name": "x", "type": "ptr<f32,global>"},
+    {"name": "n", "type": "i32"}
+  ],
+  "knobs": [
+    {"name": "case", "type": "enum", "role": "semantic", "default": "ok",
+     "values": ["ok", "err", "escape", "missing", "dynamic", "cycle", "shadow", "wmma"]}
+  ],
+  "launch": {"workgroup": [64], "grid": ["1"]}
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "mm",
+  "kernel": "mm.jitkc",
+  "params": [
+    {"name": "x", "type": "ptr<f32,global>"},
+    {"name": "y", "type": "ptr<i32,global>"},
+    {"name": "h", "type": "ptr<f16,global>"},
+    {"name": "bh", "type": "ptr<bf16,global>"},
+    {"name": "flag", "type": "ptr<i32,global>"},
+    {"name": "n", "type": "i32", "facts": ["n >= 1", "n <= 4096", "n % 8 == 0"]}
+  ],
+  "knobs": [
+    {"name": "case", "type": "enum", "role": "semantic", "default": "rmw_all",
+     "values": ["rmw_all", "rmw_md", "fadd_native", "fadd_plain", "fmax_native", "pk_f16", "pk_bf16", "pk_lds", "pk_plain", "lds_atomics", "cas", "fence", "flags",
+                "spin", "wait", "lds_nowait", "cluster", "last_use", "invariant",
+                "dma_nowait", "dma_lds",
+                "umin", "nontemporal", "facts", "asm", "asm_ptr", "shuffle", "fcmp", "trunc", "ptr_select", "ptrtoint32", "alias",
+                "bad_asm", "bad_shuffle", "bad_fcmp_int", "bad_alias",
+                "bad_fence_relaxed", "bad_load_release", "bad_store_acquire", "bad_cas_fail", "bad_scope", "bad_md",
+                "bad_type", "bad_vec_atomic", "bad_opt_key", "bad_repeat", "setreg_mode24", "setreg_clamp", "prefetch", "asm_multi", "asm_multi_count", "asm_multi_tied", "asm_order", "asm_inputs"]}
+  ],
+  "launch": {"workgroup": [256], "grid": ["1"]}
+}

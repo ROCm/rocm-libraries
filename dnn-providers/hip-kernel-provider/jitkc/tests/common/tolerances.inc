@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+// GENERATED from kb/policy/tolerances.json by kb/tools/gen_tolerances.py. Do not edit.
+// {class, output dtype, accumulation, tolerance (relmax1), n_ref (0 = no scaling)}
+{"elementwise", "f32", "none", 1e-06, 0},
+{"elementwise", "f16", "none", 0.001, 0},
+{"elementwise", "bf16", "none", 0.008, 0},
+{"softmax", "f32", "f32", 1e-06, 0},
+{"softmax", "f16", "f32", 0.002, 0},
+{"softmax", "bf16", "f32", 0.01, 0},
+{"norm", "f32", "f32", 1e-05, 16384},
+{"norm", "f16", "f32", 0.004, 0},
+{"norm", "bf16", "f32", 0.02, 0},
+{"dot", "f32", "f32", 0.0001, 4608},
+{"dot", "f16", "f32", 0.004, 4608},
+{"dot", "bf16", "f32", 0.02, 4608},
+{"attention", "f32", "f32", 2e-05, 0},
+{"attention", "f16", "f32", 0.004, 0},
+{"attention", "bf16", "f32", 0.025, 0},
+{"lse", "f32", "f32", 0.001, 0},
+{"attention_bwd", "f32", "f32", 0.0001, 0},
+{"attention_bwd", "f16", "f32", 0.01, 0},
+{"attention_bwd", "bf16", "f32", 0.04, 0},

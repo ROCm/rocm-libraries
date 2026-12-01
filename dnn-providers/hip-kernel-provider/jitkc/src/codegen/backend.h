@@ -1,0 +1,104 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// Internal to codegen: optimized module -> relocatable (+ ISA) through LLVM-C, then comgr -> code object.
+#pragma once
+
+#include "codegen/codegen.h"
+
+#include <llvm-c/Types.h>
+
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace jitkc::codegen::backend
+{
+
+// LLVM command-line options are process-global, and LLVM's C API can set them
+// (LLVMParseCommandLineOptions) but never reset them. A compile takes this guard, which serializes
+// jitkc's LLVM work in the process (links take it too: comgr may reset options, see
+// toolchain::comgrSharesLlvm). A compile that applies options (a kernel's jitkc.llvm_option, the
+// JITKC_LLVM_ARGS debug aid) marks the process: the compile worker then exits after its reply and the
+// host starts a fresh one, so no compile ever sees another compile's options. An in-process compile
+// (test tools only) refuses to start while options from an earlier compile may still be set
+// (optionsRefusal).
+class OptionsGuard
+{
+public:
+    enum class Use
+    {
+        Compile,
+        Link,
+    };
+    explicit OptionsGuard(Use use);
+    ~OptionsGuard();
+    OptionsGuard(const OptionsGuard&) = delete;
+    OptionsGuard& operator=(const OptionsGuard&) = delete;
+    // Parses `-name=value` options into LLVM's global option table (for the rest of the process).
+    void apply(const std::vector<std::string>& options);
+    // The same for one command line of words (the JITKC_LLVM_ARGS form: "-opt value" pairs allowed).
+    void applyCommandLine(const std::vector<std::string>& words);
+
+private:
+    std::unique_lock<std::mutex> lock_;
+    Use use_;
+};
+
+// Empty when a compile may start in this process; otherwise why not (LLVM options set by an earlier
+// compile may still be in effect). Call under an OptionsGuard.
+std::string optionsRefusal();
+
+// True once a compile in this process applied LLVM options.
+bool optionsEverApplied();
+
+// The module as bitcode (LLVMWriteBitcodeToMemoryBuffer) with its use-list order recorded, so
+// LLVMParseBitcodeInContext2 restores it. The order reaches the binary (instruction selection,
+// scheduling and register allocation walk use lists): without it the ISA text, which comes from a
+// bitcode copy, differs from the code object for 10 of 110 jitkc kernel/target pairs.
+std::vector<uint8_t> writeBitcode(LLVMModuleRef mod);
+
+// JITKC_LLVM_ARGS split into words (empty when unset). Debug aid only.
+const std::vector<std::string>& debugLlvmArgs();
+
+// The backend half of a compile, run under the caller's guard on a module already in memory (the
+// caller owns mod and its context; the module is lowered in place): runs the backend's own O3
+// pipeline (what comgr's clang -cc1 did) and emits the relocatable object and, when asked, the ISA
+// text. Fills out.relocatable / out.isa. No bitcode hand-off, so the module keeps its use-list
+// order, as clang's -emit-llvm-uselists bitcode keeps it between comgr's jobs.
+// llvmErrors is the string the module's context diagnostic handler appends to.
+std::string codegenModule(LLVMModuleRef mod,
+                          const std::string& llvmErrors,
+                          const std::string& target,
+                          bool keepIsa,
+                          const std::vector<std::string>& llvmOptions,
+                          OptionsGuard& guard,
+                          Output& out);
+
+// The target triple a compile for processor `cpu` ("gfx942", "gfx11-generic") uses: the triple clang
+// and comgr use for that processor. LLVM 24 gives every AMDGPU processor a versioned triple
+// ("amdgpu9.42-amd-amdhsa" for gfx942, "amdgpu11-amd-amdhsa" for gfx11-generic): its driver and comgr
+// override a module's "amdgcn-amd-amdhsa" with it, and the triple reaches the binary (subtarget
+// defaults, the code object's amdhsa.target). When the loaded LLVM has no AMDGPU target for the
+// versioned spelling (LLVM 23 and older), the unversioned "amdgcn-amd-amdhsa". Cached per processor.
+std::string targetTriple(const std::string& cpu);
+
+// The major version of the LLVM library this process runs on.
+unsigned llvmMajor();
+
+// The target-id features ("+sramecc,-xnack", desc::parseTargetFeatures): LLVM 24 takes them as module
+// flags ("amdgpu.sramecc", "amdgpu.xnack": i32 0 or 1, behavior Error, as clang emits them) and rejects
+// them as subtarget features; LLVM 23 and older take them as subtarget features.
+// machineFeatures: the feature string for LLVMCreateTargetMachine (empty on LLVM 24).
+std::string machineFeatures(const std::string& features);
+// setTargetIdModuleFlags: on LLVM 24, adds the module flags `mod` does not have yet; no-op on LLVM 23.
+void setTargetIdModuleFlags(LLVMModuleRef mod, const std::string& features);
+
+// The metadata kind that lets a float atomic ignore the denormal mode: "atomic.ignore.denormal.mode"
+// on LLVM 24, which renamed it, else "amdgpu.ignore.denormal.mode".
+const char* ignoreDenormalMdKind();
+
+// Links one compile's relocatable into out.codeObject and reads out.metadataJson from it.
+std::string linkAndReadMetadata(const std::string& target, Output& out);
+
+} // namespace jitkc::codegen::backend

@@ -1,0 +1,551 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// jitkc-worker: the compile worker process.
+//
+// Reads compile requests from its channel and writes results to it (worker/protocol.h), one compile
+// at a time. The channel is a descriptor of its own (--channel=N), never stdin or stdout: stdout is
+// pointed at stderr at start, so anything a library prints lands in the log. Every compile runs here:
+// the C API library's and jitkc's. The host (worker/client.cpp) starts it lazily, keeps it alive, kills
+// it on a deadline and replaces it after any failure.
+//
+// Loading: on Windows the code generator's DLLs (JITKC_WORKER_DLLS, delay-loaded) are loaded by absolute
+// path before anything uses them (proc::loadWorkerLibraries); on Linux the worker's RUNPATH names the
+// SDK's library directories.
+//
+// Failure containment: the process boundary. The worker uses LLVM through its C API only, so it
+// recovers from nothing in process:
+//   - LLVM fatal errors (report_fatal_error) reach the handler installed with
+//     LLVMInstallFatalErrorHandler, which replies with the diagnostic for the request in flight and
+//     exits;
+//   - a signal (SIGSEGV, SIGABRT, ...) ends the process; the host reads the cause from the exit status;
+//   - operator new failing under the host's memory cap releases a 16 MiB reserve once (so a reply can
+//     still be built), then ends the process with the out-of-memory exit code the host knows;
+//   - a fatal error inside comgr's linker ends the process (comgr's lld exits on its fatal errors);
+//     the link's input is checked first (codegen/backend.cpp), so only an internal error gets there;
+//   - after any failure, and after any compile that applied LLVM options (jitkc.llvm_option,
+//     JITKC_LLVM_ARGS: LLVM cannot reset them), the worker replies and exits, and the host starts a
+//     fresh worker for the next request.
+// comgr's environment is the one the host built (proc::workerEnvironment): no AMD_COMGR_* variable
+// from the host's environment, and AMD_COMGR_CACHE=0.
+//
+// Test builds (jitkc-worker-testfaults, JITKC_WORKER_TEST_FAULTS) also act on a request's fault field,
+// and only with JITKC_WORKER_TEST_FAULTS=1 in their environment. The production build refuses any
+// request that carries one.
+#include "codegen/codegen.h"
+#include "core/compiler.h"
+#include "core/env.h"
+#include "worker/process.h"
+#include "worker/protocol.h"
+
+#include <nlohmann/json.hpp>
+
+#include <llvm-c/Core.h>
+#include <llvm-c/ErrorHandling.h>
+#include <llvm-c/Target.h>
+#include <llvm-c/TargetMachine.h>
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <thread>
+
+#if JITKC_WORKER_TEST_FAULTS
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+#endif
+
+#ifndef JITKC_WORKER_TEST_FAULTS
+#define JITKC_WORKER_TEST_FAULTS 0
+#endif
+
+namespace
+{
+
+using namespace jitkc;
+using namespace jitkc::worker;
+using Clock = std::chrono::steady_clock;
+
+constexpr int kExitOutOfMemory = 86; // also known to the host (client.cpp)
+constexpr int kExitAfterFailure = 3;
+
+void* gReserve = nullptr;
+bool gReserveUsed = false;
+uint64_t gMemoryCap = 0;
+
+// The request being compiled, for the fatal-error handler's reply (one compile at a time).
+bool gInCompile = false;
+uint64_t gCurrentId = 0;
+std::string gCurrentKey;
+
+void releaseReserve()
+{
+    if(gReserve)
+    {
+        std::free(gReserve);
+        gReserve = nullptr;
+        gReserveUsed = true;
+    }
+}
+
+// operator new failed: once, release the reserve and retry (so the reply can still be built);
+// after that, end the process with the code the host reads as out of memory.
+void newHandler()
+{
+    if(gReserve)
+    {
+        releaseReserve();
+        return;
+    }
+    proc::quickExit(kExitOutOfMemory);
+}
+
+bool faultsArmed()
+{
+#if JITKC_WORKER_TEST_FAULTS
+    const auto v = jitkc::getEnv("JITKC_WORKER_TEST_FAULTS");
+    return v && *v == "1";
+#else
+    return false;
+#endif
+}
+
+void send(const std::vector<uint8_t>& frame)
+{
+    if(!proc::writeChannel(frame.data(), frame.size()))
+        proc::quickExit(kExitAfterFailure); // the host is gone
+}
+
+[[noreturn]] void protocolError(uint64_t id, const std::string& e)
+{
+    ResultMsg r;
+    r.id = id;
+    r.stage = static_cast<uint64_t>(Stage::Worker);
+    r.failure = static_cast<uint64_t>(Failure::Protocol);
+    r.diag = "compile worker: protocol: " + e;
+    r.exiting = 1;
+    send(encodeResult(r));
+    proc::quickExit(kExitAfterFailure);
+}
+
+// LLVM report_fatal_error (LLVMInstallFatalErrorHandler): reply for the request in flight, then exit.
+// LLVM would exit(1) after this handler returns; it never returns.
+void fatalHandler(const char* reason)
+{
+    if(!gInCompile)
+    {
+        std::fprintf(stderr,
+                     "jitkc-worker: LLVM fatal error outside a compile: %s\n",
+                     reason ? reason : "unknown");
+        proc::quickExit(kExitAfterFailure);
+    }
+    ResultMsg r;
+    r.id = gCurrentId;
+    r.key = gCurrentKey;
+    r.stage = static_cast<uint64_t>(Stage::Compile);
+    r.failure = static_cast<uint64_t>(Failure::LlvmFatal);
+    const std::string context = codegen::fatalContext();
+    r.diag = !context.empty()
+                 ? context
+                 : std::string("codegen: LLVM rejected the kernel with a fatal error: ")
+                       + (reason ? reason : "unknown")
+                       + " (contained in the compile worker; report this input so a BIR check can "
+                         "reject it earlier)";
+    r.exiting = 1;
+    r.maxRssKb = proc::maxRssKb();
+    send(encodeResult(r));
+    proc::quickExit(kExitAfterFailure);
+}
+
+std::string knobsFromJson(const std::string& text, desc::KnobValues& out)
+{
+    nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if(j.is_discarded() || !j.is_object())
+        return "knobs are not a JSON object";
+    for(auto& [name, v] : j.items())
+    {
+        if(v.is_boolean())
+            out[name] = desc::Val(v.get<bool>());
+        else if(v.is_number_integer())
+            out[name] = desc::Val(v.get<int64_t>());
+        else if(v.is_string())
+            out[name] = desc::Val(v.get<std::string>());
+        else
+            return "knob '" + name + "' is not an int, bool or string";
+    }
+    return {};
+}
+
+#if JITKC_WORKER_TEST_FAULTS
+// What a chatty library does: text through stdio, and raw bytes on descriptor 1, including a valid
+// frame header (the protocol's magic and version) that would derail a reader if stdout were the channel.
+void writeStdoutJunk(const char* when)
+{
+    std::printf("jitkc-worker test: junk on stdout (%s)\n", when);
+    std::fflush(stdout);
+    std::vector<uint8_t> raw;
+    putHeader(raw, FrameType::Result, 3, 0);
+    raw.insert(raw.end(), {'j', 'n', 'k', '\n'});
+#if defined(_WIN32)
+    (void)_write(1, raw.data(), static_cast<unsigned>(raw.size()));
+#else
+    (void)!::write(1, raw.data(), raw.size());
+#endif
+}
+
+// An LLVM fatal error through the C API: instruction selection for gfx1151 of a call to an x86
+// intrinsic ("Cannot select"), which LLVM reports with report_fatal_error.
+void injectLlvmFatal()
+{
+    LLVMInitializeAMDGPUTargetInfo();
+    LLVMInitializeAMDGPUTarget();
+    LLVMInitializeAMDGPUTargetMC();
+    LLVMInitializeAMDGPUAsmPrinter();
+    LLVMContextRef ctx = LLVMContextCreate();
+    LLVMModuleRef mod = LLVMModuleCreateWithNameInContext("jitkc_test_fault", ctx);
+    LLVMSetTarget(mod, "amdgcn-amd-amdhsa");
+    LLVMTypeRef voidTy = LLVMVoidTypeInContext(ctx);
+    LLVMTypeRef fnTy = LLVMFunctionType(voidTy, nullptr, 0, 0);
+    LLVMValueRef kernel = LLVMAddFunction(mod, "jitkc_test_fault", fnTy);
+    LLVMSetFunctionCallConv(kernel, LLVMAMDGPUKERNELCallConv);
+    LLVMValueRef x86 = LLVMAddFunction(mod, "llvm.x86.sse2.pause", fnTy);
+#if LLVM_VERSION_MAJOR >= 24
+    LLVMBuilderRef b
+        = LLVMCreateBuilderForModule(mod); // LLVM 24 deprecates LLVMCreateBuilderInContext
+#else
+    LLVMBuilderRef b = LLVMCreateBuilderInContext(ctx);
+#endif
+    LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(ctx, kernel, "entry"));
+    LLVMBuildCall2(b, fnTy, x86, nullptr, 0, "");
+    LLVMBuildRetVoid(b);
+    LLVMDisposeBuilder(b);
+    LLVMTargetRef tgt = nullptr;
+    char* err = nullptr;
+    if(LLVMGetTargetFromTriple("amdgcn-amd-amdhsa", &tgt, &err) == 0)
+    {
+        LLVMTargetMachineRef tm = LLVMCreateTargetMachine(tgt,
+                                                          "amdgcn-amd-amdhsa",
+                                                          "gfx1151",
+                                                          "",
+                                                          LLVMCodeGenLevelDefault,
+                                                          LLVMRelocPIC,
+                                                          LLVMCodeModelDefault);
+        LLVMMemoryBufferRef obj = nullptr;
+        char* msg = nullptr;
+        LLVMTargetMachineEmitToMemoryBuffer(tm, mod, LLVMObjectFile, &msg, &obj); // does not return
+        LLVMDisposeTargetMachine(tm);
+    }
+    std::fprintf(stderr,
+                 "jitkc-worker: the llvm-fatal fault did not reach LLVM's fatal-error handler\n");
+    std::abort();
+}
+
+// Faults that strike inside the compile (before code generation).
+void injectBefore(TestFault f)
+{
+    switch(f)
+    {
+    case TestFault::StdoutJunk:
+        writeStdoutJunk("compile");
+        break;
+    case TestFault::Segv:
+    {
+        volatile int* p = nullptr;
+        *p = 1;
+        break;
+    }
+    case TestFault::SegvUnrecovered:
+        std::signal(SIGSEGV, SIG_DFL);
+        std::raise(SIGSEGV);
+        break;
+    case TestFault::Abort:
+        std::abort();
+    case TestFault::AbortUnrecovered:
+        std::signal(SIGABRT, SIG_DFL);
+        std::abort();
+    case TestFault::Hang:
+        for(;;)
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+    case TestFault::Memory:
+    {
+        // Address space past the cap (pages untouched: RLIMIT_AS counts reservations).
+        std::vector<char*> keep;
+        for(;;)
+            keep.push_back(new char[64u << 20]);
+    }
+    case TestFault::LlvmFatal:
+        injectLlvmFatal();
+        break;
+    case TestFault::Exit:
+        std::exit(1);
+    default:
+        break;
+    }
+}
+
+// lld-fatal: after the real compile, hand the link a relocatable whose section header table points
+// past the end of the file (a valid ELF header); the link's input check must diagnose it.
+std::string injectLldFatal(const Artifact& a, const std::string& target)
+{
+    std::vector<uint8_t> bad = a.relocatable;
+    if(bad.size() < 64)
+        return "lld-fatal fault: no relocatable";
+    uint64_t shoff = bad.size() - 8;
+    std::memcpy(bad.data() + 0x28, &shoff, 8);
+    std::vector<uint8_t> co;
+    return codegen::link(bad, target, co);
+}
+
+// Faults in the reply frame.
+std::vector<uint8_t> corruptReply(TestFault f, ResultMsg& r)
+{
+    if(f == TestFault::WrongKey)
+        r.key = std::string(32, '0');
+    if(f == TestFault::DeepJson)
+        r.metadataJson = std::string(200000, '[') + std::string(200000, ']');
+    std::vector<uint8_t> frame = encodeResult(r);
+    switch(f)
+    {
+    case TestFault::BadMagic:
+        frame[0] ^= 0xff;
+        break;
+    case TestFault::Oversize:
+    {
+        std::vector<uint8_t> h;
+        putHeader(h, FrameType::Result, kMaxReplyBytes + 1, 0);
+        return h;
+    }
+    case TestFault::BadField:
+    {
+        // A field whose length runs past the payload, under a correct checksum.
+        std::vector<uint8_t> payload = {42, 0, 0, 0, 0xff, 0xff, 0, 0, 'x'};
+        std::vector<uint8_t> h;
+        putHeader(h,
+                  FrameType::Result,
+                  static_cast<uint32_t>(payload.size()),
+                  fnv1a32(payload.data(), payload.size()));
+        h.insert(h.end(), payload.begin(), payload.end());
+        return h;
+    }
+    case TestFault::BadChecksum:
+        frame.back() ^= 0x5a;
+        break;
+    default:
+        break;
+    }
+    return frame;
+}
+#endif
+
+ResultMsg handle(const CompileMsg& m, bool armed)
+{
+    ResultMsg r;
+    r.id = m.id;
+    const auto fault = static_cast<TestFault>(m.testFault);
+    if(fault != TestFault::None && !armed)
+        protocolError(m.id,
+                      "this worker does not take fault-injection requests (test builds with "
+                      "JITKC_WORKER_TEST_FAULTS=1 only)");
+
+    desc::Descriptor d;
+    desc::KernelFile kf;
+    CompileRequest req;
+    ModuleSet modules;
+    std::string setupError;
+    if(auto e = desc::parseDescriptor(m.descriptorJson, d); !e.empty())
+        setupError = "descriptor: " + e;
+    else if(auto e2 = desc::parseKernelFile(m.kernelText, kf); !e2.empty())
+        setupError = "kernel file: " + e2;
+    else if(auto e3 = knobsFromJson(m.knobsJson, req.knobs); !e3.empty())
+        setupError = e3;
+    if(!setupError.empty())
+        protocolError(m.id, "request the host accepted does not parse here: " + setupError);
+    for(const Module& mod : m.modules)
+        modules.found[mod.name] = mod;
+    for(const auto& [name, searched] : m.missingModules)
+        modules.missing[name] = searched;
+    modules.stdVersion = m.stdVersion;
+    req.descriptor = &d;
+    req.kernelFile = &kf;
+    req.kernelText = m.kernelText;
+    req.target = m.target;
+    req.fusionJson = m.fusionJson;
+    req.emitBir = m.emit & 1;
+    req.emitLlvm = m.emit & 2;
+    req.emitIsa = m.emit & 4;
+    req.resolvedModules = &modules;
+
+    Artifact art;
+    std::string diag, exception;
+    Stage stage = Stage::Internal;
+    std::string key;
+    bool badAlloc = false;
+    const auto t0 = Clock::now();
+    gInCompile = true;
+    gCurrentId = m.id;
+    gCurrentKey.clear();
+    try
+    {
+#if JITKC_WORKER_TEST_FAULTS
+        injectBefore(fault);
+#endif
+        PreparedCompile p;
+        stage = prepareCompile(req, codegen::toolchainVersion(), p, diag);
+        key = p.key;
+        gCurrentKey = key;
+        if(stage == Stage::Ok)
+            stage = compilePrepared(req, p, art, diag);
+#if JITKC_WORKER_TEST_FAULTS
+        if(fault == TestFault::LldFatal && stage == Stage::Ok)
+            if(auto e = injectLldFatal(art, req.target); !e.empty())
+            {
+                stage = Stage::Compile;
+                diag = e;
+            }
+#endif
+    }
+    catch(const std::bad_alloc&)
+    {
+        badAlloc = true;
+    }
+    catch(const std::exception& e)
+    {
+        exception = e.what();
+    }
+    gInCompile = false;
+    r.workerMicros = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count());
+    r.key = key;
+
+    const std::string capText
+        = gMemoryCap ? std::to_string(gMemoryCap >> 20) + " MiB cap" : "memory limit";
+    if(badAlloc)
+    {
+        r.stage = static_cast<uint64_t>(Stage::Worker);
+        r.failure = static_cast<uint64_t>(Failure::Memory);
+        r.diag
+            = "compile worker: memory: the compile ran out of memory under the worker's " + capText;
+        r.exiting = 1;
+    }
+    else if(!exception.empty())
+    {
+        // An exception that escaped the compile: reported as an internal error with e.what().
+        r.stage = static_cast<uint64_t>(Stage::Internal);
+        r.diag = exception;
+    }
+    else
+    {
+        r.stage = static_cast<uint64_t>(stage);
+        r.diag = diag;
+        if(stage == Stage::Ok)
+        {
+            r.key = art.key;
+            r.metadataJson = art.metadataJson;
+            r.codeObject = std::move(art.codeObject);
+            r.bir = std::move(art.bir);
+            r.llvm = std::move(art.llvm);
+            r.isa = std::move(art.isa);
+        }
+        if(stage == Stage::Compile && diag.rfind("link:", 0) == 0)
+        {
+            r.failure = static_cast<uint64_t>(Failure::Lld);
+            r.exiting = 1; // the linker's state after a failed link is not trusted: start clean
+        }
+    }
+    // LLVM options this compile applied stay set for the rest of the process (the C API cannot reset
+    // them): the next request gets a fresh worker, so every compile gives the bytes it gives alone.
+    if(codegen::llvmOptionsApplied())
+        r.exiting = 1;
+    if(gReserveUsed)
+        r.exiting = 1; // memory ran short: start clean
+    r.maxRssKb = proc::maxRssKb();
+    return r;
+}
+
+} // namespace
+
+#ifndef JITKC_WORKER_DLLS
+#define JITKC_WORKER_DLLS ""
+#endif
+
+int main(int argc, char** argv)
+{
+    // Before anything can touch a delay-loaded DLL (Windows; a no-op elsewhere).
+    if(auto e = proc::loadWorkerLibraries(JITKC_WORKER_DLLS); !e.empty())
+    {
+        std::fprintf(stderr, "jitkc-worker: %s\n", e.c_str());
+        return 2;
+    }
+    proc::WorkerArgs args;
+    if(auto e = proc::parseWorkerArgs(argc, argv, args); !e.empty())
+    {
+        std::fprintf(
+            stderr, "jitkc-worker: %s\n(started by libjitkc; not for direct use)\n", e.c_str());
+        return 2;
+    }
+    proc::workerSetup(args);
+    gMemoryCap = args.memoryCapBytes;
+    gReserve = std::malloc(16u << 20);
+    std::set_new_handler(newHandler);
+    LLVMInstallFatalErrorHandler(fatalHandler);
+    const bool armed = faultsArmed();
+#if JITKC_WORKER_TEST_FAULTS
+    // A library that prints at load time: junk on stdout before the hello.
+    if(armed)
+        if(const char* j = std::getenv("JITKC_WORKER_TEST_STDOUT_JUNK");
+           j && std::strcmp(j, "1") == 0)
+            writeStdoutJunk("startup");
+#endif
+
+    Hello h;
+    h.buildId = buildId();
+    h.toolchain = codegen::toolchainVersion();
+    h.pid = proc::currentPid();
+    h.testFaults = armed ? 1 : 0;
+    send(encodeHello(h));
+
+    for(;;)
+    {
+        uint8_t hdr[kHeaderBytes];
+        if(!proc::readChannel(hdr, sizeof(hdr)))
+            proc::quickExit(0); // the host closed our stdin: shut down
+        FrameType type;
+        uint32_t len = 0, sum = 0;
+        if(auto e = decodeHeader(hdr, kMaxRequestBytes, type, len, sum); !e.empty())
+            protocolError(0, e);
+        if(type != FrameType::Compile)
+            protocolError(0, "expected a compile request");
+        std::vector<uint8_t> payload(len);
+        if(!proc::readChannel(payload.data(), len))
+            proc::quickExit(kExitAfterFailure);
+        if(fnv1a32(payload.data(), len) != sum)
+            protocolError(0, "request checksum mismatch");
+        CompileMsg m;
+        if(auto e = decodeCompile(payload, m); !e.empty())
+            protocolError(m.id, e);
+        ResultMsg r = handle(m, armed);
+#if JITKC_WORKER_TEST_FAULTS
+        const auto fault = static_cast<TestFault>(m.testFault);
+        if(fault == TestFault::Truncated)
+        {
+            std::vector<uint8_t> f = encodeResult(r);
+            proc::writeChannel(f.data(), kHeaderBytes + (f.size() - kHeaderBytes) / 2);
+            proc::quickExit(kExitAfterFailure);
+        }
+        if(fault >= TestFault::BadMagic)
+        {
+            send(corruptReply(fault, r));
+            continue; // the host must notice and kill us
+        }
+#endif
+        send(encodeResult(r));
+        if(r.exiting)
+            proc::quickExit(kExitAfterFailure);
+    }
+}

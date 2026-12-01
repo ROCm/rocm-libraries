@@ -1,0 +1,38 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.buffer self-test: one wave. A resource over the first 100 i32 of x.
+#   slot 0  load i32 (past the end reads 0)        slot 1  masked offsets (lanes >= 7 read 0)
+#   slot 2  load_elem f16 bits                       slot 3  store_elem bf16 to scratch, read back plainly
+#   slot 4  explicit flags = the target's default    slot 5  (CDNA) load_lds: buffer -> LDS DMA
+#   slot 6  unsigned (zero-extended) device extent
+kernel: std_test_buffer
+language: lua
+code:
+  local buffer = jitkc.import("std.buffer")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid)
+  local dma = jitkc.lds("i32", WS)
+  local r = buffer.resource(x, 400)
+  local inb = tid:lt(100)
+  local plain = x[jitkc.select(inb, tid, 0)]
+  U:put(0, r:load(tid * 4, "i32"), jitkc.select(inb, plain, 0))
+  U:put(1, r:load(buffer.masked(tid * 4, tid:lt(7)), "i32"), jitkc.select(tid:lt(7), plain, 0))
+  local h = r:load_elem(tid * 2, "f16")
+  local p16 = x:bitcast("ptr<i16,global>")
+  U:put(2, h, p16[tid]:bitcast("f16"))
+  local s = buffer.resource(scratch, 4096 * 4)
+  s:store_elem(tid * 2, h:bitcast("bf16"))
+  jitkc.barrier()
+  U:put(3, scratch:bitcast("ptr<i16,global>")[tid], p16[tid])
+  local r2 = buffer.resource(x, 400, {flags = target.buffer_rsrc_word3, pointee = "i8"})
+  U:put(4, r2:load(tid * 4, "i32"), jitkc.select(inb, plain, 0))
+  local r3 = buffer.resource(x, n * 0 + 400, {unsigned = true})     -- device extent, zero-extended
+  U:put(6, r3:load(tid * 4, "i32"), jitkc.select(inb, plain, 0))
+  if F.has_buffer_load_lds then
+    r:load_lds(dma:at(0), 4, tid * 4)
+    jitkc.barrier()
+    U:put(5, dma[tid], jitkc.select(inb, plain, 0))
+  end

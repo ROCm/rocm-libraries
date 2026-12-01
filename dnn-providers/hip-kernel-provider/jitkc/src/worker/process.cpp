@@ -1,0 +1,1406 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+// Platform process code for the compile worker (see process.h). One file, two branches:
+//   POSIX  : posix_spawn (never fork: hosts run HIP runtime threads); the protocol channel is a
+//            socketpair whose worker end is fd 3 (send with MSG_NOSIGNAL on both sides, so a dead
+//            peer never raises SIGPIPE); the worker's stdin is /dev/null and its stdout is the host's
+//            stderr; nothing else is inherited (O_CLOEXEC everywhere + closefrom in the spawn). The
+//            channel doubles as the lifeline: the worker ends when the host's end closes. RLIMIT_AS
+//            is the memory cap.
+//   _WIN32 : CreateProcessW with an explicit inherited-handle list (the channel, NUL, stderr), an
+//            overlapped duplex named pipe as the channel (deadlines), and a Job Object (process
+//            memory limit, kill-on-close, TerminateJobObject on timeout). The worker restricts DLL
+//            loading to directories computed from its own location and the SDK path. Written against
+//            the documented APIs and syntax-checked against the Windows SDK; not run on Windows here.
+#include "worker/process.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <cwchar>
+#include <fcntl.h>
+#include <io.h>
+#include <psapi.h>
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#if defined(__linux__)
+#include <link.h> // link_map (dladdr1)
+#endif
+#include <poll.h>
+#include <spawn.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
+namespace jitkc::worker::proc
+{
+
+namespace
+{
+
+int remainingMs(Clock::time_point deadline)
+{
+    auto left
+        = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    if(left <= 0)
+        return 0;
+    return left > 1 << 30 ? 1 << 30 : static_cast<int>(left) + 1;
+}
+
+#if defined(_WIN32)
+constexpr bool kEnvCaseInsensitive = true;
+#else
+constexpr bool kEnvCaseInsensitive = false;
+constexpr int kChannelFd = 3; // the worker's end of the channel
+#endif
+
+std::string envName(const std::string& entry)
+{
+    return entry.substr(0, entry.find('='));
+}
+
+std::string upper(std::string s)
+{
+    for(char& c : s)
+        if(c >= 'a' && c <= 'z')
+            c = static_cast<char>(c - 'a' + 'A');
+    return s;
+}
+
+bool sameEnvName(const std::string& a, const std::string& b)
+{
+    return kEnvCaseInsensitive ? upper(a) == upper(b) : a == b;
+}
+
+// The variables a worker keeps from the host's environment (workerEnvironment).
+bool keepForWorker(const std::string& name, const std::vector<std::string>& extra)
+{
+    static const char* const kNames[] = {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "USER",
+        "LOGNAME",
+        "ROCM_PATH",
+        "HIP_PATH",
+#if defined(_WIN32)
+        "SystemRoot",
+        "SystemDrive",
+        "windir",
+        "USERPROFILE",
+        "USERNAME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PATHEXT",
+        "ComSpec",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+        "OS",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "CommonProgramFiles",
+#endif
+    };
+    const std::string key = kEnvCaseInsensitive ? upper(name) : name;
+    if(key.rfind("JITKC_", 0) == 0 || key.rfind("LC_", 0) == 0)
+        return true;
+    for(const char* n : kNames)
+        if(sameEnvName(name, n))
+            return true;
+    for(const std::string& n : extra)
+        if(sameEnvName(name, n))
+            return true;
+    return false;
+}
+
+// Builds the worker environment from the host's NAME=value entries.
+std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host)
+{
+    std::vector<std::string> extra;
+    for(const std::string& e : host)
+        if(sameEnvName(envName(e), "JITKC_WORKER_ENV_PASS"))
+        {
+            const std::string list = e.substr(e.find('=') + 1);
+            size_t start = 0;
+            while(start <= list.size())
+            {
+                size_t comma = list.find(',', start);
+                if(comma == std::string::npos)
+                    comma = list.size();
+                if(comma > start)
+                    extra.push_back(list.substr(start, comma - start));
+                start = comma + 1;
+            }
+        }
+    std::vector<std::string> env;
+    for(const std::string& e : host)
+    {
+        const size_t eq = e.find('=');
+        if(eq == std::string::npos || eq == 0) // Windows' "=C:=C:\..." per-drive entries go too
+            continue;
+        if(keepForWorker(e.substr(0, eq), extra))
+            setEnvironmentEntry(env, e.substr(0, eq), e.c_str() + eq + 1);
+    }
+    adjustWorkerEnvironment(env);
+    std::sort(env.begin(), env.end(), [](const std::string& a, const std::string& b) {
+        return kEnvCaseInsensitive ? upper(envName(a)) < upper(envName(b))
+                                   : envName(a) < envName(b);
+    });
+    return env;
+}
+
+} // namespace
+
+void setEnvironmentEntry(std::vector<std::string>& env, const std::string& name, const char* value)
+{
+    env.erase(std::remove_if(env.begin(),
+                             env.end(),
+                             [&](const std::string& e) { return sameEnvName(envName(e), name); }),
+              env.end());
+    if(value)
+        env.push_back(name + "=" + value);
+}
+
+void adjustWorkerEnvironment(std::vector<std::string>& env)
+{
+    // comgr (the final link) reads AMD_COMGR_* variables, none of which the host passes: its cache is
+    // also switched off explicitly (it is on by default).
+    setEnvironmentEntry(env, "AMD_COMGR_CACHE", "0");
+#if !defined(_WIN32)
+    // comgr's driver looks ld.lld up in PATH on every link (one stat per entry; slow on network or
+    // WSL-mounted directories) and never uses the result: lld runs inside comgr. The worker starts
+    // no programs and finds its libraries through its RUNPATH.
+    setEnvironmentEntry(env, "PATH", nullptr);
+#endif
+}
+
+#if !defined(_WIN32)
+// =============================================================================================
+// POSIX
+// =============================================================================================
+
+namespace
+{
+
+std::string describeWait(int st)
+{
+    if(WIFEXITED(st))
+        return "exit code " + std::to_string(WEXITSTATUS(st));
+    if(WIFSIGNALED(st))
+    {
+        const char* name = strsignal(WTERMSIG(st));
+        return "signal " + std::to_string(WTERMSIG(st)) + " (" + (name ? name : "?") + ")";
+    }
+    return "status " + std::to_string(st);
+}
+
+ExitStatus fromWait(int st, bool killed)
+{
+    ExitStatus s;
+    s.known = true;
+    s.killedByHost = killed;
+    if(WIFEXITED(st))
+        s.code = WEXITSTATUS(st);
+    if(WIFSIGNALED(st))
+    {
+        s.signaled = true;
+        s.signal = WTERMSIG(st);
+        s.abort = s.signal == SIGABRT;
+    }
+    s.text = describeWait(st);
+    return s;
+}
+
+class PosixChild final : public Child
+{
+public:
+    PosixChild(pid_t pid, int data)
+        : pid_(pid)
+        , data_(data)
+    {
+    }
+    ~PosixChild() override
+    {
+        if(!reaped_)
+            reap(std::chrono::milliseconds(1000));
+        closeFds();
+    }
+    uint64_t pid() const override
+    {
+        return static_cast<uint64_t>(pid_);
+    }
+
+    Io write(const uint8_t* p, size_t n, Clock::time_point deadline) override
+    {
+        while(n > 0)
+        {
+            pollfd pf{data_, POLLOUT, 0};
+            int r = ::poll(&pf, 1, remainingMs(deadline));
+            if(r < 0 && errno == EINTR)
+                continue;
+            if(r < 0)
+                return Io::Error;
+            if(r == 0)
+                return Io::Timeout;
+            if(pf.revents & (POLLERR | POLLHUP | POLLNVAL))
+                return Io::Closed;
+            ssize_t w = ::send(data_, p, n, MSG_NOSIGNAL);
+            if(w < 0)
+            {
+                if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                    continue;
+                return (errno == EPIPE || errno == ECONNRESET) ? Io::Closed : Io::Error;
+            }
+            p += w;
+            n -= static_cast<size_t>(w);
+        }
+        return Io::Ok;
+    }
+
+    Io read(uint8_t* p, size_t n, Clock::time_point deadline) override
+    {
+        while(n > 0)
+        {
+            pollfd pf{data_, POLLIN, 0};
+            int r = ::poll(&pf, 1, remainingMs(deadline));
+            if(r < 0 && errno == EINTR)
+                continue;
+            if(r < 0)
+                return Io::Error;
+            if(r == 0)
+                return Io::Timeout;
+            ssize_t g = ::recv(data_, p, n, 0);
+            if(g == 0)
+                return Io::Closed;
+            if(g < 0)
+            {
+                if(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                    continue;
+                return errno == ECONNRESET ? Io::Closed : Io::Error;
+            }
+            p += g;
+            n -= static_cast<size_t>(g);
+        }
+        return Io::Ok;
+    }
+
+    ExitStatus kill() override
+    {
+        if(reaped_)
+            return status_;
+        ::kill(pid_, SIGKILL);
+        return waitBlocking(true);
+    }
+
+    ExitStatus reap(std::chrono::milliseconds grace) override
+    {
+        if(reaped_)
+            return status_;
+        closeFds(); // the channel closes: a healthy worker exits at once
+        const auto until = Clock::now() + grace;
+        for(int sleepUs = 200;; sleepUs = std::min(sleepUs * 2, 20000))
+        {
+            int st = 0;
+            pid_t r = ::waitpid(pid_, &st, WNOHANG);
+            if(r == pid_)
+            {
+                reaped_ = true;
+                status_ = fromWait(st, false);
+                return status_;
+            }
+            if(r < 0 && errno != EINTR)
+            {
+                // ECHILD: the host set SIGCHLD to SIG_IGN (auto-reap) or reaped it elsewhere.
+                reaped_ = true;
+                status_.known = false;
+                status_.text = "exit status unavailable";
+                return status_;
+            }
+            if(Clock::now() >= until)
+                break;
+            std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
+        }
+        ::kill(pid_, SIGKILL);
+        return waitBlocking(true);
+    }
+
+private:
+    ExitStatus waitBlocking(bool killed)
+    {
+        int st = 0;
+        pid_t r;
+        do
+            r = ::waitpid(pid_, &st, 0);
+        while(r < 0 && errno == EINTR);
+        reaped_ = true;
+        if(r == pid_)
+            status_ = fromWait(st, killed);
+        else
+        {
+            status_.known = false;
+            status_.killedByHost = killed;
+            status_.text = "exit status unavailable";
+        }
+        closeFds();
+        return status_;
+    }
+    void closeFds()
+    {
+        if(data_ >= 0)
+            ::close(data_);
+        data_ = -1;
+    }
+
+    pid_t pid_;
+    int data_;
+    bool reaped_ = false;
+    ExitStatus status_;
+};
+
+} // namespace
+
+std::vector<std::string> workerEnvironment()
+{
+    std::vector<std::string> host;
+    for(char** e = environ; e && *e; ++e)
+        host.emplace_back(*e);
+    return buildWorkerEnvironment(host);
+}
+
+std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
+{
+    const std::string exe = opts.exe.string();
+    if(::access(exe.c_str(), X_OK) != 0)
+    {
+        err = "worker executable " + exe + " is not executable: " + std::strerror(errno);
+        return nullptr;
+    }
+    int sv[2];
+    if(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+    {
+        err = std::string("socketpair: ") + std::strerror(errno);
+        return nullptr;
+    }
+    // The child's end moves above the descriptor it becomes (3), still close-on-exec; dup2 in the
+    // spawned child clears the flag on the target only.
+    int cData = ::fcntl(sv[1], F_DUPFD_CLOEXEC, 10);
+    ::close(sv[1]);
+    int hData = sv[0];
+    auto closeAll = [&] {
+        for(int fd : {cData, hData})
+            if(fd >= 0)
+                ::close(fd);
+    };
+    if(cData < 0)
+    {
+        err = std::string("fcntl: ") + std::strerror(errno);
+        closeAll();
+        return nullptr;
+    }
+
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawnattr_init(&at);
+    // stdin: nothing to read. stdout: the host's stderr, so whatever the worker prints lands in the
+    // log; the protocol never touches stdio. A host without a stderr gives the worker /dev/null.
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    if(::fcntl(2, F_GETFD) < 0)
+        posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, 2, 1);
+    posix_spawn_file_actions_adddup2(&fa, cData, kChannelFd);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    // Belt and braces for descriptors a host opened without O_CLOEXEC: the worker inherits stdio and
+    // the channel only.
+    posix_spawn_file_actions_addclosefrom_np(&fa, kChannelFd + 1);
+#endif
+    // Hosts block or handle signals on their threads (the HIP runtime does); the worker starts
+    // with an empty mask and default dispositions.
+    sigset_t mask, defaults;
+    sigemptyset(&mask);
+    sigemptyset(&defaults);
+    for(int s : {SIGPIPE,
+                 SIGINT,
+                 SIGTERM,
+                 SIGHUP,
+                 SIGQUIT,
+                 SIGCHLD,
+                 SIGALRM,
+                 SIGUSR1,
+                 SIGUSR2,
+                 SIGSEGV,
+                 SIGBUS,
+                 SIGFPE,
+                 SIGILL,
+                 SIGABRT,
+                 SIGTRAP,
+                 SIGXCPU,
+                 SIGXFSZ})
+        sigaddset(&defaults, s);
+    posix_spawnattr_setsigmask(&at, &mask);
+    posix_spawnattr_setsigdefault(&at, &defaults);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+
+    std::vector<std::string> args = {exe,
+                                     "--channel=" + std::to_string(kChannelFd),
+                                     "--memory-cap=" + std::to_string(opts.memoryCapBytes)};
+#if !(defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34)))
+    // No closefrom in the spawn: the worker closes what it inherited itself, first thing.
+    args.push_back("--close-inherited-fds");
+#endif
+    std::vector<char*> argv;
+    for(std::string& a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    std::vector<std::string> env = workerEnvironment();
+    std::vector<char*> envp;
+    for(std::string& e : env)
+        envp.push_back(e.data());
+    envp.push_back(nullptr);
+    pid_t pid = -1;
+    int rc = ::posix_spawn(&pid, exe.c_str(), &fa, &at, argv.data(), envp.data());
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    ::close(cData);
+    cData = -1;
+    if(rc != 0)
+    {
+        err = "posix_spawn " + exe + ": " + std::strerror(rc);
+        closeAll();
+        return nullptr;
+    }
+    ::fcntl(hData, F_SETFL, ::fcntl(hData, F_GETFL) | O_NONBLOCK);
+#if defined(__linux__)
+    if(opts.memoryCapBytes)
+    {
+        // The cap is authoritative from the host too (the worker also sets it itself at start).
+        rlimit lim{opts.memoryCapBytes, opts.memoryCapBytes};
+        ::prlimit(pid, RLIMIT_AS, &lim, nullptr);
+    }
+#endif
+    return std::make_unique<PosixChild>(pid, hData);
+}
+
+std::filesystem::path moduleDirectory()
+{
+    Dl_info info{};
+#if defined(__linux__)
+    // Code linked into the main executable (jitkc, a tool or host linking the client statically): dladdr
+    // names it by argv[0], which is relative to the start directory or a bare name found on PATH. The
+    // kernel's /proc/self/exe is the resolved executable.
+    link_map* lm = nullptr;
+    if(::dladdr1(reinterpret_cast<void*>(&moduleDirectory),
+                 &info,
+                 reinterpret_cast<void**>(&lm),
+                 RTLD_DL_LINKMAP)
+       && lm && lm->l_name && !*lm->l_name)
+    {
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::canonical("/proc/self/exe", ec);
+        if(!ec)
+            return p.parent_path();
+    }
+#endif
+    if(::dladdr(reinterpret_cast<void*>(&moduleDirectory), &info) && info.dli_fname
+       && *info.dli_fname)
+    {
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::canonical(info.dli_fname, ec);
+        if(ec)
+            p = std::filesystem::absolute(info.dli_fname, ec);
+        return p.parent_path();
+    }
+    return {};
+}
+
+const char* workerFileName()
+{
+    return "jitkc-worker";
+}
+
+std::vector<uint64_t> childProcesses()
+{
+    std::vector<uint64_t> out;
+#if defined(__linux__)
+    const pid_t self = ::getpid();
+    DIR* d = ::opendir("/proc");
+    if(!d)
+        return out;
+    while(dirent* e = ::readdir(d))
+    {
+        char* end = nullptr;
+        long pid = std::strtol(e->d_name, &end, 10);
+        if(!end || *end || pid <= 0)
+            continue;
+        std::string path = std::string("/proc/") + e->d_name + "/stat";
+        FILE* f = std::fopen(path.c_str(), "r");
+        if(!f)
+            continue;
+        char buf[1024];
+        size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        buf[n] = 0;
+        const char* rp = std::strrchr(buf, ')');
+        char state = 0;
+        long ppid = 0;
+        if(rp && std::sscanf(rp + 1, " %c %ld", &state, &ppid) == 2 && ppid == self)
+            out.push_back(static_cast<uint64_t>(pid));
+    }
+    ::closedir(d);
+#endif
+    return out;
+}
+
+// ---- worker side ----------------------------------------------------------------------------
+
+namespace
+{
+int gChannel = -1;
+}
+
+void workerSetup(const WorkerArgs& args)
+{
+    const int keep = static_cast<int>(args.channel);
+    gChannel = keep;
+    // stdout is the log: whatever a library prints there goes where stderr goes. The spawn already
+    // made fd 1 a copy of stderr; this also covers a worker started some other way.
+    std::fflush(stdout);
+    ::dup2(2, 1);
+    // Close every inherited descriptor but stdio and the channel, when the host could not do it in
+    // the spawn (no posix_spawn closefrom). Not by default: by the time main runs, the worker's own
+    // runtime may hold descriptors (ld.so's LD_DEBUG_OUTPUT file, for one), and closing them lets a
+    // later file (lld's temp object) reuse the number under the writer's feet.
+    if(args.closeInheritedFds)
+    {
+#if defined(__linux__) && defined(SYS_close_range)
+        if(keep > 3)
+            ::syscall(SYS_close_range, 3u, static_cast<unsigned>(keep - 1), 0u);
+        ::syscall(SYS_close_range, static_cast<unsigned>(std::max(keep + 1, 3)), ~0u, 0u);
+#else
+        long maxFd = ::sysconf(_SC_OPEN_MAX);
+        if(maxFd < 0 || maxFd > 65536)
+            maxFd = 65536;
+        for(int fd = 3; fd < maxFd; ++fd)
+            if(fd != keep)
+                ::close(fd);
+#endif
+    }
+    if(args.memoryCapBytes)
+    {
+        rlimit lim{args.memoryCapBytes, args.memoryCapBytes};
+        ::setrlimit(RLIMIT_AS, &lim);
+    }
+    // No core files from a crashing worker (a JIT host must not fill the disk; dumping also takes
+    // hundreds of ms). JITKC_WORKER_CORE=1 keeps the inherited limit for debugging.
+    if(const char* c = std::getenv("JITKC_WORKER_CORE"); !c || std::strcmp(c, "1") != 0)
+    {
+        rlimit none{0, 0};
+        ::setrlimit(RLIMIT_CORE, &none);
+    }
+    // Host death: the host holds the other end of the channel, and nothing else does. When it closes
+    // (the host exited, crashed or was killed, whatever thread spawned us) the worker ends at once,
+    // even in the middle of a compile. The watchdog asks only for hang-up, so pending requests never
+    // wake it and it never reads. (PR_SET_PDEATHSIG is not used: it fires when the spawning *thread*
+    // exits, which in a host's thread pool is not the host dying.)
+    std::thread([keep] {
+        for(;;)
+        {
+#if defined(POLLRDHUP)
+            pollfd pf{keep, POLLRDHUP, 0};
+#else
+            pollfd pf{keep, 0, 0};
+#endif
+            int r = ::poll(&pf, 1, -1);
+            if(r < 0 && errno == EINTR)
+                continue;
+            if(r < 0 || (pf.revents & (POLLHUP | POLLERR | POLLNVAL)))
+                ::_exit(0);
+#if defined(POLLRDHUP)
+            if(pf.revents & POLLRDHUP)
+                ::_exit(0);
+#endif
+        }
+    }).detach();
+}
+
+bool readChannel(uint8_t* p, size_t n)
+{
+    while(n > 0)
+    {
+        ssize_t g = ::recv(gChannel, p, n, 0);
+        if(g == 0)
+            return false;
+        if(g < 0)
+        {
+            if(errno == EINTR)
+                continue;
+            return false;
+        }
+        p += g;
+        n -= static_cast<size_t>(g);
+    }
+    return true;
+}
+
+bool writeChannel(const uint8_t* p, size_t n)
+{
+    while(n > 0)
+    {
+        ssize_t w = ::send(gChannel, p, n, MSG_NOSIGNAL);
+        if(w < 0)
+        {
+            if(errno == EINTR)
+                continue;
+            return false;
+        }
+        p += w;
+        n -= static_cast<size_t>(w);
+    }
+    return true;
+}
+
+std::vector<std::filesystem::path> workerDllDirectories()
+{
+    return {};
+}
+
+std::string loadWorkerLibraries(const char* names)
+{
+    (void)names; // the dynamic linker finds them through the worker's RUNPATH
+    return {};
+}
+
+void quickExit(int code)
+{
+    ::_exit(code);
+}
+
+uint64_t maxRssKb()
+{
+    rusage ru{};
+    if(::getrusage(RUSAGE_SELF, &ru) != 0)
+        return 0;
+    return static_cast<uint64_t>(ru.ru_maxrss); // KiB on Linux
+}
+
+uint64_t currentPid()
+{
+    return static_cast<uint64_t>(::getpid());
+}
+
+#else
+// =============================================================================================
+// Windows (syntax-checked against the Windows SDK; not run)
+// =============================================================================================
+
+namespace
+{
+
+constexpr DWORD kKilledByHostCode = 0xB0C0DEADu;
+
+std::wstring quoteArg(const std::wstring& a)
+{
+    // CommandLineToArgvW quoting: backslashes double only before a quote.
+    std::wstring q = L"\"";
+    size_t slashes = 0;
+    for(wchar_t c : a)
+    {
+        if(c == L'\\')
+        {
+            ++slashes;
+            continue;
+        }
+        if(c == L'"')
+            q.append(slashes * 2 + 1, L'\\');
+        else
+            q.append(slashes, L'\\');
+        slashes = 0;
+        q.push_back(c);
+    }
+    q.append(slashes * 2, L'\\');
+    q.push_back(L'"');
+    return q;
+}
+
+ExitStatus fromExitCode(DWORD code, bool killed)
+{
+    ExitStatus s;
+    s.known = true;
+    s.code = static_cast<int>(code);
+    s.killedByHost = killed || code == kKilledByHostCode;
+    s.abort = code == 3; // the MSVC runtime's abort() exit code
+    char buf[64];
+    if(code >= 0xC0000000u)
+        std::snprintf(buf, sizeof(buf), "exception 0x%08lx", static_cast<unsigned long>(code));
+    else
+        std::snprintf(buf, sizeof(buf), "exit code %lu", static_cast<unsigned long>(code));
+    s.text = buf;
+    s.signaled = code >= 0xC0000000u;
+    return s;
+}
+
+class WinChild final : public Child
+{
+public:
+    WinChild(HANDLE process, DWORD pid, HANDLE job, HANDLE channel)
+        : process_(process)
+        , pid_(pid)
+        , job_(job)
+        , channel_(channel)
+        , event_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    {
+    }
+    ~WinChild() override
+    {
+        if(!reaped_)
+            reap(std::chrono::milliseconds(1000));
+        closeChannel();
+        if(event_)
+            CloseHandle(event_);
+        if(process_)
+            CloseHandle(process_);
+        if(job_)
+            CloseHandle(job_); // KILL_ON_JOB_CLOSE ends anything still running
+    }
+    uint64_t pid() const override
+    {
+        return pid_;
+    }
+
+    Io write(const uint8_t* p, size_t n, Clock::time_point deadline) override
+    {
+        return transfer(true, const_cast<uint8_t*>(p), n, deadline);
+    }
+    Io read(uint8_t* p, size_t n, Clock::time_point deadline) override
+    {
+        return transfer(false, p, n, deadline);
+    }
+
+    ExitStatus kill() override
+    {
+        if(reaped_)
+            return status_;
+        TerminateJobObject(job_, kKilledByHostCode);
+        WaitForSingleObject(process_, INFINITE);
+        return finish(true);
+    }
+
+    ExitStatus reap(std::chrono::milliseconds grace) override
+    {
+        if(reaped_)
+            return status_;
+        closeChannel(); // EOF on the worker's channel: a healthy worker exits at once
+        if(WaitForSingleObject(process_, static_cast<DWORD>(grace.count())) == WAIT_OBJECT_0)
+            return finish(false);
+        return kill();
+    }
+
+private:
+    // One request or reply at a time (the pool never shares a worker), so one event serves both directions.
+    Io transfer(bool writing, uint8_t* p, size_t n, Clock::time_point deadline)
+    {
+        if(!channel_ || !event_)
+            return Io::Closed;
+        while(n > 0)
+        {
+            OVERLAPPED ov{};
+            ResetEvent(event_);
+            ov.hEvent = event_;
+            DWORD chunk = n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), done = 0;
+            BOOL ok = writing ? WriteFile(channel_, p, chunk, nullptr, &ov)
+                              : ReadFile(channel_, p, chunk, nullptr, &ov);
+            if(!ok && GetLastError() != ERROR_IO_PENDING)
+            {
+                DWORD e = GetLastError();
+                return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA
+                        || e == ERROR_PIPE_NOT_CONNECTED)
+                           ? Io::Closed
+                           : Io::Error;
+            }
+            if(WaitForSingleObject(event_, static_cast<DWORD>(remainingMs(deadline)))
+               != WAIT_OBJECT_0)
+            {
+                CancelIoEx(channel_, &ov);
+                GetOverlappedResult(channel_, &ov, &done, TRUE);
+                return Io::Timeout;
+            }
+            if(!GetOverlappedResult(channel_, &ov, &done, FALSE))
+            {
+                DWORD e = GetLastError();
+                return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA
+                        || e == ERROR_PIPE_NOT_CONNECTED)
+                           ? Io::Closed
+                           : Io::Error;
+            }
+            if(done == 0 && !writing)
+                return Io::Closed;
+            p += done;
+            n -= done;
+        }
+        return Io::Ok;
+    }
+    ExitStatus finish(bool killed)
+    {
+        DWORD code = 0;
+        GetExitCodeProcess(process_, &code);
+        reaped_ = true;
+        status_ = fromExitCode(code, killed);
+        closeChannel();
+        return status_;
+    }
+    void closeChannel()
+    {
+        if(channel_)
+            CloseHandle(channel_);
+        channel_ = nullptr;
+    }
+
+    HANDLE process_;
+    DWORD pid_;
+    HANDLE job_;
+    HANDLE channel_;
+    HANDLE event_;
+    bool reaped_ = false;
+    ExitStatus status_;
+};
+
+std::string lastError(const char* what)
+{
+    return std::string(what) + " failed (error " + std::to_string(GetLastError()) + ")";
+}
+
+std::string toUtf8(const wchar_t* w, size_t n)
+{
+    if(n == 0)
+        return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(len > 0 ? len : 0), '\0');
+    if(len > 0)
+        WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), s.data(), len, nullptr, nullptr);
+    return s;
+}
+
+std::wstring toWide(const std::string& s)
+{
+    if(s.empty())
+        return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(len > 0 ? len : 0), L'\0');
+    if(len > 0)
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), len);
+    return w;
+}
+
+// The variable as UTF-8, or empty (unset or empty).
+std::string envUtf8(const wchar_t* name)
+{
+    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+    if(n == 0)
+        return {};
+    std::wstring w(n, L'\0');
+    n = GetEnvironmentVariableW(name, w.data(), n);
+    return toUtf8(w.data(), n);
+}
+
+HANDLE gChannel = nullptr; // worker side
+
+} // namespace
+
+std::vector<std::string> workerEnvironment()
+{
+    std::vector<std::string> host;
+    if(wchar_t* block = GetEnvironmentStringsW())
+    {
+        for(const wchar_t* e = block; *e; e += wcslen(e) + 1)
+            host.push_back(toUtf8(e, wcslen(e)));
+        FreeEnvironmentStringsW(block);
+    }
+    return buildWorkerEnvironment(host);
+}
+
+std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
+{
+    static volatile LONG counter = 0;
+    const std::wstring name = L"\\\\.\\pipe\\jitkc-worker-" + std::to_wstring(GetCurrentProcessId())
+                              + L"-" + std::to_wstring(InterlockedIncrement(&counter)) + L"-"
+                              + std::to_wstring(GetTickCount64());
+    // The channel: one duplex byte pipe. The host end is overlapped (deadlines) and never inheritable;
+    // the worker's end is synchronous and inheritable, and it, NUL (stdin) and the host's stderr
+    // (stdout and stderr) are the only handles the worker inherits (PROC_THREAD_ATTRIBUTE_HANDLE_LIST),
+    // so no other inheritable host handle leaks into it.
+    HANDLE hostEnd = CreateNamedPipeW(
+        name.c_str(),
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1,
+        1 << 16,
+        1 << 16,
+        0,
+        nullptr);
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE childEnd = hostEnd != INVALID_HANDLE_VALUE ? CreateFileW(name.c_str(),
+                                                                    GENERIC_READ | GENERIC_WRITE,
+                                                                    0,
+                                                                    &sa,
+                                                                    OPEN_EXISTING,
+                                                                    FILE_ATTRIBUTE_NORMAL,
+                                                                    nullptr)
+                                                      : INVALID_HANDLE_VALUE;
+    HANDLE nul = CreateFileW(L"NUL",
+                             GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa,
+                             OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL,
+                             nullptr);
+    HANDLE childErr = nullptr;
+    HANDLE stdErr = GetStdHandle(STD_ERROR_HANDLE);
+    if(stdErr && stdErr != INVALID_HANDLE_VALUE)
+        DuplicateHandle(GetCurrentProcess(),
+                        stdErr,
+                        GetCurrentProcess(),
+                        &childErr,
+                        0,
+                        TRUE,
+                        DUPLICATE_SAME_ACCESS);
+    HANDLE job = nullptr;
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = nullptr;
+    PROCESS_INFORMATION pi{};
+    auto cleanup = [&](bool all) {
+        for(HANDLE h : {childEnd, nul})
+            if(h != INVALID_HANDLE_VALUE)
+                CloseHandle(h);
+        if(childErr)
+            CloseHandle(childErr);
+        if(attrs)
+        {
+            DeleteProcThreadAttributeList(attrs);
+            HeapFree(GetProcessHeap(), 0, attrs);
+        }
+        if(all)
+        {
+            if(hostEnd != INVALID_HANDLE_VALUE)
+                CloseHandle(hostEnd);
+            if(job)
+                CloseHandle(job);
+            if(pi.hProcess)
+            {
+                TerminateProcess(pi.hProcess, kKilledByHostCode);
+                CloseHandle(pi.hProcess);
+            }
+            if(pi.hThread)
+                CloseHandle(pi.hThread);
+        }
+    };
+    if(hostEnd == INVALID_HANDLE_VALUE || childEnd == INVALID_HANDLE_VALUE
+       || nul == INVALID_HANDLE_VALUE)
+    {
+        err = lastError("CreateNamedPipeW/CreateFileW");
+        cleanup(true);
+        return nullptr;
+    }
+    {
+        // The worker's end is connected already (it opened the only instance); confirm it on the host end.
+        OVERLAPPED ov{};
+        ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        BOOL ok = ov.hEvent && ConnectNamedPipe(hostEnd, &ov);
+        DWORD e = ok ? ERROR_PIPE_CONNECTED : GetLastError();
+        if(ov.hEvent)
+            CloseHandle(ov.hEvent);
+        if(e != ERROR_PIPE_CONNECTED)
+        {
+            SetLastError(e);
+            err = lastError("ConnectNamedPipe");
+            cleanup(true);
+            return nullptr;
+        }
+    }
+
+    // Job: memory cap per process, kill everything when the host's job handle closes (the host
+    // exits or dies), no error dialogs on a crash.
+    job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    li.BasicLimitInformation.LimitFlags
+        = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if(opts.memoryCapBytes)
+    {
+        li.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        li.ProcessMemoryLimit = static_cast<SIZE_T>(opts.memoryCapBytes);
+    }
+    if(!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li)))
+    {
+        err = lastError("CreateJobObjectW/SetInformationJobObject");
+        cleanup(true);
+        return nullptr;
+    }
+
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    attrs = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, size));
+    // Each handle once (the list rejects duplicates).
+    HANDLE inherit[3] = {childEnd, nul, childErr};
+    const DWORD inheritCount = childErr ? 3 : 2;
+    if(!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &size)
+       || !UpdateProcThreadAttribute(attrs,
+                                     0,
+                                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                     inherit,
+                                     inheritCount * sizeof(HANDLE),
+                                     nullptr,
+                                     nullptr))
+    {
+        err = lastError("InitializeProcThreadAttributeList");
+        cleanup(true);
+        return nullptr;
+    }
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nul;
+    si.StartupInfo.hStdOutput = childErr ? childErr : nul; // stray output goes to the log
+    si.StartupInfo.hStdError = childErr ? childErr : nul;
+    si.lpAttributeList = attrs;
+
+    // The environment block: UTF-16 NAME=value strings, sorted, double-NUL terminated.
+    std::wstring envBlock;
+    for(const std::string& e : workerEnvironment())
+    {
+        envBlock += toWide(e);
+        envBlock.push_back(L'\0');
+    }
+    if(envBlock.empty())
+        envBlock.push_back(L'\0');
+    envBlock.push_back(L'\0');
+
+    const std::wstring exe = opts.exe.wstring();
+    std::wstring cmd = quoteArg(exe) + L" --channel="
+                       + std::to_wstring(reinterpret_cast<uintptr_t>(childEnd)) + L" --memory-cap="
+                       + std::to_wstring(opts.memoryCapBytes);
+    if(!CreateProcessW(exe.c_str(),
+                       cmd.data(),
+                       nullptr,
+                       nullptr,
+                       TRUE,
+                       CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW
+                           | CREATE_UNICODE_ENVIRONMENT,
+                       envBlock.data(),
+                       nullptr,
+                       &si.StartupInfo,
+                       &pi))
+    {
+        err = lastError("CreateProcessW");
+        cleanup(true);
+        return nullptr;
+    }
+    // Into the job before it runs a single instruction.
+    if(!AssignProcessToJobObject(job, pi.hProcess))
+    {
+        err = lastError("AssignProcessToJobObject");
+        cleanup(true);
+        return nullptr;
+    }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    pi.hThread = nullptr;
+    HANDLE process = pi.hProcess;
+    pi.hProcess = nullptr;
+    cleanup(false);
+    return std::make_unique<WinChild>(process, pi.dwProcessId, job, hostEnd);
+}
+
+std::filesystem::path moduleDirectory()
+{
+    HMODULE h = nullptr;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&moduleDirectory),
+                           &h))
+        return {};
+    std::wstring buf(MAX_PATH, L'\0');
+    for(;;)
+    {
+        DWORD n = GetModuleFileNameW(h, buf.data(), static_cast<DWORD>(buf.size()));
+        if(n == 0)
+            return {};
+        if(n < buf.size())
+        {
+            buf.resize(n);
+            break;
+        }
+        buf.resize(buf.size() * 2);
+    }
+    return std::filesystem::path(buf).parent_path();
+}
+
+const char* workerFileName()
+{
+    return "jitkc-worker.exe";
+}
+
+std::vector<uint64_t> childProcesses()
+{
+    return {};
+}
+
+// ---- worker side ----------------------------------------------------------------------------
+
+std::vector<std::filesystem::path> workerDllDirectories()
+{
+    std::vector<std::filesystem::path> dirs;
+    auto add = [&](const std::filesystem::path& p) {
+        std::error_code ec;
+        if(p.empty() || !std::filesystem::is_directory(p, ec))
+            return;
+        for(const auto& d : dirs)
+            if(std::filesystem::equivalent(d, p, ec))
+                return;
+        dirs.push_back(p);
+    };
+    // The worker's own directory first: DLLs shipped beside it (and beside the host plugin) win.
+    std::wstring self(MAX_PATH, L'\0');
+    for(;;)
+    {
+        DWORD n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+        if(n == 0)
+        {
+            self.clear();
+            break;
+        }
+        if(n < self.size())
+        {
+            self.resize(n);
+            break;
+        }
+        self.resize(self.size() * 2);
+    }
+    if(!self.empty())
+        add(std::filesystem::path(self).parent_path());
+    std::vector<std::filesystem::path> roots;
+    for(const wchar_t* v : {L"JITKC_ROCM_PATH", L"ROCM_PATH", L"HIP_PATH"})
+        if(std::string r = envUtf8(v); !r.empty())
+            roots.push_back(std::filesystem::path(toWide(r)));
+#ifdef JITKC_DEFAULT_ROCM_PATH
+    roots.push_back(std::filesystem::path(toWide(JITKC_DEFAULT_ROCM_PATH)));
+#endif
+    for(const auto& r : roots)
+    {
+        add(r / "bin");
+        add(r / "lib" / "llvm" / "bin");
+    }
+    return dirs;
+}
+
+namespace
+{
+// The DLL names in this executable's delay-import table, upper-cased.
+std::vector<std::string> delayImportedDlls()
+{
+    std::vector<std::string> out;
+    auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    if(!base)
+        return out;
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if(dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return out;
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if(nt->Signature != IMAGE_NT_SIGNATURE
+       || nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+        return out;
+    const IMAGE_DATA_DIRECTORY& dir
+        = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+    if(!dir.VirtualAddress || !dir.Size)
+        return out;
+    for(auto* d = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + dir.VirtualAddress);
+        d->DllNameRVA;
+        ++d)
+        out.push_back(upper(reinterpret_cast<const char*>(base + d->DllNameRVA)));
+    return out;
+}
+} // namespace
+
+std::string loadWorkerLibraries(const char* names)
+{
+    // No PATH, no current directory, no application-directory-of-the-host: the system directories and
+    // the directories added here only, for this process's every later LoadLibrary (delay-load included).
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_USER_DIRS);
+    // Only the listed DLLs this worker really delay-imports are required (a build whose code generator
+    // does not use one, e.g. LLVM linked statically, does not need it present).
+    const std::vector<std::string> imported = delayImportedDlls();
+    const std::vector<std::filesystem::path> dirs = workerDllDirectories();
+    for(const auto& d : dirs)
+        AddDllDirectory(d.wstring().c_str());
+    std::string list = names ? names : "";
+    size_t start = 0;
+    while(start < list.size())
+    {
+        size_t semi = list.find_first_of(",;", start);
+        if(semi == std::string::npos)
+            semi = list.size();
+        const std::string dll = list.substr(start, semi - start);
+        start = semi + 1;
+        if(dll.empty() || std::find(imported.begin(), imported.end(), upper(dll)) == imported.end())
+            continue;
+        bool loaded = false;
+        for(const auto& d : dirs)
+        {
+            const std::filesystem::path full = d / toWide(dll);
+            std::error_code ec;
+            if(!std::filesystem::is_regular_file(full, ec))
+                continue;
+            // By absolute path; its own dependencies resolve from its directory, then the default dirs.
+            if(LoadLibraryExW(full.wstring().c_str(),
+                              nullptr,
+                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+                                  | LOAD_LIBRARY_SEARCH_USER_DIRS))
+            {
+                loaded = true;
+                break;
+            }
+            return lastError(("LoadLibraryExW " + full.string()).c_str());
+        }
+        if(!loaded)
+        {
+            std::string searched;
+            for(const auto& d : dirs)
+                searched += (searched.empty() ? "" : "; ") + d.string();
+            return dll + " not found (searched: " + (searched.empty() ? "nothing" : searched)
+                   + "); put it beside jitkc-worker.exe or set JITKC_ROCM_PATH / ROCM_PATH to the "
+                     "SDK "
+                     "root";
+        }
+    }
+    return {};
+}
+
+void workerSetup(const WorkerArgs& args)
+{
+    // Handles: the host passed exactly the channel, NUL and stderr (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
+    // Host death: the Job Object's kill-on-close. Memory cap: the job (Windows has no per-process
+    // self-limit).
+    gChannel = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(args.channel));
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    // stdout is the log (the host already made it stderr; this covers a worker started otherwise).
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    if(err && err != INVALID_HANDLE_VALUE)
+        SetStdHandle(STD_OUTPUT_HANDLE, err);
+    std::fflush(stdout);
+    if(_fileno(stderr) >= 0 && _fileno(stdout) >= 0)
+        _dup2(_fileno(stderr), _fileno(stdout));
+}
+
+bool readChannel(uint8_t* p, size_t n)
+{
+    while(n > 0)
+    {
+        DWORD got = 0;
+        if(!ReadFile(
+               gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &got, nullptr)
+           || got == 0)
+            return false;
+        p += got;
+        n -= got;
+    }
+    return true;
+}
+
+bool writeChannel(const uint8_t* p, size_t n)
+{
+    while(n > 0)
+    {
+        DWORD put = 0;
+        if(!WriteFile(
+               gChannel, p, n > (1u << 30) ? (1u << 30) : static_cast<DWORD>(n), &put, nullptr))
+            return false;
+        p += put;
+        n -= put;
+    }
+    return true;
+}
+
+void quickExit(int code)
+{
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+    for(;;)
+    {
+    }
+}
+
+uint64_t maxRssKb()
+{
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if(!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return 0;
+    return static_cast<uint64_t>(pmc.PeakWorkingSetSize / 1024);
+}
+
+uint64_t currentPid()
+{
+    return GetCurrentProcessId();
+}
+
+#endif
+
+// ---- both ---------------------------------------------------------------------------------
+
+std::string parseWorkerArgs(int argc, char** argv, WorkerArgs& out)
+{
+    for(int i = 1; i < argc; ++i)
+    {
+        std::string a = argv[i];
+        auto num = [&](const char* prefix, uint64_t& v) -> bool {
+            size_t n = std::strlen(prefix);
+            if(a.compare(0, n, prefix) != 0)
+                return false;
+            char* end = nullptr;
+            v = std::strtoull(a.c_str() + n, &end, 10);
+            return end && *end == 0 && a.size() > n;
+        };
+        uint64_t v = 0;
+        if(num("--memory-cap=", v))
+            out.memoryCapBytes = v;
+        else if(num("--channel=", v))
+        {
+#if !defined(_WIN32)
+            if(v < 3 || v > 1023) // never stdio: the channel is a descriptor of its own
+                return "bad --channel '" + a + "'";
+#endif
+            out.channel = v;
+            out.haveChannel = true;
+        }
+        else if(a == "--close-inherited-fds")
+            out.closeInheritedFds = true;
+        else
+            return "unknown argument '" + a + "'";
+    }
+    if(!out.haveChannel)
+        return "no --channel";
+    return {};
+}
+
+} // namespace jitkc::worker::proc

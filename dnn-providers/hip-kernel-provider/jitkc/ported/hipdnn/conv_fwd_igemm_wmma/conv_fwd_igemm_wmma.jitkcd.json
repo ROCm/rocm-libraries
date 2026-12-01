@@ -1,0 +1,86 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_fwd_igemm_wmma",
+  "std": "1",
+  "kernel": "conv_fwd_igemm_wmma.jitkc",
+  "doc": "Implicit-GEMM convolution forward (1-D/2-D/3-D, any groups) on RDNA3/3.5 WMMA (gfx11, wave32), channels-last: x N D H W C, w K T R S C/G, y N Z P Q K. Port of hip-kernel-provider CONV_IGEMM_FWD k1ConvMma on the wmma11 atoms (single-stage LDS, optional XOR-swizzled tiles, LDS-staged epilogue). All shapes and the filter geometry are runtime. Not served (the original serves them with other code): NCHW (the original stages a transpose or uses its cf epilogue), fp32 (the original's FMA kernel), split-K, group fusion, halo / tap-packing / flat-reduction variants. Variant space: the HIP catalog's 8 wmma11 block tiles x bk {16,32,64} x vec {4,8} x swz x epi x dtype.",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "C", "D", "H", "W"], "strides": ["D * H * W * C", "1", "H * W * C", "W * C", "C"]}, "noalias": true, "readonly": true, "align": 16, "doc": "N,D,H,W,C packed (channels-last; 2-D: D = 1)"},
+    {"name": "w", "type": "ptr<${dtype},global>", "tensor": {"dims": ["K", "cpg", "T", "R", "S"], "strides": ["T * R * S * cpg", "1", "R * S * cpg", "S * cpg", "cpg"]}, "noalias": true, "readonly": true, "align": 16, "doc": "K,T,R,S,C/G packed"},
+    {"name": "y", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "K", "Z", "P", "Q"], "strides": ["Z * P * Q * K", "1", "P * Q * K", "Q * K", "K"]}, "noalias": true, "writeonly": true, "align": 16, "doc": "N,Z,P,Q,K packed"},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "D", "type": "i32", "facts": ["D >= 1"], "doc": "input depth (2-D: 1)"},
+    {"name": "H", "type": "i32", "facts": ["H >= 1"]},
+    {"name": "W", "type": "i32", "facts": ["W >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "G", "type": "i32", "facts": ["G >= 1"], "doc": "groups: C and K are totals, the filter is K x T x R x S x C/G"},
+    {"name": "Z", "type": "i32", "facts": ["Z == (D + 2 * pad_d - dil_d * (T - 1) - 1) / stride_d + 1"], "doc": "output depth (2-D: 1)"},
+    {"name": "P", "type": "i32", "facts": ["P == (H + 2 * pad_h - dil_h * (R - 1) - 1) / stride_h + 1"]},
+    {"name": "Q", "type": "i32", "facts": ["Q == (W + 2 * pad_w - dil_w * (S - 1) - 1) / stride_w + 1"]},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"], "doc": "filter depth (runtime; 2-D: 1)"},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"], "doc": "filter height (runtime)"},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"], "doc": "filter width (runtime)"},
+    {"name": "pad_d", "type": "i32", "facts": ["pad_d >= 0"]},
+    {"name": "pad_h", "type": "i32", "facts": ["pad_h >= 0"]},
+    {"name": "pad_w", "type": "i32", "facts": ["pad_w >= 0"]},
+    {"name": "stride_d", "type": "i32", "facts": ["stride_d >= 1"]},
+    {"name": "stride_h", "type": "i32", "facts": ["stride_h >= 1"]},
+    {"name": "stride_w", "type": "i32", "facts": ["stride_w >= 1"]},
+    {"name": "dil_d", "type": "i32", "facts": ["dil_d >= 1"]},
+    {"name": "dil_h", "type": "i32", "facts": ["dil_h >= 1"]},
+    {"name": "dil_w", "type": "i32", "facts": ["dil_w >= 1"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
+    {"name": "bm", "type": "int", "values": [64, 128, 256], "default": 128, "doc": "block tile rows (output pixels); (bm, bn, waves) limited to the HIP catalog's wmma11 tiles plus two 4-wave tiles (128x64, 64x128 with 2x2 waves: 64x32 / 32x64 per wave)"},
+    {"name": "bn", "type": "int", "values": [16, 32, 64, 128, 256], "default": 128, "doc": "block tile columns (output channels)"},
+    {"name": "bk", "type": "int", "values": [16, 32, 64], "default": 32, "doc": "reduction channels per k-step (one tap per k-step)"},
+    {"name": "waves_m", "type": "int", "values": [1, 2, 4, 8], "default": 2},
+    {"name": "waves_n", "type": "int", "values": [1, 2, 4], "default": 4},
+    {"name": "vec", "type": "int", "values": [4, 8], "default": 8, "doc": "channels per global load (C % vec == 0)"},
+    {"name": "swz", "type": "int", "values": [0, 1], "default": 0, "doc": "1: unpadded XOR-swizzled LDS rows read in 16-byte chunks (vec 8)"},
+    {"name": "stages", "type": "int", "values": [1, 2], "default": 1, "doc": "LDS stages: 1 = single buffer (two barriers per k-step, the original), 2 = double buffer (one barrier)"},
+    {"name": "epi", "type": "int", "values": [0, 1], "default": 1, "doc": "0: accumulators stored straight to y; 1: staged through a per-wave LDS strip and stored as vec-wide rows"},
+    {"name": "wpe", "type": "int", "values": [0, 4], "default": 0, "doc": "waves-per-EU occupancy target for the register allocator (0: compiler's)"}
+  ],
+  "constraints": [
+    "target.has_wmma",
+    "target.wave_size == 32",
+    "target.wmma_layout == \"gfx11\"",
+    "(bm == 128 && bn == 128 && waves_m == 2 && waves_n == 4) || (bm == 128 && bn == 128 && waves_m == 4 && waves_n == 2) || (bm == 64 && bn == 64 && waves_m == 2 && waves_n == 2) || (bm == 128 && bn == 64 && waves_m == 2 && waves_n == 4) || (bm == 128 && bn == 32 && waves_m == 4 && waves_n == 2) || (bm == 128 && bn == 16 && waves_m == 8 && waves_n == 1) || (bm == 128 && bn == 256 && waves_m == 2 && waves_n == 4) || (bm == 256 && bn == 64 && waves_m == 8 && waves_n == 1) || (bm == 128 && bn == 64 && waves_m == 2 && waves_n == 2) || (bm == 64 && bn == 128 && waves_m == 2 && waves_n == 2)",
+    "bm % (16 * waves_m) == 0",
+    "bn % (16 * waves_n) == 0",
+    "(32 * waves_m * waves_n) % (bk / vec) == 0",
+    "bm % (32 * waves_m * waves_n / (bk / vec)) == 0",
+    "swz == 0 || vec == 8",
+    "stages * (bm + bn) * (bk + 8 * (1 - swz)) * 2 <= target.lds_bytes",
+    "epi == 0 || waves_m * waves_n * 16 * (bn / waves_n + 8) * 2 <= target.lds_bytes",
+    "wpe == 0 || (bm == 128 && bn == 128 && bk == 64 && waves_m == 4 && waves_n == 2 && swz == 1)"
+  ],
+  "applicability": [
+    "C % G == 0",
+    "K % G == 0",
+    "cpg % vec == 0",
+    "epi == 0 || kpg % vec == 0",
+    "N * D * H * W * C < 1073741824",
+    "pixels * K < 1073741824",
+    "K * T * R * S * cpg < 1073741824"
+  ],
+  "launch": {
+    "workgroup": ["32 * waves_m * waves_n"],
+    "grid": ["ceil_div(pixels, bm)", "ceil_div(kpg, bn)", "G"]
+  },
+  "fusion": {
+    "prologues": [{"name": "x", "param": "x", "coords": ["n", "d", "h", "w", "c"], "vector_axis": "c", "compute": "f32"}],
+    "epilogues": [{"name": "y", "param": "y", "coords": ["m", "k"], "compute": "f32", "doc": "m = ((n * Z + z) * P + p) * Q + q, the channels-last output pixel; k = output channel (groups included)"}]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_fwd_igemm_wmma",
+    "sdk_version": "1.2.0",
+    "doc": "Escape-hatch symbols: native graph match / binding until RFC 0018/0020 declarative matching lands. Graph: ConvolutionFwd, any groups, 1-D/2-D/3-D, NHWC/NDHWC x/y and K(T)RSC w (packed), fp16/bf16, gfx11; optional pointwise tail as a fusion request on hook y.",
+    "symbols": {"graph_match": "jitkc.conv_fwd_igemm_wmma.graph_match", "kernel_match": "jitkc.conv_fwd_igemm_wmma.kernel_match", "score": "jitkc.conv_fwd_igemm_wmma.score", "dispatch": "jitkc.conv_fwd_igemm_wmma.dispatch"}
+  },
+  "let": {"cpg": "C / G", "kpg": "K / G", "pixels": "N * Z * P * Q"},
+  "op": {"name": "conv3d_fwd"}
+}

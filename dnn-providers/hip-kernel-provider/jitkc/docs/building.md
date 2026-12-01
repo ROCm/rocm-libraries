@@ -1,0 +1,166 @@
+# Building and testing jitkc
+
+This page covers what jitkc needs, how to build and test it on Linux and Windows, and how to fix the
+common build problems.
+
+## What you need
+
+| Requirement | Notes |
+|---|---|
+| A ROCm SDK | A TheRock SDK (tarball, or the ROCm Python wheels) or an equivalent installation. It must provide the items in the rows below. Point `ROCM_PATH` at its root: LLVM and comgr then come from it only. With an empty `ROCM_PATH` (`-DROCM_PATH=`, as TheRock configures its projects), CMake's own search finds them: `<prefix>/lib/llvm/lib` under `CMAKE_PREFIX_PATH` (or the library directory of `LLVM_DIR`) and comgr's CMake package. |
+| LLVM 23 or 24, as a shared library with the C API headers | Linux: `lib/llvm/lib/libLLVM.so`. Windows: `LLVM-C.dll` with its import library `LLVM-C.lib`. Headers: `lib/llvm/include/llvm-c/`. jitkc uses only LLVM's C API. See [Supported LLVM versions](#supported-llvm-versions). |
+| comgr | `amd_comgr`, with its CMake package (`lib/cmake/amd_comgr`), from the same SDK as LLVM. Used only for the final link of each code object. |
+| nlohmann/json | The SDK usually ships it (`include/nlohmann/json.hpp`, `share/cmake/nlohmann_json`). Otherwise install it (for example `nlohmann-json3-dev`) or pass `-DJITKC_NLOHMANN_INCLUDE_DIR=<directory containing nlohmann/>`. |
+| CMake 3.25 or later, and Ninja | |
+| A C++20 compiler | GCC 13 or Clang on Linux; MSVC 2022 or `clang-cl` on Windows. |
+| Python 3.10 or later | For most of the tests and for the developer tools under `tools/`. `jitkc-tools run` also needs NumPy. |
+| The HIP runtime and an AMD GPU | Only for the GPU tests (`-DJITKC_BUILD_TESTS=OFF` skips them). Compiling kernels never needs a GPU or the HIP runtime. |
+
+## Supported LLVM versions
+
+jitkc builds and runs against LLVM 23 and LLVM 24: TheRock 7.13 SDKs ship LLVM 23, TheRock nightlies
+(10.x) ship LLVM 24. One build uses the LLVM it was built against. The compiler adapts at run time to the
+differences between the two:
+
+| | LLVM 23 | LLVM 24 |
+|---|---|---|
+| Target triple | `amdgcn-amd-amdhsa` | the processor's versioned triple, as clang uses it: `amdgpu9.42-amd-amdhsa` for gfx942, `amdgpu11-amd-amdhsa` for gfx11-generic |
+| `xnack` / `sramecc` target-ID features (`gfx942:xnack+`) | target-machine features | module flags `amdgpu.xnack` / `amdgpu.sramecc` |
+| Float atomic denormal metadata (`md = {"ignore_denormal"}`) | `!amdgpu.ignore.denormal.mode` | `!atomic.ignore.denormal.mode` |
+| Intrinsics whose signature changed (`asyncmark` gained an operand, gfx1250 16x16x32 f16/bf16 WMMA lost its two negate operands) | the LLVM 23 form | the LLVM 23 form still works: LLVM upgrades it in the bitcode round trip after emission |
+| comgr | uses the SDK's `libLLVM.so` (Linux) | carries its own LLVM (Linux and Windows) |
+
+The LLVM 24 adaptations apply only when the loaded LLVM is 24: on LLVM 23 every code object is the one LLVM 23
+produces without them. Between LLVM 23 and LLVM 24 the generated code differs, as it does between any two compiler
+releases. Resource budgets apply on both ([testing policy](../kb/policy/testing.md)).
+
+## Linux
+
+```bash
+export ROCM_PATH=/path/to/rocm-sdk          # the SDK root
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DROCM_PATH=$ROCM_PATH
+ninja -C build
+ctest --test-dir build -L nogpu             # no GPU needed; add -LE slow for a quicker run
+ctest --test-dir build -L '^gpu$'           # GPU tests on your GPU
+```
+
+- **GPU target.** GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it to your GPU,
+  for example `-DJITKC_TEST_TARGET=gfx942`.
+- **`-L` is a regular expression.** Plain `gpu` also matches `nogpu`, so use `'^gpu$'`.
+- **The GPU lock.** GPU tests take a machine-wide lock so GPU jobs do not overlap. Do not wrap `ctest` itself
+  in a lock.
+- **Environment for the GPU tests.** The HIP runtime must be found by the tests and by `jitkc-tools run`: keep
+  `ROCM_PATH` set when running `ctest`. Under WSL, also set `HSA_ENABLE_DXG_DETECTION=1`.
+- **Installed binaries.** `cmake --install build --prefix <dir>` installs `jitkc`, `jitkc-worker`, the library,
+  its header, the standard library and the CMake package (below). The installed binaries carry a run path to the
+  SDK, so they run without `LD_LIBRARY_PATH`.
+
+## Kernel trees
+
+`kernels/` (native kernels by family) and `ported/` (kernels brought in from the hip kernel provider) are kernel trees, each
+its own CMake project built through the jitkc CMake package. With `JITKC_BUILD_TESTS` on, the jitkc build
+adds both (`-DJITKC_BUILD_KERNEL_TREES=OFF` leaves them out), so one build and one `ctest` run everything. Their tests
+carry the labels `kernels` and `ported`:
+
+```bash
+ctest --test-dir build -L nogpu -LE 'kernels|ported'    # jitkc's own CPU suites
+ctest --test-dir build -L kernels                       # the native kernel tree
+```
+
+A kernel tree also builds on its own against an installed jitkc, as a tree in another repository would:
+
+```bash
+cmake --install build --prefix /path/to/jitkc-install
+cmake -S kernels -B build-kernels -G Ninja -DCMAKE_PREFIX_PATH=/path/to/jitkc-install
+ninja -C build-kernels && ctest --test-dir build-kernels
+```
+
+`find_package(jitkc)` provides the imported targets `jitkc::jitkc`, `jitkc::jitkc-worker`,
+`jitkc::jitkc_cli` and `jitkc::test_support`, the variables `JITKC_STD_DIR`, `JITKC_TOOLS_DIR`,
+`JITKC_ROOT` and `JITKC_ROCM_PATH`, and the functions `jitkc_add_aot_catalog`, `jitkc_add_kernel_tests`,
+`jitkc_gpu_test` and `jitkc_linux_only_test` (see `cmake/jitkcConfig.cmake.in` and `cmake/JitkcTesting.cmake`).
+
+## Windows
+
+> **Status: experimental.** The code builds against the Windows SDK layout, and the client library compiles
+> with MSVC, but the full Windows build and test suite have not been validated yet.
+
+### What you need on Windows
+
+- **A host compiler.** Visual Studio 2022 Build Tools (MSVC v143 with a Windows 11 SDK), or the `clang-cl` that
+  ships with the ROCm SDK.
+- **CMake, Ninja and Python** on `PATH`. Install NumPy into that Python for the `jitkc_run_unit` test.
+- **A ROCm SDK.** The ROCm Python wheels provide one. Install them into a virtual environment; the SDK files
+  are then under its `Lib\site-packages`:
+  - `_rocm_sdk_core\bin`: `amdhip64_7.dll` and `amd_comgr.dll`;
+  - `_rocm_sdk_devel\lib\llvm`: `LLVM-C.dll`, its import library `LLVM-C.lib`, the headers in `include\llvm-c`,
+    and `bin\llvm-readobj.exe`.
+
+  Point `ROCM_PATH` at the SDK root. Configure looks for `LLVM-C.lib` under `%ROCM_PATH%\lib\llvm\lib` or
+  `%ROCM_PATH%\lib`, and for comgr's CMake package under `%ROCM_PATH%\lib\cmake\amd_comgr`.
+- **nlohmann/json.** Use the SDK's copy, or pass `-DJITKC_NLOHMANN_INCLUDE_DIR=<directory containing nlohmann\>`.
+
+### Build and test
+
+1. Open an "x64 Native Tools" prompt (or set up `clang-cl`).
+2. Configure and build:
+
+   ```bat
+   set ROCM_PATH=C:\path\to\rocm-sdk
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DROCM_PATH=%ROCM_PATH%
+   ninja -C build
+   ```
+
+3. Put the SDK's `bin` directory and the build directory on `PATH`, so the tests find the HIP runtime:
+
+   ```bat
+   set PATH=%ROCM_PATH%\bin;%CD%\build;%PATH%
+   ```
+
+4. Run the tests, quickest first:
+
+   ```bat
+   ctest --test-dir build -L nogpu -LE slow --output-on-failure
+   ctest --test-dir build -L worker --output-on-failure
+   ctest --test-dir build -L nogpu --output-on-failure
+   ctest --test-dir build -L "^gpu$" --output-on-failure
+   ```
+
+### Windows notes and pitfalls
+
+- **LLVM must be a DLL.** jitkc links LLVM only through `LLVM-C.dll`. An SDK that ships LLVM only as static
+  `.lib` files cannot be used; configure then fails to find `JITKC_LLVM_LIB`.
+- **DLLs.** The worker (`jitkc-worker.exe`) loads `LLVM-C.dll` and `amd_comgr.dll` by absolute path from its own
+  directory, `<SDK>\bin` and `<SDK>\lib\llvm\bin`. The SDK root comes from `JITKC_ROCM_PATH`, `ROCM_PATH`,
+  `HIP_PATH` or the `ROCM_PATH` the build was configured with. The worker does not search `PATH`, so an older
+  `amd_comgr.dll` elsewhere on the system cannot be picked up. If the worker reports a missing DLL, check that
+  those two files are in one of those directories.
+- **The GPU lock.** Windows has no `flock`, so each GPU test takes the lock through `tools\gpu_lock.py`, on
+  `JITKC_GPU_LOCK` (default `%TEMP%\jitkc-gpu.lock`). Do not wrap `ctest` itself in a lock.
+- **Line endings.** Kernel sources, descriptors, catalogs and standard-library modules are part of the content
+  key. `.gitattributes` checks them out with LF line endings whatever `core.autocrlf` says. If keys differ from a
+  Linux build, check `git ls-files --eol` for files checked out with CRLF.
+- **No `_Float16` in MSVC.** The client library avoids compiler extensions; `test_portable_math` checks exact
+  reference values instead of comparing against `_Float16`.
+- **Linux-only tests.** A few tests need Linux: the fuzzing harness, checks that read `/proc`, and the ELF
+  run-path check. On Windows they report `skipped: Linux-only (<reason>)`.
+- **hipDNN on Windows.** When running hipDNN's tests against a build that includes jitkc, put that build's own
+  `bin` and `lib` directories first on `PATH`, so an older `hipdnn_backend` from the SDK does not shadow it.
+
+## Inside hipDNN
+
+The hip kernel provider builds jitkc when configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`
+(which needs `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON`), with `JITKC_BUILD_TESTS` off, so neither kernel tree is built.
+The provider ships `jitkc-worker` beside its plugin. See [hipDNN integration](hipdnn-integration.md).
+
+## Common problems
+
+| Message | Cause and fix |
+|---|---|
+| `nlohmann/json.hpp not found` | The SDK has no nlohmann/json. Install it, or pass `-DJITKC_NLOHMANN_INCLUDE_DIR`. |
+| `Could not find JITKC_LLVM_LIB` | `ROCM_PATH` does not point at an SDK with the LLVM shared library (`lib/llvm/lib/libLLVM.so`, or `LLVM-C.lib` on Windows). |
+| `Could not find a package configuration file provided by "amd_comgr"` | The SDK has no comgr CMake package under `lib/cmake/amd_comgr`. |
+| Results or failures that look like the wrong LLVM version (for example an LLVM 24 build behaving like LLVM 23) | `LD_LIBRARY_PATH` points at a different SDK than the one the build used, and overrides the binaries' run path, so `jitkc` or the worker loads that SDK's LLVM or comgr. Unset `LD_LIBRARY_PATH`, or point it at the same SDK as `ROCM_PATH`, when building or running against a second SDK. |
+| `no compile worker could be started` | `jitkc-worker` is missing beside `jitkc` or the library, or cannot load its libraries. Run it directly to see the loader error; set `JITKC_WORKER_PATH` to point at it explicitly. |
+| `protocol: frame version N, expected M` | The worker and the library come from different builds. Rebuild both (`ninja -C build`). |
+| GPU tests fail to load HIP | Set `ROCM_PATH` for `ctest`; under WSL also set `HSA_ENABLE_DXG_DETECTION=1`. |

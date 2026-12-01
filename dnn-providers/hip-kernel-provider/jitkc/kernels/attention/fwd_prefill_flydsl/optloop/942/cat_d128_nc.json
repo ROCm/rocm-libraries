@@ -1,0 +1,119 @@
+{
+ "descriptor": "../../flydsl_sdpa_cdna.jitkcd.json",
+ "target": "gfx942",
+ "shapes": [
+  {
+   "name": "l8b_s8k_nc",
+   "model": "Llama-3.1-8B",
+   "problem": {
+    "batch": 1,
+    "heads_q": 32,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 8192,
+    "seqlen_kv": 8192,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "block_m": 128,
+    "kv_align": 64
+   }
+  },
+  {
+   "name": "q32b_b4s2k_nc",
+   "model": "Qwen3-32B",
+   "problem": {
+    "batch": 4,
+    "heads_q": 64,
+    "heads_kv": 8,
+    "heads_v": 8,
+    "seqlen_q": 2048,
+    "seqlen_kv": 2048,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "block_m": 128,
+    "kv_align": 64
+   }
+  },
+  {
+   "name": "phi3m_b2s3k_nc",
+   "model": "Phi-3-medium",
+   "problem": {
+    "batch": 2,
+    "heads_q": 40,
+    "heads_kv": 10,
+    "heads_v": 10,
+    "seqlen_q": 3072,
+    "seqlen_kv": 3072,
+    "head_dim_qk": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "bottom_right": 0,
+    "window_left": -1,
+    "window_right": 0,
+    "write_lse": 1
+   },
+   "knobs": {
+    "dtype": "bf16",
+    "head_dim": 128,
+    "head_dim_v": 128,
+    "causal": 0,
+    "block_m": 128,
+    "kv_align": 64
+   }
+  }
+ ],
+ "variants": {
+  "aa": {
+   "knobs": {}
+  },
+  "bm128_kva0": {
+   "knobs": {
+    "kv_align": 0
+   }
+  },
+  "bm64": {
+   "knobs": {
+    "block_m": 64
+   }
+  },
+  "bm64_kva0": {
+   "knobs": {
+    "block_m": 64,
+    "kv_align": 0
+   }
+  },
+  "bm256": {
+   "knobs": {
+    "block_m": 256
+   }
+  },
+  "bm256_kva0": {
+   "knobs": {
+    "block_m": 256,
+    "kv_align": 0
+   }
+  }
+ }
+}

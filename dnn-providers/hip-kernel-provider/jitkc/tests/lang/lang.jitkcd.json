@@ -1,0 +1,13 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "lang",
+ "std": "1",
+ "doc": "Language-feature checks: one case per knob value (tests/lang/check_lang.py)",
+ "params": [{"name": "out", "type": "ptr<f32,global>"}, {"name": "idx", "type": "ptr<i32,global>"}, {"name": "n", "type": "i32"}],
+ "knobs": [{"name": "case", "type": "enum", "default": "ok",
+            "values": ["ok", "lds_dup", "func_kernel_value", "func_ret", "func_hook", "func_inline", "sched_loop",
+                       "note_dup", "note_bad", "lds_moved_a", "lds_moved_b", "uniform", "range", "hooks", "std_import",
+                       "alias_inline", "alias_noinline", "opcap"]}],
+ "fusion": {"epilogues": [{"name": "o", "param": "out", "coords": ["i"]}]},
+ "launch": {"workgroup": ["64"], "grid": ["1"]}
+}
