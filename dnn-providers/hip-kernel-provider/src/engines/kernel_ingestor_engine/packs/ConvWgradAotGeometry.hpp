@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -942,8 +943,27 @@ inline std::optional<int64_t>
 /// catalog leaves vector_size_c unstated -- only two catalog instances do, and both are
 /// non-split-k or two-stage, so this gap is unreachable today; a follow-up pass should still
 /// port it before trusting a future catalog with more such instances.
-inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
+///
+/// ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1 refuses every single-stage split_k>1 instance (every
+/// catalog dtype is fp16 or bf16, so each reduces through the packed 16-bit atomic); the
+/// two-stage instances still split. A refusal, not a held degree, so a ranker trained with
+/// the atomic instances still orders what remains (gfx950_conv_wgrad_aot_plan's
+/// allow_16bit_atomic_split_k=False).
+inline bool atomic16BitSplitKAllowed()
 {
+    const char* value = std::getenv("ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K");
+    return value == nullptr || std::string_view(value) != "1";
+}
+
+inline bool implicitAdmits(const Problem& p,
+                           const Geometry& g,
+                           const ImplicitInstance& instance,
+                           bool allowAtomic16BitSplitK = atomic16BitSplitKAllowed())
+{
+    if(!allowAtomic16BitSplitK && instance.splitK > 1 && !instance.twoStage)
+    {
+        return false;
+    }
     const auto gm = std::max<int64_t>(1, instance.groupMerge);
     int64_t extentA = g.kpg;
     int64_t extentB = g.cpg;

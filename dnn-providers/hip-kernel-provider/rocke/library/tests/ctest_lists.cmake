@@ -48,6 +48,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_build_signatures.py"
     "tests/library/tests/test_conv_aot_grid_limits.py"
     "tests/library/tests/test_conv_wgrad_aot_probe.py"
+    "tests/library/tests/test_conv_wgrad_aot_no_16bit_atomic.py"
     "tests/library/tests/test_dgrad_stem_wmma.py"
     "tests/library/tests/test_fwd_small_wmma.py"
     "tests/library/tests/test_fwd_small_mfma.py"
