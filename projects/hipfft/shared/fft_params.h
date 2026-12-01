@@ -601,21 +601,14 @@ public:
         int rank   = 0;
         int device = 0;
 
-        bool operator==(const fft_brick& other) const
-        {
-            return this->lower == other.lower && this->upper == other.upper
-                   && this->stride == other.stride && this->rank == other.rank
-                   && this->device == other.device;
-        }
-        bool operator!=(const fft_brick& other) const
-        {
-            return !(*this == other);
-        }
+        bool operator==(const fft_brick&) const = default;
     };
 
     struct fft_field
     {
         std::vector<fft_brick> bricks;
+
+        bool operator==(const fft_field&) const = default;
 
         // Brick ordering is significant - a rank needs to pass
         // pointers to execute() in the order that the bricks were
@@ -796,11 +789,6 @@ public:
         if(nonnull && std::any_of(cb->begin(), cb->end(), [](void* p) { return p == nullptr; }))
             throw std::invalid_argument("null callback function");
     }
-
-    // simple "multi-GPU" count, meaning the library decides on the
-    // decomposition instead of it being explicit as bricks.  only
-    // has an effect if set to a number > 1.
-    size_t multiGPU = 0;
 
     // run testing load/store callbacks
     fft_callback_type       run_callbacks   = fft_callback_type_none;
@@ -1148,12 +1136,6 @@ public:
         if(scale_factor != 1.0)
             ret += "_scale";
 
-        if(multiGPU > 1)
-        {
-            ret += "_multigpu_";
-            ret += std::to_string(multiGPU);
-        }
-
         if(auto_allocate != fft_auto_allocation_default)
         {
             ret += "_autoallocation_";
@@ -1320,10 +1302,15 @@ public:
             ++pos;
         }
 
+        // legacy device count, standing for hipFFT's default layout on devices 0 to N-1
         if(pos < vals.size() && vals[pos] == "multigpu")
         {
             ++pos;
-            multiGPU = std::stoull(vals[pos++]);
+            if(!ifields.empty() || !ofields.empty())
+                throw std::runtime_error("token cannot have both fields and multigpu");
+            const size_t ndevices = std::stoull(vals[pos++]);
+            if(ndevices > 1)
+                set_legacy_multigpu_test_fields(ndevices);
         }
 
         auto_allocate = fft_auto_allocation_default; // default if unspecified
@@ -1954,11 +1941,8 @@ public:
             validate_field(ofield);
     }
 
-    virtual void validate_fields() const
-    {
-        if(multiGPU > 1)
-            throw std::runtime_error("library-decomposed multi-GPU is unsupported");
-    }
+    // backend-specific restrictions on fields; none for a backend-neutral description
+    virtual void validate_fields() const {}
 
     // Column-major getters:
     std::vector<size_t> length_cm() const
@@ -2393,20 +2377,7 @@ public:
         const auto&         iofields = io == fft_io::fft_io_in ? ifields : ofields;
         const auto          iobuffer_size
             = io == fft_io::fft_io_in ? sum(ibuffer_sizes()) : sum(obuffer_sizes());
-
-        // If this is library-decomposed multi-GPU, only the library
-        // can really say what the footprint will be.  Estimate it
-        // here by assuming the input/output size will be evenly
-        // divided across all of the devices.
-        if(multiGPU > 1)
-        {
-            // We will use the first N devices for library-decomposed
-            for(size_t device = 0; device < multiGPU; ++device)
-            {
-                sizes.at(device) += DivRoundingUp(iobuffer_size, multiGPU);
-            }
-            return sizes;
-        }
+        const auto elem_size = var_size<size_t>(precision, io == fft_io::fft_io_in ? itype : otype);
 
         int currentDevice = hipInvalidDeviceId;
         if(hipGetDevice(&currentDevice) != hipSuccess)
@@ -2425,7 +2396,8 @@ public:
             {
                 for(const auto& brick : field.bricks)
                 {
-                    sizes.at(brick.device) += compute_ptrdiff(brick.length(), brick.stride);
+                    sizes.at(brick.device)
+                        += elem_size * compute_ptrdiff(brick.length(), brick.stride);
                 }
             }
         }
@@ -2519,8 +2491,9 @@ public:
         ooffset       = params_forward.ioffset;
         auto_allocate = params_forward.auto_allocate;
 
+        ifields       = params_forward.ofields;
+        ofields       = params_forward.ifields;
         run_callbacks = params_forward.run_callbacks;
-        multiGPU      = params_forward.multiGPU;
 
         check_output_strides = params_forward.check_output_strides;
 
@@ -2728,6 +2701,27 @@ public:
             iobrick.rank   = (start_global_dev_idx + b_idx) % num_ranks;
             iobrick.device = ((start_global_dev_idx + b_idx) / num_ranks) % gpusperrank;
         }
+    }
+
+    // set the input (resp. output) field to split dimension split_dim (0 for batch) evenly
+    // into slabs, one brick per device in the given order (length, nbatch, transform type,
+    // placement, itype and otype must be set)
+    template <fft_io io>
+    void set_slab_field(size_t split_dim, const std::vector<int>& devices)
+    {
+        auto iofield_length = io == fft_io::fft_io_in ? ilength() : olength();
+        iofield_length.insert(iofield_length.begin(), nbatch);
+        if(devices.size() < 2 || iofield_length.at(split_dim) < devices.size())
+            throw std::invalid_argument("fft_params::set_slab_field needs at least two devices, "
+                                        "and no more than the length of the split dimension");
+
+        std::vector<unsigned int> brick_count_along(iofield_length.size(), 1);
+        brick_count_along[split_dim] = static_cast<unsigned int>(devices.size());
+        distribute_field<io>(static_cast<int>(devices.size()), brick_count_along);
+
+        auto& bricks = (io == fft_io::fft_io_in ? ifields : ofields).front().bricks;
+        for(size_t b_idx = 0; b_idx < bricks.size(); ++b_idx)
+            bricks[b_idx].device = devices[b_idx];
     }
 
     // Apply load operations specified by this struct to the host-side
@@ -2945,10 +2939,6 @@ public:
     // only applies to cbdata pointers.
     size_t expected_callback_count(const std::vector<fft_field>& fields) const
     {
-        // For library-decomposed multi-GPU, one entry per device
-        if(multiGPU > 1)
-            return multiGPU;
-
         // If fields are not specified, we consider the input or
         // output to have a single brick (and thus expect a single
         // callback entry)
@@ -2968,6 +2958,29 @@ public:
             }
         }
         return expected_callbacks;
+    }
+
+private:
+    // set the default Xt fields on devices 0 to ndevices - 1, as legacy "_multigpu_N" tokens used to
+    void set_legacy_multigpu_test_fields(size_t ndevices)
+    {
+        std::vector<int> devices(nbatch > 1 ? std::min(nbatch, ndevices) : ndevices);
+        std::iota(devices.begin(), devices.end(), 0);
+        // batched transforms are split along the batch dimension, with at most one device per batch
+        if(nbatch > 1)
+        {
+            set_slab_field<fft_io::fft_io_in>(0, devices);
+            set_slab_field<fft_io::fft_io_out>(0, devices);
+            return;
+        }
+
+        if(placement != fft_placement_inplace || dim() < 2)
+            throw std::invalid_argument("hipFFT has no multi-device layout for unbatched 1D or "
+                                        "out-of-place transforms");
+
+        // forward transforms go from INPLACE to INPLACE_SHUFFLED, inverse ones the other way
+        set_slab_field<fft_io::fft_io_in>(is_forward() ? 1 : 2, devices);
+        set_slab_field<fft_io::fft_io_out>(is_forward() ? 2 : 1, devices);
     }
 };
 

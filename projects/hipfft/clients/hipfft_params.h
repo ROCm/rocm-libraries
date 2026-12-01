@@ -257,10 +257,9 @@ public:
                     "hipfftGetSize failed to query required workspace (absurd estimate value "
                     "detected in output)");
             }
-            if(footprint.size() < required_worksizes.size())
-                footprint.resize(required_worksizes.size(), 0);
+            const auto workarea_devices = temp_copy.local_devices();
             for(size_t i = 0; i < required_worksizes.size(); ++i)
-                footprint[i] += required_worksizes[i];
+                footprint.at(workarea_devices.at(i)) += required_worksizes[i];
             return footprint;
         }
         catch(fft_params::work_buffer_alloc_failure& e)
@@ -496,6 +495,77 @@ public:
         return hipfftSetStream(plan, stream);
     }
 
+    // cheap check for single-process multi-device parameters (params must be validated)
+    bool is_single_process_multi_device() const
+    {
+        return mp_lib == fft_mp_lib_none && (!ifields.empty() || !ofields.empty());
+    }
+
+    // devices used by the hipFFT plan, in that order
+    // (params must be validated)
+    std::vector<int> local_devices() const
+    {
+        // single-device and multi-process transforms use the current device
+        if(!is_single_process_multi_device())
+            return {rocfft_scoped_device::current_device()};
+        std::vector<int> ret;
+        for(const auto& b : ifields.front().bricks)
+            ret.push_back(b.device);
+        return ret;
+    }
+
+    // hipfft Xt sub-format that corresponds to the input (resp. output) field of
+    // single-process multi-device params; throws if the field can't be produced by hipFFT
+    hipfftXtSubFormat xt_subformat(fft_io io) const
+    {
+        if(!is_single_process_multi_device())
+            throw std::logic_error("xt_subformat requires single-process multi-device params");
+        const auto& iofields = io == fft_io::fft_io_in ? ifields : ofields;
+        if(iofields.size() != 1)
+            throw std::runtime_error("hipFFT multi-device transforms need exactly one "
+                                     + fft_enum_to_string(io) + " field");
+
+        std::vector<hipfftXtSubFormat> candidates;
+        if(nbatch > 1)
+            candidates.push_back(placement == fft_placement_inplace
+                                     ? HIPFFT_XT_FORMAT_INPLACE
+                                     : io == fft_io::fft_io_in ? HIPFFT_XT_FORMAT_INPUT
+                                                               : HIPFFT_XT_FORMAT_OUTPUT);
+        else if(placement == fft_placement_inplace && dim() > 1)
+            candidates = {HIPFFT_XT_FORMAT_INPLACE, HIPFFT_XT_FORMAT_INPLACE_SHUFFLED};
+
+        for(const auto format : candidates)
+        {
+            // batched formats split the batch dimension (i.e., dimension 0)
+            // unbatched formats split either slowest, leading length
+            // dimension 1 (INPLACE), or second-slowest length dimension
+            // 2 (INPLACE_SHUFFLED)
+            const size_t split_dim = nbatch > 1 ? 0 : format == HIPFFT_XT_FORMAT_INPLACE ? 1 : 2;
+            try
+            {
+                fft_params expected = *this;
+                if(io == fft_io::fft_io_in)
+                {
+                    expected.set_slab_field<fft_io::fft_io_in>(split_dim, local_devices());
+                    if(expected.ifields == iofields)
+                        return format;
+                }
+                else
+                {
+                    expected.set_slab_field<fft_io::fft_io_out>(split_dim, local_devices());
+                    if(expected.ofields == iofields)
+                        return format;
+                }
+            }
+            catch(...)
+            {
+                //
+            }
+        }
+        throw std::runtime_error("no hipFFT multi-device layout matches the "
+                                 + fft_enum_to_string(io) + " field");
+    }
+
     void validate_fields() const override
     {
         validate_brick_volume();
@@ -511,14 +581,34 @@ public:
         if(mp_lib != fft_mp_lib_none && nbatch > 1)
             throw std::runtime_error("multi-process FFTs require batch-1");
 
-        // if user provided decomposition
-        if(!ifields.empty() || !ofields.empty())
+        if(mp_lib == fft_mp_lib_none)
         {
-            // then library-decomposed multi-GPU must not also be requested
-            if(multiGPU > 1)
-                throw std::runtime_error(
-                    "cannot request both library-decomposed GPU and user decomposition");
-
+            if(is_single_process_multi_device())
+            {
+                // check that fields are consistent with what hipfft can do
+                try
+                {
+                    const auto iformat = xt_subformat(fft_io::fft_io_in);
+                    const auto oformat = xt_subformat(fft_io::fft_io_out);
+                    // unbatched transforms go from INPLACE to INPLACE_SHUFFLED or the other way
+                    if(nbatch == 1
+                       && !((iformat == HIPFFT_XT_FORMAT_INPLACE
+                             && oformat == HIPFFT_XT_FORMAT_INPLACE_SHUFFLED)
+                            || (iformat == HIPFFT_XT_FORMAT_INPLACE_SHUFFLED
+                                && oformat == HIPFFT_XT_FORMAT_INPLACE)))
+                        throw std::runtime_error("hipFFT does not support this pair of "
+                                                 "multi-device input and output layouts");
+                }
+                catch(const std::runtime_error& e)
+                {
+                    throw std::runtime_error("Single-process, multi-device hipFFT cannot "
+                                             "handle/produce the required fields: "
+                                             + std::string(e.what()));
+                }
+            }
+        }
+        else if(!ifields.empty() || !ofields.empty())
+        {
             // count bricks per rank
             std::map<int, size_t> rank_ibrick_count;
             std::map<int, size_t> rank_obrick_count;
@@ -542,13 +632,8 @@ public:
 
     // Return the number of expected callback entries for supplied
     // fields.
-    static size_t expected_callback_count(const std::vector<fft_field>& fields, size_t multiGPU)
+    static size_t expected_callback_count(const std::vector<fft_field>& fields)
     {
-        // if library-decomposed multi-GPU transform is being done,
-        // then we need that many callback entries
-        if(multiGPU > 1)
-            return multiGPU;
-
         // If fields are not specified, we consider the input or
         // output to have a single brick (and thus expect a single
         // callback entry)
@@ -571,8 +656,8 @@ public:
             if(!hipfft_transform_type)
                 throw std::runtime_error("callbacks require a valid hipfftType");
 
-            auto expected_load_cb_count  = expected_callback_count(ifields, multiGPU);
-            auto expected_store_cb_count = expected_callback_count(ofields, multiGPU);
+            auto expected_load_cb_count  = expected_callback_count(ifields);
+            auto expected_store_cb_count = expected_callback_count(ofields);
             check_callback_vec(load_cb_func, expected_load_cb_count, true);
             check_callback_vec(load_cb_data, expected_load_cb_count, false);
             check_callback_vec(store_cb_func, expected_store_cb_count, true);
@@ -648,7 +733,7 @@ public:
 
         // if we're doing multi-GPU, we need to use ExecDescriptor
         // methods to execute.
-        if(multiGPU > 1)
+        if(is_single_process_multi_device())
         {
             // rotate between generic ExecDescriptor and specific
             // ExecDescriptorX2Y functions by hashing token (for
@@ -791,7 +876,7 @@ public:
                            std::vector<void*>&        pibuffer,
                            std::vector<void*>&        pobuffer) override
     {
-        if(multiGPU <= 1)
+        if(!is_single_process_multi_device())
             return;
 
         // input data is on the device - copy it back to the host so
@@ -814,18 +899,7 @@ public:
                 continue;
             }
             auto& xt_desc = (io == fft_io::fft_io_in) ? xt_input : xt_output;
-            // batched in-place are always INPLACE -> INPLACE
-            // unbatched in-place 2/3D always tolerates INPLACE -> INPLACE_SHUFFLED
-            // for forward transforms and INPLACE_SHUFFLED -> INPLACE for inverse
-            // transforms (other cases may be possible, but these are the only ones
-            // that are guaranteed to work)
-            const auto xt_desc_format
-                = placement == fft_placement_inplace
-                      ? (is_forward() || nbatch > 1 ? HIPFFT_XT_FORMAT_INPLACE
-                                                    : HIPFFT_XT_FORMAT_INPLACE_SHUFFLED)
-                      : (io == fft_io::fft_io_in ? HIPFFT_XT_FORMAT_INPUT
-                                                 : HIPFFT_XT_FORMAT_OUTPUT);
-            if(xt_desc.alloc_with_err(plan, xt_desc_format) != HIPFFT_SUCCESS)
+            if(xt_desc.alloc_with_err(plan, xt_subformat(io)) != HIPFFT_SUCCESS)
                 throw std::runtime_error("hipfftXtMalloc failed for " + fft_enum_to_string(io)
                                          + " descriptor");
         }
@@ -843,27 +917,40 @@ public:
     }
 
     // call the hipFFT APIs to gather the data back from the multiple GPUs
-    void multi_gpu_finalize(std::vector<hostbuf>& /* unused*/,
-                            std::vector<gpubuf>& obuffer,
-                            std::vector<void*>&  pobuffer) override
+    void multi_gpu_finalize(std::vector<hostbuf>& gathered_results_host,
+                            std::vector<gpubuf>&  obuffer,
+                            std::vector<void*>&   pobuffer) override
     {
-        if(multiGPU <= 1)
+        if(!is_single_process_multi_device())
             return;
-
-        // allocate a host buffer for hipFFTXtMemcpy's sake
-        hostbuf output_host;
-        output_host.alloc(obuffer.front().size());
+        if(gathered_results_host.empty())
+            throw std::invalid_argument(
+                "hipfft_params::multi_gpu_finalize: given host-residing buffer does not exist.");
+        if(otype == fft_array_type_complex_planar || otype == fft_array_type_hermitian_planar)
+            throw std::logic_error("hipfft_params::multi_gpu_finalize: planar output data "
+                                   "considered by current object.");
+        auto&      output_host  = gathered_results_host.front();
+        const auto req_min_size = obuffer_sizes()[0];
+        if(output_host.size() < req_min_size)
+        {
+            std::ostringstream excpt_info;
+            excpt_info << "hipfft_params::multi_gpu_finalize: given host-residing buffer is too "
+                          "small for gathering the multi-device transform results.\n"
+                       << "Buffer size is " << output_host.size() << ", required min size is "
+                       << req_min_size << ".";
+            throw std::invalid_argument(excpt_info.str());
+        }
 
         if(hipfftXtMemcpy(plan, output_host.data(), xt_output, HIPFFT_COPY_DEVICE_TO_HOST)
            != HIPFFT_SUCCESS)
             throw std::runtime_error("hipfftXtMemcpy failed");
 
-        // copy final result back to device for comparison
+        // also leave the result on device, in obuffer (now pointed to by pobuffer), so it can be
+        // reused as a single-device input (e.g., by a round-trip inverse)
         const auto hipret = hipMemcpy(obuffer.front().data(),
                                       output_host.data(),
-                                      obuffer.front().size(),
+                                      std::min(obuffer.front().size(), output_host.size()),
                                       hipMemcpyHostToDevice);
-
         if(hipret != hipSuccess)
             throw hip_runtime_error("finalizing hipMemcpy failed", hipret);
 
@@ -1093,18 +1180,20 @@ private:
             return HIPFFT_INTERNAL_ERROR;
         }
         // req_workarea_sizes are known and validated
-        // check if the current externally_managed_workareas can be used as is or not
-        if(externally_managed_workareas.size() < get_num_used_gpus())
-            externally_managed_workareas.resize(get_num_used_gpus());
+        // check if the current externally_managed_workareas (indexed by device) can be used as is
+        const size_t device_count = rocfft_scoped_device::device_count();
+        if(externally_managed_workareas.size() < device_count)
+            externally_managed_workareas.resize(device_count);
         std::vector<void*> workareas(get_num_used_gpus(), nullptr);
+        const auto         workarea_devices = local_devices();
         for(size_t workarea_idx = 0; workarea_idx < get_num_used_gpus(); workarea_idx++)
         {
             const auto req_size = req_workarea_sizes[workarea_idx];
-            auto&      buf      = externally_managed_workareas[workarea_idx];
+            const auto device   = workarea_devices[workarea_idx];
+            auto&      buf      = externally_managed_workareas[device];
             if(buf.size() < req_size)
             {
-                // workarea_idx == device ID (natural GPU ordering used in this struct)
-                rocfft_scoped_device dev(workarea_idx);
+                rocfft_scoped_device dev(device);
                 if(buf.alloc(req_size) != hipSuccess)
                 {
                     return HIPFFT_ALLOC_FAILED;
@@ -1137,7 +1226,7 @@ private:
         // - multi-GPU
         // - disabling auto work buffer alloc
         // - JIT callbacks
-        return scale_factor != 1.0 || multiGPU > 1 || mp_lib != fft_mp_lib_none
+        return scale_factor != 1.0 || is_single_process_multi_device() || mp_lib != fft_mp_lib_none
                || auto_allocate == fft_auto_allocation_off || run_callbacks == fft_callback_type_jit
                || vram_footprint_workspace_probe_mode;
     }
@@ -1357,19 +1446,15 @@ private:
             if(ret != HIPFFT_SUCCESS)
                 return ret;
         }
-        if(multiGPU > 1)
+        if(is_single_process_multi_device())
         {
-            const size_t deviceCount = rocfft_scoped_device::device_count();
-
-            // ensure that users request less than or equal to the total number of devices
-            if(multiGPU > deviceCount)
+            auto GPUs = local_devices();
+            if(std::any_of(GPUs.begin(), GPUs.end(), [](int device) {
+                   return device >= rocfft_scoped_device::device_count();
+               }))
                 throw std::runtime_error("not enough devices for requested multi-gpu computation!");
 
-            std::vector<int> GPUs(multiGPU);
-            // natural ordering used in this struct
-            // (NOTE: assumed elsewhere, see set_externally_managed_work_areas)
-            std::iota(GPUs.begin(), GPUs.end(), 0);
-            ret = hipfftXtSetGPUs(plan, static_cast<int>(multiGPU), GPUs.data());
+            ret = hipfftXtSetGPUs(plan, static_cast<int>(GPUs.size()), GPUs.data());
             if(ret != HIPFFT_SUCCESS)
                 return ret;
         }
@@ -1591,7 +1676,7 @@ private:
 
     size_t get_num_used_gpus() const
     {
-        return multiGPU > 1 ? multiGPU : 1;
+        return local_devices().size();
     }
 
     template <

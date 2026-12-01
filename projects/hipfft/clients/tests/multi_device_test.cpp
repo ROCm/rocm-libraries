@@ -115,8 +115,15 @@ std::vector<fft_params> param_generator_multi_gpu(const std::optional<SplitType>
                 if(p.nbatch == 1 && p.placement == fft_placement_notinplace)
                     continue;
 
-                param_multi.multiGPU
-                    = p.nbatch > 1 ? std::min(p.nbatch, gpus_per_rank) : gpus_per_rank;
+                // default Xt layouts: split batches, or go from INPLACE to INPLACE_SHUFFLED for
+                // forward transforms and the other way for inverse ones
+                std::vector<int> devices(p.nbatch > 1 ? std::min(p.nbatch, gpus_per_rank)
+                                                      : gpus_per_rank);
+                std::iota(devices.begin(), devices.end(), 0);
+                const size_t isplit = p.nbatch > 1 ? 0 : p.is_forward() ? 1 : 2;
+                const size_t osplit = p.nbatch > 1 ? 0 : p.is_forward() ? 2 : 1;
+                param_multi.set_slab_field<fft_io::fft_io_in>(isplit, devices);
+                param_multi.set_slab_field<fft_io::fft_io_out>(osplit, devices);
                 all_params.emplace_back(std::move(param_multi));
             }
             else
