@@ -352,26 +352,25 @@ namespace
     {
         struct Sizes
         {
-            const char* name;
-            int64_t     m, n, k, lda, ldb, ldc, ldd;
+            const char*     name;
+            hipblasStatus_t expected;
+            int64_t         m, n, k, lda, ldb, ldc, ldd;
         };
         constexpr int64_t s       = kSize;
-        const Sizes       cases[] = {{"control", s, s, s, s, s, s, s},
-                                     {"M", -s, s, s, s, s, s, s},
-                                     {"N", s, -s, s, s, s, s, s},
-                                     {"K", s, s, -64, s, s, s, s},
-                                     {"M and K", -s, s, -64, s, s, s, s},
-                                     {"lda", s, s, s, -1, s, s, s},
-                                     {"ldb", s, s, s, s, -1, s, s},
-                                     {"ldc", s, s, s, s, s, -1, s},
-                                     {"ldd", s, s, s, s, s, s, -1}};
+        constexpr auto    ok      = HIPBLAS_STATUS_SUCCESS;
+        constexpr auto    refused = HIPBLAS_STATUS_INVALID_VALUE;
+        const Sizes       cases[] = {{"control", ok, s, s, s, s, s, s, s},
+                                     {"negative M", refused, -s, s, s, s, s, s, s},
+                                     {"negative N", refused, s, -s, s, s, s, s, s},
+                                     {"negative K", refused, s, s, -64, s, s, s, s},
+                                     {"negative M and K", refused, -s, s, -64, s, s, s, s},
+                                     {"negative lda", refused, s, s, s, -1, s, s, s},
+                                     {"negative ldb", refused, s, s, s, s, -1, s, s},
+                                     {"negative ldc", refused, s, s, s, s, s, -1, s},
+                                     {"negative ldd", refused, s, s, s, s, s, s, -1}};
         const int64_t     stride  = s * s;
-        for(const Sizes& bad : cases)
+        for(const Sizes& sizes : cases)
         {
-            const hipblasStatus_t expected = std::string(bad.name) == "control"
-                                                 ? HIPBLAS_STATUS_SUCCESS
-                                                 : HIPBLAS_STATUS_INVALID_VALUE;
-
             hipblaslt_ext::Gemm            gemm(handle,
                                      HIPBLAS_OP_N,
                                      HIPBLAS_OP_N,
@@ -383,14 +382,14 @@ namespace
             hipblaslt_ext::GemmProblemType type = gemm.getProblemTypes();
             hipblaslt_ext::GemmEpilogue    epilogue;
             hipblaslt_ext::GemmInputs      in = inputs();
-            EXPECT_EQ(gemm.setProblem(bad.m,
-                                      bad.n,
-                                      bad.k,
+            EXPECT_EQ(gemm.setProblem(sizes.m,
+                                      sizes.n,
+                                      sizes.k,
                                       1,
-                                      bad.lda,
-                                      bad.ldb,
-                                      bad.ldc,
-                                      bad.ldd,
+                                      sizes.lda,
+                                      sizes.ldb,
+                                      sizes.ldc,
+                                      sizes.ldd,
                                       stride,
                                       stride,
                                       stride,
@@ -398,8 +397,8 @@ namespace
                                       epilogue,
                                       in,
                                       type),
-                      expected)
-                << "Gemm, negative " << bad.name;
+                      sizes.expected)
+                << "Gemm, " << sizes.name;
 
             // The bad values go in the second of two problems.
             hipblaslt_ext::GroupedGemm     grouped(handle,
@@ -411,9 +410,9 @@ namespace
                                                kType,
                                                HIPBLAS_COMPUTE_32F);
             hipblaslt_ext::GemmProblemType groupedType = grouped.getProblemTypes()[0];
-            std::vector<int64_t>           m{s, bad.m}, n{s, bad.n}, k{s, bad.k}, batch(2, 1);
-            std::vector<int64_t>           lda{s, bad.lda}, ldb{s, bad.ldb};
-            std::vector<int64_t>           ldc{s, bad.ldc}, ldd{s, bad.ldd}, strides(2, stride);
+            std::vector<int64_t>           m{s, sizes.m}, n{s, sizes.n}, k{s, sizes.k}, batch(2, 1);
+            std::vector<int64_t>           lda{s, sizes.lda}, ldb{s, sizes.ldb};
+            std::vector<int64_t>           ldc{s, sizes.ldc}, ldd{s, sizes.ldd}, strides(2, stride);
             std::vector<hipblaslt_ext::GemmEpilogue> epilogues(2);
             std::vector<hipblaslt_ext::GemmInputs>   ins(2, inputs());
             EXPECT_EQ(grouped.setProblem(m,
@@ -431,11 +430,18 @@ namespace
                                          epilogues,
                                          ins,
                                          groupedType),
-                      expected)
-                << "GroupedGemm, negative " << bad.name;
+                      sizes.expected)
+                << "GroupedGemm, " << sizes.name;
         }
 
-        // A layout carries M and N unsigned, but its leading dimension is signed.
+        // A layout carries M and N unsigned, but its leading dimension is signed. The
+        // heuristic reports no algorithms for it, as it does for sizes past 32 bits.
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              returned = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, &returned),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(returned, 0) << "control";
         hipblasLtMatrixLayout_t negative = nullptr;
         ASSERT_EQ(hipblasLtMatrixLayoutCreate(&negative, kType, kSize, kSize, -1),
                   HIPBLAS_STATUS_SUCCESS);
@@ -456,6 +462,14 @@ namespace
                           desc, &alpha, a, mats[0], b, mats[1], &beta, c, mats[2], d, mats[3]),
                       HIPBLAS_STATUS_INVALID_VALUE)
                 << "layout with a negative ld as " << "ABCD"[index];
+
+            returned = -1;
+            EXPECT_EQ(
+                hipblasLtMatmulAlgoGetHeuristic(
+                    handle, desc, mats[0], mats[1], mats[2], mats[3], pref, 1, &result, &returned),
+                HIPBLAS_STATUS_SUCCESS)
+                << "heuristic, negative ld as " << "ABCD"[index];
+            EXPECT_EQ(returned, 0) << "heuristic, negative ld as " << "ABCD"[index];
         }
     }
 
