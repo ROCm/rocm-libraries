@@ -2550,6 +2550,7 @@ def _fast_rank_plans(*, args, plans, bind, verify, stop, row, width) -> None:
         chunk=args.fast_rank_chunk,
         primer=args.fast_rank_primer,
         timing=args.timing,
+        names=lambda i: plans[i].label,
         on_probe=_on_probe,
         on_finalist=_on_finalist,
     )
@@ -2777,6 +2778,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
             continue
         torch_dt = _torch_dtype_of(torch, dtype)
         for direction in directions or (case_direction,):
+            batched_timing.set_trace_case(case_key(p, dtype, direction))
             if case_key(p, dtype, direction) in done:
                 # Counted, not printed: resuming a few thousand cases would
                 # otherwise open with a few thousand lines of nothing.

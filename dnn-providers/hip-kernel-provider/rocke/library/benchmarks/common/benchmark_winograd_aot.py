@@ -489,6 +489,13 @@ def _time_us(run, args) -> float:
     """One call of ``run`` (a whole pipeline) in microseconds, measured the
     ``--timing`` way: ``staged`` is the median of single stalled calls, as
     hipDNN times a convolution; ``block`` the average of back-to-back calls."""
+    if args.timing == "kernels":
+        from statistics import median
+
+        from rocke.runtime.kernel_timing import time_launches_kernels
+
+        samples = time_launches_kernels(run, warmup=args.warmup, iters=args.iters)
+        return median(samples) * 1e3
     if args.timing == "staged":
         from statistics import median
 

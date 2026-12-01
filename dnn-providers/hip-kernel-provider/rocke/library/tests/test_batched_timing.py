@@ -314,3 +314,49 @@ def test_an_unknown_timing_is_refused(monkeypatch):
     device.install(monkeypatch)
     with pytest.raises(ValueError, match="timing"):
         _rank(device, 1, timing="events")
+
+
+def test_timing_arg_accepts_kernels_and_keeps_staged_the_default():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    batched_timing.add_timing_arg(parser)
+    assert parser.parse_args([]).timing == "staged"
+    assert parser.parse_args(["--timing", "kernels"]).timing == "kernels"
+    assert parser.parse_args(["--timing", "block"]).timing == "block"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--timing", "events"])
+
+
+def test_kernels_timing_changes_only_how_the_finalists_are_timed(monkeypatch):
+    """--timing kernels: same probe; the finalists go through the per-kernel
+    protocol, each tagged with its case and name for a kernel trace."""
+    times = [4.0, 1.0, 3.0, 2.0]
+    device = _FakeDevice(times)
+    device.install(monkeypatch)
+    seen = []
+
+    def _kernels(runs, *, warmup, iters, stream=0, names=None):
+        seen.append((len(runs), warmup, iters, list(names)))
+        return [times[run()] - 0.25 for run in runs]
+
+    def _staged(*_args, **_kwargs):
+        raise AssertionError("kernels timing went through the staged path")
+
+    monkeypatch.setattr(batched_timing, "time_batch_kernels", _kernels)
+    monkeypatch.setattr(batched_timing, "time_batch_staged", _staged)
+
+    ranked = _rank(
+        device, len(times), finalists=2, timing="kernels", names=lambda i: f"k{i}"
+    )
+
+    assert device.measured == 0
+    assert seen == [(2, 3, 10, ["k1", "k3"])]
+    assert {r.index: r.ms for r in ranked if r.is_finalist} == {1: 0.75, 3: 1.75}
+
+
+def test_trace_tags_carry_the_case_key(monkeypatch):
+    monkeypatch.setattr(batched_timing, "_TRACE_CASE", None)
+    assert batched_timing.trace_tag(None) is None
+    batched_timing.set_trace_case("wgrad/fp32/C=8")
+    assert batched_timing.trace_tag("kern") == "wgrad/fp32/C=8|kern"

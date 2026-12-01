@@ -81,6 +81,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_library_layering.py"
     "tests/library/tests/test_aot_launch_zeroing.py"
     "tests/library/tests/test_batched_timing.py"
+    "tests/library/tests/test_kernel_trace_times.py"
     "tests/library/tests/test_conv_fill.py"
     "tests/library/tests/test_capability_keys.py"
     "tests/library/tests/test_module_cache.py"

@@ -4986,6 +4986,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
         case_direction = case[2] if len(case) > 2 else args.direction
 
         for direction in directions or (case_direction,):
+            batched_timing.set_trace_case(case_key(problem, case_dtype, direction))
             if case_key(problem, case_dtype, direction) in done:
                 # Counted, not printed: resuming a few thousand cases would
                 # otherwise open with a few thousand lines of nothing.
@@ -5740,6 +5741,7 @@ def _fast_rank_candidates(
         chunk=args.fast_rank_chunk,
         primer=args.fast_rank_primer,
         timing=args.timing,
+        names=lambda i: labels[i],
         on_probe=on_probe,
         on_finalist=on_finalist,
         on_drop=on_drop,
