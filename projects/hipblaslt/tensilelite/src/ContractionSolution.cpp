@@ -7838,9 +7838,7 @@ namespace TensileLite
             //   - parallel reduction is passed Flags == nullptr, and the kernel
             //     branches on that to skip the flag protocol
             //   - a dynamic launch that keeps every tile whole (SKTiles == 0)
-            //     publishes no partials, so it reads only the queue counters;
-            //     a workgroup past the resident count finds its queue empty
-            //     and exits
+            //     publishes no partials, so it reads only the queue counters
             //   - tiles % grid == 0 spreads the tiles evenly over the
             //     workgroups, so no partial tiles exist to fix up. It is what
             //     excludes every data-parallel path: they all arrive at grid ==
