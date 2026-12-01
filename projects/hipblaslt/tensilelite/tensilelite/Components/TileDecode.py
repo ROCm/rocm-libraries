@@ -46,8 +46,10 @@ def udiv32(q, r, n, d, vTmp, sTmp, comment=""):
     module.add(VMovB32(dst=v1, src=RCP_SCALE, comment="2^32 - 512"))
     module.add(VMulF32(dst=v0, src0=v1, src1=v0, comment=tag + "2^32/d estimate"))
     module.add(VCvtF32toU32(dst=v0, src=v0, comment=tag + "z = u32(2^32/d)"))
-    module.add(VReadfirstlaneB32(dst=r, src=v0, comment=tag + "z"))
+    # gfx942 and gfx950 need one wait state between a VALU write and a
+    # v_readfirstlane of that VGPR; the independent -d supplies it.
     module.add(SSubU32(dst=q, src0=0, src1=d, comment=tag + "-d"))
+    module.add(VReadfirstlaneB32(dst=r, src=v0, comment=tag + "z"))
     module.add(SMulI32(dst=q, src0=q, src1=r, comment=tag + "-d*z"))
     module.add(SMulHIU32(dst=q, src0=r, src1=q, comment=tag + "mulhi(z, -d*z)"))
     module.add(SAddU32(dst=r, src0=r, src1=q, comment=tag + "z += mulhi(z, -d*z)"))

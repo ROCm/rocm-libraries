@@ -86,7 +86,7 @@ def test_udiv32_emits_the_modelled_sequence():
     lines = _ops(udiv32("WorkGroup2", 12, 10, 11, 40, 13))
     assert [line.split()[0] for line in lines] == [
         "v_cvt_f32_u32", "v_rcp_iflag_f32", "v_mov_b32", "v_mul_f32", "v_cvt_u32_f32",
-        "v_readfirstlane_b32", "s_sub_u32", "s_mul_i32", "s_mul_hi_u32", "s_add_u32",
+        "s_sub_u32", "v_readfirstlane_b32", "s_mul_i32", "s_mul_hi_u32", "s_add_u32",
         "s_mul_hi_u32", "s_mul_i32", "s_sub_u32"] + ["s_sub_u32", "s_cselect_b32", "s_subb_u32"] * 2
     _assert_exec_free(lines)
     assert lines[2] == "v_mov_b32 v41, 0x4f7ffffe"
