@@ -54,6 +54,7 @@ from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
+from ..SolutionStructs.Problem import bespokeNarrowing
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
 # fused-A2A methods (from .Signature) to avoid a circular import at module load time
 # (Component.py does `from .Components import *`, which re-enters this module).
@@ -934,10 +935,11 @@ class GlobalWriteBatchWriter:
                                "" if idx == len(self.batchElements) -1 else "; ")
                                for idx, element in enumerate(self.batchElements)])
     # Populate ss.elementAddr before the CLS preamble.
+    alignFirstSumIdx = self._alignFirstSumIdxForPackedAlpha()
     if self.kernel["_GlobalAccumulation"] != "MultipleBufferSingleKernel":
-      self.ss.setupStoreElementsForBatch(self.kernel, self.gwvw, self.batchElements, self.batchElementSgprs, isOptNLL=False, factorDim=self.factorDim)
+      self.ss.setupStoreElementsForBatch(self.kernel, self.gwvw, self.batchElements, self.batchElementSgprs, isOptNLL=False, factorDim=self.factorDim, alignFirstSumIdx=alignFirstSumIdx)
     else:
-      self.ss.setupStoreElementsForBatch(self.kernel, self.gwvw, self.batchElements, self.batchElementSgprs, isOptNLL=True, factorDim=self.factorDim)
+      self.ss.setupStoreElementsForBatch(self.kernel, self.gwvw, self.batchElements, self.batchElementSgprs, isOptNLL=True, factorDim=self.factorDim, alignFirstSumIdx=alignFirstSumIdx)
 
     self.localLoadsBiasIssued = 0
     self.storesIssued    = 0
@@ -4280,6 +4282,15 @@ class GlobalWriteBatchWriter:
     # prior batch's store source registers while that store is still draining
     # (e.g. fp8 + GroupLoadStore), and this spreads the VALU out instead.
     return self.kernel["InterleaveAlpha"] == 2
+
+  def _alignFirstSumIdxForPackedAlpha(self):
+    # Bespoke kernels only: the alpha multiply pairs elements as v_pk_mul_f32 only
+    # from an even register, so start each batch's store data on an even VGPR.
+    computeType = self.kernel["ProblemType"]["ComputeDataType"]
+    return bespokeNarrowing(self.kernel) and self.applyAlpha and self.codeMulAlpha is None \
+      and self.kernel["InterleaveAlpha"] != 1 and self.kernel["_GlobalAccumulation"] != 'MultipleBuffer' \
+      and len(self.batchElements) > 1 \
+      and (computeType.isSingle() or (computeType.isHalf() and self.kernel["ProblemType"]["HighPrecisionAccumulate"]))
 
   def _applyAlpha(self, kernel, gwvw, elementSumIdx, elementIdx, tmpS01, usePK=False):
     module = Module("applyAlpha")

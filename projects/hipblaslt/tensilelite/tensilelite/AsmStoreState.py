@@ -811,7 +811,7 @@ class StoreState:
         # reset flag
         self.isReset = False
 
-    def setupStoreElementsForBatch(self, kernel, gwvw, batchElements, batchElementSgprs, isOptNLL, factorDim, isWorkspace=False, elementStartIdx=0):
+    def setupStoreElementsForBatch(self, kernel, gwvw, batchElements, batchElementSgprs, isOptNLL, factorDim, isWorkspace=False, elementStartIdx=0, alignFirstSumIdx=False):
 
         self.elementAddr              = []
         self.elementDataE             = []
@@ -840,6 +840,7 @@ class StoreState:
         lastData = 0
 
         isSingleKernel = ((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel") or (isPersistent(kernel) and not isWorkspace)
+        heldVgpr = None
 
         for elementIdx in range(0, len(batchElements)):
             # Create the AddrCalc for each memory load/store
@@ -880,10 +881,18 @@ class StoreState:
                     alignment = self.cfg.numVgprPerValuC * self.cfg.gwvw
                     #print(self.cfg.numVgprPerValuC, self.cfg.gwvw)
                     #exit(1)
-                    sumIdx    = kw.vgprPool.checkOutAligned(self.cfg.numVgprPerValuC*self.cfg.gwvw, alignment, "vgprValuC") // self.cfg.numVgprPerValuC
+                    sumIdx    = kw.vgprPool.checkOutAligned(self.cfg.numVgprPerValuC*self.cfg.gwvw, alignment, "vgprValuC")
+                    if alignFirstSumIdx and elementIdx == 0 and sumIdx % 2:
+                        # Hold the odd VGPR while the batch is allocated so that its
+                        # data starts even and stays contiguous for v_pk_mul_f32.
+                        heldVgpr = sumIdx
+                        sumIdx = kw.vgprPool.checkOutAligned(self.cfg.numVgprPerValuC*self.cfg.gwvw, 2, "vgprValuC")
+                    sumIdx    = sumIdx // self.cfg.numVgprPerValuC
                 else:
                     sumIdx = kw.states.c.startVgprValu + vc0 + d0*kernel["VectorWidthA"] + vc1*kernel["ThreadTile0"] + d1*kernel["VectorWidthA"]*kernel["ThreadTile0"]
             self.elementSumIdx.append(sumIdx) # sumIdx is an element idx, need to div/2 for half
+        if heldVgpr is not None:
+            kw.vgprPool.checkIn(heldVgpr)
 
         for elementIdx in range(0, len(batchElements)):
             # Create the AddrCalc for each memory load/store
