@@ -210,7 +210,14 @@ def run_dsa_topk_manifest_problem(
     # compaction each stream the score row.
     flop = 0.0
     n_passes = 32 // bits
-    bytes_xfer = float(scores.nbytes * (n_passes + 1) + topk_idx.nbytes)
+    # Only the causally valid prefix of each row is ever read, so charging the
+    # full matrix would overstate the traffic by the masked fraction. At a small
+    # q_pos_base that fraction is nearly everything, and the derived bandwidth
+    # came out above what the hardware can physically deliver.
+    valid_elems = int(
+        np.minimum(Sk, q_pos_base + np.arange(Q, dtype=np.int64) + 1).clip(0).sum()
+    )
+    bytes_xfer = float(valid_elems * scores.itemsize * (n_passes + 1) + topk_idx.nbytes)
 
     def make_args(rt: Runtime):
         s_dev = rt.alloc(nbytes(scores))

@@ -30,7 +30,7 @@ Each config is timed ``--reps`` times and the median plus min-max spread is
 reported. The specs timed are exactly what ``dispatch_dsa_topk`` ships, not a
 hand-built spec.
 
-Run (needs a gfx942 or gfx950 device)::
+Run (needs a gfx942 or gfx950 device; ``--arch`` defaults to that device)::
 
     PYTHONPATH=library:platform/python \\
       python library/benchmarks/common/dsa/benchmark_topk.py
@@ -132,7 +132,10 @@ def main(argv: list[str] | None = None) -> int:
         "passes over 16 bins. Pass count drives the score-row traffic",
     )
     ap.add_argument("--block-size", type=int, default=256)
-    ap.add_argument("--arch", default="gfx942", choices=["gfx942", "gfx950"])
+    # Default to the device the bench is running on. A hardcoded default
+    # compiles a code object for the wrong target and the launch fails with
+    # "no kernel image is available", which reads like a kernel bug.
+    ap.add_argument("--arch", default=None, choices=["gfx942", "gfx950"])
     ap.add_argument(
         "--q-pos-base",
         type=int,
@@ -165,11 +168,20 @@ def main(argv: list[str] | None = None) -> int:
         "reported so a single noisy mean cannot mislead",
     )
     ns = ap.parse_args(argv)
+    if ns.arch is None:
+        from rocke.runtime.hip_module import get_device_arch
+
+        ns.arch = get_device_arch(0)
+        if ns.arch is None:
+            ap.error("no HIP device found; pass --arch gfx942 or --arch gfx950")
 
     print(
         f"# dsa top-k sweep ({ns.arch}), seqlen_q={ns.seqlen_q}, "
         f"block_size={ns.block_size}, ties={int(ns.ties)}, reps={ns.reps}"
     )
+    # GB/s counts the traffic each config actually issues, which grows with the
+    # pass count, so it is comparable down a column and not across bits values.
+    # Compare bits settings on med_ms.
     print("# bits  seqlen_k  k      passes  med_ms     spread_ms  GB/s      verify")
     for bits in _ints(ns.bits_per_pass):
         for k in _ints(ns.k):
