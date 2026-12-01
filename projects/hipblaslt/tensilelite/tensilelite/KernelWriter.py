@@ -8108,6 +8108,24 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       ripo.removeDupAssign = False
     if self.states.archCaps["HasSchedMode"]:
       ripo.insertDelayAlu = True
+      # logical-IR migration: delay-alu insertion is owned by StinkyTofu's lowering
+      # layer. Whenever the StinkyTofu backend scheduler runs, it strips every
+      # delay_alu before scheduling (RemoveDelayAluPass) and re-inserts them after
+      # (InsertDelayAluPass, Gfx1250Backend), so this rocisa in-path insertDelayAlu
+      # is redundant on that path (proven byte-identical by an A/B strip experiment).
+      # Skip it there so the logical-IR path does not depend on the rocisa frontend
+      # for delay-alu; a pure logical-IR frontend gets delay-alu from lowering alone.
+      # Keep it where StinkyTofu does NOT re-insert and it is still load-bearing:
+      # subtile (pure rocisa, never calls toStinkyTofuModule), non-StinkyTofu archs,
+      # OptLevel 0 (backend runs no scheduler -> no strip/re-insert), and rejected
+      # kernels (not converted). overflowedResources is finalized by applyOverflowVerdict above.
+      stinkyOptLevel = kernel.get("_StinkyTofuOptLevel")
+      stinkyReinsertsDelayAlu = (not kernel["UseSubtileImpl"]
+                                 and self.states.overflowedResources == 0
+                                 and stinkyOptLevel not in (None, 0)
+                                 and rocisa.isSupportedByStinkyTofu(self.states.version))
+      if stinkyReinsertsDelayAlu:
+        ripo.insertDelayAlu = False
 
     passResult = rocIsaPass(moduleKernelBody, ripo)
     kernel["MathClocksUnrolledLoop"] = passResult.cycles
