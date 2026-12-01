@@ -336,6 +336,24 @@ def run_evaluator(
         raise ValueError(f"invalid {EVALUATOR_NAME} response: {error}") from error
 
 
+# Below the evaluator's 256 MiB stdin bound (UhdFeatures.cpp readRequest), with margin.
+MAX_REQUEST_BYTES = 192 * 1024 * 1024
+
+
+def _row_batches(rows: list, budget: int) -> list[list]:
+    """`rows` split in order so each batch serializes within `budget` bytes (one row may not)."""
+    batches, batch, size = [], [], 0
+    for row in rows:
+        row_bytes = len(json.dumps(row, ensure_ascii=False, allow_nan=False).encode()) + 2
+        if batch and size + row_bytes > budget:
+            batches.append(batch)
+            batch, size = [], 0
+        batch.append(row)
+        size += row_bytes
+    batches.append(batch)
+    return batches
+
+
 def _run_feature_evaluator(
     signature: list,
     categorical_encoding: dict | None,
@@ -345,14 +363,28 @@ def _run_feature_evaluator(
     """Features and digest of `signature` over `rows`, from FeatureExtractor, which owns both.
 
     Entries are parsed first only for a readable error; the evaluator does the hashing.
+    Rows are sent in batches that fit the evaluator's request bound; every batch must
+    report the same digest and revision, which depend on the signature alone.
     """
     parsed = [parse_signature_entry(entry) for entry in signature]
-    request = {
-        "signature": parsed,
-        "categorical_encoding": categorical_encoding or {},
-        "rows": rows,
-    }
-    response = run_evaluator(request, executable)
+    header = {"signature": parsed, "categorical_encoding": categorical_encoding or {}}
+    budget = MAX_REQUEST_BYTES - len(json.dumps(header, ensure_ascii=False).encode()) - 64
+    digest, values, revision = None, [], None
+    for batch in _row_batches(rows, budget):
+        batch_digest, batch_values, batch_revision = _evaluate_batch(
+            header, parsed, batch, executable
+        )
+        if digest is not None and (batch_digest, batch_revision) != (digest, revision):
+            raise ValueError(f"invalid {EVALUATOR_NAME} response: batches disagree on digest")
+        digest, revision = batch_digest, batch_revision
+        values.extend(batch_values)
+    return digest, values, revision
+
+
+def _evaluate_batch(
+    header: dict, parsed: list, rows: list, executable: str | Path | None
+) -> tuple[str, list[list[float]], int]:
+    response = run_evaluator({**header, "rows": rows}, executable)
     try:
         digest, values = response["features_hash"], response["values"]
         # An evaluator that omits it predates the field: revision 1 by definition.
