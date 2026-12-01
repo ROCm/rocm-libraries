@@ -7635,8 +7635,10 @@ class TestResolveStream(unittest.TestCase):
 
 
 class TestTorchDtypeAndDeviceTensor(unittest.TestCase):
-    """``torch_interop.torch_dtype`` / ``device_tensor``: the torch glue a
-    library binding uses instead of importing torch itself."""
+    """``torch_interop.torch_dtype`` / ``torch_dtype_of`` / ``device_tensor``:
+    the torch glue a library binding uses instead of importing torch itself.
+    A stand-in torch module checks what the glue asks of torch, so these run
+    where torch is not installed, as in CI."""
 
     def test_torch_dtype_resolves_by_name(self):
         import sys
@@ -7651,6 +7653,23 @@ class TestTorchDtypeAndDeviceTensor(unittest.TestCase):
             self.assertEqual(torch_dtype("float16"), "f16")
             with self.assertRaisesRegex(ValueError, "no dtype 'int31'"):
                 torch_dtype("int31")
+
+    def test_torch_dtype_of_maps_a_rocke_element_type(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from rocke.runtime.torch_interop import torch_dtype_of
+
+        fake = SimpleNamespace(float16="f16", bfloat16="bf16_t", int32="i32")
+        with mock.patch.dict(sys.modules, {"torch": fake}):
+            self.assertEqual(torch_dtype_of("fp16"), "f16")
+            self.assertEqual(torch_dtype_of("bf16"), "bf16_t")
+            self.assertEqual(torch_dtype_of("i32"), "i32")
+            with self.assertRaisesRegex(
+                ValueError, "torch dtype failed - element type='fp7', expected one of"
+            ):
+                torch_dtype_of("fp7")
 
     def test_device_tensor_passes_values_dtype_and_device(self):
         import sys
