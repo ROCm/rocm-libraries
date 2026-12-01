@@ -93,8 +93,8 @@ constexpr float Dcy = 0.25f;
 
 Inputs ReferenceGradients(miopenRNNMode_t mode, int gates, Inputs p, double scale)
 {
-    const auto loss = [&] {
-        const auto out = Reference(mode, gates, p);
+    const auto loss = [&](const Inputs& values) {
+        const auto out = Reference(mode, gates, values);
         double value   = out.h * Dhy + (mode == miopenLSTM ? out.c * Dcy : 0);
         for(int t = 0; t < Steps; ++t)
             value += out.y[t] * Dy[t];
@@ -112,9 +112,9 @@ Inputs ReferenceGradients(miopenRNNMode_t mode, int gates, Inputs p, double scal
             (i >= Variables && i < static_cast<std::size_t>(Variables + gates) ? scale : 1);
         const auto original = p[i];
         p[i]                = original + eps;
-        const auto upper    = loss();
+        const auto upper    = loss(p);
         p[i]                = original - eps;
-        grad[i]             = (upper - loss()) / (2 * eps);
+        grad[i]             = (upper - loss(p)) / (2 * eps);
         p[i]                = original;
     }
     return grad;
@@ -558,6 +558,8 @@ void Run(miopenHandle_t handle, miopenRNNMode_t mode, bool sequence, miopenDataT
     }
 }
 
+} // namespace
+
 using GPU_RNNPublicApi_BFP16 = ::testing::TestWithParam<std::tuple<miopenRNNMode_t, bool>>;
 
 TEST_P(GPU_RNNPublicApi_BFP16, AllPasses)
@@ -964,5 +966,3 @@ INSTANTIATE_TEST_SUITE_P(Quick, CPU_RNNPublicErrors_NONE, ::testing::Bool());
 
 #undef HIP_OK
 #undef RNN_OK
-
-} // namespace
