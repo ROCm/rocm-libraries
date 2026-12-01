@@ -1079,7 +1079,12 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
         imp_fail(im, "scf.if_else needs exactly two regions (then, else)");
         return;
     }
-    const int n_res = results && results->kind == J_ARR ? results->arr_len : 0;
+    if(results && results->kind != J_ARR)
+    {
+        imp_fail(im, "scf.if_else results not an array");
+        return;
+    }
+    const int n_res = results ? results->arr_len : 0;
     const rocke_type_t** rtypes = NULL;
     if(n_res > 0)
     {

@@ -517,8 +517,9 @@ class TestIfElseReplay(unittest.TestCase):
                     os.environ[k] = v
 
     def test_engine_refuses_if_else_results_without_names(self):
-        """Both C readers refuse an if/else result they cannot bind: a recipe
-        result without its bind, and an IR JSON result without its id."""
+        """Both C readers refuse if/else results they cannot read: a result
+        without its bind (recipe) or id (IR JSON), and results that are not a
+        list."""
         import copy
         import json
         import os
@@ -545,6 +546,14 @@ class TestIfElseReplay(unittest.TestCase):
                     self.assertIn(
                         "scf_if_else result 0 has no bind", str(replayed.exception)
                     )
+                    instr["results"] = {}
+                    with self.assertRaises(RuntimeError) as replayed:
+                        online.recipe_cbor_to_llvm(
+                            recipe_bundle.cbor_encode(recipe), arch=arch
+                        )
+                    self.assertIn(
+                        "scf_if_else results not an array", str(replayed.exception)
+                    )
                 with self.subTest(path="ir_json", arch=arch):
                     exported = json.loads(ir_export.export_kernel_ir_json(rb.kernel))
                     (op,) = [
@@ -557,6 +566,12 @@ class TestIfElseReplay(unittest.TestCase):
                         online.ir_json_to_llvm(json.dumps(exported), arch=arch)
                     self.assertIn(
                         "scf.if_else result 0 has no id", str(imported.exception)
+                    )
+                    op["results"] = {}
+                    with self.assertRaises(RuntimeError) as imported:
+                        online.ir_json_to_llvm(json.dumps(exported), arch=arch)
+                    self.assertIn(
+                        "scf.if_else results not an array", str(imported.exception)
                     )
         finally:
             if saved is None:
