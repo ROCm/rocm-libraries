@@ -263,6 +263,107 @@ namespace
     }                                                           \
     CATCH_AND_HANDLE_ERROR(RETURN_STATUS)
 
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
+    /****************************************************************************
+     * Owns the hipBLASLt matmul and matrix layout descriptors of a pointer-array *
+     * batched problem. They are built the same way as in                         *
+     * runContractionProblemHipBlasLT so that support queries see the same        *
+     * problem that execution does. create() throws rocblas_status on failure.    *
+     ****************************************************************************/
+    template <typename Ti, typename To, typename Tc>
+    class HipBlasLTPointerArrayDescriptors
+    {
+    public:
+        hipblasLtMatrixLayout_t matA{}, matB{}, matC{}, matD{};
+        hipblasLtMatmulDesc_t   matmulDesc{};
+
+        HipBlasLTPointerArrayDescriptors()                                        = default;
+        HipBlasLTPointerArrayDescriptors(const HipBlasLTPointerArrayDescriptors&) = delete;
+        HipBlasLTPointerArrayDescriptors& operator=(const HipBlasLTPointerArrayDescriptors&)
+            = delete;
+
+        ~HipBlasLTPointerArrayDescriptors()
+        {
+            // destroy status is ignored, nothing useful can be done with it here
+            if(matmulDesc)
+                hipblasLtMatmulDescDestroy(matmulDesc);
+            if(matD)
+                hipblasLtMatrixLayoutDestroy(matD);
+            if(matC)
+                hipblasLtMatrixLayoutDestroy(matC);
+            if(matB)
+                hipblasLtMatrixLayoutDestroy(matB);
+            if(matA)
+                hipblasLtMatrixLayoutDestroy(matA);
+        }
+
+        void create(const RocblasContractionProblem<Ti, To, Tc>& prob)
+        {
+            const int batchMode  = 1; // HIPBLASLT_BATCH_MODE_POINTER_ARRAY
+            const int batchCount = prob.batch_count > 0 ? prob.batch_count : 1;
+
+            auto create_layout = [&](hipblasLtMatrixLayout_t& layout,
+                                     hipDataType              type,
+                                     int64_t                  rows,
+                                     int64_t                  cols,
+                                     int64_t                  ld,
+                                     rocblas_stride           offset) {
+                THROW_IF_HIPBLASLT_ERROR(
+                    hipblasLtMatrixLayoutCreate(&layout, type, rows, cols, ld));
+                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
+                    layout, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batchCount, sizeof(int)));
+                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
+                    layout, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &batchMode, sizeof(int)));
+                if(offset != 0)
+                {
+                    const int64_t offset64 = static_cast<int64_t>(offset);
+                    THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
+                        layout, HIPBLASLT_MATRIX_LAYOUT_OFFSET, &offset64, sizeof(offset64)));
+                }
+            };
+
+            const bool a_none = prob.trans_a == rocblas_operation_none;
+            const bool b_none = prob.trans_b == rocblas_operation_none;
+
+            create_layout(matA,
+                          hipblaslt_datatype<Ti>,
+                          a_none ? prob.m : prob.k,
+                          a_none ? prob.k : prob.m,
+                          prob.col_stride_a,
+                          prob.buffer_offset_a);
+            create_layout(matB,
+                          hipblaslt_datatype<Ti>,
+                          b_none ? prob.k : prob.n,
+                          b_none ? prob.n : prob.k,
+                          prob.col_stride_b,
+                          prob.buffer_offset_b);
+            create_layout(matC,
+                          hipblaslt_datatype<To>,
+                          prob.m,
+                          prob.n,
+                          prob.col_stride_c,
+                          prob.buffer_offset_c);
+            create_layout(matD,
+                          hipblaslt_datatype<To>,
+                          prob.m,
+                          prob.n,
+                          prob.col_stride_d,
+                          prob.buffer_offset_d);
+
+            const hipblasOperation_t transA = (hipblasOperation_t)prob.trans_a;
+            const hipblasOperation_t transB = (hipblasOperation_t)prob.trans_b;
+            THROW_IF_HIPBLASLT_ERROR(
+                hipblasLtMatmulDescCreate(&matmulDesc,
+                                          hipblaslt_compute_type_for<Ti, Tc>(prob.handle),
+                                          hipblaslt_scaletype<Ti>));
+            THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t)));
+            THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t)));
+        }
+    };
+#endif // ROCBLAS_HIPBLASLT_BATCHED_ENABLED
+
     /****************************************************************
      * Construct a HipBlasLT GEMM from a RocblasContractionProblem *
      ****************************************************************/
@@ -1103,24 +1204,74 @@ rocblas_status getAllSolutionsHipBlasLT(const RocblasContractionProblem<Ti, To, 
 
         std::shared_ptr<hipblaslt_ext::GemmInstance> gemm;
 
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
+        // getAllAlgos returns regular GEMM algorithms, which a GroupedGemm instance rejects.
+        // Pointer-array problems are therefore checked against pointer-array batch-mode
+        // descriptors, as the execution path builds them, instead of a grouped problem.
+        std::unique_ptr<HipBlasLTPointerArrayDescriptors<Ti, To, Tc>> pointer_array_descriptors;
+#endif
+
         if(prob.strided_batch)
         {
             gemm = std::make_shared<hipblaslt_ext::GemmInstance>(ConstructHipBlasLTGemm(prob));
         }
         else
         {
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
+            try
+            {
+                auto descriptors = std::make_unique<HipBlasLTPointerArrayDescriptors<Ti, To, Tc>>();
+                descriptors->create(prob);
+                pointer_array_descriptors = std::move(descriptors);
+            }
+            catch(rocblas_status& e)
+            {
+                // no usable descriptors, so no hipBLASLt solution can be verified
+                rocblas_internal_ostream msg;
+                print_if_verbose(msg << "rocBLAS warning: hipBLASLt descriptor creation failed: "
+                                     << rocblas_status_to_string(e));
+            }
+#else
             gemm = std::make_shared<hipblaslt_ext::GemmInstance>(
                 ConstructHipBlasLTGroupedGemm(prob));
+#endif
         }
+
+        size_t tmpWorkspaceSize;
+        auto   is_supported = [&](hipblasLtMatmulHeuristicResult_t& result) {
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
+            if(pointer_array_descriptors)
+            {
+                auto&                            d         = *pointer_array_descriptors;
+                hipblasLtMatmulHeuristicResult_t candidate = result;
+                int                              count     = 0;
+                return hipblaslt_ext::isSolutionSupported(&candidate,
+                                                          handle,
+                                                          d.matmulDesc,
+                                                          prob.alpha,
+                                                          d.matA,
+                                                          d.matB,
+                                                          prob.beta,
+                                                          d.matC,
+                                                          d.matD,
+                                                          &tmpWorkspaceSize,
+                                                          &count)
+                           == HIPBLAS_STATUS_SUCCESS
+                       && count > 0;
+            }
+#endif
+            return gemm
+                   && gemm->isAlgoSupported(result.algo, tmpWorkspaceSize)
+                          == HIPBLAS_STATUS_SUCCESS;
+        };
 
         size_t retSize   = heuristicResults.size();
         size_t iter_size = list_array == nullptr ? retSize : *list_size;
 
-        auto   it = heuristicResults.begin();
-        size_t tmpWorkspaceSize;
+        auto it = heuristicResults.begin();
         while(added_sols < iter_size && it != heuristicResults.end())
         {
-            if(gemm->isAlgoSupported(it->algo, tmpWorkspaceSize) == HIPBLAS_STATUS_SUCCESS)
+            if(is_supported(*it))
             {
                 if(list_array != nullptr)
                 {
