@@ -57,6 +57,7 @@ Expression
   (-1 -> 1, length -> length - 2) when reflectPadding, otherwise 0.
 
 Notes
+  - power is 1 or 2; rppt_spectrogram rejects anything else.
   - window is the caller's windowFunction, or when that is null the periodic
     Hann window 0.5 * (1 - cos(2 pi (j + 0.5) / windowLength)).
   - nfft = 0 means nfft = windowLength. When nfft > windowLength the frame is
@@ -130,7 +131,7 @@ inline void spectrogram_reference(const Rpp32f* src, const RpptDesc& srcDesc, Rp
                     im -= frame[j] * sinTable[m];
                 }
                 const double powerValue = re * re + im * im;
-                const double out = a.power == 2 ? powerValue : std::sqrt(powerValue);
+                const double out = a.power == 1 ? std::sqrt(powerValue) : powerValue;
                 const std::size_t idx = freqRows ? audio_plane_index(dstDesc, n, k, w)
                                                  : audio_plane_index(dstDesc, n, w, k);
                 dst[idx] = static_cast<Rpp32f>(out);
