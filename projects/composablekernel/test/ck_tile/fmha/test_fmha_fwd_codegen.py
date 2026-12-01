@@ -2966,7 +2966,7 @@ int main() {
 
     def test_persistent_dispatch(self):
         # qr_tdm_pingpong's persistent option: d64 group mode, one query tile a batch, up to
-        # 512 keys a batch on average (the 32-key tile up to 32), no logical length pointers
+        # 960 keys a batch on average (the 32-key tile up to 32), no logical length pointers
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
             "fmha_fwd_d64_bf16_group_*_nlogits_nbias_nmask_nlse_ndropout_nskip_*_nsink*",
@@ -2986,7 +2986,7 @@ int main() {
             (1, ids[32]),
             (32, ids[32]),
             (33, ids[64]),
-            (512, ids[64]),
+            (960, ids[64]),
         ):
             with self.subTest(keys=keys):
                 self.assertEqual(
@@ -2994,7 +2994,7 @@ int main() {
                 )
         plain = set(ids.values())
         for changes in (
-            dict(seqlen_k=513 * 1152),  # past 512 keys a batch
+            dict(seqlen_k=961 * 1152),  # past 960 keys a batch
             dict(seqlen_k=200 * 1152, seqlen_q=129),  # two query tiles a batch
             dict(seqlen_k=200 * 1152, has_sk_ptr=1),  # logical key lengths
         ):
