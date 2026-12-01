@@ -215,6 +215,49 @@
           1024
         ]
       }
+    },
+    {
+      "name": "llama3_405b",
+      "note": "one normalization per block; decode is seq_len 1",
+      "values": {
+        "batch": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "seq_len": [
+          1,
+          512,
+          2048,
+          8192
+        ],
+        "hidden_dim": [
+          16384
+        ]
+      }
+    },
+    {
+      "name": "qwen2_72b",
+      "note": "one normalization per block; decode is seq_len 1",
+      "values": {
+        "batch": [
+          1,
+          4,
+          8,
+          16,
+          32
+        ],
+        "seq_len": [
+          1,
+          512,
+          2048,
+          8192
+        ],
+        "hidden_dim": [
+          8192
+        ]
+      }
     }
   ],
   "neighbourhood": {
