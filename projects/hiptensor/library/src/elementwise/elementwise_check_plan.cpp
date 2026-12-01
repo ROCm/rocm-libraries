@@ -42,7 +42,8 @@ namespace
     // Returns HIPTENSOR_STATUS_NOT_INITIALIZED, logging the first one, if any of the named
     // objects is null.
     hiptensorStatus_t
-        checkNotNull(std::initializer_list<std::pair<void const*, char const*>> objects)
+        checkNotNull(char const*                                                apiFuncName,
+                     std::initializer_list<std::pair<void const*, char const*>> objects)
     {
         for(auto const& [object, name] : objects)
         {
@@ -54,7 +55,7 @@ namespace
                          "Initialization Error : %s = nullptr (%s)",
                          name,
                          hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_INITIALIZED));
-                hiptensor::Logger::instance()->logError("hiptensorCreatePlan", msg);
+                hiptensor::Logger::instance()->logError(apiFuncName, msg);
                 return HIPTENSOR_STATUS_NOT_INITIALIZED;
             }
         }
@@ -64,15 +65,17 @@ namespace
 
 // Checks, when an elementwise plan (permutation, binary, trinary, or a reduction that keeps the
 // rank) is created, that a kernel instance can run the operation, so that an unsupported problem
-// is reported by hiptensorCreatePlan rather than when the plan is executed. Data types are checked
+// is reported when the plan is created (or its workspace estimated) rather than when it is executed. Data types are checked
 // with the same rule as the execute functions, and the registry is queried for the operation's
 // output rank and data types.
-hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc)
+hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                       char const*                          apiFuncName)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
-    if(auto status = checkNotNull({{desc, "desc"}}); status != HIPTENSOR_STATUS_SUCCESS)
+    if(auto status = checkNotNull(apiFuncName, {{desc, "desc"}});
+       status != HIPTENSOR_STATUS_SUCCESS)
     {
         return status;
     }
@@ -82,15 +85,18 @@ hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc
     switch(desc->mOperationType)
     {
     case HIPTENSOR_PERMUTATION:
-        tensorsStatus = checkNotNull({{desc->mDescA, "descA"}, {desc->mDescB, "descB"}});
+        tensorsStatus
+            = checkNotNull(apiFuncName, {{desc->mDescA, "descA"}, {desc->mDescB, "descB"}});
         break;
     case HIPTENSOR_ELEMENTWISE_BINARY:
     case HIPTENSOR_REDUCTION:
         tensorsStatus = checkNotNull(
+            apiFuncName,
             {{desc->mDescA, "descA"}, {desc->mDescC, "descC"}, {desc->mDescD, "descD"}});
         break;
     case HIPTENSOR_ELEMENTWISE_TRINARY:
-        tensorsStatus = checkNotNull({{desc->mDescA, "descA"},
+        tensorsStatus = checkNotNull(apiFuncName,
+                                     {{desc->mDescA, "descA"},
                                       {desc->mDescB, "descB"},
                                       {desc->mDescC, "descC"},
                                       {desc->mDescD, "descD"}});
@@ -174,7 +180,7 @@ hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc
                  "api-reference.html "
                  "(%s)",
                  hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorCreatePlan", msg);
+        logger->logError(apiFuncName, msg);
         return errorCode;
     }
 
@@ -204,7 +210,7 @@ hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc
                  "No elementwise kernel supports an output of rank %zu with these data types (%s)",
                  outModes.size(),
                  hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorCreatePlan", msg);
+        logger->logError(apiFuncName, msg);
         return errorCode;
     }
 

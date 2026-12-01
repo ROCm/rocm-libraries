@@ -31,6 +31,8 @@
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
 
+#include "api_test_helpers.hpp"
+
 constexpr int32_t mMode = 'm';
 constexpr int32_t nMode = 'n';
 
@@ -55,6 +57,10 @@ ScopeExit(F) -> ScopeExit<F>;
 class ElementwiseModeTest : public ::testing::Test
 {
 protected:
+    // The expectations describe the CK backend's kernels, so the tests pin it.
+    hiptensor_test::ScopedEnvironmentVariable mBackend{"HIPTENSOR_BACKEND", "ck"};
+    hiptensor_test::ScopedEnvironmentVariable mBackendAb{"HIPTENSOR_BACKEND_AB", nullptr};
+
     void SetUp() override
     {
         ASSERT_EQ(hiptensorCreate(&mHandle), HIPTENSOR_STATUS_SUCCESS);

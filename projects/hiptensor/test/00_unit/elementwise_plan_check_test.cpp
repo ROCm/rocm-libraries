@@ -33,6 +33,8 @@
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
 
+#include "api_test_helpers.hpp"
+
 #include <cstdint>
 #include <vector>
 
@@ -47,6 +49,10 @@ namespace
     class ElementwisePlanCheckTest : public ::testing::Test
     {
     protected:
+        // The expectations describe the CK backend's kernels, so the tests pin it.
+        hiptensor_test::ScopedEnvironmentVariable mBackend{"HIPTENSOR_BACKEND", "ck"};
+        hiptensor_test::ScopedEnvironmentVariable mBackendAb{"HIPTENSOR_BACKEND_AB", nullptr};
+
         void SetUp() override
         {
             ASSERT_EQ(hiptensorCreate(&mHandle), HIPTENSOR_STATUS_SUCCESS);
@@ -188,6 +194,12 @@ namespace
             return hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, mPref, 0);
         }
 
+        hiptensorStatus_t estimateWorkspace(uint64_t& size)
+        {
+            return hiptensorEstimateWorkspaceSize(
+                mHandle, mOpDesc, mPref, HIPTENSOR_WORKSPACE_DEFAULT, &size);
+        }
+
         hiptensorHandle_t                        mHandle{};
         hiptensorPlanPreference_t                mPref{};
         hiptensorOperationDescriptor_t           mOpDesc{};
@@ -261,4 +273,18 @@ TEST_F(ElementwisePlanCheckTest, SameRankReductionRank7ReturnsNotSupported)
     ASSERT_NO_FATAL_FAILURE(createSameRankReduction(7));
     EXPECT_EQ(createPlan(), HIPTENSOR_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(mPlan, kUnsetPlan);
+}
+
+// A problem the plan would refuse has no workspace estimate either.
+TEST_F(ElementwisePlanCheckTest, WorkspaceEstimateAgreesWithPlanCreation)
+{
+    uint64_t size = 0;
+    ASSERT_NO_FATAL_FAILURE(createPermutation(7));
+    EXPECT_EQ(estimateWorkspace(size), HIPTENSOR_STATUS_NOT_SUPPORTED);
+
+    hiptensorDestroyOperationDescriptor(mOpDesc);
+    mOpDesc = nullptr;
+    ASSERT_NO_FATAL_FAILURE(createPermutation(2));
+    EXPECT_EQ(estimateWorkspace(size), HIPTENSOR_STATUS_SUCCESS);
+    EXPECT_EQ(size, 0u);
 }

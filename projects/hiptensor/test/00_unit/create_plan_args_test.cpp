@@ -25,12 +25,14 @@
  *******************************************************************************/
 
 // Argument handling of hiptensorCreatePlan, hiptensorEstimateWorkspaceSize and
-// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated, and a
-// failed plan creation, whether an argument or kernel selection fails, frees the plan it built and
-// leaves the caller's plan handle untouched.
+// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated, a plan
+// creation whose kernel selection fails frees the plan it built, and either failure leaves the
+// caller's plan handle untouched.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
+
+#include "api_test_helpers.hpp"
 
 namespace
 {
@@ -44,6 +46,10 @@ namespace
     class CreatePlanArgsTest : public ::testing::Test
     {
     protected:
+        // The kernel selection failure is the CK backend's, so the tests pin it.
+        hiptensor_test::ScopedEnvironmentVariable mBackend{"HIPTENSOR_BACKEND", "ck"};
+        hiptensor_test::ScopedEnvironmentVariable mBackendAb{"HIPTENSOR_BACKEND_AB", nullptr};
+
         void SetUp() override
         {
             ASSERT_EQ(hiptensorCreate(&mHandle), HIPTENSOR_STATUS_SUCCESS);
