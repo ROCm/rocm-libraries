@@ -46,6 +46,10 @@ hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t           
                                               const hiptensorPlanPreference_t      planPref,
                                               const hiptensorWorksizePreference_t  workspacePref,
                                               uint64_t* workspaceSizeEstimate);
+// Whether a CK elementwise kernel exists for a permutation, an elementwise operation or a
+// reduction that keeps the rank (elementwise/elementwise_check_plan.cpp).
+hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                       char const*                          apiFuncName);
 hiptensorStatus_t
     contractionTrinaryGetWorkspaceSize(const hiptensorHandle_t              handle,
                                        const hiptensorOperationDescriptor_t desc,
@@ -203,6 +207,7 @@ namespace hiptensor
                     case OpKind::ElementwiseBinary:
                     case OpKind::ElementwiseTrinary:
                     case OpKind::Reduction:
+                        status = elementwiseCheckPlan(desc, "hiptensorCreatePlan");
                         break;
                     case OpKind::Contraction:
                         status = contractionInitPlan(
@@ -264,7 +269,15 @@ namespace hiptensor
                                                                   context.workspacePref,
                                                                   &estimate);
                     default:
-                        // Elementwise operations and reductions need no workspace.
+                        // Elementwise operations and reductions need no workspace, but a problem
+                        // the plan would refuse has no estimate either.
+                        if(auto status
+                           = elementwiseCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                           status != HIPTENSOR_STATUS_SUCCESS)
+                        {
+                            reason = "the CK kernels do not support the problem";
+                            return status;
+                        }
                         estimate = 0u;
                         return HIPTENSOR_STATUS_SUCCESS;
                     }
