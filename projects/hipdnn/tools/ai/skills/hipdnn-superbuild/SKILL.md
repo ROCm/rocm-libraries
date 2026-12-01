@@ -18,7 +18,7 @@ Infer options from the user request:
 - **ROCm path**: optional `ROCM_PATH=<path>` override; Linux defaults to `/opt/rocm`. On Windows, when omitted it is derived from the wheel venv (`<venv>/Lib/site-packages/_rocm_sdk_devel`, venv default `D:/develop/latest_wheels`)
 - **Clang path**: optional Windows `CLANG_PATH=<path>` override; default `D:/develop/dist/clang/bin`. Clang is a prerequisite and is not provisioned; install it via `projects/hipdnn/scripts/windows/windows_build_setup.ps1` (repo-relative) if missing
 - **GPU targets**: optional `GPU_TARGETS=<arch>` override; Windows wheel setup defaults to `gfx1151`
-- **ROCm version / Wheel SHA**: optional Windows `--rocm-version quartz|latest|<version>` (default `quartz` selects the newest passing nightly via Quartz), or `SHA=<commit>` to install pinned S3 staging wheels instead of nightlies
+- **ROCm version / Wheel SHA**: optional Windows `--rocm-version quartz|latest|<version>` (default `quartz` selects the newest nightly with a passing ROCm build via Quartz), or `SHA=<commit>` to install pinned S3 staging wheels instead of nightlies
 - **Provision mode**: Windows `--provision auto|always|never`; default `auto` provisions (creates the venv and pip-installs the ROCm SDK wheels) only when the SDK is missing, `always` forces a fresh wheel pull, `never` validates existing paths only
 - **Jobs**: optional explicit parallelism only when the user requests it and active workspace instructions permit it; otherwise let Ninja auto-detect
 

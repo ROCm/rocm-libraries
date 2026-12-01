@@ -131,7 +131,7 @@ The prebuilt stage writes the installed TheRock version to `/opt/rocm/THEROCK_VE
 docker build -f Dockerfile.ubuntu24 -t hipdnn:prebuilt .
 ```
 
-This queries [Quartz](https://github.com/ROCm/quartz) via `projects/hipdnn/scripts/resolve_quartz_rocm.py` for the newest passing `gfx94X-dcgpu` nightly and installs that exact version. Pass `--build-arg THEROCK_RELEASE=latest` to bypass Quartz and pull the unvetted newest nightly directly from the tarball index. It does not use the heavyweight `multiarch` group, which is only for images that need all GPU kernel packs.
+This queries [Quartz](https://github.com/ROCm/quartz) via `projects/hipdnn/scripts/resolve_quartz_rocm.py` for the newest `gfx94X-dcgpu` nightly with a passing ROCm build and installs that exact version. Pass `--build-arg THEROCK_RELEASE=latest` to bypass Quartz and pull the unvetted newest nightly directly from the tarball index. It does not use the heavyweight `multiarch` group, which is only for images that need all GPU kernel packs.
 
 **Specific release version**:
 ```bash
