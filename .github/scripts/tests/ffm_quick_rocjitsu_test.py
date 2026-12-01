@@ -255,24 +255,65 @@ class ParseInstalledCTestTest(unittest.TestCase):
             self.assertEqual(command[0], "python3")
             self.assertEqual(command[-1], "--try-rocm-path")
 
-    def test_named_rocshmem_runs_root_ctest_tree_with_label(self):
+    ROCSHMEM_FUNCTIONAL = textwrap.dedent(
+        """
+        add_test(put_n2_w1_z1_uuid "env" "ROCSHMEM_SLR_NP=2" "../../../../share/rocshmem/test_wrapper.sh" "put_n2_w1_z1_uuid" "../../../rocshmem_functional_tests" "-a" "2")
+        set_tests_properties(put_n2_w1_z1_uuid PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 125 LABELS "functional;quick;smoke" PROCESSORS 2)
+        add_test(get_n2_w8_uuid "env" "ROCSHMEM_SLR_NP=2" "../../../../share/rocshmem/test_wrapper.sh" "get_n2_w8_uuid" "../../../rocshmem_functional_tests" "-a" "2")
+        set_tests_properties(get_n2_w8_uuid PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 125 LABELS "functional;standard" PROCESSORS 2)
+        """
+    )
+
+    def _shmem_tree(self, root: Path) -> Path:
+        shmem = root / "bin" / "rocshmem"
+        functional = shmem / "tests" / "functional"
+        functional.mkdir(parents=True)
+        # The root only includes the functional subdirectory, as installed.
+        (shmem / "CTestTestfile.cmake").write_text(
+            'subdirs("tests/functional")\n', encoding="utf-8"
+        )
+        (functional / "CTestTestfile.cmake").write_text(
+            self.ROCSHMEM_FUNCTIONAL, encoding="utf-8"
+        )
+        return functional
+
+    def test_named_rocshmem_runs_quick_cases_with_skip_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            shmem = root / "bin" / "rocshmem"
-            (shmem / "tests" / "functional").mkdir(parents=True)
-            # The root only includes the functional subdirectory, as installed.
-            (shmem / "CTestTestfile.cmake").write_text(
-                "subdirs(\"tests/functional\")\n", encoding="utf-8"
-            )
-            (shmem / "tests" / "functional" / "CTestTestfile.cmake").write_text(
-                "", encoding="utf-8"
-            )
+            functional = self._shmem_tree(root)
             found = sweep.discover(root, label="^quick$", components=["rocshmem"])
             self.assertEqual([item["component"] for item in found], ["rocshmem"])
-            self.assertEqual(found[0]["directory"], shmem)
-            command = found[0]["tests"][0]["command"]
-            self.assertEqual(command[:2], ["ctest", "--test-dir"])
-            self.assertEqual(command[-2:], ["-L", "^quick$"])
+            self.assertEqual(found[0]["directory"], functional)
+            tests = found[0]["tests"]
+            self.assertEqual([test["name"] for test in tests], ["put_n2_w1_z1_uuid"])
+            self.assertEqual(tests[0]["skip_regex"], sweep.ROCSHMEM_SKIP_REGEX)
+            self.assertEqual(tests[0]["command"][0], "env")
+
+    def test_rocshmem_full_set_discovery_also_marks_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._shmem_tree(root)
+            found = sweep.discover(root, label="^quick$")
+            names = {item["component"]: item for item in found}
+            self.assertIn("rocshmem/tests/functional", names)
+            for test in names["rocshmem/tests/functional"]["tests"]:
+                self.assertEqual(test["skip_regex"], sweep.ROCSHMEM_SKIP_REGEX)
+
+    def test_rocshmem_skip_line_is_reported_as_skipped(self):
+        # The wrapper prints "Skip: <case> ..." and exits 125. The harness must
+        # count that as skipped, not as passed or failed.
+        self.assertTrue(
+            sweep.output_skips(
+                "Skip: put_n2_w1_z1_uuid (SLR requires 2 GPUs, only 1 available)\n",
+                sweep.ROCSHMEM_SKIP_REGEX,
+            )
+        )
+        self.assertFalse(
+            sweep.output_skips(
+                "Test passed\nNo skip here\n",
+                sweep.ROCSHMEM_SKIP_REGEX,
+            )
+        )
 
     def test_named_rccl_runs_perf_binaries_and_skips_unit_tests(self):
         with tempfile.TemporaryDirectory() as tmp:

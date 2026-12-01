@@ -252,6 +252,23 @@ def _quick_test(name: str, command: list[str]) -> dict:
     }
 
 
+# rocSHMEM's test_wrapper.sh prints "Skip: <case> (...)" and exits 125 when a
+# case needs more GPUs or a backend the node lacks. CTest counts 125 as a skip.
+# The harness must match the printed line, not the exit code, or it reports
+# every skipped case as a failure (or, through ctest, as a pass).
+ROCSHMEM_SKIP_REGEX = r"^Skip: "
+
+
+def rocshmem_cases(parsed: dict[str, dict], label: str) -> list[dict]:
+    """Quick rocSHMEM cases from a parsed tests/functional CTest file."""
+    pattern = label_pattern(label)
+    return [
+        dict(test, skip_regex=ROCSHMEM_SKIP_REGEX)
+        for test in parsed.values()
+        if selects_label(test, pattern)
+    ]
+
+
 def source_quick_group(
     rocm_root: Path, name: str, label: str = DEFAULT_LABEL
 ) -> dict | None:
@@ -309,22 +326,18 @@ def source_quick_group(
         tests = [_quick_test("rocr-debug-agent-driver", command)]
         return {"component": name, "directory": tests_dir, "tests": tests}
     if name == "rocshmem":
-        # rocSHMEM's CTest root sits in bin/rocshmem and includes tests/functional,
-        # so no single line in it names a test. Run the whole tree through ctest
-        # with the requested label, as TheRock's test_runner.py does. The
-        # functional tests launch their PEs with the SLR launcher.
-        source = rocm_root / "bin" / "rocshmem"
-        if not (source / "CTestTestfile.cmake").is_file():
+        # rocSHMEM's tests live in bin/rocshmem/tests/functional. Each case runs
+        # on its own, as its CTest line says, so a skip is reported as a skip.
+        source = rocm_root / "bin" / "rocshmem" / "tests" / "functional"
+        ctest_file = source / "CTestTestfile.cmake"
+        if not ctest_file.is_file():
             return None
-        command = [
-            "ctest",
-            "--test-dir",
-            str(source),
-            "--output-on-failure",
-            "-L",
+        tests = rocshmem_cases(
+            parse_ctest_file(ctest_file.read_text(encoding="utf-8", errors="replace")),
             label,
-        ]
-        tests = [_quick_test("rocshmem-ctest", command)]
+        )
+        if not tests:
+            return None
         return {"component": name, "directory": source, "tests": tests}
     if name == "rccl":
         # TheRock's rccl-UnitTests case skips itself when fewer than two GPUs are
@@ -464,6 +477,8 @@ def discover(
             ).values()
         )
         tests = [test for test in parsed if selects_label(test, pattern)]
+        if name.startswith("rocshmem"):
+            tests = [dict(test, skip_regex=ROCSHMEM_SKIP_REGEX) for test in tests]
         under_share = "share" in ctest_file.parts or "libexec" in ctest_file.parts
         if not tests and wanted is not None and under_share:
             tests = [
