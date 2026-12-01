@@ -1179,21 +1179,20 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                       num_splits);
         // The fp8bf16 d128 decode instances combine up to a cluster of splits themselves
         // (FmhaFwdSplitKVKernel::ClusterCombine), so they take no more splits than a cluster
-        // holds, a power of two:
-        // - short ranges: two tiles or more a split, on a grid of at most 512 workgroups; the
-        //   paged instances take a split a tile from four tiles on (fewer tiles run faster
-        //   as one split, which writes the output itself) while the grid stays within 256
-        //   workgroups, the split count rounded up to a power of two;
-        // - long ranges, where the paged instances run every warp on tiles of its own
-        //   (8 tiles or more a split): a grid of at most 256 workgroups, or half of it when
-        //   that makes the splits long enough; 512 workgroups while a split has 10 to 72
-        //   tiles (longer splits are bound by memory, which more workgroups do not help)
-        //   and would have 28 or more on the narrower grid;
-        // - very long ranges of a few sequences leave most of that grid idle: there the paged
-        //   instances take several clusters a tile, with 8 tiles or more a split.
+        // holds, a power of two. With S the splits of a 256-workgroup grid, the paged instances
+        // take:
+        // - up to S tiles: a split a tile from four tiles on (fewer run faster as one split,
+        //   which writes the output itself), rounded up to a power of two;
+        // - up to 2 S tiles: S / 2 splits, and beyond S splits. Splits of three tiles and more
+        //   run every warp on tiles of its own, which is the faster the fewer tiles a warp has;
+        // - 512 workgroups while a split has 10 to 72 tiles (longer splits are bound by
+        //   memory, which more workgroups do not help) and would have 28 or more on the
+        //   narrower grid;
+        // - very long ranges of a few sequences leave most of that grid idle: there they take
+        //   several clusters a tile, with 8 tiles or more a split.
         // The linear instances have the cooperative loop of qr_tdm_pingpong only: they take
-        // the first rule up to a cluster of splits, and on longer ranges keep the split count
-        // above and the combine kernel.
+        // two tiles or more a split on a grid of at most 512 workgroups, up to a cluster of
+        // splits, and on longer ranges keep the split count above and the combine kernel.
         const int max_cluster = ck_tile::get_max_cluster_size();
         if(tdm && data_type == "fp8bf16" && hdim_q == 128 && hdim_v == 128 &&
            mode == mode_enum::batch && (qscale.type == quant_scale_enum::pertensor || dynamic_q) &&
@@ -1245,14 +1244,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     num_kv_tiles <= kWideTilesEnd * wide_splits)
                 num_splits = wide_splits;
             else if(kv_vectorized)
-            {
-                const int wave_splits = kLongTiles * long_splits <= num_kv_tiles
-                                            ? long_splits
-                                            : std::max(1, long_splits / 2);
-                num_splits            = kLongTiles * wave_splits <= num_kv_tiles
-                                            ? wave_splits
-                                            : std::max(short_splits, per_tile_splits);
-            }
+                num_splits = num_kv_tiles <= long_splits       ? per_tile_splits
+                             : num_kv_tiles <= 2 * long_splits ? std::max(1, long_splits / 2)
+                                                               : long_splits;
             else if(num_splits <= max_cluster)
                 num_splits = std::max(num_splits, short_splits);
         }

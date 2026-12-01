@@ -89,9 +89,10 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         kRowMaxOffset + integer_least_multiple(kRowPartialBytes, 64);
     static_assert(kRowSumOffset + kRowPartialBytes <= Layout::kSBytes);
 
-    // ranges of this many tiles and more take the wave-split loop: two tiles a warp
+    // Ranges of this many tiles and more take the wave-split loop. A warp may then have no
+    // tile; with two tiles the cooperative loop is as fast.
     static constexpr index_t kNumWarps          = Layout::kNumWarps;
-    static constexpr index_t kWaveSplitMinTiles = 2 * kNumWarps;
+    static constexpr index_t kWaveSplitMinTiles = 3;
 
     // A row statistic of the block, one partial per warp, at `offset` of S's region: the
     // window a warp stores its own partial through, and the one it loads all of them through
@@ -204,7 +205,8 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                       "qr_tdm decode pagedkv: a lane holds one row of the scores and of O");
 
         const index_t i_warp = get_warp_id();
-        // tiles i_warp, i_warp + kNumWarps, ... of the range; one at least (kWaveSplitMinTiles)
+        // tiles i_warp, i_warp + kNumWarps, ... of the range; none for the last warps of a
+        // range shorter than kNumWarps
         const index_t num_trips = (num_total_loop - i_warp + kNumWarps - 1) / kNumWarps;
 
         // the warp's block: K stages, then V stages
