@@ -2308,7 +2308,7 @@ namespace
         StreamK::Dynamic::SplitInputs in;
         in.totalTiles       = tiles;
         in.itersPerTile     = itersPerTile;
-        in.maxGrid          = 256;
+        in.residentGrid     = 256;
         in.staticGrid       = staticGrid;
         in.flagSlots        = 1792;
         in.workspaceBytes   = size_t{1} << 30;
@@ -2361,8 +2361,72 @@ TEST(StreamKDynamicSplitTest, TilesStayWholeUnlessTheStaticGridSplitsThem)
     }
 }
 
+// The dynamic grid fills every CU to the kernel's occupancy, within
+// TENSILE_STREAMK_MAX_CUS.
+TEST(StreamKDynamicSplitTest, ResidentGridFollowsTheOccupancy)
+{
+    AMDGPU gpu;
+    gpu.computeUnitCount = 256;
+    for(auto [occupancy, expected] : std::vector<std::pair<int, size_t>>{
+            {-1, 256}, {0, 256}, {1, 256}, {3, 768}, {4, 1024}, {7, 1792}, {16, 4096}})
+    {
+        SCOPED_TRACE("occupancy " + std::to_string(occupancy));
+        EXPECT_EQ(StreamK::Dynamic::residentGrid(gpu, occupancy), expected);
+    }
+
+    gpu.persistentMaxCUs = 300;
+    EXPECT_EQ(StreamK::Dynamic::residentGrid(gpu, 16), 300u);
+}
+
+// Whole tiles use no flags, so only a launch that splits tiles keeps its grid
+// within the flag slots; debug overrides that split some tiles included.
+TEST(StreamKDynamicSplitTest, OnlyWholeTilesUseTheWholeTileGrid)
+{
+    // gfx950 at occupancy 16: 4096 resident slots, 1792 flag slots.
+    auto whole         = dynamicSplitInputs(4225, 128);
+    whole.residentGrid = 4096;
+    const auto w       = StreamK::Dynamic::computeSplit(whole);
+    EXPECT_EQ(w.tiles, 0u);
+    EXPECT_EQ(w.totalItems, 4225u);
+    EXPECT_EQ(w.grid, 4096u);
+    whole.residentGrid = 0;
+    EXPECT_EQ(StreamK::Dynamic::computeSplit(whole).grid, 4225u) << "0 leaves it unbounded";
+
+    // Every tile split for the parallel reduction: 200 x 16 parts.
+    auto parallel             = dynamicSplitInputs(200, 262144);
+    parallel.allowParallel    = true;
+    parallel.parallelSelected = true;
+    parallel.residentGrid     = 4096;
+    parallel.overrideTiles    = 200;
+    parallel.overrideSplit    = 16;
+    const auto p              = StreamK::Dynamic::computeSplit(parallel);
+    EXPECT_TRUE(p.parallel);
+    EXPECT_EQ(p.totalItems, 3200u);
+    EXPECT_EQ(p.grid, 1792u);
+
+    // Every tile split for the arrival fixup, at occupancy 4: 100 x 16 parts.
+    auto arrival          = dynamicSplitInputs(100, 262144);
+    arrival.residentGrid  = 1024;
+    arrival.overrideTiles = 100;
+    arrival.overrideSplit = 16;
+    const auto a          = StreamK::Dynamic::computeSplit(arrival);
+    EXPECT_EQ(a.tiles, 100u);
+    EXPECT_EQ(a.totalItems, 1600u);
+    EXPECT_EQ(a.grid, 1024u);
+
+    // 100 of 4225 tiles in 4 parts: 4125 whole tiles and 400 parts.
+    auto mixed          = dynamicSplitInputs(4225, 262144);
+    mixed.residentGrid  = 4096;
+    mixed.overrideTiles = 100;
+    mixed.overrideSplit = 4;
+    const auto m        = StreamK::Dynamic::computeSplit(mixed);
+    EXPECT_EQ(m.tiles, 100u);
+    EXPECT_EQ(m.totalItems, 4525u);
+    EXPECT_EQ(m.grid, 1792u);
+}
+
 // Every tile is cut into staticGrid / tiles parts; the launch grid stays within
-// maxGrid.
+// residentGrid.
 TEST(StreamKDynamicSplitTest, SplitFollowsTheStaticGrid)
 {
     const auto d = StreamK::Dynamic::computeSplit(dynamicSplitInputs(1, 20480, 16));
@@ -3016,6 +3080,81 @@ TEST_F(StreamKDynamicSplitSolveTest, WorkspaceQueriesAgree)
     auto staticGrid = dynamicSplitSolution(3);
     auto problem    = dynamicSplitGemm(cases.back().shape);
     EXPECT_GT(staticGrid->requiredWorkspaceSize(problem, device), 0u);
+}
+
+// Whole tiles launch up to the kernel's occupancy per CU. Splits follow the
+// static grid, so occupancy leaves them alone.
+TEST_F(StreamKDynamicSplitSolveTest, GridFollowsTheOccupancy)
+{
+    auto         problem = dynamicSplitGemm({6400, 6400, 1024, 1});
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_EQ(tiles, 2500u);
+    const auto   split      = dynamicSplitGemm(longKTiles(20));
+    const size_t splitTiles = split.getNumTiles(solution->sizeMapping, 1);
+    const auto   splitAtOne = solution->streamKDynamicDecomposition(split, device, splitTiles);
+    ASSERT_GT(splitAtOne.tiles, 0u);
+
+    for(auto [occupancy, expected] :
+        std::vector<std::pair<int, size_t>>{{1, 256}, {3, 768}, {4, 1024}, {8, 2048}})
+    {
+        SCOPED_TRACE("occupancy " + std::to_string(occupancy));
+        solution->sizeMapping.CUOccupancy = occupancy;
+        const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+        EXPECT_EQ(d.tiles, 0u);
+        EXPECT_EQ(d.grid, expected);
+        EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree),
+                  expected);
+        EXPECT_EQ(solution->computeStreamKDecisions(problem, device).grid(), expected);
+        EXPECT_EQ(solution->requiredWorkspaceSize(problem, device), 0u);
+
+        expectSameSplit(solution->streamKDynamicDecomposition(split, device, splitTiles),
+                        splitAtOne);
+    }
+}
+
+// Whole tiles use no flags, so the grid fills every resident slot past the
+// 1792 flag slots, and the grid, the decisions and the launch agree on it.
+TEST_F(StreamKDynamicSplitSolveTest, WholeTileGridFillsEveryResidentSlot)
+{
+    auto         problem = dynamicSplitGemm({8320, 8320, 1024, 1});
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_EQ(tiles, 4225u);
+    solution->sizeMapping.CUOccupancy = 16;
+
+    const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+    EXPECT_EQ(d.tiles, 0u);
+    EXPECT_EQ(d.grid, 4096u) << "256 CUs x occupancy 16";
+    ASSERT_NE(tiles % d.grid, 0u) << "the flag-region clamp would apply to a split launch";
+    EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), 4096u);
+
+    const auto decisions = solution->computeStreamKDecisions(problem, device);
+    EXPECT_EQ(decisions.selectedGrid, 4096u);
+    EXPECT_EQ(decisions.grid(), 4096u);
+    EXPECT_EQ(decisions.skTiles(), 0u);
+    EXPECT_EQ(decisions.totalItems(), 4225u);
+    EXPECT_EQ(decisions.requiredWorkspaceBytes, 0u);
+
+    ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
+}
+
+// A debug override that splits only some tiles still uses the flags, so its
+// grid stays within the flag slots.
+TEST_F(StreamKDynamicSplitSolveTest, MixedOverrideKeepsTheFlagBoundedGrid)
+{
+    auto         problem              = dynamicSplitGemm({8320, 8320, 1024, 1});
+    const size_t tiles                = problem.getNumTiles(solution->sizeMapping, 1);
+    solution->sizeMapping.CUOccupancy = 16;
+    device.skTiles                    = 100;
+    device.skSplit                    = 4;
+
+    const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+    EXPECT_EQ(d.tiles, 100u);
+    EXPECT_EQ(d.totalItems, 4525u) << "4125 whole tiles and 100 x 4 parts";
+    EXPECT_EQ(d.grid, 1792u) << "2048 flag entries less 256 for the queue counters";
+    EXPECT_EQ(solution->getSKGrid(problem, device, tiles, origami::reduction_t::tree), 1792u);
+    EXPECT_EQ(solution->computeStreamKDecisions(problem, device).grid(), 1792u);
+
+    ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
 }
 
 // Uniform summation order: the dynamic split gives every tile the same parts

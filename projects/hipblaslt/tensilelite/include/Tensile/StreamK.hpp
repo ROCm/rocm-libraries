@@ -255,13 +255,15 @@ namespace TensileLite
                 size_t itersPerTile = 1;
                 size_t kGranularity = 1;
 
-                // Launch limits. maxGrid: workgroups the dynamic grid policy may launch
-                // (CUs x occupancy). staticGrid: the grid static StreamK selects for
+                // Launch limits. residentGrid: workgroups resident at once, see
+                // residentGrid(). staticGrid: the grid static StreamK selects for
                 // this problem with tree reduction, after the fallbacks that keep its
                 // tiles whole. parallelGrid: the grid it selects with parallel
                 // reduction, 0 unless parallel is allowed and selected. flagSlots:
-                // flag-region entries left after the per-XCD queue counters.
-                size_t maxGrid          = 0;
+                // flag-region entries left after the per-XCD queue counters, which
+                // also bound the grid of launches that split tiles; 0 leaves it
+                // unbounded.
+                size_t residentGrid     = 0;
                 size_t staticGrid       = 0;
                 size_t parallelGrid     = 0;
                 size_t flagSlots        = 0;
@@ -304,7 +306,8 @@ namespace TensileLite
              * parallel packing does, if that is at least two and the partials fit
              * the workspace (the flags are not used). The debug overrides replace this
              * rule, within the same limits (parallel only when they split every
-             * tile).
+             * tile). The grid is the work items, within residentGrid and, when
+             * tiles are split, flagSlots.
              */
             TENSILELITEHOST_EXPORT static KernelArguments computeSplit(SplitInputs const& in);
 
@@ -329,13 +332,9 @@ namespace TensileLite
                                                                           size_t kGranularity,
                                                                           size_t part);
 
-            // Workgroups per CU the dynamic grid launches at most.
-            // TODO Verify this limit is best
-            static constexpr size_t MaxOccupancy = 3;
-
-            // Workgroups the dynamic grid launches at most: up to MaxOccupancy per
-            // CU, within TENSILE_STREAMK_MAX_CUS.
-            TENSILELITEHOST_EXPORT static size_t maxGrid(AMDGPU const& gpu, int cuOccupancy);
+            // Workgroups resident at once: CUs x the kernel's occupancy, within
+            // TENSILE_STREAMK_MAX_CUS. The dynamic grid launches at most this many.
+            TENSILELITEHOST_EXPORT static size_t residentGrid(AMDGPU const& gpu, int cuOccupancy);
 
             /**
              * Computes every kernel argument of a dynamic launch: the work
