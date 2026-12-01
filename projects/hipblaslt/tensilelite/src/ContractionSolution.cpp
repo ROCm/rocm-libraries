@@ -621,14 +621,13 @@ namespace TensileLite
         }
 
         // Parts per tile of a parallel reduction, the gsu of its PostGSU kernel.
-        inline size_t streamKParallelSplit(ContractionSolution const&          solution,
-                                           ContractionSolution::Problem const& problem,
-                                           Hardware const&                     hardware,
-                                           PersistentLaunchSettings const&     launch,
-                                           size_t                              tiles)
+        inline size_t streamKParallelSplit(PersistentLaunchSettings const& launch, size_t tiles)
         {
             if(streamKDynamicParallel(launch))
-                return launchDynamicSplit(solution, launch, problem, hardware).split;
+            {
+                TENSILE_ASSERT_EXC(launch.dynamicSplit.has_value());
+                return launch.dynamicSplit->split;
+            }
             return tiles > 0 ? launch.grid / tiles : 0;
         }
     }
@@ -4157,16 +4156,14 @@ namespace TensileLite
     }
 
     template <bool T_Debug, typename KA>
-    void ContractionSolution::outputConversionCallArgs(
-        ContractionSolution::Problem const& problem,
-        ContractionInputs const&            inputs,
-        uint32_t const&                     workspaceOffsetInByte,
-        KA&                                 args,
-        Hardware const&                     hardware,
-        PersistentLaunchSettings const&     sk,
-        uint32_t                            autoGsuVal,
-        size_t                              resolvedGlobalAccumulation,
-        uint32_t                            additionalPaddingPerBatchGeneralBatch) const
+    void ContractionSolution::outputConversionCallArgs(ContractionSolution::Problem const& problem,
+                                                       ContractionInputs const&            inputs,
+                                                       uint32_t const&        workspaceOffsetInByte,
+                                                       KA&                    args,
+                                                       PersistentLaunchSettings const& sk,
+                                                       uint32_t               autoGsuVal,
+                                                       size_t                 resolvedGlobalAccumulation,
+                                                       uint32_t               additionalPaddingPerBatchGeneralBatch) const
     {
         TensorDescriptor const& c = problem.c();
         TensorDescriptor const& d = problem.d();
@@ -4381,8 +4378,7 @@ namespace TensileLite
             if(usesStreamKSpatialCluster())
                 gsu = sk.clusterSchedule.parallelSplits;
             else if(tiles > 0)
-                gsu = static_cast<uint32_t>(
-                    streamKParallelSplit(*this, problem, hardware, sk, tiles));
+                gsu = static_cast<uint32_t>(streamKParallelSplit(sk, tiles));
         }
 
         args.template append<uint32_t>(concatenate_if<T_Debug>("gsu"), gsu);
@@ -4416,12 +4412,11 @@ namespace TensileLite
 
     template <bool T_Debug>
     KernelInvocation
-        ContractionSolution::generateOutputConversionCall(Problem const&                  problem,
-                                                          ContractionInputs const&        inputs,
-                                                          Hardware const&                 hardware,
-                                                          PersistentLaunchSettings const& sk,
-                                                          uint32_t autoGsuVal,
-                                                          size_t   resolvedGlobalAccumulation) const
+        ContractionSolution::generateOutputConversionCall(Problem const&           problem,
+                                                          ContractionInputs const& inputs,
+                                                          PersistentLaunchSettings const&   sk,
+                                                          uint32_t                 autoGsuVal,
+                                                          size_t resolvedGlobalAccumulation) const
     {
         KernelInvocation rv;
 
@@ -4467,9 +4462,9 @@ namespace TensileLite
             // If using post kernel with stream-k then it is doing parallel reduciton
             // Calculate the splitting factor
             auto tiles = problem.getNumTiles(sizeMapping, 1);
-            gsu        = usesStreamKSpatialCluster() ? sk.clusterSchedule.parallelSplits
-                                                     : static_cast<uint32_t>(streamKParallelSplit(
-                                                    *this, problem, hardware, sk, tiles));
+            gsu = usesStreamKSpatialCluster()
+                      ? sk.clusterSchedule.parallelSplits
+                      : static_cast<uint32_t>(streamKParallelSplit(sk, tiles));
         }
         rv.kernelName = outputConversionKernelName(problem, inputs, vw, gsu);
         int additionalPaddingPerBatchGeneralBatch = 0;
@@ -4488,13 +4483,7 @@ namespace TensileLite
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
         rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
 
-        outputConversionCallArgs<T_Debug>(problem,
-                                          inputs,
-                                          0,
-                                          rv.args,
-                                          hardware,
-                                          sk,
-                                          autoGsuVal,
+        outputConversionCallArgs<T_Debug>(problem, inputs, 0, rv.args, sk, autoGsuVal,
                                           resolvedGlobalAccumulation,
                                           additionalPaddingPerBatchGeneralBatch);
 
@@ -4661,7 +4650,6 @@ namespace TensileLite
                                               inputs.grouped[idx],
                                               workspaceOffsetInByte,
                                               h_args,
-                                              hardware,
                                               sk,
                                               autoGsuVal,
                                               sizeMapping.globalAccumulation);
@@ -5387,7 +5375,7 @@ namespace TensileLite
                     splittingFactor
                         = usesStreamKSpatialCluster()
                               ? launch.grid / reductionTiles
-                              : streamKParallelSplit(*this, problem, hardware, launch, tiles);
+                              : streamKParallelSplit(launch, tiles);
                 if(splittingFactor < 2)
                 {
                     throw std::runtime_error("hipblasLT Error: Cannot use Parallel reduction "
@@ -5449,10 +5437,10 @@ namespace TensileLite
         {
             if(debug)
                 rv.push_back(generateOutputConversionCall<true>(
-                    problem, inputs, hardware, launch, autoGsuVal, gsuSettings.globalAccumulation));
+                    problem, inputs, launch, autoGsuVal, gsuSettings.globalAccumulation));
             else
                 rv.push_back(generateOutputConversionCall<false>(
-                    problem, inputs, hardware, launch, autoGsuVal, gsuSettings.globalAccumulation));
+                    problem, inputs, launch, autoGsuVal, gsuSettings.globalAccumulation));
         }
 
         // The reduction of A is done in ConversionKernel when GSU > 1 in MultipleBuffer mode
@@ -7176,17 +7164,19 @@ namespace TensileLite
                 ? launch.clusterSchedule.blocks : problem.getNumTiles(sizeMapping, 1);
 
             const bool dynamicQueue = sizeMapping.hasDynamicAssignment() || effectiveDynamic;
+            // Tree reduction and the dynamic-queue parallel reduction both keep
+            // the Flags the work queues and the arrival fixup use.
+            if(requireSynchronizer
+               && (launch.reduction == origami::reduction_t::tree
+                   || (launch.reduction == origami::reduction_t::parallel && dynamicQueue))
+               && sizeMapping.streamKAtomic == 0 && !sizeMapping.isPersistentDataParallel()
+               && synchronizer == nullptr)
+                return refuse("SynchronizerNull", "the StreamK Synchronizer/Flags pointer is null");
+
             if(launch.reduction == origami::reduction_t::parallel && dynamicQueue)
             {
                 // Hybrid's dynamic parallel reduction splits every tile alike
-                // and PostGSU sums the parts in part order.
-                const StreamK::Dynamic::KernelArguments dyn
-                    = launchDynamicSplit(*this, launch, problem, hardware);
-                if(!dyn.parallel || !StreamK::Dynamic::isRowUniform(dyn, tiles))
-                    return refuse("DynamicQueueSKTiles",
-                                  "the dynamic-queue StreamK parallel reduction is packing SKTiles="
-                                      + std::to_string(dyn.tiles) + " of " + std::to_string(tiles)
-                                      + " tiles");
+                // and PostGSU sums the parts in part order, so it is row-uniform.
             }
             else if(launch.reduction == origami::reduction_t::parallel)
             {
@@ -7260,14 +7250,6 @@ namespace TensileLite
                                 + " extraIters=" + std::to_string(split.extraIters)
                                 + " perTileExtraIters=" + (perTileActive ? "1" : "0"));
                 }
-
-                // Mirrors the arg-packing condition: the ws/Flags pair is only
-                // appended for these kernels, and the device reads AddressFlags == 0
-                // as a request for the parallel reduction path.
-                if(requireSynchronizer && sizeMapping.streamKAtomic == 0
-                   && !sizeMapping.isPersistentDataParallel() && synchronizer == nullptr)
-                    return refuse("SynchronizerNull",
-                                  "the StreamK Synchronizer/Flags pointer is null");
 
                 // The dynamic-queue variants are row-uniform while every output
                 // tile stays whole (SKTiles 0) or every tile splits alike.
