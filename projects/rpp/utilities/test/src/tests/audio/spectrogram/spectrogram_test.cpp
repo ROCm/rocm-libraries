@@ -142,12 +142,15 @@ TEST_P(SpectrogramTest, Correctness) {
 
 // Mono only: HIP rejects other numDims. Covers both layouts, both padding modes with and without
 // centered windows, both powers, nfft larger than the window and equal to it, a non-power-of-2
-// nfft (Bluestein on HOST) and a caller-supplied window.
+// nfft (Bluestein on HOST) and a caller-supplied window. The last set's window is longer than the
+// shortest Ragged sample, which then gets one uncentered window running past its end.
 INSTANTIATE_TEST_SUITE_P(Audio_Spectrogram, SpectrogramTest,
                          ::testing::ValuesIn(audio_with_params<SpectrogramParams>(
-                             make_audio_configs({1}), {{NFT, true, true, 2, 320, 160, 512, false},
-                                                       {NTF, true, false, 1, 320, 160, 512, false},
-                                                       {NFT, false, true, 1, 256, 128, 0, true},
-                                                       {NTF, false, false, 2, 400, 100, 0, false},
-                                                       {NTF, true, true, 2, 200, 64, 256, true}})),
+                             make_audio_configs({1}),
+                             {{NFT, true, true, 2, 320, 160, 512, false},
+                              {NTF, true, false, 1, 320, 160, 512, false},
+                              {NFT, false, true, 1, 256, 128, 0, true},
+                              {NTF, false, false, 2, 400, 100, 0, false},
+                              {NTF, true, true, 2, 200, 64, 256, true},
+                              {NTF, false, false, 1, 1100, 128, 2048, false}})),
                          audio_op_config_name<SpectrogramParams>);
