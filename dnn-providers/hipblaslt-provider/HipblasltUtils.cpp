@@ -110,7 +110,7 @@ hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper findTensor
         tensorMap,
     int64_t uid)
 {
-    if(auto tensorAttr = tensorMap.find(uid); tensorAttr != tensorMap.end())
+    if(const auto tensorAttr = tensorMap.find(uid); tensorAttr != tensorMap.end())
     {
         return hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper(
             tensorAttr->second);
@@ -119,6 +119,25 @@ hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper findTensor
     throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                                                    "Failed to find tensor with UID in tensorMap: "
                                                        + std::to_string(uid));
+}
+
+bool isDenseRowMajor(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
+{
+    if(dims.size() != strides.size())
+    {
+        return false;
+    }
+
+    int64_t expectedStride = 1;
+    for(size_t i = dims.size(); i-- > 0;)
+    {
+        if(dims[i] != 1 && strides[i] != expectedStride)
+        {
+            return false;
+        }
+        expectedStride *= dims[i];
+    }
+    return true;
 }
 
 bool isTypeFp8Ocp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType)

@@ -797,7 +797,7 @@ def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffse
     _grComputeOffset_legacy(module, writer, tileInfo, rotatedcolId, rowOffset, tileInfo.sharedVgprGROffset[i])
     writer.vgprPool.checkIn(rotatedcolId)
 
-def _grSwizzleColIds(module, writer, pairs, blockSize, numRowsPerLDSBanks,
+def _grSwizzleColIds(module, kernel, writer, pairs, blockSize, numRowsPerLDSBanks,
                      laneId, waveId):
   """Row-major GR colId swizzle for the tensors sharing this layout.
 
@@ -814,7 +814,6 @@ def _grSwizzleColIds(module, writer, pairs, blockSize, numRowsPerLDSBanks,
   # row partition it is indexed within a LocalSplitU group.  The local read
   # undoes it from the group-local wave id too; the two have to agree or a
   # wave reads back a column it did not write.
-  kernel = writer.states.kernel
   lsuWaveId = contextlib.ExitStack()
   waveId = lsuWaveId.enter_context(
       waveIdInLsuGroup(writer, kernel, module, waveId, "GR swizzle"))
@@ -885,8 +884,8 @@ def _graTileAssignment_rowMajorSingle(writer, kernel, module, tileInfo):
   module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment=""))
   module.add(VAndB32(dst=vgpr(colId), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   module.add(VLShiftRightB32(dst=vgpr(rowId), shiftHex=hex(blockSize.bit_length()-1), src=vgpr(laneId), comment="row id within wave"))
-  _grSwizzleColIds(module, writer, [(tileInfo, colId)], blockSize, numRowsPerLDSBanks,
-                   laneId, waveId)
+  _grSwizzleColIds(module, kernel, writer, [(tileInfo, colId)], blockSize,
+                   numRowsPerLDSBanks, laneId, waveId)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowOffset)
   _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffset)
   writer.vgprPool.checkIn(tmpVgpr)
@@ -946,7 +945,7 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   swizzlePairs = [(t, c) for t, c in ((tileInfoA, colIdA), (tileInfoB, colIdB))
                   if not t.isPreShuffled]
   if swizzlePairs:
-    _grSwizzleColIds(module, writer, swizzlePairs,
+    _grSwizzleColIds(module, kernel, writer, swizzlePairs,
                      blockSize, numRowsPerLDSBanks, laneId, waveId)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB)
