@@ -1,0 +1,160 @@
+{
+  "_comment": "MX FP8, M = 512: the read-ahead loop's 256x256 tile with clusters of at most two rows of 256-row tiles (1x2 / 1x4 / 2x2 / 2x4; -DCK_EX55_RA_256_CLUSTERS), after TensileLite's tuned 256x256 with a cluster on 512x65536x1536; also tried on 512x7168x16384. Anchors: read-ahead 256x256 without a cluster and 128x128 at 4x4.",
+  "default_defines": [
+    "-DCK_EX55_BF16_TDM_ONLY",
+    "-DCK_TILE_GFX125_FP8_K1PERLANE=16",
+    "-DCK_EX55_MX_SCALE_WIDE=1",
+    "-DCK_EX55_A_ROW_PREFETCH=1",
+    "-DCK_EX55_FOCUS",
+    "-DCK_EX55_SMALL2X2",
+    "-DCK_EX55_SMALL_CLUSTERS"
+  ],
+  "variants": [
+    {
+      "name": "ra_pf4",
+      "defines": [
+        "-DCK_EX55_FOCUS_MIN",
+        "-DCK_EX55_RA=1",
+        "-DCK_EX55_MX_SCALE_LDS=1",
+        "-DCK_EX55_RA_CB=2",
+        "-DCK_EX55_RA_BLOCKB=0",
+        "-DCK_EX55_RA_SPLITA=1",
+        "-DCK_EX55_RA_PACK=1",
+        "-DCK_EX55_RA_LATEAT=8",
+        "-DCK_EX55_RA_GL2=4",
+        "-DCK_EX55_RA_256_CLUSTERS"
+      ]
+    },
+    {
+      "name": "ra_pf6",
+      "defines": [
+        "-DCK_EX55_FOCUS_MIN",
+        "-DCK_EX55_RA=1",
+        "-DCK_EX55_MX_SCALE_LDS=1",
+        "-DCK_EX55_RA_CB=2",
+        "-DCK_EX55_RA_BLOCKB=0",
+        "-DCK_EX55_RA_SPLITA=1",
+        "-DCK_EX55_RA_PACK=1",
+        "-DCK_EX55_RA_LATEAT=8",
+        "-DCK_EX55_RA_GL2=6",
+        "-DCK_EX55_RA_256_CLUSTERS"
+      ]
+    }
+  ],
+  "arms": [
+    {
+      "wt": 16,
+      "cluster": "1x1",
+      "shapes": [
+        [
+          512,
+          65536,
+          1536
+        ],
+        [
+          512,
+          7168,
+          16384
+        ]
+      ]
+    },
+    {
+      "wt": 16,
+      "cluster": "1x2",
+      "shapes": [
+        [
+          512,
+          65536,
+          1536
+        ],
+        [
+          512,
+          7168,
+          16384
+        ]
+      ]
+    },
+    {
+      "wt": 16,
+      "cluster": "1x4",
+      "shapes": [
+        [
+          512,
+          65536,
+          1536
+        ],
+        [
+          512,
+          7168,
+          16384
+        ]
+      ]
+    },
+    {
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          65536,
+          1536
+        ],
+        [
+          512,
+          7168,
+          16384
+        ]
+      ]
+    },
+    {
+      "wt": 16,
+      "cluster": "2x4",
+      "shapes": [
+        [
+          512,
+          65536,
+          1536
+        ],
+        [
+          512,
+          7168,
+          16384
+        ]
+      ]
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x4",
+      "shapes": [
+        [
+          512,
+          65536,
+          1536
+        ],
+        [
+          512,
+          7168,
+          16384
+        ]
+      ]
+    }
+  ],
+  "shapes": [
+    [
+      512,
+      65536,
+      1536
+    ],
+    [
+      512,
+      7168,
+      16384
+    ]
+  ],
+  "c_dtype": "bf16",
+  "rounds": 5,
+  "warmup": 50,
+  "repeat": 100
+}

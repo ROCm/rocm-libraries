@@ -1142,6 +1142,22 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
                     if(cl == "4x4" && pl == "default")
                         return run<Instance<256, 256, 256, 2, 2, TdmEpi, CDataType, W, 4, 4>>(arg,
                                                                                               name);
+#if defined(CK_EX55_RA_256_CLUSTERS)
+                    // EXPERIMENT: -DCK_EX55_RA_256_CLUSTERS: clusters with at most two rows of
+                    // 256-row tiles, for M = 512 (the 4x4 cluster needs M >= 1024)
+                    if(cl == "1x2" && pl == "default")
+                        return run<Instance<256, 256, 256, 2, 2, TdmEpi, CDataType, W, 1, 2>>(arg,
+                                                                                              name);
+                    if(cl == "1x4" && pl == "default")
+                        return run<Instance<256, 256, 256, 2, 2, TdmEpi, CDataType, W, 1, 4>>(arg,
+                                                                                              name);
+                    if(cl == "2x2" && pl == "default")
+                        return run<Instance<256, 256, 256, 2, 2, TdmEpi, CDataType, W, 2, 2>>(arg,
+                                                                                              name);
+                    if(cl == "2x4" && pl == "default")
+                        return run<Instance<256, 256, 256, 2, 2, TdmEpi, CDataType, W, 2, 4>>(arg,
+                                                                                              name);
+#endif
                 }
                 return -1;
 #else
