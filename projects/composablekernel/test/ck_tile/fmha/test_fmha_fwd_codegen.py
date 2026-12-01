@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from collections import Counter
 from fnmatch import fnmatch
+from itertools import product
 from pathlib import Path
 from dataclasses import replace
 import sys
@@ -25,6 +26,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     CppConstraint,
     FMHA_FWD_API_FOOTER,
     FMHA_FWD_API_HEADER,
+    FMHA_FWD_API_INNER_DISPATCH,
     FmhaFwdApiPool,
     FmhaFwdTileSize,
     GFX125_QR_TDM_PINGPONG_HDIMS,
@@ -36,6 +38,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     ProblemContext,
     _gfx125_qr_tdm_pingpong_tiles,
     _validate_gfx125_tile_dispatch_order,
+    api_trait_fmt_args,
     get_fwd_blobs,
     write_fwd_api,
 )
@@ -169,8 +172,8 @@ enum class bias_enum { no_bias, elementwise_bias, alibi };
 enum class quant_scale_enum { no_scale, pertensor, blockscale, kv_blockscale, mx, perhead };
 struct FmhaFwdBf16 {};
 struct FmhaFwdFp8 {};
-struct FmhaFwdFp16 {};
 struct FmhaFwdFp8Bf16 {};
+struct FmhaFwdFp16 {};
 struct FmhaFwdMxFp8 {};
 struct FmhaFwdMxFp8Bf16 {};
 struct FmhaMasks {
@@ -669,19 +672,18 @@ message(\"options:${{options}}\")
                 candidates = [k for k in family if _has_base_features(k)]
 
                 self.assertTrue(candidates)
-                # The kernel filter leaves the sink tokens as the only extra feature: every
-                # sequence-padded base instance on the decode and general tiles has a sink
-                # twin, the 64-row tile's none (qr_tdm_pingpong_tile_takes).
-                with_sink = [
-                    k
-                    for k in candidates
-                    if k.F_tile.F_bm0 != 64
-                    and (k.F_pipeline.F_spad, k.F_pipeline.F_skpad) == ("t", "t")
-                ]
+                # The kernel filter leaves the sink tokens as the only extra feature: the
+                # sink instances are sequence padded, on the decode and general tiles (the
+                # 64-row tile has none: qr_tdm_pingpong_tile_takes), each over a base tile.
+                with_sink = [k for k in family if k.F_pipeline.F_sink == "t"]
                 self.assertTrue(with_sink)
-                self.assertEqual(
-                    Counter(k.F_pipeline.F_sink for k in family)["t"], len(with_sink)
-                )
+                base_tiles = {k.F_tile.name for k in candidates}
+                for k in with_sink:
+                    self.assertNotEqual(k.F_tile.F_bm0, 64, k.name)
+                    self.assertEqual(
+                        (k.F_pipeline.F_spad, k.F_pipeline.F_skpad), ("t", "t")
+                    )
+                    self.assertIn(k.F_tile.name, base_tiles)
                 self.assertEqual(len(family), len(candidates) + len(with_sink))
                 for kernel in family:
                     self.assertEqual(kernel.F_arch.name, "gfx125")
@@ -800,7 +802,7 @@ message(\"options:${{options}}\")
         filters = {
             "logits": "fmha_fwd_d*_bf16_*_logits*_nbias*_nmask*_nlse*_ndropout*_nskip*_nqscale*",
             "bias": "fmha_fwd_d*_bf16_*_nlogits*_bias*_nmask*_nlse*_ndropout*_nskip*_nqscale*",
-            "dropout": "fmha_fwd_d*_bf16_*_nlogits*_nbias*_nmask*_nlse*_dropout*_nskip*_nqscale*",
+            "dropout": "fmha_fwd_d*_bf16_*_nlogits*_nbias*_nmask*_lse*_dropout*_nskip*_nqscale*",
             "skip": "fmha_fwd_d*_bf16_*_nlogits*_nbias*_nmask*_nlse*_ndropout*_skip*_nqscale*",
             "sink": "fmha_fwd_d*_bf16_*_nlogits*_nbias*_nmask*_nlse*_ndropout*_nskip*_nqscale*_sink*",
         }
@@ -1446,7 +1448,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         )
         self.assertIsNotNone(gfx125_dims)
         common_dims = list(map(int, gfx125_dims[1].split(",")))
-        self.assertEqual(common_dims, [32, 64, 96, 128, 160, 192, 256, 512])
+        self.assertEqual(common_dims, [64, 128, 192, 256])
         for receipt in (0, 100, 200, 600):
             for optdims in ([128], [192], [256], [-1], common_dims):
                 with self.subTest(receipt=receipt, optdims=optdims):
@@ -1647,10 +1649,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         | (sched_tags if hdim_pair in sched_hdims else set()),
                     )
                     self.assertEqual({p.F_qscale for p in pipelines}, qscales[dtype])
-                    # skip_min_seqlen_q variants (group mode): pingpong's only
+                    # skip_min_seqlen_q variants (group mode): pingpong's only, not at d512
                     self.assertEqual(
                         {p.F_skip for p in pipelines if p.tag == "qr_tdm_pingpong"},
-                        {"f", "t"},
+                        {"f"} if max(hdim_pair) > 256 else {"f", "t"},
                     )
                     self.assertEqual(
                         {p.F_skip for p in pipelines if p.tag != "qr_tdm_pingpong"},
@@ -1959,13 +1961,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
         # BlockDropout needs the QK gemm warps on M (rn0 == 1): the short-query tiles,
         # with their warps on N, take no dropout.
         self.assertTrue(all(k.F_tile.F_rn0 == 1 for k in kernels))
-        self.assertTrue(
-            any(
-                k.F_pipeline.tag == "qr_tdm_pingpong"
-                for k in kernels
-                if k.F_hdim == 512
-            )
-        )
+        self.assertTrue(any(k.F_pipeline.tag == "qr_tdm_pingpong" for k in kernels))
+        # d512 keeps develop's scope: no dropout
+        self.assertFalse(any(k.F_hdim == 512 for k in kernels))
 
     def test_tile_inventory_isolation(self):
         # Callers can tune their inventory (pingpong's tiles and the scheduled ones)
@@ -3172,6 +3170,191 @@ int main() {
                             )
                         ],
                     )
+
+
+class TestGfx125QrReplacement(unittest.TestCase):
+    def test_explicit_pingpong_padding_filter(self):
+        _, kernels = get_fwd_blobs(
+            ["gfx1250"],
+            "*_qr_tdm_pingpong_vr_pssk*_nbias_*",
+            100,
+            [128],
+            "simplified",
+        )
+        self.assertTrue(kernels)
+        self.assertTrue(all(k.F_pipeline.F_skpad == "t" for k in kernels))
+
+    def test_unique_dispatch_conditions(self):
+        condition_template = FMHA_FWD_API_INNER_DISPATCH.split(" {{\n", 1)[0]
+        for mask in ("simplified", "generic"):
+            pool, _ = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
+            for arch, by_dtype in pool.pool.items():
+                for dtype, by_dim in by_dtype.items():
+                    for (hdim, _), traits in by_dim.items():
+                        max_bm0 = max(t.bm0 for t in traits)
+                        seen = set()
+                        for trait in traits:
+                            condition = condition_template.format(
+                                F_if="if",
+                                **api_trait_fmt_args(arch, dtype, hdim, trait, max_bm0),
+                            )
+                            condition = re.sub(r"/\*.*?\*/|\s+", "", condition)
+                            self.assertNotIn(condition, seen, trait)
+                            seen.add(condition)
+
+    def test_instance_budget(self):
+        # The inventory: gfx1250, receipt 0, --optdim=-1, no filter (qr_tdm_pingpong at every
+        # head dim and input type, its split-KV, qr_tdm_fp8_sched). Upper bounds allow
+        # further pruning while catching instance growth.
+        for mask, total in (
+            ("simplified", 28840),
+            ("generic", 36720),
+        ):
+            with self.subTest(mask=mask):
+                _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
+                self.assertTrue(kernels)
+                self.assertLessEqual(len(kernels), total)
+                for kernel in kernels:
+                    p = kernel.F_pipeline
+                    if (
+                        mask == "simplified"
+                        and p.F_mask == "causal"
+                        and p.F_packgqa != "t"
+                    ):
+                        # the band-mask kernel: no bias, sinks or dropout (packed-GQA decode
+                        # takes sinks)
+                        self.assertEqual(
+                            (p.F_bias, p.F_sink, p.F_dropout),
+                            ("no", "f", "f"),
+                            kernel.name,
+                        )
+                    if p.F_dropout == "t":
+                        self.assertEqual(p.F_lse, "t", kernel.name)
+                    if kernel.F_hdim == 512:
+                        self.assertEqual(
+                            (p.F_logits, p.F_dropout, p.F_skip), ("f",) * 3
+                        )
+                self.check_feature_coverage(kernels, mask)
+
+    def check_feature_coverage(self, kernels, mask_impl):
+        features = ("mask", "logits", "bias", "lse", "dropout", "skip", "sink")
+        full_pad = {
+            (k.F_dtype, k.F_mode, k.F_hdim)
+            + tuple(getattr(k.F_pipeline, "F_" + f) for f in features)
+            for k in kernels
+            if k.F_pipeline.tag == "qr_tdm_pingpong"
+            and all(
+                getattr(k.F_pipeline, "F_" + f) == "t"
+                for f in ("spad", "skpad", "dpad", "dvpad")
+            )
+        }
+        masks = (
+            ("s_no", "s_mask")
+            if mask_impl == "simplified"
+            else ("no", "causal", "generic")
+        )
+        # Supported features must retain a fully padded qr_tdm_pingpong fallback.
+        for key in product(
+            ("fp16", "bf16"),
+            ("batch", "group"),
+            (32, 64, 96, 128, 160, 192, 256),
+            masks,
+            ("f", "t"),
+            ("no", "bias", "alibi"),
+            ("f", "t"),
+            ("f", "t"),
+            ("f", "t"),
+            ("f", "t"),
+        ):
+            _, mode, hdim, _, logits, bias, lse, dropout, skip, _ = key
+            if mode == "batch" and skip == "t":
+                continue
+            if dropout == "t" and lse == "f":
+                continue
+            if logits == "t" and bias != "no":
+                continue
+            if hdim == 192 and (bias != "no" or dropout == "t"):
+                continue
+            self.assertIn(key, full_pad)
+
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    def test_dropout_lse_sink_dispatch(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"],
+            "fmha_fwd_d64_bf16_*_nbias*_lse_dropout_*_sink*",
+            0,
+            [64],
+            "simplified",
+        )
+        self.assertTrue(kernels)
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        for group, skip, logits, mask, (dim, sk) in product(
+            (0, 1), (0, 1), (0, 1), (0, 1, 2), ((57, 137), (64, 137), (64, 128))
+        ):
+            with self.subTest(
+                group=group, skip=skip, logits=logits, mask=mask, dim=dim, sk=sk
+            ):
+                selected = dispatch.run(
+                    hdim_q=dim,
+                    hdim_v=dim,
+                    seqlen_q=71,
+                    seqlen_k=sk,
+                    group=group,
+                    skip=skip,
+                    logits=logits,
+                    mask=mask,
+                    window_size_right=0 if mask else -1,
+                    lse=1,
+                    dropout=1,
+                    sink=1,
+                    has_sink_ptr=1,
+                )
+                expected = {
+                    index
+                    for kernel, index in dispatch.kernel_ids
+                    if kernel.F_mode == ("group" if group else "batch")
+                    and kernel.F_pipeline.F_logits == ("t" if logits else "f")
+                    and kernel.F_pipeline.F_skip == ("t" if group and skip else "f")
+                    and kernel.F_pipeline.F_mask == ("s_mask" if mask else "s_no")
+                    # sinks come sequence padded (qr_tdm_pingpong_tile_takes)
+                    and kernel.F_pipeline.F_spad == "t"
+                    and kernel.F_pipeline.F_dpad == ("t" if dim == 57 else "f")
+                    and kernel.F_pipeline.tag == "qr_tdm_pingpong"
+                }
+                self.assertTrue(expected)
+                self.assertEqual(len(selected), 1)
+                self.assertIn(selected[0], expected)
+
+    @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
+    def test_softcap_causal_dispatch(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"],
+            "fmha_fwd_d64_bf16_*_logits_nbias_*_nlse_ndropout_nskip_*_nsink",
+            0,
+            [64],
+            "simplified",
+        )
+        dispatch = _CompiledDispatcher(self, pool, kernels)
+        causal_ids = {
+            index
+            for kernel, index in dispatch.kernel_ids
+            if kernel.F_pipeline.F_mask == "causal"
+        }
+        self.assertTrue(causal_ids)
+        for group, mask, sk in product((0, 1), (1, 2), (128, 137)):
+            with self.subTest(group=group, mask=mask, sk=sk):
+                selected = dispatch.run(
+                    hdim_q=64,
+                    hdim_v=64,
+                    seqlen_q=71,
+                    seqlen_k=sk,
+                    group=group,
+                    logits=1,
+                    mask=mask,
+                    window_size_right=0,
+                )
+                self.assertEqual(len(selected), 1)
+                self.assertIn(selected[0], causal_ids)
 
 
 class SplitKVQrTdmTiles(unittest.TestCase):
