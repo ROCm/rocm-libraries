@@ -158,6 +158,13 @@ if ! bash "${SCRIPT_DIR}/smart_build_ci.sh"; then
         exit 0
     fi
 
+    # Explicitly build selected executables: `ninja all` skips targets declared
+    # EXCLUDE_FROM_ALL, but --ctest-only selection can still admit them because
+    # CTest registration is independent of the default build target.
+    FULL_BUILD_TARGETS=$(jq -r '.executables[]' tests_to_run.json | tr '\n' ' ')
+    echo "Building selected executables: ${FULL_BUILD_TARGETS}"
+    ninja -j${NINJA_JOBS} ${FULL_BUILD_TARGETS}
+
     echo ""
     echo "Running PR-affected smoke tests..."
     _run_selective_smoke_tests
