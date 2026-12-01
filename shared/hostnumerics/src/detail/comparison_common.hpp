@@ -37,6 +37,11 @@ struct ComparisonInvocation : ComparisonOptions {
 void validateComparisonOptions(const ComparisonOptions& options);
 bool allCloseOnlyComparison(const ComparisonOptions& options);
 
+inline bool frobeniusOnlyComparison(const ComparisonOptions& options) {
+    return options.computeFrobenius && !options.allClose && !options.computeElementwiseStatistics &&
+           !options.computeUlp && !options.reportMatchingElements;
+}
+
 template <typename T>
 ComparisonValue typedComparisonValue(const T& value) {
     if constexpr (requires {

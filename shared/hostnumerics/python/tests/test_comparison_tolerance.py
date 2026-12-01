@@ -84,6 +84,29 @@ class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
         options.complex_comparison_mode = hv.ComplexComparisonMode.Magnitude
         self.assertFalse(hv.compare(complex_observed, complex_expected, options).passed)
 
+    def test_norm_only_excludes_matching_nonfinite_pairs(self):
+        options = hv.ComparisonOptions()
+        options.all_close = False
+        options.compute_elementwise_statistics = False
+        options.equal_nans = True
+        expected = hv.from_numpy(np.array([3.0, np.inf, np.nan, 4.0]))
+        observed = hv.from_numpy(np.array([0.0, np.inf, np.nan, 4.0]))
+
+        report = hv.compare(observed, expected, options)
+        self.assertEqual(report.compared, 4)
+        self.assertEqual(report.frobenius_expected, 5.0)
+        self.assertEqual(report.frobenius_observed, 4.0)
+        self.assertEqual(report.frobenius_difference, 3.0)
+        self.assertEqual(report.relative_frobenius_error, 3.0 / 5.0)
+
+        options.equal_nans = False
+        report = hv.compare(observed, expected, options)
+        self.assertEqual(report.frobenius_difference, np.inf)
+        self.assertEqual(report.max_absolute_difference, np.inf)
+        options.non_finite_values_invalidate_relative_norms = True
+        report = hv.compare(observed, expected, options)
+        self.assertTrue(np.isnan(report.relative_frobenius_error))
+
     def test_explicit_relative_norm_policy(self):
         options = hv.ComparisonOptions()
         options.all_close = False

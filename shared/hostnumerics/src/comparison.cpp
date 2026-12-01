@@ -190,6 +190,17 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
         });
     } else if (observed.type() == expected.type()) {
         return visitScalarType(observed.type(), [&]<typename Tag>() {
+            if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::FloatingPoint) {
+                if (detail::frobeniusOnlyComparison(options))
+                    return accumulateComparison(
+                        observed, expected, options,
+                        [&](detail::ComparisonAccumulator& accumulator, size_t,
+                            ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
+                            accumulator.observeNorm(
+                                detail::loadComparisonScalar<Tag>(observedStorage, observedOffset),
+                                detail::loadComparisonScalar<Tag>(expectedStorage, expectedOffset));
+                        });
+            }
             return accumulateComparison(
                 observed, expected, options,
                 [&](detail::ComparisonAccumulator& accumulator, size_t logicalIndex,

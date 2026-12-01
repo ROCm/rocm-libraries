@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -20,6 +22,22 @@ class ComparisonAccumulator {
                      std::optional<bool> allCloseDecision = std::nullopt,
                      const ExactRealEvidence* exactEvidence = nullptr);
 
+    void observeNorm(double observed, double expected) {
+        ++m_result.compared;
+        if (std::isfinite(observed) && std::isfinite(expected)) {
+            accumulateFrobenius(std::abs(observed), std::abs(expected),
+                                std::abs(observed - expected));
+            return;
+        }
+        m_sawNonFinite = true;
+        const bool matchedNaNs =
+            m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
+        if (observed != expected && !matchedNaNs) {
+            m_result.maxAbsoluteDifference = std::numeric_limits<double>::infinity();
+            m_differenceSquares = std::numeric_limits<long double>::infinity();
+        }
+    }
+
     template <typename Observed, typename Expected>
     void observeIntegral(size_t logicalIndex, ptrdiff_t observedOffset, ptrdiff_t expectedOffset,
                          Observed observed, Expected expected) {
@@ -27,6 +45,11 @@ class ComparisonAccumulator {
         const long double observedMagnitude = integralMagnitude(observed);
         const long double expectedMagnitude = integralMagnitude(expected);
         const long double difference = integralDifference(observed, expected);
+        if (frobeniusOnlyComparison(m_options)) {
+            ++m_result.compared;
+            accumulateFrobenius(observedMagnitude, expectedMagnitude, difference);
+            return;
+        }
         const long double tolerance =
             elementwiseTolerance(observedMagnitude, expectedMagnitude, m_options);
 
@@ -62,8 +85,18 @@ class ComparisonAccumulator {
     ComparisonReport finish();
 
    private:
-    void accumulateFrobenius(double difference, long double observedMagnitude,
-                             long double expectedMagnitude, long double differenceMagnitude);
+    void accumulateFrobenius(long double observedMagnitude, long double expectedMagnitude,
+                             long double differenceMagnitude) {
+        m_result.maxAbsoluteDifference =
+            std::max(m_result.maxAbsoluteDifference, static_cast<double>(differenceMagnitude));
+        m_result.maximumObservedMagnitude =
+            std::max(m_result.maximumObservedMagnitude, static_cast<double>(observedMagnitude));
+        m_result.maximumExpectedMagnitude =
+            std::max(m_result.maximumExpectedMagnitude, static_cast<double>(expectedMagnitude));
+        m_observedSquares += observedMagnitude * observedMagnitude;
+        m_expectedSquares += expectedMagnitude * expectedMagnitude;
+        m_differenceSquares += differenceMagnitude * differenceMagnitude;
+    }
     void accumulateUlpDistance(double distance);
     void accumulateUlp(double exact, double approximation);
 
