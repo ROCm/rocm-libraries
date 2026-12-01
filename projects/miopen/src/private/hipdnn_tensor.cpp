@@ -119,6 +119,14 @@ bool IsSolverIoType(miopenDataType_t type)
     return type == miopenFloat || type == miopenHalf || type == miopenBFloat16;
 }
 
+size_t ElementCount(const std::vector<int64_t>& dims, size_t first)
+{
+    size_t count = 1;
+    for(size_t i = first; i < dims.size(); ++i)
+        count *= static_cast<size_t>(dims[i]);
+    return count;
+}
+
 const char* CheckTensorLayouts(const std::vector<TensorInfo>& tensors)
 {
     for(const TensorInfo& tensor : tensors)
