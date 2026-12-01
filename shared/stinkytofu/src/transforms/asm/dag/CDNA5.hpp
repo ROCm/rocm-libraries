@@ -3395,6 +3395,9 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             // Latest parent WMMA among the group's after-map barriers. 0 when
             // none of those ds_loads has a WMMA parent.
             int maxParentWmmaIdx = 0;
+            // Indices of the ring-paired groups on the other side (before groups
+            // for an after group, after groups for a before group).
+            std::vector<size_t> ringPeers;
             // Descendants used when publishing hard orderings on overlap.
             std::vector<StinkyInstruction*> descendantLoads;
             // A proportional placement keeps the signal/wait pair together for
@@ -3611,10 +3614,14 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             return std::any_of(after.begin(), after.end(),
                                [&](int ring) { return before.count(ring) != 0; });
         };
-        for (auto& afterGroup : exclusiveAfterGroups) {
+        for (size_t afterIdx = 0; afterIdx < exclusiveAfterGroups.size(); ++afterIdx) {
+            auto& afterGroup = exclusiveAfterGroups[afterIdx];
             const std::unordered_set<int> afterRings = ringsOf(afterGroup);
-            for (auto& beforeGroup : exclusiveBeforeGroups) {
+            for (size_t beforeIdx = 0; beforeIdx < exclusiveBeforeGroups.size(); ++beforeIdx) {
+                auto& beforeGroup = exclusiveBeforeGroups[beforeIdx];
                 if (!shareARing(afterRings, ringsOf(beforeGroup))) continue;
+                afterGroup.ringPeers.push_back(beforeIdx);
+                beforeGroup.ringPeers.push_back(afterIdx);
                 // separationSlack is a gap between the two thresholds, so the
                 // claim windows themselves stay unchanged.
                 // Extra gap so a tensor load is not issued next to the
@@ -3803,7 +3810,38 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         if (targetTensorLoadWmmaSpace > 0) {
             const int deltaAfter = targetTensorLoadWmmaSpace / 2;
             const int deltaBefore = (targetTensorLoadWmmaSpace + 1) / 2;
-            for (auto& afterGroup : exclusiveAfterGroups) {
+            // A group whose ring pairs already sit targetTensorLoadWmmaSpace
+            // WMMAs apart keeps its placement; it is still spaced while any of
+            // its pairs is closer than that. Decided before any threshold moves.
+            const auto alreadySpaced = [&](const BarrierGroupThresholdSummary& group,
+                                           bool isAfter) {
+                if (group.ringPeers.empty()) return false;
+                return std::all_of(
+                    group.ringPeers.begin(), group.ringPeers.end(), [&](size_t peer) {
+                        const int afterThreshold =
+                            isAfter ? group.threshold : exclusiveAfterGroups[peer].threshold;
+                        const int beforeThreshold =
+                            isAfter ? exclusiveBeforeGroups[peer].threshold : group.threshold;
+                        return beforeThreshold - afterThreshold >= targetTensorLoadWmmaSpace;
+                    });
+            };
+            std::vector<bool> skipAfter;
+            std::vector<bool> skipBefore;
+            for (const auto& group : exclusiveAfterGroups)
+                skipAfter.push_back(alreadySpaced(group, /*isAfter=*/true));
+            for (const auto& group : exclusiveBeforeGroups)
+                skipBefore.push_back(alreadySpaced(group, /*isAfter=*/false));
+            for (size_t i = 0; i < exclusiveAfterGroups.size(); ++i) {
+                auto& afterGroup = exclusiveAfterGroups[i];
+                if (skipAfter[i]) {
+                    PASS_DEBUG(std::cerr
+                               << "[CDNA5 onInitRegion tensorLoadWmmaSpace] skip spaced "
+                                  "afterGroupAnchor="
+                               << afterGroup.anchor << " threshold=" << afterGroup.threshold
+                               << " targetTensorLoadWmmaSpace=" << targetTensorLoadWmmaSpace
+                               << "\n");
+                    continue;
+                }
                 afterGroup.threshold = std::clamp(afterGroup.threshold - deltaAfter, 0, totalWmma);
                 PASS_DEBUG(std::cerr << "[CDNA5 onInitRegion tensorLoadWmmaSpace] afterGroupAnchor="
                                      << afterGroup.anchor << " threshold=" << afterGroup.threshold
@@ -3811,7 +3849,17 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                                      << " targetTensorLoadWmmaSpace=" << targetTensorLoadWmmaSpace
                                      << "\n");
             }
-            for (auto& beforeGroup : exclusiveBeforeGroups) {
+            for (size_t i = 0; i < exclusiveBeforeGroups.size(); ++i) {
+                auto& beforeGroup = exclusiveBeforeGroups[i];
+                if (skipBefore[i]) {
+                    PASS_DEBUG(std::cerr
+                               << "[CDNA5 onInitRegion tensorLoadWmmaSpace] skip spaced "
+                                  "beforeGroupAnchor="
+                               << beforeGroup.anchor << " threshold=" << beforeGroup.threshold
+                               << " targetTensorLoadWmmaSpace=" << targetTensorLoadWmmaSpace
+                               << "\n");
+                    continue;
+                }
                 beforeGroup.threshold =
                     std::clamp(beforeGroup.threshold + deltaBefore, 0, totalWmma);
                 PASS_DEBUG(std::cerr
