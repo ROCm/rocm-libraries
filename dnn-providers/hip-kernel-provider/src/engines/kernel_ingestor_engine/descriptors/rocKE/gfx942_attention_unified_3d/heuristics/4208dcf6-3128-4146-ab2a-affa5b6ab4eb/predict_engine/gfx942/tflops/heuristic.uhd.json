@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "d598fc46-a87e-4169-bf1a-5e7d4db41541",
-  "name": "hipkernel:Gfx942AttentionUnified3d (gfx942, 20 contribution(s))",
+  "id": "19bd6436-5991-494a-a802-ded84ec14c7e",
+  "name": "hipkernel:Gfx942AttentionUnified3d (gfx942, 56 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
     "$graph.arithmetic_intensity",
@@ -75,6 +75,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "7bbdce8e818cde214798068c2e1a22dd94b1934893a53210b06f72ab3b488d4a"
+    "hash": "f4d29d10734c6afca977c27c7e96e764c41278eb445b9820c9c58d8173d79e20"
   }
 }
