@@ -38,7 +38,7 @@ from rocisa.enum import CacheScope, NonVolatile, TemporalHint
 from tensilelite.Components.NonTemporal import (
     _at_least_device_scope,
     _has_temporal_hint,
-    _tdmHintKeyValues,
+    _tdm_hint_key_values,
     decodeNonTemporal,
     forceCoherentNonTemporal,
     ntBitIgnored,
@@ -340,16 +340,16 @@ def test_tdm_cache_modifiers_deciders_still_have_to_agree():
 
 
 # ---------------------------------------------------------------------------
-# _tdmHintKeyValues - the key values a TENSORModifiers decodes from
+# _tdm_hint_key_values - the key values a TENSORModifiers decodes from
 # ---------------------------------------------------------------------------
 def test_tdm_hint_key_values_invert_tdm_cache_modifiers():
     """Every one-tensor hint maps back to its own keys; no modifiers maps to the zero keys."""
-    assert _tdmHintKeyValues(None) == (0, 0, 0)
+    assert _tdm_hint_key_values(None) == (0, 0, 0)
     for nt in range(4):
         for th in range(7):
             for nv in range(2):
                 mods = tdmCacheModifiers(GFX1250_CAPS, [(nt, TemporalHint(th), NonVolatile(nv))])
-                assert _tdmHintKeyValues(mods) == (nt, th, nv), (nt, th, nv)
+                assert _tdm_hint_key_values(mods) == (nt, th, nv), (nt, th, nv)
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +357,7 @@ def test_tdm_hint_key_values_invert_tdm_cache_modifiers():
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("nt_value", [4, 5, 6, 7])
 @pytest.mark.parametrize("has_nt", [False, True])
-def test_decode_with_th_gives_nontemporal_4_to_7_the_fields_of_and_3(nt_value, has_nt):
+def test_decode_with_th_gives_nontemporal_4_to_7_the_fields_of_their_scope_bits(nt_value, has_nt):
     """With th: modifiers the nt bit decodes to nothing, whatever the nt modifier."""
     caps = dict(GFX1250_CAPS, HasNTModifier=has_nt)
     assert decodeNonTemporal(caps, nt_value) == decodeNonTemporal(caps, nt_value & 3)

@@ -118,7 +118,7 @@ _TDM_HINT_KEYS = ("NonTemporal", "TemporalHint", "NonVolatile")
 _SCOPE_BITS = (CacheScope.SCOPE_CU, CacheScope.SCOPE_SE, CacheScope.SCOPE_DEV, CacheScope.SCOPE_SYS)
 
 
-def _tdmHintKeyValues(mods):
+def _tdm_hint_key_values(mods):
     """(NonTemporal scope bits, TemporalHint, NonVolatile) that decode to ``mods``; zeros for ``None``."""
     if mods is None:
         return 0, 0, 0
@@ -144,7 +144,7 @@ def tdmIgnoredHints(state, asm_caps):
     for members in tdmHintSets(state):
         keys = [[state.get(k + tc, 0) for k in _TDM_HINT_KEYS] for tc in members]
         hints = [(nt, TemporalHint(th), NonVolatile(nv)) for nt, th, nv in keys]
-        emitted = _tdmHintKeyValues(tdmCacheModifiers(asm_caps, hints, tdmHintDeciders(members)))
+        emitted = _tdm_hint_key_values(tdmCacheModifiers(asm_caps, hints, tdmHintDeciders(members)))
         for tc, (nt, th, nv) in zip(members, keys):
             for k, given, field in zip(_TDM_HINT_KEYS, (nt & 0x3, th, nv), emitted):
                 if given != field:

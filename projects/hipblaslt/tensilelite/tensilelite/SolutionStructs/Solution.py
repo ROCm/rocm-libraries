@@ -58,7 +58,7 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
                                        resolvePrefetchGlobalReadSpecialValues
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
                                        tdmGroupingName, tdmKDimStepsInElements, tdmKDimTrackable, tdmLiveScales, \
-                                       tdmGroupingSeparatesAB, tdmPairOnEveryWave, \
+                                       tdmABShareOneLoad, tdmPairOnEveryWave, \
                                        tdmPapRejectReason, tdmSeparateABDescriptors, tdmWavePartition, \
                                        tdmWaveSeparated
 from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
@@ -4130,8 +4130,7 @@ class Solution(collections.abc.Mapping):
         return
 
     if state.get("AdaptiveGemmNTAB", 0) and isaInfoMap[isa].asmCaps.get("HasTHModifier", False) \
-        and tdmWaveSeparated(state) and not state.get("UseSubtileImpl") \
-        and not tdmGroupingSeparatesAB(state):
+        and tdmABShareOneLoad(state):
       reject(state, printRejectionReason,
              "AdaptiveGemmNTAB is not implemented where A and B share one tensor_load_to_lds "
              "(TDMFuse=%d on %d waves): the instruction keeps only the cache hints A and B agree "

@@ -46,6 +46,7 @@ def _groupingAccepted(state):
     return TF.tdmGrouping(state).name == TF.tdmGroupingName(state)
 
 from tensilelite.Components.DecouplePGR import decouplePGRBlocks
+from tensilelite.Components.NonTemporal import tdmAbsentHints, tdmCacheModifiers, tdmIgnoredHints
 from tensilelite.Components.TDMFuse import (TDM_FUSE_GROUPING, tdmBothTensors,
                                         tdmFusePaired, tdmGrouping,
                                         tdmWaveComponents, tdmWavePartition)
@@ -890,7 +891,7 @@ def test_disagreeing_hints_on_a_shared_ab_load_issue_the_equal_hint_code():
     (1, 0, 1, 4, False),
     (3, 1, 0, 2, False),
 ])
-def test_ductile_drops_hints_that_repeat_the_equal_hint_kernel(
+def test_tensilelite_rejects_hint_pairs_that_repeat_the_equal_hint_kernel(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, hintA, hintB, numWaves, repeats):
     """A pair that would only rename the TemporalHintA=TemporalHintB=0 kernel never reaches the GA:
     TensileLite refuses it, since the shared A/B load carries neither hint."""
@@ -2887,8 +2888,6 @@ def test_one_wave_rejects_rows_one_to_three_with_one_mx_scale(
 # ---------------------------------------------------------------------------
 # Cache hints that no tensor_load_to_lds carries are rejected
 # ---------------------------------------------------------------------------
-from tensilelite.Components.NonTemporal import tdmCacheModifiers, tdmIgnoredHints
-
 _IGNORED_RULE = "TDM cache hints that no tensor_load_to_lds carries"
 _NT_RULE = "NonTemporal 4-7 set the nt bit (0x4)"
 _AGNTAB_RULE = "AdaptiveGemmNTAB is not implemented where A and B share one tensor_load_to_lds"
@@ -3078,8 +3077,6 @@ def test_stashed_mxsb_load_carries_the_fields_the_check_expects(fuse, owner):
     assert tdmIgnoredHints(state, HINT_CAPS) == []
     assert tdmIgnoredHints(dict(state, TemporalHintMXSB=0), HINT_CAPS) == [("TemporalHintMXSB", 0, 1)]
 
-
-from tensilelite.Components.NonTemporal import tdmAbsentHints
 
 _ABSENT_RULE = "Cache-hint keys on a tensor this problem does not carry"
 
