@@ -1,5 +1,45 @@
 # OOB BBS TN exact tuning, category 16 (K = 1; gfx1250, BF16 in/out, FP32 compute, TN)
 
+## 2026-12-01 update: new `fused_ldaPadded/`
+
+- **Requires** develop with TailFolding (PR #16312) and TDMStoreInst (PR #15133); both are merged.
+  Checked on develop dcf16fde1c0: TensileCreateLibrary --architecture=gfx1250 on the logic file gives 0 rejects,
+  and every size maps to its ExactLogic kernel.
+- Kernels: the fused GEMM kernels (Bias + ScaleAlphaVec + hipblaslt_all activation, ActivationFuncCall true,
+  CompactLoopStore 1), no SwizzleTensorA/B, called as the **pure GEMM problem**:
+  bias / ScaleAlphaVec null, activation none, LDA = LDB = ceil(K/128)*128 (256 B), LDC = LDD = M.
+- `fused_ldaPadded/logic/`: the 20261127 winners, ExactLogic [M, N, 1, K] for the 10 sizes, 7 solutions.
+  They are the kernels of the Excel column "20261127 Winner (g04-2 gpu0) - 256B alignment (Fused GEMM kernel + Pure GEMM problem)".
+- `fused_ldaPadded/tuning/M<m>_N<n>_K<k>.yaml`: the TailFolding retune of each winner (Tensile client, 2026-12-01).
+  - Step 1 (round 1): one-parameter forks of the winner over MT, DepthU, PrefetchGlobalRead 1/2, HalfPLR, PrefetchGL2,
+    ClusterDim, TileProcessingStrategy None / DataParallel / StreamK, GlobalSplitU and WorkGroup[2] (LSU).
+  - Step 2 (round 2, only where a round-1 fork beat the winner by > 0.2%): those forks alone, in pairs and all together.
+  - Group 1 of each step is the winner. The client call is the fused problem (f32 bias + ScaleAlphaVec, activation none).
+- The retune winners are being evaluated with hipblaslt-bench on the pure problem (GPU0); this logic is updated when that is done.
+
+Category geomean vs MAIDAS (20261127 column): **28.4%**.
+
+hipblaslt-bench, g04-2 GPU0, 2026-11-27, develop c94083386fe, ROCm 10.3.0a20261126:
+`--rotating 384 --use_gpu_timer --api_method cpp -i 1000`, median of 3 reps, no epilogue flags. vs MAIDAS = MAIDAS us / us.
+
+| size (MxNxK) | LDA=LDB | sol | MAIDAS us | us | vs MAIDAS | kernel |
+|---|---|---|---|---|---|---|
+| 639824x1408x1 | 128 | 0 | 133.74 | 450.55 | 29.7% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI0 |
+| 12912x36976x1 | 128 | 1 | 66.52 | 243.06 | 27.4% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM8, TDMSI0 |
+| 640x1020544x1 | 128 | 2 | 88.60 | 298.65 | 29.7% | MT128x256x32, MIWT4_8, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM8, TDMSI0 |
+| 2080x1033808x1 | 128 | 3 | 311.43 | 1214.64 (*) | 25.6% | MT128x128x32, MIWT4_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI1 |
+| 227056x19424x1 | 128 | 4 | 596.33 | 2090.56 | 28.5% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI0 |
+| 414944x7088x1 | 128 | 5 | 407.03 | 1410.83 | 28.8% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI0 |
+| 169552x16384x1 | 128 | 5 | 377.28 | 1356.30 | 27.8% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI0 |
+| 22256x233872x1 | 128 | 1 | 699.02 | 2425.68 | 28.8% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM8, TDMSI0 |
+| 56624x55664x1 | 128 | 1 | 424.00 | 1453.91 | 29.2% | MT256x128x32, MIWT8_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM8, TDMSI0 |
+| 172256x5152x1 | 128 | 6 | 125.67 | 438.69 (*) | 28.6% | MT128x128x32, MIWT4_4, WG32_4_1, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SU32, WGM1, TDMSI1 |
+
+(*) This winner sets TDMStoreInst 1. Develop c94083386fe did not have TDMStoreInst yet, so the 20261127
+number is for the kernel without TDM stores; on develop with #15133 the same logic builds the TDM-store kernel (TDMSI1).
+
+## 2026-11-12 sets (`gfx1250_*.yaml` + `tuning/`, `fused_ldaK/` + `tuning_fused_ldaK/`)
+
 Two sets, as agreed for every category: pure GEMM with LDA/LDB padded to 256 B, and fused GEMM with LDA = LDB = K.
 Both logic files hold only the 10 sizes of this category (no older library), every kernel ActivationFuncCall 1 (AFC1).
 

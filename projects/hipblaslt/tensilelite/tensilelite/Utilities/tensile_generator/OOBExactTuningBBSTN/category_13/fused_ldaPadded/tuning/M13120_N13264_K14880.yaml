@@ -1,0 +1,218 @@
+# TailFolding retune (PR #16312) of the 20261127 winner, category 13, 13120x13264x14880: fused Bias_HA_S_SAV kernels, no swizzle, LDA = LDB padded to 256 B. Step 1 = round 1: one-parameter forks of the winner. No round 2: no round-1 fork beat the winner by > 0.2%. The first group of each step is the winner.
+GlobalParameters:
+  MinimumRequiredVersion: 5.0.0
+  SleepPercent: 0
+  EnqueuesPerSync: 400
+  NumWarmups: 160
+  NumBenchmarks: 5
+  SyncsPerBenchmark: 1
+  KernelTime: true
+  NumElementsToValidate: 128
+  BoundsCheck: 0
+  # Match hipblaslt-bench --initialization trig_float.
+  DataInitTypeA: 12
+  DataInitTypeB: 13
+  DataInitTypeC: 12
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  RotatingBufferSize: 384
+  Architecture: gfx1250
+  # Device 0 of ROCR_VISIBLE_DEVICES.
+  Device: 0
+  CpuThreads: 32
+  PrintSolutionRejectionReason: true
+  CSVExportWinner: true
+  CSVMergeSameProblemID: false
+  KeepBuildTmp: false
+BenchmarkProblems:
+- - OperationType: GEMM
+    DataType: b
+    DestDataType: b
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    SupportUserArgs: true
+    UseBias: 1
+    Activation: true
+    ActivationType: hipblaslt_all
+    ActivationComputeDataType: s
+    UseScaleAlphaVec: 1
+  - # round 1: E13 winner MT320x256x128: winner, MT352x256, MT288x256, MT320x288, MT320x224, MT256x256, MT256x352, MT256x320, DU64, DU256, PGR1, HPLR0, PGL0, PGL1, CD1x1, CD1x2, CD2x1, CD2x2, CD2x4, CD4x2, TPSDP, TPSSK, GSU2
+    InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - 1LDSBuffer: [0]
+    - ActivationFuncCall: [true]
+    - AdaptiveGemm: [0]
+    - AdaptiveGemmGSUA: [0]
+    - AdaptiveGemmNTAB: [0]
+    - AssertAIGreaterThanEqual: [-1]
+    - AssertAILessThanEqual: [-1]
+    - AssertFree0ElementMultiple: [1]
+    - AssertFree1ElementMultiple: [1]
+    - AssertSummationElementMultiple: [1]
+    - BufferLoad: [true]
+    - BufferStore: [true]
+    - ClusterAIDMapping: [-2]
+    - ClusterLocalRead: [0]
+    - CompactLoopStore: [true]
+    - ConvertAfterDS: [false]
+    - DebugPersistentKernelLoopForever: [false]
+    - DebugStreamK: [0]
+    - DirectToLds: [0]
+    - DirectToLdsMetadata: [0]
+    - DirectToVgprA: [false]
+    - DirectToVgprB: [false]
+    - DirectToVgprMXSA: [false]
+    - DirectToVgprMXSB: [false]
+    - DirectToVgprSparseMetadata: [false]
+    - DtlPlusLdsBuf: [0]
+    - ExpandPointerSwap: [false]
+    - ExtraLatencyForLR: [0]
+    - ExtraMiLatencyLeft: [-1]
+    - ForceDisableShadowInit: [true]
+    - GlobalReadPerMfma: [1.0]
+    - GlobalReadVectorWidthA: [1]
+    - GlobalReadVectorWidthB: [1]
+    - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+    - GlobalSplitUCoalesced: [false]
+    - GlobalSplitUWorkGroupMappingRoundRobin: [true]
+    - GroupLoadStore: [false]
+    - InitCIterWmma: [1]
+    - InnerUnroll: [1]
+    - InterleaveAlpha: [0]
+    - LDSSegmentBRotate: [0]
+    - LDSSegmentInterleave: [0]
+    - LDSTrInst: [false]
+    - LdsBlockSizePerPadA: [512]
+    - LdsBlockSizePerPadB: [1024]
+    - LdsBlockSizePerPadMXSA: [0]
+    - LdsBlockSizePerPadMXSB: [0]
+    - LdsBlockSizePerPadMetadata: [0]
+    - LdsPadA: [8]
+    - LdsPadB: [8]
+    - LdsPadMXSA: [0]
+    - LdsPadMXSB: [0]
+    - LdsPadMetadata: [-1]
+    - LocalReadVectorWidth: [-1]
+    - LocalReadVectorWidthA: [8]
+    - LocalReadVectorWidthB: [8]
+    - LocalWritePerMfma: [-1]
+    - MIArchVgpr: [true]
+    - MXLoadInst: ["TDM"]
+    - MXScaleFormat: ["InMemorySwizzle"]
+    - MagicDivAlg: [2]
+    - MaxLDS: [327680]
+    - MaxOccupancy: [64]
+    - MbskPrefetchMethod: [0]
+    - MinGRIncPerMfma: [1]
+    - NoReject: [false]
+    - NonTemporal: [-1]
+    - NonTemporalA: [0]
+    - NonTemporalB: [0]
+    - NonTemporalC: [0]
+    - NonTemporalD: [0]
+    - NonTemporalE: [0]
+    - NonTemporalGate: [0]
+    - NonTemporalMXSA: [0]
+    - NonTemporalMXSB: [0]
+    - NonTemporalMetadata: [0]
+    - NonTemporalWS: [0]
+    - NonVolatile: [-1]
+    - NonVolatileA: [0]
+    - NonVolatileB: [0]
+    - NonVolatileC: [0]
+    - NonVolatileD: [0]
+    - NonVolatileE: [0]
+    - NonVolatileGate: [0]
+    - NonVolatileMXSA: [0]
+    - NonVolatileMXSB: [0]
+    - NonVolatileMetadata: [0]
+    - NonVolatileWS: [0]
+    - NumElementsPerBatchStore: [0]
+    - NumLoadsCoalescedA: [1]
+    - NumLoadsCoalescedB: [1]
+    - OptNoLoadLoop: [1]
+    - PersistentXCCMapping: [0]
+    - PostLoopStoreInNll: [false]
+    - PrefetchGL2Inc64Bit: [false]
+    - PrefetchGL2SAddr: [false]
+    - PrefetchLocalRead: [1]
+    - PreloadKernArgs: [true]
+    - ReuseAcrossPersistent: [0]
+    - ScheduleGROverBarrier: [0]
+    - ScheduleGlobalRead: [1]
+    - ScheduleIterAlg: [4]
+    - ScheduleLocalWrite: [1]
+    - SourceSwap: [true]
+    - StaggerU: [0]
+    - StaggerUMapping: [0]
+    - StaggerUStride: [0]
+    - StinkyTofuRegisterAllocation: [0]
+    - StorePriorityOpt: [false]
+    - StoreRemapVectorWidth: [0]
+    - StoreSyncOpt: [0]
+    - StoreVectorWidth: [2]
+    - StreamKAtomic: [0]
+    - StreamKFixupTreeReduction: [0]
+    - SuppressNoLoadLoop: [true]
+    - SwInstructionPrefetch: [1]
+    - SwapGlobalReadOrder: [0]
+    - TDMInst: [3]
+    - TDMIterateMode: [0]
+    - TDMLoadWaveSync: [false]
+    - TDMPlusLdsBuf: [0]
+    - TDMSplit: [false]
+    - TailloopInNll: [false]
+    - TemporalHint: [-1]
+    - TemporalHintA: [0]
+    - TemporalHintB: [0]
+    - TemporalHintC: [0]
+    - TemporalHintD: [0]
+    - TemporalHintE: [0]
+    - TemporalHintGate: [0]
+    - TemporalHintMXSA: [0]
+    - TemporalHintMXSB: [0]
+    - TemporalHintMetadata: [0]
+    - TemporalHintWS: [0]
+    - TransposeLDS: [1]
+    - TransposeLDSMetadata: [-1]
+    - UnrollLoopSwapGlobalReadOrder: [0]
+    - Use64bShadowLimit: [true]
+    - Use64bShadowLimitMX: [false]
+    - UseCustomMainLoopSchedule: [0]
+    - UseDualFMAC: [false]
+    - UseInstOffsetForGRO: [0]
+    - UsePLRPack: [0]
+    - UseSgprForGRO: [0]
+    - UseSubtileImpl: [false]
+    - VectorStore: [-1]
+    - VectorWidthA: [2]
+    - VectorWidthB: [4]
+    - WaveSeparateGlobalReadA: [0]
+    - WaveSeparateGlobalReadB: [0]
+    - WaveSplitK: [false]
+    - WavefrontSize: [32]
+    - WorkGroup: [[32, 4, 1]]
+    - WorkGroupMappingXCC: [1]
+    - WorkGroupMappingXCCGroup: [-1]
+    - WorkGroupReduction: [false]
+    - WorkQueueStealing: [0]
+    - Groups:
+      - [{"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 11, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 9, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 9, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 7, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 8, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 8, 11, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 8, 10, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 64, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 256, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 1, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 0, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 0, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 1, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [1, 1], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [1, 2], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [2, 1], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [2, 2], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [2, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 2], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 1, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "DataParallel", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 16}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 0, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "StreamK", "WorkAssignment": "StaticGrid", "WorkGroupMapping": -1}, {"ClusterDim": [4, 4], "DepthU": 128, "GlobalSplitU": 2, "HalfPLR": 1, "MatrixInstruction": [16, 16, 32, 1, 1, 10, 8, 2, 2], "PrefetchAcrossPersistent": 0, "PrefetchGL2": 2, "PrefetchGlobalRead": 2, "TileProcessingStrategy": "None", "WorkAssignment": "StaticGrid", "WorkGroupMapping": 1}]
+    BenchmarkJoinParameters: null
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [13120, 13264, 1, 14880, 13120, 13120, 14976, 14976]
+    - BiasTypeArgs: [s]
+    - ActivationArgs:
+      - [Enum: none]
+LibraryLogic:
+  ScheduleName: gfx1250
+  DeviceNames: [Device 73f0]
+  ArchitectureName: gfx1250
+  LibraryType: Equality
