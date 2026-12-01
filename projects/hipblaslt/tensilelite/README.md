@@ -58,20 +58,21 @@ Runs only Python unit tests.
 
 ### Updating Python dependencies
 
-Prefer locking dependencies to the minimum versions declared in `pyproject.toml`
-so our tests verify compatibility with those versions.
+By default, `uv lock` keeps existing pins and locks any new or upgraded package
+to its newest compatible version. This applies to direct and transitive
+dependencies alike. To make sure our tests cover compatibility with the minimum
+versions declared in `pyproject.toml`, prefer locking direct dependencies to
+their declared minimum when adding or upgrading them.
 
-After editing dependency declarations in `pyproject.toml`, run from this directory:
+After updating `pyproject.toml`, run from this directory:
 
 ```bash
-# Keep compatible pins; new dependencies use the latest compatible versions.
-uv lock
+uv lock --upgrade-package '<package>==<minimum>'
 python scripts/generate_requirements.py
 python scripts/generate_requirements.py --check
 ```
 
-To upgrade a package, use `uv lock --upgrade-package <package>==<version>`.
-Regenerate the requirements afterward and review the version changes. See uv's
+Review the version changes in `uv.lock` and the generated requirements. See uv's
 [lock update rules](https://docs.astral.sh/uv/concepts/projects/sync/#upgrading-locked-package-versions).
 
 ### Pre-commit hook (affected tests)
