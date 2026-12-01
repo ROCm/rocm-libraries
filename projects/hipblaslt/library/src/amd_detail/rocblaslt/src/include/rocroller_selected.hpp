@@ -54,16 +54,25 @@ inline bool rocRollerOperandExceeds4GiB(hipDataType typeA,
            || bytesOf(m * n, typeC) >= maxBufferBytes || bytesOf(m * n, typeD) >= maxBufferBytes;
 }
 
+// problemKeptForSelection copies a host scalar of this width into the kept
+// problem's own storage.
+inline bool keptForSelectionOwnsScalar(const void* src, size_t scalarBytes)
+{
+    return src != nullptr && scalarBytes <= sizeof(RocblasltContractionProblem::alpha_owned);
+}
+
 // Copy of the problem the object API reads again at heuristic time. Host
 // scalars are copied for scalarBytes. Buffer pointers become sentinels.
 // Inline, and the caller passes the scalar width, so this header does not
 // include auxiliary.hpp and the test does not need an exported symbol.
+// An owned alpha or beta points into the returned object, which a copy or a
+// move leaves behind. Store it as RocRollerSelectionProblem.
 inline RocblasltContractionProblem
     problemKeptForSelection(const RocblasltContractionProblem& problem, size_t scalarBytes)
 {
     RocblasltContractionProblem kept = problem;
     auto own = [&](const void* src, std::array<int8_t, 16>& storage) -> const void* {
-        if(src == nullptr || scalarBytes > storage.size())
+        if(!keptForSelectionOwnsScalar(src, scalarBytes))
             return src;
         std::memcpy(storage.data(), src, scalarBytes);
         return storage.data();
@@ -115,6 +124,45 @@ inline RocblasltContractionProblem
     kept.fused_a2a_peer_flag = nullptr;
 #endif
     return kept;
+}
+
+// The kept problem as the object API stores it. Owned host scalars are held
+// beside the problem and flagged, so a copy of this object reads its own
+// scalars and no pointer has to stay where it was written.
+struct RocRollerSelectionProblem
+{
+    RocblasltContractionProblem problem{};
+    std::array<int8_t, 16>      alpha{};
+    std::array<int8_t, 16>      beta{};
+    bool                        alphaOwned = false;
+    bool                        betaOwned  = false;
+
+    RocblasltContractionProblem get() const
+    {
+        RocblasltContractionProblem p = problem;
+        if(alphaOwned)
+            p.alpha = alpha.data();
+        if(betaOwned)
+            p.beta = beta.data();
+        return p;
+    }
+};
+
+inline RocRollerSelectionProblem selectionProblemKeptFor(const RocblasltContractionProblem& problem,
+                                                         size_t scalarBytes)
+{
+    RocRollerSelectionProblem stored;
+    stored.problem    = problemKeptForSelection(problem, scalarBytes);
+    stored.alphaOwned = keptForSelectionOwnsScalar(problem.alpha, scalarBytes);
+    stored.betaOwned  = keptForSelectionOwnsScalar(problem.beta, scalarBytes);
+    stored.alpha      = stored.problem.alpha_owned;
+    stored.beta       = stored.problem.beta_owned;
+    // An owned pointer aimed into the destroyed temporary. get() restores it.
+    if(stored.alphaOwned)
+        stored.problem.alpha = nullptr;
+    if(stored.betaOwned)
+        stored.problem.beta = nullptr;
+    return stored;
 }
 
 // Same rejects and the same rank order as getRocRollerBestSolutions.

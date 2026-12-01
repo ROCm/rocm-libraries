@@ -3876,21 +3876,11 @@ struct TensileDataGemm
     // The RocblasltContractionProblem this object was last created or set
     // from. useRocRoller() and the rocRoller-off selector read it; the Tensile
     // problem above does not carry everything they need.
-    std::optional<RocblasltContractionProblem> rocProblem;
-    // Host scalars live here, not in rocProblem. A copy of rocProblem keeps
-    // alpha and beta aimed at the object they were copied from.
-    std::array<int8_t, 16> selectionAlpha{};
-    std::array<int8_t, 16> selectionBeta{};
-    bool                   alphaOwned = false;
-    bool                   betaOwned  = false;
+    std::optional<RocRollerSelectionProblem> rocProblem;
 
     RocblasltContractionProblem selectionProblem() const
     {
-        RocblasltContractionProblem p = *rocProblem;
-        if(alphaOwned)
-            p.alpha = selectionAlpha.data();
-        if(betaOwned)
-            p.beta = selectionBeta.data();
+        RocblasltContractionProblem p = rocProblem->get();
         // applyUniformSummationOrder writes the request onto this problem
         // after create. The copy kept at create still has the earlier value.
         p.uniform_summation_order = problem.getParams().uniformSummationOrder() ? 1 : 0;
@@ -6119,7 +6109,7 @@ namespace rocblaslt
 static bool gemmDataUsesRocRoller(rocblaslt_handle                        handle,
                                   const std::shared_ptr<TensileDataGemm>& data)
 {
-    return data && data->rocProblem && useRocRoller(handle, *data->rocProblem);
+    return data && data->rocProblem && useRocRoller(handle, data->rocProblem->get());
 }
 
 bool rocblaslt_routed_to_rocroller(rocblaslt_handle handle, const std::shared_ptr<void>& gemmData)
@@ -6155,22 +6145,16 @@ namespace
 
 static void storeSelectionProblem(TensileDataGemm& data, const RocblasltContractionProblem& problem)
 {
-    RocblasltContractionProblem kept = problemKeptForSelection(
-        problem,
-        rocRollerHostScalarBytes(
-            alphaBetaScalarType(problem.scale_type, problem.compute_type, problem.a_type)));
-    // Compare against the problem's own storage. selectionAlpha is a separate
-    // array, so its data() is never the pointer own() returned.
-    data.alphaOwned     = problem.alpha != nullptr && kept.alpha == kept.alpha_owned.data();
-    data.betaOwned      = problem.beta != nullptr && kept.beta == kept.beta_owned.data();
-    data.selectionAlpha = kept.alpha_owned;
-    data.selectionBeta  = kept.beta_owned;
-    data.rocProblem = std::move(kept);
+    data.rocProblem
+        = selectionProblemKeptFor(problem,
+                                  rocRollerHostScalarBytes(alphaBetaScalarType(
+                                      problem.scale_type, problem.compute_type, problem.a_type)));
 }
 #endif
 
 static bool isCheckedInRocRollerSolution(TensileLite::ContractionSolution const& solution)
 {
+    // unroll > 0 marks rocRoller: getCustomKernelConfig refuses unroll on any other origin.
     return !solution.customKernel.generated && !solution.customKernel.name.empty()
            && solution.customKernel.unroll > 0;
 }
@@ -8665,9 +8649,8 @@ static rocblaslt_status
     // The Stream-K grid reads workspace size. Use the budget the heuristic
     // is offering, which is the workspace a later launch is asked to pass.
     tensileProblem.setWorkspaceSize(budget);
-    const bool   usoOn = tensileProblem.getParams().uniformSummationOrder() != 0;
     bool         usoRejected = false;
-    const auto   walk   = walkRocRollerTiles(
+    const auto   walk        = walkRocRollerTiles(
         ranked,
         prob.m,
         prob.n,
@@ -8678,14 +8661,10 @@ static rocblaslt_status
             return rocRollerKernelFitsWorkspace(*kernels[i], tensileProblem, *hardware, budget);
         },
         [&](size_t i) {
-            // Same predicate as isSolutionSupported and the launch.
-            if(usoOn && !kernels[i]->uniformSummationOrderSupported(tensileProblem, *hardware))
-            {
+            const auto why = rocRollerKernelRefusal(*kernels[i], tensileProblem, *hardware);
+            if(why == RocRollerRefusal::UniformSummationOrder)
                 usoRejected = true;
-                return true;
-            }
-            return rocRollerKernelLaunchHasDataParallelTiles(
-                *kernels[i], tensileProblem, *hardware);
+            return why != RocRollerRefusal::None;
         });
 
     if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
@@ -8705,9 +8684,12 @@ static rocblaslt_status
 
     // A later tile that fails the check does not throw away kernels the walk
     // already accepted. No algorithm, and the error, only when the first does.
+    // Under uniform summation order rocRoller ranks no Stream-K tile, so the
+    // refusing kernel is a data-parallel one that does not declare
+    // uniformSummationOrder.
     if(usoRejected && walk.stop == RocRollerWalkStop::KernelRefusesProblem && walk.picks.empty())
     {
-        log_info(__func__, "rocRoller Stream-K splits output tiles unevenly");
+        log_info(__func__, "rocRoller kernel does not support uniform summation order");
         return rocblaslt_status_invalid_value;
     }
 
