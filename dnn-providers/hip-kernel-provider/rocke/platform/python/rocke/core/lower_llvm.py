@@ -45,6 +45,7 @@ from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
+    _FLAG_WAIT_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     _int_add_wrap_error,
     _scf_for_error,
@@ -3712,6 +3713,11 @@ class _Lowerer:
         ptr, idx, expect = op.operands
         self._require_global_header_ptr("global_flag_wait_eq", ptr)
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        ordering = op.attrs.get("ordering", "acquire")
+        if ordering not in _FLAG_WAIT_ORDERINGS:
+            raise ValueError(
+                f"memref.global_flag_wait_eq: unknown ordering {ordering!r}"
+            )
         gep = self._fresh("gep")
         cur = self._current()
         cur.emit(
@@ -3725,7 +3731,7 @@ class _Lowerer:
         hit = self._fresh("flag.hit")
         spin.emit(
             f"  {val} = load atomic i32, ptr addrspace(1) {gep}"
-            f"{_llvm_syncscope(scope)} acquire, align 4"
+            f"{_llvm_syncscope(scope)} {ordering}, align 4"
         )
         spin.emit(f"  {hit} = icmp eq i32 {val}, {self._operand(expect)}")
         done = self._new_block("flag.done")

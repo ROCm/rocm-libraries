@@ -1078,6 +1078,14 @@ void rocke_b_global_flag_wait_eq(rocke_ir_builder_t* b,
                                  rocke_value_t* idx,
                                  rocke_value_t* expect,
                                  const char* scope);
+/* IRBuilder.global_flag_wait_eq(..., ordering=): the load's ordering,
+ * "acquire" (NULL; recorded without an attribute) or "monotonic". */
+void rocke_b_global_flag_wait_eq_ordered(rocke_ir_builder_t* b,
+                                         rocke_value_t* ptr,
+                                         rocke_value_t* idx,
+                                         rocke_value_t* expect,
+                                         const char* scope,
+                                         const char* ordering);
 
 /* ----- atomics ----- */
 rocke_value_t* rocke_b_global_atomic_add(rocke_ir_builder_t* b,

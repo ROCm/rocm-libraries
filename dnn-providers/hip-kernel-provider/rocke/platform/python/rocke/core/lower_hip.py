@@ -29,6 +29,7 @@ from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
+    _FLAG_WAIT_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     F64,
     _int_add_wrap_error,
@@ -2321,8 +2322,14 @@ class _Lowerer:
         """Lower ``memref.global_flag_wait_eq`` to an acquire-load spin loop."""
         ptr, idx, expect = op.operands
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        ordering = op.attrs.get("ordering", "acquire")
+        if ordering not in _FLAG_WAIT_ORDERINGS:
+            raise ValueError(
+                f"memref.global_flag_wait_eq: unknown ordering {ordering!r}"
+            )
         self._emit(
-            f"while (__hip_atomic_load(&{_name(ptr)}[{_name(idx)}], __ATOMIC_ACQUIRE, "
+            f"while (__hip_atomic_load(&{_name(ptr)}[{_name(idx)}], "
+            f"{_HIP_ATOMIC_ORDER[ordering]}, "
             f"{_HIP_MEMORY_SCOPE[scope]}) != {_name(expect)}) {{}}"
         )
 

@@ -296,6 +296,9 @@ _FENCE_SCOPES = ("workgroup", "agent", "system")
 # Orderings each op accepts; the verifier checks serialized IR against these.
 _FENCE_ORDERINGS = ("acquire", "release", "acq_rel", "seq_cst")
 _FLAG_STORE_ORDERINGS = ("monotonic", "release", "seq_cst")
+# Orderings of the global_flag_wait_eq load. "acquire" (the default) is the
+# only one recorded without an "ordering" attribute.
+_FLAG_WAIT_ORDERINGS = ("acquire", "monotonic")
 
 # Element types an LDS vector access (``smem_load_vN`` and ``smem_store_vN``)
 # admits, in the order its refusal lists them. One list for both directions
@@ -3882,6 +3885,7 @@ class IRBuilder:
         expect: Value,
         *,
         scope: str = "agent",
+        ordering: str = "acquire",
     ) -> None:
         """Spin until the i32 flag ``ptr[idx]`` equals ``expect``.
 
@@ -3890,6 +3894,12 @@ class IRBuilder:
         the producer released before setting the flag. The loop is the only
         data-dependent trip count in the IR; it is a leaf op so structured
         control flow stays ``scf.for`` / ``scf.if`` only.
+
+        ``ordering="monotonic"`` polls with a relaxed atomic load instead: no
+        acquire, so on multi-XCD CDNA parts no L2 invalidate per poll. For a
+        consumer whose only accesses after the wait are atomics at ``scope``
+        (which are performed past the L2), not loads that must observe the
+        producer's plain stores.
         """
         _check_flag_ptr("global_flag_wait_eq", ptr)
         if expect.type.name != "i32":
@@ -3898,10 +3908,15 @@ class IRBuilder:
             )
         if scope not in _FENCE_SCOPES:
             raise ValueError(f"unknown flag scope {scope!r}")
+        if ordering not in _FLAG_WAIT_ORDERINGS:
+            raise ValueError(f"unknown flag wait ordering {ordering!r}")
+        attrs = {"scope": scope}
+        if ordering != "acquire":
+            attrs["ordering"] = ordering
         self._op(
             "memref.global_flag_wait_eq",
             [ptr, idx, expect],
-            attrs={"scope": scope},
+            attrs=attrs,
         )
 
     def fp16_zero(self) -> Value:

@@ -890,10 +890,17 @@ static rocke_status_t _op_memref_global_flag_wait_eq(rocke_h_lowerer_t* lw, cons
         return rocke_h_fail(lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_eq: too few operands");
     }
     scp = hip_sync_attr(lw, op, "scope", k_hip_sync_scopes);
+    const char* ord = rocke_attr_get_str(&op->attrs, "ordering");
+    if(!ord)
+        ord = "acquire";
+    else if(strcmp(ord, "acquire") != 0 && strcmp(ord, "monotonic") != 0)
+        return rocke_h_fail(
+            lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_eq: unknown ordering '%s'", ord);
     rocke_h_emitf(lw,
-                  "while (__hip_atomic_load(&%s[%s], __ATOMIC_ACQUIRE, %s) != %s) {}",
+                  "while (__hip_atomic_load(&%s[%s], %s, %s) != %s) {}",
                   rocke_h_name(lw, op->operands[0]),
                   rocke_h_name(lw, op->operands[1]),
+                  hip_atomic_order(ord),
                   hip_memory_scope(scp),
                   rocke_h_name(lw, op->operands[2]));
     return lw->status;

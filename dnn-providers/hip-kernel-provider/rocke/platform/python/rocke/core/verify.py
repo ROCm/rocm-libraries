@@ -44,6 +44,7 @@ from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
+    _FLAG_WAIT_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     _assume_range_errors,
     param_fact_errors,
@@ -501,7 +502,9 @@ class _Verifier:
                 if v.type.name != "i32":
                     self.err(f"{name}: {what} must be i32, got {v.type.name}", op)
             orderings = (
-                _FLAG_STORE_ORDERINGS if name == "memref.global_flag_store" else None
+                _FLAG_STORE_ORDERINGS
+                if name == "memref.global_flag_store"
+                else _FLAG_WAIT_ORDERINGS
             )
             self._check_sync_attrs(op, orderings)
         elif name == "tile.global_ptr_offset":
