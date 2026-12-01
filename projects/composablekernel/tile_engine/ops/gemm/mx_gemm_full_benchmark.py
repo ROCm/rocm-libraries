@@ -43,6 +43,10 @@ Examples:
         comp_tdm_ring_maf_fp6_gfx1250.json --dtype fp6 --c-dtype bf16 --init random \\
         --problems mx_gemm/configs/comp_tdm_scheduled_fp6_problems.json
 
+    # Problems with any K, each kernel padding K with zeros to the smallest K it runs:
+    python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_k_tails_gfx1250.json \\
+        --dtype fp6 --c-dtype bf16 --pad-k kernel --max-instances 200 --problems my_problems.json
+
 A bare config file name is looked up in mx_gemm/configs/. When no config is
 given the driver uses bridge_ci_config_<arch>.json, a small sweep covering every
 MX pipeline of the arch; default_config[_<arch>].json is the Old-TE full sweep.
@@ -65,16 +69,20 @@ from mx_gemm_utils import (  # noqa: E402
     _get_arch,
     expand_mx_sweep,
     setup_multiple_mx_gemm_dispatchers,
+    storage_k,
 )
 
 SUPPORTED_DTYPES = ("fp4", "fp6", "fp8")
 EXAMPLE_PROBLEMS = _CONFIG_DIR / "example_problems.json"
 
 
-def runs_problem(cfg, prob):
-    """Whether a kernel runs a problem by its pipeline's Python rules (comp_tdm_ring; the other
-    pipelines' kernels check the problem when they run)."""
-    return not cfg.problem_reason(int(prob["M"]), int(prob["N"]), int(prob["K"]))
+def runs_problem(cfg, prob, args):
+    """Whether a kernel runs a problem at the K --pad-k gives it, by its pipeline's Python rules
+    (comp_tdm_ring; the other pipelines' kernels check the problem when they run)."""
+    K = storage_k(int(prob["K"]), args.dtype)
+    return not cfg.problem_reason(
+        int(prob["M"]), int(prob["N"]), K, pad_k=args.pad_k == "kernel"
+    )
 
 
 def resolve_configs(configs, arch):
@@ -173,6 +181,16 @@ def main():
         "random E2M3 codes with the exponent's top bit clear, scales 2^-3..2^3)",
     )
     parser.add_argument(
+        "--pad-k",
+        choices=("storage", "kernel"),
+        default="storage",
+        help="The K each kernel runs: storage pads a problem's K to whole A and B storage "
+        "elements (fp6 to a multiple of 16, fp4 to an even K); kernel pads it further to "
+        "the smallest K the kernel runs, so kernels without the problem's K tail run it too. "
+        "The padding is zeros: C, --verify and the TFLOPS are the problem's own K; the CSV "
+        "column run_k gives the K run",
+    )
+    parser.add_argument(
         "--compile-only",
         action="store_true",
         help="Run Phase 1 only (compile all kernels, skip benchmarking)",
@@ -213,7 +231,9 @@ def main():
             )
         )
     # A comp_tdm_ring kernel that runs none of the problems is not built.
-    runs_any = [c for c in all_configs if any(runs_problem(c, p) for p in problems)]
+    runs_any = [
+        c for c in all_configs if any(runs_problem(c, p, args) for p in problems)
+    ]
     if len(runs_any) < len(all_configs):
         print(
             f"  Left out {len(all_configs) - len(runs_any)} comp_tdm_ring kernels that run "
@@ -263,10 +283,10 @@ def main():
 
     # Each problem runs every kernel but the comp_tdm_ring kernels whose rules reject it.
     pairs = [
-        [i for i, (cfg, _) in enumerate(built_kernels) if runs_problem(cfg, prob)]
+        [i for i, (cfg, _) in enumerate(built_kernels) if runs_problem(cfg, prob, args)]
         for prob in problems
     ]
-    print(f"  Problems: {len(problems)}  Init: {args.init}")
+    print(f"  Problems: {len(problems)}  Init: {args.init}  Pad K: {args.pad_k}")
     print(
         f"  Total measurements: {sum(map(len, pairs))} "
         f"({len(built_kernels)} kernels x {len(problems)} problems, less the comp_tdm_ring "
@@ -292,7 +312,9 @@ def main():
             "c_dtype": args.c_dtype,
             "arch": arch,
             "init": args.init,
+            "pad_k": args.pad_k,
         },
+        extra_fields=("run_k",),
     )
     gfb.print_summary(build_time, stats, devices, csv_path)
     if n_build_fail:

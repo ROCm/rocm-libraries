@@ -1205,6 +1205,29 @@ class TestFp6(unittest.TestCase):
             self.assertEqual(set(p), {"M", "N", "K"})
             self.assertEqual(p["K"] % mx.FP6_PACK_K, 0)
 
+    def test_k_tails_config(self):
+        # The FP6 K-tail sweep: every tail_steps value survives, the clusters are one M tile
+        # high, and each M below or past a tile with each K tail and K below tile_k has kernels
+        # that run it as given (the spec at the problem, its tail_steps the instance's).
+        path = _MX / "configs" / "comp_tdm_scheduled_fp6_k_tails_gfx1250.json"
+        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
+        self.assertTrue(cfgs)
+        self.assertEqual({c.tuning["tail_steps"] for c in cfgs}, {0, 1, 2, 3})
+        self.assertEqual({c.tuning["cluster_dim"][1] for c in cfgs}, {1})
+        instances = [({k: getattr(c, k) for k in TILE}, c.tuning) for c in cfgs]
+        for M, K in itertools.product((1, 100, 512), (16, 48, 112, 400, 528, 1840)):
+            with self.subTest(M=M, K=K):
+                takes = 0
+                for tile, tuning in instances:
+                    spec = sched.spec_from_tile(
+                        tile, tuning, "fp6", "fp6", "bf16", M=M, N=2048, K=K
+                    )
+                    takes += (
+                        spec.validate(check_shape=True) == "ok"
+                        and spec.tail_steps == tuning["tail_steps"]
+                    )
+                self.assertGreater(takes, 0)
+
     def test_codec(self):
         # Every E2M3 value round-trips; value k of a row sits at bits 6k..6k+5 of its bytes.
         values = mx._FP6_E2M3_VALUES

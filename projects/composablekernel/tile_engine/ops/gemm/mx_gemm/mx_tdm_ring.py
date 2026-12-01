@@ -185,6 +185,13 @@ class MxTdmRingSpec:
         """Whether the instance runs a K tail (the traits' kHasTail)."""
         return self.tail_steps != 0
 
+    def run_k(self, k: int) -> int:
+        """The smallest K' >= k the instance's K rules take: a multiple of FP6_PACK_K with a K
+        tail, else of PERIOD_K (as the library's dispatcher_mx_run_k finds; the other rules only
+        tighten as K grows)."""
+        step = FP6_PACK_K if self.has_tail else PERIOD_K
+        return _ceil_div(k, step) * step
+
     @staticmethod
     def k_bytes(k: int) -> int:
         """Bytes of k FP6 K values of a row: 3 bytes per 4 values."""

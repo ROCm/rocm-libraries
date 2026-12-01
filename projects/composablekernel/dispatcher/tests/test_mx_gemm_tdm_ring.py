@@ -624,6 +624,13 @@ class TestDispatcher(unittest.TestCase):
         self.assertEqual(maf.problem_reason(2048, 2048, 2048 + 16), "k_period")
         tail = _kernel_config(tuning={"cluster_dim": (1, 1), "tail_steps": 1})
         self.assertEqual(tail.problem_reason(256, 2048, 2048 + 16), "")
+        # pad_k: at K padded with zeros to the smallest K the kernel's K rules take.
+        self.assertEqual(maf.problem_reason(2048, 2048, 2048 + 16, pad_k=True), "")
+        self.assertEqual(maf.problem_reason(256, 2048, 16, pad_k=True), "cluster_grid")
+        self.assertEqual(
+            maf.problem_reason(2048, 2048, (1 << 21) - 16, pad_k=True), "wide_a"
+        )
+        self.assertEqual(tail.problem_reason(256, 2048, 1008, pad_k=True), "")
         # The other pipelines' kernels check the problem when they run.
         sched = mx.MxGemmKernelConfig(
             datatype="fp6", gpu_target="gfx1250", pipeline="comp_tdm_scheduled", **TILE
@@ -798,6 +805,29 @@ class TestSweepDriver(unittest.TestCase):
         self.assertEqual(ran[(256, 2048, 2048)], {"tile"})
         self.assertEqual(ran[(49152, 16, 32768)], {"tile"})
         self.assertEqual(ran[(65536, 16, 65536)], {"tile"})
+
+    def test_pad_k(self):
+        # A K that is not a multiple of the ring's period: the ring kernel runs it only with
+        # --pad-k kernel, which pads K to the period, and is not built otherwise.
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = Path(tmp) / "k.json"
+            problems.write_text(
+                json.dumps({"problems": [{"M": 3072, "N": 4096, "K": 65000}]})
+            )
+            for pad_k, pipelines in (
+                ("storage", ["comp_tdm_scheduled"]),
+                ("kernel", ["comp_tdm_scheduled", "comp_tdm_ring"]),
+            ):
+                with self.subTest(pad_k=pad_k):
+                    rc, built, measured = self._main(
+                        _CONFIGS / "comp_tdm_scheduled_maf_fp6_gfx1250.json",
+                        _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
+                        problems=problems,
+                        extra=("--pad-k", pad_k),
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual([c.pipeline for c in built], pipelines)
+                    self.assertEqual(measured["pairs"], [list(range(len(pipelines)))])
 
     def test_ring_kernels_running_no_problem_are_not_built(self):
         with tempfile.TemporaryDirectory() as tmp:
