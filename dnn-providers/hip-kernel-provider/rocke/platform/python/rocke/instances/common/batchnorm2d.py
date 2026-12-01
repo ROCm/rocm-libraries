@@ -140,6 +140,13 @@ no ``eps`` argument."""
 # null ``RunningMeanOut`` skips the whole running-statistics update, a null
 # ``SavedMean`` skips both saved-statistic stores. The uniform pointer tests
 # replace the former ``save_mean_invstd`` compile-time flag.
+#
+# The training kinds that back the statistics pass of a backward launch without
+# saved statistics (one-block dynamic, dynamic split apply, NHWC, multi-channel
+# per wave, read-once) also take a null ``Y`` at run time: the write pass is
+# skipped, so a launch with null ``Y``, null running statistics and non-null
+# ``SavedMean`` / ``SavedInvStd`` is a statistics-only pass (``Gamma`` / ``Beta``
+# are still loaded and must point at valid memory).
 
 
 @dataclass(frozen=True)
@@ -1200,6 +1207,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     HW = b.mul(p_h, p_w)
     tid = b.thread_id_x()
     base_channel = b.block_id_x()
+    # A null ``Y`` (statistics-only launch) runs both write loops zero times
+    # (training only; an inference kernel always writes).
+    y_nn = bn_ptr_nonnull(b, Y) if spec.training else None
 
     # Row stride is the runtime HW (not a compile-time shape): the
     # TensorDescriptor already accepts an SSA Value stride (see
@@ -1351,7 +1361,12 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     for i in range(VEC)
                 ]
 
-            outer_for = b.scf_for(b.const_i32(0), p_n, b.const_i32(1), iv_name="n1")
+            outer_for = b.scf_for(
+                b.const_i32(0),
+                p_n if y_nn is None else b.select(y_nn, p_n, b.const_i32(0)),
+                b.const_i32(1),
+                iv_name="n1",
+            )
             with outer_for as n_iv:
                 row_n = b.add(b.mul(n_iv, p_c), channel)
                 x_tile_n = make_tile_window(
@@ -1529,7 +1544,14 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 ]
 
             outer_for_ng = b.scf_for(
-                b.const_i32(0), n_outer_trip, b.const_i32(1), iv_name="og1"
+                b.const_i32(0),
+                (
+                    n_outer_trip
+                    if y_nn is None
+                    else b.select(y_nn, n_outer_trip, b.const_i32(0))
+                ),
+                b.const_i32(1),
+                iv_name="og1",
             )
             with outer_for_ng as og_iv:
                 n_runtime = b.add(b.mul(og_iv, b.const_i32(NG)), lidihw)
@@ -2708,7 +2730,9 @@ def build_batchnorm2d_split_dyn_apply(spec: BatchNorm2DSplitDynSpec) -> KernelDe
     trip_count = b.div(seg_len, b.const_i32(BS * VEC))
     main_elems = b.mul(trip_count, b.const_i32(BS * VEC))
 
-    outer_for = b.scf_for(n_lo, n_hi, b.const_i32(1), iv_name="n1")
+    # A null ``Y`` (statistics-only launch) skips the write loop.
+    n_end = b.select(bn_ptr_nonnull(b, Y), n_hi, n_lo)
+    outer_for = b.scf_for(n_lo, n_end, b.const_i32(1), iv_name="n1")
     with outer_for as n_iv:
         row_n = b.add(b.mul(n_iv, p_c), channel)
         x_tile_n = make_tile_window(x_view, lengths=(1, 1), origin=(row_n, hw_lo))
@@ -3886,6 +3910,8 @@ def build_batchnorm2d_nhwc_train(spec: BatchNorm2DNhwcSpec, kind: str) -> Kernel
         r_lo, r_hi = b.const_i32(0), ctx.rows
     else:
         r_lo, r_hi = ctx.rows_of_split(P["RowsPerCta"])
+    # A null ``Y`` (statistics-only launch) leaves the write loop empty.
+    r_hi = b.select(bn_ptr_nonnull(b, P["Y"]), r_hi, b.const_i32(0))
     _nhwc_apply_rows(b, spec, ctx, r_lo, r_hi, loader, compute, store)
     return b.kernel
 
@@ -4306,8 +4332,9 @@ def build_batchnorm2d_mcw_train(spec: BatchNorm2DMcwSpec) -> KernelDef:
             bn_save_stats(b, stat, ctx.channel, mean, inv)
     sc = b.fmul(inv, gamma)
     sh = b.fsub(beta, b.fmul(mean, sc))
+    y_nn = bn_ptr_nonnull(b, Y)  # a null ``Y`` (statistics-only launch) stores nothing
     for xv, (idx, ok_) in zip(xs, elems):
-        with b.scf_if(ok_):
+        with b.scf_if(b.land(ok_, y_nn)):
             _mcw_store(b, spec, Y, idx, [b.fma(x, sc, sh) for x in xv])
     return b.kernel
 

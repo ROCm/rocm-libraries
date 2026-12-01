@@ -34,6 +34,7 @@ from .batchnorm2d import (
     _wave_size_error,
     bn_emit_stat_outputs,
     bn_gamma_beta_params,
+    bn_ptr_nonnull,
     bn_stat_ptr_params,
     bwd_load_saved_stats,
     bwd_saved_stats_params,
@@ -371,10 +372,12 @@ def build_batchnorm2d_ro_train(spec: BatchNorm2DRoSpec) -> KernelDef:
                 gamma_v = b.global_load_f32(Gamma, ch)
                 beta_v = b.global_load_f32(Beta, ch)
                 scale = b.fmul(inv_std, gamma_v)
+                # A null ``Y`` (statistics-only launch) stores nothing.
+                y_nn = bn_ptr_nonnull(b, Y)
                 for j in range(R):
                     xs = [b.cast_to_f32(b.vec_extract(raws[j], i)) for i in range(VEC)]
                     ys = [b.fadd(b.fmul(b.fsub(x, mean), scale), beta_v) for x in xs]
-                    with b.scf_if(oks[j][0]):
+                    with b.scf_if(b.land(oks[j][0], y_nn)):
                         store_vec(
                             b, Y, oks[j][1], pack_f32_to(b, ys, dtype=spec.dtype), n=VEC
                         )

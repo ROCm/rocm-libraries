@@ -13,6 +13,8 @@ Conventions match the kernels:
 * ``Y`` and the saved inverse standard deviation use the biased variance;
 * the running variance is updated with the unbiased variance ``M / max(M - 1, 1)
   * var`` (``M`` samples per channel), the running mean with the batch mean;
+* a backward pass without BOTH saved statistics recomputes them from ``x``
+  (biased variance, ``1 / sqrt(var + eps)``);
 * inference normalises with the supplied statistics: ``stat_form="var_eps"`` takes
   the variance and computes ``1 / sqrt(var + eps)`` (no ``fabs``), ``"inv_var"``
   takes the inverse standard deviation directly.
@@ -28,6 +30,7 @@ from __future__ import annotations
 __all__ = [
     "batchnorm_forward_reference",
     "batchnorm_backward_reference",
+    "batchnorm_batch_statistics",
     "round_to_dtype",
 ]
 
@@ -113,14 +116,36 @@ def batchnorm_forward_reference(
     }
 
 
-def batchnorm_backward_reference(x, dy, scale, mean, invstd, *, channel_axis=1):
-    """Backward batch norm from the saved statistics.  Returns ``dx``,
-    ``dscale`` and ``dbias`` (fp64)."""
+def batchnorm_batch_statistics(x, *, eps=1e-5, channel_axis=1):
+    """Batch mean and inverse standard deviation ``1 / sqrt(var + eps)`` of ``x``
+    per channel (biased variance), the statistics a backward pass recomputes when
+    the saved ones are not supplied.  Returns ``(mean, invstd)`` (fp64)."""
+    import numpy as np
+
+    x = np.asarray(x, dtype=np.float64)
+    shape = _bshape(x, channel_axis)
+    axes = _reduce_axes(x, channel_axis)
+    mean = x.mean(axis=axes)
+    var = ((x - mean.reshape(shape)) ** 2).mean(axis=axes)
+    return mean, 1.0 / np.sqrt(var + eps)
+
+
+def batchnorm_backward_reference(
+    x, dy, scale, mean=None, invstd=None, *, eps=1e-5, channel_axis=1
+):
+    """Backward batch norm.  Returns ``dx``, ``dscale``, ``dbias`` plus the
+    ``mean`` / ``invstd`` used (fp64).
+
+    The saved statistics are used only when BOTH ``mean`` and ``invstd`` are
+    given; if either is ``None`` both are recomputed from ``x`` with ``eps``
+    (:func:`batchnorm_batch_statistics`)."""
     import numpy as np
 
     x = np.asarray(x, dtype=np.float64)
     dy = np.asarray(dy, dtype=np.float64)
     scale = np.asarray(scale, dtype=np.float64)
+    if mean is None or invstd is None:
+        mean, invstd = batchnorm_batch_statistics(x, eps=eps, channel_axis=channel_axis)
     mean = np.asarray(mean, dtype=np.float64)
     invstd = np.asarray(invstd, dtype=np.float64)
     shape = _bshape(x, channel_axis)
@@ -132,4 +157,10 @@ def batchnorm_backward_reference(x, dy, scale, mean, invstd, *, channel_axis=1):
     dx = (scale * invstd / m).reshape(shape) * (
         m * dy - dbias.reshape(shape) - xhat * dscale.reshape(shape)
     )
-    return {"dx": dx, "dscale": dscale, "dbias": dbias}
+    return {
+        "dx": dx,
+        "dscale": dscale,
+        "dbias": dbias,
+        "mean": mean,
+        "invstd": invstd,
+    }

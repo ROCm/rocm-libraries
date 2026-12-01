@@ -287,3 +287,35 @@ def compile_ro_cached(cand: Any, *, dtype: str, arch: str, cache_dir: str):
         kname,
         lambda: compile_kernel(cand.build(spec), arch=arch),
     )
+
+
+def compile_bwd_stats_cached(rplan: Any, *, dtype: str, arch: str, cache_dir: str):
+    """Load / build the kernels of the statistics pass of a backward candidate (the
+    training twin ``rplan.stats_candidate`` of :func:`bwd_recompute_plan`), in
+    launch order. Same keys as the forward sweeps use for these kernels: the pass
+    is the ordinary training kernel launched with a null ``Y``."""
+    from rocke.dispatch.families import batchnorm as dsp
+
+    twin = rplan.stats_candidate
+    kw = {"dtype": dtype, "arch": arch, "cache_dir": cache_dir}
+    if isinstance(twin, dsp.BatchNormSplitCandidate):
+        return [compile_split_cached(twin, kd, **kw) for kd in ("reduce", "apply")]
+    if isinstance(twin, dsp.BatchNormNhwcCandidate):
+        return [compile_nhwc_cached(twin, kd, **kw) for kd in twin.kinds]
+    if isinstance(twin, dsp.BatchNormMcwCandidate):
+        return [compile_mcw_cached(twin, **kw)]
+    if isinstance(twin, dsp.BatchNormRoCandidate):
+        return [compile_ro_cached(twin, **kw)]
+    # one-block dynamic: the kernel does not depend on the shape
+    probe = dsp.BatchNormRequest(n=8, c=8, h=1, w=1, arch=arch, dtype=dtype)
+    return [
+        compile_candidate_cached(
+            twin.select_spec(probe),
+            twin,
+            arch=arch,
+            cache_dir=cache_dir,
+            family="batchnorm2d",
+            dims={"n": 8, "c": 8, "h": 1, "w": 1, "training": True},
+            dtype=dtype,
+        )
+    ]

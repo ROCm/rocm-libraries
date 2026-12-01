@@ -469,6 +469,121 @@ def test_backward_single_launch(arch, dtype, variant):
 
 
 # --------------------------------------------------------------------- #
+# Backward without saved statistics: statistics pass (training twin, null Y) + backward
+# --------------------------------------------------------------------- #
+
+
+def _recompute_reference(case, eps):
+    """Point ``case`` at the reference that recomputes the statistics from ``x``."""
+    axis = 1 if case.layout == "NCHW" else -1
+    case.ref = batchnorm_backward_reference(
+        case.x, case.dy, case.scale, None, None, eps=eps, channel_axis=axis
+    )
+
+
+@pytest.mark.parametrize("eps", (1e-5, 0.1))
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize(
+    "variant", _BWD_VARIANTS, ids=lambda v: "b%d_v%d_cpb%d_ng%d_fr%d" % v
+)
+def test_backward_single_launch_without_saved_stats(arch, dtype, variant, eps):
+    bs, vec, cpb, ng, fr = variant
+    kw = dict(
+        block_size=bs, vec=vec, dtype=dtype, channels_per_block=cpb, n_groups=ng,
+        fast_reduce=fr, wave_size=_wave(arch),
+    )  # fmt: skip
+    bwd_spec = bn.BatchNorm2DBwdSpec(**kw)
+    ok, why = bn.is_valid_bwd_spec(bwd_spec, arch)
+    if not ok:
+        pytest.skip(why)
+    twin = bn.BatchNorm2DSpec(
+        n=max(ng, 1), c=max(cpb, 1), h=1, w=1, training=True, dynamic=True, **kw
+    )
+    ok, why = bn.is_valid_spec(twin, arch)
+    assert ok, why  # the statistics twin exists wherever the backward kernel does
+    stats = _launcher(bn.build_batchnorm2d(twin), arch)
+    bwd = _launcher(bn.build_batchnorm2d_bwd_dynamic(bwd_spec), arch)
+    for shape in ((4, 8, 3, 5), (4, 8, 8, 8)):
+        case = _Bwd(shape, dtype)
+        _recompute_reference(case, eps)
+        n, c, h, w = shape
+        ws = NormBuffer((2 * c,), "f32")
+        mean_p, inv_p = ws.data_ptr(), ws.data_ptr() + 4 * c
+        sc = case.bufs["scale"].data_ptr()
+        _launch(
+            stats,
+            {
+                "X": case.bufs["x"].data_ptr(), "Gamma": sc, "Beta": sc, "Y": 0,
+                "RunningMeanIn": 0, "RunningVarIn": 0, "RunningMeanOut": 0,
+                "RunningVarOut": 0, "SavedMean": mean_p, "SavedInvStd": inv_p,
+                **case.dims, "eps": eps, "momentum": 0.0,
+            },
+            bn.batchnorm2d_grid(c, twin, n=n, h=h, w=w), bs,
+        )  # fmt: skip
+        v = case.values()
+        v["Mean"], v["InvStd"] = mean_p, inv_p
+        _launch(bwd, v, bn.batchnorm2d_bwd_grid(c, bwd_spec), bs)
+        case.check()
+
+
+@pytest.mark.parametrize("eps", (1e-5, 0.1))
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_split_backward_without_saved_stats(arch, dtype, eps):
+    kw = dict(
+        block_size=128, vec=4, dtype=dtype, fast_reduce=False, wave_size=_wave(arch)
+    )
+    bwd_spec = bn.BatchNorm2DBwdSplitSpec(**kw)
+    twin = bn.BatchNorm2DSplitDynSpec(**kw)
+    ok, why = bn.is_valid_split_dyn_spec(bwd_spec, arch)
+    if not ok:
+        pytest.skip(why)
+    assert bn.is_valid_split_dyn_spec(twin, arch)[0]
+    t_red = _launcher(bn.build_batchnorm2d_split_dyn_reduce(twin), arch)
+    t_app = _launcher(bn.build_batchnorm2d_split_dyn_apply(twin), arch)
+    red = _launcher(bn.build_batchnorm2d_bwd_split_reduce(bwd_spec), arch)
+    app = _launcher(bn.build_batchnorm2d_bwd_split_apply(bwd_spec), arch)
+    for case, plan in _split_cases(bwd_spec, lambda sh: _Bwd(sh, dtype)):
+        _recompute_reference(case, eps)
+        c = case.c
+        scratch = max(
+            bn.batchnorm2d_split_dyn_workspace_floats(c, plan),
+            bn.batchnorm2d_bwd_split_workspace_floats(c, plan),
+        )
+        ws = NormBuffer((2 * c + scratch,), "f32")
+        mean_p, inv_p, scr_p = (
+            ws.data_ptr(),
+            ws.data_ptr() + 4 * c,
+            ws.data_ptr() + 8 * c,
+        )
+        geom = _geom(plan, case)
+        grid = bn.batchnorm2d_split_dyn_grid(c, plan)
+        sc = case.bufs["scale"].data_ptr()
+        x = case.bufs["x"].data_ptr()
+        _launch(t_red, {"X": x, "Workspace": scr_p, **geom}, grid, 128)
+        _launch(
+            t_app,
+            {
+                "X": x, "Workspace": scr_p, "Gamma": sc, "Beta": sc, "Y": 0,
+                "RunningMeanIn": 0, "RunningVarIn": 0, "RunningMeanOut": 0,
+                "RunningVarOut": 0, "SavedMean": mean_p, "SavedInvStd": inv_p,
+                "eps": eps, "momentum": 0.0, **geom,
+            },
+            grid, 128,
+        )  # fmt: skip
+        v = case.values()
+        v["Mean"], v["InvStd"] = mean_p, inv_p
+        _launch(
+            red,
+            {k: v[k] for k in ("X", "dY", "Mean", "InvStd")}
+            | {"Workspace": scr_p, **geom},
+            grid,
+            128,
+        )
+        _launch(app, {**v, "Workspace": scr_p, **geom}, grid, 128)
+        case.check()
+
+
+# --------------------------------------------------------------------- #
 # NHWC
 # --------------------------------------------------------------------- #
 

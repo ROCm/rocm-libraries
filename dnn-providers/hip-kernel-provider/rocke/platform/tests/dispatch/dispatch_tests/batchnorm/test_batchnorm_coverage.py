@@ -359,8 +359,8 @@ class TestRequestFields(unittest.TestCase):
         for cand in dsp.dynamic_batchnorm_split_candidates():
             self.assertEqual(cand.plans(req), ())
 
-    def test_abi_version_is_v2(self):
-        self.assertEqual(dsp.BATCHNORM_ABI_VERSION, "hipkg-batchnorm2d/v2")
+    def test_abi_version_is_v3(self):
+        self.assertEqual(dsp.BATCHNORM_ABI_VERSION, "hipkg-batchnorm2d/v3")
         for cand in dsp.batchnorm_candidates():
             self.assertEqual(cand.abi_version, dsp.BATCHNORM_ABI_VERSION)
             break
@@ -1050,6 +1050,269 @@ class TestShippedKernelsBuild(unittest.TestCase):
             spec = ro.BatchNorm2DRoSpec(vec=vec, regs=4, dtype=dtype)
             self._verify(ro.build_batchnorm2d_ro_train(spec))
             self._verify(ro.build_batchnorm2d_ro_bwd(spec))
+
+
+class TestBwdRecompute(unittest.TestCase):
+    """Backward without saved statistics: the statistics pass in front of every
+    backward kind is the training twin of the backward candidate, launched with a
+    null ``Y``; the backward kernels themselves are not changed."""
+
+    DTYPES = ("fp16", "bf16", "fp32")
+
+    def test_request_fields(self):
+        r = _req(2, 8, 4, 4, backward=True)
+        self.assertTrue(r.saved)
+        self.assertFalse(r.recompute_stats)
+        self.assertNotIn("eps", r.normalized())  # eps is not a selection input
+        r = _req(2, 8, 4, 4, backward=True, saved=False)
+        self.assertTrue(r.recompute_stats)
+        self.assertEqual(r.normalized()["eps"], 1e-5)
+        self.assertNotEqual(
+            r.normalized(),
+            _req(2, 8, 4, 4, backward=True, saved=False, eps=1e-3).normalized(),
+        )
+        self.assertFalse(_req(2, 8, 4, 4, saved=False).recompute_stats)  # forward
+        for eps in (0.0, -1e-5, float("nan"), float("inf")):
+            self.assertTrue(dsp._request_errors(_req(2, 8, 4, 4, eps=eps)), eps)
+        self.assertEqual(dsp._request_errors(_req(2, 8, 4, 4, eps=1e-3)), [])
+
+    def test_stats_floats_are_aligned(self):
+        for c in (1, 3, 32, 33, 64, 1000):
+            f = dsp.bwd_stats_floats(c)
+            self.assertGreaterEqual(f, 2 * c)
+            self.assertEqual(f % dsp.BWD_STATS_ALIGN_FLOATS, 0)
+            self.assertLess(f - 2 * c, dsp.BWD_STATS_ALIGN_FLOATS)
+
+    def _check(self, plan, cand):
+        self.assertIsNotNone(plan)
+        self.assertNotEqual(plan.stats_candidate.name, cand.name)
+        self.assertEqual(plan.workspace_floats, plan.stats_floats + plan.scratch_floats)
+        self.assertEqual(plan.launches, plan.stats_launches + plan.bwd_launches)
+
+    def test_single_launch_backward_candidates(self):
+        n_plans = 0
+        for dtype in self.DTYPES:
+            probe = _req(8, 8, 4, 4, dtype=dtype, backward=True)
+            for cand in dsp.dynamic_batchnorm_bwd_candidates():
+                plan = dsp.bwd_recompute_plan(cand, 64, dtype=dtype)
+                # the twin is served exactly where the backward candidate is
+                self.assertEqual(plan is not None, cand.admits(probe)[0], cand.name)
+                if plan is None:
+                    continue
+                n_plans += 1
+                twin = plan.stats_candidate
+                self.assertIn("_dyn_", twin.name)
+                self.assertNotIn("_bwd_", twin.name)
+                self.assertEqual((plan.stats_launches, plan.bwd_launches), (1, 1))
+                self.assertEqual(plan.scratch_floats, 0)
+                self.assertEqual(plan.workspace_floats, dsp.bwd_stats_floats(64))
+                # same block / vec / tile geometry
+                self.assertEqual(cand.name.replace("_bwd_dyn_", "_dyn_", 1), twin.name)
+        self.assertGreater(n_plans, 0)
+
+    def test_split_backward_candidates_and_plans(self):
+        seen = 0
+        for dtype in self.DTYPES:
+            req = _req(8, 64, 56, 56, dtype=dtype, backward=True, saved=False)
+            for cand in dsp.dynamic_batchnorm_bwd_split_candidates():
+                for plan in cand.plans(req):
+                    rp = dsp.bwd_recompute_plan(cand, 64, plan, dtype=dtype)
+                    self._check(rp, cand)
+                    seen += 1
+                    self.assertEqual((rp.stats_launches, rp.bwd_launches), (2, 2))
+                    twin = rp.stats_candidate
+                    self.assertFalse(twin.backward)
+                    self.assertEqual(
+                        rp.scratch_floats,
+                        max(
+                            bn.batchnorm2d_split_dyn_workspace_floats(64, plan),
+                            bn.batchnorm2d_bwd_split_workspace_floats(64, plan),
+                        ),
+                    )
+        self.assertGreater(seen, 0)
+
+    def test_nhwc_backward_candidates_and_plans(self):
+        seen = 0
+        for dtype in ("fp16", "bf16"):
+            for cand in dsp.dynamic_batchnorm_nhwc_candidates("bwd"):
+                for plan in cand.plans(32, 256, 28, 28, dtype, ARCH):
+                    rp = dsp.bwd_recompute_plan(cand, 256, plan, dtype=dtype)
+                    self._check(rp, cand)
+                    seen += 1
+                    self.assertEqual(rp.stats_candidate.mode, "train")
+                    self.assertEqual(rp.stats_candidate.variant, cand.variant)
+                    self.assertEqual(rp.stats_launches, len(cand.kinds))
+                    self.assertEqual(
+                        rp.scratch_floats,
+                        bn.batchnorm2d_nhwc_workspace_floats(256, plan),
+                    )
+        self.assertGreater(seen, 0)
+
+    def test_mcw_backward_candidates(self):
+        seen = 0
+        for dtype in self.DTYPES:
+            d = {"fp16": "f16", "fp32": "f32"}.get(dtype, dtype)
+            for cand in dsp.dynamic_batchnorm_mcw_candidates("bwd"):
+                if not bn.is_valid_mcw_spec(cand.spec(d, ARCH))[0]:
+                    continue
+                rp = dsp.bwd_recompute_plan(cand, 64, dtype=dtype)
+                self._check(rp, cand)
+                seen += 1
+                self.assertEqual(rp.stats_candidate.mode, "train")
+                self.assertEqual((rp.stats_launches, rp.bwd_launches), (1, 1))
+        self.assertGreater(seen, 0)
+
+    def test_read_once_backward_candidates(self):
+        for dtype in self.DTYPES:
+            for cand in dsp.dynamic_batchnorm_ro_candidates(True, dtype):
+                rp = dsp.bwd_recompute_plan(cand, 64, dtype=dtype)
+                self._check(rp, cand)
+                self.assertFalse(rp.stats_candidate.backward)
+                # two barrier regions: statistics pass and backward pass
+                self.assertEqual(rp.sync_ints, 2 * ro.batchnorm2d_ro_sync_ints(64))
+
+    def test_non_backward_candidates_are_refused(self):
+        with self.assertRaises(ValueError):
+            dsp.bwd_recompute_plan(dsp.dynamic_batchnorm_split_candidates()[0], 8)
+        with self.assertRaises(ValueError):  # a split backward candidate needs its plan
+            dsp.bwd_recompute_plan(dsp.dynamic_batchnorm_bwd_split_candidates()[0], 8)
+        with self.assertRaises(ValueError):
+            dsp.bwd_recompute_plan(dsp.dynamic_batchnorm_nhwc_candidates("train")[0], 8)
+        with self.assertRaises(ValueError):
+            dsp.bwd_recompute_plan(dsp.dynamic_batchnorm_ro_candidates(False)[0], 8)
+        with self.assertRaises(TypeError):
+            dsp.bwd_recompute_plan(object(), 8)
+
+    def test_statistics_kernels_never_share_a_name_with_backward(self):
+        names = {}
+        for dtype in ("fp16", "bf16"):
+            d = {"fp16": "f16"}.get(dtype, dtype)
+            for cand in dsp.dynamic_batchnorm_nhwc_candidates("bwd"):
+                plans = cand.plans(32, 256, 28, 28, dtype, ARCH)
+                if not plans:
+                    continue
+                rp = dsp.bwd_recompute_plan(cand, 256, plans[0], dtype=dtype)
+                self.assertIsNotNone(rp)
+                for kd in cand.kinds:
+                    names.setdefault(cand.spec(d, ARCH).kernel_name(kd), "bwd")
+                for kd in rp.stats_candidate.kinds:
+                    nm = rp.stats_candidate.spec(d, ARCH).kernel_name(kd)
+                    self.assertNotIn(nm, names)
+                    names[nm] = "stats"
+
+    def test_train_kernels_keep_their_signature_with_null_y_support(self):
+        # A null Y is a run-time property: the parameter lists are unchanged.
+        spec = bn.BatchNorm2DSpec(
+            n=1,
+            c=1,
+            h=1,
+            w=1,
+            block_size=256,
+            vec=4,
+            dtype="f16",
+            training=True,
+            dynamic=True,
+        )
+        kdef = bn.build_batchnorm2d(spec)
+        names = [p.name for p in kdef.params]
+        self.assertIn("Y", names)
+        self.assertIn("SavedMean", names)
+
+
+class TestBackwardReference(unittest.TestCase):
+    """numpy backward reference: saved statistics used only when BOTH are given."""
+
+    @staticmethod
+    def _case(layout_axis=1):
+        import numpy as np
+
+        rng = np.random.default_rng(7)
+        shape = (4, 6, 5, 3) if layout_axis == 1 else (4, 5, 3, 6)
+        x = rng.standard_normal(shape) * 2 + 1
+        dy = rng.standard_normal(shape)
+        scale = rng.random(6) + 0.5
+        return x, dy, scale
+
+    def test_recompute_matches_explicit_statistics(self):
+        import numpy as np
+
+        from rocke.numeric.batchnorm_reference import (
+            batchnorm_backward_reference as ref,
+            batchnorm_batch_statistics as stats,
+        )
+
+        for axis in (1, -1):
+            x, dy, scale = self._case(axis)
+            for eps in (1e-5, 1e-3, 0.1):
+                mean, invstd = stats(x, eps=eps, channel_axis=axis)
+                explicit = ref(x, dy, scale, mean, invstd, channel_axis=axis)
+                got = ref(x, dy, scale, eps=eps, channel_axis=axis)
+                for k in ("dx", "dscale", "dbias", "mean", "invstd"):
+                    np.testing.assert_allclose(
+                        got[k], explicit[k], rtol=1e-12, atol=1e-12
+                    )
+
+    def test_one_absent_statistic_recomputes_both(self):
+        import numpy as np
+
+        from rocke.numeric.batchnorm_reference import (
+            batchnorm_backward_reference as ref,
+        )
+
+        x, dy, scale = self._case()
+        bogus = np.full(6, 3.0)
+        both = ref(x, dy, scale, eps=1e-4)
+        only_mean = ref(x, dy, scale, mean=bogus, eps=1e-4)
+        only_inv = ref(x, dy, scale, invstd=bogus, eps=1e-4)
+        for got in (only_mean, only_inv):
+            for k in ("dx", "dscale", "dbias", "mean", "invstd"):
+                np.testing.assert_array_equal(got[k], both[k])
+        used = ref(x, dy, scale, mean=bogus, invstd=bogus, eps=1e-4)
+        self.assertFalse(np.allclose(used["dx"], both["dx"]))
+
+    def test_recomputed_invstd_is_biased_and_includes_eps(self):
+        import numpy as np
+
+        from rocke.numeric.batchnorm_reference import (
+            batchnorm_batch_statistics as stats,
+        )
+
+        x, _, _ = self._case()
+        mean, invstd = stats(x, eps=0.25)
+        np.testing.assert_allclose(mean, x.mean(axis=(0, 2, 3)))
+        np.testing.assert_allclose(
+            invstd, 1.0 / np.sqrt(x.var(axis=(0, 2, 3), ddof=0) + 0.25)
+        )
+
+    def test_backward_gradients_match_finite_differences(self):
+        import numpy as np
+
+        from rocke.numeric.batchnorm_reference import (
+            batchnorm_backward_reference as ref,
+            batchnorm_forward_reference as fwd,
+        )
+
+        rng = np.random.default_rng(3)
+        x = rng.standard_normal((3, 4, 2, 2))
+        dy = rng.standard_normal(x.shape)
+        scale, beta = rng.random(4) + 0.5, rng.random(4)
+        eps = 1e-3
+        got = ref(x, dy, scale, eps=eps)
+
+        def loss(xx):
+            y = fwd(xx, scale, beta, np.zeros(4), np.ones(4), training=True, eps=eps)[
+                "y"
+            ]
+            return float((y * dy).sum())
+
+        h = 1e-6
+        for idx in ((0, 0, 0, 0), (2, 3, 1, 1), (1, 2, 0, 1)):
+            xp, xm = x.copy(), x.copy()
+            xp[idx] += h
+            xm[idx] -= h
+            self.assertAlmostEqual(
+                (loss(xp) - loss(xm)) / (2 * h), got["dx"][idx], places=5
+            )
 
 
 if __name__ == "__main__":

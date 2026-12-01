@@ -49,7 +49,11 @@ _FAMILY = "batchnorm2d"
 # run time through null pointers (no ``save_mean_invstd`` flag); inference
 # kernels carry ``stat_form`` (``Var`` + ``eps`` or ``InvVar``) and no
 # ``momentum`` argument.
-BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v2"
+# v3: the training kernels that back the statistics pass of a backward launch
+# without saved statistics (one-block dynamic, dynamic split apply, NHWC,
+# multi-channel per wave, read-once) accept a null ``Y`` at run time and then
+# skip the write pass; the backward kernels are unchanged.
+BATCHNORM_ABI_VERSION = "hipkg-batchnorm2d/v3"
 _LAYOUTS = ("nchw", "nhwc")
 
 # ``channels_per_block`` candidate axis: 1 (default, byte-identical to the
@@ -99,8 +103,14 @@ class BatchNormRequest(OperatorRequest):
     training requests keep ``"var_eps"``. ``running`` / ``saved`` say whether the
     caller passes the optional running-statistics / saved-statistics outputs of
     a training launch (the kernels test the pointers at run time, so neither
-    changes the selected kernel). ``eps`` and ``momentum`` are launch arguments,
-    not request fields.
+    changes the selected kernel). For a backward request ``saved`` says whether
+    the caller passes BOTH saved statistics (mean and inverse standard
+    deviation); if either is absent the statistics are recomputed from ``x``
+    (``saved=False``) by an extra pass in front of the backward kernel, see
+    :func:`bwd_recompute_plan`, and ``eps`` (default ``1e-5``) is the epsilon of
+    that recomputation. ``eps`` is a launch argument, not a selection input: it
+    only enters :meth:`normalized` (hence cache keys) when the request
+    recomputes. ``momentum`` is a launch argument too.
     """
 
     n: int
@@ -118,12 +128,20 @@ class BatchNormRequest(OperatorRequest):
     stat_form: str = "var_eps"
     running: bool = True
     saved: bool = True
+    eps: float = 1e-5
+
+    @property
+    def recompute_stats(self) -> bool:
+        """True for a backward request without saved statistics."""
+        return bool(self.backward) and not self.saved
 
     def normalized(self) -> dict:
         d = asdict(self)
         d["dtype"] = _bn_dtype(self.dtype)
         if not self.backward:
             d.pop("backward")
+        if not self.recompute_stats:
+            d.pop("eps")
         return d
 
     def dims(self) -> dict[str, int]:
@@ -164,6 +182,8 @@ def _request_errors(req: OperatorRequest) -> list[str]:
             errors.append(
                 f"{flag} must be a bool, got {type(getattr(req, flag)).__name__}"
             )
+    if not (isinstance(req.eps, (int, float)) and 0.0 < float(req.eps) < float("inf")):
+        errors.append(f"eps must be a positive finite number, got {req.eps!r}")
     if req.layout not in _LAYOUTS:
         errors.append(f"layout must be one of {_LAYOUTS}, got {req.layout!r}")
     why = _bn.bn_stat_form_error(
@@ -1399,3 +1419,141 @@ def shipped_batchnorm_mcw_candidates(
 ) -> Tuple[BatchNormMcwCandidate, ...]:
     """The shipped multi-channel-per-wave candidates of ``mode`` / ``dtype``."""
     return tuple(c for c in dynamic_batchnorm_mcw_candidates(mode) if c.shipped(dtype))
+
+
+# ===================================================================== #
+# Backward without saved statistics
+# ===================================================================== #
+#
+# The backward kernels always read f32 ``Mean`` / ``InvStd``. When the caller
+# supplies either of the two saved tensors as absent, both are recomputed from
+# ``x`` by a statistics-only pass in front of the backward launch(es): the
+# training twin of the backward candidate (same block / vec / tile geometry and
+# the same launch plan) launched with ``Y`` null, running statistics null and
+# ``SavedMean`` / ``SavedInvStd`` pointing into the caller workspace (see
+# :func:`bwd_recompute_plan` for the workspace layout). ``eps`` is the training
+# kernels' ordinary ``eps`` argument.
+
+BWD_STATS_ALIGN_FLOATS = 64
+_BWD_STATS_PER_CHANNEL = 2  # Mean, InvStd
+
+
+def bwd_stats_floats(c: int) -> int:
+    """Floats of the ``[Mean(C) | InvStd(C)]`` block at the start of the
+    recompute workspace, rounded up to :data:`BWD_STATS_ALIGN_FLOATS` so the
+    scratch that follows stays aligned."""
+    n = _BWD_STATS_PER_CHANNEL * int(c)
+    return -(-n // BWD_STATS_ALIGN_FLOATS) * BWD_STATS_ALIGN_FLOATS
+
+
+@dataclass(frozen=True)
+class BwdRecomputePlan:
+    """The extra statistics pass of one backward candidate (+ plan).
+
+    Workspace (f32 words, one caller allocation, both phases use it in stream
+    order): ``[0, stats_floats)`` holds Mean then InvStd (each ``C`` floats, the
+    second starting at ``C``); ``[stats_floats, stats_floats + scratch_floats)``
+    is the split-partials scratch handed to the statistics pass and then to the
+    backward pass. Read-once kinds additionally need two zeroed barrier regions
+    of ``sync_ints`` int32 words each (statistics pass, backward pass).
+    """
+
+    stats_candidate: object
+    stats_launches: int
+    bwd_launches: int
+    stats_floats: int
+    scratch_floats: int
+    sync_ints: int = 0
+
+    @property
+    def launches(self) -> int:
+        return self.stats_launches + self.bwd_launches
+
+    @property
+    def workspace_floats(self) -> int:
+        return self.stats_floats + self.scratch_floats
+
+    @property
+    def workspace_bytes(self) -> int:
+        return 4 * self.workspace_floats
+
+
+def _single_bwd_stats_candidate(cand: KernelCandidate) -> "KernelCandidate | None":
+    twin = cand.name.replace("batchnorm_bwd_dyn_", "batchnorm_dyn_", 1)
+    for c in _DYNAMIC_BATCHNORM_CANDIDATES:
+        if c.name == twin:
+            return c
+    return None
+
+
+def bwd_recompute_plan(
+    cand, c: int, plan=None, *, dtype: str = "fp16", arch: str = "gfx950"
+) -> "BwdRecomputePlan | None":
+    """Statistics-pass plan of the backward candidate ``cand`` for ``c`` channels.
+
+    ``cand`` is any backward candidate: a single-launch dynamic
+    :class:`KernelCandidate`, :class:`BatchNormSplitCandidate`,
+    :class:`BatchNormNhwcCandidate`, :class:`BatchNormMcwCandidate` or
+    :class:`BatchNormRoCandidate` (``backward=True``); ``plan`` is the launch plan
+    it runs with (none for single-launch / multi-channel-per-wave). Returns
+    ``None`` when the training twin is not a valid kernel for ``dtype`` / ``arch``.
+    """
+    c = int(c)
+    sf = bwd_stats_floats(c)
+    if isinstance(cand, KernelCandidate):
+        twin = _single_bwd_stats_candidate(cand)
+        if twin is None:
+            return None
+        # n and c = 8 satisfy every channels_per_block / n_groups divisibility
+        # relation, so ``admits`` only judges the spec itself.
+        probe = BatchNormRequest(n=8, c=8, h=1, w=1, arch=arch, dtype=dtype)
+        if not twin.admits(probe)[0]:
+            return None
+        return BwdRecomputePlan(twin, 1, 1, sf, 0)
+    if isinstance(cand, BatchNormSplitCandidate):
+        if not cand.backward:
+            raise ValueError("bwd_recompute_plan needs a backward candidate")
+        if plan is None:
+            raise ValueError("a split backward candidate needs its launch plan")
+        twin = BatchNormSplitCandidate(cand.block_size, cand.vec, cand.fast_reduce)
+        if not _bn.is_valid_split_dyn_spec(twin.spec(dtype, arch), arch)[0]:
+            return None
+        scratch = max(twin.workspace_floats(c, plan), cand.workspace_floats(c, plan))
+        return BwdRecomputePlan(twin, 2, 2, sf, scratch)
+    if isinstance(cand, BatchNormNhwcCandidate):
+        if cand.mode != "bwd":
+            raise ValueError("bwd_recompute_plan needs a backward candidate")
+        if plan is None and cand.variant == "split":
+            raise ValueError("a split backward candidate needs its launch plan")
+        twin = BatchNormNhwcCandidate(
+            "train", cand.variant, cand.block_size, cand.tx, cand.vec, cand.unroll
+        )
+        if not _bn.is_valid_nhwc_spec(twin.spec(dtype, arch), arch)[0]:
+            return None
+        scratch = (
+            max(twin.workspace_floats(c, plan), cand.workspace_floats(c, plan))
+            if plan is not None
+            else 0
+        )
+        return BwdRecomputePlan(twin, len(twin.kinds), len(cand.kinds), sf, scratch)
+    if isinstance(cand, BatchNormMcwCandidate):
+        if cand.mode != "bwd":
+            raise ValueError("bwd_recompute_plan needs a backward candidate")
+        twin = BatchNormMcwCandidate(
+            "train", cand.waves, cand.cpw, cand.npw, cand.slots, cand.vec
+        )
+        if not _bn.is_valid_mcw_spec(twin.spec(dtype, arch), arch)[0]:
+            return None
+        return BwdRecomputePlan(twin, 1, 1, sf, 0)
+    if isinstance(cand, BatchNormRoCandidate):
+        if not cand.backward:
+            raise ValueError("bwd_recompute_plan needs a backward candidate")
+        twin = BatchNormRoCandidate(
+            cand.block_size, cand.vec, cand.regs, cand.fast_reduce, False
+        )
+        if not _ro.is_valid_ro_spec(twin.spec(dtype, arch))[0]:
+            return None
+        return BwdRecomputePlan(
+            twin, 1, 1, sf, 0, sync_ints=2 * _ro.batchnorm2d_ro_sync_ints(c)
+        )
+    raise TypeError(f"not a batchnorm backward candidate: {type(cand).__name__}")

@@ -84,7 +84,8 @@ class RoRun:
     """Launches one compiled read-once kernel with a fixed plan on fixed buffers.
 
     ``bufs`` as for the two-launch runners (train: ``x gamma beta y rm rv mean
-    invstd``; backward: ``x dy scale mean invstd dx dscale dbias``). ``sync`` is
+    invstd``; backward: ``x dy scale mean invstd dx dscale dbias``); a train launch without ``y`` is
+    statistics-only). ``sync`` is
     a zero-initialised int32 buffer of at least ``batchnorm2d_ro_sync_ints(c)``
     elements, ``err`` a one-element int32 buffer. ``memset=True`` re-zeroes the
     sync buffer before every launch (epoch stays 0); otherwise the epoch grows.
@@ -158,7 +159,7 @@ class RoRun:
                     "X": p("x"),
                     "Gamma": p("gamma"),
                     "Beta": p("beta"),
-                    "Y": p("y"),
+                    "Y": p("y") if "y" in bufs else 0,
                     **fwd_stat_values(bufs),
                     "eps": eps,
                     "momentum": momentum,

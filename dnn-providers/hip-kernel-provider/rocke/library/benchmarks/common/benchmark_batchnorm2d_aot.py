@@ -192,6 +192,20 @@ def _parse_args(argv):
         "combine with --split for the two-launch backward candidates",
     )
     p.add_argument(
+        "--no-saved",
+        action="store_true",
+        dest="no_saved",
+        help="with --backward (single, --split, --mcw, --layout NHWC): the saved mean / invstd are "
+        "NOT supplied; a statistics pass (the training twin of the candidate, null Y) runs in front of "
+        "the backward kernel(s) and is part of the timing. Needs --cache-dir",
+    )
+    p.add_argument(
+        "--eps",
+        type=float,
+        default=1e-5,
+        help="epsilon of the statistics recomputed by --no-saved (default 1e-5)",
+    )
+    p.add_argument(
         "--mcw",
         action="store_true",
         help="multi-channel-per-wave single-launch candidates (--training or --backward), NCHW, AOT cache only",
@@ -332,7 +346,7 @@ def _validate_batchnorm(
 
 
 def _validate_run(
-    run, bufs, *, mode, layout, dtype, key, writer, label, sync=None
+    run, bufs, *, mode, layout, dtype, key, writer, label, sync=None, eps=1e-5
 ) -> bool:
     """Relaunch one runner on freshly reset state and check every output with numpy.
 
@@ -353,8 +367,9 @@ def _validate_run(
             x,
             bufs["dy"].read(),
             bufs["scale"].read(),
-            bufs["mean"].read(),
-            bufs["invstd"].read(),
+            bufs["mean"].read() if "mean" in bufs else None,
+            bufs["invstd"].read() if "invstd" in bufs else None,
+            eps=eps,
             channel_axis=axis,
         )
         errs["dx"] = float(np.abs(bufs["dx"].read() - ref["dx"]).max())
@@ -507,6 +522,7 @@ def _main_split(args) -> int:
             key=key,
             writer=writer,
             label=best[0],
+            eps=args.eps,
         )
     ):
         rc = 1
@@ -517,9 +533,17 @@ def _main_split(args) -> int:
 
 
 def _bwd_bufs(args, layout="NCHW"):
+    """Backward tensors; without the saved ``mean`` / ``invstd`` for ``--no-saved``."""
     dtype = args.dtype
     n, c, h, w = args.n, args.c, args.h, args.w
     shape = (n, c, h, w) if layout == "NCHW" else (n, h, w, c)
+    bufs = _bwd_bufs_saved(dtype, n, c, shape)
+    if args.no_saved:
+        del bufs["mean"], bufs["invstd"]
+    return bufs
+
+
+def _bwd_bufs_saved(dtype, n, c, shape):
     return {
         "x": _uniform(shape, dtype, -1.0, 1.0),
         "dy": _uniform(shape, dtype, -1.0, 1.0),
@@ -550,11 +574,14 @@ def _main_bwd(args) -> int:
     """``--backward``: time every single-launch candidate, or (``--split``) every
     split pair; the order file / kernel names let a trace attribute the launches."""
     import statistics
+    from benchmarks.common.norm_kernel_cache import compile_bwd_stats_cached
     from benchmarks.common.norm_split_launch import (
         SplitBwdRun,
+        bwd_recompute_run,
         bwd_values,
         split_plan_label,
     )
+    from rocke.dispatch.families.batchnorm import bwd_recompute_plan
     from benchmarks.common.norm_sweep_space import (
         batchnorm_bwd_dynamic_combos,
         batchnorm_bwd_split_combos,
@@ -564,15 +591,21 @@ def _main_bwd(args) -> int:
 
     n, c, h, w = args.n, args.c, args.h, args.w
     dims = {"n": n, "c": c, "h": h, "w": w}
+    if args.no_saved and args.cache_dir is None:
+        print("--no-saved needs --cache-dir (AOT cache)", file=sys.stderr)
+        return 1
     bufs = _bwd_bufs(args)
     writer = JsonlResultsWriter(args.results)
     key = case_key(
         dims,
         dtype=args.dtype,
         family="batchnorm2d",
-        extra="backward" + (",split" if args.split else ""),
+        extra="backward"
+        + (",split" if args.split else "")
+        + (",nosaved" if args.no_saved else ""),
     )
     best, best_run = None, None
+    order = []  # (label, runs, kernel launches per run)
     if args.split:
         from benchmarks.common.norm_kernel_cache import compile_split_cached
 
@@ -593,9 +626,16 @@ def _main_bwd(args) -> int:
             )
             return 1
         print(f"batchnorm2d backward split sweep: {key}, {len(combos)} plan(s)")
-        ws, arts, order = None, {}, []
+        ws, arts = None, {}
         for cand, plan in combos:
-            need = cand.workspace_floats(c, plan)
+            rplan = None
+            if args.no_saved:
+                rplan = bwd_recompute_plan(
+                    cand, c, plan, dtype=args.dtype, arch=args.arch
+                )
+                if rplan is None:
+                    continue
+            need = rplan.workspace_floats if rplan else cand.workspace_floats(c, plan)
             if ws is None or ws.numel() < need:
                 ws = NormBuffer((need,), "f32")
             for kind in ("reduce", "apply"):
@@ -607,31 +647,53 @@ def _main_bwd(args) -> int:
                         arch=args.arch,
                         cache_dir=args.cache_dir,
                     )
-            run = SplitBwdRun(
-                cand,
-                plan,
-                arts[(cand.name, "reduce")],
-                arts[(cand.name, "apply")],
-                n=n,
-                c=c,
-                h=h,
-                w=w,
-                bufs=bufs,
-                ws=ws,
-            )
+            if rplan:
+                run = bwd_recompute_run(
+                    cand,
+                    rplan,
+                    plan,
+                    [arts[(cand.name, "reduce")], arts[(cand.name, "apply")]],
+                    compile_bwd_stats_cached(
+                        rplan,
+                        dtype=args.dtype,
+                        arch=args.arch,
+                        cache_dir=args.cache_dir,
+                    ),
+                    n=n,
+                    c=c,
+                    h=h,
+                    w=w,
+                    bufs=bufs,
+                    ws=ws,
+                    dtype=args.dtype,
+                    arch=args.arch,
+                    eps=args.eps,
+                )
+            else:
+                run = SplitBwdRun(
+                    cand,
+                    plan,
+                    arts[(cand.name, "reduce")],
+                    arts[(cand.name, "apply")],
+                    n=n,
+                    c=c,
+                    h=h,
+                    w=w,
+                    bufs=bufs,
+                    ws=ws,
+                )
             ms = statistics.median(
                 time_launches_staged(run, warmup=args.warmup, iters=args.iters)
             )
             label = split_plan_label(cand, plan)
-            order.append((label, args.warmup + args.iters))
+            order.append(
+                (label, args.warmup + args.iters, rplan.launches if rplan else 2)
+            )
             print(f"  {label}: {ms:.4f} ms")
             writer.row(key=key, candidate=label, ms=ms, backward=True, **dims)
             if best is None or ms < best[1]:
                 best = (label, ms)
                 best_run = run
-        if args.split_order:
-            with open(args.split_order, "w") as fh:
-                fh.write("".join(f"{lb}\t{k}\n" for lb, k in order))
     else:
         combos = batchnorm_bwd_dynamic_combos(
             n=n, c=c, h=h, w=w, dtype=args.dtype, arch=args.arch
@@ -645,27 +707,72 @@ def _main_bwd(args) -> int:
             )
             return 1
         print(f"batchnorm2d backward sweep: {key}, {len(combos)} candidate(s)")
-        values = bwd_values(bufs, n=n, c=c, h=h, w=w)
+        values = None if args.no_saved else bwd_values(bufs, n=n, c=c, h=h, w=w)
+        ws = None
         for candidate, spec in combos:
             artifact = _compile(
                 spec, candidate, args=args, dims={**dims, "backward": 1}
             )
-            ms = time_candidate(
-                artifact,
-                grid=batchnorm2d_bwd_grid(c, spec),
-                block=(spec.block_size, 1, 1),
-                args=values,
-                warmup=args.warmup,
-                iters=args.iters,
-                timing=args.timing,
-            )
+            if args.no_saved:
+                rplan = bwd_recompute_plan(
+                    candidate, c, dtype=args.dtype, arch=args.arch
+                )
+                if rplan is None:
+                    continue
+                if ws is None or ws.numel() < rplan.workspace_floats:
+                    ws = NormBuffer((rplan.workspace_floats,), "f32")
+                run = bwd_recompute_run(
+                    candidate,
+                    rplan,
+                    None,
+                    [artifact],
+                    compile_bwd_stats_cached(
+                        rplan,
+                        dtype=args.dtype,
+                        arch=args.arch,
+                        cache_dir=args.cache_dir,
+                    ),
+                    n=n,
+                    c=c,
+                    h=h,
+                    w=w,
+                    bufs=bufs,
+                    ws=ws,
+                    dtype=args.dtype,
+                    arch=args.arch,
+                    eps=args.eps,
+                )
+                ms = statistics.median(
+                    time_launches_staged(run, warmup=args.warmup, iters=args.iters)
+                )
+            else:
+                ms = time_candidate(
+                    artifact,
+                    grid=batchnorm2d_bwd_grid(c, spec),
+                    block=(spec.block_size, 1, 1),
+                    args=values,
+                    warmup=args.warmup,
+                    iters=args.iters,
+                    timing=args.timing,
+                )
+                run = None
             print(f"  {candidate.name}: {ms:.4f} ms")
+            order.append(
+                (
+                    candidate.name,
+                    args.warmup + args.iters,
+                    rplan.launches if args.no_saved else 1,
+                )
+            )
             writer.row(key=key, candidate=candidate.name, ms=ms, backward=True, **dims)
             if best is None or ms < best[1]:
                 best = (candidate.name, ms)
-                best_run = _BwdLaunch(
+                best_run = run or _BwdLaunch(
                     artifact, values, batchnorm2d_bwd_grid(c, spec), spec.block_size
                 )
+    if args.split_order:
+        with open(args.split_order, "w") as fh:
+            fh.write("".join(f"{lb}\t{k}\t{nk}\n" for lb, k, nk in order))
     rc = 0
     if (
         args.validate
@@ -679,6 +786,7 @@ def _main_bwd(args) -> int:
             key=key,
             writer=writer,
             label=best[0],
+            eps=args.eps,
         )
     ):
         rc = 1
@@ -708,8 +816,16 @@ def _main_nhwc(args) -> int:
     ``--split-order FILE`` gets one ``label<TAB>launches<TAB>kernels-per-launch`` line per entry.
     """
     import statistics
-    from benchmarks.common.norm_kernel_cache import compile_nhwc_cached
-    from benchmarks.common.norm_split_launch import NhwcRun, nhwc_plan_label
+    from benchmarks.common.norm_kernel_cache import (
+        compile_bwd_stats_cached,
+        compile_nhwc_cached,
+    )
+    from benchmarks.common.norm_split_launch import (
+        NhwcRun,
+        bwd_recompute_run,
+        nhwc_plan_label,
+    )
+    from rocke.dispatch.families.batchnorm import bwd_recompute_plan
     from benchmarks.common.norm_sweep_space import batchnorm_nhwc_combos
     from rocke.runtime import time_launches_staged
 
@@ -717,6 +833,7 @@ def _main_nhwc(args) -> int:
         print("--layout NHWC needs --cache-dir (AOT cache)", file=sys.stderr)
         return 1
     mode = "bwd" if args.backward else ("train" if args.training else "infer")
+    no_saved = args.no_saved and mode == "bwd"
     n, c, h, w = args.n, args.c, args.h, args.w
     dims = {"n": n, "c": c, "h": h, "w": w}
     combos = batchnorm_nhwc_combos(
@@ -729,13 +846,23 @@ def _main_nhwc(args) -> int:
     if not combos:
         print("no valid NHWC candidates for this shape/dtype/arch", file=sys.stderr)
         return 1
-    key = case_key(dims, dtype=args.dtype, family="batchnorm2d", extra=f"nhwc,{mode}")
+    key = case_key(
+        dims,
+        dtype=args.dtype,
+        family="batchnorm2d",
+        extra=f"nhwc,{mode}" + (",nosaved" if no_saved else ""),
+    )
     writer = JsonlResultsWriter(args.results)
     print(f"batchnorm2d NHWC {mode} sweep: {key}, {len(combos)} plan(s)")
     bufs = _nhwc_bufs(args, mode)
     ws, arts, order, best, best_run = None, {}, [], None, None
     for cand, plan in combos:
-        need = cand.workspace_floats(c, plan)
+        rplan = None
+        if no_saved:
+            rplan = bwd_recompute_plan(cand, c, plan, dtype=args.dtype, arch=args.arch)
+            if rplan is None:
+                continue
+        need = rplan.workspace_floats if rplan else cand.workspace_floats(c, plan)
         if need and (ws is None or ws.numel() < need):
             ws = NormBuffer((need,), "f32")
         for kind in cand.kinds:
@@ -747,22 +874,48 @@ def _main_nhwc(args) -> int:
                     arch=args.arch,
                     cache_dir=args.cache_dir,
                 )
-        run = NhwcRun(
-            cand,
-            plan,
-            [arts[(cand.name, k)] for k in cand.kinds],
-            n=n,
-            c=c,
-            h=h,
-            w=w,
-            bufs=bufs,
-            ws=ws,
-        )
+        if rplan:
+            run = bwd_recompute_run(
+                cand,
+                rplan,
+                plan,
+                [arts[(cand.name, k)] for k in cand.kinds],
+                compile_bwd_stats_cached(
+                    rplan, dtype=args.dtype, arch=args.arch, cache_dir=args.cache_dir
+                ),
+                n=n,
+                c=c,
+                h=h,
+                w=w,
+                bufs=bufs,
+                ws=ws,
+                dtype=args.dtype,
+                arch=args.arch,
+                eps=args.eps,
+            )
+        else:
+            run = NhwcRun(
+                cand,
+                plan,
+                [arts[(cand.name, k)] for k in cand.kinds],
+                n=n,
+                c=c,
+                h=h,
+                w=w,
+                bufs=bufs,
+                ws=ws,
+            )
         ms = statistics.median(
             time_launches_staged(run, warmup=args.warmup, iters=args.iters)
         )
         label = nhwc_plan_label(cand, plan)
-        order.append((label, args.warmup + args.iters, len(cand.kinds)))
+        order.append(
+            (
+                label,
+                args.warmup + args.iters,
+                rplan.launches if rplan else len(cand.kinds),
+            )
+        )
         print(f"  {label}: {ms:.4f} ms")
         writer.row(key=key, candidate=label, ms=ms, nhwc=mode, **dims)
         if best is None or ms < best[1]:
@@ -784,6 +937,7 @@ def _main_nhwc(args) -> int:
             key=key,
             writer=writer,
             label=best[0],
+            eps=args.eps,
         )
     ):
         rc = 1
@@ -798,8 +952,12 @@ def _main_mcw(args) -> int:
     ``--split-order FILE`` gets one ``label<TAB>launches<TAB>kernels-per-launch`` line per candidate.
     """
     import statistics
-    from benchmarks.common.norm_kernel_cache import compile_mcw_cached
-    from benchmarks.common.norm_split_launch import McwRun
+    from benchmarks.common.norm_kernel_cache import (
+        compile_bwd_stats_cached,
+        compile_mcw_cached,
+    )
+    from benchmarks.common.norm_split_launch import McwRun, bwd_recompute_run
+    from rocke.dispatch.families.batchnorm import bwd_recompute_plan
     from benchmarks.common.norm_sweep_space import batchnorm_mcw_combos
     from rocke.runtime import time_launches_staged
 
@@ -820,7 +978,13 @@ def _main_mcw(args) -> int:
             file=sys.stderr,
         )
         return 1
-    key = case_key(dims, dtype=args.dtype, family="batchnorm2d", extra=f"mcw,{mode}")
+    no_saved = args.no_saved and mode == "bwd"
+    key = case_key(
+        dims,
+        dtype=args.dtype,
+        family="batchnorm2d",
+        extra=f"mcw,{mode}" + (",nosaved" if no_saved else ""),
+    )
     writer = JsonlResultsWriter(args.results)
     print(f"batchnorm2d mcw {mode} sweep: {key}, {len(combos)} candidate(s)")
     if mode == "bwd":
@@ -832,11 +996,35 @@ def _main_mcw(args) -> int:
         art = compile_mcw_cached(
             cand, dtype=args.dtype, arch=args.arch, cache_dir=args.cache_dir
         )
-        run = McwRun(cand, art, n=n, c=c, h=h, w=w, bufs=bufs)
+        if no_saved:
+            rplan = bwd_recompute_plan(cand, c, dtype=args.dtype, arch=args.arch)
+            if rplan is None:
+                continue
+            ws = NormBuffer((rplan.workspace_floats,), "f32")
+            run = bwd_recompute_run(
+                cand,
+                rplan,
+                None,
+                [art],
+                compile_bwd_stats_cached(
+                    rplan, dtype=args.dtype, arch=args.arch, cache_dir=args.cache_dir
+                ),
+                n=n,
+                c=c,
+                h=h,
+                w=w,
+                bufs=bufs,
+                ws=ws,
+                dtype=args.dtype,
+                arch=args.arch,
+                eps=args.eps,
+            )
+        else:
+            run = McwRun(cand, art, n=n, c=c, h=h, w=w, bufs=bufs)
         ms = statistics.median(
             time_launches_staged(run, warmup=args.warmup, iters=args.iters)
         )
-        order.append((cand.name, args.warmup + args.iters, 1))
+        order.append((cand.name, args.warmup + args.iters, 2 if no_saved else 1))
         print(f"  {cand.name}: {ms:.4f} ms")
         writer.row(key=key, candidate=cand.name, ms=ms, mcw=mode, **dims)
         if best is None or ms < best[1]:
@@ -858,6 +1046,7 @@ def _main_mcw(args) -> int:
             key=key,
             writer=writer,
             label=best[0],
+            eps=args.eps,
         )
     ):
         rc = 1
@@ -871,6 +1060,9 @@ def main(argv=None) -> int:
     args = _parse_args(argv or sys.argv[1:])
     args.h *= args.d
     args.d = 1
+    if args.no_saved and not args.backward:
+        print("--no-saved applies to --backward only", file=sys.stderr)
+        return 1
     if args.mcw:
         return _main_mcw(args)
     if args.layout == "NHWC":
