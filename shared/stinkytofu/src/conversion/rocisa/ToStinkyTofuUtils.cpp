@@ -1927,6 +1927,7 @@ void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const Logi
     // in LowerLogicalModulePipeline fills in the stream-correct index before any
     // consumer (e.g. SetMatrixReusePass) keys on it.
     if (const auto* leaf = dynamic_cast<const rocisa::LogicalLeaf*>(item)) {
+        if (ctx.actionTags != nullptr && leaf->getGirActionData()) ++*ctx.actionTags;
         auto logical = leaf->logical();
         if (noSgprDedup) {
             // NoOpt is a property of this occurrence, not of the source leaf.
