@@ -6466,11 +6466,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           self.states.b.useTransposeCodeNext = True
 
       # need to unroll tail loop for the following cases
-      mEnd = 1
-      if kernel["ProblemType"]["Sparse"] and kernel["DirectToVgprSparseMetadata"]:
-        mEnd = kernel["LoopIters"]
-      if (kernel["DirectToVgprA"] or kernel["DirectToVgprB"] or kernel["DirectToLdsA"] or kernel["DirectToLdsB"]):
-        mEnd = kernel["DepthU"]//(kernel["MatrixInstK"]*kernel["LocalSplitU"])
+      mEnd = self.tailLoopUnrollIters(kernel)
 
       # Update local write pointers in case the upcoming global reads are writing directly to LDS:
       if kernel["PrefetchGlobalRead"]:
@@ -6979,26 +6975,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
       # FIXME: Add back.
       if mEnd == 1:
-        #add misc vgpr to vgprPool
-        self.vgprPool.add(self.states.startVgprMisc , \
-          self.states.startVgpr - self.states.startVgprMisc, "misc vgpr") # Add as available
-        module.addComment1("Tail: add MISC Vgpr [%u...%u) to pool" % \
-                          (self.states.startVgprMisc, self.states.startVgpr))
-        if self.states.a.startVgprLocalReadAddr > self.states.startVgpr:
-          # Not in the MISC. Release here.
-          self.vgprPool.add(self.states.a.startVgprLocalReadAddr , \
-            self.states.a.numVgprLocalReadAddr, "LocalReadAddrA vgpr") # Add as available
-          module.addComment1("Tail: add LocalReadAddrA Vgpr [%u...%u) to pool" % \
-                            (self.states.a.startVgprLocalReadAddr, self.states.a.startVgprLocalReadAddr + self.states.a.numVgprLocalReadAddr))
-        if self.states.b.startVgprLocalReadAddr > self.states.startVgpr:
-          # Not in the MISC. Release here.
-          self.vgprPool.add(self.states.b.startVgprLocalReadAddr , \
-            self.states.b.numVgprLocalReadAddr, "LocalReadAddrB vgpr") # Add as available
-          module.addComment1("Tail: add LocalReadAddrB Vgpr [%u...%u) to pool" % \
-                            (self.states.b.startVgprLocalReadAddr, self.states.b.startVgprLocalReadAddr + self.states.b.numVgprLocalReadAddr))
+        self.releaseTailMiscVgprs(module)
     elif self.states.tailloopInNll:
       # always emit the skip-tail-loop label for NoTailLoop + tailloopInNll
       module.add(self.closeLoop(kernel, tensorParametersA, tensorParametersB, -1, None, emitEndLabelOnly=True))
+    elif bespokeNarrowing(kernel) and self.tailLoopUnrollIters(kernel) == 1 \
+        and not kernel["ReuseAcrossPersistent"] and not self.isPrefetchAcrossPersistentEnabled(kernel):
+      # The narrowing assertions removed the tail loop of the stock recipe, not the
+      # end of the address registers' lifetime: release them where the tail loop would.
+      self.releaseTailMiscVgprs(module)
 
     if self.states.tailloopInNll:
       # generate wait code for early exit
@@ -12236,6 +12221,37 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       for half, token in enumerate(row):
         backEdgeMap[token] = splitTable[nextBuf][half]
     return backEdgeMap
+
+  def tailLoopUnrollIters(self, kernel) -> int:
+    """Iterations the tail loop unrolls (mEnd); misc address VGPRs are released after
+    the tail loop only when this is 1."""
+    mEnd = 1
+    if kernel["ProblemType"]["Sparse"] and kernel["DirectToVgprSparseMetadata"]:
+      mEnd = kernel["LoopIters"]
+    if (kernel["DirectToVgprA"] or kernel["DirectToVgprB"] or kernel["DirectToLdsA"] or kernel["DirectToLdsB"]):
+      mEnd = kernel["DepthU"]//(kernel["MatrixInstK"]*kernel["LocalSplitU"])
+    return mEnd
+
+  def releaseTailMiscVgprs(self, module) -> None:
+    """Return the misc VGPRs (global read offsets, local write/read addresses), dead after
+    the summation, to the pool."""
+    #add misc vgpr to vgprPool
+    self.vgprPool.add(self.states.startVgprMisc , \
+      self.states.startVgpr - self.states.startVgprMisc, "misc vgpr") # Add as available
+    module.addComment1("Tail: add MISC Vgpr [%u...%u) to pool" % \
+                      (self.states.startVgprMisc, self.states.startVgpr))
+    if self.states.a.startVgprLocalReadAddr > self.states.startVgpr:
+      # Not in the MISC. Release here.
+      self.vgprPool.add(self.states.a.startVgprLocalReadAddr , \
+        self.states.a.numVgprLocalReadAddr, "LocalReadAddrA vgpr") # Add as available
+      module.addComment1("Tail: add LocalReadAddrA Vgpr [%u...%u) to pool" % \
+                        (self.states.a.startVgprLocalReadAddr, self.states.a.startVgprLocalReadAddr + self.states.a.numVgprLocalReadAddr))
+    if self.states.b.startVgprLocalReadAddr > self.states.startVgpr:
+      # Not in the MISC. Release here.
+      self.vgprPool.add(self.states.b.startVgprLocalReadAddr , \
+        self.states.b.numVgprLocalReadAddr, "LocalReadAddrB vgpr") # Add as available
+      module.addComment1("Tail: add LocalReadAddrB Vgpr [%u...%u) to pool" % \
+                        (self.states.b.startVgprLocalReadAddr, self.states.b.startVgprLocalReadAddr + self.states.b.numVgprLocalReadAddr))
 
   def resetLdsTokensForTailLoop(self) -> None:
     """Point all LDS-related memory tokens at buffer 0 before tail-loop codegen.
