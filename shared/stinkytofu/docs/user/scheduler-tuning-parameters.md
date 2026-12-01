@@ -64,8 +64,23 @@ header's first WMMA region, a region cut by an `s_barrier_wait`, a movable `s_ba
 issuing) puts ready WMMAs ahead of ds_loads and fillers until the queue depth is outstanding,
 even when a ds_load's stage falls behind its even line. A ds_load whose stage has reached its
 end (the last load its barrier waits for) is not held. The `DsSpread` stages that were held
-count their batches from where the fill ended. Barriers, prefetches and `tensor_load_to_lds`
-keep their own schedule, and the loop-head deferral wins.
+count their batches from where the fill ended. The fill is skipped (the held stages start at the
+reset) when the WMMAs it would take leave a held stage too few batches before its end, so that
+the longest run of back-to-back ds_loads exceeds what a full queue hides,
+`ceil(queue depth x WMMA latency / cycles per load)`, at the LDS rate the pacer plans with
+(`DsReadCyclesPerLoad`): 11 for depth 8, latency 8 and 6 cycles per load; no limit with
+`DsReadCyclesPerLoad=0`. A fill that leaves enough WMMAs after it, or whose skip would not
+shorten the run, is not changed. Barriers, prefetches and `tensor_load_to_lds` keep their own
+schedule, and the loop-head deferral wins.
+
+One barrier wait is not a queue reset: the before wait of a resolved exclusive overlap (`gap` or
+`proportional`) whose after barriers and the tensor_loads they gate were scheduled in front of
+it. An exclusive overlap means the region is short of WMMAs, so after that wait the before
+stage's ds loads are spread first instead of refilling the queue: the wait keeps the queue and
+starts no fill. This is a scheduling policy; it does not claim the wait never stalls. Every
+other wait still resets, including the after wait and a before wait whose overlap order the DAG
+did not keep (for example a hard constraint dropped because it would form a cycle), and the same
+rule decides whether a region cut by a wait starts with an empty queue.
 
 ```
 cover = cycles until the pipe has run everything queued
