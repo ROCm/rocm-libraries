@@ -1085,7 +1085,7 @@ TEST(TestJson, GraphNamesAndCustomOpIdPreserveCountedBytes)
     EXPECT_EQ(restored->tensors.at(1)->name, tensorName);
 }
 
-TEST(TestJson, AbsentGraphNodeAndTensorNamesBecomeEmptyStrings)
+TEST(TestJson, AbsentGraphNodeAndTensorNamesEncodeAsEmptyStrings)
 {
     const auto source = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
     auto native = UnPackGraph(source.GetBufferPointer());
@@ -1094,14 +1094,11 @@ TEST(TestJson, AbsentGraphNodeAndTensorNamesBecomeEmptyStrings)
     native->tensors.at(0)->name.clear();
     flatbuffers::FlatBufferBuilder binary;
     binary.Finish(Graph::Pack(binary, native.get()));
-    auto input = nlohmann::json(*GetGraph(binary.GetBufferPointer()));
+    const auto input = nlohmann::json(*GetGraph(binary.GetBufferPointer()));
     EXPECT_EQ(input.at("name"), "");
     EXPECT_EQ(input.at("nodes").at(0).at("name"), "");
     EXPECT_EQ(input.at("tensors").at(0).at("name"), "");
 
-    input.erase("name");
-    input.at("nodes").at(0).erase("name");
-    input.at("tensors").at(0).erase("name");
     flatbuffers::FlatBufferBuilder decoded;
     decoded.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(decoded, input));
     const auto restored = UnPackGraph(decoded.GetBufferPointer());

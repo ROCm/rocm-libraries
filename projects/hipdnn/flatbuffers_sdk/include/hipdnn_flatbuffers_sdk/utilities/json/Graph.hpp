@@ -201,7 +201,7 @@ inline auto to<data_objects::Node>(flatbuffers::FlatBufferBuilder& builder,
                                    const nlohmann::json& entry)
 {
     auto type = entry.at("type").get<data_objects::NodeAttributes>();
-    const auto name = entry.value("name", std::string{});
+    const auto name = entry.at("name").get<std::string>();
     const auto computeDataType = entry.at("compute_data_type").get<data_objects::DataType>();
 
     const flatbuffers::Offset<void> node = [&]() {
@@ -276,7 +276,7 @@ inline auto to<data_objects::Graph>(flatbuffers::FlatBufferBuilder& builder,
     using namespace data_objects;
     using namespace flatbuffers;
 
-    const auto name = entry.value("name", std::string{});
+    const auto name = entry.at("name").get<std::string>();
     const auto computeType = entry.at("compute_data_type").get<data_objects::DataType>();
     const auto ioType = entry.at("io_data_type").get<data_objects::DataType>();
     const auto intermediateType = entry.at("intermediate_data_type").get<data_objects::DataType>();

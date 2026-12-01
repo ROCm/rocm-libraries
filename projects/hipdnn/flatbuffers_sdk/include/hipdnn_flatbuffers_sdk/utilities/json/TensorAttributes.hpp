@@ -76,7 +76,7 @@ inline auto to<data_objects::TensorAttributes>(flatbuffers::FlatBufferBuilder& b
                                                const nlohmann::json& entry)
 {
     const auto uid = entry.at("uid").get<int64_t>();
-    const auto name = entry.value("name", std::string{});
+    const auto name = entry.at("name").get<std::string>();
     const auto dataType = entry.at("data_type").get<data_objects::DataType>();
     const auto dims = entry.at("dims").get<std::vector<int64_t>>();
     const auto strides = entry.at("strides").get<std::vector<int64_t>>();
