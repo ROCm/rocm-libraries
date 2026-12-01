@@ -565,9 +565,9 @@ CK_TILE_DEVICE void convert_float_to_bf16_pairs(const ext_vector_t<float, VecSiz
         bf16x2_t big_pair = cvt_pk_bf16_f32(orig[0], orig[1]);
         fp32x2_t big_f32  = bf16x2_to_fp32x2(big_pair);
         fp32x2_t diff     = orig - big_f32;
-        // If big is ±inf (input was ±inf or finite input rounded up to inf),
+        // If big is +/-inf (input was +/-inf or finite input rounded up to inf),
         // diff is NaN (inf - inf) or -inf (finite - inf). Force small to 0 so
-        // that big + small reproduces ±inf instead of NaN.
+        // that big + small reproduces +/-inf instead of NaN.
         if(__builtin_isinf(big_f32[0]))
             diff[0] = 0.0f;
         if(__builtin_isinf(big_f32[1]))
@@ -583,7 +583,7 @@ CK_TILE_DEVICE void convert_float_to_bf16_pairs(const ext_vector_t<float, VecSiz
     {
         reg_bf16_big[i] = float_to_bf16(reg_f32[i]);
         float big_f     = bf16_to_float(reg_bf16_big[i]);
-        // If big is ±inf, diff would be NaN or -inf; clamp to 0 so small stays finite.
+        // If big is +/-inf, diff would be NaN or -inf; clamp to 0 so small stays finite.
         float diff        = __builtin_isinf(big_f) ? 0.0f : (reg_f32[i] - big_f);
         reg_bf16_small[i] = float_to_bf16(diff);
     }
