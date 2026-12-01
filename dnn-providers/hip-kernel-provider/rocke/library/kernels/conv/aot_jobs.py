@@ -2207,7 +2207,7 @@ def _wgrad_prefetch_global_regs_fp32(arch: str, cfg: dict, dtype: str) -> bool:
 # dW clear twin (WgradConvSpec.zero_flag). The layers whose split-K launch is
 # short enough for the clear's separate memset to matter have few output
 # channels (detection heads: K of 2 to a few dozen), which run these tiles.
-CACHE_WGRAD_ZERO_FLAG_TILE_M: Tuple[int, ...] = (16, 32)
+CACHE_WGRAD_ZERO_FLAG_TILE_M: Tuple[int, ...] = (16, 32, 64)
 
 
 def _wgrad_zero_flag_geometry(target, dtype: str, geometry: tuple) -> bool:

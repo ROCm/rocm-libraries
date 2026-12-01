@@ -110,7 +110,7 @@ class TestWgradZeroFlagHost(unittest.TestCase):
         self.assertTrue(job.spec_kwargs["zero_flag"])
         # Only the narrow-M atomic split-K kernels get a twin.
         with self.assertRaises(LookupError):
-            job_for_identity(replace(twin, tile_m=64, warp_m=4))
+            job_for_identity(replace(twin, tile_m=128, warp_m=4))
         with self.assertRaises(LookupError):
             job_for_identity(replace(twin, two_stage=True, ws_replicas=8))
 
