@@ -5814,7 +5814,8 @@ def _widest_vector_sizes(candidates):
     kernels are dropped altogether where a kernel of the same kind can store
     wider than 1 for this problem -- except the fp32-accumulating atomic
     split-K wgrad kernels, whose partials go out one dword per atomic add
-    whatever the epilogue, so the wider cshuffle store buys them nothing.
+    whatever the epilogue, so the wider cshuffle store buys them nothing, and
+    the geometries with no wider-storing (cshuffle) copy among the candidates.
     ``supports_problem`` has already dropped widths the problem cannot take,
     so the widest combination present in a kind is the problem's maximum;
     configurations that cannot reach it are dropped, and every configuration
@@ -5875,16 +5876,35 @@ def _widest_vector_sizes(candidates):
             and ident.streamk == "off"
         )
 
+    # The rule only applies where the geometry has a wider-storing form: a
+    # tile whose cshuffle copy cannot be built (its C tile does not fit the
+    # LDS, e.g. 256 x 256) keeps its default-epilogue kernels, or no kernel of
+    # that geometry would ever run.
+    def geometry(ident):
+        return store_kind(ident) + (
+            ident.tile_m,
+            ident.tile_n,
+            ident.tile_k,
+            ident.warp_m,
+            ident.warp_n,
+            ident.warp_tile_m,
+            ident.warp_tile_n,
+        )
+
     widest_store = {}
+    wide_geometries = set()
     for ident, *_ in candidates:
         k = store_kind(ident)
         widest_store[k] = max(widest_store.get(k, 0), ident.vector_size_c)
+        if ident.epilogue != "default":
+            wide_geometries.add(geometry(ident))
     candidates = [
         c
         for c in candidates
         if not (
             c[0].epilogue == "default"
             and widest_store[store_kind(c[0])] > 1
+            and geometry(c[0]) in wide_geometries
             and not scalar_atomic_store(c[0])
         )
     ]

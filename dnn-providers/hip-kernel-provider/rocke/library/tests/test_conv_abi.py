@@ -2144,6 +2144,35 @@ def test_widest_vector_pruning_keeps_the_fp32_atomic_default_epilogue():
     assert kept([bf, bf_csh]) == {("cshuffle", False, "bf16")}
 
 
+def test_widest_vector_pruning_keeps_geometries_without_a_cshuffle_copy():
+    """A default-epilogue kernel is dropped where a cshuffle kernel of its
+    geometry stores wider; a geometry with no cshuffle copy (the 256 x 256
+    forward tiles, whose C tile does not fit the LDS) keeps its default
+    kernels, at their widest loads."""
+    from benchmarks.common.benchmark_implicit_gemm_conv import (
+        _widest_vector_sizes,
+    )
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    wide = KernelIdentity.from_label(
+        "fwd-implicit_gemm-tf32.tf32.fp32-2d-t256x256x64-w4x2-a32x32x16-"
+        "v4x4x1-mem-default-grp-gpsb-wave64-gfx950-llvm23"
+    )
+    narrow = KernelIdentity.from_label(
+        "fwd-implicit_gemm-tf32.tf32.fp32-2d-t128x128x64-w2x2-a16x16x32-"
+        "v4x4x4-compv3-cshuffle-grp-gpsb-wave64-gfx950-llvm23"
+    )
+    narrow_default = dc_replace(narrow, epilogue="default", vector_size_c=1)
+    wide_2 = dc_replace(wide, vector_size_a=2, vector_size_b=2)
+    kept = {
+        i.label()
+        for i, *_ in _widest_vector_sizes(
+            [(i, None) for i in (wide, wide_2, narrow, narrow_default)]
+        )
+    }
+    assert kept == {wide.label(), narrow.label()}
+
+
 def test_aot_wgrad_dgrad_jobs_pick_the_lds_layout_and_split(monkeypatch):
     """The AOT grid builds what the JIT sweep would pick, not spec defaults.
 

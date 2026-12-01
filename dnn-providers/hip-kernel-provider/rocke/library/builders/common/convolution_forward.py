@@ -1951,7 +1951,9 @@ def gfx950_conv_fwd_aot_runtime_candidates(
     that combination, only those run, of either epilogue: in a catalog that builds
     every width this is ``--run-from-cache`` in
     ``benchmarks/common/benchmark_implicit_gemm_conv.py`` with its default policy
-    (``_widest_vector_sizes``). The shipped catalog builds only some combinations,
+    (``_widest_vector_sizes``), which also keeps the default-epilogue kernels of a
+    geometry with no cshuffle copy (the 256 x 256 tiles; this selection has no
+    geometry and drops them). The shipped catalog builds only some combinations,
     so when none serving bakes the problem's widest, every serving instance runs.
     rocKE's direct benchmark runs every direct kernel that serves, so direct
     instances are all kept, and so are group-merged ones: they record derived
