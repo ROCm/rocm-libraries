@@ -716,13 +716,18 @@ std::optional<SingleVisibleProblem> matchSingleVisible(const MatchContext& conte
     const auto scale = a.attn_scale_value().value_or(1.0F);
     if(a.diagonal_alignment() != fb::DiagonalAlignment::TOP_LEFT || a.causal_mask_bottom_right()
        || left != -1 || !(right == 0 || (right == -1 && a.causal_mask()))
-       || a.padding_mask() || a.alibi_mask() || a.scale_tensor_uid().has_value()
-       || !std::isfinite(scale) || a.attn_mask_tensor_uid().has_value()
-       || a.dbias_tensor_uid().has_value() || a.seq_len_q_tensor_uid().has_value()
-       || a.seq_len_kv_tensor_uid().has_value() || a.dropout_probability().value_or(0.0F) != 0.0F
+       || a.alibi_mask() || a.scale_tensor_uid().has_value() || !std::isfinite(scale)
+       || a.attn_mask_tensor_uid().has_value() || a.dbias_tensor_uid().has_value()
+       || a.dropout_probability().value_or(0.0F) != 0.0F
        || a.seed_tensor_uid().has_value() || a.offset_tensor_uid().has_value()
        || a.dropout_mask_tensor_uid().has_value() || a.dropout_scale_tensor_uid().has_value()
        || a.dropout_scale_inv_tensor_uid().has_value())
+    {
+        return std::nullopt;
+    }
+    const bool padded = a.padding_mask();
+    if(a.seq_len_q_tensor_uid().has_value() != padded
+       || a.seq_len_kv_tensor_uid().has_value() != padded)
     {
         return std::nullopt;
     }
@@ -735,23 +740,31 @@ std::optional<SingleVisibleProblem> matchSingleVisible(const MatchContext& conte
         return std::nullopt;
     }
     const auto shape = dense_sdpa::problemFor(*q, *k);
+    const bool measuredPaddedMha = shape.batch == 4 && shape.numQueryHeads == 9
+                                   && shape.numKvHeads == shape.numQueryHeads
+                                   && shape.seqLenKv == 147 && shape.headSize == single::PADDED_WIDTH;
+    const bool denseGqa = shape.headSize == single::DQK && shape.numKvHeads == 1
+                         && shape.numQueryHeads >= 2 && shape.numQueryHeads <= single::MAX_QUERY_HEADS
+                         && shape.batch <= MAX_BATCH_GRID
+                         && shape.seqLenKv <= std::numeric_limits<int>::max();
     if(shape.dataType != fb::DataType::BFLOAT16 || shape.seqLenQ != 1
-       || shape.headSize != single::DQK || shape.numKvHeads != 1
-       || shape.numQueryHeads < 2 || shape.numQueryHeads > single::MAX_QUERY_HEADS
-       || shape.batch > MAX_BATCH_GRID || shape.seqLenKv > std::numeric_limits<int>::max())
+       || !(padded ? measuredPaddedMha : denseGqa))
     {
         return std::nullopt;
     }
     SingleVisibleProblem problem{
         {static_cast<int>(shape.batch), static_cast<int>(shape.numQueryHeads),
-         static_cast<int>(shape.seqLenKv), scale},
+         static_cast<int>(shape.seqLenKv), scale, padded},
         {a.q_tensor_uid(), a.k_tensor_uid(), a.v_tensor_uid(), a.o_tensor_uid(),
          a.do_tensor_uid(), a.stats_tensor_uid(), a.dq_tensor_uid(), a.dk_tensor_uid(),
-         a.dv_tensor_uid()},
+         a.dv_tensor_uid(), a.seq_len_q_tensor_uid().value_or(bwd::NO_UID),
+         a.seq_len_kv_tensor_uid().value_or(bwd::NO_UID)},
         {}};
+    const size_t count = padded ? single::COUNT : single::DENSE_COUNT;
     auto sorted = problem.uids;
-    std::sort(sorted.begin(), sorted.end());
-    if(std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
+    const auto end = sorted.begin() + static_cast<std::ptrdiff_t>(count);
+    std::sort(sorted.begin(), end);
+    if(std::adjacent_find(sorted.begin(), end) != end)
     {
         return std::nullopt;
     }
@@ -760,17 +773,22 @@ std::optional<SingleVisibleProblem> matchSingleVisible(const MatchContext& conte
     const auto b = shape.batch;
     const auto h = shape.numQueryHeads;
     const auto s = shape.seqLenKv;
-    const Dims query{b, h, 1, single::DQK};
-    const Dims key{b, 1, s, single::DQK};
-    const Dims value{b, 1, s, single::DV_WIDTH};
-    const Dims output{b, h, 1, single::DV_WIDTH};
+    const auto dqk = padded ? single::PADDED_WIDTH : single::DQK;
+    const auto dv = padded ? single::PADDED_WIDTH : single::DV_WIDTH;
+    const Dims query{b, h, 1, dqk};
+    const Dims key{b, shape.numKvHeads, s, dqk};
+    const Dims value{b, shape.numKvHeads, s, dv};
+    const Dims output{b, h, 1, dv};
     const Dims stats{b, h, 1, 1};
+    const Dims lengths{b, 1, 1, 1};
     const std::array<Dims, single::COUNT> dims{
-        query, key, value, output, output, stats, query, key, value};
-    for(size_t i = 0; i < problem.uids.size(); ++i)
+        query, key, value, output, output, stats, query, key, value, lengths, lengths};
+    for(size_t i = 0; i < count; ++i)
     {
         const auto* tensor = dense_sdpa::findTensor(context, problem.uids[i]);
-        const auto type = i == single::LSE ? fb::DataType::FLOAT : fb::DataType::BFLOAT16;
+        const bool length = i >= single::Q_LENGTH;
+        const auto type = length ? fb::DataType::INT32
+                                 : i == single::LSE ? fb::DataType::FLOAT : fb::DataType::BFLOAT16;
         if(problem.uids[i] == bwd::NO_UID || tensor == nullptr || tensor->data_type() != type
            || !dense_sdpa::isWellFormedOperand(*tensor) || tensor->ragged_offset_tensor_uid().has_value()
            || !std::equal(dims[i].begin(), dims[i].end(), tensor->dims()->begin())
@@ -783,7 +801,8 @@ std::optional<SingleVisibleProblem> matchSingleVisible(const MatchContext& conte
         }
         const auto [batches, heads, seq, width] = dims[i];
         const auto elements = dense_sdpa::checkedProduct({batches, heads, seq, width});
-        const auto elementBytes = i == single::LSE ? sizeof(float) : sizeof(uint16_t);
+        const auto elementBytes = length ? sizeof(int32_t)
+                                         : i == single::LSE ? sizeof(float) : sizeof(uint16_t);
         constexpr auto maxSpan = static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max());
         if(!elements || static_cast<uint64_t>(*elements) > maxSpan / elementBytes)
         {
@@ -815,12 +834,16 @@ public:
         }
         single::Buffers buffers{};
         std::array<uintptr_t, single::COUNT> starts{}, ends{};
-        for(size_t i = 0; i < _problem.uids.size(); ++i)
+        const size_t operands = _problem.g.paddedMha ? single::COUNT : single::DENSE_COUNT;
+        const auto isOutput = [](size_t i) { return i >= single::DQ && i <= single::DV; };
+        for(size_t i = 0; i < operands; ++i)
         {
             buffers.data[i]
                 = hipdnn_plugin_sdk::findDeviceBuffer(_problem.uids[i], deviceBuffers, count).ptr;
             starts[i] = reinterpret_cast<uintptr_t>(buffers.data[i]);
-            const auto alignment = i == single::LSE ? alignof(float) : alignof(uint16_t);
+            const auto alignment = i >= single::Q_LENGTH ? alignof(int32_t)
+                                   : i == single::LSE   ? alignof(float)
+                                                        : alignof(uint16_t);
             if(starts[i] == 0 || starts[i] % alignment != 0
                || __builtin_add_overflow(starts[i], _problem.bytes[i], &ends[i]))
             {
@@ -828,7 +851,7 @@ public:
             }
             for(size_t j = 0; j < i; ++j)
             {
-                if(i >= single::DQ && starts[i] < ends[j] && starts[j] < ends[i])
+                if((isOutput(i) || isOutput(j)) && starts[i] < ends[j] && starts[j] < ends[i])
                 {
                     badParam("one-visible-key backward gradient aliases another operand");
                 }
@@ -859,9 +882,11 @@ private:
 
 std::optional<BackwardPreview> previewBackward(const MatchContext& context, size_t cap)
 {
-    if(matchSingleVisible(context))
+    if(const auto problem = matchSingleVisible(context))
     {
-        return BackwardPreview{BackwardTier::SingleVisibleKey, 0};
+        return BackwardPreview{problem->g.paddedMha ? BackwardTier::PaddedSingleVisibleKey
+                                                    : BackwardTier::SingleVisibleKey,
+                               0};
     }
     if(const auto problem = matchGrouped(context, cap))
     {
@@ -888,7 +913,7 @@ std::unique_ptr<Plan> makeBackwardPlan(const MatchContext& context, size_t cap)
         {
             badParam("cannot bind one-visible-key backward preparation device");
         }
-        checkHip(single::resolveKernels(), "resolve one-visible-key backward kernels");
+        checkHip(single::resolveKernels(problem->g), "resolve one-visible-key backward kernels");
         return std::make_unique<SingleVisiblePlan>(std::move(*problem), context.deviceId);
     }
     if(auto problem = matchGrouped(context, cap))

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -498,6 +499,124 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, ScalarBiasGradientMatchesCpuThr
     }
     ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context, DELTA_ONLY));
 }
+
+class IntegrationGpuGfx1250SdpaPaddedDecodeBackward : public NativeSdpaVerification
+{
+};
+
+TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwritesAllGradients)
+{
+    constexpr int64_t B = 4, H = 9, K = 147, D = 128;
+    constexpr int64_t DQ_UID = 7, DK_UID = 8, DV_UID = 9, QLEN_UID = 12, KLEN_UID = 13;
+    constexpr auto TYPE = DataType::BFLOAT16;
+    const auto packed = [](int64_t uid, const char* name, int64_t seq) {
+        auto result = makeTensor(uid, name, TYPE, {B, H, seq, D});
+        result->set_stride({seq * H * D, D, H * D, 1});
+        return result;
+    };
+    Graph graph;
+    graph.set_io_data_type(TYPE)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT);
+    SdpaBackwardAttributes attributes;
+    attributes.set_attn_scale(SCALE)
+        .set_diagonal_alignment(DiagonalAlignment::TOP_LEFT)
+        .set_diagonal_band_right_bound(0)
+        .set_padding_mask(true)
+        .set_seq_len_q(makeTensor(QLEN_UID, "QLength", DataType::INT32, {B, 1, 1, 1}))
+        .set_seq_len_kv(makeTensor(KLEN_UID, "KVLength", DataType::INT32, {B, 1, 1, 1}));
+    auto [dq, dk, dv] = graph.sdpa_backward(
+        packed(Q_UID, "Q", 1), packed(K_UID, "K", K), packed(V_UID, "V", K),
+        packed(O_UID, "O", 1), packed(DO_UID, "dO", 1),
+        makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, 1, 1}), attributes);
+    dq->set_uid(DQ_UID).set_output(true).set_data_type(TYPE)
+        .set_dim({B, H, 1, D}).set_stride({H * D, D, H * D, 1});
+    for(const auto& grad : {dk, dv})
+    {
+        grad->set_output(true).set_data_type(TYPE)
+            .set_dim({B, H, K, D}).set_stride({K * H * D, D, H * D, 1});
+    }
+    dk->set_uid(DK_UID);
+    dv->set_uid(DV_UID);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, GROUPED_BACKWARD_ENGINE_NAME, 0));
+    std::vector<int64_t> ranked;
+    ASSERT_EQ(graph.get_ranked_engine_ids(ranked).code, ErrorCode::OK);
+    ASSERT_FALSE(ranked.empty());
+    EXPECT_EQ(ranked.front(), engineNameToId(GROUPED_BACKWARD_ENGINE_NAME));
+    int64_t scratch = -1;
+    ASSERT_EQ(graph.get_workspace_size(scratch).code, ErrorCode::OK);
+    ASSERT_EQ(scratch, 0);
+
+    constexpr size_t qElements = B * H * D, kvElements = B * K * H * D;
+    Workspace q(qElements * 2), o(qElements * 2), dout(qElements * 2), dqOut(qElements * 2);
+    Workspace k(kvElements * 2), v(kvElements * 2), dkOut(kvElements * 2), dvOut(kvElements * 2);
+    Workspace lse(B * H * sizeof(float)), qlen(B * sizeof(int32_t)), klen(B * sizeof(int32_t));
+    const auto upload = [](Workspace<>& buffer, const auto& data) {
+        EXPECT_EQ(hipMemcpy(buffer.get(), data.data(), data.size() * sizeof(data.front()),
+                            hipMemcpyHostToDevice),
+                  hipSuccess);
+    };
+    upload(q, std::vector<uint16_t>(qElements, 0x3e80)); // 0.25
+    upload(o, std::vector<uint16_t>(qElements, 0));
+    upload(dout, std::vector<uint16_t>(qElements, 0x3c00)); // 1/128
+    auto kv = std::vector<uint16_t>(kvElements, 0x7fc0); // Masked keys are NaN.
+    for(size_t b = 0; b < B; ++b)
+    {
+        std::fill_n(kv.begin() + static_cast<std::ptrdiff_t>(b * K * H * D), H * D, 0x3f00);
+    }
+    upload(k, kv); // Key zero is 0.5.
+    for(size_t b = 0; b < B; ++b)
+    {
+        std::fill_n(kv.begin() + static_cast<std::ptrdiff_t>(b * K * H * D), H * D, 0x3f80);
+    }
+    upload(v, kv); // Value zero is 1.
+    std::vector<float> stats(B * H, 2.0f + std::log(2.0f));
+    std::fill_n(stats.end() - H, H, -std::numeric_limits<float>::infinity());
+    upload(lse, stats);
+    upload(qlen, std::vector<int32_t>{1, 0, 1, 1});
+    upload(klen, std::vector<int32_t>{147, 147, 0, 147});
+    std::unordered_map<int64_t, void*> pack{
+        {Q_UID, q.get()},       {K_UID, k.get()},       {V_UID, v.get()},
+        {O_UID, o.get()},       {DO_UID, dout.get()},   {STATS_UID, lse.get()},
+        {DQ_UID, dqOut.get()},  {DK_UID, dkOut.get()},  {DV_UID, dvOut.get()},
+        {QLEN_UID, qlen.get()}, {KLEN_UID, klen.get()}};
+    const auto check = [](Workspace<>& out, size_t elements, uint16_t firstBatchValue) {
+        std::vector<uint16_t> actual(elements), expected(elements, 0);
+        std::fill_n(expected.begin(), H * D, firstBatchValue);
+        ASSERT_EQ(hipMemcpy(actual.data(), out.get(), elements * 2, hipMemcpyDeviceToHost),
+                  hipSuccess);
+        const auto mismatch = std::mismatch(actual.begin(), actual.end(), expected.begin());
+        EXPECT_EQ(mismatch.first - actual.begin(), static_cast<std::ptrdiff_t>(elements));
+    };
+    const auto poison = [&] {
+        ASSERT_EQ(hipMemsetAsync(dqOut.get(), 0xff, qElements * 2, stream()), hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dkOut.get(), 0xff, kvElements * 2, stream()), hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dvOut.get(), 0xff, kvElements * 2, stream()), hipSuccess);
+    };
+    ASSERT_NO_FATAL_FAILURE(poison());
+    ASSERT_EQ(graph.execute(_handle, pack, nullptr).code, ErrorCode::OK);
+    ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
+    check(dqOut, qElements, 0x3d00);
+    check(dkOut, kvElements, 0x3c80);
+    check(dvOut, kvElements, 0x3b80);
+    CapturedGraph captured;
+    ASSERT_EQ(hipStreamBeginCapture(stream(), hipStreamCaptureModeThreadLocal), hipSuccess);
+    const auto result = graph.execute(_handle, pack, nullptr);
+    ASSERT_EQ(hipStreamEndCapture(stream(), &captured.graph), hipSuccess);
+    ASSERT_EQ(result.code, ErrorCode::OK);
+    ASSERT_EQ(hipGraphInstantiate(&captured.executable, captured.graph, nullptr, nullptr, 0),
+              hipSuccess);
+    ASSERT_NO_FATAL_FAILURE(poison());
+    ASSERT_EQ(hipGraphLaunch(captured.executable, stream()), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
+    check(dqOut, qElements, 0x3d00);
+    check(dkOut, kvElements, 0x3c80);
+    check(dvOut, kvElements, 0x3b80);
+}
+
+INSTANTIATE_TEST_SUITE_P(Native,
+                         IntegrationGpuGfx1250SdpaPaddedDecodeBackward,
+                         ::testing::Values(WorkspaceMode::Zero));
 
 auto workspaceModeName(const ::testing::TestParamInfo<WorkspaceMode>& info)
 {

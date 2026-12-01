@@ -130,6 +130,11 @@ off and does not require DVC artifacts for these two engines.
   zero in each batch, and writes exact zeros to all invisible dK/dV tokens.
   It requires a static dense graph without bias, ALiBi, padding, ragged
   offsets, dropout, a finite left window, or a scale tensor.
+  The same engine prefers a single-launch, zero-workspace route for padded
+  BF16 D128 MHA with packed BSHD operands, B4/H9, Sq1/Sk147, and a top-left
+  causal mask. It reads both device lengths, saved O, and FP32 LSE, and
+  overwrites all inactive gradients with exact zeros. Other padded shapes
+  keep their existing engine order.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
 Default ordering prefers qualified fast routes and leaves the general

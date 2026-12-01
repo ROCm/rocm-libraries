@@ -3,6 +3,7 @@
 #include "SingleVisibleBackwardLaunch.hpp"
 
 #include <cstdint>
+#include <cmath>
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 
@@ -12,6 +13,8 @@ namespace
 {
 constexpr int LANES = 32;
 constexpr int THREADS = 256;
+constexpr int PADDED_THREADS = 128;
+constexpr int KEYS_PER_TILE = 16;
 constexpr int WAVES = THREADS / LANES;
 using Bf16 = hip_bfloat16;
 static_assert(sizeof(Bf16) == 2);
@@ -117,6 +120,103 @@ __global__ __launch_bounds__(THREADS) void visibleKeyKernel(Geometry g, Buffers 
     }
 }
 
+__global__ __launch_bounds__(PADDED_THREADS) void paddedMhaKernel(Geometry g, Buffers buffers)
+{
+    const auto batch = static_cast<int>(blockIdx.z);
+    const auto head = static_cast<int>(blockIdx.y);
+    const auto tile = static_cast<int>(blockIdx.x);
+    const auto thread = static_cast<int>(threadIdx.x);
+    constexpr auto width = PADDED_WIDTH;
+    const auto qRow = batch * g.heads + head;
+    const auto kRow = batch * g.keys * g.heads + head;
+    auto* dk = static_cast<Bf16*>(buffers.data[DK]);
+    auto* dv = static_cast<Bf16*>(buffers.data[DV]);
+
+    // The first wave of tile zero owns the only visible key and the query row.
+    // No other workgroup reads attention inputs or writes those gradients.
+    if(tile == 0 && thread < LANES)
+    {
+        const auto qOffset = qRow * width;
+        const auto kOffset = kRow * width;
+        auto* dq = static_cast<Bf16*>(buffers.data[DQ]) + qOffset;
+        const auto norm = static_cast<const float*>(buffers.data[LSE])[qRow];
+        const bool live = static_cast<const int32_t*>(buffers.data[Q_LENGTH])[batch] > 0
+                          && static_cast<const int32_t*>(buffers.data[KV_LENGTH])[batch] > 0
+                          && norm != -INFINITY;
+        if(live)
+        {
+            const auto* q = static_cast<const Bf16*>(buffers.data[Q]) + qOffset;
+            const auto* k = static_cast<const Bf16*>(buffers.data[K]) + kOffset;
+            const auto* v = static_cast<const Bf16*>(buffers.data[V]) + kOffset;
+            const auto* o = static_cast<const Bf16*>(buffers.data[O]) + qOffset;
+            const auto* dout = static_cast<const Bf16*>(buffers.data[DO]) + qOffset;
+            float score = 0.0F;
+            float dp = 0.0F;
+            float delta = 0.0F;
+            #pragma unroll
+            for(int d = thread; d < width; d += LANES)
+            {
+                score = fmaf(float(q[d]), float(k[d]), score);
+                dp = fmaf(float(dout[d]), float(v[d]), dp);
+                delta = fmaf(float(dout[d]), float(o[d]), delta);
+            }
+            score = waveSum(score);
+            dp = waveSum(dp);
+            delta = waveSum(delta);
+            const auto p = expf(__shfl(score, 0, LANES) * g.scale - norm);
+            const auto ds = p * (__shfl(dp, 0, LANES) - __shfl(delta, 0, LANES)) * g.scale;
+            #pragma unroll
+            for(int d = thread; d < width; d += LANES)
+            {
+                dq[d] = ds * float(k[d]);
+                dk[kOffset + d] = ds * float(q[d]);
+                dv[kOffset + d] = p * float(dout[d]);
+            }
+        }
+        else
+        {
+            #pragma unroll
+            for(int d = thread; d < width; d += LANES)
+            {
+                dq[d] = Bf16{};
+                dk[kOffset + d] = Bf16{};
+                dv[kOffset + d] = Bf16{};
+            }
+        }
+    }
+
+    // Zero invisible keys and physical padding, including when Q or KV is empty.
+    constexpr int vec = sizeof(uint4) / sizeof(Bf16);
+    const auto first = tile * KEYS_PER_TILE;
+    if((reinterpret_cast<uintptr_t>(dk) | reinterpret_cast<uintptr_t>(dv)) % alignof(uint4)
+       == 0)
+    {
+        #pragma unroll
+        for(int i = thread * vec; i < KEYS_PER_TILE * width; i += PADDED_THREADS * vec)
+        {
+            const auto row = first + i / width;
+            if(row != 0 && row < g.keys)
+            {
+                const auto offset = (kRow + row * g.heads) * width + i % width;
+                *reinterpret_cast<uint4*>(dk + offset) = uint4{};
+                *reinterpret_cast<uint4*>(dv + offset) = uint4{};
+            }
+        }
+    }
+    else
+    {
+        for(int row = first; row < first + KEYS_PER_TILE && row < g.keys; ++row)
+        {
+            if(row != 0)
+            {
+                const auto offset = (kRow + row * g.heads) * width + thread;
+                dk[offset] = Bf16{};
+                dv[offset] = Bf16{};
+            }
+        }
+    }
+}
+
 template <typename T>
 __device__ void clearTail(T* out, int64_t elements)
 {
@@ -150,9 +250,13 @@ __global__ __launch_bounds__(THREADS) void invisibleKeysKernel(int keys, Bf16* d
 }
 } // namespace
 
-hipError_t resolveKernels()
+hipError_t resolveKernels(const Geometry& g)
 {
     hipFuncAttributes attributes{};
+    if(g.paddedMha)
+    {
+        return hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(paddedMhaKernel));
+    }
     const auto status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(visibleKeyKernel));
     return status == hipSuccess
                ? hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(invisibleKeysKernel))
@@ -161,6 +265,12 @@ hipError_t resolveKernels()
 
 hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
 {
+    if(g.paddedMha)
+    {
+        const auto tiles = (g.keys + KEYS_PER_TILE - 1) / KEYS_PER_TILE;
+        paddedMhaKernel<<<dim3(tiles, g.heads, g.batch), PADDED_THREADS, 0, stream>>>(g, buffers);
+        return hipGetLastError();
+    }
     if(g.keys > 1)
     {
         const auto elements = (g.keys - int64_t{1}) * DQK;

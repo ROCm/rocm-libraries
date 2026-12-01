@@ -192,12 +192,16 @@ stock ratio. The prior sweep attributed roughly 1.78 seconds saved per
 corpus replay to the long-square cohort; the remaining decode and odd-width
 misses matter for strict parity but have much less aggregate leverage.
 
-- [ ] **P0 — Integrate padded causal D128 decode.** Start with the measured
-  packed B4/H9 MHA, Sq1/Sk147, BF16 D128, top-left contract. Use supplied O,
-  natural-log Stats, and both device lengths; one launch, no scratch, exact
-  zero stores for all inactive outputs. Verify the default engine, zero-cap
-  execution, and rejection of rectangular mask changes, altered strides,
-  ragged inputs, and unmatched shapes. Race against both incumbent and stock.
+- [x] **P0 — Integrate padded causal D128 decode.** The native backward
+  engine now takes the measured packed B4/H9 MHA, Sq1/Sk147, BF16 D128
+  top-left contract. One launch reads both device lengths, supplied O and
+  natural-log Stats with zero workspace. Installed GPU3 seeds 4–6 reached
+  1.89–2.06× stock; all three gradients matched. The GPU integration test
+  checks default priority, zero-cap execution, saved-state math, empty
+  Q/KV, masked NaNs and poisoned-output replay. Three nearby corpus shapes
+  and the K32 dQ, mixed-width dK/dV and C2 controls retained their stage IDs
+  in the same package (`padded-d128-native-retained/`). Qualify any wider
+  shape or layout separately.
 - [ ] **P1 — Recover the compiler gap on mixed-width dK/dV.** Compare the
   exact bundled/November code objects with prep/dQ fixed. First measure
   register allocation, spills, static and issued WMMA/LDS instructions,
