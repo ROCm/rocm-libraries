@@ -24,6 +24,7 @@ const std::vector<IngestorPack>& ingestorPacks()
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
         {"hipkernel:FlydslRmsNorm", &registerFlydslRmsNormSymbols, &resetFlydslRmsNormModuleCache},
+        {"hipkernel:flydsl_moe_grouped_matmul", &registerFlydslMoeGroupedMatmulSymbols, nullptr},
         {"hipkernel:flydsl_rmsnorm_bwd",
          &registerFlydslRmsNormBwdSymbols,
          &resetFlydslRmsNormBwdModuleCache},

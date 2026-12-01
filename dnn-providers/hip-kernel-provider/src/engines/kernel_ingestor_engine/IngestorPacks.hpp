@@ -68,6 +68,9 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_ENGINE_NAME
 void registerFlydslRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslRmsNormModuleCache();
 
+/// @see packs/FlydslMoeGroupedMatmulNative.cpp
+void registerFlydslMoeGroupedMatmulSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+
 /// @see packs/FlydslRmsNormBwdNative.cpp
 void registerFlydslRmsNormBwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslRmsNormBwdModuleCache();

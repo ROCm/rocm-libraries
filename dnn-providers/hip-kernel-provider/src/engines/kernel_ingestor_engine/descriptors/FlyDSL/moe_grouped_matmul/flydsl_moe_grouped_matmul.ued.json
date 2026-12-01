@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "id": "252d6068-c53b-4226-ab94-001fa5d86565",
+  "name": "hipkernel:flydsl_moe_grouped_matmul",
+  "sdk_version": "1.2.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_moe_grouped_matmul.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "40503cd3-69d3-4aeb-8caa-3ef81347ea22"
+  },
+  "predict_engine": {
+    "default": "3dc2060c-59c7-486e-94e6-3c3078f0b32b"
+  },
+  "metadata": "ccbf4bf7-5dd2-4bf6-bf5f-a06719eb8c1b",
+  "knobs": [
+    "block_threads"
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

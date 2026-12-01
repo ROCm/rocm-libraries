@@ -1,0 +1,28 @@
+{
+  "version": "1.0",
+  "id": "ccbf4bf7-5dd2-4bf6-bf5f-a06719eb8c1b",
+  "name": "flydsl moe_grouped_matmul variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "N",
+      "type": "int"
+    },
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    },
+    {
+      "name": "scale_f32",
+      "type": "int"
+    },
+    {
+      "name": "store_rstd",
+      "type": "int"
+    }
+  ]
+}

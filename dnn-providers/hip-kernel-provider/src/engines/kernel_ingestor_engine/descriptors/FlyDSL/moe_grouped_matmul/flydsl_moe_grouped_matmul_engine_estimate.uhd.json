@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "id": "3dc2060c-59c7-486e-94e6-3c3078f0b32b",
+  "name": "flydsl moe_grouped_matmul engine estimate",
+  "provenance": "Default slot for the engine estimate: a trained model installed under heuristics/ for an arch takes precedence there. No scorer is registered under this symbol, so on any other arch the loader disables the estimate and keeps the engine.",
+  "adapter": "native",
+  "objective": "max",
+  "score": {
+    "metric": "tflops"
+  },
+  "native": {
+    "symbol": "hipkernel.flydsl_moe_grouped_matmul.engine_estimate"
+  }
+}

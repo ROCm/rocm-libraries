@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "04bb1a8c-9e65-4987-8283-4ebdbb4c4af4",
+  "name": "flydsl moe_grouped_matmul dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_moe_grouped_matmul.dispatch"
+}

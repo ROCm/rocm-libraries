@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "d0c3fe60-4cac-45a2-97b2-7e6813d42bec",
+  "name": "flydsl moe_grouped_matmul: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_moe_grouped_matmul.kernel_match"
+}

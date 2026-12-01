@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "40503cd3-69d3-4aeb-8caa-3ef81347ea22",
+  "name": "flydsl moe_grouped_matmul selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_moe_grouped_matmul.score"
+  }
+}
