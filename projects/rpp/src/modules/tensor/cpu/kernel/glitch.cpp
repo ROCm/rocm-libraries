@@ -58,6 +58,11 @@ inline void compute_src_loc(int row, int col, Rpp32s* locArray, RpptDescPtr srcD
     locArray[2] = yB * srcDescPtr->strides.hStride + xB * channelValue;
 }
 
+inline Rpp32s compute_fully_shifted_width(RpptChannelOffsets offsets, RpptROI roi) {
+    return roi.xywhROI.roiWidth -
+           std::max(0, std::max(std::max(offsets.r.x, offsets.g.x), offsets.b.x));
+}
+
 inline void glitch_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, Rpp8u* dstPtrImage,
                                    RpptDescPtr dstDescPtr, RpptChannelOffsets* rgbOffset,
                                    RpptROI roi, RppLayoutParams layoutParams, Rpp32u intraThreads) {
@@ -66,7 +71,8 @@ inline void glitch_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, R
                     (roi.xywhROI.xy.x * layoutParams.bufferMultiplier);
     dstPtrChannel = dstPtrImage;
 
-    Rpp32u vectorIncrement, alignedLength;
+    Rpp32s vectorIncrement, alignedLength;
+    Rpp32s fullyShiftedWidth = compute_fully_shifted_width(*rgbOffset, roi);
 
     if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
         (dstDescPtr->layout == RpptLayout::NCHW)) {
@@ -75,8 +81,7 @@ inline void glitch_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, R
         dstPtrRowG = dstPtrRowR + dstDescPtr->strides.cStride;
         dstPtrRowB = dstPtrRowG + dstDescPtr->strides.cStride;
         vectorIncrement = 8;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -113,8 +118,7 @@ inline void glitch_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, R
         Rpp8u* dstPtrRow = dstPtrChannel;
         vectorIncrement = 16;
         Rpp32u vectorIncrementPkd = 48;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -148,8 +152,7 @@ inline void glitch_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, R
                (dstDescPtr->layout == RpptLayout::NCHW)) {
         Rpp8u* dstPtrRow = dstPtrChannel;
         vectorIncrement = 32;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -183,10 +186,9 @@ inline void glitch_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, R
     } else if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
                (dstDescPtr->layout == RpptLayout::NHWC)) {
         Rpp8u* dstPtrRow = dstPtrChannel;
-        Rpp32u vectorIncrement = 10;
-        Rpp32u vectorIncrementPkd = 30;
-        Rpp32u numVectors = roi.xywhROI.roiWidth / vectorIncrement;
-        Rpp32u alignedLength = (numVectors > 1) ? ((numVectors - 1) * vectorIncrement) : 0;
+        Rpp32s vectorIncrement = 10;
+        Rpp32s vectorIncrementPkd = 30;
+        alignedLength = ((fullyShiftedWidth / vectorIncrement) - 1) * vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -248,7 +250,8 @@ inline void glitch_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescPtr
                     (roi.xywhROI.xy.x * layoutParams.bufferMultiplier);
     dstPtrChannel = dstPtrImage;
 
-    Rpp32u vectorIncrement, alignedLength;
+    Rpp32s vectorIncrement, alignedLength;
+    Rpp32s fullyShiftedWidth = compute_fully_shifted_width(*rgbOffset, roi);
 
     if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
         (dstDescPtr->layout == RpptLayout::NCHW)) {
@@ -257,8 +260,7 @@ inline void glitch_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescPtr
         dstPtrRowG = dstPtrRowR + dstDescPtr->strides.cStride;
         dstPtrRowB = dstPtrRowG + dstDescPtr->strides.cStride;
         vectorIncrement = 8;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -295,8 +297,7 @@ inline void glitch_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescPtr
         Rpp32f* dstPtrRow = dstPtrChannel;
         vectorIncrement = 8;
         Rpp32u vectorIncrementPkd = 24;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -329,9 +330,8 @@ inline void glitch_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescPtr
     } else if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NCHW) &&
                (dstDescPtr->layout == RpptLayout::NCHW)) {
         Rpp32f* dstPtrRow = dstPtrChannel;
-        Rpp32u vectorIncrement = 8;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        Rpp32s vectorIncrement = 8;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -363,10 +363,9 @@ inline void glitch_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescPtr
     } else if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
                (dstDescPtr->layout == RpptLayout::NHWC)) {
         Rpp32f* dstPtrRow = dstPtrChannel;
-        Rpp32u vectorIncrement = 2;
-        Rpp32u vectorIncrementPkd = 6;
-        alignedLength = (((roi.xywhROI.roiWidth) / vectorIncrementPkd) * vectorIncrementPkd) -
-                        vectorIncrementPkd;
+        vectorIncrement = 2;
+        Rpp32s vectorIncrementPkd = 6;
+        alignedLength = ((fullyShiftedWidth / vectorIncrement) - 1) * vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -534,7 +533,8 @@ inline void glitch_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr, R
                     (roi.xywhROI.xy.x * layoutParams.bufferMultiplier);
     dstPtrChannel = dstPtrImage;
 
-    Rpp32u vectorIncrement, alignedLength;
+    Rpp32s vectorIncrement, alignedLength;
+    Rpp32s fullyShiftedWidth = compute_fully_shifted_width(*rgbOffset, roi);
 
     if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
         (dstDescPtr->layout == RpptLayout::NCHW)) {
@@ -543,8 +543,7 @@ inline void glitch_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr, R
         dstPtrRowG = dstPtrRowR + dstDescPtr->strides.cStride;
         dstPtrRowB = dstPtrRowG + dstDescPtr->strides.cStride;
         vectorIncrement = 8;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -581,8 +580,7 @@ inline void glitch_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr, R
         Rpp8s* dstPtrRow = dstPtrChannel;
         vectorIncrement = 16;
         Rpp32u vectorIncrementPkd = 48;
-        Rpp32u alignedWidth = roi.xywhROI.roiWidth & ~(vectorIncrement - 1);
-        alignedLength = (alignedWidth >= vectorIncrement) ? (alignedWidth - vectorIncrement) : 0;
+        alignedLength = (fullyShiftedWidth & ~(vectorIncrement - 1)) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -616,8 +614,8 @@ inline void glitch_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr, R
                (dstDescPtr->layout == RpptLayout::NCHW)) {
         Rpp8s* dstPtrRow = dstPtrChannel;
         vectorIncrement = 32;
-        Rpp32u numVectors = roi.xywhROI.roiWidth / vectorIncrement;
-        alignedLength = (numVectors > 1) ? ((numVectors - 1) * vectorIncrement) : 0;
+        alignedLength =
+            (((fullyShiftedWidth) / vectorIncrement) * vectorIncrement) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
@@ -652,9 +650,9 @@ inline void glitch_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr, R
                (dstDescPtr->layout == RpptLayout::NHWC)) {
         Rpp8s* dstPtrRow = dstPtrChannel;
         vectorIncrement = 10;
-        Rpp32u vectorIncrementPkd = 30;
-        Rpp32u numVectors = roi.xywhROI.roiWidth / vectorIncrement;
-        alignedLength = (numVectors > 1) ? ((numVectors - 1) * vectorIncrement) : 0;
+        Rpp32s vectorIncrementPkd = 30;
+        alignedLength =
+            (((fullyShiftedWidth) / vectorIncrement) * vectorIncrement) - vectorIncrement;
 
 #pragma omp parallel for if (intraThreads > 1) num_threads(intraThreads)
         for (int dstLocRow = 0; dstLocRow < roi.xywhROI.roiHeight; dstLocRow++) {
