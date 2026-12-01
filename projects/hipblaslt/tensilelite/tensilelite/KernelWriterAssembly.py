@@ -92,7 +92,8 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartner, \
+from .GirContract import girTagTensorLoads
+from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmABShareOneLoad, tdmFusePaired, tdmGroupPartner, \
                                 tdmSeparateABDescriptors, tdmWaveSeparated, \
                                 tdmSharedScaleSetOwner, tdmSetOwner, tdmSetGroup, \
                                 tdmGrouping, tdmSharedSetOrder, tdmSharedScaleSetActive, \
@@ -15484,8 +15485,11 @@ class KernelWriterAssembly(KernelWriter):
       tdmAGroup3 = "tdmAGroup3" if isIterA else None
       if not rapTdmDead:
         imod.middle.add(self.rapNullTdmDescriptorForEvenWaves(kernel, "tdmAGroup0+0"))
-        imod.middle.add(comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadA = comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
+                               tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadA, ("A", "B") if tdmABShareOneLoad(kernel) else ("A",),
+                          comp.mem_token)
+        imod.middle.add(loadA)
       self._addTdmStashedIssuesAfter(imod.middle, kernel, "A", comp)
       # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
       # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
@@ -15604,8 +15608,10 @@ class KernelWriterAssembly(KernelWriter):
         isIterB = kernel.get("_TDMIterateModeB", False)
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
-        imod.middle.add(comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
+                               tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadB, ("B",), comp.mem_token)
+        imod.middle.add(loadB)
         self._addTdmStashedIssuesAfter(imod.middle, kernel, "B", comp)
         return imod
       #TODO: TDM refactor, wave separated TDM only issues 1 tensor load
@@ -15629,8 +15635,10 @@ class KernelWriterAssembly(KernelWriter):
         isIterB = kernel.get("_TDMIterateModeB", False)
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
-        imod.middle.add(comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
+                               tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadB, ("B",), comp.mem_token)
+        imod.middle.add(loadB)
         # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
         # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
         # to extract and defer both B and metadata TDM loads together, eliminating the separate globalReadMetadata

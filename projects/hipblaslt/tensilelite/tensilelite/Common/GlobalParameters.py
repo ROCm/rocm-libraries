@@ -488,6 +488,11 @@ globalParameters["StinkyTofuCostOutputDir"] = ""
 # Changes no code, so it is global rather than part of the kernel name.
 globalParameters["StinkyTofuRegisterAllocationDump"] = False
 
+# Plant a GIR frame contract on 3-LDS-buffer TDM kernels, so StinkyTofu orders their
+# LDS accesses by buffer rotation instead of memory tokens. Opt-in while it is brought up;
+# see GirContract.girFrameApplies for the kernels it covers.
+globalParameters["GirFrameContract"] = False
+
 globalParameters["DisableSTWaitCnt"] = True
 
 # Internal plumbing for the --cpu-only CLI switch (see run.py addCommonArguments).
