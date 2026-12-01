@@ -256,7 +256,8 @@ def _quick_test(name: str, command: list[str]) -> dict:
 # case needs more GPUs or a backend the node lacks. CTest counts 125 as a skip.
 # The harness must match the printed line, not the exit code, or it reports
 # every skipped case as a failure (or, through ctest, as a pass).
-ROCSHMEM_SKIP_REGEX = r"^Skip: "
+# (?m) because the skip line follows backend-detection output on earlier lines.
+ROCSHMEM_SKIP_REGEX = r"(?m)^Skip: "
 
 
 def rocshmem_cases(parsed: dict[str, dict], label: str) -> list[dict]:
@@ -563,6 +564,14 @@ def component_env(rocm_root: Path, component: str, base: dict) -> dict:
     Only the three profiler components get extras, so other components (and
     the hipRAND sweep) keep the plain ROCM_PATH/PATH/LD_LIBRARY_PATH setup.
     """
+    if component.startswith("rocshmem"):
+        # TheRock's rocshmem runner adds the install lib and the bundled sysdeps
+        # lib to LD_LIBRARY_PATH, so rocshmem_info can load its ROCm libraries.
+        env = dict(base)
+        libs = [str(rocm_root / "lib"), str(rocm_root / "lib" / "rocm_sysdeps" / "lib")]
+        existing = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = ":".join(filter(None, libs + [existing]))
+        return env
     if component == "amdsmi":
         # test_amdsmi.py sets AMDSMI_NON_PRIVILEGED for unprivileged containers,
         # which is what the CI container is. Keep an explicit caller setting.

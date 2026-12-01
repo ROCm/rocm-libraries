@@ -301,13 +301,34 @@ class ParseInstalledCTestTest(unittest.TestCase):
 
     def test_rocshmem_skip_line_is_reported_as_skipped(self):
         # The wrapper prints "Skip: <case> ..." and exits 125. The harness must
-        # count that as skipped, not as passed or failed.
+        # count that as skipped, not as passed or failed. The line comes after
+        # backend-detection output, so it is not the first line.
         self.assertTrue(
             sweep.output_skips(
+                "Warning: No backends detected in rocshmem_info\n"
                 "Skip: put_n2_w1_z1_uuid (SLR requires 2 GPUs, only 1 available)\n",
                 sweep.ROCSHMEM_SKIP_REGEX,
             )
         )
+        self.assertTrue(
+            sweep.output_skips(
+                "Skip: put_n2_w1_z1_uuid (SLR requires 2 GPUs)\n",
+                sweep.ROCSHMEM_SKIP_REGEX,
+            )
+        )
+
+    def test_rocshmem_env_adds_sysdeps_libs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = sweep.component_env(
+                root, "rocshmem/tests/functional", {"LD_LIBRARY_PATH": "/opt/x"}
+            )
+            paths = env["LD_LIBRARY_PATH"].split(":")
+            self.assertEqual(
+                paths[:2],
+                [str(root / "lib"), str(root / "lib" / "rocm_sysdeps" / "lib")],
+            )
+            self.assertEqual(paths[-1], "/opt/x")
         self.assertFalse(
             sweep.output_skips(
                 "Test passed\nNo skip here\n",
