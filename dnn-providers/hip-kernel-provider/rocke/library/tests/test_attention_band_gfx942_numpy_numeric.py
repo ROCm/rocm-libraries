@@ -374,7 +374,10 @@ _DENSE_CASES = [
 @_GFX942_ONLY
 @pytest.mark.parametrize(
     "sq,skv,window,right,top_left,persistent,ragged,head_size,emit_lse",
-    [pytest.param(*c[1:9], *(c[9:] + (128, False))[:2], id=c[0]) for c in _DENSE_CASES],
+    [
+        pytest.param(*c[1:8], *(c[8:] + (128, False)[len(c[8:]) :]), id=c[0])
+        for c in _DENSE_CASES
+    ],
 )
 def test_dense_band_matches_numpy(
     rt, sq, skv, window, right, top_left, persistent, ragged, head_size, emit_lse
