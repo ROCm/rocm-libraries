@@ -95,6 +95,7 @@ jobs:
             projects/hipblaslt
             projects/hipblas-common
             shared/origami
+            shared/mxdatagenerator
       - name: Checkout shared SDK installer and GPU cleanup
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -177,6 +178,7 @@ jobs:
             projects/hipblaslt
             projects/hipblas-common
             shared/origami
+            shared/mxdatagenerator
       - name: Checkout shared SDK installer
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
