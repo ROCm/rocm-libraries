@@ -863,33 +863,29 @@ namespace
         }
     }
 
-    TEST_F(PersistentExecutionPolicySerializationTest, ArrivalFixupRoundTripsAndDefaultsToFalse)
+    TEST_F(PersistentExecutionPolicySerializationTest, DynamicCapabilitiesRoundTripAndDefaultToFalse)
     {
-        canonical(policies[4]);
-        internalArgs["arrivalFixup"] = object(true);
-        auto loaded                  = readSolution();
-        EXPECT_TRUE(loaded->internalArgsSupport.arrivalFixup);
-        internalArgs = output(loaded->internalArgsSupport);
-        EXPECT_TRUE(readSolution()->internalArgsSupport.arrivalFixup);
+        using Support = ContractionSolution::InternalArgsSupport;
+        struct Capability
+        {
+            char const* key;
+            bool Support::* member;
+        };
+        for(auto const& c : {Capability{"arrivalFixup", &Support::arrivalFixup},
+                             Capability{"dynamicUnevenParts", &Support::dynamicUnevenParts}})
+        {
+            SCOPED_TRACE(c.key);
+            canonical(policies[4]);
+            internalArgs[c.key] = object(true);
+            auto loaded         = readSolution();
+            EXPECT_TRUE(loaded->internalArgsSupport.*c.member);
+            internalArgs = output(loaded->internalArgsSupport);
+            EXPECT_TRUE(readSolution()->internalArgsSupport.*c.member);
 
-        // Older logic files omit the field: no arrival fixup.
-        internalArgs.erase("arrivalFixup");
-        EXPECT_FALSE(readSolution()->internalArgsSupport.arrivalFixup);
-    }
-
-    TEST_F(PersistentExecutionPolicySerializationTest,
-           DynamicUnevenPartsRoundTripsAndDefaultsToFalse)
-    {
-        canonical(policies[4]);
-        internalArgs["dynamicUnevenParts"] = object(true);
-        auto loaded                        = readSolution();
-        EXPECT_TRUE(loaded->internalArgsSupport.dynamicUnevenParts);
-        internalArgs = output(loaded->internalArgsSupport);
-        EXPECT_TRUE(readSolution()->internalArgsSupport.dynamicUnevenParts);
-
-        // Older logic files omit the field: equal parts.
-        internalArgs.erase("dynamicUnevenParts");
-        EXPECT_FALSE(readSolution()->internalArgsSupport.dynamicUnevenParts);
+            // Older logic files omit the field: off.
+            internalArgs.erase(c.key);
+            EXPECT_FALSE(readSolution()->internalArgsSupport.*c.member);
+        }
     }
 
     TEST_F(PersistentExecutionPolicySerializationTest, PrebuiltLegacyMetadataIsPreserved)

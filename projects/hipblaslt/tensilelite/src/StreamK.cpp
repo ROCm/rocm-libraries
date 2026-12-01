@@ -511,14 +511,7 @@ namespace TensileLite
         size_t       maxGrid   = gpu.computeUnitCount * std::min(occupancy, MaxOccupancy);
         if(gpu.persistentMaxCUs > 0)
             maxGrid = std::min(maxGrid, static_cast<size_t>(gpu.persistentMaxCUs));
-        if(gpu.persistentFixedGrid > 0)
-            maxGrid = std::min(maxGrid, static_cast<size_t>(gpu.persistentFixedGrid));
         return maxGrid;
-    }
-
-    bool StreamK::Dynamic::keepsSummationOrder(ContractionSolution const& solution)
-    {
-        return solution.sizeMapping.streamKAtomic == 0;
     }
 
     StreamK::Dynamic::KernelArguments

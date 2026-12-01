@@ -2882,6 +2882,33 @@ TEST_F(StreamKDynamicSplitSolveTest, QueriedWorkspaceReproducesTheSplit)
     }
 }
 
+// A split capped below staticGrid / tiles by the K units reserves only the
+// partials it uses, so a caller that allocates exactly the queried size keeps
+// the split.
+TEST_F(StreamKDynamicSplitSolveTest, QueriedWorkspaceReproducesTheCappedSplit)
+{
+    device.persistentDynamicGrid = 0; // one workgroup per CU
+    device.persistentMaxCUs      = 0;
+    device.persistentFixedGrid   = 0;
+    auto         problem         = dynamicSplitGemm({128, 128, 8 * 64, 1});
+    const size_t tiles           = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_EQ(tiles, 1u);
+    ASSERT_TRUE(solution->internalArgsSupport.dynamicUnevenParts);
+    const size_t units = problem.getItersPerTile(solution->sizeMapping) / solution->skKGranularity();
+
+    const auto wanted = solution->streamKDynamicDecomposition(problem, device, tiles);
+    ASSERT_EQ(wanted.tiles, tiles);
+    ASSERT_GT(wanted.split, 1u);
+    ASSERT_LT(size_t{wanted.split}, device.computeUnitCount / tiles);
+    ASSERT_LE(size_t{wanted.split}, units);
+
+    const size_t required = solution->requiredWorkspaceSize(problem, device);
+    EXPECT_EQ(required, solution->partialTileSize(wanted.partialSlots()));
+    problem.setWorkspaceSize(required);
+    expectSameSplit(solution->streamKDynamicDecomposition(problem, device, tiles), wanted);
+    EXPECT_EQ(solution->resolvePersistentSettings(problem, device).workspaceBytes, required);
+}
+
 // A DynamicWorkQueue solution with the arrival fixup splits few-tile problems
 // as Hybrid's dynamic sub-mode does, and the workspace query and the launch
 // carry the split. Without the arrival fixup the tiles stay whole.

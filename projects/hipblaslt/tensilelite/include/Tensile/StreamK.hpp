@@ -217,7 +217,8 @@ namespace TensileLite
             /**
              * Kernel arguments of a dynamic StreamK launch: totalItems work items, the whole tiles
              * plus `tiles` tiles cut into `split` parts; grid is the workgroups the
-             * dynamic grid policy launches. A part is itersPerWI iterations, and on
+             * dynamic grid policy picks (the launch grid can differ: a fixed grid, the
+             * queue-count raise or the tree-bounds fallback). A part is itersPerWI iterations, and on
              * kernels with uneven parts the first parts take one K unit more (see
              * partIterRange()).
              */
@@ -310,15 +311,8 @@ namespace TensileLite
             static constexpr size_t MaxOccupancy = 3;
 
             // Workgroups the dynamic grid launches at most: up to MaxOccupancy per
-            // CU, within TENSILE_STREAMK_MAX_CUS and a fixed grid
-            // (TENSILE_STREAMK_FIXED_GRID).
+            // CU, within TENSILE_STREAMK_MAX_CUS.
             TENSILELITEHOST_EXPORT static size_t maxGrid(AMDGPU const& gpu, int cuOccupancy);
-
-            // Whether tiles that all split alike keep uniform summation order. The
-            // fixup adds the parts in part order; atomic partials add in arrival
-            // order.
-            TENSILELITEHOST_EXPORT static bool
-                keepsSummationOrder(ContractionSolution const& solution);
 
             /**
              * Computes every kernel argument of a dynamic launch: the work

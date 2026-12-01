@@ -4374,7 +4374,7 @@ class StreamKHybrid(StreamK):
     The host pushes only the 6 args matching the active mode; the inactive
     path's code is dead (never executed at runtime) but still references
     the SK4 names, which are resolved to the SK3 slots via RegSet aliases
-    emitted in KernelWriterAssembly.py (SK5 block).
+    emitted in KernelWriterAssembly.py (SK5 block, line ~1502).
     """
     kernel = {"TileProcessingStrategy": "StreamK", "WorkAssignment": "Hybrid"}
     emitsParallelReductionSgprAliases = True

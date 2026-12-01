@@ -5326,9 +5326,7 @@ namespace TensileLite
             // resolveStreamKSettings() produces what solve() launches: it runs
             // the same reduction selection, the same getPersistentGridImpl() call and
             // the same workspace-insufficient DP fallback requiredWorkspaceSize()
-            // reports on, and additionally applies StreamK::reconcileReduction()
-            // (see the note there for the SK4 / SK5-dynamic caveat, where query
-            // and launch can still differ).
+            // reports on, and additionally applies StreamK::reconcileReduction().
             launch = resolveStreamKSettings(
                 problem, hardware, sizeMapping.hasHybridAssignment() ? &effectiveDynamic : nullptr);
 
@@ -5867,19 +5865,13 @@ namespace TensileLite
                         = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
                     return size + partialTileSize(dyn.partialSlots());
                 }
-                // getSKReduction() decides here for every StreamK mode, unlike
-                // resolveStreamKSettings() / computeStreamKDecisions(), which pin
-                // SK4 and SK5-dynamic to tree, so this query can report the
-                // parallel size while the launch runs tree. That cannot overrun
-                // the caller's buffer: the launch reserves partial tiles only
-                // when they fit the workspace it is given and otherwise falls
-                // back to DP, so an under-report costs the partial-tile path,
-                // not memory safety. Absent a fixed grid (persistentFixedGrid == 0) the
-                // reconcile below erases the divergence for these modes anyway --
-                // they take the work-item branch of getPersistentGridImpl(), which
-                // ignores the strategy and yields skGrid <= tiles, so splitk < 2
-                // demotes the query to tree too. Under persistentFixedGrid the grid is
-                // the user's and the divergence can persist.
+                // Only handwritten dynamic kernels get here. getSKReduction()
+                // decides here, while resolveStreamKSettings() /
+                // computeStreamKDecisions() pin dynamic launches to tree, so the
+                // query can report the parallel size while the launch runs tree.
+                // That cannot overrun the caller's buffer: the launch reserves
+                // partial tiles only when they fit the workspace it is given and
+                // otherwise falls back to DP.
                 auto   reductionStrat = getSKReduction(problem, hardware);
                 size_t skGrid = getPersistentGridImpl(*this,
                                               problem,
@@ -6602,11 +6594,9 @@ namespace TensileLite
         sk.totalTiles = tiles;
         sk.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
 
-        // Pinning SK4 and SK5-resolved-dynamic to tree is a launch-site rule:
-        // requiredWorkspaceSize() always asks getSKReduction() and has no such
-        // special case, so a dynamic-queue launch can be sized for parallel and
-        // then run tree -- see the note there on why that is not a memory-safety
-        // problem.
+        // Pinning dynamic launches to tree is a launch-site rule: for handwritten
+        // dynamic kernels requiredWorkspaceSize() asks getSKReduction(), so the
+        // query can size parallel while the launch runs tree -- see the note there.
         if(sizeMapping.hasDynamicAssignment())
             sk.reduction = origami::reduction_t::tree;
         else if(sizeMapping.hasHybridAssignment())
@@ -7857,10 +7847,10 @@ namespace TensileLite
         in.uniformSummationOrder = problem.getParams().uniformSummationOrder() != 0;
         const bool dynamicPath
             = sizeMapping.hasDynamicAssignment() || sizeMapping.hasHybridAssignment();
-        const bool summationOrderKept
-            = !in.uniformSummationOrder || StreamK::Dynamic::keepsSummationOrder(*this);
+        // Atomic partials add in arrival order; the fixup adds parts in part
+        // order, which keeps uniform summation order.
         in.allowSplit = internalArgsSupport.arrivalFixup && sizeMapping.streamKAtomic == 0
-                        && !handwritten && dynamicPath && summationOrderKept
+                        && !handwritten && dynamicPath
                         && !problem.groupedGemm() && !Debug::Instance().useStreamKDataParrallel();
         in.unevenParts = internalArgsSupport.dynamicUnevenParts;
         // Arrival counters (and per-part flags) start after the queue counters.
@@ -7869,23 +7859,42 @@ namespace TensileLite
             = prefixEntries < StreamKFlagElements ? StreamKFlagElements - prefixEntries : 0;
         in.workspaceBytes   = problem.workspaceSize();
         in.partialTileBytes = partialTileSize(1);
-        // Without a hip AMDGPU there is no origami input for the static grid,
-        // so every tile stays whole.
-        if(in.allowSplit && dynamic_cast<hip::HipAMDGPU const*>(&hardware) != nullptr)
+        // Without a hip AMDGPU and its analytical hardware there is no origami
+        // input for the static grid, so every tile stays whole.
+        auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
+        if(in.allowSplit && hipAMDGPU != nullptr && hipAMDGPU->analyticalHardware != nullptr)
         {
-            // Static StreamK's tree-reduction grid, through the fallbacks that
-            // keep its tiles whole: the tree-fixup bounds (getPersistentGridImpl())
-            // and the partials that do not fit the workspace
-            // (resolveStreamKSettings()).
-            const size_t grid = selectStaticGrid(
-                *this, problem, hardware, origami::reduction_t::tree, nullptr);
-            const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
-                                               * sizeMapping.workGroupSize.y
-                                               * sizeMapping.workGroupSize.z;
-            const bool keepsTilesWhole
-                = StreamK::exceedsTreeFixupBounds(tiles, in.itersPerTile, grid, threadsPerWorkGroup)
-                  || partialTileSize(grid) > problem.workspaceSize();
-            in.staticGrid = keepsTilesWhole ? tiles : grid;
+            // Origami's grid never exceeds the tile count once the tiles fill the
+            // CU budget (the smaller of smCountTarget and persistentMaxCUs, else
+            // the CU count), so there is nothing to split and no need to ask.
+            bool skipStaticGrid = false;
+            if(pAMDGPU->persistentFixedGrid == 0 && pAMDGPU->persistentDynamicGrid > 0)
+            {
+                size_t budget = 0;
+                if(auto smt = problem.getParams().smCountTarget(); smt > 0)
+                    budget = static_cast<size_t>(smt);
+                if(pAMDGPU->persistentMaxCUs > 0)
+                    budget = budget == 0
+                                 ? static_cast<size_t>(pAMDGPU->persistentMaxCUs)
+                                 : std::min(budget, static_cast<size_t>(pAMDGPU->persistentMaxCUs));
+                skipStaticGrid = tiles >= (budget > 0 ? budget : pAMDGPU->computeUnitCount);
+            }
+            if(!skipStaticGrid)
+            {
+                // Static StreamK's tree-reduction grid, through the fallback that
+                // keeps its tiles whole: the tree-fixup bounds
+                // (getPersistentGridImpl()). computeSplit() checks the partials
+                // of the split it keeps against the workspace.
+                const size_t grid = selectStaticGrid(
+                    *this, problem, hardware, origami::reduction_t::tree, nullptr);
+                const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
+                                                   * sizeMapping.workGroupSize.y
+                                                   * sizeMapping.workGroupSize.z;
+                in.staticGrid = StreamK::exceedsTreeFixupBounds(
+                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                    ? tiles
+                                    : grid;
+            }
         }
         return StreamK::Dynamic::computeSplit(in);
     }
@@ -7977,6 +7986,9 @@ namespace TensileLite
         else
             reduction = getSKReduction(problem, hardware);
 
+        const bool isDynamic = StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic);
+        d.isDynamic          = isDynamic;
+
         const StreamK::Dynamic::KernelArguments dyn
             = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
 
@@ -7998,7 +8010,7 @@ namespace TensileLite
                                                  &treeBounds,
                                                  &clusterDPClamp,
                                                  &selectedGrid,
-                                                 &dyn);
+                                                 isDynamic ? &dyn : nullptr);
         d.selectedGrid            = selectedGrid;
         d.skGridPreFallback       = gridInitial;
         d.fixedGridUsed           = fixedGridUsed;
@@ -8025,9 +8037,6 @@ namespace TensileLite
         // same pre-fallback grid; it keeps the workspace guard from firing.
         const bool uniformOrderDP = streamKUniformOrderDataParallel(
             problem, hardware, tiles, grid, &effectiveDynamic);
-
-        const bool isDynamic = StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic);
-        d.isDynamic          = isDynamic;
 
         d.numQueues           = StreamK::Dynamic::bakedQueueCount(hardware);
         d.givenWorkspaceBytes = problem.workspaceSize();
