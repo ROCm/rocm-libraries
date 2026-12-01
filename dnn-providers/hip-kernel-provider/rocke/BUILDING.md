@@ -156,6 +156,28 @@ from rocke.assets import (
 Override the roots for out-of-tree consumption with `ROCKE_PLATFORM_ROOT`,
 `ROCKE_DSL_DOCS`, `ROCKE_PLATFORM_TOOLS_DIR`, `ROCKE_PLATFORM_PARITY_DIR`.
 
+### DVC-tracked data
+
+The GEMM selector models (`dispatch/gemm/selector_models/*.model.txt`; their
+`*.meta.json` sidecars stay in git), the gemm_skinny tables
+(`dispatch/gemm/skinny_table.json`, `skinny_native_table.json`) and the tuned
+route tables (`dispatch/families/*.json`) live in DVC: git carries a
+`<file>.dvc` pointer. Fetch them from the repository root before configuring:
+
+```bash
+dvc pull --recursive dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/dispatch
+```
+
+Without them CMake stops at configuration and the Python readers raise
+`FileNotFoundError` (`rocke.assets.require_dvc_data`) naming the pointer to
+pull; nothing falls back silently to the rules. After changing one, record it
+with `dvc add <file>` and `dvc push`, and commit the updated pointer.
+
+The C++ gemm_skinny tables and the case rows of the GEMM parity emitters are
+not stored at all: CMake generates the former from the JSON
+(`tools/gen_gemm_skinny_tables_cpp.py`), and `run_diff.py` generates the latter
+from each family's Python table (`<fam>_emit.py --c-cases`).
+
 ## C++ engine
 
 The platform C++ engine (`platform/cpp/` → `librocke_core.a`), its shared

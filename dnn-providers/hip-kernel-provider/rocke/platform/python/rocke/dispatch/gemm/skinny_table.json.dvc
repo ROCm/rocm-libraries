@@ -1,0 +1,5 @@
+outs:
+- md5: 01ee1b320c117c322ac7ccd3edf911a4
+  size: 197847
+  hash: md5
+  path: skinny_table.json

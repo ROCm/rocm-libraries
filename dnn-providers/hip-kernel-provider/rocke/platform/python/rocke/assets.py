@@ -112,3 +112,21 @@ def platform_parity_dir() -> Path:
 def shape_utils_dir() -> Path:
     """Directory containing the loose ``_ua_shape_utils`` benchmark helper module."""
     return dsl_docs_dir() / "optimization" / "utilities" / "tools" / "stage1_benchmark"
+
+
+def require_dvc_data(path: str | os.PathLike[str]) -> Path:
+    """``path``, a data file git tracks only through its DVC pointer
+    (``<path>.dvc``), or a ``FileNotFoundError`` that says how to fetch it.
+
+    Selector models and tuned tables live in DVC rather than git. A checkout
+    that has not run ``dvc pull`` lacks them, and a reader that treated the
+    absence as "no data" would silently dispatch differently; readers resolve
+    them through here instead. Built wheels and installed trees carry the files.
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(
+            f"{p} is not here. It is DVC-tracked data (pointer {p.name}.dvc); "
+            f"fetch it with `dvc pull {p}.dvc`."
+        )
+    return p

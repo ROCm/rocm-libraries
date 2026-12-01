@@ -1,0 +1,5 @@
+outs:
+- md5: 937b68032cf10d5ac93125e0c347ac63
+  size: 2229588
+  hash: md5
+  path: skinny_cfg.bag1.model.txt

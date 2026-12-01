@@ -502,6 +502,20 @@ class TestMissingBagFile(unittest.TestCase):
             S.clear_cache()
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_sidecar_without_its_dvc_tracked_model_raises(self):
+        """The tree file is DVC-tracked: a sidecar without it is a checkout
+        that has not run ``dvc pull``, never "no model" (a silent rule pick)."""
+        d = tempfile.mkdtemp(prefix="rocke_sel_")
+        try:
+            _write_model(d, "gfx950", _PREFER_SKINNY)
+            os.remove(os.path.join(d, "gemm_rcr_gfx950.model.txt"))
+            S.clear_cache()
+            with self.assertRaisesRegex(FileNotFoundError, "dvc pull"):
+                S._load_model_cached("gfx950", d)
+        finally:
+            S.clear_cache()
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

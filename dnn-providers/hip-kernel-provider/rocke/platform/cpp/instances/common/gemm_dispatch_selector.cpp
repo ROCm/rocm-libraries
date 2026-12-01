@@ -396,8 +396,16 @@ bool load_selector(Models::Reader read,
     *present = false;
     std::string stem = (kind == "rcr" ? "gemm_rcr_" : "gemm_native_") + arch;
     std::string txt, meta;
-    if(!read(rctx, stem + ".model.txt", &txt) || !read(rctx, stem + ".meta.json", &meta))
+    // The sidecar (in git) says a model ships; the tree file is DVC-tracked, so
+    // a sidecar without it is a checkout that has not run `dvc pull`.
+    if(!read(rctx, stem + ".meta.json", &meta))
         return true;
+    if(!read(rctx, stem + ".model.txt", &txt))
+        return detail::set_why(why,
+                               stem
+                                   + ".model.txt is not here; it is DVC-tracked data, fetch it "
+                                     "with `dvc pull` (pointer "
+                                   + stem + ".model.txt.dvc)");
     JsonDoc doc;
     if(!doc.parse(meta, why))
         return false;

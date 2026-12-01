@@ -1,0 +1,5 @@
+outs:
+- md5: 0f3d632fb57287de4151b25e29306162
+  size: 1384222
+  hash: md5
+  path: gemm_rcr_gfx942.model.txt
