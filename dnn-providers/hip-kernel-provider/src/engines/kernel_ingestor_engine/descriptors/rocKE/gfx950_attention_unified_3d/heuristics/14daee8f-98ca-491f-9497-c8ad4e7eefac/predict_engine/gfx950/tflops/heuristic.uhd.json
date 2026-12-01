@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "df0ae1d4-d023-4a51-862d-846bfebdf229",
-  "name": "hipkernel:Gfx950AttentionUnified3D (gfx950, 8 contribution(s))",
+  "id": "c5333bbf-3b94-457d-9942-9a6e7c1766fb",
+  "name": "hipkernel:Gfx950AttentionUnified3D (gfx950, 31 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$gfx950_attention_unified_3d.mask_type",
@@ -155,6 +155,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "27f110ac5f37503d7b1774358e33cec855d71aa36c2decf8921fdb868dfb581c"
+    "hash": "f9f3991523c5696d82b8e00f465f00be78c3514f326d23f597579634a904ed35"
   }
 }
