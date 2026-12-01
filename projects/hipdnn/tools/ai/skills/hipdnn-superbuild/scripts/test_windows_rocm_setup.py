@@ -34,6 +34,7 @@ def test_find_quartz_resolver_locates_shared_script_in_tree(tmp_path: Path) -> N
 
 def test_resolve_quartz_windows_rocm_delegates_contract_to_shared_resolver(
     monkeypatch,
+    capsys,
 ) -> None:
     seen_kwargs: dict[str, object] = {}
     seen_repo_root: list[object] = []
@@ -45,6 +46,7 @@ def test_resolve_quartz_windows_rocm_delegates_contract_to_shared_resolver(
             wheels_url="https://nightly.repo.amd.com/rocm/whl-next/",
             tarballs_url="https://nightly.repo.amd.com/rocm/tarballs/",
             test_status="success",
+            warnings=("First fetch failed.", "Second fetch failed."),
         )
 
     def fake_load(repo_root=None):
@@ -66,6 +68,12 @@ def test_resolve_quartz_windows_rocm_delegates_contract_to_shared_resolver(
         "https://nightly.repo.amd.com/rocm/whl-next/",
         "success",
     )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "WARNING: First fetch failed.",
+        "WARNING: Second fetch failed.",
+    ]
 
 
 def test_pip_install_command_pins_quartz_version_and_supports_latest_and_sha() -> None:

@@ -113,6 +113,8 @@ def resolve_quartz_windows_rocm(gpu_target, *, repo_root=None):
         gpu_target=gpu_target,
         artifact="wheels",
     )
+    for warning in sel.warnings:
+        log(f"WARNING: {warning}")
     return sel.rocm_version, sel.wheels_url, sel.test_status
 
 
