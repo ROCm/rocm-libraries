@@ -25,9 +25,9 @@
  *******************************************************************************/
 
 // Argument handling of hiptensorCreatePlan, hiptensorEstimateWorkspaceSize and
-// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated and
-// leave the caller's plan handle untouched, and a plan creation that fails afterwards frees the
-// plan and returns no plan.
+// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated, and a
+// failed plan creation, whether an argument or kernel selection fails, frees the plan it built and
+// leaves the caller's plan handle untouched.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
@@ -200,7 +200,7 @@ TEST_F(CreatePlanArgsTest, NullPreferenceLeavesPlanUnchanged)
 
 // The plan is allocated before kernel selection fails, so a failure from selection is the path
 // where the plan must be freed instead of returned.
-TEST_F(CreatePlanArgsTest, FailedSelectionReturnsNoPlan)
+TEST_F(CreatePlanArgsTest, FailedSelectionLeavesPlanUnchanged)
 {
     auto status = createContraction();
     if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
@@ -227,7 +227,7 @@ TEST_F(CreatePlanArgsTest, FailedSelectionReturnsNoPlan)
 
     mPlan = kSentinelPlan;
     EXPECT_NE(hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, mPref, 0), HIPTENSOR_STATUS_SUCCESS);
-    EXPECT_EQ(mPlan, nullptr);
+    EXPECT_EQ(mPlan, kSentinelPlan);
 }
 
 TEST_F(CreatePlanArgsTest, EstimateWorkspaceSizeRejectsNullArguments)

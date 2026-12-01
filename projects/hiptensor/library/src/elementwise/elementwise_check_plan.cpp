@@ -23,6 +23,9 @@
  * THE SOFTWARE.
  *
  *******************************************************************************/
+#include <cstdio>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include <hiptensor/hiptensor.h>
@@ -34,6 +37,31 @@
 #include "elementwise_type_support.hpp"
 #include "logger.hpp"
 
+namespace
+{
+    // Returns HIPTENSOR_STATUS_NOT_INITIALIZED, logging the first one, if any of the named
+    // objects is null.
+    hiptensorStatus_t
+        checkNotNull(std::initializer_list<std::pair<void const*, char const*>> objects)
+    {
+        for(auto const& [object, name] : objects)
+        {
+            if(object == nullptr)
+            {
+                char msg[128];
+                snprintf(msg,
+                         sizeof(msg),
+                         "Initialization Error : %s = nullptr (%s)",
+                         name,
+                         hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_INITIALIZED));
+                hiptensor::Logger::instance()->logError("hiptensorCreatePlan", msg);
+                return HIPTENSOR_STATUS_NOT_INITIALIZED;
+            }
+        }
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+} // namespace
+
 // Checks, when an elementwise plan (permutation, binary, trinary, or a reduction that keeps the
 // rank) is created, that a kernel instance can run the operation, so that an unsupported problem
 // is reported by hiptensorCreatePlan rather than when the plan is executed. Data types are checked
@@ -43,6 +71,37 @@ hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
+
+    if(auto status = checkNotNull({{desc, "desc"}}); status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    // The tensor descriptors each operation reads below; the create functions require them all.
+    auto tensorsStatus = HIPTENSOR_STATUS_SUCCESS;
+    switch(desc->mOperationType)
+    {
+    case HIPTENSOR_PERMUTATION:
+        tensorsStatus = checkNotNull({{desc->mDescA, "descA"}, {desc->mDescB, "descB"}});
+        break;
+    case HIPTENSOR_ELEMENTWISE_BINARY:
+    case HIPTENSOR_REDUCTION:
+        tensorsStatus = checkNotNull(
+            {{desc->mDescA, "descA"}, {desc->mDescC, "descC"}, {desc->mDescD, "descD"}});
+        break;
+    case HIPTENSOR_ELEMENTWISE_TRINARY:
+        tensorsStatus = checkNotNull({{desc->mDescA, "descA"},
+                                      {desc->mDescB, "descB"},
+                                      {desc->mDescC, "descC"},
+                                      {desc->mDescD, "descD"}});
+        break;
+    default:
+        break;
+    }
+    if(tensorsStatus != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return tensorsStatus;
+    }
 
     std::vector<hiptensorTensorDescriptor_t> inputs;
     std::vector<std::vector<int32_t>>        inModes;
