@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <numeric>
 #include <optional>
 
 extern fft_params::fft_mp_lib mp_lib;
@@ -249,3 +250,35 @@ INSTANTIATE_TEST_SUITE_P(various_multi_gpu,
                          ::testing::ValuesIn(param_generator_multi_gpu({},
                                                                        fft_auto_allocation_off)),
                          accuracy_test::TestName);
+
+TEST(legacy_multigpu_token, parses_into_fields)
+{
+    for(const auto& [legacy_token, iformat] :
+        std::vector<std::pair<std::string, hipfftXtSubFormat>>{
+            {"complex_forward_len_128_256_single_ip_batch_4_istride_256_1_CI_ostride_256_1_CI_"
+             "idist_32768_odist_32768_ioffset_0_0_ooffset_0_0_multigpu_2",
+             HIPFFT_XT_FORMAT_INPLACE},
+            {"real_forward_len_192_768_double_op_batch_3_istride_768_1_R_ostride_385_1_HI_idist_"
+             "147456_odist_73920_ioffset_0_0_ooffset_0_0_multigpu_4",
+             HIPFFT_XT_FORMAT_INPUT},
+            {"complex_forward_len_64_128_256_single_ip_batch_1_istride_32768_256_1_CI_ostride_"
+             "32768_256_1_CI_idist_2097152_odist_2097152_ioffset_0_0_ooffset_0_0_multigpu_2",
+             HIPFFT_XT_FORMAT_INPLACE},
+            {"real_inverse_len_96_160_192_single_ip_batch_1_istride_15520_97_1_HI_ostride_31040_"
+             "194_1_R_idist_1489920_odist_2979840_ioffset_0_0_ooffset_0_0_multigpu_4",
+             HIPFFT_XT_FORMAT_INPLACE_SHUFFLED}})
+    {
+        SCOPED_TRACE(legacy_token);
+        fft_params parsed;
+        ASSERT_NO_THROW(parsed.from_token(legacy_token));
+
+        const auto token = parsed.token();
+        EXPECT_EQ(token.find("_multigpu_"), std::string::npos) << token;
+        EXPECT_NE(token.find("_ifield_"), std::string::npos) << token;
+        EXPECT_NE(token.find("_ofield_"), std::string::npos) << token;
+
+        hipfft_params params(parsed);
+        EXPECT_NO_THROW(params.validate());
+        EXPECT_EQ(params.xt_subformat(fft_io::fft_io_in), iformat);
+    }
+}

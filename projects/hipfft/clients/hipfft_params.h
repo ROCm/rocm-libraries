@@ -508,6 +508,8 @@ public:
         // single-device and multi-process transforms use the current device
         if(!is_single_process_multi_device())
             return {rocfft_scoped_device::current_device()};
+        if(ifields.empty())
+            throw std::logic_error("hipfft_params::local_devices requires an input field");
         std::vector<int> ret;
         for(const auto& b : ifields.front().bricks)
             ret.push_back(b.device);
@@ -527,10 +529,9 @@ public:
 
         std::vector<hipfftXtSubFormat> candidates;
         if(nbatch > 1)
-            candidates.push_back(placement == fft_placement_inplace
-                                     ? HIPFFT_XT_FORMAT_INPLACE
-                                     : io == fft_io::fft_io_in ? HIPFFT_XT_FORMAT_INPUT
-                                                               : HIPFFT_XT_FORMAT_OUTPUT);
+            candidates.push_back(placement == fft_placement_inplace ? HIPFFT_XT_FORMAT_INPLACE
+                                 : io == fft_io::fft_io_in          ? HIPFFT_XT_FORMAT_INPUT
+                                                                    : HIPFFT_XT_FORMAT_OUTPUT);
         else if(placement == fft_placement_inplace && dim() > 1)
             candidates = {HIPFFT_XT_FORMAT_INPLACE, HIPFFT_XT_FORMAT_INPLACE_SHUFFLED};
 
@@ -557,9 +558,9 @@ public:
                         return format;
                 }
             }
-            catch(...)
+            catch(const std::invalid_argument&)
             {
-                //
+                // this format can't split the field over these devices
             }
         }
         throw std::runtime_error("no hipFFT multi-device layout matches the "
@@ -590,7 +591,9 @@ public:
                 {
                     const auto iformat = xt_subformat(fft_io::fft_io_in);
                     const auto oformat = xt_subformat(fft_io::fft_io_out);
-                    // unbatched transforms go from INPLACE to INPLACE_SHUFFLED or the other way
+                    // unbatched transforms go from INPLACE to INPLACE_SHUFFLED or the other way;
+                    // both orders are deliberately accepted here for all transforms, to easily
+                    // test whether or not plan creation succeeds with either backend
                     if(nbatch == 1
                        && !((iformat == HIPFFT_XT_FORMAT_INPLACE
                              && oformat == HIPFFT_XT_FORMAT_INPLACE_SHUFFLED)
@@ -1448,11 +1451,15 @@ private:
         }
         if(is_single_process_multi_device())
         {
-            auto GPUs = local_devices();
-            if(std::any_of(GPUs.begin(), GPUs.end(), [](int device) {
-                   return device >= rocfft_scoped_device::device_count();
-               }))
-                throw std::runtime_error("not enough devices for requested multi-gpu computation!");
+            auto       GPUs         = local_devices();
+            const auto device_count = rocfft_scoped_device::device_count();
+            for(const int device : GPUs)
+            {
+                if(device < 0 || device >= device_count)
+                    throw std::runtime_error("invalid device ID " + std::to_string(device) + " ("
+                                             + std::to_string(device_count)
+                                             + " devices available)");
+            }
 
             ret = hipfftXtSetGPUs(plan, static_cast<int>(GPUs.size()), GPUs.data());
             if(ret != HIPFFT_SUCCESS)

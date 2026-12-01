@@ -2524,9 +2524,8 @@ public:
      * needed for the multi-device transform that this object describes. The content
      * of these device allocations is initialized with the (transposed) content of
      * `input_data_host` (resp. `input_data_gpu`) by `rocfft_params` (resp. `hipfft_params`)
-     * objects. Upon return, the data layout in these device allocations is
-     * - as described by the corresponding input brick's for `rocfft_params` objects;
-     * - as implicitly-defined for `hipfft_params` objects.
+     * objects. Upon return, the data layout in these device allocations is as described by
+     * the corresponding input bricks.
      * @param[out] mgpu_obuffers vector of raw pointers to output device allocations as
      * needed for the multi-device transform that this object describes.
      */
@@ -2539,25 +2538,24 @@ public:
 
     /**
      * @brief gather the results of a multi-device transform to a unique host-residing
-     * buffer for `rocfft_params` objects (resp. device-residing buffer for
-     * `hipfft_params` objects).
+     * buffer, and also to a device-residing buffer for `hipfft_params` objects.
      * 
      * TODO: unify data-gathering logic across derived classes and make all arguments
      * relevant in all cases (remove ignore ones).
      * 
-     * @param[out] gathered_results_host vector of (at least) one host buffer (ignored by
-     * `hipfft_params` objects). If not ignored, `gathered_results_host[0]` contains the
-     * gathered output data of the multi-device transform upon return.
+     * @param[out] gathered_results_host vector of (at least) one host buffer.
+     * `gathered_results_host[0]` contains the gathered output data of the multi-device
+     * transform upon return.
      * @param[out] gathered_results_device vector of (at least) one device buffer (ignored
      * by `rocfft_params` objects). If not ignored, `gathered_results_device[0]` contains
-     * the gathered output data of the multi-device transform upon return.
-     * @param[in] mgpu_obuffers vector of raw pointers to output device allocations
+     * the gathered output data of the multi-device transform upon return, and
+     * `mgpu_obuffers` points to it.
+     * @param[in,out] mgpu_obuffers vector of raw pointers to output device allocations
      * considered by the (previously-executed) multi-device transform described by this
      * object.
      * 
-     * Note 1: whichever gathering buffer that is considered (`gathered_results_host[0]`
-     * or `gathered_results_device[0]`) must be large enough for containing the
-     * gathered results when passed to this function: this function does NOT resize it.
+     * Note 1: the gathering buffers must be large enough for containing the gathered
+     * results when passed to this function: this function does NOT resize them.
      * Note 2: the data layout in the considered gathered results is defined
      * by the calling object's output data layout parameter, i.e., defined by
      * `this->ostride`, `this->odist`, `this->otype`, etc.
