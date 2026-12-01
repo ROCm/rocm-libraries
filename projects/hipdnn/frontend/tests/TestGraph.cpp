@@ -7647,9 +7647,9 @@ TEST_F(TestGraph, MegakernelDecodeMatchesManifestEntry)
 {
     GraphTestUtils graph;
     graph.set_compute_data_type(DataType::FLOAT);
-    auto tab = std::make_shared<TensorAttributes>();
+    const auto tab = std::make_shared<TensorAttributes>();
     tab->set_uid(1).set_dim({16}).set_stride({1}).set_data_type(DataType::INT64);
-    auto glob = std::make_shared<TensorAttributes>();
+    const auto glob = std::make_shared<TensorAttributes>();
     glob->set_uid(2).set_dim({8}).set_stride({1}).set_data_type(DataType::INT64);
 
     const auto added = graph.megakernel_decode(tab, glob, gemmaDecodeAttributes());
@@ -7686,8 +7686,8 @@ TEST_F(TestGraph, MegakernelDecodeMatchesManifestEntry)
 TEST_F(TestGraph, MegakernelDecodeRejectsInvalidInputsAndAttributes)
 {
     GraphTestUtils graph;
-    auto tab = std::make_shared<TensorAttributes>();
-    auto glob = std::make_shared<TensorAttributes>();
+    const auto tab = std::make_shared<TensorAttributes>();
+    const auto glob = std::make_shared<TensorAttributes>();
     tab->set_data_type(DataType::INT64);
     glob->set_data_type(DataType::INT64);
     auto attributes = gemmaDecodeAttributes();
