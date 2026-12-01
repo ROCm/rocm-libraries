@@ -22,6 +22,56 @@ using detail::YamlNode;
 
 const std::string SIZE_CLASS_AXIS = "size_class";
 
+SchemaExclusion readSchemaExclusion(const YamlNode& entry, const std::string& where)
+{
+    SchemaExclusion exclusion;
+    exclusion.field = entry.at("field", where).asScalar(where + ".field");
+    const std::string entryWhere = where + " " + exclusion.field;
+    exclusion.reason = entry.at("reason", entryWhere).asScalar(entryWhere + ".reason");
+    const std::string& category
+        = entry.at("category", entryWhere).asScalar(entryWhere + ".category");
+    if(category == "not_applicable")
+    {
+        exclusion.category = ExclusionCategory::NotApplicable;
+    }
+    else if(category == "reference_unsupported")
+    {
+        exclusion.category = ExclusionCategory::ReferenceUnsupported;
+        const YamlNode& references = entry.at("reference", entryWhere);
+        if(!references.isSeq() || references.seq.empty())
+        {
+            throw std::runtime_error(entryWhere + ": reference must be a non-empty list");
+        }
+        for(const YamlNode& reference : references.seq)
+        {
+            const std::string& name = reference.asScalar(entryWhere + ".reference");
+            if(name != "gpu" && name != "cpu")
+            {
+                throw std::runtime_error(entryWhere + ": reference must be gpu or cpu, got '" + name
+                                         + "'");
+            }
+            exclusion.references.push_back(name);
+        }
+    }
+    else if(category == "blocked_by_framework")
+    {
+        exclusion.category = ExclusionCategory::BlockedByFramework;
+        exclusion.needs = entry.at("needs", entryWhere).asScalar(entryWhere + ".needs");
+        if(exclusion.needs.empty())
+        {
+            throw std::runtime_error(entryWhere + ": needs must not be empty");
+        }
+    }
+    else
+    {
+        throw std::runtime_error(entryWhere
+                                 + ": category must be not_applicable, reference_unsupported or "
+                                   "blocked_by_framework, got '"
+                                 + category + "'");
+    }
+    return exclusion;
+}
+
 std::uint64_t toCount(const YamlNode& node, const std::string& where)
 {
     const std::string& text = node.asScalar(where);
@@ -815,8 +865,7 @@ Model parseModel(const std::string& text, const std::string& where)
         for(const YamlNode& entry : exclusions->seq)
         {
             model.schemaExclusions.push_back(
-                {entry.at("field", where + ": schema_exclusions").asScalar(where),
-                 entry.at("reason", where + ": schema_exclusions").asScalar(where)});
+                readSchemaExclusion(entry, where + ": schema_exclusions"));
         }
     }
 

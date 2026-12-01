@@ -21,7 +21,7 @@ so an edit to an installed file takes effect without a rebuild.
 | `pins.yaml` | Optional. Hand-written cases that a tier always runs |
 
 `model.yaml` also holds `schema_exclusions`: the schema fields and enum values that the model
-leaves out on purpose, each with a reason. See [Schema coverage](#schema-coverage).
+leaves out on purpose, each with a category and a reason. See [Schema coverage](#schema-coverage).
 
 ## Running
 
@@ -168,7 +168,7 @@ Each other field gets one status:
 | Status | Meaning |
 |---|---|
 | bound | A template placeholder sets the field, or the template sets a value other than the default |
-| excluded | `schema_exclusions` in `model.yaml` lists the field with a reason |
+| excluded | `schema_exclusions` in `model.yaml` lists the field with a category and a reason |
 | default | The template writes the schema default value |
 | gap | The template does not write the field |
 
@@ -179,17 +179,32 @@ enum field, the tool takes the upper-case string literals in the hook sources as
 give. A bound field or value that `schema_exclusions` also lists gets a `NOTE` line. Remove the
 exclusion when it is no longer true.
 
+Every exclusion has one of three categories, so the model says which settings do not belong to
+the operation and which features the references cannot check:
+
+| Category | Meaning | Extra key |
+|---|---|---|
+| `not_applicable` | The setting is not part of this operation | |
+| `reference_unsupported` | A real feature that a reference cannot check | `reference`: the references that cannot, `[gpu]` or `[gpu, cpu]` |
+| `blocked_by_framework` | A real feature that the GPU reference can check but the runner cannot generate yet: a coverage gap | `needs`: what the runner is missing |
+
+The model loader and the tool refuse an exclusion without a category, with another category, or
+without the extra key that its category needs. The tool prints an `EXCLUSIONS` line with the
+number of exclusions of each category, and each `EXCLUDED` line names the category.
+
 The tool reports these errors: a template key that is not a schema field, a placeholder that
 names no binding or tensor, a model binding that no template field uses, and an exclusion that
-names nothing in the schema or has no reason. The exit code is 0 when there is no gap and no
-error, 1 when there is one, and 2 for a usage or read error.
+names nothing in the schema, has no reason, or has a missing or wrong category, `reference` or
+`needs`. The exit code is 0 when there is no gap and no error, 1 when there is one, and 2 for a
+usage or read error.
 
-To close a gap, bind the field or value in the model, or add an exclusion with a reason:
+To close a gap, bind the field or value in the model, or add an exclusion:
 
 ```yaml
 schema_exclusions:
-  - {field: SdpaAttributes.block_mask_tensor_uid, reason: "block masks are not in the model yet"}
-  - {field: DataType.INT8, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: PointwiseMode.UNSET, category: not_applicable, reason: "not an operation"}
+  - {field: PointwiseMode.DIV, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
 ```
 
 Then write the new fingerprint to `fingerprint.txt`.

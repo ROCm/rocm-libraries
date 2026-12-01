@@ -111,9 +111,24 @@ struct NamedBase
     Case values;
 };
 
+enum class ExclusionCategory
+{
+    // The setting is not part of this operation.
+    NotApplicable,
+    // A real feature that the named references cannot check.
+    ReferenceUnsupported,
+    // A real feature that the GPU reference checks but the runner cannot generate yet.
+    BlockedByFramework
+};
+
 struct SchemaExclusion
 {
     std::string field;
+    ExclusionCategory category = ExclusionCategory::NotApplicable;
+    // ReferenceUnsupported only: "gpu" and/or "cpu".
+    std::vector<std::string> references;
+    // BlockedByFramework only: what the runner needs to generate the setting.
+    std::string needs;
     std::string reason;
 };
 

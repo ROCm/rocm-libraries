@@ -356,27 +356,28 @@ fills:
   V: {by: v_values, values: {positive: '{"kind": "free", "lo": 0, "hi": 1}'}}
 
 schema_exclusions:
-  - {field: SdpaBackwardAttributes.seed_tensor_uid, reason: "no reference reproduces the random stream of Philox dropout"}
-  - {field: SdpaBackwardAttributes.offset_tensor_uid, reason: "no reference reproduces the random stream of Philox dropout"}
-  - {field: SdpaBackwardAttributes.causal_mask, reason: "deprecated; the model sets causal masks through the diagonal band"}
-  - {field: SdpaBackwardAttributes.causal_mask_bottom_right, reason: "deprecated; the model sets causal masks through the diagonal band"}
-  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
-  - {field: TensorAttributes.ragged_offset_tensor_uid, reason: "ragged SDPA backward batches are not in the model yet"}
-  - {field: DataType.UNSET, reason: "not a data type"}
-  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.UINT8, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.INT8, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP8_E4M3, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP8_E5M2, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.INT4, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.INT64, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP8_E4M3_FNUZ, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
-  - {field: DataType.FP8_E5M2_FNUZ, reason: "the model holds fp32, fp16, bf16 and int32 tensors only"}
+  - {field: SdpaBackwardAttributes.seed_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference reproduces the random stream of Philox dropout"}
+  - {field: SdpaBackwardAttributes.offset_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference reproduces the random stream of Philox dropout"}
+  - {field: SdpaBackwardAttributes.causal_mask, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
+  - {field: SdpaBackwardAttributes.causal_mask_bottom_right, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
+  - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: TensorAttributes.ragged_offset_tensor_uid, category: blocked_by_framework, needs: "a ragged axis with offset tensors and fills for the backward tensors", reason: "ragged SDPA backward batches are not in the model yet"}
+  - {field: TensorAttributes.ragged_offset_multiplier, category: blocked_by_framework, needs: "a ragged axis with offset tensors and fills for the backward tensors", reason: "ragged SDPA backward batches are not in the model yet"}
+  - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
+  - {field: DataType.DOUBLE, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.UINT8, category: not_applicable, reason: "SDPA backward has no block mask"}
+  - {field: DataType.INT8, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP8_E4M3, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
+  - {field: DataType.FP8_E5M2, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
+  - {field: DataType.FP8_E8M0, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP4_E2M1, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP6_E2M3, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP6_E3M2, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.INT4, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.INT64, category: blocked_by_framework, needs: "int64 ragged offset tensors", reason: "the ragged offset type; ragged SDPA backward batches are not in the model yet"}
+  - {field: DataType.BOOLEAN, category: not_applicable, reason: "SDPA masks are additive float biases"}
+  - {field: DataType.FP8_E4M3_FNUZ, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
+  - {field: DataType.FP8_E5M2_FNUZ, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
 
 tiers:
   quick: 336

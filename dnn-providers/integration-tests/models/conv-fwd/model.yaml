@@ -172,28 +172,28 @@ bindings:
   dilation: {by: spatial_rank, values: {s1: [Dl], s2: [Dl, Dl], s3: [Dl, Dl, Dl]}}
 
 schema_exclusions:
-  - {field: ConvMode.CONVOLUTION, reason: "the GPU reference implements cross-correlation only"}
-  - {field: ConvMode.UNSET, reason: "not a convolution mode"}
-  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
-  - {field: TensorAttributes.value, reason: "no tensor carries a value in the graph; every input is a device buffer"}
-  - {field: TensorAttributes.ragged_offset_tensor_uid, reason: "no tensor is ragged"}
-  - {field: TensorAttributes.ragged_offset_multiplier, reason: "no tensor is ragged"}
-  - {field: DataType.UNSET, reason: "not a data type"}
-  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.UINT8, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.INT32, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.INT8, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP8_E4M3, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP8_E5M2, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.INT4, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.INT64, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP8_E4M3_FNUZ, reason: "the model holds fp32, fp16 and bf16 tensors only"}
-  - {field: DataType.FP8_E5M2_FNUZ, reason: "the model holds fp32, fp16 and bf16 tensors only"}
+  - {field: ConvMode.CONVOLUTION, category: reference_unsupported, reference: [gpu], reason: "the GPU reference implements cross-correlation only"}
+  - {field: ConvMode.UNSET, category: not_applicable, reason: "not a convolution mode"}
+  - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: TensorAttributes.value, category: not_applicable, reason: "convolution has no scalar operand"}
+  - {field: TensorAttributes.ragged_offset_tensor_uid, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
+  - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
+  - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
+  - {field: DataType.DOUBLE, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an fp64 convolution"}
+  - {field: DataType.UINT8, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.INT32, category: reference_unsupported, reference: [gpu, cpu], reason: "the output type of int8 convolution, which no reference has"}
+  - {field: DataType.INT8, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an int8 convolution"}
+  - {field: DataType.FP8_E4M3, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
+  - {field: DataType.FP8_E5M2, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
+  - {field: DataType.FP8_E8M0, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.FP4_E2M1, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.FP6_E2M3, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.FP6_E3M2, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.INT4, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.INT64, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.BOOLEAN, category: not_applicable, reason: "not a convolution data type"}
+  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
+  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
 
 tiers:
   quick: 300

@@ -14,15 +14,20 @@ Fields with the cache_ignore or cache_uid_key attribute are skipped.
 
 Each remaining field of Graph, Node, TensorAttributes and the node tables gets one status:
   bound     a template placeholder sets it, or the template sets a value other than the default
-  excluded  model.yaml schema_exclusions lists it with a reason
+  excluded  model.yaml schema_exclusions lists it with a category and a reason
   default   the template writes the schema default value
   gap       none of the above: the template does not mention the field
 Each value of an enum that a checked field uses is bound (the model or template can give it),
 excluded, or a gap.
 
+Each exclusion has a category: not_applicable (not part of the operation), reference_unsupported
+(a feature that the references in its `reference` list cannot check) or blocked_by_framework (a
+feature that the GPU reference checks but the runner cannot generate; `needs` says what is
+missing). The EXCLUSIONS line counts the exclusions of each category.
+
 Errors: a template key that is not a schema field, a placeholder that names no binding or
 tensor, a model binding that no template field uses, and an exclusion that names nothing in
-the schema or has no reason.
+the schema, has no reason, or has a missing or unknown category, reference list or needs.
 
 Exit code 0 means no gaps and no errors, 1 means gaps or errors, 2 a usage or read error.
 """
@@ -38,6 +43,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
+CATEGORIES = ("not_applicable", "reference_unsupported", "blocked_by_framework")
+REFERENCES = ("gpu", "cpu")
 SCHEMA_DIR = "projects/hipdnn/flatbuffers_sdk/schemas"
 MODELS_DIR = "dnn-providers/integration-tests/models"
 HOOKS_DIR = "dnn-providers/integration-tests/src/model-runner/ops"
@@ -484,7 +491,7 @@ def check(source, root, op):
                 f"model binding '{name}' names no field in graph.template.json"
             )
 
-    exclusions = {}
+    exclusions, categories = {}, {}
     for entry in model.get("schema_exclusions") or []:
         name = entry.get("field") if isinstance(entry, dict) else None
         reason = entry.get("reason") if isinstance(entry, dict) else None
@@ -493,9 +500,14 @@ def check(source, root, op):
                 f"schema_exclusions entry {entry!r} needs a field and a reason"
             )
             continue
+        category, problem = exclusion_category(entry)
+        if problem:
+            errors.append(f"schema_exclusions entry '{name}': {problem}")
+            continue
         if name in exclusions:
             errors.append(f"schema_exclusions lists '{name}' twice")
-        exclusions[name] = str(reason)
+        exclusions[name] = f"{category}: {reason}"
+        categories[name] = entry["category"]
 
     tables = ["Graph", "Node", "TensorAttributes"] + checker.node_tables
     fields, skipped, enum_users = [], [], {}
@@ -550,7 +562,30 @@ def check(source, root, op):
                 f"schema_exclusions names '{name}', which is not a checked field or "
                 "enum value"
             )
-    return node_types, skipped, fields, enum_items, errors
+    category_counts = {c: 0 for c in CATEGORIES}
+    for name in categories.values():
+        category_counts[name] += 1
+    return node_types, skipped, fields, enum_items, errors, category_counts
+
+
+def exclusion_category(entry):
+    """The category text of an exclusion and an error message, which is empty when it is valid."""
+    category = entry.get("category")
+    if category not in CATEGORIES:
+        return "", f"category must be one of {', '.join(CATEGORIES)}, got {category!r}"
+    if category == "reference_unsupported":
+        references = entry.get("reference")
+        if not isinstance(references, list) or not references:
+            return "", "reference_unsupported needs a non-empty reference list"
+        if any(r not in REFERENCES for r in references):
+            return "", f"reference must list gpu or cpu, got {references!r}"
+        return f"{category} ({', '.join(references)})", ""
+    if category == "blocked_by_framework":
+        needs = entry.get("needs")
+        if not isinstance(needs, str) or not needs.strip():
+            return "", "blocked_by_framework needs a 'needs' text"
+        return f"{category} (needs {needs})", ""
+    return category, ""
 
 
 def counts(items):
@@ -562,7 +597,9 @@ def counts(items):
 
 def run(op, root, rev, details, out):
     source = Source(root, rev)
-    node_types, skipped, fields, enum_items, errors = check(source, root, op)
+    node_types, skipped, fields, enum_items, errors, category_counts = check(
+        source, root, op
+    )
     where = f"git revision {rev}" if rev else "the working tree"
     print(
         f"schema coverage of op {op} (node {', '.join(node_types)}), schemas from {where}",
@@ -582,6 +619,11 @@ def run(op, root, rev, details, out):
             print(f"SKIPPED  {name}", file=out)
     for error in errors:
         print(f"ERROR    {error}", file=out)
+    print(
+        f"EXCLUSIONS op={op} "
+        + " ".join(f"{c}={n}" for c, n in category_counts.items()),
+        file=out,
+    )
     fc, ec = counts(fields), counts(enum_items)
     print(
         f"SUMMARY op={op} fields: bound={fc['bound']} excluded={fc['excluded']} "

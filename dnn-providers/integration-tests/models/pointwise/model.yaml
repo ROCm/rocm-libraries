@@ -294,43 +294,43 @@ fills:
   Mask: {by: mode, values: {binary_select: '{"kind": "values", "repeat": true, "values": [1, 0, 0, 1, 1, 0, 1]}'}}
 
 schema_exclusions:
-  - {field: PointwiseAttributes.axis_tensor_uid, reason: "only GEN_INDEX reads it; neither reference implements GEN_INDEX"}
-  - {field: PointwiseMode.UNSET, reason: "not an operation"}
-  - {field: PointwiseMode.GEN_INDEX, reason: "neither reference implements it"}
-  - {field: PointwiseMode.LOGICAL_AND, reason: "neither reference implements it"}
-  - {field: PointwiseMode.LOGICAL_OR, reason: "neither reference implements it"}
-  - {field: PointwiseMode.LOGICAL_NOT, reason: "neither reference implements it"}
-  - {field: PointwiseMode.DIV, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.ADD_SQUARE, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_EQ, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_NEQ, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_GE, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_LT, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_LE, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.GELU_BWD, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.GELU_APPROX_TANH_BWD, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.SWISH_BWD, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.ELU_BWD, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.SOFTPLUS_BWD, reason: "the GPU reference does not implement it"}
-  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
-  - {field: TensorAttributes.value, reason: "no tensor carries a value in the graph; every input is a device buffer"}
-  - {field: TensorAttributes.ragged_offset_tensor_uid, reason: "no tensor is ragged"}
-  - {field: TensorAttributes.ragged_offset_multiplier, reason: "no tensor is ragged"}
-  - {field: DataType.UNSET, reason: "not a data type"}
-  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.UINT8, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.INT32, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.INT8, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP8_E4M3, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP8_E5M2, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.INT4, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.INT64, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP8_E4M3_FNUZ, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
-  - {field: DataType.FP8_E5M2_FNUZ, reason: "the model holds fp32, fp16, bf16 and boolean tensors only"}
+  - {field: PointwiseAttributes.axis_tensor_uid, category: reference_unsupported, reference: [gpu], reason: "only GEN_INDEX reads it; the GPU reference does not implement GEN_INDEX"}
+  - {field: PointwiseMode.UNSET, category: not_applicable, reason: "not an operation"}
+  - {field: PointwiseMode.GEN_INDEX, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.LOGICAL_AND, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.LOGICAL_OR, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.LOGICAL_NOT, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.DIV, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.ADD_SQUARE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_EQ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_NEQ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_GE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_LT, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_LE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GELU_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GELU_APPROX_TANH_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.SWISH_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.ELU_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.SOFTPLUS_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: TensorAttributes.value, category: reference_unsupported, reference: [gpu], reason: "the GPU pointwise plans read every operand as a device buffer and ignore a constant in the graph"}
+  - {field: TensorAttributes.ragged_offset_tensor_uid, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
+  - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
+  - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
+  - {field: DataType.DOUBLE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no fp64 pointwise plan"}
+  - {field: DataType.UINT8, category: not_applicable, reason: "no pointwise engine or reference defines it"}
+  - {field: DataType.INT32, category: blocked_by_framework, needs: "int32 tensors and an integer fill for cmp_gt and binary_select", reason: "the GPU reference has int32 cmp_gt and binary_select only"}
+  - {field: DataType.INT8, category: not_applicable, reason: "no pointwise engine or reference defines it"}
+  - {field: DataType.FP8_E4M3, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E5M2, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E8M0, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
+  - {field: DataType.FP4_E2M1, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
+  - {field: DataType.FP6_E2M3, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
+  - {field: DataType.FP6_E3M2, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
+  - {field: DataType.INT4, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
+  - {field: DataType.INT64, category: not_applicable, reason: "no pointwise engine or reference defines it"}
+  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
 
 tiers:
   quick: 300

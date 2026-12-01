@@ -264,6 +264,50 @@ TEST(TestModelRunnerModel, SelftestModelWithDuplicateKeyIsRefused)
     EXPECT_THAT(errorOf([&] { mr::loadModel(dir); }), HasSubstr("duplicate key 'operation'"));
 }
 
+TEST(TestModelRunnerModel, SchemaExclusionReadsEachCategory)
+{
+    const mr::Model model = mr::parseModel(modelText() + R"MODEL(
+schema_exclusions:
+  - {field: Mode.UNSET, category: not_applicable, reason: "not an operation"}
+  - {field: Mode.DIV, category: reference_unsupported, reference: [gpu, cpu], reason: "r"}
+  - {field: Tensor.alignment, category: blocked_by_framework, needs: "an offset", reason: "r"}
+)MODEL",
+                                           "unit");
+    ASSERT_EQ(model.schemaExclusions.size(), 3U);
+    EXPECT_EQ(model.schemaExclusions[0].category, mr::ExclusionCategory::NotApplicable);
+    EXPECT_EQ(model.schemaExclusions[0].reason, "not an operation");
+    EXPECT_EQ(model.schemaExclusions[1].category, mr::ExclusionCategory::ReferenceUnsupported);
+    EXPECT_EQ(model.schemaExclusions[1].references, (std::vector<std::string>{"gpu", "cpu"}));
+    EXPECT_EQ(model.schemaExclusions[2].category, mr::ExclusionCategory::BlockedByFramework);
+    EXPECT_EQ(model.schemaExclusions[2].needs, "an offset");
+}
+
+TEST(TestModelRunnerModel, SchemaExclusionRejectsAMissingOrUnknownCategoryOrDetail)
+{
+    const auto withEntry = [](const std::string& entry) {
+        return modelText() + "\nschema_exclusions:\n  - " + entry + "\n";
+    };
+    EXPECT_THAT(errorOf(withEntry(R"({field: Mode.UNSET, reason: "r"})")),
+                AllOf(HasSubstr("Mode.UNSET"), HasSubstr("missing key 'category'")));
+    EXPECT_THAT(errorOf(withEntry(R"({field: Mode.UNSET, category: unsupported, reason: "r"})")),
+                HasSubstr("category must be not_applicable, reference_unsupported or "
+                          "blocked_by_framework, got 'unsupported'"));
+    EXPECT_THAT(
+        errorOf(withEntry(R"({field: Mode.DIV, category: reference_unsupported, reason: "r"})")),
+        HasSubstr("missing key 'reference'"));
+    EXPECT_THAT(
+        errorOf(withEntry(
+            R"({field: Mode.DIV, category: reference_unsupported, reference: [], reason: "r"})")),
+        HasSubstr("reference must be a non-empty list"));
+    EXPECT_THAT(
+        errorOf(withEntry(
+            R"({field: Mode.DIV, category: reference_unsupported, reference: [gpu, npu], reason: "r"})")),
+        HasSubstr("reference must be gpu or cpu, got 'npu'"));
+    EXPECT_THAT(errorOf(withEntry(
+                    R"({field: Tensor.alignment, category: blocked_by_framework, reason: "r"})")),
+                HasSubstr("missing key 'needs'"));
+}
+
 TEST(TestModelRunnerModel, DimsByAxisValueAndFills)
 {
     const char* const text = R"MODEL(

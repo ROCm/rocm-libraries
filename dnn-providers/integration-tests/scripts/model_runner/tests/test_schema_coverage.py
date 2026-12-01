@@ -90,8 +90,8 @@ tensors:
 bindings:
   operation: {by: mode, values: {add: add, mul: mul}}
 schema_exclusions:
-  - {field: ToyMode.UNSET, reason: "not an operation"}
-  - {field: DataType.UNSET, reason: "not a data type"}
+  - {field: ToyMode.UNSET, category: not_applicable, reason: "not an operation"}
+  - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
 tiers: {quick: 1, standard: 1, comprehensive: 1, full: 1}
 """
 
@@ -147,10 +147,12 @@ def test_clean_pack_passes_with_each_status(tmp_path):
     assert "DEFAULT  ToyAttributes.scale\n" in text
     assert "DEFAULT  TensorAttributes.alignment\n" in text
     assert "BOUND    Node.compute_data_type: constant\n" in text
-    assert "EXCLUDED ToyMode.UNSET: not an operation\n" in text
+    assert "EXCLUDED ToyMode.UNSET: not_applicable: not an operation\n" in text
     assert "SKIPPED  TensorAttributes.uid\n" in text
     assert "SKIPPED  Graph.name\n" in text
     assert (
+        "EXCLUSIONS op=toy not_applicable=2 reference_unsupported=0 "
+        "blocked_by_framework=0\n"
         "SUMMARY op=toy fields: bound=8 excluded=0 default=3 gaps=0 skipped=3; "
         "enum values: bound=4 excluded=2 gaps=0; errors=0"
     ) in text
@@ -172,7 +174,9 @@ def test_new_enum_value_is_a_gap_until_excluded(tmp_path):
     assert "GAP      ToyMode.SUB: no binding or template value gives it" in text
     model = MODEL.replace(
         "schema_exclusions:\n",
-        'schema_exclusions:\n  - {field: ToyMode.SUB, reason: "not in the model"}\n',
+        "schema_exclusions:\n"
+        "  - {field: ToyMode.SUB, category: not_applicable, "
+        'reason: "not in the model"}\n',
     )
     rc, text = run(make_tree(tmp_path, model=model, toy_fbs=fbs))
     assert rc == 0, text
@@ -234,7 +238,9 @@ def test_hook_enum_values_come_from_upper_case_literals(tmp_path):
 def test_bound_and_excluded_value_prints_a_note(tmp_path):
     model = MODEL.replace(
         "schema_exclusions:\n",
-        'schema_exclusions:\n  - {field: ToyMode.MUL, reason: "partly modelled"}\n',
+        "schema_exclusions:\n"
+        "  - {field: ToyMode.MUL, category: blocked_by_framework, "
+        'needs: "a fill", reason: "partly modelled"}\n',
     )
     rc, text = run(make_tree(tmp_path, model=model))
     assert rc == 0, text
@@ -245,13 +251,72 @@ def test_bad_exclusions_are_errors(tmp_path):
     model = MODEL.replace(
         "schema_exclusions:\n",
         "schema_exclusions:\n"
-        '  - {field: ToyAttributes.gone, reason: "removed"}\n'
+        '  - {field: ToyAttributes.gone, category: not_applicable, reason: "removed"}\n'
         "  - {field: ToyMode.MUL}\n",
     )
     rc, text = run(make_tree(tmp_path, model=model))
     assert rc == 1
     assert "schema_exclusions names 'ToyAttributes.gone'" in text
     assert "needs a field and a reason" in text
+
+
+def test_exclusion_categories_are_counted(tmp_path):
+    model = MODEL.replace(
+        "schema_exclusions:\n",
+        "schema_exclusions:\n"
+        "  - {field: ToyAttributes.scale, category: blocked_by_framework, "
+        'needs: "a scale axis", reason: "always unset"}\n'
+        "  - {field: TensorAttributes.alignment, category: reference_unsupported, "
+        'reference: [gpu, cpu], reason: "no reference reads it"}\n',
+    )
+    rc, text = run(make_tree(tmp_path, model=model), details=True)
+    assert rc == 0, text
+    assert (
+        "EXCLUSIONS op=toy not_applicable=2 reference_unsupported=1 "
+        "blocked_by_framework=1\n"
+    ) in text
+    assert (
+        "EXCLUDED ToyAttributes.scale: blocked_by_framework (needs a scale axis): "
+        "always unset\n"
+    ) in text
+    assert (
+        "EXCLUDED TensorAttributes.alignment: reference_unsupported (gpu, cpu): "
+        "no reference reads it\n"
+    ) in text
+
+
+@pytest.mark.parametrize(
+    "entry, error",
+    [
+        ('{field: ToyMode.UNSET, reason: "r"}', "category must be one of"),
+        (
+            '{field: ToyMode.UNSET, category: unsupported, reason: "r"}',
+            "got 'unsupported'",
+        ),
+        (
+            '{field: ToyMode.UNSET, category: reference_unsupported, reason: "r"}',
+            "needs a non-empty reference list",
+        ),
+        (
+            "{field: ToyMode.UNSET, category: reference_unsupported, "
+            'reference: [npu], reason: "r"}',
+            "reference must list gpu or cpu",
+        ),
+        (
+            '{field: ToyMode.UNSET, category: blocked_by_framework, reason: "r"}',
+            "blocked_by_framework needs a 'needs' text",
+        ),
+    ],
+)
+def test_bad_exclusion_categories_are_errors(tmp_path, entry, error):
+    model = MODEL.replace(
+        '  - {field: ToyMode.UNSET, category: not_applicable, reason: "not an operation"}\n',
+        f"  - {entry}\n",
+    )
+    rc, text = run(make_tree(tmp_path, model=model))
+    assert rc == 1
+    assert "ERROR    schema_exclusions entry 'ToyMode.UNSET': " in text
+    assert error in text
 
 
 def test_dead_value_does_not_cover_an_enum_value(tmp_path):

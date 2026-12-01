@@ -571,27 +571,28 @@ bindings:
   ragged_multiplier_o: ragged_mult_o
 
 schema_exclusions:
-  - {field: SdpaAttributes.block_mask_tensor_uid, reason: "block masks need a bit-pattern hook; not in the model yet"}
-  - {field: SdpaAttributes.cu_seq_len_q_tensor_uid, reason: "neither reference supports cumulative sequence lengths"}
-  - {field: SdpaAttributes.cu_seq_len_kv_tensor_uid, reason: "neither reference supports cumulative sequence lengths"}
-  - {field: SdpaAttributes.descale_s_tensor_uid, reason: "FP8 softmax scaling is not in the model yet"}
-  - {field: SdpaAttributes.scale_s_tensor_uid, reason: "FP8 softmax scaling is not in the model yet"}
-  - {field: SdpaAttributes.scale_o_tensor_uid, reason: "FP8 output scaling is not in the model yet"}
-  - {field: SdpaAttributes.amax_s_tensor_uid, reason: "FP8 amax outputs are not in the model yet"}
-  - {field: SdpaAttributes.amax_o_tensor_uid, reason: "FP8 amax outputs are not in the model yet"}
-  - {field: SdpaAttributes.causal_mask, reason: "deprecated; the model sets causal masks through the diagonal band"}
-  - {field: SdpaAttributes.causal_mask_bottom_right, reason: "deprecated; the model sets causal masks through the diagonal band"}
-  - {field: SdpaAttributes.mma_core_mode, reason: "the matmul input precision stays native"}
-  - {field: TensorAttributes.alignment, reason: "every tensor has the default alignment of 16 bytes"}
-  - {field: DataType.DOUBLE, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.UINT8, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.INT8, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.FP8_E8M0, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.FP4_E2M1, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.FP6_E2M3, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.FP6_E3M2, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.INT4, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
-  - {field: DataType.BOOLEAN, reason: "the model holds fp32, fp16, bf16, FP8, int32 and int64 tensors only"}
+  - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
+  - {field: SdpaAttributes.cu_seq_len_q_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference supports cumulative sequence lengths"}
+  - {field: SdpaAttributes.cu_seq_len_kv_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference supports cumulative sequence lengths"}
+  - {field: SdpaAttributes.descale_s_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT scale tensors, created with FP8 inputs", reason: "FP8 softmax scaling is not in the model yet"}
+  - {field: SdpaAttributes.scale_s_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT scale tensors, created with FP8 inputs", reason: "FP8 softmax scaling is not in the model yet"}
+  - {field: SdpaAttributes.scale_o_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT scale tensors, created with FP8 inputs", reason: "FP8 output scaling is not in the model yet"}
+  - {field: SdpaAttributes.amax_s_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT amax outputs compared with a tolerance", reason: "FP8 amax outputs are not in the model yet"}
+  - {field: SdpaAttributes.amax_o_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT amax outputs compared with a tolerance", reason: "FP8 amax outputs are not in the model yet"}
+  - {field: SdpaAttributes.causal_mask, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
+  - {field: SdpaAttributes.causal_mask_bottom_right, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
+  - {field: SdpaAttributes.mma_core_mode, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference reads it; both compute at native precision"}
+  - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
+  - {field: DataType.UNSET, category: not_applicable, reason: "not a tensor data type; mma_core_mode writes it to mean no override"}
+  - {field: DataType.DOUBLE, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.UINT8, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "the block-mask type; block masks are not in the model yet"}
+  - {field: DataType.INT8, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP8_E8M0, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP4_E2M1, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP6_E2M3, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.FP6_E3M2, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.INT4, category: not_applicable, reason: "not an SDPA data type"}
+  - {field: DataType.BOOLEAN, category: not_applicable, reason: "SDPA masks are additive float biases"}
 
 tiers:
   quick: 1081
