@@ -18,6 +18,7 @@
 
 #include "OperationsDir.hpp"
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <filesystem>
 #include <fstream>
@@ -38,8 +39,9 @@ int64_t at(const ProblemPoint& point, const std::string& name)
 
 /// Whether a convolution looks like one a network contains.
 ///
-/// Square or common-aspect image, channels aligned to 8 (or a 3-channel input), a common
-/// filter size, and padding no larger than "same".
+/// Square or common-aspect image (or a 1-D sequence: the 2-D convolution one row high),
+/// channels aligned to 8 (or a mono or 3-channel input), a filter size real networks use,
+/// square or one side of a factorised 1xn/nx1, and padding no larger than "same".
 bool looksLikeALayer(const ProblemPoint& point)
 {
     const auto n = at(point, "N");
@@ -58,21 +60,27 @@ bool looksLikeALayer(const ProblemPoint& point)
         return false;
     }
 
+    // Speech and audio (Conformer, wav2vec 2.0, Whisper): any length, no height.
+    const bool sequence = h == 1 && r == 1 && pad == 0;
     const auto aspect = static_cast<double>(w) / static_cast<double>(h);
-    const bool plausibleShape
-        = aspect == 1.0 || std::abs(aspect - 4.0 / 3.0) < 0.02 || std::abs(aspect - 2.0) < 0.02;
+    const bool plausibleShape = sequence || aspect == 1.0 || std::abs(aspect - 4.0 / 3.0) < 0.02
+                                || std::abs(aspect - 2.0) < 0.02;
 
-    const bool plausibleChannels = (c == 3 || c % 8 == 0) && k % 8 == 0;
+    const bool plausibleChannels = (c == 1 || c == 3 || c % 8 == 0) && k % 8 == 0;
 
-    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem.
-    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 11, 16};
-    const bool plausibleFilter = filters.count(r) == 1 && r == s;
+    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem. 10 is
+    // wav2vec 2.0's waveform stem, 14 and 16 the patch projections, 31 RepLKNet's depthwise and
+    // the Conformer's.
+    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 10, 11, 14, 16, 31};
+    // Square, or one side of a factorised filter (Inception-v3's 1x7 and 7x1).
+    const bool plausibleFilter
+        = filters.count(r) == 1 && filters.count(s) == 1 && (r == s || r == 1 || s == 1);
 
     // Real networks pad anywhere from 0 to "same" (AlexNet's 11x11 uses pad 2), never beyond
     // what the filter reaches.
     const bool plausiblePadding = pad >= 0 && pad <= (dilation * (r - 1)) / 2;
 
-    const std::set<int64_t> strides{1, 2, 4, 16};
+    const std::set<int64_t> strides{1, 2, 4, 14, 16};
 
     return plausibleShape && plausibleChannels && plausibleFilter && plausiblePadding
            && strides.count(stride) == 1;
@@ -361,6 +369,128 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
             << " archetypes and drew from none of them";
         EXPECT_GT(composition.fromNeighbourhood, 0)
             << parsed.metadata->operation << " never perturbed an anchor";
+    }
+}
+
+namespace
+{
+
+/// One spatial axis of a convolution: its filter extent, stride, dilation and padding.
+struct ConvAxis
+{
+    const char* filter;
+    const char* stride;
+    const char* dilation;
+    const char* pad;
+};
+
+constexpr std::array<ConvAxis, 3> CONV_AXES{{{"R", "stride_h", "dilation_h", "pad_h"},
+                                             {"S", "stride_w", "dilation_w", "pad_w"},
+                                             {"T", "stride_d", "dilation_d", "pad_d"}}};
+
+/// The first axis of @p point outside the shipped convolution bounds, or empty: a filter up to
+/// 11, stride and dilation up to 8, padding up to the dilated extent less one, and a stride up
+/// to the dilated extent unless the filter is one tap wide.
+std::string outsideTheBounds(const ProblemPoint& point)
+{
+    for(const auto& axis : CONV_AXES)
+    {
+        const auto filter = at(point, axis.filter);
+        const auto stride = at(point, axis.stride);
+        const auto dilation = at(point, axis.dilation);
+        const auto pad = at(point, axis.pad);
+        const auto reach = dilation * (filter - 1);
+        if(filter < 1 || filter > 11 || stride < 1 || stride > 8 || dilation < 1 || dilation > 8
+           || pad < 0 || pad > reach || (filter > 1 && stride > reach + 1))
+        {
+            return axis.filter;
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+TEST(TestCorpusRealism, ExplorationStaysInsideTheConvolutionBounds)
+{
+    // Unbounded, exploration drew filters a thousand wide with padding to match (4x21x1403,
+    // padded 650), which implicit GEMM accepts as the catch-all engine and then runs for
+    // minutes: the pilot's "hung" kernels. Anchored draws may pass the bounds (RepLKNet's 31x31
+    // is a real layer); exploration may not.
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        ExplorationRequest request;
+        request.pointsPerCombination = 40;
+        request.seed = 17;
+        const auto corpus
+            = exploreProblemSpace(test::shippedOperation(operation), request, ACCEPT_EVERYTHING);
+
+        int64_t explored = 0;
+        int64_t outside = 0;
+        std::string first;
+        for(const auto& combination : corpus.combinations)
+        {
+            const auto anchored
+                = static_cast<size_t>(combination.fromArchetypes + combination.fromNeighbourhood);
+            for(size_t i = anchored; i < combination.problems.size(); ++i)
+            {
+                ++explored;
+                const auto axis = outsideTheBounds(combination.problems[i]);
+                if(!axis.empty())
+                {
+                    ++outside;
+                    if(first.empty())
+                    {
+                        first = axis + ": " + detail::describe(combination.problems[i]);
+                    }
+                }
+            }
+        }
+        EXPECT_GT(explored, 0) << operation << " explored nothing";
+        EXPECT_EQ(outside, 0) << operation << ": " << outside << " of " << explored
+                              << " explored problems outside the bounds, first on " << first;
+    }
+}
+
+TEST(TestCorpusRealism, EveryConvolutionArchetypeSatisfiesTheDeclaredConstraints)
+{
+    // The archetypes are real layers, so a constraint that refuses one is the constraint's
+    // error: the plausibility bounds on padding and stride must leave every one admissible at
+    // its own rank.
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        ASSERT_FALSE(metadata.archetypes.empty()) << operation;
+        for(const auto& archetype : metadata.archetypes)
+        {
+            bool admittedAtSomeRank = false;
+            std::string refused;
+            for(const std::string spatial : {"2d", "3d"})
+            {
+                const auto categorical
+                    = test::withDefaultCategoricals(metadata, ProblemPoint{{"spatial", spatial}});
+                std::mt19937_64 rng(5);
+                bool every = true;
+                for(int draw = 0; draw < 64 && every; ++draw)
+                {
+                    const auto point
+                        = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                    if(!point.has_value() || !detail::satisfiesConstraints(metadata, *point))
+                    {
+                        every = false;
+                        if(point.has_value() && refused.empty())
+                        {
+                            refused = detail::describe(*point);
+                        }
+                    }
+                }
+                admittedAtSomeRank = admittedAtSomeRank || every;
+            }
+            EXPECT_TRUE(admittedAtSomeRank)
+                << operation << " " << archetype.name << " is refused, e.g. " << refused;
+        }
     }
 }
 

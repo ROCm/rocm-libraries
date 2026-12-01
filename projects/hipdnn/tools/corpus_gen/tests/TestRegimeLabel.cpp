@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <hipdnn_corpus_gen/OperationMetadata.hpp>
+#include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_corpus_gen/RegimeFocus.hpp>
 #include <hipdnn_corpus_gen/RegimeLabel.hpp>
 
@@ -566,6 +567,37 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(focus->ties.at("groups"), "C");
     ASSERT_EQ(focus->categoricalPins.count("spatial"), 1U);
     EXPECT_EQ(focus->categoricalPins.at("spatial"), ParameterValue(std::string("3d")));
+}
+
+TEST(TestRegimeFocus, EveryConvolutionProblemCarriesALabelItsDeclarationSpells)
+{
+    // The conv pilot's coverage read one regime named "" with 0 graphs below its floor of 100,
+    // and its per-regime metrics were empty: its corpora carried no label. The label each
+    // problem is filed under (manifest.csv's `regime`, which uhd_gen joins onto every collected
+    // row) must be one of the declared ones, across anchored and explored problems alike, or a
+    // floor asks for a population no row is filed under.
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        const auto declared = declaredRegimeLabels(metadata);
+        const std::set<std::string> spelled(declared.begin(), declared.end());
+        ExplorationRequest request;
+        request.pointsPerCombination = 20;
+        request.seed = 23;
+
+        std::set<std::string> filed;
+        for(const auto& point :
+            exploreProblemSpace(metadata, request, SERVES_EVERYTHING).problems())
+        {
+            const auto label = regimeLabel(metadata, point);
+            EXPECT_EQ(spelled.count(label), 1U)
+                << operation << " filed " << detail::describe(point) << " under '" << label << "'";
+            filed.insert(label);
+        }
+        // Kernel shape, grouping and rank all vary across a convolution corpus.
+        EXPECT_GE(filed.size(), 6U) << operation;
+    }
 }
 
 TEST(TestRegimeFocus, AFloorIsAskedOfEveryRegimeNoQuotaNames)
