@@ -143,22 +143,25 @@ PARITY_CASES = [
         tuning=WIDE_A,
         mnk=(256, 11008, 2048 * 128),
     ),
-    # E of 32768 x 33024: past 2^31 bytes in bf16, under it in fp8.
-    _row("e_bf16", T256X256, "wide_d", tuning=NO_CLUSTER, mnk=(32768, 33024, 2048)),
+    # E's offsets are in elements: 32768 x 33024 bf16 (past 2^31 bytes) runs, 46592 x 46592 (past
+    # 2^31 elements) needs WideD in any E type, exactly 2^31 elements runs.
+    _row("e_bf16", T256X256, "ok", tuning=NO_CLUSTER, mnk=(32768, 33024, 2048)),
+    _row("e_2e31", T256X256, "ok", tuning=NO_CLUSTER, mnk=(32768, 65536, 2048)),
+    _row("e_46592", T256X256, "wide_d", tuning=NO_CLUSTER, mnk=(46592, 46592, 2048)),
     _row(
-        "e_fp8",
+        "e_46592_fp8",
         T256X256,
-        "ok",
+        "wide_d",
         out="fp8e4m3",
         tuning=NO_CLUSTER,
-        mnk=(32768, 33024, 2048),
+        mnk=(46592, 46592, 2048),
     ),
     _row(
-        "e_bf16_wide_d",
+        "e_46592_wide_d",
         T256X256,
         "ok",
         tuning={**NO_CLUSTER, "wide_d": True},
-        mnk=(32768, 33024, 2048),
+        mnk=(46592, 46592, 2048),
     ),
     # 48 GiB of A on a WideA instance: its scales pass 2^31 bytes.
     _row(

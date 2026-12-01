@@ -130,7 +130,8 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_ring_reason_message(MxTdmRingRe
  * same permutation of K on A and B, so only the scales' 32-value groups 1 and 2 swap
  * (GetScaleSwapSelector).
  *
- * The Problem's traits: WideA, WideB and WideD take 64-bit offsets for operands past 2^31 bytes.
+ * The Problem's traits: WideA and WideB take 64-bit offsets for A and B past 2^31 bytes, WideD for
+ * E past 2^31 elements (MxTdmStoreEpilogue stores E at 32-bit element offsets).
  * TailSteps is a flag here (comp_tdm_scheduled counts a tail's K steps): 1 runs any K that is a
  * multiple of 16, the last period zero-filled past K (the TDM fills the bytes and scale steps past
  * the end with zeros), 0 only whole periods. EdgeM and EdgeN are not supported.

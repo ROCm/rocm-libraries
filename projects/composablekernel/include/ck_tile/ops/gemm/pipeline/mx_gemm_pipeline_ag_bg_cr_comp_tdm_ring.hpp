@@ -207,8 +207,9 @@ struct MxGemmPipelineAgBgCrCompTDMRing
         return name;
     }
 
-    /// nullptr if this instance runs an M x N x K problem, else why not. Byte offsets of A, B and
-    /// E are 32-bit unless Traits widen them (WideA, WideB, WideD); the scales' always are.
+    /// nullptr if this instance runs an M x N x K problem, else why not. The byte offsets of A and
+    /// B and the element offsets of E are 32-bit unless Traits widen them (WideA, WideB, WideD);
+    /// the scales' byte offsets always are.
     CK_TILE_HOST static const char* GetUnsupportedReason(index_t M, index_t N, index_t K)
     {
         using R                    = MxTdmRingReason;
@@ -231,8 +232,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
             reason = R::WideA;
         else if(!Traits::kWideB && long_index_t{N} * k_bytes > (1ll << 31))
             reason = R::WideB;
-        else if(!Traits::kWideD &&
-                long_index_t{M} * N * static_cast<long_index_t>(sizeof(ODataType)) > (1ll << 31))
+        else if(!Traits::kWideD && long_index_t{M} * N > (1ll << 31))
             reason = R::WideD;
         else if(long_index_t{M > N ? M : N} * k_steps * 4 > (1ll << 31))
             reason = R::ScaleSpan;

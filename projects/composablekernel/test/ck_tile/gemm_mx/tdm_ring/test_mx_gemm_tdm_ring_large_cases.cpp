@@ -1,9 +1,10 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// comp_tdm_ring with operands past 2^31 bytes (the wide A, B and E address paths), checked bit for
-// bit on sampled rows (the first and last tile of rows and random ones) or, for B, on its first and
-// last N tiles. Needs a gfx1250 device with about 5 GB free.
+// comp_tdm_ring with operands past 2^31 bytes (the wide A and B address paths, E's 32-bit element
+// offsets) and E past 2^31 elements (the wide E path), checked bit for bit on sampled rows (the
+// first and last tile of rows and random ones) or, for B, on its first and last N tiles. Needs a
+// gfx1250 device with about 5 GB free.
 
 #include "test_mx_gemm_tdm_ring_util.hpp"
 
@@ -90,10 +91,17 @@ TEST(MxGemmTdmRingLargeCases, WideB)
     }
 }
 
-// E past 2^31 bytes: 32768 x 33280 bf16 (2.03 GiB), with a K tail, on a 2x2 cluster.
+// E past 2^31 bytes, under 2^31 elements: 32768 x 33280 bf16 (2.03 GiB), with a K tail, on a 2x2
+// cluster, without WideD.
+TEST(MxGemmTdmRingLargeCases, EPast2e31BytesKTail)
+{
+    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true>>>(32768, 33280, 2048 + 48);
+}
+
+// E past 2^31 elements: 46592 x 46592 bf16 (4.04 GiB), with a K tail, on a 2x2 cluster.
 TEST(MxGemmTdmRingLargeCases, WideDKTail)
 {
-    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true, false, true>>>(32768, 33280, 2048 + 48);
+    check_sampled<Ring<bf16_t, 2, 2, 4, RingTraits<true, false, true>>>(46592, 46592, 2048 + 48);
 }
 
 } // namespace

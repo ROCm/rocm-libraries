@@ -101,11 +101,13 @@ TEST(MxGemmTdmRingHost, Rejects)
     EXPECT_EQ((why<P>(11008, 256, 2048 * 127)), "");
     EXPECT_EQ((why<P>(11008, 256, 2048 * 128)), message(R::WideA));
     EXPECT_EQ((why<P>(256, 11008, 2048 * 128)), message(R::WideB));
-    // E: 32768 x 33024 bf16 is past 2^31 bytes, with A and B under it; exactly 2^31 bytes runs
-    // (its last byte's offset, 2^31 - 1, is 32-bit).
-    EXPECT_EQ((why<P>(32768, 33024, 2048)), message(R::WideD));
-    EXPECT_EQ((why<P>(32768, 32768, 2048)), "");
-    EXPECT_EQ((why<RingPipeline<fp8_t, 1, 1>>(32768, 33024, 2048)), "");
+    // E's offsets are in elements: 32768 x 33024 bf16, past 2^31 bytes, runs; 46592 x 46592 is
+    // past 2^31 elements, in any E type; exactly 2^31 elements runs (the last one's offset,
+    // 2^31 - 1, is 32-bit).
+    EXPECT_EQ((why<P>(32768, 33024, 2048)), "");
+    EXPECT_EQ((why<P>(46592, 46592, 2048)), message(R::WideD));
+    EXPECT_EQ((why<RingPipeline<fp8_t, 1, 1>>(46592, 46592, 2048)), message(R::WideD));
+    EXPECT_EQ((why<P>(32768, 65536, 2048)), "");
 }
 
 template <typename A,
@@ -202,7 +204,7 @@ TEST(MxGemmTdmRingHost, PolicyRules)
 }
 
 // The traits lift rules: a K tail instance takes any K that is a multiple of 16, wide instances
-// operands past 2^31 bytes (the scales' offsets stay 32-bit).
+// A and B past 2^31 bytes and E past 2^31 elements (the scales' offsets stay 32-bit).
 TEST(MxGemmTdmRingHost, TraitsRun)
 {
     using Tail = RingPipeline<bf16_t, 1, 1, 4, RingTraits<true>>;
@@ -214,7 +216,7 @@ TEST(MxGemmTdmRingHost, TraitsRun)
     EXPECT_EQ((why<WideA>(11008, 256, 2048 * 128)), "");
     EXPECT_EQ((why<WideA>(256, 11008, 2048 * 128)), message(R::WideB));
     using WideD = RingPipeline<bf16_t, 1, 1, 4, RingTraits<false, false, true>>;
-    EXPECT_EQ((why<WideD>(32768, 33024, 2048)), "");
+    EXPECT_EQ((why<WideD>(46592, 46592, 2048)), "");
     // 12 GiB of A (scales 512 MiB) runs; past 48 GiB of A its scales pass 2^31 bytes.
     EXPECT_EQ((why<WideA>(65536, 256, 2048 * 64 * 2)), "");
     EXPECT_EQ((why<WideA>(262144, 256, 2048 * 140)), message(R::ScaleSpan));

@@ -53,8 +53,6 @@ GL2_DISTANCE_MAX = 8
 #: The A and B types the ring runs; "fp6" is pk_fp6x16_t.
 MX_DTYPES = ("fp6",)
 OUT_DTYPES = ("fp8e4m3", "fp16", "bf16")
-#: Bytes of an E element.
-OUT_BYTES = {"fp8e4m3": 1, "fp16": 2, "bf16": 2}
 
 #: The tuning knobs and their defaults: the cluster (x N tiles by y M tiles) and the policy's
 #: Gl2PrefetchDistance.
@@ -65,7 +63,8 @@ TUNING_DEFAULTS: Dict[str, object] = {
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmScheduledGemmTraits, one key per
 #: trait the ring takes): tail_steps 1 runs any K that is a multiple of 16, 0 only K a multiple of
-#: 2048; wide_a, wide_b and wide_d take 64-bit offsets for A, B and E past 2^31 bytes.
+#: 2048; wide_a and wide_b take 64-bit offsets for A and B past 2^31 bytes, wide_d for E past
+#: 2^31 elements.
 SHAPE_DEFAULTS: Dict[str, object] = {
     "tail_steps": 0,
     "wide_a": False,
@@ -240,8 +239,9 @@ class MxTdmRingSpec:
 
     def shape_reason(self) -> str:
         """ "ok" if the instance runs the M x N x K problem, else the code of the first rule of
-        the pipeline's GetUnsupportedReason it breaks: byte offsets of A, B and E are 32-bit
-        unless the traits widen them; the scales' always are."""
+        the pipeline's GetUnsupportedReason it breaks: the byte offsets of A and B and the
+        element offsets of E are 32-bit unless the traits widen them; the scales' byte offsets
+        always are."""
         M, N, K = self.M, self.N, self.K
         if M <= 0 or N <= 0 or K <= 0:
             return "shape"
@@ -261,7 +261,7 @@ class MxTdmRingSpec:
             return "wide_a"
         if not self.wide_b and N * k_bytes > I32_SPAN:
             return "wide_b"
-        if not self.wide_d and M * N * OUT_BYTES[self.out_dtype] > I32_SPAN:
+        if not self.wide_d and M * N > I32_SPAN:
             return "wide_d"
         if max(M, N) * _ceil_div(K, ATOM_K) * 4 > I32_SPAN:
             return "scale_span"

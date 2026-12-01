@@ -148,7 +148,8 @@ class TestRules(unittest.TestCase):
             (c1, (11008, 256, 2048 * 127), "ok"),
             (c1, (11008, 256, 2048 * 128), "wide_a"),
             (c1, (256, 11008, 2048 * 128), "wide_b"),
-            (c1, (32768, 33024, 2048), "wide_d"),
+            (c1, (32768, 33024, 2048), "ok"),
+            (c1, (46592, 46592, 2048), "wide_d"),
             ({**c1, "wide_a": True}, (262144, 256, 2048 * 140), "scale_span"),
         ):
             with self.subTest(tuning=tuning, mnk=mnk):
@@ -159,16 +160,18 @@ class TestRules(unittest.TestCase):
         for tuning, mnk in (
             ({**c1, "wide_a": True}, (11008, 256, 2048 * 128)),
             ({**c1, "wide_b": True}, (256, 11008, 2048 * 128)),
-            ({**c1, "wide_d": True}, (32768, 33024, 2048)),
+            ({**c1, "wide_d": True}, (46592, 46592, 2048)),
             ({**c1, "wide": True}, (65536, 256, 2048 * 128)),
             ({**c1, "tail_steps": 1}, (256, 256, 4096)),
         ):
             with self.subTest(tuning=tuning, mnk=mnk):
                 self.assertEqual(_spec(tuning=tuning, mnk=mnk).validate(), "ok")
-        # E bytes: fp8 is one byte, so its E reaches 2^31 bytes at twice the elements.
+        # E's offsets are in elements, whatever its type: exactly 2^31 of them run.
         self.assertEqual(
-            _spec(tuning=c1, out="fp8e4m3", mnk=(32768, 33024, 2048)).validate(), "ok"
+            _spec(tuning=c1, out="fp8e4m3", mnk=(46592, 46592, 2048)).validate(),
+            "wide_d",
         )
+        self.assertEqual(_spec(tuning=c1, mnk=(32768, 65536, 2048)).validate(), "ok")
         # A wide instance takes only the operands it widens.
         self.assertEqual(
             _spec(

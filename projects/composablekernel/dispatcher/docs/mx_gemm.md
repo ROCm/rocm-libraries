@@ -282,14 +282,14 @@ An instance has 2 x 2 x 1 warps and the 16 x 16 x 128 warp tile; `tile_m` and `t
 | `cluster_dim` | `[4, 4]` | x, y >= 1, x * y <= 16 | Workgroup cluster (x N tiles, y M tiles); the tile grid must divide by it |
 | `gl2_prefetch_distance` | `4` | 0 to 8 | Lines of GL2 prefetch ahead of each refill; `0` turns it off |
 | `tail_steps` | `0` | 0, 1 | `1`: any K that is a multiple of 16 (the last period zero-filled past K); `0`: K a multiple of 2048 |
-| `wide_a`, `wide_b`, `wide_d` | `false` | `true`, `false` | 64-bit offsets for A, B or E past 2^31 bytes |
+| `wide_a`, `wide_b`, `wide_d` | `false` | `true`, `false` | 64-bit offsets for A or B past 2^31 bytes, or E past 2^31 elements |
 
 `wide` sets `wide_a`, `wide_b` and `wide_d`; a trait's own key, if given, wins. There are
 no edge keys: M must be a multiple of `tile_m` and N of `tile_n`. The kernel checks every
 problem (`GetUnsupportedReason`), in this order: M, N and K positive; M a multiple of
 `tile_m`; N a multiple of `tile_n`; K a multiple of 16 with `tail_steps` 1, else of 2048;
-the cluster dividing the grid of N and M tiles; A, B and E under 2^31 bytes unless their
-`wide_*` trait is on; the K-major scales of A and B under 2^31 bytes.
+the cluster dividing the grid of N and M tiles; A and B under 2^31 bytes and E under 2^31
+elements unless their `wide_*` trait is on; the K-major scales of A and B under 2^31 bytes.
 `mx_gemm/mx_tdm_ring.py` holds the same rules, and
 `test/ck_tile/gemm_mx/tdm_ring/parity_cases.py` the cases both must agree on.
 
