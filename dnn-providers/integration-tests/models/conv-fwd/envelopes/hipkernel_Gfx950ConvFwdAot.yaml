@@ -1,0 +1,16 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The conv_fwd cases that hipkernel:Gfx950ConvFwdAot claims to accept on gfx950, in allow-list
+# form. The engine has no envelope on another GPU. The engine source is
+# dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/
+# Gfx950ConvFwdNative.cpp.
+engine: hipkernel:Gfx950ConvFwdAot
+gpus: [gfx950]
+rules:
+  - id: ENV-AOT-SHAPE
+    reason: "the packaged instances are 2D packed NHWC with symmetric padding"
+    only: {spatial_rank: [s2], layout: [channels_last], padding: [none, same]}
+  - id: ENV-AOT-DTYPES
+    reason: "the packaged instances are fp16 and bf16 with the output type of the input"
+    only: {dtype_in: [fp16, bf16], dtype_out: [fp16, bf16]}

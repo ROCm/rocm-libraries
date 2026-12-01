@@ -1,0 +1,19 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The pointwise cases that hipkernel:StandalonePointwise claims to accept, in allow-list form:
+# a value that a rule does not list is outside, including a value added to the model later.
+# The engine source is dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/
+# packs/StandalonePointwiseNative.cpp and its kernel StandalonePointwiseContract.hpp.
+engine: hipkernel:StandalonePointwise
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-SPW-MODES
+    reason: "the modes that the packaged StandalonePointwise kernels serve"
+    only: {mode: [add, sub, mul, max_op, min_op, relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, relu_bwd, sigmoid_bwd, tanh_bwd]}
+  - id: ENV-SPW-COMPUTE
+    reason: "the kernels compute in float"
+    only: {compute_dtype: [float]}
+  - id: ENV-SPW-PARAMS
+    reason: "the kernels take no relu clip, relu slope or swish beta parameter"
+    only: {relu_params: [unset], swish_beta: [unset]}
