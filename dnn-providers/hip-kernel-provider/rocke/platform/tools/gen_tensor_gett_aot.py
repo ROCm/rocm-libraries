@@ -18,6 +18,9 @@ route runs no GEMM body (the ring-body fallback) are left out and reported.
 
 Set ``ROCKE_LLVM_FLAVOR`` when no COMGR is loadable (no IR is lowered; the dispatcher only needs
 the flavor name).
+
+The table is DVC-tracked: after ``--add`` or ``--refresh``, record the new version with ``dvc add``
+on the file (from the repository root) and ``dvc push``, and commit the updated ``.dvc`` pointer.
 """
 
 import argparse

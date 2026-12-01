@@ -1,0 +1,3 @@
+# DVC-tracked data: git carries <file>.dvc, and `dvc pull` fetches the file beside it.
+/skinny_table.json
+/skinny_native_table.json

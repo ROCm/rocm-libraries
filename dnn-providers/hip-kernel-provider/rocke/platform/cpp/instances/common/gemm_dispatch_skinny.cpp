@@ -3,7 +3,8 @@
  *
  * C++ GEMM dispatcher (rocke/gemm_dispatch.h): the gemm_skinny body -- the spec rules of
  * instances/common/gemm_skinny.py (is_valid_spec, skinny_launch_error, the LDS plan), the
- * configuration tables (dispatch/gemm/skinny_table.py, skinny_native_table.py), the region,
+ * configuration tables (dispatch/gemm/skinny_table.json, skinny_native_table.json, which
+ * the build turns into gemm_dispatch_skinny_tables.inc), the region,
  * plans and candidates of dispatch/gemm/skinny.py and the learned configuration choice of
  * dispatch/gemm/skinny_select.py.
  */

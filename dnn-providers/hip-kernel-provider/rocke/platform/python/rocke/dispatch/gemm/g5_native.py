@@ -36,6 +36,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ...assets import require_dvc_data
 from . import g5_plan as _gp
 
 G5N_ON = True
@@ -103,8 +104,10 @@ def active(req: Any) -> bool:
 def load_model(arch: str):
     p = MODEL_DIR / f"g5_native_{arch}.model.txt"
     m = MODEL_DIR / f"g5_native_{arch}.meta.json"
-    if not p.exists() or not m.exists():
+    # The sidecar (in git) says a model ships; the tree file is DVC-tracked.
+    if not m.exists():
         return None
+    require_dvc_data(p)
     from .selector import TreeEnsemble
 
     meta = json.loads(m.read_text())

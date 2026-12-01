@@ -1,0 +1,5 @@
+outs:
+- md5: 82cbff6ffa63b5485d4b9c8c70cadfe6
+  size: 1530517
+  hash: md5
+  path: skinny_native_table.json

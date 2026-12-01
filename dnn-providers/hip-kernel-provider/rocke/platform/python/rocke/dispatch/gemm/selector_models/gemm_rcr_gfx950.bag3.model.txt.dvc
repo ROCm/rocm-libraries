@@ -1,0 +1,5 @@
+outs:
+- md5: 199324541f0bcaec682367b1f49b9782
+  size: 524107
+  hash: md5
+  path: gemm_rcr_gfx950.bag3.model.txt

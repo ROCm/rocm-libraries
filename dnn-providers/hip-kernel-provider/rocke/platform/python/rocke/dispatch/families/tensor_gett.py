@@ -1095,9 +1095,11 @@ def _read_table(fname: str) -> dict:
     import json
     from pathlib import Path
 
-    path = Path(__file__).with_name(fname)
-    if not path.exists():
-        return {}
+    from ...assets import require_dvc_data
+
+    # DVC-tracked: an absent table is a checkout without `dvc pull`, not an
+    # empty one, which would silently change every tuned route.
+    path = require_dvc_data(Path(__file__).with_name(fname))
     return json.loads(path.read_text(encoding="utf-8")).get("entries", {})
 
 

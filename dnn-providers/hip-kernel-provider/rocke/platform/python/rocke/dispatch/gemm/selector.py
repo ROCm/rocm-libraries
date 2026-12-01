@@ -47,6 +47,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from ...assets import require_dvc_data
+
 FEATURE_VERSION = "r2c-v2"
 # Feature versions this code computes. "g4-v1" models (UniversalGemm specs only)
 # load unchanged: every v1 feature keeps its definition, and a v1 model never
@@ -997,8 +999,10 @@ def _load_model_cached(
     stem, version = MODEL_KINDS[kind]
     base = Path(model_dir) / f"{stem}_{arch}"
     txt, meta = base.with_suffix(".model.txt"), base.with_suffix(".meta.json")
-    if not (txt.is_file() and meta.is_file()):
+    # The sidecar (in git) says a model ships; the tree file is DVC-tracked.
+    if not meta.is_file():
         return None
+    require_dvc_data(txt)
     m = json.loads(meta.read_text())
     ok_version = (
         m.get("feature_version") in SUPPORTED_FEATURE_VERSIONS

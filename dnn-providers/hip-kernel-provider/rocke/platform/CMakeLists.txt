@@ -274,11 +274,16 @@ target_include_directories(rocke_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/rocke_dvc_data.cmake")
 # The tuned GETT route table (python/rocke/dispatch/families/tensor_gett_tuned.json)
 # compiled into the engine: rocke_tensor_gett_tuned_json() (instance_tensor_gett.h)
-# serves C++ consumers (hipTensor's pack builder) without the Python tree.
-set(_ROCKE_TG_JSON
-    "${CMAKE_CURRENT_SOURCE_DIR}/python/rocke/dispatch/families/tensor_gett_tuned.json")
+# serves C++ consumers (hipTensor's pack builder) without the Python tree. It and
+# the two route tables below are DVC-tracked.
+set(_ROCKE_FAMILIES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/python/rocke/dispatch/families")
+rocke_require_dvc_data("${_ROCKE_FAMILIES_DIR}/tensor_gett_tuned.json"
+                       "${_ROCKE_FAMILIES_DIR}/tensor_gett_aot.json"
+                       "${_ROCKE_FAMILIES_DIR}/hiptensor_rreduce.json")
+set(_ROCKE_TG_JSON "${_ROCKE_FAMILIES_DIR}/tensor_gett_tuned.json")
 set(_ROCKE_TG_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/tensor_gett_tuned_table.cpp")
 add_custom_command(
   OUTPUT "${_ROCKE_TG_CPP}"
@@ -365,6 +370,28 @@ add_custom_command(
   COMMENT "Generating the C++ keyword table from python/rocke/core/cxx_keywords.py"
   VERBATIM)
 target_sources(rocke_core_objects PRIVATE "${_rocke_cxx_keywords_inc}")
+
+# --- gemm_skinny configuration tables -----------------------------------------
+# python/rocke/dispatch/gemm/skinny_table.json and skinny_native_table.json
+# (DVC-tracked) are the one copy of the tables. The Python dispatcher reads them;
+# this engine gets an X-macro copy generated from them at build time, in the
+# build tree and never committed. cpp/instances/common/gemm_dispatch_skinny.cpp
+# includes it.
+set(_rocke_skinny_json_dir "${CMAKE_CURRENT_SOURCE_DIR}/python/rocke/dispatch/gemm")
+rocke_require_dvc_data("${_rocke_skinny_json_dir}/skinny_table.json"
+                       "${_rocke_skinny_json_dir}/skinny_native_table.json")
+set(_rocke_skinny_tables_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/gemm_dispatch_skinny_tables.inc")
+add_custom_command(
+  OUTPUT "${_rocke_skinny_tables_inc}"
+  COMMAND "${Python3_EXECUTABLE}" -I
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gemm_skinny_tables_cpp.py"
+          --out "${_rocke_skinny_tables_inc}"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gemm_skinny_tables_cpp.py"
+          "${_rocke_skinny_json_dir}/skinny_table.json"
+          "${_rocke_skinny_json_dir}/skinny_native_table.json"
+  COMMENT "Generating the C++ gemm_skinny tables from the DVC-tracked JSON"
+  VERBATIM)
+target_sources(rocke_core_objects PRIVATE "${_rocke_skinny_tables_inc}")
 
 # --- Portable-IR bundle freshness / provenance stamp -------------------------
 # Generate a deterministic, git-independent provenance header from the engine

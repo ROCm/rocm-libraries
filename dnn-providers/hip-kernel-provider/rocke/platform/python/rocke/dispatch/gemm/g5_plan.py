@@ -36,6 +36,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ...assets import require_dvc_data
+
 G5P_ON = True
 G5P_ARCHES = ("gfx942",)
 # split-K degrees and reductions the plans may use
@@ -146,8 +148,10 @@ def load_menu(arch: str) -> Dict[str, Dict[str, float]]:
 def load_model(arch: str):
     p = MODEL_DIR / f"g5_plan_{arch}.model.txt"
     m = MODEL_DIR / f"g5_plan_{arch}.meta.json"
-    if not p.exists() or not m.exists():
+    # The sidecar (in git) says a model ships; the tree file is DVC-tracked.
+    if not m.exists():
         return None
+    require_dvc_data(p)
     from .selector import TreeEnsemble
 
     meta = json.loads(m.read_text())
