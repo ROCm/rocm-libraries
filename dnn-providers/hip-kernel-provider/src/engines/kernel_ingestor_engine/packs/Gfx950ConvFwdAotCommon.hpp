@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -33,11 +34,12 @@
  *
  * hipkernel:Gfx950ConvFwdAot (Gfx950ConvFwdNative.cpp) serves a lone convolution node.
  * hipkernel:Gfx950ConvFwdBiasAot (Gfx950ConvFwdBiasNative.cpp) serves a convolution whose
- * virtual output feeds a pointwise ADD with a per-output-channel bias, and runs the same
- * instances built with a bias epilogue. What differs reaches the shared code through a
- * ConvFwdAotEngine: the engine's graph match, its token names, and whether its kernels
- * take the bias. A matched problem carries the bias in its Binding; the instances,
- * launches and kernel arguments are otherwise the same.
+ * virtual output feeds a pointwise ADD with a per-output-channel bias, a ReLU / clamp
+ * activation, or both, and runs the same instances built with a bias epilogue. What
+ * differs reaches the shared code through a ConvFwdAotEngine: the engine's graph match,
+ * its token names, and whether its kernels take the bias. A matched problem carries the
+ * bias and the clamp in its Binding; the instances, launches and kernel arguments are
+ * otherwise the same.
  */
 
 // The provider's plugin handle (core/Handle.hpp), named here only as the handler's handle type.
@@ -53,15 +55,24 @@ namespace hip_kernel_provider::kernel_ingestor_engine::gfx950_conv_fwd_aot
 
 namespace conv = gfx950_conv_fwd;
 
-/// The tensors a matched graph binds. @p bias is set by an engine whose kernels add a
-/// per-output-channel bias (dims (1, K, 1, 1) or (K, 1, 1), contiguous along K) to the
-/// convolution before storing y; y is then the ADD's output, not the convolution's.
+/// The tensors a matched graph binds, and the epilogue its kernels apply. @p bias is a
+/// per-output-channel bias (dims (1, K, 1, 1) or (K, 1, 1), contiguous along K) added to
+/// the convolution before storing y; y is then the last fused node's output, not the
+/// convolution's.
 struct Binding
 {
     int64_t x;
     int64_t w;
     int64_t y;
     std::optional<int64_t> bias = std::nullopt;
+    /// Whether the kernels take rocKE's bias tail (Bias*, Bias_bytes:i32, Act_lo:f32,
+    /// Act_hi:f32) and compute y = min(max(conv + bias, actLo), actHi) in fp32, a NaN sum
+    /// kept NaN: set by an engine whose kernels carry the bias epilogue, also when the
+    /// graph has no bias (Bias_bytes 0, a null Bias).
+    bool biasTail = false;
+    /// The clamp of the bias epilogue; (-inf, +inf) is no activation.
+    float actLo = -std::numeric_limits<float>::infinity();
+    float actHi = std::numeric_limits<float>::infinity();
 };
 
 struct MatchedProblem
@@ -124,7 +135,8 @@ struct ConvFwdAotEngine
     /// Private (`_`): the graph features already describe the problem, so this is no
     /// feature.
     std::string problemToken;
-    /// The engine's graph match. Its Binding holds a bias exactly when biasToken is set.
+    /// The engine's graph match. Its Binding sets biasTail exactly when biasToken is set
+    /// (and may still hold no bias: a convolution plus activation).
     std::optional<MatchedProblem> (*matchProblem)(const hipdnn_plugin_sdk::ingestor::MatchContext&);
 };
 
@@ -166,7 +178,9 @@ std::optional<MatchedProblem> matchConvolution(
     std::optional<int64_t> bias = std::nullopt);
 
 /// The engine's problem token value: the binding (x, w, y), the problem in
-/// conv::Problem's field order, the dtype, then the bias uid when the binding has one.
+/// conv::Problem's field order, the dtype, then, when the binding takes the bias tail,
+/// whether it has a bias, the bias uid (0 without one) and the bit patterns of actLo and
+/// actHi.
 /// The geometry is derived from the problem again on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched);
 
@@ -192,7 +206,8 @@ std::optional<hipdnn_plugin_sdk::ingestor::BoundTokens>
 std::shared_ptr<const void> aotPrepare(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
 /// The launch of @p kernel on @p matched, or nullopt when the kernel does not serve it:
-/// its dtype, its bias (a kernel carries one exactly when the binding does), and the
+/// its dtype, its bias epilogue (a kernel carries one exactly when the binding takes the
+/// bias tail), and the
 /// capability check of its family.
 std::optional<ConvLaunch>
     aotKernelFits(const MatchedProblem& matched,
@@ -219,7 +234,8 @@ std::vector<bool> aotCandidateFilter(
 /// The kernel ABI buildIngestorKernelCode verifies the loaded symbol against: rocKE's AOT
 /// conv kernels open with (A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32) and follow
 /// with the family's problem block as i32s (rocke/library/kernels/common/conv_abi.py). A
-/// kernel built with a bias appends (Bias*, Bias_bytes:i32) after every other argument.
+/// kernel built with a bias appends (Bias*, Bias_bytes:i32, Act_lo:f32, Act_hi:f32) after
+/// every other argument.
 const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>&
     kernelSignature(const ConvKernargs& kernargs, bool bias);
 

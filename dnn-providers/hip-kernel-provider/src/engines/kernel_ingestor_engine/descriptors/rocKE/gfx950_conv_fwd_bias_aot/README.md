@@ -1,31 +1,47 @@
 # gfx950_conv_fwd_bias_aot
 
-Forward convolution plus a per-output-channel bias for gfx950, fused: rocKE's shape-generic
+Forward convolution plus a per-output-channel bias and/or a ReLU-type activation for gfx950,
+fused: rocKE's shape-generic
 forward AOT instances (the `gfx950_conv_fwd_aot` catalog) built with the bias epilogue.
 Engine: `hipkernel:Gfx950ConvFwdBiasAot`; native code `packs/Gfx950ConvFwdBiasNative.cpp` on
 `packs/Gfx950ConvFwdAotCommon.cpp`, which it shares with `hipkernel:Gfx950ConvFwdAot`.
 
 ## Graph
 
-Two nodes: a `ConvolutionFwd` (fp32 compute, the unfused engine's rules: 2-D cross-correlation,
-symmetric padding, packed NHWC/KYXC fp16 or bf16 tensors, groups encoded by the filter) whose
-output is virtual (fp32 or the io dtype), and a pointwise `ADD` (fp32 compute) of that output
-and a bias `B`. `B` is a non-virtual device tensor of the io dtype, dims `(1, K, 1, 1)` or
-`(K, 1, 1)`, contiguous along K. The ADD's output is the stored, packed NHWK `y`.
+Two or three nodes, in any order: a `ConvolutionFwd` (fp32 compute, the unfused engine's rules:
+2-D cross-correlation, symmetric padding, packed NHWC/KYXC fp16 or bf16 tensors, groups encoded by
+the filter) whose output is virtual (fp32 or the io dtype), then
 
-The kernel computes `y = round(acc_fp32 + float(B[k]))` with one rounding; `k` is the absolute
-output channel (`g * K/groups + k_in_group`). A graph that declares the convolution's output in the
-io dtype is served the same way: the kernel skips that intermediate rounding, so its result is
-closer to the FP32 sum than the graph's two-rounding reference.
+- a pointwise `ADD` (fp32 or io-dtype compute; the kernel adds in fp32) of that output and a
+  bias `B`: conv + bias;
+- a pointwise `RELU_FWD` (fp32 compute) of that output: conv + activation;
+- the `ADD`, its output virtual (fp32 or the io dtype), then the `RELU_FWD` of it:
+  conv + bias + activation.
+
+`B` is a non-virtual device tensor of the io dtype, dims `(1, K, 1, 1)` or `(K, 1, 1)`,
+contiguous along K. The `RELU_FWD` has a finite `relu_lower_clip` (0 when unset), a
+`relu_upper_clip` at or above it (the largest float when unset, as in hipDNN's reference) and
+no `relu_lower_clip_slope` other than 0: ReLU, ReLU6 and clipped ReLU. A leaky ReLU, any other
+activation or pointwise node, a non-finite lower clip, or an upper clip below the lower is
+declined. The last node's output is the stored, packed NHWK `y`.
+
+The kernel computes `y = round(min(max(acc_fp32 + float(B[k]), lo), hi))` with one rounding;
+`k` is the absolute output channel (`g * K/groups + k_in_group`), `B` is 0 without an `ADD`,
+`(lo, hi)` is the activation's clip range or `(-inf, +inf)` without one, and a NaN sum stays NaN
+(as in the reference). A graph that declares an intermediate in the io dtype is served the same
+way: the kernel skips that intermediate rounding, so its result is closer to the FP32 result
+than the graph's multi-rounding reference.
 
 ## Kernels and ABI
 
 Every KDP descriptor carries `bias` = 1 (KMD field, no default). The kernel matchers of both
 engines read it: a bias instance serves only this engine's graph, and an instance without it only
 the unfused engine's. A bias kernel takes rocKE's forward AOT ABI (`conv_abi.py`) followed by
-`(Bias: pointer, Bias_bytes: i32)`, `Bias_bytes` = K x 2. A split-C kernel passes the pair to both
-its conv pass and its fold (one kernarg block, as for the other arguments); the fold adds the
-bias. A batch-split kernel passes the whole bias to every chunk.
+`(Bias: pointer, Bias_bytes: i32, Act_lo: f32, Act_hi: f32)`, `Bias_bytes` = K x 2, or a null
+`Bias` and `Bias_bytes` = 0 for a graph without an `ADD` (the kernel then reads 0 for every
+channel). A split-C kernel passes the tail to both its conv pass and its fold (one kernarg block,
+as for the other arguments); the fold adds the bias and clamps. A batch-split kernel passes the
+whole tail to every chunk.
 
 ## Artifact
 

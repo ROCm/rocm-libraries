@@ -40,16 +40,20 @@ selection among many candidates, and the GPU test suites (including the
 test-only seed engine, `hipkernel:Gfx950ConvFwdAotSeed`, that pins a small
 catalog slice instance by instance).
 
-## Convolution plus bias
+## Convolution plus bias and activation
 
 `hipkernel:Gfx950ConvFwdBiasAot` serves the same convolutions fused with a
-per-output-channel bias: a graph of the convolution (its output virtual) and a
-pointwise `ADD` of a bias tensor of dims `(1, K, 1, 1)` or `(K, 1, 1)` in the
-io dtype, contiguous along K. Its kernels are the bias twins of this engine's
+per-output-channel bias, a ReLU-type activation, or both: a graph of the
+convolution (its output virtual) and a pointwise `ADD` of a bias tensor of dims
+`(1, K, 1, 1)` or `(K, 1, 1)` in the io dtype, contiguous along K, and/or a
+`RELU_FWD` with a finite lower clip, an optional upper clip and no lower slope
+(ReLU, ReLU6, clipped ReLU). Its kernels are the bias twins of this engine's
 catalog (rocKE's `bias`, kernel and label tag `cbias`): they add `bias[k]`, `k`
-the absolute output channel, to the FP32 accumulator and round once, and take
-the bias pointer and its byte size after the plain arguments. A split-C
-instance's fold adds it. Each engine admits only its own kernels, so the plain
+the absolute output channel, to the FP32 accumulator, clamp the sum to the
+activation's range (a NaN sum stays NaN) and round once, and take the bias
+pointer, its byte size and the two clamp bounds after the plain arguments.
+Without a bias the pointer is null and the size 0; without an activation the
+range is unbounded. A split-C instance's fold applies both. Each engine admits only its own kernels, so the plain
 engine never runs a bias kernel and declines the fused graph. Like this engine,
 it serves 2-D convolutions only. The bundle, its ABI and how to regenerate it
 are in

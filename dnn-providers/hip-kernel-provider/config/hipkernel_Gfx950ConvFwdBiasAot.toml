@@ -7,5 +7,5 @@ version = 1
 # No skips or tolerance overrides: the bias bundles
 # (dnn-providers/integration-tests/integration-test-bundles/*/Gfx950ConvFwdBias/) use the
 # cross-provider reference executor's default conv tolerance. The kernel adds the bias to
-# the fp32 accumulator and rounds once; the reference keeps the virtual convolution
-# output in fp32 (intermediate_data_type float), so both round the same sum once.
+# the fp32 accumulator, clamps for a ReLU and rounds once; the reference keeps the virtual
+# intermediates in fp32 (intermediate_data_type float), so both round the same value once.

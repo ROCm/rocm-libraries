@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -49,8 +50,25 @@ using conv_aot::hasPackedNhwcStrides;
 using conv_aot::hasSpatialRankTwo;
 using conv_aot::isDeviceTensor;
 
-/// The problem token's value count without a bias uid (problemTokenValues).
+/// The problem token's value count without the bias tail's (problemTokenValues).
 constexpr size_t PROBLEM_TOKEN_SIZE = 18;
+/// The values the bias tail adds: has-bias, the bias uid, actLo's and actHi's bits.
+constexpr size_t BIAS_TAIL_TOKEN_SIZE = 4;
+
+int64_t floatBits(float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+float floatOfBits(int64_t value)
+{
+    const auto bits = static_cast<uint32_t>(value);
+    float result = 0.0f;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
 {
@@ -192,9 +210,12 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
                                 p.dilationW,
                                 p.groups,
                                 static_cast<int64_t>(matched.dtype)};
-    if(matched.binding.bias)
+    if(matched.binding.biasTail)
     {
-        values.push_back(*matched.binding.bias);
+        values.push_back(matched.binding.bias ? 1 : 0);
+        values.push_back(matched.binding.bias.value_or(0));
+        values.push_back(floatBits(matched.binding.actLo));
+        values.push_back(floatBits(matched.binding.actHi));
     }
     return values;
 }
@@ -207,7 +228,8 @@ std::optional<MatchedProblem> matchedFromBound(const ConvFwdAotEngine& engine,
     const auto it = bound.find(engine.problemToken);
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE + (hasBias ? 1 : 0))
+    if(values == nullptr
+       || values->size() != PROBLEM_TOKEN_SIZE + (hasBias ? BIAS_TAIL_TOKEN_SIZE : 0))
     {
         return engine.matchProblem(context);
     }
@@ -217,7 +239,13 @@ std::optional<MatchedProblem> matchedFromBound(const ConvFwdAotEngine& engine,
     Binding binding{v[0], v[1], v[2]};
     if(hasBias)
     {
-        binding.bias = v[PROBLEM_TOKEN_SIZE];
+        binding.biasTail = true;
+        if(v[PROBLEM_TOKEN_SIZE] != 0)
+        {
+            binding.bias = v[PROBLEM_TOKEN_SIZE + 1];
+        }
+        binding.actLo = floatOfBits(v[PROBLEM_TOKEN_SIZE + 2]);
+        binding.actHi = floatOfBits(v[PROBLEM_TOKEN_SIZE + 3]);
     }
     return matchedOf(binding, problem, static_cast<data_objects::DataType>(v[17]));
 }
@@ -759,10 +787,10 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     const char* dtype = matched.dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
     AotPrepared scratch;
     const auto& prepared = preparedOf(kernel, scratch);
-    // A bias kernel reads the bias pointer its ABI ends with, so it serves only a graph
-    // that binds one, and a kernel without one only a graph that binds none.
+    // A bias kernel reads the bias tail its ABI ends with, so it serves only a graph
+    // whose engine passes one, and a kernel without one only a graph that passes none.
     if(prepared.dtype != dtype || !prepared.instance
-       || prepared.bias != (matched.binding.bias ? 1 : 0))
+       || prepared.bias != (matched.binding.biasTail ? 1 : 0))
     {
         return std::nullopt;
     }
@@ -913,7 +941,8 @@ void requireOutput(const ConvFwdAotEngine& engine,
 }
 
 /// The ABI kernelSignature names: (A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32),
-/// @p names as i32s, then, for a bias kernel, (Bias*, Bias_bytes:i32).
+/// @p names as i32s, then, for a bias kernel, (Bias*, Bias_bytes:i32, Act_lo:f32,
+/// Act_hi:f32).
 ///
 /// NAMES ARE LOAD-BEARING. Every problem argument is a by_value i32, so kind and size alone
 /// cannot tell p_Hi from p_Wi; a reordered list would launch with every argument past the
@@ -925,6 +954,7 @@ std::vector<KernelArgument> convFwdKernelSignature(const std::array<std::string_
 {
     constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
     constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+    constexpr auto F32_BYTES = static_cast<uint32_t>(sizeof(float));
     std::vector<KernelArgument> signature;
     uint32_t offset = 0;
     for(const auto* name : {"A", "B", "D"})
@@ -949,6 +979,12 @@ std::vector<KernelArgument> convFwdKernelSignature(const std::array<std::string_
         signature.push_back({"global_buffer", POINTER_BYTES, offset, "Bias"});
         offset += POINTER_BYTES;
         signature.push_back({"by_value", I32_BYTES, offset, "Bias_bytes"});
+        offset += I32_BYTES;
+        for(const auto* name : {"Act_lo", "Act_hi"})
+        {
+            signature.push_back({"by_value", F32_BYTES, offset, name});
+            offset += F32_BYTES;
+        }
     }
     return signature;
 }
@@ -1011,7 +1047,7 @@ public:
     {
         return _workspaceBytes;
     }
-    /// The bias vector's bytes (K elements), for a kernel that takes one; 0 otherwise.
+    /// The bias vector's bytes (K elements) when the graph has a bias; 0 otherwise.
     int32_t biasBytes() const
     {
         return _biasBytes;
@@ -1045,16 +1081,19 @@ private:
     std::array<int64_t, 3> _wholeBytes{};
 };
 
-/// The bias a bias kernel's launch appends: its pointer and byte count.
+/// The bias tail a bias kernel's launch appends: the bias pointer and byte count (null
+/// and 0 without a bias) and the clamp bounds.
 struct BiasArgument
 {
     void* ptr;
     int32_t bytes;
+    float actLo;
+    float actHi;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
-/// family's AOT problem block in kernelSignature's order, then @p bias when the kernel
-/// takes one. The byte counts are storage sizes, not element counts.
+/// family's AOT problem block in kernelSignature's order, then the bias tail @p bias
+/// when the kernel takes one. The byte counts are storage sizes, not element counts.
 void launchConvKernel(compilation::IRunnableKernel& kernel,
                       hipStream_t stream,
                       const std::array<void*, 3>& pointers,
@@ -1077,7 +1116,9 @@ void launchConvKernel(compilation::IRunnableKernel& kernel,
                                       bytes[2],
                                       args...,
                                       bias->ptr,
-                                      bias->bytes);
+                                      bias->bytes,
+                                      bias->actLo,
+                                      bias->actHi);
                         return;
                     }
                     kernel.launch(stream,
@@ -1162,8 +1203,7 @@ public:
         // This pack ships prebuilt code objects only; _fits already refused every
         // other source kind. Each family has its own ABI, so the signature follows it.
         // No kernel of this pack uses dynamic LDS.
-        const auto& signature
-            = kernelSignature(launch->kernargs, matched->binding.bias.has_value());
+        const auto& signature = kernelSignature(launch->kernargs, matched->binding.biasTail);
         // K bias elements of the io dtype, sized like x, w and y (tensorByteSize: the
         // 16-bit storage types the graph match admits); the match bounded K.
         const auto biasSize = matched->binding.bias
@@ -1309,16 +1349,22 @@ public:
     }
 
 private:
-    /// The bias a bias kernel takes: its bound buffer, non-null and 16-byte aligned like
-    /// every other tensor of the launch. nullopt for a kernel without one.
+    /// The bias tail a bias kernel takes: the bound bias buffer, non-null and 16-byte
+    /// aligned like every other tensor of the launch, or a null pointer of 0 bytes when the
+    /// graph has no bias (the kernel then reads 0 for every channel); and the clamp.
+    /// nullopt for a kernel without the tail.
     std::optional<BiasArgument> biasArgument(const PreparedConvFwd& prepared,
                                              const hipdnnPluginDeviceBuffer_t* deviceBuffers,
                                              uint32_t numDeviceBuffers) const
     {
         const auto& binding = prepared.binding();
-        if(!binding.bias)
+        if(!binding.biasTail)
         {
             return std::nullopt;
+        }
+        if(!binding.bias)
+        {
+            return BiasArgument{nullptr, 0, binding.actLo, binding.actHi};
         }
         const auto buffer
             = hipdnn_plugin_sdk::findDeviceBuffer(*binding.bias, deviceBuffers, numDeviceBuffers);
@@ -1328,16 +1374,18 @@ private:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 _engine.label + " requires a non-null bias pointer aligned to 16 bytes");
         }
-        return BiasArgument{buffer.ptr, prepared.biasBytes()};
+        return BiasArgument{buffer.ptr, prepared.biasBytes(), binding.actLo, binding.actHi};
     }
 
     /// The bias is read while @p storage is written, so the two must not share bytes.
-    /// The input and filter are only read, as is the bias, so they may.
+    /// The input and filter are only read, as is the bias, so they may. No bias reads
+    /// nothing.
     void requireBiasApart(const std::optional<BiasArgument>& bias,
                           const void* storage,
                           int64_t storageBytes) const
     {
-        if(bias && !rangesDisjoint(bias->ptr, bias->bytes, storage, storageBytes))
+        if(bias && bias->bytes > 0
+           && !rangesDisjoint(bias->ptr, bias->bytes, storage, storageBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,

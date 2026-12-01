@@ -3,10 +3,13 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_fwd_attributes_generated.h>
@@ -31,13 +34,17 @@
  *        (descriptors/rocKE/gfx950_conv_fwd_bias_aot/): its graph match, symbols, module
  *        cache and registration.
  *
- * The engine serves a two-node graph on gfx950: a forward convolution whose virtual
- * output feeds a pointwise ADD with a per-output-channel bias, the form a biased
- * convolution takes in hipDNN. It runs hipkernel:Gfx950ConvFwdAot's shape-generic AOT
- * instances built with rocKE's bias epilogue (`bias` = 1 in their metadata): the kernel
- * adds bias[k] to the fp32 accumulator and rounds the sum once, so the convolution
- * result is never stored. The convolution is served under the same rules as the unfused
- * engine (Gfx950ConvFwdAotCommon.hpp), with the ADD's output as the stored output.
+ * The engine serves, on gfx950, a forward convolution whose virtual output feeds a
+ * pointwise ADD with a per-output-channel bias (the form a biased convolution takes in
+ * hipDNN), a RELU_FWD activation, or the ADD then the activation: two or three nodes. It
+ * runs hipkernel:Gfx950ConvFwdAot's shape-generic AOT instances built with rocKE's bias
+ * epilogue (`bias` = 1 in their metadata): the kernel adds bias[k] to the fp32
+ * accumulator, clamps the sum to [Act_lo, Act_hi] (a NaN sum stays NaN) and rounds once,
+ * so no intermediate is stored. Without an ADD the bias pointer is null and Bias_bytes 0
+ * (the kernel reads 0); without an activation the clamp is (-inf, +inf). The activation
+ * is a ReLU with a finite lower clip, an optional upper clip and no lower slope: ReLU,
+ * ReLU6 and clipped ReLU. The convolution is served under the same rules as the unfused
+ * engine (Gfx950ConvFwdAotCommon.hpp), with the last node's output as the stored output.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -115,21 +122,74 @@ bool dimsAgree(const data_objects::TensorAttributes& inner, const data_objects::
     return true;
 }
 
-/// conv(x, w) -> yc (virtual) ; ADD(yc, b) -> y, in either node and operand order.
+/// Whether the fused intermediate @p inner (an output only the next node reads) can stay
+/// in the kernel's registers: virtual, the shape of the stored output @p y, fp32 or the
+/// io dtype @p dtype (the kernel keeps it in fp32 either way).
+bool isFusedIntermediate(const data_objects::TensorAttributes* inner,
+                         const data_objects::TensorAttributes& y,
+                         data_objects::DataType dtype)
+{
+    return inner != nullptr && inner->virtual_() && dimsAgree(*inner, y)
+           && (inner->data_type() == data_objects::DataType::FLOAT || inner->data_type() == dtype);
+}
+
+/// The clamp the kernel applies for @p relu, a RELU_FWD whose input is @p inUid: a finite
+/// lower clip (0 when unset), an upper clip at or above it (the largest float when
+/// unset, as hipDNN's reference does), and no lower slope (a leaky ReLU is not a clamp).
+/// nullopt for every other activation.
+std::optional<std::pair<float, float>> reluClamp(const data_objects::PointwiseAttributes& relu,
+                                                 int64_t inUid)
+{
+    if(relu.operation() != data_objects::PointwiseMode::RELU_FWD || relu.in_0_tensor_uid() != inUid
+       || relu.in_1_tensor_uid().has_value() || relu.in_2_tensor_uid().has_value()
+       || relu.axis_tensor_uid().has_value() || relu.relu_lower_clip_slope().value_or(0.0f) != 0.0f)
+    {
+        return std::nullopt;
+    }
+    const float lo = relu.relu_lower_clip().value_or(0.0f);
+    const float hi = relu.relu_upper_clip().value_or(std::numeric_limits<float>::max());
+    // NaN fails both comparisons; above the upper clip the reference returns it, below
+    // the lower the lower, so the clamp is theirs only while lo <= hi.
+    if(!std::isfinite(lo) || !(hi >= lo))
+    {
+        return std::nullopt;
+    }
+    return std::pair<float, float>{lo, hi};
+}
+
+/// conv(x, w) -> yc (virtual), then ADD(yc, b) -> y, RELU_FWD(yc) -> y, or ADD(yc, b) -> ya
+/// (virtual) ; RELU_FWD(ya) -> y, in any node order and either ADD operand order.
 std::optional<aot::MatchedProblem> matchProblem(const MatchContext& context)
 {
-    if(!aot::servesDeviceAndGraph(context, 2))
+    const auto nodeCount = context.graph.nodeCount();
+    if((nodeCount != 2 && nodeCount != 3) || !aot::servesDeviceAndGraph(context, nodeCount))
     {
         return std::nullopt;
     }
     const data_objects::ConvolutionFwdAttributes* conv = nullptr;
     const data_objects::PointwiseAttributes* add = nullptr;
-    for(uint32_t i = 0; i < 2; ++i)
+    const data_objects::PointwiseAttributes* relu = nullptr;
+    auto addCompute = data_objects::DataType::FLOAT;
+    for(uint32_t i = 0; i < nodeCount; ++i)
     {
         const auto& node = context.graph.getNodeWrapper(i);
-        // Both nodes compute in fp32: the kernel accumulates the convolution and adds the
-        // bias in fp32, so another compute type would be served at another precision.
-        if(node.attributes() == nullptr || node.computeDataType() != data_objects::DataType::FLOAT)
+        if(node.attributes() == nullptr)
+        {
+            return std::nullopt;
+        }
+        // The convolution and the activation compute in fp32, as the kernel does; the ADD
+        // in fp32 or the io dtype (checked below), as a graph that declares an
+        // intermediate in the io dtype: the kernel adds in fp32 and rounds once, at
+        // least as precisely as the graph's reference.
+        const bool isAdd
+            = node.attributesType() == data_objects::NodeAttributes::PointwiseAttributes
+              && node.attributesAs<data_objects::PointwiseAttributes>().operation()
+                     == data_objects::PointwiseMode::ADD;
+        if(isAdd)
+        {
+            addCompute = node.computeDataType();
+        }
+        else if(node.computeDataType() != data_objects::DataType::FLOAT)
         {
             return std::nullopt;
         }
@@ -137,58 +197,114 @@ std::optional<aot::MatchedProblem> matchProblem(const MatchContext& context)
            && conv == nullptr)
         {
             conv = &node.attributesAs<data_objects::ConvolutionFwdAttributes>();
+            continue;
         }
-        else if(node.attributesType() == data_objects::NodeAttributes::PointwiseAttributes
-                && add == nullptr)
+        if(node.attributesType() != data_objects::NodeAttributes::PointwiseAttributes)
         {
-            add = &node.attributesAs<data_objects::PointwiseAttributes>();
+            return std::nullopt;
+        }
+        const auto& pointwise = node.attributesAs<data_objects::PointwiseAttributes>();
+        if(pointwise.operation() == data_objects::PointwiseMode::ADD && add == nullptr)
+        {
+            add = &pointwise;
+        }
+        else if(pointwise.operation() == data_objects::PointwiseMode::RELU_FWD && relu == nullptr)
+        {
+            relu = &pointwise;
         }
         else
         {
             return std::nullopt;
         }
     }
-    if(conv == nullptr || add == nullptr || add->operation() != data_objects::PointwiseMode::ADD
-       || !add->in_1_tensor_uid().has_value() || add->in_2_tensor_uid().has_value()
-       || add->axis_tensor_uid().has_value())
+    if(conv == nullptr || (add == nullptr && relu == nullptr))
     {
         return std::nullopt;
     }
 
-    // One ADD operand is the convolution's output, the other the bias.
+    // Follow the chain from the convolution's output: through the ADD (one operand the
+    // chain, the other the bias), then through the activation.
     const int64_t convOutUid = conv->y_tensor_uid();
-    const int64_t in0 = add->in_0_tensor_uid();
-    const int64_t in1 = *add->in_1_tensor_uid();
-    if((in0 == convOutUid) == (in1 == convOutUid))
+    std::vector<int64_t> intermediates{convOutUid};
+    std::optional<int64_t> biasUid;
+    int64_t chainUid = convOutUid;
+    if(add != nullptr)
+    {
+        if(!add->in_1_tensor_uid().has_value() || add->in_2_tensor_uid().has_value()
+           || add->axis_tensor_uid().has_value())
+        {
+            return std::nullopt;
+        }
+        const int64_t in0 = add->in_0_tensor_uid();
+        const int64_t in1 = *add->in_1_tensor_uid();
+        if((in0 == chainUid) == (in1 == chainUid))
+        {
+            return std::nullopt;
+        }
+        biasUid = in0 == chainUid ? in1 : in0;
+        chainUid = add->out_0_tensor_uid();
+    }
+    std::pair<float, float> clamp{-std::numeric_limits<float>::infinity(),
+                                  std::numeric_limits<float>::infinity()};
+    if(relu != nullptr)
+    {
+        const auto reluBounds = reluClamp(*relu, chainUid);
+        if(!reluBounds)
+        {
+            return std::nullopt;
+        }
+        clamp = *reluBounds;
+        if(add != nullptr)
+        {
+            intermediates.push_back(chainUid);
+        }
+        chainUid = relu->out_0_tensor_uid();
+    }
+    const int64_t yUid = chainUid;
+    for(const int64_t inner : intermediates)
+    {
+        if(inner == yUid || inner == conv->x_tensor_uid() || inner == conv->w_tensor_uid()
+           || (biasUid && inner == *biasUid))
+        {
+            return std::nullopt;
+        }
+    }
+    if(biasUid
+       && (*biasUid == conv->x_tensor_uid() || *biasUid == conv->w_tensor_uid()
+           || *biasUid == yUid))
     {
         return std::nullopt;
     }
-    const int64_t biasUid = in0 == convOutUid ? in1 : in0;
-    const int64_t yUid = add->out_0_tensor_uid();
-    if(biasUid == conv->x_tensor_uid() || biasUid == conv->w_tensor_uid() || biasUid == yUid
-       || yUid == convOutUid)
+    if(intermediates.size() == 2 && intermediates[0] == intermediates[1])
     {
         return std::nullopt;
     }
 
-    // The convolution with the ADD's output as its stored output: x, w and y as the
-    // unfused engine requires them.
+    // The convolution with the last node's output as its stored output: x, w and y as
+    // the unfused engine requires them.
     auto matched = aot::matchConvolution(context, *conv, yUid, biasUid);
     if(!matched)
     {
         return std::nullopt;
     }
-    // The convolution's output only feeds the ADD and is never stored: virtual, the
-    // shape of the ADD's output, fp32 or the io dtype (the kernel keeps it in fp32).
-    const auto* convOut = aot::findTensor(context, convOutUid);
+    // The intermediates only feed the next node and are never stored.
     const auto* y = aot::findTensor(context, yUid);
-    if(convOut == nullptr || !convOut->virtual_() || !dimsAgree(*convOut, *y)
-       || (convOut->data_type() != data_objects::DataType::FLOAT
-           && convOut->data_type() != matched->dtype)
-       || !isChannelBias(aot::findTensor(context, biasUid), matched->problem.k, matched->dtype))
+    for(const int64_t inner : intermediates)
+    {
+        if(!isFusedIntermediate(aot::findTensor(context, inner), *y, matched->dtype))
+        {
+            return std::nullopt;
+        }
+    }
+    if(biasUid
+       && (!isChannelBias(aot::findTensor(context, *biasUid), matched->problem.k, matched->dtype)
+           || (addCompute != data_objects::DataType::FLOAT && addCompute != matched->dtype)))
     {
         return std::nullopt;
     }
+    matched->binding.biasTail = true;
+    matched->binding.actLo = clamp.first;
+    matched->binding.actHi = clamp.second;
     return matched;
 }
 
@@ -218,8 +334,8 @@ bool kernelMatches(const MatchContext& context,
     return aot::aotKernelMatches(engine(), context, bound, kernel);
 }
 
-/// The unfused engine's deterministic fallback order: the bias add does not change which
-/// instance runs the convolution best.
+/// The unfused engine's deterministic fallback order: the bias add and the clamp do not
+/// change which instance runs the convolution best.
 double score(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
     return aot::aotScore(engine(), context, bound, kernel);

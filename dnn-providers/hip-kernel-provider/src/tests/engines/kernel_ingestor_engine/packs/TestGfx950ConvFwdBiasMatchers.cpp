@@ -4,6 +4,8 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -95,6 +97,21 @@ struct BiasGraphSpec
     bool ternary = false;
     /// A RELU after the ADD: y virtual, z the graph output.
     bool trailingRelu = false;
+    /// conv(x, w) -> yc ; RELU(yc) -> y: no ADD and no bias.
+    bool reluOnly = false;
+    /// The activation node's mode, clips, slope, compute type and input (overriding y,
+    /// or yc for reluOnly), and whether it comes first in the node list.
+    data_objects::PointwiseMode reluMode = data_objects::PointwiseMode::RELU_FWD;
+    std::optional<float> reluLower = std::nullopt;
+    std::optional<float> reluUpper = std::nullopt;
+    std::optional<float> reluSlope = std::nullopt;
+    data_objects::DataType reluCompute = data_objects::DataType::FLOAT;
+    std::optional<int64_t> reluInput = std::nullopt;
+    bool reluFirst = false;
+    /// The ADD's output ahead of the RELU (trailingRelu): its dtype (the io dtype when
+    /// unset) and whether it is virtual.
+    std::optional<data_objects::DataType> addOutDtype = std::nullopt;
+    bool addOutVirtual = true;
     /// The convolution alone, writing y; no ADD and no bias.
     bool convOnly = false;
     /// A 3-D convolution: NDHWC x, y and the convolution output with depth 4, a
@@ -133,8 +150,16 @@ flatbuffers::FlatBufferBuilder buildBiasGraph(const BiasGraphSpec& spec = {})
                                   {spec.k, cpg, 3, 3}, {9 * cpg, 1, 3 * cpg, cpg}};
     std::vector<Tensor> tensors{{X_UID, xDims, xStrides, spec.io},
                                 {W_UID, filter.first, filter.second, spec.io},
-                                {Y_UID, yDims, yStrides, spec.io, spec.trailingRelu}};
-    if(!spec.convOnly)
+                                {Y_UID,
+                                 yDims,
+                                 yStrides,
+                                 spec.trailingRelu ? spec.addOutDtype.value_or(spec.io) : spec.io,
+                                 spec.trailingRelu && spec.addOutVirtual}};
+    if(spec.reluOnly)
+    {
+        tensors.push_back({YC_UID, yDims, yStrides, spec.convOutDtype, spec.convOutVirtual});
+    }
+    else if(!spec.convOnly)
     {
         tensors.push_back({YC_UID, yDims, yStrides, spec.convOutDtype, spec.convOutVirtual});
         tensors.push_back({B_UID,
@@ -185,7 +210,7 @@ flatbuffers::FlatBufferBuilder buildBiasGraph(const BiasGraphSpec& spec = {})
                                          data_objects::NodeAttributes::ConvolutionFwdAttributes,
                                          convAttributes.Union());
     std::vector<flatbuffers::Offset<data_objects::Node>> nodes{convNode};
-    if(!spec.convOnly)
+    if(!spec.convOnly && !spec.reluOnly)
     {
         const auto inputs
             = spec.addInputs.value_or(spec.biasFirst ? std::pair<int64_t, int64_t>{B_UID, YC_UID}
@@ -215,19 +240,40 @@ flatbuffers::FlatBufferBuilder buildBiasGraph(const BiasGraphSpec& spec = {})
             nodes.push_back(addNode);
         }
     }
-    if(spec.trailingRelu)
+    if(spec.trailingRelu || spec.reluOnly)
     {
         data_objects::PointwiseAttributesBuilder reluBuilder(builder);
-        reluBuilder.add_operation(data_objects::PointwiseMode::RELU_FWD);
-        reluBuilder.add_in_0_tensor_uid(Y_UID);
-        reluBuilder.add_out_0_tensor_uid(Z_UID);
+        reluBuilder.add_operation(spec.reluMode);
+        reluBuilder.add_in_0_tensor_uid(
+            spec.reluInput.value_or(spec.trailingRelu ? Y_UID : YC_UID));
+        reluBuilder.add_out_0_tensor_uid(spec.trailingRelu ? Z_UID : Y_UID);
+        if(spec.reluLower)
+        {
+            reluBuilder.add_relu_lower_clip(*spec.reluLower);
+        }
+        if(spec.reluUpper)
+        {
+            reluBuilder.add_relu_upper_clip(*spec.reluUpper);
+        }
+        if(spec.reluSlope)
+        {
+            reluBuilder.add_relu_lower_clip_slope(*spec.reluSlope);
+        }
         const auto reluAttributes = reluBuilder.Finish();
-        nodes.push_back(
-            data_objects::CreateNodeDirect(builder,
-                                           "relu",
-                                           data_objects::DataType::FLOAT,
-                                           data_objects::NodeAttributes::PointwiseAttributes,
-                                           reluAttributes.Union()));
+        const auto reluNode
+            = data_objects::CreateNodeDirect(builder,
+                                             "relu",
+                                             spec.reluCompute,
+                                             data_objects::NodeAttributes::PointwiseAttributes,
+                                             reluAttributes.Union());
+        if(spec.reluFirst)
+        {
+            nodes.insert(nodes.begin(), reluNode);
+        }
+        else
+        {
+            nodes.push_back(reluNode);
+        }
     }
 
     const auto tensorVector = builder.CreateVector(tensorOffsets);
@@ -309,6 +355,24 @@ KernelDefinition biasKernel(std::optional<int64_t> bias = 1, const std::string& 
     return kernel;
 }
 
+/// The problem token graph_match bound (empty when it bound none).
+std::vector<int64_t> problemToken(const BoundTokens& bound)
+{
+    const auto problem = bound.find(PROBLEM_TOKEN);
+    const auto* values
+        = problem == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&problem->second);
+    return values == nullptr ? std::vector<int64_t>{} : *values;
+}
+
+/// The float whose bit pattern a problem token value holds.
+float floatOf(int64_t value)
+{
+    const auto bits = static_cast<uint32_t>(value);
+    float result = 0.0f;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
 bool matches(const BiasGraphSpec& spec, std::string arch = "gfx950")
 {
     const GraphFixture fixture(buildBiasGraph(spec), gfx950Properties(std::move(arch)));
@@ -325,16 +389,17 @@ TEST(TestGfx950ConvFwdBiasAotGraphMatcher, BindsTheConvolutionTheBiasAndTheAddOu
     // The kernel stores the ADD's output; the convolution's own output is never written.
     EXPECT_EQ(tryGetBoundInt(*bound, GFX950_CONV_FWD_BIAS_AOT.outputToken), Y_UID);
     EXPECT_EQ(tryGetBoundInt(*bound, BIAS_TOKEN), B_UID);
-    // The problem token: x, w, y, the 14 problem fields, the dtype, then the bias uid.
-    const auto problem = bound->find(PROBLEM_TOKEN);
-    ASSERT_NE(problem, bound->end());
-    const auto* values = std::get_if<std::vector<int64_t>>(&problem->second);
-    ASSERT_NE(values, nullptr);
-    ASSERT_EQ(values->size(), 19U);
-    EXPECT_EQ(values->front(), X_UID);
-    EXPECT_EQ((*values)[2], Y_UID);
-    EXPECT_EQ((*values)[5], 32); // K
-    EXPECT_EQ(values->back(), B_UID);
+    // The problem token: x, w, y, the 14 problem fields, the dtype, then the bias tail:
+    // has-bias, the bias uid and the clamp's bits, (-inf, +inf) without an activation.
+    const auto values = problemToken(*bound);
+    ASSERT_EQ(values.size(), 22U);
+    EXPECT_EQ(values.front(), X_UID);
+    EXPECT_EQ(values[2], Y_UID);
+    EXPECT_EQ(values[5], 32); // K
+    EXPECT_EQ(values[18], 1);
+    EXPECT_EQ(values[19], B_UID);
+    EXPECT_EQ(floatOf(values[20]), -std::numeric_limits<float>::infinity());
+    EXPECT_EQ(floatOf(values[21]), std::numeric_limits<float>::infinity());
 }
 
 TEST(TestGfx950ConvFwdBiasAotGraphMatcher, AcceptsEitherNodeAndOperandOrder)
@@ -470,24 +535,230 @@ TEST(TestGfx950ConvFwdBiasAotGraphMatcher, DeclinesAnyOtherGraphShape)
     BiasGraphSpec input;
     input.addInputs = std::pair<int64_t, int64_t>{YC_UID, X_UID};
     EXPECT_FALSE(matches(input));
-    // A third node.
-    BiasGraphSpec relu;
-    relu.trailingRelu = true;
-    EXPECT_FALSE(matches(relu));
     // The convolution alone is the unfused engine's.
     BiasGraphSpec convOnly;
     convOnly.convOnly = true;
     EXPECT_FALSE(matches(convOnly));
 }
 
-TEST(TestGfx950ConvFwdBiasAotGraphMatcher, BothNodesComputeInFp32)
+/// conv -> ADD(bias) -> RELU_FWD.
+BiasGraphSpec biasRelu()
 {
-    BiasGraphSpec add;
-    add.addCompute = data_objects::DataType::HALF;
-    EXPECT_FALSE(matches(add));
+    BiasGraphSpec spec;
+    spec.trailingRelu = true;
+    return spec;
+}
+
+/// conv -> RELU_FWD, no bias.
+BiasGraphSpec convRelu()
+{
+    BiasGraphSpec spec;
+    spec.reluOnly = true;
+    return spec;
+}
+
+/// The clamp graph_match bound for @p spec, nullopt when it declines the graph.
+std::optional<std::pair<float, float>> boundClamp(const BiasGraphSpec& spec)
+{
+    const GraphFixture fixture(buildBiasGraph(spec), gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_BIAS_AOT, fixture.context());
+    if(!bound)
+    {
+        return std::nullopt;
+    }
+    const auto values = problemToken(*bound);
+    EXPECT_EQ(values.size(), 22U);
+    return std::pair<float, float>{floatOf(values[20]), floatOf(values[21])};
+}
+
+TEST(TestGfx950ConvFwdBiasAotGraphMatcher, BindsAConvolutionBiasAndReluToTheReluOutput)
+{
+    const GraphFixture fixture(buildBiasGraph(biasRelu()), gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_BIAS_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    // The kernel stores the activation's output; neither intermediate is written.
+    EXPECT_EQ(tryGetBoundInt(*bound, GFX950_CONV_FWD_BIAS_AOT.outputToken), Z_UID);
+    EXPECT_EQ(tryGetBoundInt(*bound, BIAS_TOKEN), B_UID);
+    const auto values = problemToken(*bound);
+    ASSERT_EQ(values.size(), 22U);
+    EXPECT_EQ(values[2], Z_UID);
+    EXPECT_EQ(values[18], 1);
+    EXPECT_EQ(values[19], B_UID);
+    // hipDNN's RELU_FWD defaults: lower clip 0, upper clip the largest float.
+    EXPECT_EQ(floatOf(values[20]), 0.0f);
+    EXPECT_EQ(floatOf(values[21]), std::numeric_limits<float>::max());
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_BIAS_AOT, fixture.context(), biasKernel(), *bound));
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_BIAS_AOT, fixture.context(), biasKernel()));
+    EXPECT_FALSE(matchesKernel(
+        GFX950_CONV_FWD_BIAS_AOT, fixture.context(), biasKernel(std::nullopt), *bound));
+}
+
+TEST(TestGfx950ConvFwdBiasAotGraphMatcher, BindsAConvolutionAndReluWithoutABias)
+{
+    const GraphFixture fixture(buildBiasGraph(convRelu()), gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_BIAS_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_EQ(tryGetBoundInt(*bound, GFX950_CONV_FWD_BIAS_AOT.outputToken), Y_UID);
+    // No bias: no bias token, and the kernel's tail gets a null pointer of 0 bytes.
+    EXPECT_FALSE(tryGetBoundInt(*bound, BIAS_TOKEN).has_value());
+    const auto values = problemToken(*bound);
+    ASSERT_EQ(values.size(), 22U);
+    EXPECT_EQ(values[18], 0);
+    EXPECT_EQ(values[19], 0);
+    // The same bias instances serve it; a plain instance takes no clamp.
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_BIAS_AOT, fixture.context(), biasKernel(), *bound));
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_BIAS_AOT, fixture.context(), biasKernel()));
+    EXPECT_FALSE(matchesKernel(
+        GFX950_CONV_FWD_BIAS_AOT, fixture.context(), biasKernel(std::nullopt), *bound));
+    // The unfused engine matches one node only.
+    EXPECT_FALSE(matchesGraph(GFX950_CONV_FWD_AOT, fixture.context()));
+}
+
+TEST(TestGfx950ConvFwdBiasAotGraphMatcher, TheReluClipsBecomeTheClamp)
+{
+    for(const bool withBias : {true, false})
+    {
+        SCOPED_TRACE(withBias);
+        auto relu6 = withBias ? biasRelu() : convRelu();
+        relu6.reluUpper = 6.0f;
+        EXPECT_EQ(boundClamp(relu6), (std::pair<float, float>{0.0f, 6.0f}));
+        auto clipped = relu6;
+        clipped.reluLower = -1.5f;
+        clipped.reluUpper = 2.5f;
+        EXPECT_EQ(boundClamp(clipped), (std::pair<float, float>{-1.5f, 2.5f}));
+        // An explicit zero slope is a plain ReLU; an infinite upper clip, none.
+        auto explicitZero = withBias ? biasRelu() : convRelu();
+        explicitZero.reluSlope = 0.0f;
+        explicitZero.reluLower = 0.0f;
+        explicitZero.reluUpper = std::numeric_limits<float>::infinity();
+        EXPECT_EQ(boundClamp(explicitZero),
+                  (std::pair<float, float>{0.0f, std::numeric_limits<float>::infinity()}));
+        // A degenerate clamp (lower = upper) is still a clamp.
+        auto flat = withBias ? biasRelu() : convRelu();
+        flat.reluLower = 1.0f;
+        flat.reluUpper = 1.0f;
+        EXPECT_EQ(boundClamp(flat), (std::pair<float, float>{1.0f, 1.0f}));
+    }
+}
+
+TEST(TestGfx950ConvFwdBiasAotGraphMatcher, DeclinesEveryOtherActivation)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for(const bool withBias : {true, false})
+    {
+        SCOPED_TRACE(withBias);
+        const auto base = withBias ? biasRelu() : convRelu();
+        // A leaky ReLU is no clamp.
+        auto leaky = base;
+        leaky.reluSlope = 0.01f;
+        EXPECT_FALSE(matches(leaky));
+        // A lower clip that is not finite, or an upper clip below it or NaN: the
+        // reference then differs from min(max(x, lo), hi).
+        for(const float lower : {-inf, inf, nan})
+        {
+            auto spec = base;
+            spec.reluLower = lower;
+            EXPECT_FALSE(matches(spec));
+        }
+        for(const float upper : {-1.0f, -inf, nan})
+        {
+            auto spec = base;
+            spec.reluUpper = upper;
+            EXPECT_FALSE(matches(spec));
+        }
+        // Another activation, or another pointwise op where the activation is.
+        for(const auto mode : {data_objects::PointwiseMode::SIGMOID_FWD,
+                               data_objects::PointwiseMode::TANH_FWD,
+                               data_objects::PointwiseMode::GELU_FWD,
+                               data_objects::PointwiseMode::ELU_FWD,
+                               data_objects::PointwiseMode::RELU_BWD,
+                               data_objects::PointwiseMode::IDENTITY,
+                               data_objects::PointwiseMode::ABS})
+        {
+            SCOPED_TRACE(static_cast<int>(mode));
+            auto spec = base;
+            spec.reluMode = mode;
+            EXPECT_FALSE(matches(spec));
+        }
+        // The activation computes in fp32 too.
+        auto half = base;
+        half.reluCompute = data_objects::DataType::HALF;
+        EXPECT_FALSE(matches(half));
+    }
+}
+
+TEST(TestGfx950ConvFwdBiasAotGraphMatcher, TheActivationEndsTheChain)
+{
+    // Node order does not matter.
+    auto reluFirst = biasRelu();
+    reluFirst.reluFirst = true;
+    EXPECT_TRUE(matches(reluFirst));
+    reluFirst.addFirst = true;
+    reluFirst.biasFirst = true;
+    EXPECT_TRUE(matches(reluFirst));
+    auto convReluFirst = convRelu();
+    convReluFirst.reluFirst = true;
+    EXPECT_TRUE(matches(convReluFirst));
+    // The activation reads the ADD's output, not the convolution's or the bias.
+    for(const int64_t input : {YC_UID, B_UID, X_UID})
+    {
+        SCOPED_TRACE(input);
+        auto spec = biasRelu();
+        spec.reluInput = input;
+        EXPECT_FALSE(matches(spec));
+    }
+    // ...and, without an ADD, the convolution's output.
+    auto offChain = convRelu();
+    offChain.reluInput = X_UID;
+    EXPECT_FALSE(matches(offChain));
+    // The intermediates stay virtual, fp32 or the io dtype.
+    auto storedAdd = biasRelu();
+    storedAdd.addOutVirtual = false;
+    EXPECT_FALSE(matches(storedAdd));
+    auto fp32Add = biasRelu();
+    fp32Add.addOutDtype = data_objects::DataType::FLOAT;
+    EXPECT_TRUE(matches(fp32Add));
+    auto bf16Add = biasRelu();
+    bf16Add.addOutDtype = data_objects::DataType::BFLOAT16;
+    EXPECT_FALSE(matches(bf16Add));
+    auto storedConv = convRelu();
+    storedConv.convOutVirtual = false;
+    EXPECT_FALSE(matches(storedConv));
+    auto ioConv = convRelu();
+    ioConv.convOutDtype = data_objects::DataType::HALF;
+    EXPECT_TRUE(matches(ioConv));
+    // The ADD still takes a per-channel bias of the io dtype.
+    auto wideBias = biasRelu();
+    wideBias.biasDtype = data_objects::DataType::FLOAT;
+    EXPECT_FALSE(matches(wideBias));
+    auto mul = biasRelu();
+    mul.operation = data_objects::PointwiseMode::MUL;
+    EXPECT_FALSE(matches(mul));
+    // Two activations (the ADD replaced by a second RELU) are refused.
+    auto twoRelus = biasRelu();
+    twoRelus.operation = data_objects::PointwiseMode::RELU_FWD;
+    EXPECT_FALSE(matches(twoRelus));
+}
+
+TEST(TestGfx950ConvFwdBiasAotGraphMatcher, TheConvolutionAndReluComputeInFp32)
+{
     BiasGraphSpec conv;
     conv.convCompute = data_objects::DataType::HALF;
     EXPECT_FALSE(matches(conv));
+    // The ADD computes in fp32 or the io dtype (hipDNN's conv + bias + activation
+    // sample and MIOpen's contract use the bias type); the kernel adds in fp32 either way.
+    for(auto spec : {BiasGraphSpec{}, biasRelu()})
+    {
+        spec.addCompute = data_objects::DataType::HALF;
+        EXPECT_TRUE(matches(spec));
+        spec.addCompute = data_objects::DataType::BFLOAT16;
+        EXPECT_FALSE(matches(spec));
+        spec.io = data_objects::DataType::BFLOAT16;
+        EXPECT_TRUE(matches(spec));
+        spec.addCompute = data_objects::DataType::DOUBLE;
+        EXPECT_FALSE(matches(spec));
+    }
 }
 
 TEST(TestGfx950ConvFwdBiasAotGraphMatcher, DeclinesEveryDeviceButAWave64Gfx950)
@@ -599,6 +870,35 @@ TEST(TestGfx950ConvFwdBiasAotDispatch, ABiasInstancePassesTheContractAndReachesC
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+TEST(TestGfx950ConvFwdBiasAotDispatch, AConvolutionAndReluReachesCodeLoadingWithoutABias)
+{
+    for(const auto& spec : {convRelu(), biasRelu()})
+    {
+        const GraphFixture fixture(buildBiasGraph(spec), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_FWD_BIAS_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        const auto& handler = dispatchHandler(GFX950_CONV_FWD_BIAS_AOT);
+        try
+        {
+            handler.prepare(fixture.context(), *bound, biasKernel());
+            FAIL() << "Preparation loaded a kernel from an empty archive path";
+        }
+        catch(const std::exception& error)
+        {
+            const std::string message = error.what();
+            EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+            EXPECT_EQ(message.find("tensor bindings"), std::string::npos) << message;
+        }
+    }
+    // A bias token on a graph without a bias disagrees with the graph.
+    const GraphFixture fixture(buildBiasGraph(convRelu()), gfx950Properties());
+    auto bound = *matchesGraph(GFX950_CONV_FWD_BIAS_AOT, fixture.context());
+    bound[BIAS_TOKEN] = int64_t{B_UID};
+    EXPECT_THROW(
+        dispatchHandler(GFX950_CONV_FWD_BIAS_AOT).prepare(fixture.context(), bound, biasKernel()),
+        hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
 TEST(TestGfx950ConvFwdBiasAotSignature, ABiasKernelEndsWithTheBiasPointerAndItsBytes)
 {
     for(const auto& kernargs : {aot::ConvKernargs{aot::conv::ImplicitGemmKernargs{}},
@@ -607,7 +907,7 @@ TEST(TestGfx950ConvFwdBiasAotSignature, ABiasKernelEndsWithTheBiasPointerAndItsB
         SCOPED_TRACE(kernargs.index());
         const auto& plain = aot::kernelSignature(kernargs, false);
         const auto& biased = aot::kernelSignature(kernargs, true);
-        ASSERT_EQ(biased.size(), plain.size() + 2);
+        ASSERT_EQ(biased.size(), plain.size() + 4);
         for(size_t i = 0; i < plain.size(); ++i)
         {
             EXPECT_EQ(biased[i].name, plain[i].name);
@@ -626,6 +926,18 @@ TEST(TestGfx950ConvFwdBiasAotSignature, ABiasKernelEndsWithTheBiasPointerAndItsB
         EXPECT_EQ(bytes.kind, "by_value");
         EXPECT_EQ(bytes.size, sizeof(int32_t));
         EXPECT_EQ(bytes.offset, pointer.offset + pointer.size);
+        // The activation clamp's bounds, two f32 values right after.
+        const auto& lo = biased[plain.size() + 2];
+        const auto& hi = biased[plain.size() + 3];
+        EXPECT_EQ(lo.name, "Act_lo");
+        EXPECT_EQ(hi.name, "Act_hi");
+        for(const auto* bound : {&lo, &hi})
+        {
+            EXPECT_EQ(bound->kind, "by_value");
+            EXPECT_EQ(bound->size, sizeof(float));
+        }
+        EXPECT_EQ(lo.offset, bytes.offset + bytes.size);
+        EXPECT_EQ(hi.offset, lo.offset + lo.size);
     }
 }
 
