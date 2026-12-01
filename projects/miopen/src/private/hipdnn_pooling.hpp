@@ -64,8 +64,8 @@ namespace hipdnn {
 // - A window larger than the padded input. MIOpen's debug builds assert against
 //   it, and its release builds compute one clamped window.
 // - Max pooling with a pad of the window or more, which lets a window lie wholly
-//   in the padding. MIOpen then writes y = -MAX and index 0; hipDNN writes the
-//   lowest float and index -1.
+//   in the padding. Such a window has no maximum, which the paragraph on windows
+//   with no maximum below describes.
 // - Max pooling with an index (forward with do_backward, and backward), when:
 //   - the workspace index mode is mask, the 2-D default. hipDNN's index is the
 //     position in the image, which is what miopenPoolingWorkspaceIndexImage
@@ -79,15 +79,23 @@ namespace hipdnn {
 //     Uint8, over INT32_MAX for Uint32. MIOpen refuses the forward call itself
 //     when the index cannot count the positions, so this reaches only backward
 //     and Uint32.
+// - A pointer that is not 16-byte aligned: x, y, dy or dx, or the workspace of a
+//   call that uses it. MIOpen takes any pointer, so a workspace cut from the
+//   middle of a larger buffer is served natively. hipDNN's backend refuses a
+//   pointer that is not aligned to what the graph declares, 16 bytes, and the
+//   provider declines any graph that declares less.
 //
 // What a forwarded call writes matches MIOpen's, to rounding for the average
 // modes, which MIOpen computes with an approximate reciprocal. Differences that
 // the wrapper cannot see from the arguments:
-// - A window with no maximum because every element is NaN. MIOpen writes
-//   y = -MAX and index 0, which makes a native backward add that window's
-//   gradient to the image's first position. hipDNN writes the lowest float and an
-//   index of all ones, which no position equals, so backward drops it. In half
-//   and bfloat16 the lowest float is -inf, and MIOpen's -MAX is finite.
+// - A window with no maximum: every element NaN, -inf or -FLT_MAX. The kernels
+//   start from different values. MIOpen writes index 0, which makes a native
+//   backward add that window's gradient to the image's first position. hipDNN
+//   writes an index of all ones, which no position equals, so backward drops it.
+//   In fp32 y is the lowest float in both. In half precision MIOpen writes -65504
+//   and hipDNN -inf; in bfloat16 both write -inf.
+//   (A max-pool window wholly in the padding is the same case, but is declined
+//   above, since the arguments show it.)
 //
 // The index is bound to the caller's workspace, and hipDNN writes it there at the
 // width of the descriptor's index type: Uint8 as INT8, Uint32 as INT32. A native
