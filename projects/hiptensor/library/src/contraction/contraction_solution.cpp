@@ -24,6 +24,7 @@
  *
  *******************************************************************************/
 
+#include <algorithm>
 #include <new>
 
 #include "contraction_solution.hpp"
@@ -312,5 +313,67 @@ namespace hiptensor
     std::string ContractionSolution::kernelName() const
     {
         return mDeviceOp->GetTypeString();
+    }
+
+    std::optional<std::size_t> runnableWorkspaceSize(ContractionSolution const& solution,
+                                                     ContractionProblem const&  problem)
+    {
+        // Without data pointers the arguments only describe the problem: nothing is allocated
+        // or launched.
+        auto args = solution.makeArgs(nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      problem.aLengths,
+                                      problem.aStrides,
+                                      problem.aModes,
+                                      problem.bLengths,
+                                      problem.bStrides,
+                                      problem.bModes,
+                                      problem.dLengths,
+                                      problem.dStrides,
+                                      problem.dModes,
+                                      problem.eLengths,
+                                      problem.eStrides,
+                                      problem.eModes,
+                                      problem.unaryOps,
+                                      nullptr);
+        if(!args.mValid)
+        {
+            return std::nullopt;
+        }
+        return args.mMetrics.mWorkspaceSize;
+    }
+
+    hiptensorStatus_t keepRunnableSolutions(std::vector<ContractionSolution*>&     candidates,
+                                            std::vector<ContractionProblem> const& problems,
+                                            uint64_t workspaceSizeLimit)
+    {
+        bool needsMoreWorkspace = false;
+        auto cannotRun          = [&](ContractionSolution const* solution) {
+            bool fits = true;
+            for(auto const& problem : problems)
+            {
+                auto workspaceSize = runnableWorkspaceSize(*solution, problem);
+                if(!workspaceSize)
+                {
+                    return true;
+                }
+                fits = fits && *workspaceSize <= workspaceSizeLimit;
+            }
+            needsMoreWorkspace = needsMoreWorkspace || !fits;
+            return !fits;
+        };
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(), cannotRun),
+                         candidates.end());
+
+        if(!candidates.empty())
+        {
+            return HIPTENSOR_STATUS_SUCCESS;
+        }
+        return needsMoreWorkspace ? HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE
+                                  : HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
 } // namespace hiptensor
