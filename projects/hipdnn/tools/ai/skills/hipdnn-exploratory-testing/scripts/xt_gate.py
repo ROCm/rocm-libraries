@@ -96,12 +96,18 @@ def issue_cells(cov):
 
 
 def draft_test(drafts_dir, draft):
-    """The test file named `<draft>` (any extension except `.md`) beside the draft, or None."""
+    """The test file beside the draft, or None.
+
+    A gtest draft is `<draft>.cpp` (any extension except `.md`, or the bare name); a pytest
+    draft is `test_<draft>.py`, the name pytest collects.
+    """
     return next(
         (
             p
-            for p in sorted(drafts_dir.glob(f"{draft}*"))
-            if p.name == draft or (p.stem == draft and p.suffix != ".md")
+            for p in sorted(drafts_dir.glob("*"))
+            if p.name == draft
+            or (p.stem == draft and p.suffix != ".md")
+            or p.name == f"test_{draft}.py"
         ),
         None,
     )

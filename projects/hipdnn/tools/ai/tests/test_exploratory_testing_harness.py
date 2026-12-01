@@ -488,3 +488,99 @@ def test_run_tests_usage_errors(tmp_path, fake_build):
     empty.mkdir()
     r = run(build_argv(empty, out, install))
     assert r.returncode == 1 and "no test selected" in r.stderr
+
+
+# Draft tests under drafts/
+
+
+def test_build_lane_stages_drafts_python_only(tmp_path, stub_bin):
+    lane = tmp_path / "lanes" / "A5"
+    (lane / "drafts").mkdir(parents=True)
+    (lane / "drafts" / "test_Issue_A5_01_x.py").write_text("", encoding="utf-8")
+    (lane / "drafts" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    (lane / "drafts" / "Issue_A5_01_x.md").write_text("# draft\n", encoding="utf-8")
+    build, install = tmp_path / "build", tmp_path / "install"
+    install.mkdir()
+    r = run([BUILD_LANE, lane, install, build], env=build_env(stub_bin, tmp_path))
+    assert r.returncode == 0, r.stderr
+    staged = build / "A5"
+    assert (staged / "test_Issue_A5_01_x.py").is_file()
+    assert (staged / "helper.py").is_file()
+    assert not (staged / "Issue_A5_01_x.md").exists()
+    assert not (tmp_path / "cmake.log").exists()
+
+
+def test_build_lane_stages_drafts_for_cmake_lane(tmp_path, stub_bin):
+    lane = tmp_path / "lanes" / "O1"
+    (lane / "drafts").mkdir(parents=True)
+    (lane / "CMakeLists.txt").write_text("project(x)\n", encoding="utf-8")
+    (lane / "test_top.py").write_text("", encoding="utf-8")
+    (lane / "drafts" / "test_Issue_O1_01_x.py").write_text("", encoding="utf-8")
+    build, install = tmp_path / "build", tmp_path / "install"
+    install.mkdir()
+    r = run([BUILD_LANE, lane, install, build], env=build_env(stub_bin, tmp_path))
+    assert r.returncode == 0, r.stderr
+    assert (build / "O1" / "test_top.py").is_file()
+    assert (build / "O1" / "test_Issue_O1_01_x.py").is_file()
+    assert (tmp_path / "cmake.log").is_file()
+
+
+def test_template_cmake_builds_every_draft_cpp_without_edits():
+    tmpl = (HARNESS / "_TEMPLATE" / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert 'harness_add_drafts("${CMAKE_CURRENT_LIST_DIR}/drafts")' in tmpl
+    common = (COMMON / "HarnessCommon.cmake").read_text(encoding="utf-8")
+    body = common.split("function(harness_add_drafts", 1)[1]
+    assert 'file(GLOB draft_sources CONFIGURE_DEPENDS "${drafts_dir}/*.cpp")' in body
+    assert "harness_add_test(draft_${draft_name}" in body
+
+
+def test_run_tests_gtest_draft_suite_names_match_the_draft(tmp_path, st):
+    build = tmp_path / "build"
+    make_gtest_lane(
+        build,
+        "L1",
+        "draft_Issue_L1_01_x",
+        ["Issue_L1_01_x.Engine_a", "Issue_L1_01_x.Engine_b", "Issue_L1_02_y.Only"],
+    )
+    (tmp_path / "install").mkdir()
+    out = tmp_path / "out"
+    r = run(build_argv(build, out, tmp_path / "install"))
+    assert r.returncode == 0, r.stderr
+    names = [st.split_test(row["test"])[1] for row in outcome_rows(st, out)]
+    assert [n for n in names if st.draft_matches("Issue_L1_01_x", n)] == [
+        "Issue_L1_01_x.Engine_a",
+        "Issue_L1_01_x.Engine_b",
+    ]
+    assert [n for n in names if st.draft_matches("Issue_L1_02_y", n)] == [
+        "Issue_L1_02_y.Only"
+    ]
+
+
+def test_staged_pytest_draft_runs_with_names_the_matcher_accepts(
+    tmp_path, stub_bin, st
+):
+    lane = tmp_path / "lanes" / "P1"
+    (lane / "drafts").mkdir(parents=True)
+    (lane / "drafts" / "test_Issue_P1_01_x.py").write_text(
+        "import pytest\n\n\n@pytest.mark.parametrize('e', ['a', 'b'])\n"
+        "def test_Issue_P1_01_x(e):\n    assert e == 'a'\n\n\n"
+        "def test_Issue_P1_010_other():\n    pass\n",
+        encoding="utf-8",
+    )
+    build, install = tmp_path / "build", tmp_path / "install"
+    install.mkdir()
+    r = run([BUILD_LANE, lane, install, build], env=build_env(stub_bin, tmp_path))
+    assert r.returncode == 0, r.stderr
+    out = tmp_path / "out"
+    r = run(build_argv(build, out, install), env={"HARNESS_PYTHON": sys.executable})
+    assert r.returncode == 0, r.stderr
+    got = {
+        st.split_test(row["test"])[1]: row["outcome"] for row in outcome_rows(st, out)
+    }
+    assert got == {
+        "test_Issue_P1_01_x[a]": "PASS",
+        "test_Issue_P1_01_x[b]": "FAIL",
+        "test_Issue_P1_010_other": "PASS",
+    }
+    mine = [n for n in got if st.draft_matches("Issue_P1_01_x", n)]
+    assert mine == ["test_Issue_P1_01_x[a]", "test_Issue_P1_01_x[b]"]

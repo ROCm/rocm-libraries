@@ -104,3 +104,15 @@ function(harness_add_test name)
         target_compile_definitions(${name} PRIVATE HARNESS_HAS_CUDNN_COMPAT=1)
     endif()
 endfunction()
+
+# harness_add_drafts(<drafts-dir>)
+#   Builds every <drafts-dir>/*.cpp as its own gtest executable `draft_<file>` through
+#   harness_add_test, so a draft added later needs no CMake edit (an empty or absent directory
+#   adds nothing). CONFIGURE_DEPENDS makes a rebuild notice new files.
+function(harness_add_drafts drafts_dir)
+    file(GLOB draft_sources CONFIGURE_DEPENDS "${drafts_dir}/*.cpp")
+    foreach(src IN LISTS draft_sources)
+        get_filename_component(draft_name "${src}" NAME_WE)
+        harness_add_test(draft_${draft_name} "${src}")
+    endforeach()
+endfunction()

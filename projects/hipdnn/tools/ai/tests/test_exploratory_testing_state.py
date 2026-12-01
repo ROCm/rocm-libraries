@@ -653,3 +653,23 @@ def test_atomic_write_replaces_file(xt, tmp_path):
     assert p.read_text() == "two\n" and [x.name for x in p.parent.iterdir()] == [
         "f.txt"
     ]
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("Issue_A1_01_x.Engine_a", True),
+        ("Issue_A1_01_x.Engine_b", True),
+        ("test_Issue_A1_01_x", True),
+        ("test_Issue_A1_01_x[a]", True),
+        ("test_Issue_A1_01_x[dtype-b]", True),
+        ("Issue_A1_01_x2.Case", False),
+        ("Issue_A1_01_x", False),
+        ("test_Issue_A1_01_xy", False),
+        ("test_Issue_A1_01_x_more", False),
+        ("xtest_Issue_A1_01_x", False),
+        ("Alpha.One", False),
+    ],
+)
+def test_draft_matches_suite_or_test_function(xt, name, expected):
+    assert xt.draft_matches("Issue_A1_01_x", name) is expected

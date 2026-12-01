@@ -31,5 +31,6 @@ and appends `<lane>/<name>` rows to `<out-dir>/outcomes.tsv` (format in `../repo
 | `Skip.hpp` | `HARNESS_SKIP_IF_NO_DEVICE()`; a device arch sets `HARNESS_REQUIRE_DEVICE=1` so it fails instead |
 
 The CPU reference is `hipdnn_test_sdk` (`CpuFpReference*.hpp`), linked by `harness_add_test`; see
-`SMOKE/SmokeConv.cpp` for conv fprop. Draft tests are named `Issue_<lane>_<nn>_<slug>` and assert
-the correct behavior; device tests carry a `Device` prefix.
+`SMOKE/SmokeConv.cpp` for conv fprop. A draft test is one gtest suite `Issue_<lane>_<nn>_<slug>` or
+one pytest function `test_Issue_<lane>_<nn>_<slug>`, built or staged from `drafts/`, asserting the
+correct behavior; device tests carry a `Device` prefix.

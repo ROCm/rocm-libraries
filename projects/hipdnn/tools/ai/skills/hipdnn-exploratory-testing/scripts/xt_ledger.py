@@ -15,9 +15,11 @@ Usage: xt_ledger.py run-id <evidence dir> --head H [--date D]
 `--date` (or `XT_TODAY`) takes `YYYYMMDD` or `YYYY-MM-DD` and defaults to today in UTC.
 Formats and the outcome rules are in `report.md`; parsing lives in `xt_state.py`.
 
-`update` joins an `outcomes.tsv` row to a ledger entry on `(lane, name)`: `lane` is the
-prefix of the row's test, and the ledger holds the bare name in `test`. Per arch, the
-outcomes of one update combine as `FAIL`, then `ERROR`, then `PASS`, then `SKIP`. A `FAIL`
+`update` joins `outcomes.tsv` rows to a ledger entry: `lane` is the prefix of the row's test and
+the ledger holds the draft name in `test`. A row belongs to the draft when its name is a case of
+the gtest suite `<draft>` or the pytest function `test_<draft>` (`xt_state.draft_matches`). Per
+arch, the matching outcomes of one update combine as `FAIL`, then `ERROR`, then `PASS`, then
+`SKIP`. A `FAIL`
 adds or sets the arch `OPEN`; `PASS`, `SKIP` and `ERROR` update only arches the entry
 already lists (it lists the arches where it failed). An entry's summary status:
 
@@ -160,15 +162,13 @@ def summarize(prior_status, states, failed, head, repo):
 def update_ledger(rows, outcomes, head, repo):
     """Apply `outcomes` (parsed outcomes.tsv) to ledger `rows` in place; list changed entries."""
     h = head12(head)
-    grouped = {}
-    for o in outcomes:
-        lane, name = xs.split_test(o["test"])
-        grouped.setdefault((lane, name), {}).setdefault(o["arch"], set()).add(
-            o["outcome"]
-        )
+    split = [(xs.split_test(o["test"]), o) for o in outcomes]
     changed = []
     for row in rows:
-        per_arch = grouped.get((row["lane"], row["test"]))
+        per_arch = {}
+        for (lane, name), o in split:
+            if lane == row["lane"] and xs.draft_matches(row["test"], name):
+                per_arch.setdefault(o["arch"], set()).add(o["outcome"])
         if not per_arch:
             continue
         states = xs.parse_arches(row["arches"])

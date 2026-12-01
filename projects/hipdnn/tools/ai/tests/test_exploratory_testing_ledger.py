@@ -89,11 +89,27 @@ def add_entry(
     assert xl.main(argv) == 0
 
 
+def outcome_name(test):
+    """`<lane>/<draft>` is the draft's single gtest case; a name with `.` or `test_` is kept."""
+    lane, _, name = test.partition("/")
+    return test if "." in name or name.startswith("test_") else f"{lane}/{name}.Case"
+
+
 def outcomes(tmp_path, rows, name="outcomes.tsv"):
     """rows: (test, arch, outcome[, variant])."""
     p = tmp_path / name
     lines = [
-        "\t".join([t, "head", arch, v[0] if v else "default", outcome, "1.0", "log"])
+        "\t".join(
+            [
+                outcome_name(t),
+                "head",
+                arch,
+                v[0] if v else "default",
+                outcome,
+                "1.0",
+                "log",
+            ]
+        )
         for t, arch, outcome, *v in rows
     ]
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -375,3 +391,76 @@ def test_errors_use_the_script_cmd_msg_format(xl, tmp_path, capsys, argv, cmd):
     assert xl.main([sub.get(x, x) for x in argv]) == 1
     err = capsys.readouterr().err
     assert err.startswith(f"xt_ledger.py {cmd}: ") and err.count("\n") == 1
+
+
+def test_gtest_suite_cases_combine_fail_over_pass(xl, xs, tmp_path):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger, arches=("gfx942",))
+    out = outcomes(
+        tmp_path,
+        [
+            ("A1/Issue_A1_01_x.Engine_a", "gfx942", "PASS"),
+            ("A1/Issue_A1_01_x.Engine_b", "gfx942", "FAIL"),
+        ],
+    )
+    update(xl, ledger, out, H1)
+    r = row(xs, ledger)
+    assert r["status"] == "OPEN" and r["arches"] == f"gfx942:OPEN@{H1[:12]}"
+
+
+def test_pytest_parameter_ids_combine(xl, xs, tmp_path):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    out = outcomes(
+        tmp_path,
+        [
+            ("A1/test_Issue_A1_01_x[a]", "gfx942", "PASS"),
+            ("A1/test_Issue_A1_01_x[b]", "gfx942", "FAIL"),
+        ],
+    )
+    update(xl, ledger, out, H1)
+    assert row(xs, ledger)["status"] == "OPEN"
+    out = outcomes(
+        tmp_path,
+        [
+            ("A1/test_Issue_A1_01_x[a]", "gfx942", "PASS"),
+            ("A1/test_Issue_A1_01_x[b]", "gfx942", "SKIP"),
+        ],
+        "o2.tsv",
+    )
+    update(xl, ledger, out, H2)
+    assert row(xs, ledger)["arches"] == f"gfx942:PASS@{H2[:12]}"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Issue_A1_01_x2.Case",
+        "Issue_A1_01_xy.a",
+        "xIssue_A1_01_x.a",
+        "test_Issue_A1_01_xy",
+        "test_Issue_A1_01_xy[a]",
+        "test_Issue_A1_01_x_more",
+    ],
+)
+def test_names_sharing_only_a_prefix_do_not_match(xl, xs, tmp_path, name):
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    out = outcomes(tmp_path, [(f"A1/{name}", "gfx942", "PASS")])
+    assert update(xl, ledger, out, H1) == 0
+    r = row(xs, ledger)
+    assert r["status"] == "OPEN" and r["arches"] == "gfx942:OPEN@" + "a" * 12
+
+
+def test_suite_named_outcomes_move_entry_to_fixed_then_open(xl, xs, tmp_path, repo):
+    r, _, c2, c3, _ = repo
+    ledger = tmp_path / "LEDGER.md"
+    add_entry(xl, ledger)
+    fixed = outcomes(tmp_path, [("A1/Issue_A1_01_x.Engine_a", "gfx942", "PASS")])
+    update(xl, ledger, fixed, c2, r)
+    assert row(xs, ledger)["status"] == f"FIXED@{c2[:12]}"
+    failing = outcomes(
+        tmp_path, [("A1/Issue_A1_01_x.Engine_a", "gfx942", "FAIL")], "o2.tsv"
+    )
+    update(xl, ledger, failing, c3, r)
+    assert row(xs, ledger)["status"] == "OPEN"

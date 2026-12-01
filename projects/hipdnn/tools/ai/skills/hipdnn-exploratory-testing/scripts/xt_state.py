@@ -21,7 +21,7 @@ functions over text unless noted:
   focus.md    parse_focus, write_focus
   ledger etc. parse_ledger, write_ledger, parse_arches, parse_decisions,
               decision_answered, parse_queue, parse_envelope, write_envelope,
-              parse_progress, write_progress, parse_outcomes, split_test
+              parse_progress, write_progress, parse_outcomes, split_test, draft_matches
   lane brief  parse_lane_brief -> LaneBrief(frontmatter, sections)
   resume      resume(run_dir, live, now) -> dict
 
@@ -773,6 +773,21 @@ def split_test(test):
     if not sep or not lane or not name:
         raise XtError(f"test {test!r}: want <lane>/<name>")
     return lane, name
+
+
+def draft_matches(draft, name):
+    """True when the outcome test `name` (without its lane) belongs to the draft `draft`.
+
+    A draft is either the gtest suite `<draft>` (outcome names `<draft>.<Case>`, any number of
+    cases) or the pytest function `test_<draft>` (outcome names `test_<draft>` or
+    `test_<draft>[<id>]`). A name that only shares the prefix (`<draft>2.x`, `test_<draft>x`)
+    does not match. Probe names (`probe:<name>` cells) are not drafts and join by equality.
+    """
+    return (
+        name.startswith(draft + ".")
+        or name == "test_" + draft
+        or name.startswith("test_" + draft + "[")
+    )
 
 
 # Lane brief

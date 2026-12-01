@@ -6,9 +6,10 @@
 #
 # Builds one harness lane into <build-dir>/<lane-id>/, where <lane-id> is the basename of
 # <lane-dir>. A lane with a CMakeLists.txt is configured against the hipDNN install at
-# <install-prefix> with ROCm clang and built; a lane without one (a Python-only lane) has its
-# *.py files staged into <build-dir>/<lane-id>/ and nothing is built. Either way a lane's own
-# test_*.py files end up beside its binaries for run-tests.sh.
+# <install-prefix> with ROCm clang and built (its CMakeLists.txt builds `drafts/*.cpp`); a lane
+# without one (a Python-only lane) has nothing built. Either way the lane's *.py files, and those
+# in its `drafts/`, are staged into <build-dir>/<lane-id>/, so test_*.py files end up beside the
+# lane's binaries for run-tests.sh.
 #
 # Environment (all optional):
 #   ROCM_PATH                 ROCm prefix (default /opt/rocm)
@@ -42,7 +43,7 @@ out=$build_root/$lane_id
 mkdir -p "$out" || die "cannot create $out"
 
 shopt -s nullglob
-py_files=("$lane_dir"/*.py)
+py_files=("$lane_dir"/*.py "$lane_dir"/drafts/*.py)
 shopt -u nullglob
 if [ ${#py_files[@]} -gt 0 ]; then
     cp "${py_files[@]}" "$out"/ || die "cannot stage Python files into $out"

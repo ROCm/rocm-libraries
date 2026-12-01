@@ -131,7 +131,7 @@ enumeration: partial
 - `status` is the summary: `OPEN`, `FIXED@<head>`, `UNCONFIRMED`, `PENDING-DEVICE` or `UNVERIFIED`.
 - `arches` holds per-arch states as `<arch>:<state>@<head12>` joined by `,`. Per-arch states are `OPEN`, `PASS` and `NOT-RUN <reason>` (no `,` in the reason).
 - `introduced` is `<sha> (#<PR>)` or `unknown: <reason>`; `window` is `inside`, `outside` or `n/a` (`n/a` in a general sweep).
-- `test` is the draft's `Issue_<lane>_<nn>_<slug>` name. That name links a draft to its `XT-NNN` entry.
+- `test` is the draft's `Issue_<lane>_<nn>_<slug>` name. That name links a draft to its `XT-NNN` entry. A draft is either one gtest suite of that name (any number of cases, for example one per forced engine) or one pytest function `test_<name>`; outcome rows join to it as described under `outcomes.tsv`.
 
 Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or `ERROR` gives `NOT-RUN <reason>`, each stamped with the head it ran at. The summary is:
 
@@ -151,7 +151,7 @@ Outcome rules. Per arch, `FAIL` gives `OPEN`, `PASS` gives `PASS`, and `SKIP` or
 | `known-blackbox.md` | `LEDGER.md` without the `introduced` and `window` columns; rewritten after each gate |
 | `DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job`. A row is open until its `status` is `done` |
 | `lanes/<lane>/NOTES.md` | One line per probe, `- <UTC> <item>: <result>`; a `## Decisions needed` section holds `- <id>: <question>` |
-| `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test named `<draft>` |
+| `lanes/<lane>/drafts/` | `<draft>.md`, a draft finding in the `issues/` section layout, beside the test: `<draft>.cpp` (gtest suite `<draft>`) or `test_<draft>.py` (function `test_<draft>`), plus any helper modules; `build-lane.sh` builds and stages them with the lane |
 
 ## Gate
 
@@ -189,7 +189,7 @@ A runner that needs approval runs only inside the cycle's envelope. Testers call
 
 A runner may meet the `submit` contract differently.
 
-**`outcomes.tsv`** has no header row and seven tab-separated columns: `test head arch variant outcome seconds log`. `test` is `<lane>/<name>`; `outcome` is `PASS`, `FAIL`, `SKIP` (engine absent on that arch) or `ERROR` (harness or device fault). The ledger and `COVERAGE.md` (`probe:<name>`) hold the bare `<name>`. The join key between outcomes, ledger and coverage is `(lane, name)`, with `lane` taken from the `outcomes.tsv` prefix.
+**`outcomes.tsv`** has no header row and seven tab-separated columns: `test head arch variant outcome seconds log`. `test` is `<lane>/<name>`, where `<name>` is `Suite.Case` for a gtest and the function name, with any `[<id>]` parameter suffix, for a pytest; `outcome` is `PASS`, `FAIL`, `SKIP` (engine absent on that arch) or `ERROR` (harness or device fault). The join key is `(lane, name)`, with `lane` taken from the `outcomes.tsv` prefix. A probe cell `probe:<name>` joins on the full outcome name, `<name>` exactly. A ledger `test` (draft `D`) joins every row of its lane whose name is `D.<Case>` (gtest suite `D`), `test_D` or `test_D[<id>]` (pytest function `test_D`); a name that only shares the prefix (`D2.x`, `test_Dx`) does not match. The matching rows of one arch combine as `FAIL`, then `ERROR`, then `PASS`, then `SKIP`.
 
 ## Cycle REPORT.md
 

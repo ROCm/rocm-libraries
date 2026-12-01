@@ -432,3 +432,14 @@ def test_errors_use_the_script_cmd_msg_format(xg, tmp_path, capsys):
     assert gate(xg, "drafts", run, "A1") == 1
     err = capsys.readouterr().err
     assert err.startswith("xt_gate.py drafts: ") and err.count("\n") == 1
+
+
+def test_pytest_draft_file_is_the_draft_test(xg, env):
+    run, _ = env
+    d = run / "lanes" / "A1" / "drafts"
+    assert xg.draft_test(d, "Issue_A1_01_x") is None
+    (d / "helper.py").write_text("")
+    (d / "test_Issue_A1_01_xy.py").write_text("")
+    assert xg.draft_test(d, "Issue_A1_01_x") is None
+    (d / "test_Issue_A1_01_x.py").write_text("")
+    assert xg.draft_test(d, "Issue_A1_01_x").name == "test_Issue_A1_01_x.py"

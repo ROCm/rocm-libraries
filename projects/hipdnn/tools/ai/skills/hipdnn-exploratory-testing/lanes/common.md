@@ -27,8 +27,9 @@ runner-facing scripts are in `harness-common/` of the run directory.
 2. **Known issues first.** Read every known source before probing. Mark each matching cell `known:<ref>` and do not probe it.
 3. **Probe** one row. Prefer a cheap compile-or-host check over a device run. Compare numerics with the CPU reference from
    the harness.
-4. **Red result.** Minimize it. Write the test `Issue_<lane>_<nn>_<slug>` (death test for a crash, timeout for a hang) and
-   its draft finding, both under `drafts/` and both named by the draft. Set the cell `issue:<draft>`. A draft is ready only
+4. **Red result.** Minimize it. Write the test (death test for a crash, timeout for a hang) and its draft finding, both
+   under `drafts/` and both named by the draft `Issue_<lane>_<nn>_<slug>`: `<draft>.cpp` holding one gtest suite `<draft>`,
+   or `test_<draft>.py` holding one pytest function `test_<draft>`. Set the cell `issue:<draft>`. A draft is ready only
    once the cell says so.
 5. **Not reproducible in 3 attempts:** one `CANDIDATES.md` row, and the cell `open` with a `NOTES.md` line.
 6. **Checkpoint after every probe**, before the next one: the row's state in `COVERAGE.md` and one line in `NOTES.md`
@@ -98,7 +99,9 @@ reopened.
 - Numerics: a CPU reference computed independently of the kernel, tolerance from the harness helpers, guard bytes around
   every buffer.
 - Fresh `HIPDNN_CACHE_DIR`, `MIOPEN_USER_DB_PATH` and `MIOPEN_CUSTOM_CACHE_DIR` per test process; the harness sets them.
-- Tests are named `Issue_<lane>_<nn>_<slug>`; probes keep a `<Suite>.<Name>` name that `probe:<name>` cells carry bare.
+- One gtest suite `Issue_<lane>_<nn>_<slug>` per draft, or one pytest function `test_Issue_<lane>_<nn>_<slug>`; the ledger
+  joins outcomes on that name and combines the suite's cases (force each engine in turn, for example one case per engine).
+  Probes keep a `<Suite>.<Name>` name that `probe:<name>` cells carry bare.
 
 ## Contract questions and `## Decisions needed`
 
