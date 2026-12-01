@@ -9,8 +9,9 @@ setting values for a bundle test from the PoC case table (--levels) when the tes
 with a PoC case key, and else from the tokens of the test name. Settings that it cannot read
 for a test are listed as such.
 
-Model runner side: records.jsonl. Causes accepted and declined count as accepted and
-declined; every FAIL counts as failed; SKIPPED and NOT_CHECKED_SIZE count as other. A bundle
+Model runner side: records.jsonl. Causes accepted and unclaimed_support count as accepted,
+declined and late_decline as declined; every FAIL counts as failed; SKIPPED and
+NOT_CHECKED_SIZE count as other. A bundle
 test that the harness skips as unverifiable counts as other.
 
 With --model, the report also lists the values that differ from the plain base of the model,

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 #
 # The pointwise cases that hipkernel:StandalonePointwise claims to accept, in allow-list form:
-# a value that a rule does not list is outside, including a value added to the model later.
+# a value of a listed setting that a rule does not list is outside, including a value added to
+# the model later.
 # The engine source is dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/
 # packs/StandalonePointwiseNative.cpp and its kernel StandalonePointwiseContract.hpp.
 engine: hipkernel:StandalonePointwise
