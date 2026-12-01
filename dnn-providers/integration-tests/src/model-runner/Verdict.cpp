@@ -72,8 +72,6 @@ std::string declineStageName(CaseOutcome::DeclineStage stage)
         return "ranking";
     case CaseOutcome::DeclineStage::PlanBuild:
         return "plan_build";
-    case CaseOutcome::DeclineStage::Execute:
-        return "execute";
     default:
         return "";
     }
@@ -92,22 +90,20 @@ std::string envelopeSideName(VerdictContext::Envelope side)
     }
 }
 
-void recordEngineFailure(CaseOutcome& out,
-                         CaseOutcome::DeclineStage stage,
-                         hipdnn_frontend::ErrorCode code,
-                         const std::string& message)
+void recordPlanBuildFailure(CaseOutcome& out,
+                            hipdnn_frontend::ErrorCode code,
+                            const std::string& message)
 {
-    const bool planBuild = stage == CaseOutcome::DeclineStage::PlanBuild;
     if(isNotSupported(code, message))
     {
         out.accepted = false;
-        out.declineStage = stage;
-        out.declineReason = (planBuild ? "plan build: " : "execute: ") + message;
+        out.declineStage = CaseOutcome::DeclineStage::PlanBuild;
+        out.declineReason = "plan build: " + message;
         return;
     }
     out.accepted = true;
     out.engineErrored = true;
-    out.engineError = planBuild ? "plan build: " + message : message;
+    out.engineError = "plan build: " + message;
 }
 
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context)
@@ -130,8 +126,7 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
             return failed("pin_declined",
                           "declined a pin that names this engine: " + outcome.declineReason);
         }
-        const bool late = outcome.declineStage == CaseOutcome::DeclineStage::PlanBuild
-                          || outcome.declineStage == CaseOutcome::DeclineStage::Execute;
+        const bool late = outcome.declineStage == CaseOutcome::DeclineStage::PlanBuild;
         if(inside)
         {
             return late ? failed("late_decline",

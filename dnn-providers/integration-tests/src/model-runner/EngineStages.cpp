@@ -14,15 +14,9 @@ bool buildCasePlans(bundle::IGraphEngineRunner& runner,
                     CaseOutcome& out)
 {
     const bundle::EngineOpResult plans = runner.buildPlans(session, engine);
-    if(plans.declined)
-    {
-        out.declineReason = "plan build: " + plans.message;
-        out.declineStage = CaseOutcome::DeclineStage::PlanBuild;
-        return false;
-    }
     if(!plans.ok)
     {
-        recordEngineFailure(out, CaseOutcome::DeclineStage::PlanBuild, plans.code, plans.message);
+        recordPlanBuildFailure(out, plans.code, plans.message);
         return false;
     }
     out.accepted = true;
@@ -35,16 +29,10 @@ bool executeCasePlans(bundle::IGraphEngineRunner& runner,
                       CaseOutcome& out)
 {
     const bundle::EngineOpResult result = runner.executeBuilt(session, variantPack);
-    if(result.declined)
-    {
-        out.accepted = false;
-        out.declineStage = CaseOutcome::DeclineStage::Execute;
-        out.declineReason = "execute: " + result.message;
-        return false;
-    }
     if(!result.ok)
     {
-        recordEngineFailure(out, CaseOutcome::DeclineStage::Execute, result.code, result.message);
+        out.engineErrored = true;
+        out.engineError = result.message;
         return false;
     }
     return true;

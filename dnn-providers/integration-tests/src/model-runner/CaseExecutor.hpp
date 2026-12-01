@@ -62,8 +62,7 @@ struct CaseOutcome
     {
         None,
         Ranking,
-        PlanBuild,
-        Execute
+        PlanBuild
     };
 
     enum class Oracle

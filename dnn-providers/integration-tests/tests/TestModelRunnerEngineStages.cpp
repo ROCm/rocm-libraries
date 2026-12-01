@@ -8,11 +8,13 @@
 #include <gtest/gtest.h>
 
 #include <optional>
+#include <string>
 
 #include "harness/VariantPack.hpp"
 #include "harness/bundle/GraphSession.hpp"
 #include "mocks/MockGraphEngineRunner.hpp"
 #include "model-runner/EngineStages.hpp"
+#include "model-runner/Verdict.hpp"
 
 using hipdnn_frontend::ErrorCode;
 using hipdnn_integration_tests::VariantPack;
@@ -23,6 +25,8 @@ using hipdnn_integration_tests::bundle::MockGraphEngineRunner;
 using hipdnn_integration_tests::model_runner::buildCasePlans;
 using hipdnn_integration_tests::model_runner::CaseOutcome;
 using hipdnn_integration_tests::model_runner::executeCasePlans;
+using hipdnn_integration_tests::model_runner::VerdictContext;
+using hipdnn_integration_tests::model_runner::verdictOf;
 using ::testing::_;
 using ::testing::Return;
 
@@ -39,6 +43,23 @@ EngineOpResult executeFailure()
         = EngineOpResult::failed("kernel launch failed", ErrorCode::HIPDNN_BACKEND_ERROR);
     result.plansBuilt = true;
     return result;
+}
+
+const std::string PLUGIN_NOT_APPLICABLE
+    = "Failed to execute graph. Status: HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE(5), Error: no";
+
+const VerdictContext INSIDE{false, false, VerdictContext::Envelope::Inside};
+const VerdictContext OUTSIDE{false, false, VerdictContext::Envelope::Outside};
+
+void expectCause(const CaseOutcome& out,
+                 const char* insideVerdict,
+                 const char* outsideVerdict,
+                 const char* cause)
+{
+    EXPECT_EQ(verdictOf(out, INSIDE).verdict, insideVerdict);
+    EXPECT_EQ(verdictOf(out, INSIDE).cause, cause);
+    EXPECT_EQ(verdictOf(out, OUTSIDE).verdict, outsideVerdict);
+    EXPECT_EQ(verdictOf(out, OUTSIDE).cause, cause);
 }
 
 } // namespace
@@ -88,6 +109,80 @@ TEST(TestModelRunnerEngineStages, APlanBuildFailureIsLabelledPlanBuildAndNothing
     EXPECT_FALSE(buildCasePlans(runner, session, ENGINE, out));
     EXPECT_TRUE(out.engineErrored);
     EXPECT_EQ(out.engineError, "plan build: engine 42 failed to finalize");
+}
+
+TEST(TestModelRunnerEngineStages, NotSupportedAtPlanBuildIsALateDecline)
+{
+    for(const auto& result :
+        {EngineOpResult::failed(PLUGIN_NOT_APPLICABLE, ErrorCode::HIPDNN_BACKEND_ERROR),
+         EngineOpResult::failed("no engine", ErrorCode::GRAPH_NOT_SUPPORTED)})
+    {
+        SCOPED_TRACE(result.message);
+        ::testing::StrictMock<MockGraphEngineRunner> runner;
+        GraphSession session;
+        CaseOutcome out;
+        out.graphBuilt = true;
+
+        EXPECT_CALL(runner, buildPlans(_, _)).WillOnce(Return(result));
+
+        EXPECT_FALSE(buildCasePlans(runner, session, ENGINE, out));
+        EXPECT_FALSE(out.engineErrored);
+        expectCause(out, "FAIL", "PASS", "late_decline");
+    }
+}
+
+TEST(TestModelRunnerEngineStages, AnyOtherPlanBuildAnswerIsAnEngineError)
+{
+    for(const auto& result : {EngineOpResult::declinedBy("not mine"),
+                              EngineOpResult::failed("Engine id is not applicable to this graph",
+                                                     ErrorCode::HIPDNN_BACKEND_ERROR)})
+    {
+        SCOPED_TRACE(result.message);
+        ::testing::StrictMock<MockGraphEngineRunner> runner;
+        GraphSession session;
+        CaseOutcome out;
+        out.graphBuilt = true;
+
+        EXPECT_CALL(runner, buildPlans(_, _)).WillOnce(Return(result));
+
+        EXPECT_FALSE(buildCasePlans(runner, session, ENGINE, out));
+        EXPECT_TRUE(out.engineErrored);
+        EXPECT_EQ(out.declineStage, CaseOutcome::DeclineStage::None);
+        expectCause(out, "FAIL", "FAIL", "engine_error");
+    }
+}
+
+TEST(TestModelRunnerEngineStages, AnyExecuteFailureIsAnEngineError)
+{
+    EngineOpResult declined = EngineOpResult::declinedBy("not mine");
+    declined.plansBuilt = true;
+    EngineOpResult notApplicable
+        = EngineOpResult::failed(PLUGIN_NOT_APPLICABLE, ErrorCode::HIPDNN_BACKEND_ERROR);
+    notApplicable.plansBuilt = true;
+    EngineOpResult notSupported
+        = EngineOpResult::failed("no engine", ErrorCode::GRAPH_NOT_SUPPORTED);
+    notSupported.plansBuilt = true;
+
+    for(const auto& result : {declined, notApplicable, notSupported, executeFailure()})
+    {
+        SCOPED_TRACE(result.message);
+        ::testing::StrictMock<MockGraphEngineRunner> runner;
+        GraphSession session;
+        VariantPack pack;
+        CaseOutcome out;
+        out.graphBuilt = true;
+
+        EXPECT_CALL(runner, buildPlans(_, _)).WillOnce(Return(EngineOpResult::succeeded()));
+        EXPECT_CALL(runner, executeBuilt(_, _)).WillOnce(Return(result));
+
+        ASSERT_TRUE(buildCasePlans(runner, session, ENGINE, out));
+        EXPECT_FALSE(executeCasePlans(runner, session, pack, out));
+        EXPECT_TRUE(out.accepted);
+        EXPECT_TRUE(out.engineErrored);
+        EXPECT_EQ(out.engineError, result.message);
+        EXPECT_EQ(out.declineStage, CaseOutcome::DeclineStage::None);
+        expectCause(out, "FAIL", "FAIL", "engine_error");
+    }
 }
 
 // NOLINTEND(readability-identifier-naming)

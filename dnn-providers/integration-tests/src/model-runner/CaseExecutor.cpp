@@ -439,9 +439,8 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
     }
     catch(const ReferenceCapabilityError& e)
     {
-        out.accepted = false;
-        out.declineStage = CaseOutcome::DeclineStage::Execute;
-        out.declineReason = std::string("GPU reference execute: ") + e.what();
+        out.engineErrored = true;
+        out.engineError = std::string("GPU reference execute: ") + e.what();
         return out;
     }
     catch(const std::exception& e)

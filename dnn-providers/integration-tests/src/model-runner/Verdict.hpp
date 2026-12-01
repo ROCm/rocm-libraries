@@ -18,8 +18,8 @@ namespace hipdnn_integration_tests::model_runner
 //   accepted                    PASS: the engine accepted the case and the outputs match
 //   unclaimed_support           PASS: as accepted, for a case outside the envelope
 //   declined                    PASS: the engine declined the case at ranking
-//   late_decline                PASS: the engine ranked the case, then declined it at plan build
-//                               or execute. FAIL for a case inside the envelope
+//   late_decline                PASS: the engine ranked the case, then declined it at plan build.
+//                               FAIL for a case inside the envelope
 //   probe_accepted              PASS: a probe run stopped after the engine accepted the case
 //   mismatch                    FAIL: the outputs do not match the oracle
 //   unclaimed_support_mismatch  FAIL: as mismatch, for a case outside the envelope
@@ -62,17 +62,15 @@ struct VerdictContext
 // inside or outside; empty for VerdictContext::Envelope::None.
 std::string envelopeSideName(VerdictContext::Envelope side);
 
-// ranking, plan_build or execute; empty for DeclineStage::None.
+// ranking or plan_build; empty for DeclineStage::None.
 std::string declineStageName(CaseOutcome::DeclineStage stage);
 
-// Records a plan build or execute that did not succeed. An explicit not-supported status declines
-// the case at `stage` (PlanBuild or Execute): the frontend code GRAPH_NOT_SUPPORTED, or a message
-// whose only named plugin status is HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE. Any other failure is an
-// engine error.
-void recordEngineFailure(CaseOutcome& out,
-                         CaseOutcome::DeclineStage stage,
-                         hipdnn_frontend::ErrorCode code,
-                         const std::string& message);
+// Records a plan build that did not succeed. An explicit not-supported status declines the case
+// at plan build: the frontend code GRAPH_NOT_SUPPORTED, or a message whose only named plugin
+// status is HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE. Any other failure is an engine error.
+void recordPlanBuildFailure(CaseOutcome& out,
+                            hipdnn_frontend::ErrorCode code,
+                            const std::string& message);
 
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context);
 

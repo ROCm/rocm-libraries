@@ -14,15 +14,15 @@
 namespace hipdnn_integration_tests::model_runner
 {
 
-// Builds the case's plans once. A decline or failure is recorded on `out` at the plan build
-// stage. Returns true when the plans built.
+// Builds the case's plans once. A failure is recorded on `out` by recordPlanBuildFailure().
+// Returns true when the plans built.
 bool buildCasePlans(bundle::IGraphEngineRunner& runner,
                     bundle::GraphSession& session,
                     const std::optional<bundle::LoadedEngine>& engine,
                     CaseOutcome& out);
 
-// Executes the plans buildCasePlans() built, without building them again. A decline or failure
-// is recorded on `out` at the execute stage. Returns true when the engine ran.
+// Executes the plans buildCasePlans() built, without building them again. Any failure, whatever
+// its status, is recorded on `out` as an engine error. Returns true when the engine ran.
 bool executeCasePlans(bundle::IGraphEngineRunner& runner,
                       bundle::GraphSession& session,
                       VariantPack& variantPack,

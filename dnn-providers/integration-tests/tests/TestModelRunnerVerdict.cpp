@@ -162,15 +162,11 @@ TEST(TestModelRunnerVerdict, AcceptedCaseWithoutOutputFails)
 
 TEST(TestModelRunnerVerdict, LateDeclineHasItsOwnCause)
 {
-    for(const auto stage :
-        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
-    {
-        SCOPED_TRACE(mr::declineStageName(stage));
-        expectVerdict(mr::verdictOf(declinedAt(stage), NONE), "PASS", "late_decline", false);
-        expectVerdict(mr::verdictOf(declinedAt(stage), IN_LEDGER), "FAIL", "ledger_declined", true);
-        expectVerdict(
-            mr::verdictOf(declinedAt(stage), PIN_NAMES_ENGINE), "FAIL", "pin_declined", true);
-    }
+    const auto planBuild = mr::CaseOutcome::DeclineStage::PlanBuild;
+    expectVerdict(mr::verdictOf(declinedAt(planBuild), NONE), "PASS", "late_decline", false);
+    expectVerdict(mr::verdictOf(declinedAt(planBuild), IN_LEDGER), "FAIL", "ledger_declined", true);
+    expectVerdict(
+        mr::verdictOf(declinedAt(planBuild), PIN_NAMES_ENGINE), "FAIL", "pin_declined", true);
     expectVerdict(mr::verdictOf(declinedAt(mr::CaseOutcome::DeclineStage::Ranking), NONE),
                   "PASS",
                   "declined",
@@ -223,7 +219,6 @@ TEST(TestModelRunnerVerdict, DeclineStageNames)
     EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::None), "");
     EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::Ranking), "ranking");
     EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::PlanBuild), "plan_build");
-    EXPECT_EQ(mr::declineStageName(mr::CaseOutcome::DeclineStage::Execute), "execute");
 }
 
 TEST(TestModelRunnerVerdict, RecordCarriesDeclineStageAndProbe)
@@ -252,12 +247,10 @@ TEST(TestModelRunnerVerdict, EnvelopeTableInside)
     expectVerdict(ranking, "FAIL", "envelope_declined", true);
     EXPECT_NE(ranking.detail.find("inside the envelope"), std::string::npos);
 
-    for(const auto stage :
-        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
-    {
-        SCOPED_TRACE(mr::declineStageName(stage));
-        expectVerdict(mr::verdictOf(declinedAt(stage), INSIDE), "FAIL", "late_decline", true);
-    }
+    expectVerdict(mr::verdictOf(declinedAt(mr::CaseOutcome::DeclineStage::PlanBuild), INSIDE),
+                  "FAIL",
+                  "late_decline",
+                  true);
 }
 
 TEST(TestModelRunnerVerdict, EnvelopeTableOutside)
@@ -273,12 +266,10 @@ TEST(TestModelRunnerVerdict, EnvelopeTableOutside)
                   "PASS",
                   "declined",
                   false);
-    for(const auto stage :
-        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
-    {
-        SCOPED_TRACE(mr::declineStageName(stage));
-        expectVerdict(mr::verdictOf(declinedAt(stage), OUTSIDE), "PASS", "late_decline", false);
-    }
+    expectVerdict(mr::verdictOf(declinedAt(mr::CaseOutcome::DeclineStage::PlanBuild), OUTSIDE),
+                  "PASS",
+                  "late_decline",
+                  false);
 }
 
 TEST(TestModelRunnerVerdict, EngineErrorsFailInsideAndOutside)
@@ -294,9 +285,8 @@ TEST(TestModelRunnerVerdict, EngineErrorsFailInsideAndOutside)
 
 TEST(TestModelRunnerVerdict, LedgerAndPinKeepADeclineFailingOutsideTheEnvelope)
 {
-    for(const auto stage : {mr::CaseOutcome::DeclineStage::Ranking,
-                            mr::CaseOutcome::DeclineStage::PlanBuild,
-                            mr::CaseOutcome::DeclineStage::Execute})
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::Ranking, mr::CaseOutcome::DeclineStage::PlanBuild})
     {
         SCOPED_TRACE(mr::declineStageName(stage));
         for(const auto side :
@@ -366,63 +356,60 @@ const std::string PLUGIN_INTERNAL_ERROR
       "Backend error: Failed to create execution context. Status: "
       "HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR(3), Error: kpack_open failed";
 
-// The outcome of a mock engine that was ranked and then failed at `stage`.
-mr::CaseOutcome failedAt(mr::CaseOutcome::DeclineStage stage,
-                         hipdnn_frontend::ErrorCode code,
-                         const std::string& message)
+// The re-check of applicability when only the engine under test's plan is created, as the
+// frontend reports it.
+const std::string ENGINE_NOT_APPLICABLE
+    = "Failed to finalize engine descriptor Backend error: EngineDescriptor::finalize() failed: "
+      "Engine id is not applicable to this graph (no engine plugin offered it; see the log for "
+      "plugin warnings)";
+
+// The outcome of a mock engine that was ranked and then failed at plan build.
+mr::CaseOutcome failedAtPlanBuild(hipdnn_frontend::ErrorCode code, const std::string& message)
 {
     mr::CaseOutcome outcome;
     outcome.graphBuilt = true;
-    mr::recordEngineFailure(outcome, stage, code, message);
+    mr::recordPlanBuildFailure(outcome, code, message);
     return outcome;
 }
 
 } // namespace
 
-TEST(TestModelRunnerVerdict, NotSupportedPlanBuildOrExecuteIsALateDecline)
+TEST(TestModelRunnerVerdict, NotSupportedAtPlanBuildIsALateDecline)
 {
     using hipdnn_frontend::ErrorCode;
-    for(const auto stage :
-        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    for(const auto& [code, message] :
+        {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_NOT_APPLICABLE},
+         std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, PLUGIN_NOT_APPLICABLE},
+         std::pair{ErrorCode::GRAPH_NOT_SUPPORTED, std::string("no engine")}})
     {
-        SCOPED_TRACE(mr::declineStageName(stage));
-        for(const auto& [code, message] :
-            {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_NOT_APPLICABLE},
-             std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, PLUGIN_NOT_APPLICABLE},
-             std::pair{ErrorCode::GRAPH_NOT_SUPPORTED, std::string("no engine")}})
-        {
-            SCOPED_TRACE(message);
-            const mr::CaseOutcome outcome = failedAt(stage, code, message);
-            EXPECT_EQ(outcome.declineStage, stage);
-            EXPECT_FALSE(outcome.engineErrored);
-            expectVerdict(mr::verdictOf(outcome, INSIDE), "FAIL", "late_decline", true);
-            expectVerdict(mr::verdictOf(outcome, OUTSIDE), "PASS", "late_decline", false);
-        }
+        SCOPED_TRACE(message);
+        const mr::CaseOutcome outcome = failedAtPlanBuild(code, message);
+        EXPECT_EQ(outcome.declineStage, mr::CaseOutcome::DeclineStage::PlanBuild);
+        EXPECT_FALSE(outcome.engineErrored);
+        expectVerdict(mr::verdictOf(outcome, INSIDE), "FAIL", "late_decline", true);
+        expectVerdict(mr::verdictOf(outcome, OUTSIDE), "PASS", "late_decline", false);
     }
 }
 
-TEST(TestModelRunnerVerdict, OtherPlanBuildOrExecuteFailuresAreEngineErrors)
+TEST(TestModelRunnerVerdict, OtherPlanBuildFailuresAreEngineErrors)
 {
     using hipdnn_frontend::ErrorCode;
-    for(const auto stage :
-        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    for(const auto& [code, message] :
+        {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_INTERNAL_ERROR},
+         std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED,
+                   PLUGIN_NOT_APPLICABLE + "; " + PLUGIN_INTERNAL_ERROR},
+         std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, ENGINE_NOT_APPLICABLE},
+         std::pair{ErrorCode::GRAPH_EXECUTION_FAILED, std::string("not supported")},
+         std::pair{ErrorCode::OK, std::string("no workspace")}})
     {
-        SCOPED_TRACE(mr::declineStageName(stage));
-        for(const auto& [code, message] :
-            {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_INTERNAL_ERROR},
-             std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED,
-                       PLUGIN_NOT_APPLICABLE + "; " + PLUGIN_INTERNAL_ERROR},
-             std::pair{ErrorCode::GRAPH_EXECUTION_FAILED, std::string("not supported")},
-             std::pair{ErrorCode::OK, std::string("no workspace")}})
+        SCOPED_TRACE(message);
+        const mr::CaseOutcome outcome = failedAtPlanBuild(code, message);
+        EXPECT_EQ(outcome.declineStage, mr::CaseOutcome::DeclineStage::None);
+        EXPECT_TRUE(outcome.engineErrored);
+        EXPECT_EQ(outcome.engineError, "plan build: " + message);
+        for(const auto& context : {NONE, INSIDE, OUTSIDE})
         {
-            SCOPED_TRACE(message);
-            const mr::CaseOutcome outcome = failedAt(stage, code, message);
-            EXPECT_EQ(outcome.declineStage, mr::CaseOutcome::DeclineStage::None);
-            EXPECT_TRUE(outcome.engineErrored);
-            for(const auto& context : {NONE, INSIDE, OUTSIDE})
-            {
-                expectVerdict(mr::verdictOf(outcome, context), "FAIL", "engine_error", true);
-            }
+            expectVerdict(mr::verdictOf(outcome, context), "FAIL", "engine_error", true);
         }
     }
 }
