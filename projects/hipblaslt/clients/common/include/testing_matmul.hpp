@@ -1334,7 +1334,8 @@ inline std::string fast_check_unsupported_reason(const Arguments&     arg,
 }
 
 // Returns why --partitions cannot run this configuration, or an empty string when it can.
-// hipblaslt_experimental::PartitionedGemm runs a plain GEMM, so whatever it has no input for is refused.
+// PartitionedGemm takes what the extension Gemm takes; setProblem refuses the epilogue and MX
+// combinations it cannot slice, and the run is skipped then.
 inline std::string partitioned_unsupported_reason(const Arguments& arg,
                                                   hipDataType      TiA,
                                                   hipDataType      TiB,
@@ -1352,12 +1353,12 @@ inline std::string partitioned_unsupported_reason(const Arguments& arg,
                + std::to_string(int(arg.partitions));
     if(arg.grouped_gemm > 0 || arg.batch_mode != 0)
         return "partitions support a single strided-batched GEMM only";
-    if(arg.bias_vector || arg.activation_type != hipblaslt_activation_type::none || arg.use_e
-       || arg.gradient || arg.scaleA != hipblaslt_scaling_format::none
-       || arg.scaleB != hipblaslt_scaling_format::none || arg.scaleC || arg.scaleD || arg.scaleE
-       || arg.scaleAlpha_vector || arg.device_scalar_alpha || arg.amaxScaleA || arg.amaxScaleB
-       || arg.amaxD)
-        return "partitions support a plain GEMM: no bias, activation, aux or scaling";
+    if(arg.scaleE)
+        return "partitions do not support an aux scale (scaleE), as the extension Gemm does not";
+    if(arg.bias_vector && arg.bias_stride > 0)
+        return "partitions do not support a bias per batch (bias_stride)";
+    if(isW4A16Scaling(arg.scaleA))
+        return "partitions do not support int4 group scales (w4a16)";
     if(arg.swizzle_a || arg.swizzle_b)
         return "partitions do not support swizzled A or B";
     if(arg.rotating != 0)
@@ -1366,9 +1367,6 @@ inline std::string partitioned_unsupported_reason(const Arguments& arg,
         return "partitions use the heuristic solution selection only (algo_method 0)";
     if(arg.use_user_args)
         return "partitions do not support user arguments";
-    for(hipDataType t : {TiA, TiB, To})
-        if(t == HIP_R_4F_E2M1 || isFp6Datatype(t))
-            return "partitions do not support sub-byte types";
     return {};
 }
 
@@ -2335,6 +2333,39 @@ private:
     hipStream_t m_stream = nullptr;
 };
 
+// The GemmEpilogue scaling type of a hipblaslt-bench scale format.
+inline hipblasLtMatmulMatrixScale_t extMatrixScale(hipblaslt_scaling_format f)
+{
+    switch(f)
+    {
+    case hipblaslt_scaling_format::Vector:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F;
+    case hipblaslt_scaling_format::Block_32_UE8M0:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+    case hipblaslt_scaling_format::Block_16_UE8M0:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE8M0_EXT;
+    case hipblaslt_scaling_format::Block_32_UE4M3:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE4M3_EXT;
+    case hipblaslt_scaling_format::Block_16_UE4M3:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3;
+    case hipblaslt_scaling_format::Block_32_UE5M3:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE5M3_EXT;
+    case hipblaslt_scaling_format::Block_16_UE5M3:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE5M3_EXT;
+    case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
+    case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
+    case hipblaslt_scaling_format::Block_128_UE8M0:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+    default:
+        // Client scale values match the public API enum.
+        if(isW4A16Scaling(f))
+            return static_cast<hipblasLtMatmulMatrixScale_t>(f);
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
+    }
+}
+
 // --partitions N: one GEMM run as N slices with hipblaslt_experimental::PartitionedGemm. The slices run on the
 // partitions of a GPU in DPX mode when the current device is one of them (see partition_devices.hpp),
 // and all on the current device otherwise (SPX: the same result, only for checking results, not for speed).
@@ -2342,9 +2373,55 @@ private:
 // workspace, counters). A, B, C and D live in the caller's device 0 buffers. A tensor placed Shared
 // is read (or written) by the other partitions over peer access; a Replicated one gets a full
 // copy on every partition device (inputs copied from device 0 in initialize(), the slices of a
-// replicated D gathered back into the device 0 D by gatherD()), so the copy-back, the check and
-// the reporting of testing_matmul still see one full D. run() joins every partition's stream back
-// into the caller's stream, so a timer or an event on that stream covers the whole span.
+// replicated D gathered back into the device 0 D by gatherOutputs()), so the copy-back, the check
+// and the reporting of testing_matmul still see one full D. The epilogue tensors follow the
+// placement of a matrix (see PartitionedExtras); amaxD is always one per partition, and the
+// largest goes to the device 0 amaxD. run() joins every partition's stream back into the caller's
+// stream, so a timer or an event on that stream covers the whole span.
+struct PartitionedExtras
+{
+    enum Index
+    {
+        Bias,
+        ScaleA,
+        ScaleB,
+        ScaleC,
+        ScaleD,
+        AlphaVec,
+        Aux,
+        AmaxD,
+        Count
+    };
+    const void* ptr[Count]   = {}; // device 0 buffers, null when unused
+    size_t      bytes[Count] = {};
+    bool        alphaScalar  = false; // AlphaVec is the device scalar alpha
+    bool        biasOut      = false; // a bias gradient
+    bool        auxOut       = false;
+    size_t      biasElem = 0, auxElem = 0;
+    int64_t     biasLen = 0, lde = 0, strideE = 0;
+    bool        biasAlongN = false;
+
+    // The matrix (A, B, C, D) whose placement extra `t` follows; -1: one per partition.
+    int follows(int t) const
+    {
+        switch(t)
+        {
+        case Bias:
+            return biasOut ? 3 : 2;
+        case ScaleA:
+            return 0;
+        case ScaleB:
+            return 1;
+        case Aux:
+            return 3;
+        case AmaxD:
+            return -1;
+        default:
+            return 2;
+        }
+    }
+};
+
 class PartitionedRun
 {
 public:
@@ -2436,6 +2513,9 @@ public:
             for(auto& replica : m_replica)
                 if(i - 1 < replica.size())
                     static_cast<void>(hipFree(replica[i - 1]));
+            for(auto& replica : m_extraReplica)
+                if(i - 1 < replica.size())
+                    static_cast<void>(hipFree(replica[i - 1]));
         }
         static_cast<void>(hipSetDevice(previous));
         for(uint64_t* word : m_counters)
@@ -2445,34 +2525,38 @@ public:
         m_workspaces.clear();
         for(auto& replica : m_replica)
             replica.clear();
+        for(auto& replica : m_extraReplica)
+            replica.clear();
     }
     PartitionedRun(const PartitionedRun&)            = delete;
     PartitionedRun& operator=(const PartitionedRun&) = delete;
 
     // The full problem; A, B, C and D are the device 0 buffers (`*Bytes` is their size, which a
-    // replica copies).
-    hipblasStatus_t setProblem(int64_t     m,
-                               int64_t     n,
-                               int64_t     k,
-                               int64_t     batch,
-                               int64_t     lda,
-                               int64_t     ldb,
-                               int64_t     ldc,
-                               int64_t     ldd,
-                               int64_t     strideA,
-                               int64_t     strideB,
-                               int64_t     strideC,
-                               int64_t     strideD,
-                               const void* a,
-                               const void* b,
-                               const void* c,
-                               void*       d,
-                               size_t      aBytes,
-                               size_t      bBytes,
-                               size_t      cBytes,
-                               size_t      dBytes,
-                               const void* alpha,
-                               const void* beta)
+    // replica copies), and `extras` the epilogue tensors of `epilogue`.
+    hipblasStatus_t setProblem(int64_t                            m,
+                               int64_t                            n,
+                               int64_t                            k,
+                               int64_t                            batch,
+                               int64_t                            lda,
+                               int64_t                            ldb,
+                               int64_t                            ldc,
+                               int64_t                            ldd,
+                               int64_t                            strideA,
+                               int64_t                            strideB,
+                               int64_t                            strideC,
+                               int64_t                            strideD,
+                               const void*                        a,
+                               const void*                        b,
+                               const void*                        c,
+                               void*                              d,
+                               size_t                             aBytes,
+                               size_t                             bBytes,
+                               size_t                             cBytes,
+                               size_t                             dBytes,
+                               const void*                        alpha,
+                               const void*                        beta,
+                               const hipblaslt_ext::GemmEpilogue& epilogue,
+                               const PartitionedExtras&           extras)
     {
         const void*  src[4]   = {a, b, c, d};
         const size_t bytes[4] = {aBytes, bBytes, cBytes, dBytes};
@@ -2490,6 +2574,19 @@ public:
                 void* ptr = nullptr;
                 check(hipMalloc(&ptr, std::max<size_t>(bytes[t], 1)), "hipMalloc");
                 m_replica[t].push_back(ptr);
+            }
+        }
+        m_extras = extras;
+        for(int t = 0; t < PartitionedExtras::Count; t++)
+        {
+            if(extras.ptr[t] == nullptr || !extraReplicated(t) || !m_extraReplica[t].empty())
+                continue;
+            for(size_t i = 1; i < m_streams.size(); i++)
+            {
+                check(hipSetDevice(m_devices[i]), "hipSetDevice");
+                void* ptr = nullptr;
+                check(hipMalloc(&ptr, std::max<size_t>(extras.bytes[t], 1)), "hipMalloc");
+                m_extraReplica[t].push_back(ptr);
             }
         }
         check(hipSetDevice(previous), "hipSetDevice");
@@ -2512,17 +2609,43 @@ public:
             in[i].setD(pd[i]);
             in[i].setAlpha(alpha);
             in[i].setBeta(beta);
+            auto extra = [&](int t) { return i == 0 ? extras.ptr[t] : extraPointer(t, i); };
+            in[i].setBias(extra(PartitionedExtras::Bias));
+            in[i].setScaleA(extra(PartitionedExtras::ScaleA));
+            in[i].setScaleB(extra(PartitionedExtras::ScaleB));
+            in[i].setScaleC(extra(PartitionedExtras::ScaleC));
+            in[i].setScaleD(extra(PartitionedExtras::ScaleD));
+            if(extras.alphaScalar)
+                in[i].setScaleAlphaScalar(extra(PartitionedExtras::AlphaVec));
+            else
+                in[i].setScaleAlphaVec(extra(PartitionedExtras::AlphaVec));
+            in[i].setAux(extra(PartitionedExtras::Aux));
+            in[i].setAmaxD(extra(PartitionedExtras::AmaxD));
         }
         m_m      = m;
         m_n      = n;
         m_batch   = batch;
         m_ldd     = ldd;
         m_strideD = strideD;
-        return m_gemm->setProblem(
-            m, n, k, batch, lda, ldb, ldc, ldd, strideA, strideB, strideC, strideD, m_dim, in);
+        return m_gemm->setProblem(m,
+                                  n,
+                                  k,
+                                  batch,
+                                  lda,
+                                  ldb,
+                                  ldc,
+                                  ldd,
+                                  strideA,
+                                  strideB,
+                                  strideC,
+                                  strideD,
+                                  m_dim,
+                                  epilogue,
+                                  in);
     }
 
-    // Copies the replicated inputs from the device 0 buffers to the partition devices.
+    // Copies the replicated inputs from the device 0 buffers to the partition devices. The
+    // epilogue tensors are all copied: aux is an input of the gradient epilogues.
     void syncReplicas()
     {
         check(hipStreamSynchronize(m_streams[0]), "hipStreamSynchronize");
@@ -2530,55 +2653,67 @@ public:
             for(size_t i = 1; i < m_streams.size() && m_replicated[t]; i++)
                 check(hipMemcpy(m_replica[t][i - 1], m_src[t], m_bytes[t], hipMemcpyDefault),
                       "hipMemcpy");
+        for(int t = 0; t < PartitionedExtras::Count; t++)
+            for(size_t i = 1; i < m_extraReplica[t].size() + 1; i++)
+                check(hipMemcpy(m_extraReplica[t][i - 1],
+                                m_extras.ptr[t],
+                                m_extras.bytes[t],
+                                hipMemcpyDefault),
+                      "hipMemcpy");
     }
 
-    // After a run with a replicated D: copies each partition's slice from its D into the device 0
-    // D, where the copy-back and the check read it. Not part of a timed run.
-    void gatherD()
+    // After a run: copies each partition's slice of a replicated D (and aux and bias gradient)
+    // into the device 0 buffer, and the largest amaxD into the device 0 amaxD, where the copy-back
+    // and the check read them. Not part of a timed run.
+    void gatherOutputs()
     {
-        if(!m_replicated[3])
-            return;
         check(hipStreamSynchronize(m_streams[0]), "hipStreamSynchronize");
-        const bool   splitM = m_dim == hipblaslt_experimental::SplitDim::M;
-        const size_t pitch  = size_t(m_ldd) * m_dElem;
+        using X = PartitionedExtras;
         for(size_t i = 1; i < m_streams.size(); i++)
         {
             int64_t offset = 0, size = 0;
             if(m_gemm->getSlice(i, offset, size) != HIPBLAS_STATUS_SUCCESS)
                 throw std::runtime_error("getSlice failed");
-            // A column-major D: an M slice is `size` rows of every column, an N slice is `size`
-            // whole columns, and a batch slice is `size` whole matrices.
-            if(m_dim == hipblaslt_experimental::SplitDim::Batch)
+            if(m_replicated[3])
+                gatherMatrix(
+                    m_src[3], m_replica[3][i - 1], m_ldd, m_strideD, m_dElem, offset, size);
+            if(m_extras.auxOut && extraReplicated(X::Aux))
+                gatherMatrix(m_extras.ptr[X::Aux],
+                             m_extraReplica[X::Aux][i - 1],
+                             m_extras.lde,
+                             m_extras.strideE,
+                             m_extras.auxElem,
+                             offset,
+                             size);
+            // A bias gradient runs along the split dimension (setProblem refuses the others).
+            if(m_extras.biasOut && extraReplicated(X::Bias))
+                check(hipMemcpy(static_cast<char*>(const_cast<void*>(m_extras.ptr[X::Bias]))
+                                    + offset * m_extras.biasElem,
+                                static_cast<char*>(m_extraReplica[X::Bias][i - 1])
+                                    + offset * m_extras.biasElem,
+                                size * m_extras.biasElem,
+                                hipMemcpyDefault),
+                      "hipMemcpy");
+        }
+        // Each partition wrote the amax of its own slice; NaN (an unwritten sentinel) wins.
+        if(m_extras.ptr[X::AmaxD] != nullptr && m_streams.size() > 1)
+        {
+            if(m_extras.bytes[X::AmaxD] < sizeof(float))
+                throw std::runtime_error("--partitions: amaxD needs an FP32 amax");
+            float amax = 0.f;
+            check(hipMemcpy(&amax, m_extras.ptr[X::AmaxD], sizeof(float), hipMemcpyDefault),
+                  "hipMemcpy");
+            for(void* replica : m_extraReplica[X::AmaxD])
             {
-                for(int64_t b = offset; b < offset + size; b++)
-                {
-                    const size_t at = size_t(b) * size_t(m_strideD) * m_dElem;
-                    check(hipMemcpy2D(static_cast<char*>(const_cast<void*>(m_src[3])) + at,
-                                      pitch,
-                                      static_cast<char*>(m_replica[3][i - 1]) + at,
-                                      pitch,
-                                      size_t(m_m) * m_dElem,
-                                      size_t(m_n),
-                                      hipMemcpyDefault),
-                          "hipMemcpy2D");
-                }
-                continue;
+                float v = 0.f;
+                check(hipMemcpy(&v, replica, sizeof(float), hipMemcpyDefault), "hipMemcpy");
+                amax = std::isnan(amax) || std::isnan(v) ? std::nanf("") : std::max(amax, v);
             }
-            const size_t elemOffset = splitM ? size_t(offset) : size_t(offset) * size_t(m_ldd);
-            const size_t width      = (splitM ? size_t(size) : size_t(m_m)) * m_dElem;
-            const size_t height     = splitM ? size_t(m_n) : size_t(size);
-            for(int64_t b = 0; b < m_batch; b++)
-            {
-                const size_t at = (size_t(b) * size_t(m_strideD) + elemOffset) * m_dElem;
-                check(hipMemcpy2D(static_cast<char*>(const_cast<void*>(m_src[3])) + at,
-                                  pitch,
-                                  static_cast<char*>(m_replica[3][i - 1]) + at,
-                                  pitch,
-                                  width,
-                                  height,
-                                  hipMemcpyDefault),
-                      "hipMemcpy2D");
-            }
+            check(hipMemcpy(const_cast<void*>(m_extras.ptr[X::AmaxD]),
+                            &amax,
+                            sizeof(float),
+                            hipMemcpyDefault),
+                  "hipMemcpy");
         }
     }
 
@@ -2679,10 +2814,70 @@ private:
             throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
     }
 
+    // Whether epilogue tensor `t` has a copy per partition: amaxD always, the others when the
+    // matrix they follow is replicated.
+    bool extraReplicated(int t) const
+    {
+        const int follows = m_extras.follows(t);
+        return follows < 0 || m_replicated[follows];
+    }
+
+    // Partition i's pointer to epilogue tensor `t` (i >= 1).
+    const void* extraPointer(int t, size_t i) const
+    {
+        if(m_extras.ptr[t] == nullptr)
+            return nullptr;
+        return extraReplicated(t) ? m_extraReplica[t][i - 1] : m_extras.ptr[t];
+    }
+
+    // Copies slice [offset, offset + size) of a column-major m x n matrix (per batch) from a
+    // partition's copy into the device 0 one. An M slice is `size` rows of every column, an N
+    // slice is `size` whole columns, and a batch slice is `size` whole matrices.
+    void gatherMatrix(const void* dst0,
+                      const void* src,
+                      int64_t     ld,
+                      int64_t     stride,
+                      size_t      elem,
+                      int64_t     offset,
+                      int64_t     size)
+    {
+        char*        dst   = static_cast<char*>(const_cast<void*>(dst0));
+        const char*  from  = static_cast<const char*>(src);
+        const size_t pitch = size_t(ld) * elem;
+        if(m_dim == hipblaslt_experimental::SplitDim::Batch)
+        {
+            for(int64_t b = offset; b < offset + size; b++)
+            {
+                const size_t at = size_t(b) * size_t(stride) * elem;
+                check(hipMemcpy2D(dst + at,
+                                  pitch,
+                                  from + at,
+                                  pitch,
+                                  size_t(m_m) * elem,
+                                  size_t(m_n),
+                                  hipMemcpyDefault),
+                      "hipMemcpy2D");
+            }
+            return;
+        }
+        const bool   splitM     = m_dim == hipblaslt_experimental::SplitDim::M;
+        const size_t elemOffset = splitM ? size_t(offset) : size_t(offset) * size_t(ld);
+        const size_t width      = (splitM ? size_t(size) : size_t(m_m)) * elem;
+        const size_t height     = splitM ? size_t(m_n) : size_t(size);
+        for(int64_t b = 0; b < m_batch; b++)
+        {
+            const size_t at = (size_t(b) * size_t(stride) + elemOffset) * elem;
+            check(hipMemcpy2D(dst + at, pitch, from + at, pitch, width, height, hipMemcpyDefault),
+                  "hipMemcpy2D");
+        }
+    }
+
     hipblaslt_experimental::SplitDim                       m_dim;
     size_t                                                 m_dElem = 0;
     bool                                                   m_replicated[4] = {};
     std::vector<void*>                                     m_replica[4]; // partitions 1..N-1
+    PartitionedExtras                                      m_extras;
+    std::vector<void*> m_extraReplica[PartitionedExtras::Count]; // partitions 1..N-1
     const void*                                            m_src[4]   = {};
     size_t                                                 m_bytes[4] = {};
     int64_t m_m = 0, m_n = 0, m_batch = 1, m_ldd = 0, m_strideD = 0;
@@ -5613,43 +5808,13 @@ void testing_matmul_with_bias(const Arguments& arg,
                 }
                 if(b == 0)
                 {
-                    auto toMatrixScale = [](hipblaslt_scaling_format f) {
-                        switch(f)
-                        {
-                        case hipblaslt_scaling_format::Vector:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F;
-                        case hipblaslt_scaling_format::Block_32_UE8M0:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
-                        case hipblaslt_scaling_format::Block_16_UE8M0:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE8M0_EXT;
-                        case hipblaslt_scaling_format::Block_32_UE4M3:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE4M3_EXT;
-                        case hipblaslt_scaling_format::Block_16_UE4M3:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3;
-                        case hipblaslt_scaling_format::Block_32_UE5M3:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE5M3_EXT;
-                        case hipblaslt_scaling_format::Block_16_UE5M3:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE5M3_EXT;
-                        case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
-                        case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
-                        case hipblaslt_scaling_format::Block_128_UE8M0:
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
-                        default:
-                            // Client scale values match the public API enum.
-                            if(isW4A16Scaling(f))
-                                return static_cast<hipblasLtMatmulMatrixScale_t>(f);
-                            return HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
-                        }
-                    };
                     extepilogue[gemmIdx].setMode(epilogue[gemmIdx]);
                     extepilogue[gemmIdx].setBiasDataType(bias_type);
                     extepilogue[gemmIdx].setAuxDataType(aux_type);
                     extepilogue[gemmIdx].setAuxLeadingDimension(lde[gemmIdx]);
                     extepilogue[gemmIdx].setAuxBatchStride(stride_e[gemmIdx]);
-                    extepilogue[gemmIdx].setScalingAType(toMatrixScale(arg.scaleA));
-                    extepilogue[gemmIdx].setScalingBType(toMatrixScale(arg.scaleB));
+                    extepilogue[gemmIdx].setScalingAType(extMatrixScale(arg.scaleA));
+                    extepilogue[gemmIdx].setScalingBType(extMatrixScale(arg.scaleB));
                 }
                 extinputs[b][gemmIdx].setA((void*)((dA[gemmIdx].as<char>())
                                                    + b * size_dA[gemmIdx] * realDataTypeSize(TiA)));
@@ -6385,28 +6550,92 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             if(partitioned)
             {
-                CHECK_HIPBLASLT_ERROR(partitionedRun->setProblem(M[0],
-                                                                 N[0],
-                                                                 K[0],
-                                                                 num_batches[0],
-                                                                 lda[0],
-                                                                 ldb[0],
-                                                                 ldc[0],
-                                                                 ldd[0],
-                                                                 stride_da[0],
-                                                                 stride_db[0],
-                                                                 stride_c[0],
-                                                                 stride_d[0],
-                                                                 dA[0].buf(),
-                                                                 dB[0].buf(),
-                                                                 dC[0].buf(),
-                                                                 (*dDp)[0].buf(),
-                                                                 dA[0].getNumBytes(),
-                                                                 dB[0].getNumBytes(),
-                                                                 dC[0].getNumBytes(),
-                                                                 (*dDp)[0].getNumBytes(),
-                                                                 descriptorAlphaForBlock(0),
-                                                                 &h_beta[0]));
+                // The epilogue and its tensors, as the extension Gemm path sets them; the device
+                // alpha goes in as scaleAlphaVec (or the scalar), with the host alpha at 1.
+                using X = PartitionedExtras;
+                hipblaslt_ext::GemmEpilogue partEpilogue;
+                PartitionedExtras           extras;
+                auto                        put = [&](int t, std::vector<HipDeviceBuffer>& v) {
+                    if(!v.empty())
+                    {
+                        extras.ptr[t]   = v[0].buf();
+                        extras.bytes[t] = v[0].getNumBytes();
+                    }
+                };
+                partEpilogue.setMode(epilogue[0]);
+                partEpilogue.setAct0(act0[0]);
+                partEpilogue.setAct1(act1[0]);
+                if(arg.bias_vector)
+                {
+                    partEpilogue.setBiasDataType(arg.bias_type);
+                    put(X::Bias, dBias);
+                    extras.biasOut  = arg.gradient;
+                    extras.biasElem = realDataTypeSize(Tbias);
+                }
+                if(arg.use_e)
+                {
+                    partEpilogue.setAuxDataType(arg.aux_type);
+                    partEpilogue.setAuxLeadingDimension(lde[0]);
+                    partEpilogue.setAuxBatchStride(stride_e[0]);
+                    put(X::Aux, dE);
+                    extras.auxOut  = !arg.gradient;
+                    extras.auxElem = realDataTypeSize(Taux);
+                    extras.lde     = lde[0];
+                    extras.strideE = stride_e[0] != 0 ? stride_e[0] : lde[0] * N[0];
+                }
+                partEpilogue.setScalingAType(extMatrixScale(arg.scaleA));
+                partEpilogue.setScalingBType(extMatrixScale(arg.scaleB));
+                if(arg.scaleA != hipblaslt_scaling_format::none)
+                    put(X::ScaleA, dScaleA);
+                if(arg.scaleB != hipblaslt_scaling_format::none)
+                    put(X::ScaleB, dScaleB);
+                if(arg.scaleC)
+                    put(X::ScaleC, dScaleC);
+                if(arg.scaleD)
+                    put(X::ScaleD, dScaleD);
+                if(useDeviceAlpha)
+                    put(X::AlphaVec, dScaleAlphaVec);
+                extras.alphaScalar = arg.device_scalar_alpha;
+                if(arg.amaxD)
+                    put(X::AmaxD, dAmaxD);
+                const hipblasStatus_t partStatus
+                    = partitionedRun->setProblem(M[0],
+                                                 N[0],
+                                                 K[0],
+                                                 num_batches[0],
+                                                 lda[0],
+                                                 ldb[0],
+                                                 ldc[0],
+                                                 ldd[0],
+                                                 stride_da[0],
+                                                 stride_db[0],
+                                                 stride_c[0],
+                                                 stride_d[0],
+                                                 dA[0].buf(),
+                                                 dB[0].buf(),
+                                                 dC[0].buf(),
+                                                 (*dDp)[0].buf(),
+                                                 dA[0].getNumBytes(),
+                                                 dB[0].getNumBytes(),
+                                                 dC[0].getNumBytes(),
+                                                 (*dDp)[0].getNumBytes(),
+                                                 &h_alpha[0],
+                                                 &h_beta[0],
+                                                 partEpilogue,
+                                                 extras);
+                // A combination PartitionedGemm cannot slice (the reason is in the error log).
+                if(partStatus == HIPBLAS_STATUS_NOT_SUPPORTED)
+                {
+#ifdef GOOGLE_TEST
+                    GTEST_SKIP() << "PartitionedGemm does not support this split of the problem";
+#else
+                    hipblaslt_cout << "Skipping partitions: PartitionedGemm does not support this"
+                                      " split of the problem (see the error log)"
+                                   << std::endl;
+                    return;
+#endif
+                }
+                CHECK_HIPBLASLT_ERROR(partStatus);
                 CHECK_HIPBLASLT_ERROR(
                     partitionedRun->algoGetHeuristic(requestAlgoCount, gemmPref, tmpAlgo));
                 heuristicResult.clear();
@@ -7264,7 +7493,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     auto copyOutputsToHost = [&](uint32_t dCount) {
         // A replicated D of --partitions holds each slice on its own device: bring them to D.
         if(partitioned)
-            partitionedRun->gatherD();
+            partitionedRun->gatherOutputs();
         copy_gemm_to_host(stream, dCount, hD_1, (*dDp));
         if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
             return;
