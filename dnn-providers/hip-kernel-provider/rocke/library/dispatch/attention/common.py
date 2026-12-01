@@ -754,7 +754,10 @@ def requested_alignment(req: AttentionRequest) -> Alignment:
 
 
 def normalize_band(
-    req: AttentionRequest, *, uniform_lengths: bool = False
+    req: AttentionRequest,
+    *,
+    uniform_lengths: bool = False,
+    honour_request: bool = False,
 ) -> AttentionBand:
     """The one place a request's mask aliases are resolved. Raises ``ValueError``
     (with the reason) for a request that names no valid band.
@@ -775,6 +778,10 @@ def normalize_band(
       sequence at runtime. Arches without a top-left kernel
       (``_has_no_mask_kernel``) fold regardless, which is only right for uniform
       lengths: a known limitation.
+
+    ``honour_request`` resolves the band as an arch with a top-left body would,
+    skipping those gaps: the band the request names, to compare with the one the
+    unified kernels compute (``unified_band_refusal``).
     """
     mask_type = _parse_attention_mask_type(req.mask_type)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
@@ -788,6 +795,7 @@ def normalize_band(
             f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
         )
     left_bound = window if window > 0 else None
+    top_left_body = honour_request or _has_no_mask_kernel(req.arch)
     if mask_type in (
         AttentionMaskType.TOP_LEFT_CAUSAL,
         AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
@@ -807,7 +815,7 @@ def normalize_band(
     else:
         if mask_type == AttentionMaskType.SLIDING_WINDOW and window <= 0 and right <= 0:
             raise ValueError(_BAND_NEEDS_BOUND_ERROR)
-        if not _has_no_mask_kernel(req.arch):
+        if not top_left_body:
             if mask_type == AttentionMaskType.NO_MASK and right == -1:
                 # KNOWN GAP (see above): the legacy causal body, window included.
                 return AttentionBand(left_bound, 0, Alignment.BOTTOM_RIGHT)
@@ -820,37 +828,37 @@ def normalize_band(
         return AttentionBand(
             None, 0 if sq == 1 and not uniform_lengths else None, Alignment.BOTTOM_RIGHT
         )
-    if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
+    if sq == sk and (uniform_lengths or not top_left_body):
         align = Alignment.BOTTOM_RIGHT
     return AttentionBand(left_bound, right_bound, align)
 
 
+def _band_text(band: AttentionBand) -> str:
+    def bound(value: "int | None") -> str:
+        return "unbounded" if value is None else str(value)
+
+    return (
+        f"left_bound {bound(band.left_bound)}, right_bound {bound(band.right_bound)}, "
+        f"{band.alignment.name.lower()}"
+    )
+
+
 def unified_band_refusal(req: AttentionRequest) -> Optional[str]:
-    """Why the unified kernels may compute another mask than ``req`` names (the
-    known gaps of ``normalize_band`` on arches without a top-left body), or
-    ``None``. A caller that would otherwise refuse the request (an explicit paged
-    layout no dense body admits) refuses it with this reason instead of serving
-    it."""
-    if _has_no_mask_kernel(req.arch) or int(req.seqlen_q) <= 1:
-        return None
-    mask_type = _parse_attention_mask_type(req.mask_type)
-    if mask_type == AttentionMaskType.NO_MASK and int(req.right_bound) == -1:
-        return f"the {req.arch} unified kernels serve NO_MASK by their causal body"
+    """Why the unified kernels would compute another mask than ``req`` names, or
+    ``None``. They differ where ``attention_band`` takes a gap (an arch without a
+    top-left body, or outside the band arches); with paged K/V the per-sequence
+    lengths are runtime data, so no fold can be assumed right."""
     try:
-        band = normalize_band(req)
+        served = attention_band(req)
+        requested = normalize_band(req, honour_request=True)
     except ValueError:
         return None  # the unified candidates refuse it themselves
-    # Even one sequence: its kv_len is runtime data and may differ from seqlen_k.
-    if (
-        band.alignment is Alignment.BOTTOM_RIGHT
-        and requested_alignment(req) is Alignment.TOP_LEFT
-        and (band.left_bound is not None or band.right_bound is not None)
-    ):
-        return (
-            f"the {req.arch} unified kernels serve top-left by their bottom-right "
-            "body, wrong for a sequence with q_len != kv_len"
-        )
-    return None
+    if served == requested:
+        return None
+    return (
+        f"the {req.arch} unified kernels compute ({_band_text(served)}) for the "
+        f"requested ({_band_text(requested)})"
+    )
 
 
 def attention_band(req: AttentionRequest) -> AttentionBand:

@@ -74,7 +74,6 @@ from .common import (
     attention_problem,
     canonical_arch,
     dense_scale_range,
-    unified_band_refusal,
 )
 
 # Every algorithm that routes through the unified launch path
@@ -405,9 +404,8 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     use any ``[B, S, H, D]`` strides the runner admits (see
     :func:`kernels.common._attention_dense_strides.dense_strides_admit`); paged
     bodies read packed tensors only. A paged request no candidate of its arch's
-    paged order admits keeps the unified route, which reads paged K/V too,
-    unless unified would compute another mask (:func:`.common.unified_band_refusal`):
-    that raises ``ValueError``.
+    paged order admits keeps the unified route, which reads paged K/V too
+    and refuses it where it would compute another mask.
     Single-row (decode) requests go to the strided split-KV decode kernel
     (dense K/V, read as a strided view) or to unified (paged K/V).
     """
@@ -428,11 +426,6 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
         pinned = replace(req, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
         if candidate.admits(pinned)[0]:
             return pinned
-    # Raised here: the registry would select unified, whose candidates do not
-    # check this.
-    refusal = unified_band_refusal(req) if layout == "paged" else None
-    if refusal is not None:
-        raise ValueError(f"no candidate supports request: {refusal}")
     return None
 
 

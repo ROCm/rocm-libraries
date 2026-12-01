@@ -350,7 +350,66 @@ def test_unpinned_gfx942_paged_d128_takes_the_conflict_free_v_path():
 
 
 def test_gfx90a_explicit_paged_layout_routes_like_auto():
-    paged = dispatch_attention(_request("gfx90a", layout="paged"))
-    auto = dispatch_attention(_request("gfx90a", layout="auto"))
+    paged = dispatch_attention(_request("gfx90a", layout="paged", mask_type=2))
+    auto = dispatch_attention(_request("gfx90a", layout="auto", mask_type=2))
     assert paged.candidate.name in ("attention_unified_2d", "attention_unified_3d")
     assert (paged.candidate.name, paged.spec) == (auto.candidate.name, auto.spec)
+
+
+# Explicit paged requests the unified kernels would serve with another mask than
+# requested: top-left by the bottom-right body (the per-sequence lengths are
+# runtime data, so equal maxima do not make them equal), NO_MASK by the causal
+# body, and on gfx90a, outside the band arches, any band by plain causal.
+_PAGED_UNIFIED_MASK_GAPS = [
+    ("gfx90a", {}),
+    ("gfx90a", {"mask_type": 0}),
+    ("gfx90a", {"mask_type": 2, "sliding_window": 128}),
+    ("gfx1250", {}),
+    ("gfx1250", {"mask_type": 0}),
+    ("gfx942", {"spec_id": "unified_2d"}),
+    ("gfx942", {"spec_id": "unified_3d"}),
+]
+
+
+@pytest.mark.parametrize("arch, overrides", _PAGED_UNIFIED_MASK_GAPS)
+def test_paged_request_unified_would_mask_otherwise_is_refused(arch, overrides):
+    req = _request(arch, layout="paged", **overrides)
+    with pytest.raises(ValueError, match="unified kernels compute"):
+        dispatch_attention(req)
+
+
+def test_gfx942_paged_bottom_right_no_mask_is_refused():
+    # Bottom-right alignment escapes the top-left fold; the causal body still
+    # drops the keys right of the diagonal.
+    req = _request(
+        "gfx942",
+        layout="paged",
+        mask_type=0,
+        diagonal_alignment=1,
+        hdim_q=256,
+        hdim_v=256,
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"right_bound 0, bottom_right\) for the requested .*right_bound unbounded",
+    ):
+        dispatch_attention(req)
+
+
+@pytest.mark.parametrize(
+    "arch, overrides",
+    [
+        ("gfx942", {"spec_id": "unified_2d", "mask_type": 2}),
+        ("gfx1250", {"mask_type": 2, "sliding_window": 128}),
+        ("gfx950", {"spec_id": "unified_2d"}),
+        ("gfx950", {"spec_id": "unified_2d", "mask_type": 0}),
+    ],
+)
+def test_paged_request_unified_masks_as_requested_is_served(arch, overrides):
+    result = dispatch_attention(_request(arch, layout="paged", **overrides))
+    assert result.candidate.name == "attention_unified_2d"
+
+
+def test_unspecified_layout_keeps_the_unified_mask_gap():
+    result = dispatch_attention(_request("gfx90a", layout="auto"))
+    assert result.candidate.name in ("attention_unified_2d", "attention_unified_3d")
