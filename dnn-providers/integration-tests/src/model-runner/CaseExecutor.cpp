@@ -37,6 +37,7 @@
 #include "harness/tolerance/ToleranceResolver.hpp"
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/SplitMix64.hpp"
+#include "model-runner/Verdict.hpp"
 #include "model-runner/detail/NonFinite.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -301,13 +302,13 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             out.declineStage = CaseOutcome::DeclineStage::PlanBuild;
             return out;
         }
-        out.accepted = true;
         if(!plans.ok)
         {
-            out.engineErrored = true;
-            out.engineError = "plan build: " + plans.message;
+            recordEngineFailure(
+                out, CaseOutcome::DeclineStage::PlanBuild, plans.code, plans.message);
             return out;
         }
+        out.accepted = true;
         if(s.options.probe == ProbeStage::Plan)
         {
             out.probed = true;
@@ -439,8 +440,8 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
             }
             if(!result.ok)
             {
-                out.engineErrored = true;
-                out.engineError = result.message;
+                recordEngineFailure(
+                    out, CaseOutcome::DeclineStage::Execute, result.code, result.message);
                 return out;
             }
         }

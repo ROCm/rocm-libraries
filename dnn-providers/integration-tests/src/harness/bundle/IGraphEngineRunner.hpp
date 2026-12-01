@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <hipdnn_frontend/Error.hpp>
 #include <hipdnn_frontend/autotune/AutotuneTypes.hpp>
 
 #include "harness/Benchmark.hpp"
@@ -39,15 +40,19 @@ struct EngineOpResult
     /// to compile is denied the depth it actually reached.
     bool plansBuilt = false;
     std::string message;
+    /// The frontend error code of the failed call; OK when the failure did not come
+    /// from a frontend call.
+    hipdnn_frontend::ErrorCode code = hipdnn_frontend::ErrorCode::OK;
 
     static EngineOpResult succeeded()
     {
         return {true, false, true, {}};
     }
 
-    static EngineOpResult failed(std::string message)
+    static EngineOpResult failed(std::string message,
+                                 hipdnn_frontend::ErrorCode code = hipdnn_frontend::ErrorCode::OK)
     {
-        return {false, false, false, std::move(message)};
+        return {false, false, false, std::move(message), code};
     }
 
     static EngineOpResult declinedBy(std::string message)

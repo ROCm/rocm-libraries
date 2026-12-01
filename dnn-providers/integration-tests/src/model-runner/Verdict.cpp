@@ -40,6 +40,28 @@ VerdictResult failed(const char* cause, const std::string& detail)
     return {"FAIL", cause, firstLine(detail), "", true};
 }
 
+// The backend names a plugin's status in its failure message as "HIPDNN_PLUGIN_STATUS_<NAME>"; it
+// passes no plugin or backend status code to the frontend.
+bool isNotSupported(hipdnn_frontend::ErrorCode code, const std::string& message)
+{
+    if(code == hipdnn_frontend::ErrorCode::GRAPH_NOT_SUPPORTED)
+    {
+        return true;
+    }
+    const std::string prefix = "HIPDNN_PLUGIN_STATUS_";
+    const std::string notApplicable = prefix + "NOT_APPLICABLE";
+    bool named = false;
+    for(auto at = message.find(prefix); at != std::string::npos; at = message.find(prefix, at + 1))
+    {
+        if(message.compare(at, notApplicable.size(), notApplicable) != 0)
+        {
+            return false;
+        }
+        named = true;
+    }
+    return named;
+}
+
 } // namespace
 
 std::string declineStageName(CaseOutcome::DeclineStage stage)
@@ -68,6 +90,24 @@ std::string envelopeSideName(VerdictContext::Envelope side)
     default:
         return "";
     }
+}
+
+void recordEngineFailure(CaseOutcome& out,
+                         CaseOutcome::DeclineStage stage,
+                         hipdnn_frontend::ErrorCode code,
+                         const std::string& message)
+{
+    const bool planBuild = stage == CaseOutcome::DeclineStage::PlanBuild;
+    if(isNotSupported(code, message))
+    {
+        out.accepted = false;
+        out.declineStage = stage;
+        out.declineReason = (planBuild ? "plan build: " : "execute: ") + message;
+        return;
+    }
+    out.accepted = true;
+    out.engineErrored = true;
+    out.engineError = planBuild ? "plan build: " + message : message;
 }
 
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context)

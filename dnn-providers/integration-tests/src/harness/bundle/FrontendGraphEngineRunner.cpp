@@ -75,7 +75,7 @@ EngineOpResult
         = [](const hipdnn_frontend::Error& result) -> std::optional<EngineOpResult> {
         if(!result.is_good())
         {
-            return EngineOpResult::failed(result.get_message());
+            return EngineOpResult::failed(result.get_message(), result.get_code());
         }
         return std::nullopt;
     };
@@ -134,7 +134,7 @@ EngineOpResult
             if(auto status = graph.execute(handle, variantPack, workspace->get());
                !status.is_good())
             {
-                return EngineOpResult::failed(status.get_message());
+                return EngineOpResult::failed(status.get_message(), status.get_code());
             }
         }
         catch(const EngineNotApplicableError& e)

@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include <hipdnn_frontend/Error.hpp>
+
 #include "model-runner/CaseExecutor.hpp"
 #include "model-runner/EngineConfig.hpp"
 
@@ -62,6 +64,15 @@ std::string envelopeSideName(VerdictContext::Envelope side);
 
 // ranking, plan_build or execute; empty for DeclineStage::None.
 std::string declineStageName(CaseOutcome::DeclineStage stage);
+
+// Records a plan build or execute that did not succeed. An explicit not-supported status declines
+// the case at `stage` (PlanBuild or Execute): the frontend code GRAPH_NOT_SUPPORTED, or a message
+// whose only named plugin status is HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE. Any other failure is an
+// engine error.
+void recordEngineFailure(CaseOutcome& out,
+                         CaseOutcome::DeclineStage stage,
+                         hipdnn_frontend::ErrorCode code,
+                         const std::string& message);
 
 VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& context);
 

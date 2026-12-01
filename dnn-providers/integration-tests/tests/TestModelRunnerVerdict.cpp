@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <sstream>
+#include <string>
+#include <utility>
 
 #include "model-runner/RunRecord.hpp"
 #include "model-runner/Verdict.hpp"
@@ -350,4 +352,77 @@ TEST(TestModelRunnerVerdict, SummaryCountsEnvelopeSidesLateDeclinesAndUnclaimedS
     EXPECT_NE(text.find("MR-SUMMARY late_decline=2\n"), std::string::npos);
     EXPECT_NE(text.find("MR-SUMMARY unclaimed_support=2\n"), std::string::npos);
     EXPECT_NE(text.find("MR-SUMMARY total=6\n"), std::string::npos);
+}
+
+namespace
+{
+
+const std::string PLUGIN_NOT_APPLICABLE
+    = "Failed to finalize any execution plan (policy=HEURISTICS_CHOICE): engine 42: "
+      "Backend error: Failed to create execution context. Status: "
+      "HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE(5), Error: exceeds the workspace limit";
+const std::string PLUGIN_INTERNAL_ERROR
+    = "Failed to finalize any execution plan (policy=HEURISTICS_CHOICE): engine 42: "
+      "Backend error: Failed to create execution context. Status: "
+      "HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR(3), Error: kpack_open failed";
+
+// The outcome of a mock engine that was ranked and then failed at `stage`.
+mr::CaseOutcome failedAt(mr::CaseOutcome::DeclineStage stage,
+                         hipdnn_frontend::ErrorCode code,
+                         const std::string& message)
+{
+    mr::CaseOutcome outcome;
+    outcome.graphBuilt = true;
+    mr::recordEngineFailure(outcome, stage, code, message);
+    return outcome;
+}
+
+} // namespace
+
+TEST(TestModelRunnerVerdict, NotSupportedPlanBuildOrExecuteIsALateDecline)
+{
+    using hipdnn_frontend::ErrorCode;
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    {
+        SCOPED_TRACE(mr::declineStageName(stage));
+        for(const auto& [code, message] :
+            {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_NOT_APPLICABLE},
+             std::pair{ErrorCode::HIPDNN_BACKEND_ERROR, PLUGIN_NOT_APPLICABLE},
+             std::pair{ErrorCode::GRAPH_NOT_SUPPORTED, std::string("no engine")}})
+        {
+            SCOPED_TRACE(message);
+            const mr::CaseOutcome outcome = failedAt(stage, code, message);
+            EXPECT_EQ(outcome.declineStage, stage);
+            EXPECT_FALSE(outcome.engineErrored);
+            expectVerdict(mr::verdictOf(outcome, INSIDE), "FAIL", "late_decline", true);
+            expectVerdict(mr::verdictOf(outcome, OUTSIDE), "PASS", "late_decline", false);
+        }
+    }
+}
+
+TEST(TestModelRunnerVerdict, OtherPlanBuildOrExecuteFailuresAreEngineErrors)
+{
+    using hipdnn_frontend::ErrorCode;
+    for(const auto stage :
+        {mr::CaseOutcome::DeclineStage::PlanBuild, mr::CaseOutcome::DeclineStage::Execute})
+    {
+        SCOPED_TRACE(mr::declineStageName(stage));
+        for(const auto& [code, message] :
+            {std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED, PLUGIN_INTERNAL_ERROR},
+             std::pair{ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED,
+                       PLUGIN_NOT_APPLICABLE + "; " + PLUGIN_INTERNAL_ERROR},
+             std::pair{ErrorCode::GRAPH_EXECUTION_FAILED, std::string("not supported")},
+             std::pair{ErrorCode::OK, std::string("no workspace")}})
+        {
+            SCOPED_TRACE(message);
+            const mr::CaseOutcome outcome = failedAt(stage, code, message);
+            EXPECT_EQ(outcome.declineStage, mr::CaseOutcome::DeclineStage::None);
+            EXPECT_TRUE(outcome.engineErrored);
+            for(const auto& context : {NONE, INSIDE, OUTSIDE})
+            {
+                expectVerdict(mr::verdictOf(outcome, context), "FAIL", "engine_error", true);
+            }
+        }
+    }
 }
