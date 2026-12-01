@@ -335,3 +335,77 @@ TEST_F(ExecMaskGroupingTest, NoExecWriteMeansNothingIsMasked) {
     EXPECT_TRUE(execMaskedInstructions(*bb, /*wavefrontSize=*/32, &unmatched).empty());
     EXPECT_FALSE(unmatched);
 }
+
+TEST_F(ExecMaskGroupingTest, AnImplicitExecWriteOpensASpan) {
+    // v_cmpx and s_and_saveexec list no EXEC destination before
+    // legalizeImplicitSpecialRegisters runs, and they narrow the mask all the same.
+    AsmIRBuilder builder(*bb, arch);
+    StinkyInstruction* cmpx = builder.create(getMCIDByUOp(GFX::v_cmpx_lt_f32, arch));
+    cmpx->addSrcReg(StinkyRegister("v", 20, 1));
+    cmpx->addSrcReg(StinkyRegister("v", 21, 1));
+    StinkyInstruction* underCmpx = createVAddInBlock(bb, arch, 0, 1, 2);
+    createExecReset();
+    StinkyInstruction* saveexec = builder.create(getMCIDByUOp(GFX::s_and_saveexec_b32, arch));
+    saveexec->addDestReg(StinkyRegister("s", 4, 1));
+    saveexec->addSrcReg(StinkyRegister::getVCCRegister(32));
+    StinkyInstruction* underSaveexec = createVAddInBlock(bb, arch, 3, 4, 5);
+    createExecReset();
+
+    const StinkyRegister execLo = StinkyRegister::getEXECRegister(32);
+    EXPECT_TRUE(writesExecReg(*cmpx, execLo));
+    EXPECT_TRUE(writesExecReg(*saveexec, execLo));
+
+    bool unmatched = true;
+    const std::unordered_set<const StinkyInstruction*> masked =
+        execMaskedInstructions(*bb, /*wavefrontSize=*/32, &unmatched);
+    EXPECT_FALSE(unmatched);
+    EXPECT_EQ(masked.size(), 2u);
+    EXPECT_EQ(masked.count(underCmpx), 1u);
+    EXPECT_EQ(masked.count(underSaveexec), 1u);
+}
+
+TEST_F(ExecMaskGroupingTest, ARawAsmExecNameIsAnExecWrite) {
+    // The raw .s parser keeps exec_lo as its name. In wave32 exec_hi is not the
+    // mask, and exec covers exec_lo.
+    AsmIRBuilder builder(*bb, arch);
+    const auto movTo = [&](const std::string& name) {
+        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_mov_b32, arch));
+        inst->addDestReg(StinkyRegister(name));
+        inst->addSrcReg(StinkyRegister("s", 10, 1));
+        return inst;
+    };
+    const StinkyRegister execLo = StinkyRegister::getEXECRegister(32);
+    EXPECT_TRUE(writesExecReg(*movTo("exec_lo"), execLo));
+    EXPECT_TRUE(writesExecReg(*movTo("exec"), execLo));
+    EXPECT_FALSE(writesExecReg(*movTo("exec_hi"), execLo));
+    EXPECT_FALSE(writesExecReg(*movTo("not_a_register"), execLo));
+}
+
+// ---------------------------------------------------------------------------
+// issuedUnderNarrowExec
+// ---------------------------------------------------------------------------
+
+TEST_F(ExecMaskGroupingTest, IssuedUnderNarrowExecHoldsTheWritesInsideASpan) {
+    // Unlike the masked set, the exec writes inside a span issue while the mask
+    // is narrow: the inner narrow write and both resets. The write that opens
+    // the outer span issues under the mask the block was entered with.
+    StinkyInstruction* before = createVAddInBlock(bb, arch, 40, 41, 42);
+    StinkyInstruction* outerNarrow = createExecNarrow(10);
+    StinkyInstruction* outer = createVAddInBlock(bb, arch, 0, 1, 2);
+    StinkyInstruction* innerNarrow = createExecNarrow(11);
+    StinkyInstruction* inner = createVAddInBlock(bb, arch, 3, 4, 5);
+    StinkyInstruction* innerReset = createExecReset();
+    StinkyInstruction* backOutside = createVAddInBlock(bb, arch, 6, 7, 8);
+    StinkyInstruction* outerReset = createExecReset();
+    StinkyInstruction* after = createVAddInBlock(bb, arch, 50, 51, 52);
+
+    const std::unordered_set<const StinkyInstruction*> narrow =
+        issuedUnderNarrowExec(*bb, /*wavefrontSize=*/32);
+
+    EXPECT_EQ(narrow.size(), 6u);
+    for (const StinkyInstruction* inst :
+         {outer, innerNarrow, inner, innerReset, backOutside, outerReset})
+        EXPECT_EQ(narrow.count(inst), 1u);
+    for (const StinkyInstruction* inst : {before, outerNarrow, after})
+        EXPECT_EQ(narrow.count(inst), 0u);
+}

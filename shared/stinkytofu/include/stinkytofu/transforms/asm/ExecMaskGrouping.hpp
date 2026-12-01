@@ -33,7 +33,8 @@ class AsmIRBuilder;
 struct StinkyInstruction;
 struct StinkyRegister;
 
-/// True if \p inst writes \p execReg or a register aliasing it.
+/// True if \p inst writes \p execReg or a register aliasing it, as a destination
+/// or implicitly (v_cmpx, the saveexec family).
 STINKYTOFU_EXPORT bool writesExecReg(const StinkyInstruction& inst, const StinkyRegister& execReg);
 
 /// Collapse each narrow-exec-write..full-mask-reset span into a single opaque
@@ -58,5 +59,13 @@ STINKYTOFU_EXPORT void expandExecMaskedGroups(BasicBlock& bb);
 /// successors are not, and \p unmatched says so.
 STINKYTOFU_EXPORT std::unordered_set<const StinkyInstruction*> execMaskedInstructions(
     const BasicBlock& bb, uint32_t wavefrontSize, bool* unmatched = nullptr);
+
+/// The instructions that issue while EXEC is narrow: those
+/// execMaskedInstructions covers, and also the exec writes inside a span that
+/// close it or narrow it further, which issue before they change the mask. An
+/// instruction inserted before one of these runs under a narrow mask; one
+/// inserted before any other instruction of \p bb runs under the full mask.
+STINKYTOFU_EXPORT std::unordered_set<const StinkyInstruction*> issuedUnderNarrowExec(
+    const BasicBlock& bb, uint32_t wavefrontSize);
 
 }  // namespace stinkytofu
