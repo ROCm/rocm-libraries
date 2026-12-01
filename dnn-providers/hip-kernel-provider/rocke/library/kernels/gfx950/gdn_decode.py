@@ -115,7 +115,7 @@ from rocke.core.ir import (
     TemporalHint,
     Value,
 )
-from rocke.helpers.grid import NUM_XCDS_MI350X, xcd_remap
+from rocke.helpers.grid import NUM_XCDS_GFX950, xcd_remap
 from rocke.helpers.io import (
     io_ir_type,
     load_scalar_as_f32,
@@ -125,7 +125,12 @@ from rocke.helpers.io import (
     store_vec,
 )
 from rocke.helpers.reduction import block_lds_reduce_with_wave_prologue, tree_reduce
-from rocke.helpers.spec import SignatureBuilder, ceil_div_grid, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    bool_flag_reason,
+    ceil_div_grid,
+    kernel_name_join,
+)
 
 __all__ = [
     "GdnDecodeSpec",
@@ -149,6 +154,8 @@ __all__ = [
     "auto_late_row_inputs",
     "late_row_inputs",
     "row_loads_overrides",
+    "register_demand",
+    "register_budget",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -462,6 +469,39 @@ def row_loads_overrides(spec: "GdnDecodeSpec") -> bool:
     the order ``auto`` does not choose. A forced order equal to auto's emits
     auto's kernel, so it adds no name token either."""
     return late_row_inputs(spec) != auto_late_row_inputs(spec)
+
+
+def register_demand(spec: "GdnDecodeSpec") -> int:
+    """Registers per lane the warp-tiled body needs live at once (an estimate).
+
+    A lane holds its ``K = head_k_dim / warp_threads_k`` columns of q and k in
+    f32 for the whole recurrence (KDA adds one decay per column), and the
+    state it owns: ``rows_per_lane`` rows of ``K`` values, loaded ahead of the
+    math (ALGORITHM.md §4.3) and kept at the state width (two 2-byte values
+    per register). Only ``stream_rows`` with the late row order consumes the
+    state one row at a time, so one f32 row is live instead::
+
+        demand = (2 or 3) * K + (rows_per_lane * K * state_bytes / 4, or K)
+    """
+    k_cols = spec.head_k_dim // spec.warp_threads_k
+    qk = (3 if spec.gate_kind == "kda" else 2) * k_cols
+    if spec.stream_rows_on and late_row_inputs(spec):
+        return qk + k_cols
+    return qk + spec.rows_per_lane * k_cols * _ELEM_BYTES[spec.state_dtype] // 4
+
+
+def register_budget(spec: "GdnDecodeSpec", arch: str = "gfx950") -> int:
+    """Registers one lane of ``spec``'s wave can hold values in on ``arch``
+    without spilling to scratch.
+
+    ``ArchTarget.limits.vgprs``: the unified register file of a wave. The
+    kernel's math uses only the arch VGPRs, but the compiler parks values
+    that do not fit there in the AGPRs, which costs copies, not scratch. A
+    ``waves_per_eu`` floor divides the file between that many waves.
+    """
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).limits.vgprs // max(spec.waves_per_eu, 1)
 
 
 def _exp_f32(b: IRBuilder, x):
@@ -883,9 +923,8 @@ def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
         "norm_gate_once",
         "out_lds",
     ):
-        _value = getattr(spec, _field)
-        if type(_value) is not bool:
-            return f"{_field} must be a bool, got {_value!r}"
+        if (_reason := bool_flag_reason(_field, getattr(spec, _field))) is not None:
+            return _reason
     for _field in (
         "num_k_heads",
         "num_v_heads",
@@ -1048,6 +1087,19 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
             return (
                 False,
                 f"head_v_dim/blocks_per_v_dim must be a multiple of {wgroup_v}",
+            )
+        # Not a correctness limit: a spec over its register budget spills, and
+        # the compiler then spends up to minutes evicting registers it cannot
+        # fit, so it is refused before any IR is built. The reference path
+        # (simple) is not modelled.
+        demand, budget = register_demand(spec), register_budget(spec, arch)
+        if demand > budget:
+            return False, (
+                f"register demand {demand} per lane exceeds the {budget} "
+                f"registers a wave has on {arch}"
+                + (f" at waves_per_eu={spec.waves_per_eu}" if spec.waves_per_eu else "")
+                + ", so the kernel would spill; use more warps or K lanes per "
+                "head, or stream_rows with the late row order"
             )
     return True, ""
 
@@ -1353,11 +1405,9 @@ class _Lane:
         #
         # The sibling reductions route masks 1 and 2 through
         # warp_shuffle_xor_dpp and take the same mask 7 / 15 pairing for xor 4
-        # / 8 unconditionally (no knob): helpers/reduction.py
-        # `_warp_xor_reduce` and helpers/attention.py `warp_xor_reduce_sum`
-        # (with their C++ twins), and kernels/gfx950/kda_chunkwise.py
-        # `_reduce16_fadd`. The attention_tiled_2d.py register transpose (and
-        # its gfx950 twin) uses masks 1 and 2 only.
+        # / 8 unconditionally (no knob), through helpers/reduction.py
+        # `butterfly_allreduce`. The attention_tiled_2d.py register
+        # transpose (and its gfx950 twin) uses masks 1 and 2 only.
         b, dpp = self.b, self.spec.dpp_reduce_on
         shfl = [1 << i for i in range(self.t.WTK.bit_length() - 1)]  # [1,2,4]: WTK=8
         for off in shfl:
@@ -1477,7 +1527,7 @@ def _active_lane(
             b,
             bidx,
             num_wgs=b.mul(a.batch_size, b.const_i32(t.HV * t.BPV)),
-            num_xcds=NUM_XCDS_MI350X,
+            num_xcds=NUM_XCDS_GFX950,
             mode="contiguous",
         )
     b_hv_i = b.div(bidx, b.const_i32(t.BPV))

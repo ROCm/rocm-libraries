@@ -39,7 +39,9 @@ _NOTE_FIELDS = {
 
 # The code object records the ISA it was built for
 # (`amdhsa.target: amdgcn-amd-amdhsa--gfx1201`; newer compilers write the empty
-# environment field as `unknown`, `amdgcn-amd-amdhsa-unknown-gfx1201`). That beats
+# environment field as `unknown`, `amdgcn-amd-amdhsa-unknown-gfx1201`, and newer
+# still the architecture field as `amdgpu` and a version,
+# `amdgpu12.01-amd-amdhsa-unknown-gfx1201`). That beats
 # any caller-supplied arch: the occupancy model must follow the binary, not a stale
 # CLI flag. ``_TARGET_FIELD`` captures the whole value, an empty one too; the one
 # rule for what a target value may be, and for its processor, is
@@ -193,10 +195,10 @@ def _align_up(n: int, gran: int) -> int:
 # gfx950 combined-pool was calibrated against gfx950 hardware ``MeanOccupancyPerCU``:
 # an AGPR-heavy kernel (44 VGPR + 132 AGPR) measured ~7 waves/CU, which the separate
 # 256-AGPR pool mispredicted as 4 and the combined model gets as 8 (measured is a
-# time-average; peak ~7.2). That calibration fed the model the architectural VGPR
-# count (44). A real code object records ``.vgpr_count`` 176, which already includes
-# the AGPRs, so the combined model adds the AGPRs twice and gives 4 waves/CU where
-# the compiler reports 8; this is not fixed yet.
+# time-average; peak ~7.2). A real code object records ``.vgpr_count`` 176 for that
+# kernel, which already includes the AGPRs, so the model divides the file by
+# ``.vgpr_count`` alone; test_occupancy_targets.py checks it against the compiler's
+# occupancy report.
 #
 # The VGPR file fields (``vgpr_per_simd``, ``granularity``, ``waves_per_simd``) are
 # the compiler's: VGPRs are allocated in steps of 8 from 512 per SIMD, at most 8
@@ -326,9 +328,11 @@ def estimate_occupancy_detail(
         waves_per_wg = max(wg // 64, 1) if wg else 1
 
     if caps.get("combined_reg_pool"):
-        # CDNA4: VGPRs + AGPRs come from one file, so their SUM sets the wave count.
+        # CDNA4: VGPRs + AGPRs come from one file, so their sum sets the wave
+        # count. ``.vgpr_count`` already is that sum (the VGPRs rounded up to 4,
+        # plus the AGPRs), so the AGPRs are not added again.
         waves_reg = min(
-            caps["vgpr_per_simd"] // _align_up(vgpr + agpr, caps["granularity"]),
+            caps["vgpr_per_simd"] // _align_up(vgpr, caps["granularity"]),
             caps["waves_per_simd"],
         )
         reg_label = "VGPR+AGPR" if agpr else "VGPR"

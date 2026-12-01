@@ -70,6 +70,38 @@ class TestGfx908RegisterFiles(unittest.TestCase):
                 self.assertEqual(detail["waves_per_simd"], reported)
 
 
+# gfx950 (VGPRs, AGPRs) used by a kernel: VGPRs only, AGPR-heavy, and both files
+# full. Its code object's ``.vgpr_count`` is the VGPRs rounded up to 4 plus the
+# AGPRs (176 for the first AGPR-heavy one, 512 for the last).
+_GFX950_REGISTER_USES = (
+    (64, 0),
+    (44, 132),
+    (100, 60),
+    (128, 128),
+    (1, 256),
+    (256, 256),
+)
+
+
+class TestGfx950CombinedRegisterFile(unittest.TestCase):
+    """On gfx950 the VGPRs and AGPRs share one file, and the multi-limiter
+    model counts a kernel's AGPRs once: its wave count equals the compiler's
+    occupancy report, a kernel that fills both files included (one wave, not
+    zero)."""
+
+    def test_code_objects_match_the_local_compiler(self):
+        llc = require_amdgpu_llc()
+        for vgprs, agprs in _GFX950_REGISTER_USES:
+            with self.subTest(vgprs=vgprs, agprs=agprs):
+                code_object = llc_code_object(
+                    llc, "gfx950", vgprs, wave_size=64, agprs=agprs
+                )
+                reported = llc_occupancy(llc, "gfx950", vgprs, agprs)
+                detail = occupancy.estimate_occupancy_detail(code_object, "gfx950")
+                self.assertEqual(detail["waves_per_simd"], reported)
+                self.assertEqual(detail["limited_by"], "VGPR+AGPR" if agprs else "VGPR")
+
+
 class TestEveryTargetIsModelled(unittest.TestCase):
     """Every target rocKE lowers for has a register file in the occupancy model at
     its wave size, so its VGPR-limited estimate is a number, never a gap. Every

@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_moe_fused_mega_fp8.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -103,6 +104,7 @@ static int make_spec(int idx, rocke_fused_mega_kernel_spec_fp8_t* spec, bool* pe
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

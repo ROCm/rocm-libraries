@@ -16,9 +16,9 @@ import os
 import struct
 
 import pytest
+from rocke.tests.compiler_tools import require_tools_or_skip
 
 from tests import _attention_bwd_resources as res
-from tests._compiler_test_utils import require_tools_or_skip
 
 # Flavors measured to compile ``agpr_alloc=(128, 128)`` to zero AGPRs. Measured
 # 2026-11-18: llvm20 (comgr3.0, ROCm 7.1) gives agpr == 0, and its plain build
@@ -548,7 +548,6 @@ def test_gate_is_invalid_with_a_non_production_comgr(monkeypatch):
 def test_gate_toolchain_skip_happens_before_any_build(monkeypatch):
     """``skip_unless_gate_toolchain`` skips with the gap's reason off the
     gate's toolchain, skips without llvm-objdump, and passes on it."""
-    monkeypatch.setattr(res, "pin_production_comgr", lambda: None)
     monkeypatch.setattr(res, "find_objdump", lambda: "/bin/llvm-objdump")
     monkeypatch.setattr(res, "gate_toolchain_gap", lambda arch: "flavor llvm24")
     with pytest.raises(pytest.skip.Exception, match="flavor llvm24"):
