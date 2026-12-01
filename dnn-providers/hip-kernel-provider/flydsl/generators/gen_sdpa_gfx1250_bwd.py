@@ -341,7 +341,11 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
         launch = builder(meta, knobs, runtime_axes=(), split_kv=True)
     else:
         launch = builder(meta, knobs, runtime_axes=())
-    return launch, abi._hints_of(mod, spec), knobs
+    hints = abi._hints_of(mod, spec)
+    if policy == 5:
+        # The bundled scheduler regresses the mixed-width K32 loop with trackers enabled.
+        hints = hints | {"llvm_options": hints["llvm_options"] | {"amdgpu-use-amdgpu-trackers": False}}
+    return launch, hints, knobs
 
 
 def _compile_c2_merge() -> tuple[bytes, dict]:

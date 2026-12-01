@@ -239,16 +239,19 @@ misses matter for strict parity but have much less aggregate leverage.
 strict parity). The only changed selection in this corpus was padded D128
 decode; S32704/H32/KV8 was qualified separately (1.365–1.370× stock).
 The shorter, odd, and rectangular TDM probes did not clear stock parity.
-Disabling the bundled compiler's AMDGPU trackers brought mixed-width
-dK/dV within roughly 2–3% of November clang on the holdouts; retain the
-faster November payload. Removing a priority tie with the unsplit row
+The bundled generator now disables AMDGPU trackers only for the mixed-width
+K32 rows. Both regenerated objects matched the measured tracker-off objects
+byte-for-byte. They were within 2–3% of November clang on the holdouts;
+adding post-scheduling narrowed that to about 1.5–2.2%, but did not beat
+the installed November objects, which remain unchanged. Removing a priority tie with the unsplit row
 made the private catalog select C4 → C3 → C2 → unsplit at the measured
 cap boundaries. Odd holdouts S2113/H28 and S2593/H36 reached 1.58× and
 1.79× stock; see `bwd-combined-split-qualification-v4`. Production
 generation and selection remain open.
 Short S16 MHA direct ownership with separate roles ran in 9.5–10.9 µs
 versus 18.1–23.4 µs installed; fusion was not a consistent additional win.
-D59 cleared parity in this sweep; D111 remained below stock at 0.9929×.
+D59 reached 1.019–1.039× on the three 31-sample retests. D111 reached
+0.9962× on seed 4 and 1.0568–1.1439× on seeds 5–6; strict parity remains open.
 
 ## 1. Where the gap actually is
 
