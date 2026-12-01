@@ -7,8 +7,8 @@
 MX-GEMM dispatcher utilities (TileEngine -> Dispatcher bridge).
 
 Three-layer Python bridge for the dispatcher's microscaling-GEMM path
-(fp4/fp8 A.B with per-32-K e8m0 block scales, gfx950 and gfx1250; fp6 on
-comp_tdm_scheduled):
+(fp4/fp8 A.B with per-32-K e8m0 block scales, gfx950 and gfx1250; fp6 on the
+gfx1250 TDM pipelines comp_tdm, comp_tdm_v2 and comp_tdm_scheduled):
 
   MxGemmKernelConfig       -- describes one kernel; .name is byte-exact with the
                               codegen KERNEL_NAME (obtained by shelling the codegen
@@ -26,11 +26,15 @@ Data types (verified against ck_tile headers / example/ck_tile/42_mx_gemm):
   fp4 : ck_tile::pk_fp4_t == pk_float4_e2m1_t (two e2m1 values packed per byte;
         low nibble = even-K element, high nibble = odd-K element)
   fp6 : ck_tile::pk_fp6x16_t (sixteen e2m3 values in 12 bytes; value k of a row at
-        bits 6k..6k+5 of its bytes, least significant first); K a multiple of 16,
-        the last e8m0 scale covering the K % 32 values left
+        bits 6k..6k+5 of its bytes, least significant first); K a multiple of 16
+  K   : a whole number of A and B storage elements (k_multiple: any K for fp8, even for
+        fp4, a multiple of 16 for fp6), the last e8m0 scale covering the K % 32 values
+        left. TDM V1/V2 run every such K; comp_tdm_scheduled every fp6 K and fp4/fp8 K a
+        multiple of 32; the other pipelines K a multiple of the tile K (and of 128 on
+        gfx1250). A kernel that does not run a K returns unsupported (rc -2).
   C   : ck_tile::fp16_t by default; c_datatype bf16 (ck_tile::bf16_t) or fp8 (OCP e4m3,
         saturating at 448) for the pipelines that write them (every C type for
-        comp_tdm_scheduled)
+        comp_tdm_scheduled, bf16 from fp6 for TDM V1/V2)
   scale: ck_tile::e8m0_t (biased exponent, byte e decodes to 2^(e-127); 127 == 1.0)
 """
 
@@ -111,11 +115,14 @@ def _get_arch() -> str:
 SCALE_BLOCK = 32
 # K values in an fp6 pack (12 bytes): fp6 K is a multiple of this.
 FP6_PACK_K = 16
+# K values in an A/B storage element: one fp8 byte, two fp4 values a byte, an fp6 pack.
+_K_PER_STORAGE_ELEMENT = {"fp8": 1, "fp4": 2, "fp6": FP6_PACK_K}
 
 
 def k_multiple(dtype: str) -> int:
-    """The multiple K must be for an A/B type: whole fp6 packs, else whole scale groups."""
-    return FP6_PACK_K if dtype == "fp6" else SCALE_BLOCK
+    """The multiple K must be for an A/B type: whole storage elements (1 for fp8, 2 for fp4,
+    16 for fp6). Which of those K a kernel runs, the kernel decides (rc -2 when it does not)."""
+    return _K_PER_STORAGE_ELEMENT[dtype]
 
 
 # e8m0 byte for scale == 1.0 (2^(127-127)).
@@ -300,7 +307,7 @@ def float_to_e8m0(scale) -> np.ndarray:
 
 @dataclass
 class MxGemmKernelConfig:
-    datatype: str = "fp8"  # fp8 | fp4 | fp6 (fp6: comp_tdm_scheduled only)
+    datatype: str = "fp8"  # fp8 | fp4 | fp6 (fp6: the gfx1250 TDM pipelines)
     c_datatype: Optional[str] = None  # None (fp16) | fp16 | bf16 | fp8
     layout: str = "rcr"  # a/b/c ; only rcr supported by mx_gemm
     gpu_target: Optional[str] = None
@@ -517,7 +524,8 @@ class MxGemmProblem:
     K: int
     k_batch: int = 1
 
-    # The A/B type's K multiple (k_multiple(dtype)): 16 for fp6, else 32.
+    # The multiple K must be: whole scale groups by default, which every pipeline runs at
+    # whole tiles; k_multiple(dtype) for any K the A/B type stores (TDM V1/V2 K tails, fp6).
     k_multiple: int = SCALE_BLOCK
 
     def __post_init__(self):

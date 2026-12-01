@@ -31,12 +31,17 @@
  * are therefore expected PHYSICALLY packed ([M,K/PackedSize]/[N,K/PackedSize]
  * objects); strides passed to the kernel stay in LOGICAL element units.
  * Layout is fixed by the compiled-in ALayout/BLayout/CLayout (rcr: A row-major
- * [M,K], B col-major [K,N] == [N,K] storage, C row-major [M,N]). K is a multiple
- * of 32, or of 16 for fp6 (whole packs; the last E8M0 scale then covers 16 values).
+ * [M,K], B col-major [K,N] == [N,K] storage, C row-major [M,N]). K is a whole
+ * number of storage elements (any K for fp8, even for fp4, a multiple of 16 for fp6);
+ * the last E8M0 scale covers the K % 32 values left. TDM V1/V2 and comp_tdm_scheduled
+ * check the K they run themselves; the other pipelines take K a multiple of the tile K
+ * (and of 128 on gfx1250).
  * v1 scope: k_batch == 1 (no split-K).
  *
- * The scale pre-shuffle mirrors mx_gemm_profiler.hpp exactly: pack params are
- * derived from SelectedKernel tile dims at compile time (not hardcoded). A
+ * The scale pre-shuffle mirrors mx_gemm_profiler.hpp: pack params are derived
+ * from SelectedKernel tile dims at compile time (not hardcoded). On gfx1250 it
+ * also pads each row to whole int32 scale packs, every padding scale 0x00, for the
+ * K tails of TDM V1/V2 (the profiler takes K a multiple of 128 there). A
  * SelectedKernel with KMajorScales (comp_tdm_scheduled) skips that pre-shuffle and
  * takes K-major scales, [ceil(K/128)][MN][4], which only this library builds (the
  * profiler has no K-major path), and checks K itself.
@@ -75,6 +80,22 @@ static constexpr bool is_gfx1250 = std::string_view(GFX_ARCH) == "gfx1250";
 static bool g_initialized = false;
 
 namespace {
+
+// Whether a kernel's own checks decide which K it runs: MX GEMM's gfx125-only pipelines (TDM V1
+// and V2) run MxGemmKernel's TDM checks, which take the K tails of row-major A and column-major B.
+template <typename Kernel, typename = void>
+struct runs_mx_tdm_k_checks : std::false_type
+{
+};
+
+template <typename Kernel>
+struct runs_mx_tdm_k_checks<Kernel, std::void_t<decltype(Kernel::kRequiresGfx125)>>
+    : std::bool_constant<Kernel::kRequiresGfx125>
+{
+};
+
+template <typename Kernel>
+inline constexpr bool runs_mx_tdm_k_checks_v = runs_mx_tdm_k_checks<Kernel>::value;
 
 int env_int(const char* name, int fallback)
 {
@@ -162,8 +183,10 @@ int dispatcher_run_mx_gemm(const void* A,
         std::cerr << "dispatcher_run_mx_gemm: M,N,K must be > 0\n";
         return -1;
     }
-    // An fp6 row is whole 16-value packs; the other types take whole E8M0 scale groups.
-    constexpr int k_multiple = std::is_same_v<ADataType, ck_tile::pk_fp6x16_t> ? 16 : 32;
+    // A and B rows are whole storage elements: any K for fp8, an even K for fp4 (two values a
+    // byte), a multiple of 16 for fp6 (16 values in 12 bytes). Which of those K a kernel runs is
+    // checked below.
+    constexpr int k_multiple = ck_tile::numeric_traits<ADataType>::PackedSize;
     if(K % k_multiple != 0)
     {
         std::cerr << "dispatcher_run_mx_gemm: MX GEMM requires K to be a multiple of " << k_multiple
@@ -218,6 +241,8 @@ int dispatcher_run_mx_gemm(const void* A,
         static_cast<ck_tile::index_t>(ck_tile::get_default_stride(m, n, 0, is_row_major(layout_c)));
 
     const ck_tile::index_t scale_k_size = ck_tile::integer_divide_ceil(k, 32);
+    // The gfx1250 MN-major scales: four scales a packed int32, so whole packs per row.
+    const ck_tile::index_t scale_k_packed = ck_tile::integer_least_multiple(scale_k_size, 4);
 
     // ---- Scale pre-shuffle pack params, derived from SelectedKernel (compile
     // time), exactly mirroring mx_gemm_profiler.hpp. ----
@@ -251,6 +276,11 @@ int dispatcher_run_mx_gemm(const void* A,
     {
         // The kernel checks its own K tails in GetUnsupportedReason.
     }
+    else if constexpr(is_gfx1250 && runs_mx_tdm_k_checks_v<SelectedKernel>)
+    {
+        // MxGemmKernel's TDM checks (IsMxTdmShapeSupported) take K tails, the partial last scale
+        // group included, with the scales padded as below, and reject the K they cannot run.
+    }
     else if constexpr(is_gfx1250)
     {
         if(k % 128 != 0 || k % SelectedKernel::TileK != 0)
@@ -281,7 +311,11 @@ int dispatcher_run_mx_gemm(const void* A,
         scale_b_host.mData[i] = ScaleType(static_cast<typename ScaleType::raw_type>(scale_b[i]));
 
     // The gfx1250 WMMA instruction consumes four consecutive E8M0 scales per
-    // lane. Pad MN before reshuffling so a partial output tile has valid storage.
+    // lane. Pad MN to whole tiles and K to whole scale packs before reshuffling, so a
+    // partial output tile and a partial last pack have storage. Every padding scale is
+    // 0x00, a finite value: a K tail multiplies the zeros past K by the last pack's
+    // padding scales and, in a K tile of several packs, by scales of later rows, and a
+    // default-constructed scale is NaN.
     auto shuffle_scales = [&](const ck_tile::HostTensor<ScaleType>& input, auto is_a) {
         constexpr bool IsA     = decltype(is_a)::value;
         constexpr auto warp_mn = IsA ? m_per_xdl : n_per_xdl;
@@ -296,11 +330,17 @@ int dispatcher_run_mx_gemm(const void* A,
         {
             const auto padded_mn = ck_tile::integer_divide_ceil(mn, tile_mn) * tile_mn;
             ck_tile::HostTensor<ScaleType> padded(
-                {static_cast<std::size_t>(padded_mn), static_cast<std::size_t>(scale_k_size)});
-            std::copy(input.mData.begin(), input.mData.end(), padded.mData.begin());
+                {static_cast<std::size_t>(padded_mn), static_cast<std::size_t>(scale_k_packed)});
+            std::fill(padded.mData.begin(),
+                      padded.mData.end(),
+                      ScaleType(static_cast<typename ScaleType::raw_type>(0)));
+            for(ck_tile::index_t r = 0; r < mn; ++r)
+                std::copy_n(input.mData.begin() + static_cast<std::size_t>(r) * scale_k_size,
+                            scale_k_size,
+                            padded.mData.begin() + static_cast<std::size_t>(r) * scale_k_packed);
             ck_tile::HostTensor<ScaleType> shuffled(padded.mDesc);
             ck_tile::preShuffleScaleBuffer_gfx1250<ScaleType, 32, true>(
-                padded.data(), shuffled.data(), padded_mn, scale_k_size, warp_mn);
+                padded.data(), shuffled.data(), padded_mn, scale_k_packed, warp_mn);
             return shuffled;
         }
         else

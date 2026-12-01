@@ -593,6 +593,25 @@ GEMM_MX_PIPELINES = list(
 MX_TDM_SCHEDULED_PIPELINE = "comp_tdm_scheduled"
 MX_TDM_SCHEDULED_EPILOGUES = ("tdm",)
 MX_TDM_SCHEDULED_EPILOGUE = "tdm"
+# The MX GEMM input types.
+MX_INPUT_DATATYPES = ("fp4", "fp6", "fp8")
+# The MX pipelines an input type runs on, for the types that do not run on every one: FP6 on the
+# gfx1250 TDM pipelines (TDM V1/V2: FP6 A and B, row-major A, column-major B, the 16x16x128 warp
+# tile, no padding).
+MX_DATATYPE_PIPELINES = {
+    "fp6": ("comp_tdm", "comp_tdm_v2", MX_TDM_SCHEDULED_PIPELINE),
+}
+# The C types of the MX pipelines other than comp_tdm_scheduled (which writes fp16, bf16 and fp8),
+# by input type; fp16 for the types not listed.
+MX_C_DATATYPES_BY_INPUT = {"fp6": ("fp16", "bf16")}
+
+
+def mx_datatype_pipeline_reject_reason(pipeline: str, datatype: str) -> str:
+    """Why an MX input type does not run on a pipeline ("" if it does)."""
+    pipelines = MX_DATATYPE_PIPELINES.get(datatype)
+    if pipelines is None or pipeline in pipelines:
+        return ""
+    return f"{datatype} runs on {', '.join(pipelines)} only"
 
 
 def load_mx_tdm_scheduled():
@@ -895,6 +914,8 @@ GEMM_WARP_TILE_SUPPORTED_COMBINATIONS = {
 GEMM_MX_WARP_TILE_SUPPORTED_COMBINATIONS = {
     "gfx1250": {
         "fp4_fp4_fp16": [[16, 16, 128], [32, 16, 128], [32, 32, 128]],
+        "fp6_fp6_fp16": [[16, 16, 128]],
+        "fp6_fp6_bf16": [[16, 16, 128]],
         "fp8_fp8_fp16": [[16, 16, 128], [32, 32, 128]],
     },
     "gfx950": {
@@ -1272,9 +1293,12 @@ def _gfx1250_lds_operand_bytes(mn, tile_k, datatype, transposed):
     after every group of rows spanning 256 bytes) and
     MakeA/BLdsBlockDescriptorForTrLoad (MN-contiguous rows padded as
     GetLdsPaddingConfig proposes), rounded up to 16 bytes. The TDM policy may
-    drop that padding but never adds any, so this never under-counts.
+    drop that padding but never adds any, so this never under-counts. FP6 rows
+    are whole 12-byte packs that the TDM policy never pads.
     """
     elem_bytes = element_size(datatype)
+    if datatype == "fp6" and not transposed:
+        return -(-(mn * tile_k * 3 // 4) // 16) * 16
     if not transposed:
         layer = max(1, 256 // (tile_k * elem_bytes))
         size = mn * tile_k * elem_bytes + max(0, mn // layer - 1) * 16
@@ -2531,11 +2555,21 @@ def validate_gemm_mx(
     if layout.lower() != "rcr":
         return False, "MX GEMM currently supports only rcr layout"
 
-    if a_datatype not in ["fp4", "fp8"] or b_datatype not in ["fp4", "fp8"]:
-        return False, "MX GEMM currently supports fp4 and fp8 inputs only"
+    if a_datatype not in MX_INPUT_DATATYPES or b_datatype not in MX_INPUT_DATATYPES:
+        return False, "MX GEMM supports fp4, fp6 and fp8 inputs only"
+    for datatype in (a_datatype, b_datatype):
+        reason = mx_datatype_pipeline_reject_reason(pipeline, datatype)
+        if reason:
+            return False, reason
+    if "fp6" in (a_datatype, b_datatype) and a_datatype != b_datatype:
+        return False, "MX GEMM takes fp6 for both A and B"
 
-    if c_datatype != "fp16":
-        return False, "MX GEMM currently expects fp16 output"
+    c_datatypes = MX_C_DATATYPES_BY_INPUT.get(a_datatype, ("fp16",))
+    if c_datatype not in c_datatypes:
+        return (
+            False,
+            f"MX GEMM writes {' or '.join(c_datatypes)} output from {a_datatype} inputs",
+        )
 
     if tile_k % 32 != 0 or warp_tile_k % 32 != 0:
         return False, "MX GEMM tile K and warp tile K must be multiples of 32"

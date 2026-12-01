@@ -35,8 +35,8 @@ mx_tdm_scheduled = _validation_utils.load_mx_tdm_scheduled()
 MX_C_DATATYPES = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
 #: The C type of an MX kernel when none is given.
 MX_DEFAULT_C_DATATYPE = "fp16"
-#: Input types that only comp_tdm_scheduled takes.
-MX_TDM_SCHEDULED_ONLY_DATATYPES = ("fp6",)
+#: Input types that take no M or N padding (the TDM V1/V2 6-bit configuration).
+MX_UNPADDED_DATATYPES = ("fp6",)
 
 
 def mx_c_datatype_reason(pipeline, datatype, c_datatype):
@@ -46,6 +46,8 @@ def mx_c_datatype_reason(pipeline, datatype, c_datatype):
     if c_datatype not in MX_C_DATATYPES:
         return f"c_datatype must be one of {MX_C_DATATYPES}, got {c_datatype!r}"
     if pipeline == TDM_SCHEDULED_PIPELINE:
+        return ""
+    if c_datatype in _validation_utils.MX_C_DATATYPES_BY_INPUT.get(datatype, ()):
         return ""
     return f"{pipeline} does not write {c_datatype} from {datatype}"
 
@@ -98,9 +100,11 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             for combo in super()._generate_trait_combinations()
             if combo[0] in expected
             and not (arch == "gfx1250" and (combo[5] or combo[6]))  # pad_k, persistent
-            and (
-                combo[0] == TDM_SCHEDULED_PIPELINE
-                or self.datatype not in MX_TDM_SCHEDULED_ONLY_DATATYPES
+            and not (
+                self.datatype in MX_UNPADDED_DATATYPES and (combo[3] or combo[4])
+            )  # pad_m, pad_n
+            and not _validation_utils.mx_datatype_pipeline_reject_reason(
+                combo[0], self.datatype
             )
         ]
 

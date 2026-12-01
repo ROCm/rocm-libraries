@@ -13,8 +13,9 @@ values with random e8m0 block scales. ``trig`` (fp4 only): example 56's default
 bench data, see _trig_fp4. ``random`` (fp6 only): example 56's fp6 bench data, see
 _random_fp6. Either way --verify checks the per-32-K scale
 handling against the numpy microscaled reference
-(global max|out - ref| / max|ref|). A kernel that rejects the problem shape
-(rc -2, e.g. K not a multiple of tile_k without K padding) is reported as
+(global max|out - ref| / max|ref|). K need only be a whole number of A and B
+storage elements (k_multiple); a kernel that rejects the problem shape (rc -2,
+e.g. K not a multiple of tile_k on a pipeline without K tails) is reported as
 ``skipped`` rather than as a failure.
 """
 
@@ -51,7 +52,7 @@ _inputs = {}
 
 
 def _trig_fp4(rng, rows, K, use_cos):
-    """Packed E2M1 bytes [rows, K//2] and E8M0 scales [rows, K//32] as example 56's
+    """Packed E2M1 bytes [rows, K//2] and E8M0 scales [rows, ceil(K/32)] as example 56's
     -data=trig draws them: each code is sin (A) or cos (B) of the element's linear index
     row * K + k, as float, rounded to the nearest E2M1 value (ties to even); scales are
     2^-3..2^3 (bytes 124..130). The same codes, not the same scale bits."""
@@ -67,7 +68,7 @@ def _trig_fp4(rng, rows, K, use_cos):
         c += (c % 2 == 1) & (a == _E2M1_MIDPOINTS[np.minimum(c, 6)])
         codes = c.astype(np.uint8) | (np.signbit(x).astype(np.uint8) << 3)
         data[r0:r1] = codes[:, 0::2] | (codes[:, 1::2] << 4)
-    scales = rng.integers(124, 131, size=(rows, K // 32), dtype=np.uint8)
+    scales = rng.integers(124, 131, size=(rows, -(-K // 32)), dtype=np.uint8)
     return data, scales
 
 
