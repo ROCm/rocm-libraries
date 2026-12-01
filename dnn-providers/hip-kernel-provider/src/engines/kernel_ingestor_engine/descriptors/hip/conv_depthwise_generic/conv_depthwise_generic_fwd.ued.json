@@ -1,0 +1,20 @@
+{
+  "version": "1.0",
+  "id": "f28fd99e-b169-5a8a-8b54-804fc6e76f35",
+  "name": "hipkernel:CONV_DEPTHWISE_GENERIC_FWD",
+  "sdk_version": "1.2.0",
+  "graph_match": {
+    "native": "hipkernel.conv_depthwise_generic_fwd.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "5f3ff108-9cf7-5108-991e-ee60ade39d4a"
+  },
+  "metadata": "427aa791-6472-50ef-a9b7-1fd9715598c0",
+  "knobs": [
+    "variant"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}

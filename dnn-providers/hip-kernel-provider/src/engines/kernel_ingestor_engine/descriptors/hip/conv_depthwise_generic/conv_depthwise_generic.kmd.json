@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "id": "427aa791-6472-50ef-a9b7-1fd9715598c0",
+  "name": "conv_depthwise_generic variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "direction",
+      "type": "string"
+    },
+    {
+      "name": "variant",
+      "type": "string"
+    }
+  ]
+}

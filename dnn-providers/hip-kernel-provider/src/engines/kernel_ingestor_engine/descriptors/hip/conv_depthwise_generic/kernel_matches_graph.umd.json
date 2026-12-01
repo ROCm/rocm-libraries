@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "62104390-455a-5f64-817e-5e5ac636883f",
+  "name": "kernel dtype, direction and variant launch limits match the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.conv_depthwise_generic.kernel_match"
+}

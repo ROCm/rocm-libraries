@@ -1,0 +1,9 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Integration test configuration for hipkernel:CONV_DEPTHWISE_GENERIC_FWD.
+# No skips or tolerance overrides: the engine uses the reference executor's default
+# conv tolerance.
+
+[meta]
+version = 1

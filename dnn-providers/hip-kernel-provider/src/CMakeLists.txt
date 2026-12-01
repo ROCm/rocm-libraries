@@ -548,6 +548,52 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                        "gfx950-conv-fwd-aot-external-integration-check")
     endif()
 
+    # The generic 2D depthwise forward engine's external-integration-check. Its pack
+    # declines every architecture but gfx950, so the entry is routed into gfx950's census
+    # shard and gated on the product root shipping the engine for gfx950, like the
+    # forward AOT engine above.
+    set(_hkp_conv_dw_generic_available FALSE)
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        hkp_product_ships_engine_for_arch(_hkp_conv_dw_generic_available
+            "hipkernel:CONV_DEPTHWISE_GENERIC_FWD" gfx950)
+    endif()
+    if(_hkp_conv_dw_generic_available AND TARGET hipdnn_integration_tests)
+        _hkp_census_external_test_file(_hkp_conv_dw_generic_shard_ctest gfx950)
+        set(_hkp_conv_dw_generic_config
+            "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_CONV_DEPTHWISE_GENERIC_FWD.toml")
+        hkp_reserve_census_shard(_hkp_conv_dw_generic_shard_dest gfx950
+            FILES "${_hkp_conv_dw_generic_config}")
+
+        set(_hkp_conv_dw_generic_category_args "")
+        if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+            list(APPEND _hkp_conv_dw_generic_category_args
+                TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_CONV_DEPTHWISE_GENERIC_FWD_INTEGRATION_CATEGORIES_YAML}"
+                INSTALL_TEST_FILE "${_hkp_conv_dw_generic_shard_ctest}"
+                TEST_NAME_PREFIX ${PROJECT_NAME}-conv-depthwise-generic-fwd-external-integration
+            )
+        endif()
+
+        add_external_integration_test_target(
+            TARGET_NAME    ${PROJECT_NAME}-conv-depthwise-generic-fwd-external-integration-check
+            PLUGIN_TARGET  hip_kernel_provider
+            ENGINE_NAME    "hipkernel:CONV_DEPTHWISE_GENERIC_FWD"
+            INSTALL_SUBDIR hip_kernel_provider
+            INSTALL_DESTINATION "${_hkp_conv_dw_generic_shard_dest}"
+            INSTALL_STAGING_KEY hkp_census_gfx950
+            TEST_CONFIG    "${_hkp_conv_dw_generic_config}"
+            ENVIRONMENT    ${TEST_ENVIRONMENT}
+            ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+            ${_hkp_conv_dw_generic_category_args}
+        )
+        message(STATUS "Created ${PROJECT_NAME}-conv-depthwise-generic-fwd-external-integration-check target")
+    elseif(NOT _hkp_conv_dw_generic_available)
+        message(STATUS "hipkernel:CONV_DEPTHWISE_GENERIC_FWD not shipped by this configuration - "
+                       "skipping conv-depthwise-generic-fwd-external-integration-check")
+    else()
+        message(STATUS "hipdnn_integration_tests not found - skipping "
+                       "conv-depthwise-generic-fwd-external-integration-check")
+    endif()
+
     # One engine-pinned external integration entry per HKP_PINNED_ATTENTION_ENGINES engine,
     # serving the bundles its filter variable names (the unified 3D engines serve only
     # their decode, seqlen_q 1, cases and decline the rest).

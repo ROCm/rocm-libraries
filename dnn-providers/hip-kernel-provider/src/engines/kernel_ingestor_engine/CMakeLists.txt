@@ -2,9 +2,10 @@
 # SPDX-License-Identifier:  MIT
 
 # The plugin resolves kpack descriptors, which read their kernel code from an archive on
-# disk, so nothing is embedded there. The unit-test binary resolves both kinds: it reads
-# kpack descriptors from a staged archive, and for embedded_source descriptors it links
-# this engine statically and embeds its own copy of the kernel sources.
+# disk, and embedded_source descriptors, which read their kernel code from the sources the
+# plugin embeds (registered at the end of this file). The unit-test binary resolves both
+# kinds: it reads kpack descriptors from a staged archive, and for embedded_source
+# descriptors it links this engine statically and embeds its own copy of the kernel sources.
 
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/IngestorPacks.cpp
@@ -17,7 +18,8 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # Gfx950AttentionUnified3D, Gfx942AttentionUnified2D, Gfx942AttentionDense,
     # Gfx950ConvFwdAot, Gfx950ConvDgradAot and Gfx1250ConvDgradAot ship from descriptors/; the
     # two dense attention engines share AttentionDenseNative.cpp, the two dgrad engines
-    # ConvDgradAotNative.cpp.
+    # ConvDgradAotNative.cpp. CONV_DEPTHWISE_GENERIC_FWD ships from descriptors/hip/ as
+    # embedded source.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvNative.cpp
@@ -31,6 +33,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx1151WmmaAttentionNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDepthwiseGenericNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
 )
@@ -237,3 +240,20 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
     )
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_FLYDSL=1)
 endif()
+
+# CONV_DEPTHWISE_GENERIC_FWD's descriptors are embedded_source: HIPRTC compiles the kernel
+# at plan build from the copy embedded here. The kernel is keyed by the source_file its KDP
+# names and the header by the bare name the kernel includes.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
+set(_hkp_conv_dw_generic_dir
+    "${CMAKE_CURRENT_SOURCE_DIR}/descriptors/hip/conv_depthwise_generic/kernels"
+)
+add_kernels_for_embedding(
+    TARGET hip_kernel_provider_impl
+    FILES
+    ${_hkp_conv_dw_generic_dir}/ConvDepthwiseGeneric.cpp
+    ${_hkp_conv_dw_generic_dir}/ConvDepthwiseGenericArgs.h
+    KEYS
+    kernels/ConvDepthwiseGeneric.cpp
+    ConvDepthwiseGenericArgs.h
+)

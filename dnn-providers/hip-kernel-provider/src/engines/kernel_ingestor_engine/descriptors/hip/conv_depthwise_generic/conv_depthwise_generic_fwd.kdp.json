@@ -1,0 +1,77 @@
+{
+  "version": "1.0",
+  "id": "f4b7afa8-c280-5c00-b3f5-d0ab63b94519",
+  "name": "hipkernel:conv_depthwise_generic_fwd",
+  "arch": [],
+  "matchers": [
+    "62104390-455a-5f64-817e-5e5ac636883f"
+  ],
+  "engine": "f28fd99e-b169-5a8a-8b54-804fc6e76f35",
+  "dispatch": "269b7329-b9b7-5442-9c9e-eb3a4d072215",
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "ec33d8b0-7a8e-517c-ad0e-d1179b57c625",
+      "name": "conv_depthwise_generic_fwd.f16.direct",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/ConvDepthwiseGeneric.cpp",
+        "entry_point": "ConvDepthwiseGenericFwd"
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "direction": "FWD",
+        "variant": "direct"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4be4ef81-ed68-5012-a80c-7c2711f4edf9",
+      "name": "conv_depthwise_generic_fwd.f16.lds",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/ConvDepthwiseGeneric.cpp",
+        "entry_point": "ConvDepthwiseGenericFwd"
+      },
+      "metadata": {
+        "dtype": "HALF",
+        "direction": "FWD",
+        "variant": "lds"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "257ee35b-2332-5659-a4aa-f91ff8037647",
+      "name": "conv_depthwise_generic_fwd.bf16.direct",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/ConvDepthwiseGeneric.cpp",
+        "entry_point": "ConvDepthwiseGenericFwd"
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "direction": "FWD",
+        "variant": "direct"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "8144c3b1-4d10-57e7-8e92-b4c5abb1e425",
+      "name": "conv_depthwise_generic_fwd.bf16.lds",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/ConvDepthwiseGeneric.cpp",
+        "entry_point": "ConvDepthwiseGenericFwd"
+      },
+      "metadata": {
+        "dtype": "BFLOAT16",
+        "direction": "FWD",
+        "variant": "lds"
+      },
+      "priority": 0
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "5f3ff108-9cf7-5108-991e-ee60ade39d4a",
+  "name": "conv_depthwise_generic variant selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.conv_depthwise_generic.score"
+  }
+}

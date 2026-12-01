@@ -8,6 +8,7 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | Bundle | Engine | Native pack |
 |---|---|---|
 | [`hip/standalone_pointwise/`](hip/standalone_pointwise/README.md) | `hipkernel:StandalonePointwise` | `packs/StandalonePointwiseNative.cpp` |
+| [`hip/conv_depthwise_generic/`](hip/conv_depthwise_generic/README.md) | `hipkernel:CONV_DEPTHWISE_GENERIC_FWD` | `packs/ConvDepthwiseGenericNative.cpp` |
 | `rocKE/gfx950_attention_dense/` | `hipkernel:Gfx950AttentionDense` | `packs/Gfx950AttentionDenseNative.cpp` |
 | `rocKE/gfx950_attention_unified_2d/` | `hipkernel:Gfx950AttentionUnified2D` | `packs/Gfx950AttentionUnified2DNative.cpp` |
 | `rocKE/gfx950_attention_unified_3d/` | `hipkernel:Gfx950AttentionUnified3D` | `packs/Gfx950AttentionUnified3DNative.cpp` |
@@ -52,6 +53,11 @@ generated, not hand-written: see `flydsl/REGEN.md` in the provider tree.
 The standalone pointwise HIP pack emits one shape-dynamic code object per configured
 architecture, so production packaging remains active without rocKE or FlyDSL unless
 the cache variable below points at a different source root.
+
+The `hip/conv_depthwise_generic/` bundle is `embedded_source`. The packer emits its
+descriptors as authored and builds no code object for it. The plugin embeds the kernel
+source, and HIPRTC compiles it at plan build. Its native pack declines every architecture
+except gfx950.
 
 ## Authoring a bundle
 
