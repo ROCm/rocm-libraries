@@ -1,0 +1,123 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+########################################
+# Mixed MXFP4 x MXFP8 subtile kernels with one wave along M and four along N
+# (gfx950).
+#
+# A and B share one LDS swizzle, chosen from A's type. In this wave layout
+# each B load fills eight rows of a 16-row tile, and the column rotation of
+# B's second load used to follow B's own type instead, so rows 8 to 15 of
+# every tile read the wrong K. Both operand orders, all three 1x4 tiles, with
+# and without direct-to-LDS loads. Every element is validated.
+########################################
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 1
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  DataInitTypeA: 21
+  DataInitTypeB: 21
+  DataInitTypeC: 21
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  BoundsCheck: 2
+  MXScaleFormat: 1
+
+BenchmarkProblems:
+  -
+    - # MXFP4 A x MXFP8 B
+      OperationType: GEMM
+      DataType: F4
+      DataTypeB: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 4]   # MT32x128
+          - [16, 16, 128, 1, 1, 4, 2, 1, 4]   # MT64x128
+          - [16, 16, 128, 1, 1, 8, 2, 1, 4]   # MT128x128
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DirectToLds: [0, 1]
+        - GlobalReadVectorWidthA: [32]
+        - GlobalReadVectorWidthB: [16]
+        - LocalReadVectorWidth: [-1]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - ClusterLocalRead: [1]
+        - 1LDSBuffer: [0]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [3]
+        - LdsPadA: [0]
+        - LdsPadB: [0]
+        - WorkGroupMapping: [8]
+        - UseSubtileImpl: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [520, 1000, 2, 1024]
+  -
+    - # MXFP8 A x MXFP4 B
+      OperationType: GEMM
+      DataType: F4
+      DataTypeA: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 4]   # MT32x128
+          - [16, 16, 128, 1, 1, 4, 2, 1, 4]   # MT64x128
+          - [16, 16, 128, 1, 1, 8, 2, 1, 4]   # MT128x128
+        - DepthU: [256]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DirectToLds: [0, 1]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [32]
+        - LocalReadVectorWidth: [-1]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - ClusterLocalRead: [1]
+        - 1LDSBuffer: [0]
+        - GlobalSplitU: [1]
+        - ScheduleIterAlg: [3]
+        - LdsPadA: [0]
+        - LdsPadB: [0]
+        - WorkGroupMapping: [8]
+        - UseSubtileImpl: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [520, 1000, 2, 1024]
