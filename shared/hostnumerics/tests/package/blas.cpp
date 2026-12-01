@@ -9,6 +9,8 @@
 
 TEST(Package, Blas) {
     using namespace roc::hostnumerics;
+    constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                                 IntegerOverflow::ModuloWrap};
 
     const std::array<float, 4> a{1, 3, 2, 4};
     const std::array<float, 4> b{5, 7, 6, 8};
@@ -19,8 +21,8 @@ TEST(Package, Blas) {
                               output, MatmulOptions{ScalarType::Float32},
                               IndexRange::all(output.elementCount()), LastDimensionFastest{});
 
-    EXPECT_EQ(output.loadAs<float>({0, 0}), 19);
-    EXPECT_EQ(output.loadAs<float>({1, 0}), 43);
-    EXPECT_EQ(output.loadAs<float>({0, 1}), 22);
-    EXPECT_EQ(output.loadAs<float>({1, 1}), 50);
+    EXPECT_EQ(output.loadAs<float>({0, 0}, conversion), 19);
+    EXPECT_EQ(output.loadAs<float>({1, 0}, conversion), 43);
+    EXPECT_EQ(output.loadAs<float>({0, 1}, conversion), 22);
+    EXPECT_EQ(output.loadAs<float>({1, 1}, conversion), 50);
 }

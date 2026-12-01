@@ -19,6 +19,8 @@
 
 TEST(Package, NamedActivations) {
     using namespace roc::hostnumerics;
+    constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                                 IntegerOverflow::ModuloWrap};
 
     const Tensor input(-2.0);
     const double sigmoidValue = 1.0 / (1.0 + std::exp(2.0));
@@ -36,12 +38,14 @@ TEST(Package, NamedActivations) {
     for (const auto& [output, expected] : cases) {
         EXPECT_EQ(output.type(), ScalarType::Float64);
         EXPECT_EQ(output.shape(), Shape{});
-        EXPECT_NEAR(output.item<double>(), expected, 1e-14);
+        EXPECT_NEAR(output.item<double>(conversion), expected, 1e-14);
     }
 }
 
 TEST(Package, Operations) {
     using namespace roc::hostnumerics;
+    constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                                 IntegerOverflow::ModuloWrap};
 
     const std::array<float, 1> a{2};
     const std::array<float, 1> b{3};
@@ -53,10 +57,10 @@ TEST(Package, Operations) {
         Layout::contiguousLastDimensionFastest(Shape{1, 1}), std::span<const float>(b));
     matmulInto(operandA, operandB, d, MatmulOptions{ScalarType::Float32},
                IndexRange::all(d.elementCount()), LastDimensionFastest{}, GemmBackend::Automatic);
-    ASSERT_FALSE((d.loadAs<float>({0, 0}) != 6));
+    ASSERT_FALSE((d.loadAs<float>({0, 0}, conversion) != 6));
     matmulInto(operandA, operandB, d, MatmulOptions{ScalarType::Float32},
                IndexRange::all(d.elementCount()), LastDimensionFastest{}, GemmBackend::Blocked);
-    ASSERT_FALSE((d.loadAs<float>({0, 0}) != 6));
+    ASSERT_FALSE((d.loadAs<float>({0, 0}, conversion) != 6));
 
     const Tensor ownedGemm =
         matmul(Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1, 1}),
@@ -65,35 +69,35 @@ TEST(Package, Operations) {
                                                 std::span<const float>(b)),
                ScalarType::Float32, MatmulOptions{ScalarType::Float32}, std::nullopt,
                GemmBackend::Automatic);
-    ASSERT_FALSE((ownedGemm.loadAs<float>({0, 0}) != 6));
+    ASSERT_FALSE((ownedGemm.loadAs<float>({0, 0}, conversion) != 6));
 
     EpilogueOptions epilogueOptions(ScalarType::Float32);
     epilogueOptions.activation = ReluActivation{};
     const EpilogueOutputs epilogue = referenceEpilogue(
         Tensor::copyNativeValues<float>(Shape{1, 1}, std::array<float, 1>{-2.0f}),
         {.output = ScalarType::Float32, .amax = ScalarType::Float32}, epilogueOptions);
-    ASSERT_FALSE((epilogue.output.loadAs<float>({0, 0}) != 0 || !epilogue.amax ||
-                  epilogue.amax->loadAs<float>({0}) != 0));
+    ASSERT_FALSE((epilogue.output.loadAs<float>({0, 0}, conversion) != 0 || !epilogue.amax ||
+                  epilogue.amax->loadAs<float>({0}, conversion) != 0));
 
     const std::array<float, 3> reductionInput{-1, 4, -3};
     const Tensor maximumAbsolute = referenceMaximumAbsolute(
         Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{3}),
                                          std::span<const float>(reductionInput)),
         ScalarType::Float32, ScalarType::Float32);
-    ASSERT_FALSE((maximumAbsolute.loadAs<float>({}) != 4));
+    ASSERT_FALSE((maximumAbsolute.loadAs<float>({}, conversion) != 4));
 
     Tensor generated =
         generate(ScalarType::Float32, Shape{4},
                  GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {-2.0, 3.0}}), 17,
                                             LastDimensionFastest{}));
     for (size_t index = 0; index < generated.elementCount(); ++index) {
-        const float value = generated.loadAs<float>({index});
+        const float value = generated.loadAs<float>({index}, conversion);
         ASSERT_FALSE((value != -2.0f && value != 3.0f));
     }
     generateAt(generated, 2,
                GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 11.0}), 0,
                                           LastDimensionFastest{}));
-    ASSERT_FALSE((generated.loadAs<float>({2}) != 11.0f));
+    ASSERT_FALSE((generated.loadAs<float>({2}, conversion) != 11.0f));
 
     const Tensor scaledA =
         multiply(Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1}),
@@ -103,15 +107,15 @@ TEST(Package, Operations) {
         multiply(Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1}),
                                                   std::span<const float>(b)),
                  Tensor(-1.0f));
-    ASSERT_FALSE((add(scaledA, scaledB).loadAs<float>({0}) != 1.0f));
+    ASSERT_FALSE((add(scaledA, scaledB).loadAs<float>({0}, conversion) != 1.0f));
 
     const std::array<float, 2> softmaxValues{1.0f, 2.0f};
     const Tensor softmaxInput =
         Tensor::copyNativeValues<float>(Shape{1, 2}, std::span<const float>(softmaxValues));
     const Tensor softmax =
         referenceSoftmax(softmaxInput, 1, ScalarType::Float32, ScalarType::Float32);
-    ASSERT_FALSE(
-        (std::abs(softmax.loadAs<float>({0, 0}) + softmax.loadAs<float>({0, 1}) - 1.0f) > 1e-6f));
+    ASSERT_FALSE((std::abs(softmax.loadAs<float>({0, 0}, conversion) +
+                           softmax.loadAs<float>({0, 1}, conversion) - 1.0f) > 1e-6f));
 
     LayerNormOptions layerNormOptions{
         .axis = 1,
@@ -123,7 +127,7 @@ TEST(Package, Operations) {
                                                            .mean = ScalarType::Float32,
                                                            .inverseVariance = ScalarType::Float32},
                                                           layerNormOptions);
-    ASSERT_FALSE((!layerNorm.mean || layerNorm.mean->loadAs<float>({0}) != 1.5f));
+    ASSERT_FALSE((!layerNorm.mean || layerNorm.mean->loadAs<float>({0}, conversion) != 1.5f));
 
     StructuredSparsityPattern sparsityPattern{
         .axis = 0,
@@ -136,8 +140,8 @@ TEST(Package, Operations) {
     const StructuredSparseTensor sparse = applyStructuredSparsity(
         Tensor::copyNativeValues<float>(Shape{4}, std::span<const float>(sparseValues)),
         sparsityPattern, {.retainedIndices = true, .twoOfFourMetadata = true});
-    ASSERT_FALSE((sparse.pruned.loadAs<float>({1}) != 0 ||
-                  sparse.compressed.loadAs<float>({1}) != 3 || !sparse.retainedIndices ||
-                  !sparse.twoOfFourMetadata ||
-                  sparse.twoOfFourMetadata->loadAs<uint8_t>({0}) != 0x08));
+    ASSERT_FALSE((sparse.pruned.loadAs<float>({1}, conversion) != 0 ||
+                  sparse.compressed.loadAs<float>({1}, conversion) != 3 ||
+                  !sparse.retainedIndices || !sparse.twoOfFourMetadata ||
+                  sparse.twoOfFourMetadata->loadAs<uint8_t>({0}, conversion) != 0x08));
 }

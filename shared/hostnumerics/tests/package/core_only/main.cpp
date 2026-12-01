@@ -6,7 +6,6 @@
 #include <array>
 #include <complex>
 #include <roc/hostnumerics/reshape_permutation.hpp>
-#include <roc/hostnumerics/scalar.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 #include <vector>
 
@@ -15,7 +14,9 @@
 #endif
 
 TEST(Package, CoreOnly) {
-    using roc::hostnumerics::Shape;
+    using namespace roc::hostnumerics;
+    constexpr ScalarConversionOptions conversion{IntegerRounding::TowardZero,
+                                                 IntegerOverflow::ModuloWrap};
     const roc::hostnumerics::Tensor scalar{std::complex<float>{1.5f, -2.0f}};
     roc::hostnumerics::Tensor tensor(roc::hostnumerics::ScalarType::Float32, Shape{2, 3});
     roc::hostnumerics::Tensor mxTensor(roc::hostnumerics::ScalarType::Float4E2M1, Shape{8});
@@ -24,16 +25,17 @@ TEST(Package, CoreOnly) {
     const roc::hostnumerics::Tensor permuted =
         tensor.copyWithPermutedDimensions(roc::hostnumerics::Permutation{1, 0});
     roc::hostnumerics::Tensor scalarTensor(roc::hostnumerics::ScalarType::Float32, Shape{});
-    scalarTensor.storeFrom({}, 2.0f);
+    scalarTensor.storeFrom({}, 2.0f, conversion);
     const roc::hostnumerics::Tensor broadcast = scalarTensor.broadcastTo(Shape{2, 3});
     const Shape shape{2, 3};
     const std::array<size_t, 2> coordinates{1, 2};
     EXPECT_TRUE((scalar.type() == roc::hostnumerics::ScalarType::ComplexFloat32 &&
-                 scalar.item<std::complex<float>>() == std::complex<float>{1.5f, -2.0f} &&
+                 scalar.item<std::complex<float>>(conversion) == std::complex<float>{1.5f, -2.0f} &&
                  tensor.shape().elementCount() == 6 && reshaped.shape() == Shape{3, 2} &&
                  padded.shape() == Shape{3, 4} && permuted.shape() == Shape{3, 2} &&
                  broadcast.shape() == Shape{2, 3} && broadcast.layout().stride(0) == 0 &&
-                 broadcast.layout().stride(1) == 0 && broadcast.loadAs<float>({1, 2}) == 2.0f &&
+                 broadcast.layout().stride(1) == 0 &&
+                 broadcast.loadAs<float>({1, 2}, conversion) == 2.0f &&
                  roc::hostnumerics::broadcastShapes(Shape{2, 1}, Shape{1, 3}) == Shape{2, 3} &&
                  shape.linearIndexLastDimensionFastest(coordinates) == 5 &&
                  shape.coordinatesLastDimensionFastest(5) == std::vector<size_t>({1, 2}) &&

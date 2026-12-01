@@ -112,8 +112,10 @@ void testPartialIndices() {
                 fallback.fallbackReason == support.reason && fallback.outputElementsWritten == 2 &&
                 fallback.outputElementsCovered == 4,
             "Partial-output BLAS request did not report Blocked fallback.");
-    require(d.loadAs<float>({0, 0}) == 58 && d.loadAs<float>({1, 0}) == -99 &&
-                d.loadAs<float>({0, 1}) == -99 && d.loadAs<float>({1, 1}) == 154,
+    require(d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
+                d.loadAs<float>({1, 0}, test::truncateAndWrap) == -99 &&
+                d.loadAs<float>({0, 1}, test::truncateAndWrap) == -99 &&
+                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
             "Blocked BLAS fallback did not preserve unselected outputs.");
 }
 
@@ -163,7 +165,7 @@ void testZeroExtentsDoNotInvokeBlas() {
     const GemmTestRunInfo runInfo = referenceGemmWithBlasBackend(zeroReduction, GemmBackend::Blas);
     require(runInfo.backendUsed == GemmBackend::Blas,
             "BLAS strategy did not accept an empty reduction.");
-    require(output.loadAs<float>({0, 0}) == 0.0f,
+    require(output.loadAs<float>({0, 0}, test::truncateAndWrap) == 0.0f,
             "BLAS strategy did not write zero for an empty reduction.");
 
     const Tensor owned = matmulWithBlasBackend(
@@ -189,7 +191,8 @@ void testModeratelyLargeExactGemm() {
 
     for (size_t row = 0; row < dimension; ++row)
         for (size_t column = 0; column < dimension; ++column)
-            require(output.loadAs<float>({row, column}) == static_cast<float>(dimension),
+            require(output.loadAs<float>({row, column}, test::truncateAndWrap) ==
+                        static_cast<float>(dimension),
                     "Moderately large BLAS GEMM result mismatch.");
 }
 
@@ -211,10 +214,12 @@ void testPlainLowPrecisionMaterialization() {
             Tensor b(inputType, bLayout);
             for (size_t column = 0; column < a.shape()[1]; ++column)
                 for (size_t row = 0; row < a.shape()[0]; ++row)
-                    a.storeFrom({row, column}, aValues[column * a.shape()[0] + row]);
+                    a.storeFrom({row, column}, aValues[column * a.shape()[0] + row],
+                                test::truncateAndWrap);
             for (size_t column = 0; column < b.shape()[1]; ++column)
                 for (size_t row = 0; row < b.shape()[0]; ++row)
-                    b.storeFrom({row, column}, bValues[column * b.shape()[0] + row]);
+                    b.storeFrom({row, column}, bValues[column * b.shape()[0] + row],
+                                test::truncateAndWrap);
 
             const auto checkOutput = [&](ScalarType outputType, const Layout& outputLayout,
                                          ScalarType computeType) {
@@ -233,10 +238,11 @@ void testPlainLowPrecisionMaterialization() {
                     for (size_t column = 0; column < output.shape()[1]; ++column) {
                         float expected = 0.0f;
                         for (size_t reduction = 0; reduction < a.shape()[1]; ++reduction)
-                            expected += a.loadAs<float>({row, reduction}) *
-                                        b.loadAs<float>({reduction, column});
-                        require(output.loadAs<float>({row, column}) == expected,
-                                "Plain low-precision BLAS materialization mismatch.");
+                            expected += a.loadAs<float>({row, reduction}, test::truncateAndWrap) *
+                                        b.loadAs<float>({reduction, column}, test::truncateAndWrap);
+                        require(
+                            output.loadAs<float>({row, column}, test::truncateAndWrap) == expected,
+                            "Plain low-precision BLAS materialization mismatch.");
                     }
                 }
             };
@@ -266,8 +272,10 @@ TEST(BlasBackend, Behavior) {
             "BLAS backend unexpectedly rejected F32 GEMM.");
     const GemmTestRunInfo runInfo = referenceGemmWithBlasBackend(problem, GemmBackend::Blas);
     require(runInfo.backendUsed == GemmBackend::Blas, "BLAS backend run information mismatch.");
-    require(d.loadAs<float>({0, 0}) == 58 && d.loadAs<float>({1, 0}) == 139 &&
-                d.loadAs<float>({0, 1}) == 64 && d.loadAs<float>({1, 1}) == 154,
+    require(d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
+                d.loadAs<float>({1, 0}, test::truncateAndWrap) == 139 &&
+                d.loadAs<float>({0, 1}, test::truncateAndWrap) == 64 &&
+                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
             "BLAS backend F32 result mismatch.");
 
     const Tensor ones = Tensor::copyNativeStorage<float>(
@@ -277,18 +285,22 @@ TEST(BlasBackend, Behavior) {
     problem.computeTypeB = ScalarType::Float32;
     const GemmTestRunInfo explicitIdentity =
         referenceGemmWithBlasBackend(problem, GemmBackend::Automatic);
-    require(explicitIdentity.backendUsed == GemmBackend::Blas && d.loadAs<float>({0, 0}) == 58 &&
-                d.loadAs<float>({1, 0}) == 139 && d.loadAs<float>({0, 1}) == 64 &&
-                d.loadAs<float>({1, 1}) == 154,
+    require(explicitIdentity.backendUsed == GemmBackend::Blas &&
+                d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
+                d.loadAs<float>({1, 0}, test::truncateAndWrap) == 139 &&
+                d.loadAs<float>({0, 1}, test::truncateAndWrap) == 64 &&
+                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
             "Automatic GEMM did not reuse explicit identity compute types.");
 
     d.copyLogicalElementsFrom(ones);
     problem.computeTypeA.reset();
     problem.computeTypeB.reset();
     const GemmTestRunInfo automatic = referenceGemmWithBlasBackend(problem, GemmBackend::Automatic);
-    require(automatic.backendUsed == GemmBackend::Blas && d.loadAs<float>({0, 0}) == 58 &&
-                d.loadAs<float>({1, 0}) == 139 && d.loadAs<float>({0, 1}) == 64 &&
-                d.loadAs<float>({1, 1}) == 154,
+    require(automatic.backendUsed == GemmBackend::Blas &&
+                d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
+                d.loadAs<float>({1, 0}, test::truncateAndWrap) == 139 &&
+                d.loadAs<float>({0, 1}, test::truncateAndWrap) == 64 &&
+                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
             "Automatic runtime backend selection mismatch.");
 
     testPartialIndices();
@@ -319,7 +331,8 @@ TEST(BlasBackend, Behavior) {
                                 complexD, ScalarType::ComplexFloat32);
     complexProblem.conjugateA = true;
     referenceGemmWithBlasBackend(complexProblem, GemmBackend::Blas);
-    require(complexD.loadAs<std::complex<float>>({0, 0}) == std::complex<float>(11, -2),
+    require(complexD.loadAs<std::complex<float>>({0, 0}, test::truncateAndWrap) ==
+                std::complex<float>(11, -2),
             "BLAS backend complex result mismatch.");
 
     const std::array<float, 1> transformedA{0.3f};
@@ -342,16 +355,16 @@ TEST(BlasBackend, Behavior) {
         Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1}),
                                          std::span<const float>(transformedAlphaVector)));
     referenceGemmWithBlasBackend(transformedProblem, GemmBackend::Blas);
-    const float transformedBlasResult = transformedD.loadAs<float>({0, 0});
-    transformedD.storeFrom({0, 0}, 0.0f);
+    const float transformedBlasResult = transformedD.loadAs<float>({0, 0}, test::truncateAndWrap);
+    transformedD.storeFrom({0, 0}, 0.0f, test::truncateAndWrap);
     referenceGemm(transformedProblem, GemmBackend::Blocked);
-    require(transformedD.loadAs<float>({0, 0}) == transformedBlasResult,
+    require(transformedD.loadAs<float>({0, 0}, test::truncateAndWrap) == transformedBlasResult,
             "Transforming BLAS scalar A/B scales differ from Blocked.");
-    transformedD.storeFrom({0, 0}, 0.0f);
+    transformedD.storeFrom({0, 0}, 0.0f, test::truncateAndWrap);
     const GemmTestRunInfo smallAutomatic =
         referenceGemmWithBlasBackend(transformedProblem, GemmBackend::Automatic);
     require(smallAutomatic.backendUsed == GemmBackend::Blocked &&
-                transformedD.loadAs<float>({0, 0}) == transformedBlasResult,
+                transformedD.loadAs<float>({0, 0}, test::truncateAndWrap) == transformedBlasResult,
             "Automatic GEMM did not avoid staging a tiny transformed request.");
 
     testTransformingBlockScaleFallsBack<float>(ScalarType::Float32);
