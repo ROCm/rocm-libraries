@@ -610,6 +610,8 @@ namespace TensileLite
         int argsVersion = 0;
         origami::reduction_t reduction = origami::reduction_t::none;
         size_t               grid      = 0;
+        // The dynamic decomposition the launch runs, set on the dynamic-queue path.
+        std::optional<StreamK::Dynamic::KernelArguments> dynamicSplit;
         // StreamK=5 tri-state (0=OFF default/SK3, 1=ON/SK4, 2=AUTO); see
         // hipblasLtStreamKTileSchedulingMode_t. Ignored when streamK != 5.
         int                  smCountTarget = 0; // 0 = use all device CUs; >0 engages origami heuristic when mode is OFF
@@ -887,6 +889,12 @@ namespace TensileLite
         bool                 deviceScalarAlphaSupported(Problem const& problem) const;
         bool                 deviceScalarAlphaSupported(std::vector<Problem> const& problems) const;
         size_t               partialTileSize(size_t skGrid) const;
+        // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
+        // Every consumer of the dynamic decomposition calls it, so they agree.
+        // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.
+        StreamK::Dynamic::KernelArguments streamKDynamicDecomposition(Problem const&  problem,
+                                                                      Hardware const& hardware,
+                                                                      size_t          tiles) const;
 
         // Compute the StreamK launch-parameter DECISIONS for this solution on the
         // given problem/hardware. solve() does NOT consume this on the hot path:
@@ -1193,6 +1201,14 @@ namespace TensileLite
             // newly generated StreamK 3 / SK5 set it true. Uniform-summation-order
             // grid steering consults the same bit.
             bool perTileExtraIters  = false;
+            // SupportStreamKArrivalFixup (GlobalParameters.py): dynamic tiles
+            // are split only for these. Older/custom kernels leave this false.
+            bool arrivalFixup = false;
+            // SupportStreamKDynamicUnevenParts: the dynamic path decodes split
+            // parts of unequal length (StreamK::Dynamic::partIterRange()), so
+            // tiles split into exactly the parts asked for. Older/custom kernels
+            // decode equal parts and leave this false.
+            bool dynamicUnevenParts = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
             bool useUniversalArgs   = true;
@@ -1202,14 +1218,6 @@ namespace TensileLite
         struct ProblemType
         {
             std::string      operationIdentifier;
-            // SupportStreamKArrivalFixup (GlobalParameters.py): dynamic tiles
-            // are split only for these. Older/custom kernels leave this false.
-            bool arrivalFixup = false;
-            // SupportStreamKDynamicUnevenParts: the dynamic path decodes split
-            // parts of unequal length (StreamK::Dynamic::partIterRange()), so
-            // tiles split into exactly the parts asked for. Older/custom kernels
-            // decode equal parts and leave this false.
-            bool dynamicUnevenParts = false;
             bool             transA                    = false;
             bool             transB                    = false;
             rocisa::DataType aType                     = rocisa::DataType::Float;
@@ -1438,6 +1446,18 @@ namespace TensileLite
         StreamKSettings resolveStreamKSettings(Problem const&  problem,
                                                Hardware const& hardware,
                                                bool const* effectiveDynamicHint = nullptr) const;
+
+        // streamKDynamicDecomposition() on the dynamic-queue path, else all tiles
+        // whole. Where streamKDynamicSizesPartials() holds, its partial slots
+        // alone size the partials everywhere.
+        StreamK::Dynamic::KernelArguments resolveStreamKDynamicSplit(Problem const&  problem,
+                                                                     Hardware const& hardware,
+                                                                     size_t          tiles,
+                                                                     bool effectiveDynamic) const;
+
+        // Whether the decomposition, not the grid, sizes the partials: true on
+        // the dynamic-queue path, except for handwritten kernels.
+        bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.
         // Empty means the launch is row-uniform. requireSynchronizer is the
