@@ -738,8 +738,8 @@ TEST(TestHipMlopsResampleDevice, APinnedBlockReachesTheBuild)
         expectNear(result.read(),
                    backward ? backwardReference(dyValues, spec.mode, {})
                             : forwardReference(x, spec.mode));
-        // The block is a compile option (the kernel's launch bounds), so the pinned block's
-        // program is in the module cache.
+        // The block is a compile option the kernel does not read; it keys the program in the
+        // module cache, so the pinned block's program is there.
         expectThePinnedConfigurationWasCompiled(engineFor(spec),
                                                 buildOptions(spec, resample::ResampleConfig{block}),
                                                 buildOptions(spec, resample::ResampleConfig{}));

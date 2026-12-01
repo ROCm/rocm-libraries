@@ -257,8 +257,8 @@ ResampleKernelBuild buildResampleBwdKernel(const ResampleBwdParams& params,
     options.add("HIP_PLUGIN_RESAMPLE_SPATIAL_DIMS", spatialDims);
     options.add("HIP_PLUGIN_RESAMPLE_MODE", static_cast<int64_t>(params.resampleMode()));
     options.add("HIP_PLUGIN_RESAMPLE_DX_ELEMENT_COUNT", numDxElements);
-    // The workgroup size: the kernel's launch bounds, so each block size compiles its own
-    // program.
+    // The workgroup size. The kernel does not read it, so it leaves the code object unchanged;
+    // it keys each block size's program in the module cache apart.
     options.add("HIP_PLUGIN_RESAMPLE_BLOCK_SIZE", static_cast<int64_t>(config.blockSize));
 
     addDimOptions(options, params, spatialDims);

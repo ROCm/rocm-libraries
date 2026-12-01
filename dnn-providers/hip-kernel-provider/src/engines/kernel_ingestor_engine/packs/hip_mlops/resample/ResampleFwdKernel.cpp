@@ -266,8 +266,8 @@ ResampleKernelBuild buildResampleFwdKernel(const ResampleFwdParams& params,
     options.add("HIP_PLUGIN_RESAMPLE_HAS_INDEX", params.index() != nullptr);
     options.add("HIP_PLUGIN_RESAMPLE_GENERATE_INDEX", params.generateIndex());
     options.add("HIP_PLUGIN_RESAMPLE_OUTPUT_ELEMENT_COUNT", totalElements);
-    // The workgroup size: the kernel's launch bounds, so each block size compiles its own
-    // program.
+    // The workgroup size. The kernel does not read it, so it leaves the code object unchanged;
+    // it keys each block size's program in the module cache apart.
     options.add("HIP_PLUGIN_RESAMPLE_BLOCK_SIZE", static_cast<int64_t>(config.blockSize));
 
     addDimOptions(options, params, spatialDims);
