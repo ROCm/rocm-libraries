@@ -25,9 +25,9 @@ import numpy as np
 import pytest
 from rocke.numeric import storage
 from rocke.numeric.compare import Tolerance, assert_within_tolerance
-from rocke.runtime.device_array import DeviceArray
+from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.runtime.hip_module import Runtime, get_device_arch
-from rocke.tests.lanes import TICKET, import_or_skip_until
+from rocke.tests.lanes import TICKET, import_or_skip_until, skip_until
 
 from ._attention_unified_support import (
     decode_reference,
@@ -59,8 +59,20 @@ def torch_gpu(gpu):
     """Torch with a GPU, for the torch-caller features (graphs, torch streams)."""
     torch = import_or_skip_until("torch", TICKET)
     if not torch.cuda.is_available():
-        pytest.skip("torch has no GPU here")
+        skip_until(TICKET, reason="the installed torch has no GPU")
     return torch, gpu
+
+
+def _tolerance(dtype):
+    """The decode outputs' bound: bf16 rounds more than fp16."""
+    atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
+    return Tolerance(atol=atol, rtol=rtol)
+
+
+def _set_3d_graph(monkeypatch, enabled):
+    """Turn 3D graph replay on or off on every decode target for the test."""
+    for target in ("GFX942", "GFX950", "GFX1250"):
+        monkeypatch.setenv(f"HIPDNN_{target}_3D_GRAPH", str(int(enabled)))
 
 
 def _reference(q, k, v, lengths, window):
@@ -152,15 +164,12 @@ class _TorchArrays:
     def __init__(self, torch):
         self.torch = torch
 
-    def _dtype(self, dtype):
-        return self.torch.float16 if dtype == "fp16" else self.torch.bfloat16
-
     def half(self, values, dtype):
-        bits = storage.encode(values, dtype)
-        if dtype == "bf16":
-            bits = bits.view(np.int16)
-        tensor = self.torch.from_numpy(np.ascontiguousarray(bits))
-        return tensor.view(self._dtype(dtype)).cuda()
+        # The values are already rounded to ``dtype``, so the cast is exact.
+        from rocke.runtime.torch_interop import torch_dtype_of
+
+        host = self.torch.from_numpy(np.asarray(values, np.float32))
+        return host.to(device="cuda", dtype=torch_dtype_of(dtype))
 
     def ints(self, values):
         return self.torch.tensor(list(values), dtype=self.torch.int32).cuda()
@@ -184,12 +193,7 @@ class _TorchArrays:
         return backing[guard:-guard].view(shape), backing
 
     def read(self, array, dtype):
-        bits = array.detach().cpu().contiguous()
-        if dtype == "bf16":
-            return storage.decode(
-                bits.view(self.torch.int16).numpy().view(np.uint16), dtype
-            )
-        return bits.float().numpy()
+        return storage.decode(host_values(array), dtype)
 
     def stream(self, default):
         torch = self.torch
@@ -281,14 +285,13 @@ def test_strided_lds_admission_numeric(gpu, dtype, dim, block, tile):
         binding.launch()
     else:
         au.run_unified_attention_torch(**kwargs, tuning_spec=spec)
-    atol, rtol = (0.003, 0.005) if dtype == "fp16" else (0.01, 0.02)
     out = arrays.read(tensors["out"], dtype)
-    assert_within_tolerance(out, reference, Tolerance(atol=atol, rtol=rtol))
+    assert_within_tolerance(out, reference, _tolerance(dtype))
     if tile is None:
         tensors["out"].write(storage.encode(unwritten, dtype))
         au.run_unified_attention_torch(**kwargs)
         out = arrays.read(tensors["out"], dtype)
-        assert_within_tolerance(out, reference, Tolerance(atol=atol, rtol=rtol))
+        assert_within_tolerance(out, reference, _tolerance(dtype))
 
 
 # Distinct batches, empty/partial segments, both physical orders, independent
@@ -325,9 +328,7 @@ def _strided_kv_decode(
         or case[3] // case[2] != 8
     ):
         pytest.skip("gfx1250 coverage is paged BF16 D64 GQA-8 decode")
-    monkeypatch.setenv("HIPDNN_GFX942_3D_GRAPH", str(int(graph)))
-    monkeypatch.setenv("HIPDNN_GFX950_3D_GRAPH", str(int(graph)))
-    monkeypatch.setenv("HIPDNN_GFX1250_3D_GRAPH", str(int(graph)))
+    _set_3d_graph(monkeypatch, graph)
     capacity, dim, kv_heads, q_heads, k_layout, v_layout, window = case
     batch = 3
     rng = np.random.default_rng(701 + capacity + dim)
@@ -455,9 +456,8 @@ def _strided_kv_decode(
                 )
                 captured_graphs = current_graphs
             expected = _reference(q_host, k_host, v_host, lengths_host, window)
-            atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
             assert_within_tolerance(
-                arrays.read(output, dtype), expected, Tolerance(atol=atol, rtol=rtol)
+                arrays.read(output, dtype), expected, _tolerance(dtype)
             )
             guards = arrays.read(guarded, dtype)
             np.testing.assert_array_equal(guards[:32], 117)
@@ -532,6 +532,10 @@ def test_strided_decode_tile_policy(gpu, monkeypatch, dtype, block_size, window)
         "strided",
         block_size=block_size,
     )
+
+
+# (batch, query heads, KV heads, KV capacity, head dim) of the concurrent tests.
+_CONCURRENT_SHAPE = (3, 16, 2, 257, 64)
 
 
 def _concurrent_requests(arrays, problem, kv_layout, dtype, shape):
@@ -619,9 +623,8 @@ def test_device_array_decode_concurrent_workspace(gpu, monkeypatch, kv_layout, d
     from rocke.runtime.device_array import copy_elements
     from rocke.runtime.launcher import no_fence, synchronize_and_release
 
-    for target in ("GFX942", "GFX950", "GFX1250"):
-        monkeypatch.setenv(f"HIPDNN_{target}_3D_GRAPH", "0")
-    shape = (3, 16, 2, 257, 64)
+    _set_3d_graph(monkeypatch, False)
+    shape = _CONCURRENT_SHAPE
     batch, q_heads, kv_heads, capacity, dim = shape
     arrays = _RockeArrays()
     problem = _decode_problem(au, dtype, batch, q_heads, kv_heads, capacity, dim)
@@ -648,12 +651,11 @@ def test_device_array_decode_concurrent_workspace(gpu, monkeypatch, kv_layout, d
     addresses = [address for _, workspace in allocations for address in workspace]
     assert len(allocations) == 16
     assert len(addresses) == len(set(addresses))
-    atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
     for request, reference in zip(requests, expected):
         assert_within_tolerance(
             arrays.read(request["out"], dtype),
             reference,
-            Tolerance(atol=atol, rtol=rtol),
+            _tolerance(dtype),
         )
 
 
@@ -665,8 +667,7 @@ def concurrent_decode(torch_gpu, monkeypatch):
     from kernels.common import attention_unified as au
     from rocke.runtime.launcher import synchronize_and_release
 
-    for target in ("GFX942", "GFX950", "GFX1250"):
-        monkeypatch.setenv(f"HIPDNN_{target}_3D_GRAPH", "0")
+    _set_3d_graph(monkeypatch, False)
     # Isolate graph lifetimes between tests, not between concurrent invocations.
     monkeypatch.setattr(au, "_3D_GRAPHS", OrderedDict())
     streams = [torch.cuda.Stream(), torch.cuda.Stream()]
@@ -688,50 +689,11 @@ def test_decode_concurrent_workspace(
     from kernels.common import attention_unified as au
     from rocke.runtime.launcher import no_fence, synchronize_and_release
 
-    batch, q_heads, kv_heads, capacity, dim = 3, 16, 2, 257, 64
+    shape = _CONCURRENT_SHAPE
+    batch, q_heads, kv_heads, capacity, dim = shape
     arrays = _TorchArrays(torch)
-    problem = au.UnifiedAttentionProblem(
-        total_q=batch,
-        num_seqs=batch,
-        num_query_heads=q_heads,
-        num_kv_heads=kv_heads,
-        head_size=dim,
-        block_size=16,
-        max_seqlen_q=1,
-        max_seqlen_k=capacity,
-        dtype=dtype,
-        target_ctas=8,
-    )
-    requests, expected = [], []
-    for index in range(2):
-        rng = np.random.default_rng(1701 + index)
-        q, k, v = _decode_inputs(rng, dtype, batch, q_heads, kv_heads, capacity, dim)
-        v = storage.round_to(v + index * 4, dtype)
-        lengths = [capacity, capacity - 7, 0]
-        expected.append(_reference(q, k, v, lengths, 0))
-        if kv_layout == "paged":
-            kd, table = arrays.paged_kv(k, 16, dtype)
-            vd, _ = arrays.paged_kv(v, 16, dtype)
-        else:
-            kd = arrays.strided_kv(k, "bshd", dtype)
-            vd = arrays.strided_kv(v, "bhsd", dtype)
-            table = None
-        requests.append(
-            {
-                "problem": problem,
-                "q": arrays.half(q, dtype),
-                "k": kd,
-                "v": vd,
-                "out": arrays.half(np.zeros(q.shape, np.float32), dtype),
-                "cu_seqlens_q": arrays.ints(range(batch + 1)),
-                "seqused_k": arrays.ints(lengths),
-                "softmax_scale": 1 / math.sqrt(dim),
-                "block_table": table,
-                "softcap": 0.0,
-                "backend": "3d",
-                "kv_layout": kv_layout,
-            }
-        )
+    problem = _decode_problem(au, dtype, batch, q_heads, kv_heads, capacity, dim)
+    requests, expected = _concurrent_requests(arrays, problem, kv_layout, dtype, shape)
     torch.cuda.synchronize()
     poison = (
         arrays.half(np.full((batch, q_heads, dim), np.nan, np.float32), dtype)
@@ -742,21 +704,7 @@ def test_decode_concurrent_workspace(
     # Record addresses without retaining tensors: later churn checks graph-pool
     # ownership after the runtime's temporary launch references have drained.
     allocations = []
-    launch = au._launch_3d_pipeline
-
-    def observe(prepared, segment, reduce, stream, *, capturing):
-        allocations.append(
-            (
-                capturing,
-                tuple(
-                    segment[name].data_ptr()
-                    for name in ("segm_output_ptr", "segm_max_ptr", "segm_expsum_ptr")
-                ),
-            )
-        )
-        return launch(prepared, segment, reduce, stream, capturing=capturing)
-
-    monkeypatch.setattr(au, "_launch_3d_pipeline", observe)
+    _observe_workspaces(monkeypatch, au, allocations)
     for request, stream in zip(requests, streams):
         au.run_unified_attention_torch(**request, stream=stream.cuda_stream)
     synchronize_and_release()
@@ -764,7 +712,7 @@ def test_decode_concurrent_workspace(
 
     graphs = []
     if mode == "internal":
-        monkeypatch.setenv(f"HIPDNN_{arch.upper()}_3D_GRAPH", "1")
+        _set_3d_graph(monkeypatch, True)
         for request, stream in zip(requests, streams):
             with torch.cuda.stream(stream):
                 # Zero means the current stream, also in the graph-cache key.
@@ -817,12 +765,11 @@ def test_decode_concurrent_workspace(
     elif mode == "internal":
         assert list(au._3D_GRAPHS.values()) == graphs  # 0 and explicit handle agree
         assert not allocations  # cache hits replay without new scratch allocations
-    atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
     for request, reference in zip(requests, expected):
         assert_within_tolerance(
             arrays.read(request["out"], dtype),
             reference,
-            Tolerance(atol=atol, rtol=rtol),
+            _tolerance(dtype),
         )
     if mode == "external":
         for _, workspace in allocations:
@@ -830,10 +777,43 @@ def test_decode_concurrent_workspace(
         assert_within_tolerance(
             arrays.read(eager_request["out"], dtype),
             expected[0],
-            Tolerance(atol=atol, rtol=rtol),
+            _tolerance(dtype),
         )
     if graphs:
         assert len(churn) == 8
+
+
+def _lifecycle_arguments(au, arrays, dtype, kv_layout):
+    """The prepared-decode tests' launch arguments on ``arrays`` (no stream or
+    graph choice) and their host Q, K and V: two sequences of 8 query heads
+    over one KV head, D = 64, 65 KV slots, the lengths array first holding
+    (65, 0)."""
+    batch, heads, dim, capacity = 2, 8, 64, 65
+    q_host, k_host, v_host = _decode_inputs(
+        np.random.default_rng(808), dtype, batch, heads, 1, capacity, dim
+    )
+    if kv_layout == "strided":
+        k = arrays.strided_kv(k_host, "bshd", dtype)
+        v = arrays.strided_kv(v_host, "padded", dtype)
+        table = None
+    else:
+        k, table = arrays.paged_kv(k_host, 16, dtype)
+        v, _ = arrays.paged_kv(v_host, 16, dtype)
+    arguments = dict(
+        problem=_decode_problem(au, dtype, batch, heads, 1, capacity, dim),
+        q=arrays.half(q_host, dtype),
+        k=k,
+        v=v,
+        out=arrays.half(np.zeros(q_host.shape, np.float32), dtype),
+        cu_seqlens_q=arrays.ints(range(batch + 1)),
+        seqused_k=arrays.ints([capacity, 0]),
+        block_table=table,
+        softmax_scale=1 / math.sqrt(dim),
+        softcap=0.0,
+        kv_layout=kv_layout,
+        backend="3d",
+    )
+    return arguments, (q_host, k_host, v_host)
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
@@ -852,43 +832,22 @@ def test_device_array_prepared_decode_lifecycle(
     from kernels.common import attention_unified as au
     from rocke.runtime.launcher import no_fence, synchronize_and_release
 
-    monkeypatch.setenv(f"HIPDNN_{gpu.upper()}_3D_GRAPH", str(int(use_graph)))
-    batch, heads, dim, capacity = 2, 8, 64, 65
+    _set_3d_graph(monkeypatch, use_graph)
     arrays = _RockeArrays()
-    q_host, k_host, v_host = _decode_inputs(
-        np.random.default_rng(808), dtype, batch, heads, 1, capacity, dim
+    arguments, (q_host, k_host, v_host) = _lifecycle_arguments(
+        au, arrays, dtype, kv_layout
     )
-    if kv_layout == "strided":
-        k = arrays.strided_kv(k_host, "bshd", dtype)
-        v = arrays.strided_kv(v_host, "padded", dtype)
-        table = None
-    else:
-        k, table = arrays.paged_kv(k_host, 16, dtype)
-        v, _ = arrays.paged_kv(v_host, 16, dtype)
-    lengths = arrays.ints([capacity, 0])
+    capacity = arguments["problem"].max_seqlen_k
+    lengths = arguments["seqused_k"]
     stream = arrays.stream(False)
     allocations = []
     _observe_workspaces(monkeypatch, au, allocations)
     try:
         execution = au.prepare_unified_attention_torch(
-            problem=_decode_problem(au, dtype, batch, heads, 1, capacity, dim),
-            q=arrays.half(q_host, dtype),
-            k=k,
-            v=v,
-            out=arrays.half(np.zeros(q_host.shape, np.float32), dtype),
-            cu_seqlens_q=arrays.ints(range(batch + 1)),
-            seqused_k=lengths,
-            block_table=table,
-            softmax_scale=1 / math.sqrt(dim),
-            softcap=0.0,
-            kv_layout=kv_layout,
-            backend="3d",
-            stream=stream,
-            use_graph=use_graph,
+            **arguments, stream=arrays.handle(stream), use_graph=use_graph
         )
         scratch = tuple(int(array.data_ptr()) for array in execution._workspace)
         try:
-            atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
             for step in range(24):
                 lens = [capacity - step % 5, step % capacity]
                 q_step = storage.round_to(q_host + step / 64, dtype)
@@ -903,7 +862,7 @@ def test_device_array_prepared_decode_lifecycle(
                 assert_within_tolerance(
                     arrays.read(output, dtype),
                     expected,
-                    Tolerance(atol=atol, rtol=rtol),
+                    _tolerance(dtype),
                 )
                 assert (
                     tuple(int(array.data_ptr()) for array in execution._workspace)
@@ -935,66 +894,21 @@ def test_prepared_decode_lifecycle(torch_gpu, monkeypatch, dtype, kv_layout, gra
     from kernels.common import attention_unified as au
     from rocke.runtime.launcher import no_fence, synchronize_and_release
 
-    monkeypatch.setenv(f"HIPDNN_{arch.upper()}_3D_GRAPH", str(int(graph)))
-    batch, heads, dim, capacity = 2, 8, 64, 65
+    _set_3d_graph(monkeypatch, graph)
     arrays = _TorchArrays(torch)
-    q_host, k_host, v_host = _decode_inputs(
-        np.random.default_rng(808), dtype, batch, heads, 1, capacity, dim
+    arguments, (q_host, k_host, v_host) = _lifecycle_arguments(
+        au, arrays, dtype, kv_layout
     )
-    if kv_layout == "strided":
-        k = arrays.strided_kv(k_host, "bshd", dtype)
-        v = arrays.strided_kv(v_host, "padded", dtype)
-        table = None
-    else:
-        k, table = arrays.paged_kv(k_host, 16, dtype)
-        v, _ = arrays.paged_kv(v_host, 16, dtype)
-    lengths = arrays.ints([capacity, 0])
+    batch, heads, dim = q_host.shape
+    capacity = arguments["problem"].max_seqlen_k
+    lengths = arguments["seqused_k"]
     stream = torch.cuda.Stream()
-    args = dict(
-        problem=au.UnifiedAttentionProblem(
-            total_q=batch,
-            num_seqs=batch,
-            num_query_heads=heads,
-            num_kv_heads=1,
-            head_size=dim,
-            block_size=16,
-            max_seqlen_q=1,
-            max_seqlen_k=capacity,
-            dtype=dtype,
-            target_ctas=8,
-        ),
-        q=arrays.half(q_host, dtype),
-        k=k,
-        v=v,
-        out=arrays.half(np.zeros(q_host.shape, np.float32), dtype),
-        cu_seqlens_q=arrays.ints(range(batch + 1)),
-        seqused_k=lengths,
-        block_table=table,
-        softmax_scale=1 / math.sqrt(dim),
-        softcap=0.0,
-        kv_layout=kv_layout,
-        backend="3d",
-        stream=stream.cuda_stream,
-        use_graph=graph,
-    )
     torch.cuda.synchronize()
     allocations = []
-    launch = au._launch_3d_pipeline
-
-    def observe(prepared, segment, reduce, stream, *, capturing):
-        allocations.append(
-            (
-                capturing,
-                tuple(
-                    int(segment[n].data_ptr())
-                    for n in ("segm_output_ptr", "segm_max_ptr", "segm_expsum_ptr")
-                ),
-            )
-        )
-        return launch(prepared, segment, reduce, stream, capturing=capturing)
-
-    monkeypatch.setattr(au, "_launch_3d_pipeline", observe)
-    execution = au.prepare_unified_attention_torch(**args)
+    _observe_workspaces(monkeypatch, au, allocations)
+    execution = au.prepare_unified_attention_torch(
+        **arguments, stream=arrays.handle(stream), use_graph=graph
+    )
     scratch = tuple(t.data_ptr() for t in execution._workspace)
     try:
         for step in range(24):
@@ -1009,9 +923,8 @@ def test_prepared_decode_lifecycle(torch_gpu, monkeypatch, dtype, kv_layout, gra
                     execution.launch(q=q, out=output)
             synchronize_and_release(stream.cuda_stream)
             expected = _reference(q_step, k_host, v_host, lens, 0)
-            atol, rtol = (0.01, 0.02) if dtype == "bf16" else (0.003, 0.005)
             assert_within_tolerance(
-                arrays.read(output, dtype), expected, Tolerance(atol=atol, rtol=rtol)
+                arrays.read(output, dtype), expected, _tolerance(dtype)
             )
             assert tuple(t.data_ptr() for t in execution._workspace) == scratch
             assert len(execution._graphs) <= 1
@@ -1027,9 +940,7 @@ def test_prepared_decode_lifecycle(torch_gpu, monkeypatch, dtype, kv_layout, gra
         with torch.cuda.stream(stream):
             outer.replay()
         synchronize_and_release(stream.cuda_stream)
-        assert_within_tolerance(
-            arrays.read(output, dtype), expected, Tolerance(atol=atol, rtol=rtol)
-        )
+        assert_within_tolerance(arrays.read(output, dtype), expected, _tolerance(dtype))
     finally:
         execution.close()
     assert not execution._graphs and execution._workspace is None

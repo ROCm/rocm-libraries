@@ -586,20 +586,20 @@ def to_torch(inputs, device="cuda"):
     device buffers), the array kind the production torch callers pass. Imports
     torch lazily; only the torch-caller cases call it."""
     import torch
-
-    dtypes = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}
+    from rocke.runtime.torch_interop import torch_dtype_of
 
     def upload(host, dtype):
         tensor = torch.from_numpy(host)
         return tensor.to(
-            device=device, dtype=tensor.dtype if dtype is None else dtypes[dtype]
+            device=device,
+            dtype=tensor.dtype if dtype is None else torch_dtype_of(dtype),
         )
 
     return launch_arrays(
         inputs,
         upload=upload,
         zeros=lambda shape, dtype: torch.zeros(
-            shape, dtype=dtypes[dtype], device=device
+            shape, dtype=torch_dtype_of(dtype), device=device
         ),
         view=lambda buffer, desc: torch.as_strided(
             buffer, desc.dims, desc.strides, desc.offset

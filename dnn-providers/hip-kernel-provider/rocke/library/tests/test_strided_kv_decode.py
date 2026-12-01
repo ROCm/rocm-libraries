@@ -450,9 +450,9 @@ def test_dense_decode_route_keeps_strided_limits(arch):
     assert not candidate.admits(replace(req, layout="auto"))[0]
 
 
-def _dense_decode_tensors(order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, dim=128):
-    torch = import_or_skip_until("torch", TICKET)
-
+def _dense_decode_tensors(
+    torch, order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, dim=128
+):
     def make(heads, rows):
         shape = (
             (batch, rows, heads, dim) if order == "bshd" else (batch, heads, rows, dim)
@@ -471,7 +471,8 @@ def _dense_decode_tensors(order, *, batch=3, heads_q=8, heads_k=2, seqlen=65, di
 def test_dense_decode_binding_passes_strided_torch_views(order, monkeypatch):
     """The production torch callers' kind: the binding hands torch tensors to
     the launcher as strided views of the caller's storage, with torch int32
-    lengths it made itself."""
+    lengths it made itself. The launcher is replaced to capture what the
+    binding passes it; the launch itself is the decode numerics' subject."""
     torch = import_or_skip_until("torch", TICKET)
 
     from dispatch.attention import dispatch_attention
@@ -479,7 +480,7 @@ def test_dense_decode_binding_passes_strided_torch_views(order, monkeypatch):
 
     req = _dense_decode_request("gfx950", tensor_layout=order)
     result = dispatch_attention(req)
-    tensors = _dense_decode_tensors(order)
+    tensors = _dense_decode_tensors(torch, order)
     calls = []
     monkeypatch.setattr(
         au, "run_unified_attention_torch", lambda **kw: calls.append(kw)
