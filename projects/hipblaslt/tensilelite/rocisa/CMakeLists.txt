@@ -270,40 +270,6 @@ block()
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/rocisa/_build_info.py" DESTINATION rocisa)
     endif()
 
-    # _build_id.py: which tree and libstinkytofu this rocisa was built from. Unlike
-    # _build_info.py it is installed everywhere; TensileLite and __init__.py use it
-    # to reject a rocisa or libstinkytofu from another build.
-    cmake_path(ABSOLUTE_PATH CMAKE_CURRENT_SOURCE_DIR NORMALIZE OUTPUT_VARIABLE _rocisa_id_source_root)
-    set(_rocisa_id_st_lib_dir "")
-    if(_stinkytofu_shared)
-        get_target_property(_rocisa_id_st_target stinkytofu::stinkytofu ALIASED_TARGET)
-        if(NOT _rocisa_id_st_target)
-            set(_rocisa_id_st_target stinkytofu::stinkytofu)
-        endif()
-        get_target_property(_rocisa_id_st_lib_dir ${_rocisa_id_st_target} LIBRARY_OUTPUT_DIRECTORY)
-        if(NOT _rocisa_id_st_lib_dir)
-            get_target_property(_rocisa_id_st_lib_dir ${_rocisa_id_st_target} BINARY_DIR)
-        endif()
-    endif()
-    set(_rocisa_id_st_version "")
-    set(_rocisa_id_version_h "${CMAKE_CURRENT_BINARY_DIR}/stinkytofu/include/stinkytofu/Version.h")
-    if(EXISTS "${_rocisa_id_version_h}")
-        file(STRINGS "${_rocisa_id_version_h}" _rocisa_id_line
-            REGEX "^#define STINKYTOFU_FULL_VERSION \"")
-        string(REGEX REPLACE "^#define STINKYTOFU_FULL_VERSION \"([^\"]*)\".*" "\\1"
-            _rocisa_id_st_version "${_rocisa_id_line}")
-    endif()
-    if(ROCISA_INCLUDE_BUILD_INFO)
-        set(_rocisa_id_flavor dev)
-    else()
-        set(_rocisa_id_flavor integrated)
-    endif()
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/_build_id.py.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/rocisa/_build_id.py"
-        @ONLY
-    )
-
     # Windows: emit the resolved runtime DLL dependencies so __init__.py can
     # register their directories via os.add_dll_directory(). Since Python 3.8 the
     # extension loader ignores PATH, and in a source/integrated build _rocisa's
@@ -334,7 +300,6 @@ block()
         # Installed stinkytofu ships in its own ROCm package; it is not bundled here.
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/_binding_check.py"
-            "${CMAKE_CURRENT_BINARY_DIR}/rocisa/_build_id.py"
             DESTINATION rocisa)
     endif()
 
@@ -346,7 +311,6 @@ block()
         install(TARGETS _rocisa DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/__init__.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/_binding_check.py"
-            "${CMAKE_CURRENT_BINARY_DIR}/rocisa/_build_id.py"
             DESTINATION "${_rocisa_install_dir}" COMPONENT ${TENSILELITE_DEVEL_COMPONENT})
     endif()
 

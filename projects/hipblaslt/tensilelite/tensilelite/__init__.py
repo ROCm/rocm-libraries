@@ -26,10 +26,10 @@
 from __future__ import print_function
 from os import path
 
-# Before any tensilelite module imports rocisa: reject a rocisa built from another tree.
-from ._binding_check import check_binding_tree as _check_binding_tree
-_check_binding_tree()
-del _check_binding_tree
+# Reject a rocisa built from another source tree on its first import (looks nothing up now).
+from ._binding_check import install_rocisa_check as _install_rocisa_check
+_install_rocisa_check()
+del _install_rocisa_check
 
 # Compatibility generator version written to logic and configuration files.
 GENERATOR_VERSION = "5.0.0"

@@ -1,20 +1,19 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Fail early when TensileLite and rocisa come from different source trees, or when
-a hipBLASLt build finds a rocisa other than the one it built.
+"""Fail on the first ``import rocisa`` when rocisa was built from another source tree.
 
-Runs from tensilelite/__init__.py before anything imports rocisa. It only locates
-rocisa (find_spec) and reads its _build_id.py as text; it never loads _rocisa.
+Only a TensileLite source tree is checked, and only against a developer rocisa
+(``python -m invoke rocisa``), which carries ``_build_info.py``. Importing
+tensilelite installs a meta-path finder and looks nothing up; the check runs when
+something first imports rocisa. ``_build_info.py`` is read as text, never imported.
 Mode rules match rocisa/_binding_check.py (duplicated: rocisa cannot be imported here).
 """
 
-import importlib.util
 import os
 import re
 import sys
 
 ENV_VAR = "TENSILELITE_BINDING_CHECK"
-EXPECTED_ROCISA_ENV_VAR = "TENSILELITE_EXPECTED_ROCISA_DIR"
 _MODES = ("error", "warn", "off")
 _warned = set()
 
@@ -43,96 +42,146 @@ def report(message, mode):
     raise ImportError(message)
 
 
-def parse_build_id(text):
-    """Read the KEY = "value" lines of a _build_id.py as text; missing keys are absent."""
+def parse_build_info(text):
+    """Read the KEY = "value" lines of a _build_info.py as text; missing keys are absent."""
     return dict(re.findall(r'^\s*([A-Z_]+)\s*=\s*"(.*)"\s*$', text or "", re.MULTILINE))
+
+
+def _is_project_dir(path):
+    return os.path.isfile(os.path.join(path, "rocisa", "CMakeLists.txt"))
 
 
 def find_project_dir(tensilelite_pkg_dir):
     """Real path of the tensilelite project dir (holding tensilelite/ and rocisa/) of a
     source checkout, or None if packaged. No install ships rocisa/CMakeLists.txt."""
     project = os.path.dirname(os.path.realpath(tensilelite_pkg_dir))
-    if os.path.isfile(os.path.join(project, "rocisa", "CMakeLists.txt")):
-        return project
-    return None
+    return project if _is_project_dir(project) else None
+
+
+def built_from_project_dir(source_root):
+    """The tensilelite project dir a rocisa SOURCE_ROOT (<project>/rocisa/rocisa) is in."""
+    d = os.path.realpath(source_root)
+    while True:
+        if _is_project_dir(d):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    # The recorded tree is gone (or moved): fall back to the documented layout.
+    return os.path.dirname(os.path.dirname(os.path.realpath(source_root)))
 
 
 def _real(path):
     return os.path.normcase(os.path.realpath(path))
 
 
-def check_rocisa_tree(tensilelite_pkg_dir, rocisa_origin, ident_text, mode,
-                      expected_rocisa_dir=None):
+def check_rocisa_tree(tensilelite_pkg_dir, rocisa_origin, build_info_text, mode):
     """Return the mismatch message (after reporting it per mode), or None if consistent.
 
-    ident_text is the content of rocisa's _build_id.py, or None when it has none.
-    expected_rocisa_dir (set by a hipBLASLt build) is the rocisa package that build made.
+    build_info_text is the content of rocisa's _build_info.py, or None when it has
+    none (packaged, integrated or tox-wheel rocisa: nothing to compare).
     """
-    override = f"  To continue anyway: {ENV_VAR}=warn (or off)"
-    if expected_rocisa_dir and _real(os.path.dirname(rocisa_origin)) != _real(expected_rocisa_dir):
-        message = (
-            "This build expects the rocisa it just built, but Python found a different one first.\n"
-            f"  expected: {expected_rocisa_dir}\n"
-            f"  found:    {rocisa_origin}\n"
-            "  Likely cause: a rocisa installed in this Python (for example by "
-            '"python -m invoke rocisa") takes priority over PYTHONPATH.\n'
-            "  Fix: pip uninstall rocisa in this Python, or build with a Python that has no "
-            "rocisa installed.\n"
-            f"{override}"
-        )
-        report(message, mode)
-        return message
     project = find_project_dir(tensilelite_pkg_dir)
-    if project is None:
-        return None  # installed/packaged TensileLite: the SDK flow, nothing to compare
-    fix = f"  Fix: cd {project} && python -m invoke rocisa"
-    ident = parse_build_id(ident_text) if ident_text is not None else {}
-    source_root = ident.get("SOURCE_ROOT", "")
+    if project is None or build_info_text is None:
+        return None
+    source_root = parse_build_info(build_info_text).get("SOURCE_ROOT", "")
     if not source_root:
-        message = (
-            f"TensileLite runs from source tree {project}, but the rocisa binding at {rocisa_origin} "
-            "carries no build identity\n"
-            "(a ROCm SDK or other pre-built copy, or one built before this check existed).\n"
-            f"{fix}\n{override}"
-        )
-    else:
-        # SOURCE_ROOT is <tensilelite project>/rocisa.
-        built_from = os.path.dirname(os.path.realpath(source_root))
-        if _real(built_from) == _real(project):
-            return None
-        version = ident.get("STINKYTOFU_FULL_VERSION") or "unknown"
-        message = (
-            "TensileLite and rocisa come from different source trees.\n"
-            f"  tensilelite: {tensilelite_pkg_dir} (tree {project})\n"
-            f"  rocisa:      {rocisa_origin} (built from tree {built_from}, "
-            f"stinkytofu {version})\n"
-            f"{fix}   (or use {project}'s own virtual environment)\n{override}"
-        )
+        return None
+    built_from = built_from_project_dir(source_root)
+    if _real(built_from) == _real(project):
+        return None
+    message = (
+        "TensileLite and rocisa come from different source trees.\n"
+        f"  tensilelite: {tensilelite_pkg_dir} (tree {project})\n"
+        f"  rocisa:      {rocisa_origin} (built from tree {built_from})\n"
+        f"  Fix: cd {project} && python -m invoke rocisa   "
+        f"(or use {project}'s own virtual environment)\n"
+        f"  To continue anyway: {ENV_VAR}=warn (or off)"
+    )
     report(message, mode)
     return message
 
 
-def check_binding_tree():
-    """Gather the real inputs for check_rocisa_tree; no-op if rocisa is not importable."""
-    mode = binding_check_mode(os.environ.get(ENV_VAR))
-    pkg_dir = os.path.dirname(os.path.abspath(__file__))
-    expected = os.environ.get(EXPECTED_ROCISA_ENV_VAR, "")
-    if mode == "off" or (not expected and find_project_dir(pkg_dir) is None):
-        return
-    try:
-        spec = importlib.util.find_spec("rocisa")
-    except Exception:
-        # Any finder failure (e.g. an import hook forbidding rocisa) means rocisa
-        # cannot be located here; only a detected mismatch may fail the import.
-        return
-    if spec is None or not spec.origin or not os.path.isfile(spec.origin):
-        return  # missing or a namespace package: the later ImportError is clearer
-    ident_text = None
-    for d in list(spec.submodule_search_locations or []) or [os.path.dirname(spec.origin)]:
+def _read_build_info(spec_dirs):
+    for d in spec_dirs:
         try:
-            with open(os.path.join(d, "_build_id.py")) as f:
-                ident_text = f.read()
-            break
+            with open(os.path.join(d, "_build_info.py")) as f:
+                return f.read()
         except OSError:
             continue
-    check_rocisa_tree(pkg_dir, spec.origin, ident_text, mode, expected)
+    return None
+
+
+def _check_location(tensilelite_pkg_dir, origin, search_dirs, mode):
+    if not origin:
+        return None
+    dirs = list(search_dirs or []) or [os.path.dirname(origin)]
+    return check_rocisa_tree(tensilelite_pkg_dir, origin, _read_build_info(dirs), mode)
+
+
+class RocisaTreeFinder:
+    """Meta-path finder, first in sys.meta_path, that checks rocisa before its import.
+
+    It finds nothing itself (None for every other name). For ``rocisa`` it asks the
+    finders after it, checks what they found, removes itself and returns that spec,
+    so the import loads exactly what was checked. (Returning None after removing
+    itself would make the import system, which is iterating sys.meta_path, skip
+    the next finder.)
+    """
+
+    _tensilelite_binding_check = True  # marker: install once per process
+
+    def __init__(self, tensilelite_pkg_dir):
+        self._pkg_dir = tensilelite_pkg_dir
+        self._busy = False
+
+    def _locate_rocisa(self):
+        for finder in list(sys.meta_path):
+            if finder is self or getattr(finder, "_tensilelite_binding_check", False):
+                continue
+            find_spec = getattr(finder, "find_spec", None)
+            if find_spec is None:
+                continue
+            spec = find_spec("rocisa", None)
+            if spec is not None:
+                return spec
+        return None
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != "rocisa" or self._busy:
+            return None
+        self._busy = True  # another finder may look rocisa up itself
+        try:
+            spec = self._locate_rocisa()
+        finally:
+            self._busy = False
+        mode = binding_check_mode(os.environ.get(ENV_VAR))
+        if spec is not None and mode != "off":
+            # Raises in error mode; the finder then stays so a retry raises too.
+            _check_location(self._pkg_dir, spec.origin, spec.submodule_search_locations, mode)
+        self.remove()
+        return spec
+
+    def remove(self):
+        try:
+            sys.meta_path.remove(self)
+        except ValueError:
+            pass
+
+
+def install_rocisa_check():
+    """Hook the check into the first ``import rocisa`` (source-tree TensileLite only)."""
+    pkg_dir = os.path.dirname(os.path.abspath(__file__))
+    if find_project_dir(pkg_dir) is None:
+        return  # installed/packaged TensileLite: nothing to compare
+    rocisa = sys.modules.get("rocisa")
+    if rocisa is not None:
+        spec = getattr(rocisa, "__spec__", None)
+        _check_location(pkg_dir, getattr(rocisa, "__file__", None),
+                        getattr(spec, "submodule_search_locations", None),
+                        binding_check_mode(os.environ.get(ENV_VAR)))
+        return
+    if any(getattr(f, "_tensilelite_binding_check", False) for f in sys.meta_path):
+        return
+    sys.meta_path.insert(0, RocisaTreeFinder(pkg_dir))

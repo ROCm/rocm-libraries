@@ -3,30 +3,6 @@
 
 include_guard(GLOBAL)
 
-# TENSILELITE_BINDING_CHECK (error|warn|off) for TensileLite runs in this build:
-# error by default, warn under TheRock. A value already in the configure-time
-# environment wins and is passed through untouched. Also passes
-# TENSILELITE_EXPECTED_ROCISA_DIR, the rocisa package this build makes.
-function(hipblaslt_tensilelite_binding_check_env out_env)
-    if(HIPBLASLT_ENABLE_THEROCK)
-        set(_default warn)
-    else()
-        set(_default error)
-    endif()
-    set(HIPBLASLT_TENSILELITE_BINDING_CHECK "${_default}" CACHE STRING
-        "TensileLite/rocisa/libstinkytofu build-identity check in build-time TensileLite runs (error, warn, off)")
-    set_property(CACHE HIPBLASLT_TENSILELITE_BINDING_CHECK PROPERTY STRINGS error warn off)
-    set(_env "")
-    if(NOT DEFINED ENV{TENSILELITE_BINDING_CHECK})
-        list(APPEND _env "TENSILELITE_BINDING_CHECK=${HIPBLASLT_TENSILELITE_BINDING_CHECK}")
-    endif()
-    # The rocisa this build makes; empty (ignored) when _rocisa comes from outside.
-    # A generator expression, since some callers run before rocisa's subdirectory.
-    list(APPEND _env
-        "TENSILELITE_EXPECTED_ROCISA_DIR=$<$<TARGET_EXISTS:_rocisa>:$<TARGET_FILE_DIR:_rocisa>>")
-    set(${out_env} "${_env}" PARENT_SCOPE)
-endfunction()
-
 function(hipblaslt_make_python_command out_command)
     set(_options ASAN TSAN)
     set(_one PYTHON_EXECUTABLE)
@@ -59,8 +35,7 @@ function(hipblaslt_make_python_command out_command)
     endif()
 
     set(path_separator "$<IF:$<PLATFORM_ID:Windows>,$<SEMICOLON>,:>")
-    hipblaslt_tensilelite_binding_check_env(_binding_check_env)
-    set(environment ${_sanitizer_options} ${_binding_check_env})
+    set(environment ${_sanitizer_options})
 
     if(arg_PYTHONPATH_DIRS)
         list(JOIN arg_PYTHONPATH_DIRS "${path_separator}" python_path)

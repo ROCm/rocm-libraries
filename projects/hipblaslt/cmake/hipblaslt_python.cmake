@@ -1,8 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-include(hipblaslt_codegen) # hipblaslt_tensilelite_binding_check_env
-
 macro(hipblaslt_find_python python_dev_component)
     find_package(Python3 3.8 COMPONENTS Interpreter ${python_dev_component} REQUIRED)
     set(Python_EXECUTABLE "${Python3_EXECUTABLE}")
@@ -56,10 +54,8 @@ function(hipblaslt_configure_bundled_python_command python_binary_dir asan_optio
     if(WIN32)
         string(REPLACE ";" "${_ds}" _path "${_path}")
     endif()
-    hipblaslt_tensilelite_binding_check_env(_binding_check_env)
     set(_python_command
         "${CMAKE_COMMAND}" -E env
-        ${_binding_check_env}
         "PYTHONPATH=${_python_path}"
         "PATH=${_path}"
         "ROCM_VERSION=${hip_VERSION}"
