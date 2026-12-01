@@ -14,6 +14,8 @@ test_categories:
       - "Misc_*/*HIP_*_2D_*2x24x32"
       - "Voxel_*/*HIP_*_NCDHW1_FullRoi_XYZWHD_*"
       - "Audio_*/*HIP_*_1ch_Ragged_*"
+      - "Audio_DataExchange/*HIP_*_9ch_Ragged_*"
+      - "Audio_Filter/ResampleTest.*HIP_*_2ch_Ragged_*"
     labels:
       - "ffm-quick"
 
