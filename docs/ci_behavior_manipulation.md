@@ -42,11 +42,25 @@ equivalents. See the TheRock page above for what each label does.
 | `project: <name>` to test another library on a PR | Nothing to add | A PR tests the projects it changes and their direct consumers. `test:<project>` limits testing to the named projects, and `ci:no-downstream-test` skips the consumers. math-ci ran downstream libraries only after merge. |
 | `ci:extended` | `test_filter:comprehensive`, usually with `test:<project>` | Each library's test categories file sets what a level runs. For rocBLAS, `comprehensive` runs the `*nightly*` tests that `extended` ran. |
 | `ci:smoke` | `test_filter:quick` | rocFFT and hipFFT run `--smoketest` at the `quick` level. |
-| `ci:multi-gpu` | `ci:run-multi-gpu` | Multi-GPU test jobs exist for rocFFT and hipFFT only. |
-| (none) | `ci:asan` | Builds and tests with ASAN. Add `test:<project>` to limit the test jobs. |
+| `ci:multi-gpu` | `test_filter:comprehensive` on a PR that changes rocFFT or hipFFT | Multi-GPU test jobs exist for rocFFT and hipFFT only, and run only at the `comprehensive` and `full` test levels, on gfx94X and gfx950. At those levels they run without `ci:run-multi-gpu`, and at lower levels that label does not add them. |
+| (none) | `ci:asan` | Builds and tests with ASAN (host and device code). Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. The nightly run builds `asan-debug`. |
+| (none) | `ci:host-asan` | Like `ci:asan`, but checks host code only, not GPU kernels. |
 
-A pull request that changes a library runs the `standard` level, and the
-nightly run uses `comprehensive`. Pull request tests run on gfx94X by
-default; to test other families, use the `ci:gfx...` and `ci:test:gfx...`
-labels. math-ci jobs not listed here, such as `ci:weekly` and `ci:debug`, have
-no TheRock CI equivalent yet.
+A pull request that changes a library runs the `standard` test level, and the
+nightly run uses `comprehensive`. Not every project has a `test:<project>`
+label yet; for example, rocRAND, hipRAND, hipTensor, rocWMMA, rocALUTION and
+TensileLite do not.
+
+Pull request tests run on Linux gfx94X and Windows gfx110X by default. A pull
+request that changes hipBLASLt or hipSPARSELt also tests on gfx950; this is a
+temporary trial, see `therock-multi-arch-ci.yml`. Use these labels to test
+other families:
+
+| Label | Effect |
+|---|---|
+| `ci:gfx<family>` | Builds and tests the family. |
+| `ci:build:gfx<family>` | Builds the family without testing it. |
+| `ci:test:gfx<family>` | Tests a family that is already built. gfx950 and gfx90a are always built here, so `ci:test:gfx950` or `ci:test:gfx90a` is enough for them. |
+
+math-ci jobs not listed here, such as `ci:weekly` and `ci:debug`, have no
+TheRock CI equivalent yet.
