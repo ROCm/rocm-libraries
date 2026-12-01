@@ -1,0 +1,443 @@
+{
+  "_comment": "MX FP8, M = 512, round 2 (B0): 128x64 (the round-1 winner on 512x6144x7168, 512x7168x3072, 512x8192x1536) at clusters 1x2 / 1x4 / 2x2 / 2x4 / 4x2 / 4x4 and with a 512-deep K tile, in the current loop; split-K on the long-K shapes (512x7168x16384, 512x6144x7168): the read-ahead loop with prefetch 4, 128x128 at 4x4 / 2x2 and 256x256, CShuffle epilogue writing f32 C (partials added with f32 atomics, converted to bf16 inside each timed launch) at k_batch 1 / 2 / 4, against the same tiles with the TDM epilogue. Split-K arms keep an even count of K tiles per split (the read-ahead loop needs it): k_batch 4 only on 512x7168x16384.",
+  "default_defines": [
+    "-DCK_EX55_BF16_TDM_ONLY",
+    "-DCK_TILE_GFX125_FP8_K1PERLANE=16",
+    "-DCK_EX55_MX_SCALE_WIDE=1",
+    "-DCK_EX55_A_ROW_PREFETCH=1",
+    "-DCK_EX55_FOCUS",
+    "-DCK_EX55_SMALL2X2",
+    "-DCK_EX55_SMALL_CLUSTERS"
+  ],
+  "variants": [
+    {
+      "name": "cur",
+      "defines": []
+    },
+    {
+      "name": "ra_pf4_sk",
+      "defines": [
+        "-DCK_EX55_FOCUS_MIN",
+        "-DCK_EX55_RA=1",
+        "-DCK_EX55_MX_SCALE_LDS=1",
+        "-DCK_EX55_RA_CB=2",
+        "-DCK_EX55_RA_BLOCKB=0",
+        "-DCK_EX55_RA_SPLITA=1",
+        "-DCK_EX55_RA_PACK=1",
+        "-DCK_EX55_RA_LATEAT=8",
+        "-DCK_EX55_RA_GL2=4",
+        "-DCK_EX55_FOCUS_CSHUFFLE",
+        "-DCK_EX55_F32ACC"
+      ]
+    }
+  ],
+  "arms": [
+    {
+      "tile": "128x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "1x2",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "1x4",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x4",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x2",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x64x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x4",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x64x512",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          6144,
+          7168
+        ],
+        [
+          512,
+          7168,
+          3072
+        ],
+        [
+          512,
+          8192,
+          1536
+        ]
+      ]
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x4",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ]
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x4",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 1,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x4",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 2,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "4x4",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 4,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ]
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 1,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 2,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "tile": "128x128x256",
+      "warps": "2x2",
+      "wt": 16,
+      "cluster": "2x2",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 4,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "wt": 16,
+      "cluster": "1x1",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ]
+    },
+    {
+      "wt": 16,
+      "cluster": "1x1",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 1,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "wt": 16,
+      "cluster": "1x1",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ],
+        [
+          512,
+          6144,
+          7168
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 2,
+      "c_dtype": "f32acc_bf16"
+    },
+    {
+      "wt": 16,
+      "cluster": "1x1",
+      "shapes": [
+        [
+          512,
+          7168,
+          16384
+        ]
+      ],
+      "epilogue": "cshuffle",
+      "k_batch": 4,
+      "c_dtype": "f32acc_bf16"
+    }
+  ],
+  "shapes": [
+    [
+      512,
+      6144,
+      7168
+    ],
+    [
+      512,
+      7168,
+      3072
+    ],
+    [
+      512,
+      8192,
+      1536
+    ],
+    [
+      512,
+      7168,
+      16384
+    ]
+  ],
+  "c_dtype": "bf16",
+  "rounds": 5,
+  "warmup": 50,
+  "repeat": 100
+}
