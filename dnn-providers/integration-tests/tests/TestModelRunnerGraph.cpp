@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -107,4 +109,150 @@ TEST(TestModelRunnerGraph, QuickCasesOfEveryModelConvertToFlatbufferGraphs)
             }
         }
     }
+}
+
+namespace
+{
+
+struct SdpaFwdGraph
+{
+    nlohmann::json graph;
+    mr::CaseExtras extras;
+};
+
+SdpaFwdGraph sdpaFwdGraph(const std::map<std::string, std::string>& values)
+{
+    const std::filesystem::path dir = mr::modelDirectory("sdpa_fwd");
+    const mr::Model model = mr::loadModel(dir);
+    mr::Case partial(model.axes.size(), mr::INACTIVE);
+    for(const auto& [axisId, valueId] : values)
+    {
+        const int a = model.axisIndex(axisId);
+        EXPECT_GE(a, 0) << axisId;
+        const auto& axis = model.axes[static_cast<std::size_t>(a)];
+        for(std::size_t v = 0; v < axis.values.size(); ++v)
+        {
+            if(axis.values[v].id == valueId)
+            {
+                partial[static_cast<std::size_t>(a)] = static_cast<int>(v);
+            }
+        }
+        EXPECT_NE(partial[static_cast<std::size_t>(a)], mr::INACTIVE) << axisId << "=" << valueId;
+    }
+    const mr::Case c = mr::completeFromPlainBase(model, partial, "test case");
+    const mr::CaseScope scope(model, c);
+    SdpaFwdGraph out;
+    out.extras = mr::findOpHooks(model.operation)->extras(model, scope, mr::caseKeyOf(model, c));
+    out.graph = mr::GraphTemplate::load(dir / "graph.template.json")
+                    .expand(model, scope, out.extras.bindings);
+    return out;
+}
+
+const nlohmann::json& tensorWithUid(const nlohmann::json& graph, const nlohmann::json& uid)
+{
+    for(const nlohmann::json& t : graph["tensors"])
+    {
+        if(t["uid"] == uid)
+        {
+            return t;
+        }
+    }
+    throw std::runtime_error("no tensor with uid " + uid.dump());
+}
+
+} // namespace
+
+TEST(TestModelRunnerGraph, Fp8DeviceScalarDescalesAreOneElementDeviceTensors)
+{
+    const SdpaFwdGraph g = sdpaFwdGraph({{"dtype_q", "fp8_e4m3_fnuz"},
+                                         {"dtype_o", "bf16"},
+                                         {"descale_q", "device_scalar"},
+                                         {"descale_k", "device_scalar"},
+                                         {"descale_v", "device_scalar"}});
+    const nlohmann::json& inputs = g.graph["nodes"][0]["inputs"];
+    std::set<std::int64_t> uids;
+    for(const char* field :
+        {"descale_q_tensor_uid", "descale_k_tensor_uid", "descale_v_tensor_uid"})
+    {
+        SCOPED_TRACE(field);
+        ASSERT_TRUE(inputs[field].is_number_integer());
+        const nlohmann::json& descale = tensorWithUid(g.graph, inputs[field]);
+        EXPECT_EQ(descale["dims"], nlohmann::json::array({1}));
+        EXPECT_EQ(descale["data_type"], "float");
+        EXPECT_FALSE(descale.contains("value"));
+        EXPECT_EQ(descale["is_runtime_pass_by_value"], false);
+        EXPECT_EQ(descale["virtual"], false);
+        EXPECT_EQ(g.extras.inputs.count(inputs[field].get<std::int64_t>()), 1u);
+        uids.insert(inputs[field].get<std::int64_t>());
+    }
+    EXPECT_EQ(uids.size(), 3u);
+    flatbuffers::DetachedBuffer buffer;
+    EXPECT_TRUE(hipdnn_integration_tests::bundle::detail::buildGraphBuffer(g.graph, buffer));
+}
+
+TEST(TestModelRunnerGraph, SharedRaggedOffsetsPairQWithOAndKWithV)
+{
+    const SdpaFwdGraph g = sdpaFwdGraph({{"batch_packing", "ragged_shared_offsets"},
+                                         {"dim_order_q", "bshd"},
+                                         {"dim_order_k", "bshd"},
+                                         {"dim_order_v", "bshd"},
+                                         {"dim_order_o", "bshd"}});
+    const nlohmann::json& node = g.graph["nodes"][0];
+    const nlohmann::json& q = tensorWithUid(g.graph, node["inputs"]["q_tensor_uid"]);
+    const nlohmann::json& k = tensorWithUid(g.graph, node["inputs"]["k_tensor_uid"]);
+    const nlohmann::json& v = tensorWithUid(g.graph, node["inputs"]["v_tensor_uid"]);
+    const nlohmann::json& o = tensorWithUid(g.graph, node["outputs"]["o_tensor_uid"]);
+    for(const nlohmann::json* t : {&q, &k, &v, &o})
+    {
+        ASSERT_TRUE(t->contains("ragged_offset_tensor_uid")) << (*t)["name"];
+    }
+    EXPECT_EQ(o["ragged_offset_tensor_uid"], q["ragged_offset_tensor_uid"]);
+    EXPECT_EQ(v["ragged_offset_tensor_uid"], k["ragged_offset_tensor_uid"]);
+    EXPECT_NE(q["ragged_offset_tensor_uid"], k["ragged_offset_tensor_uid"]);
+
+    std::size_t offsetTables = 0;
+    for(const nlohmann::json& t : g.graph["tensors"])
+    {
+        const std::string name = t["name"].get<std::string>();
+        offsetTables += name.rfind("ragged_offset_", 0) == 0 ? 1 : 0;
+    }
+    EXPECT_EQ(offsetTables, 2u);
+
+    // The table counts tokens; each tensor scales it by its sequence stride.
+    for(const nlohmann::json* t : {&q, &k, &v, &o})
+    {
+        EXPECT_EQ((*t)["ragged_offset_multiplier"], (*t)["strides"][2]) << (*t)["name"];
+    }
+    const auto sq = q["dims"][2].get<std::int64_t>();
+    const auto batch = q["dims"][0].get<std::int64_t>();
+    std::vector<std::int64_t> expected;
+    for(std::int64_t b = 0; b <= batch; ++b)
+    {
+        expected.push_back(b * sq);
+    }
+    const nlohmann::json& table
+        = g.extras.inputs.at(q["ragged_offset_tensor_uid"].get<std::int64_t>());
+    EXPECT_EQ(table["values"], nlohmann::json(expected));
+
+    flatbuffers::DetachedBuffer buffer;
+    EXPECT_TRUE(hipdnn_integration_tests::bundle::detail::buildGraphBuffer(g.graph, buffer));
+}
+
+TEST(TestModelRunnerGraph, PerTensorRaggedOffsetsKeepFourTables)
+{
+    const SdpaFwdGraph g = sdpaFwdGraph({{"batch_packing", "ragged"},
+                                         {"dim_order_q", "bshd"},
+                                         {"dim_order_k", "bshd"},
+                                         {"dim_order_v", "bshd"},
+                                         {"dim_order_o", "bshd"}});
+    std::set<std::int64_t> tables;
+    for(const nlohmann::json& t : g.graph["tensors"])
+    {
+        if(t.contains("ragged_offset_tensor_uid"))
+        {
+            EXPECT_EQ(t["ragged_offset_multiplier"], 1) << t["name"];
+            tables.insert(t["ragged_offset_tensor_uid"].get<std::int64_t>());
+        }
+    }
+    EXPECT_EQ(tables.size(), 4u);
 }

@@ -45,9 +45,9 @@
         "page_table_v_tensor_uid": "${case.PageTableV.uid}",
         "block_mask_tensor_uid": null,
         "sink_token_tensor_uid": "${case.Sink.uid}",
-        "descale_q_tensor_uid": "${case.DescaleQ.uid|DescaleQHeads.uid}",
-        "descale_k_tensor_uid": "${case.DescaleK.uid|DescaleKHeads.uid}",
-        "descale_v_tensor_uid": "${case.DescaleV.uid|DescaleVHeads.uid}",
+        "descale_q_tensor_uid": "${case.DescaleQ.uid|DescaleQHeads.uid|DescaleQDevice.uid}",
+        "descale_k_tensor_uid": "${case.DescaleK.uid|DescaleKHeads.uid|DescaleKDevice.uid}",
+        "descale_v_tensor_uid": "${case.DescaleV.uid|DescaleVHeads.uid|DescaleVDevice.uid}",
         "descale_s_tensor_uid": null,
         "scale_s_tensor_uid": null,
         "scale_o_tensor_uid": null
@@ -70,7 +70,7 @@
       "dims": "${case.Q.dims}",
       "is_runtime_pass_by_value": false,
       "name": "q",
-      "ragged_offset_multiplier": 1,
+      "ragged_offset_multiplier": "${case.ragged_multiplier_q}",
       "strides": "${case.Q.strides}",
       "uid": "${case.Q.uid}",
       "virtual": false,
@@ -82,7 +82,7 @@
       "dims": "${case.K.dims}",
       "is_runtime_pass_by_value": false,
       "name": "k",
-      "ragged_offset_multiplier": 1,
+      "ragged_offset_multiplier": "${case.ragged_multiplier_k}",
       "strides": "${case.K.strides}",
       "uid": "${case.K.uid}",
       "virtual": false,
@@ -94,11 +94,11 @@
       "dims": "${case.V.dims}",
       "is_runtime_pass_by_value": false,
       "name": "v",
-      "ragged_offset_multiplier": 1,
+      "ragged_offset_multiplier": "${case.ragged_multiplier_v}",
       "strides": "${case.V.strides}",
       "uid": "${case.V.uid}",
       "virtual": false,
-      "ragged_offset_tensor_uid": "${case.OffsetV.ref}"
+      "ragged_offset_tensor_uid": "${case.OffsetV.ref|OffsetK.ref}"
     },
     {
       "alignment": 16,
@@ -106,11 +106,11 @@
       "dims": "${case.O.dims}",
       "is_runtime_pass_by_value": false,
       "name": "sdpa_fwd::O",
-      "ragged_offset_multiplier": 1,
+      "ragged_offset_multiplier": "${case.ragged_multiplier_o}",
       "strides": "${case.O.strides}",
       "uid": "${case.O.uid}",
       "virtual": false,
-      "ragged_offset_tensor_uid": "${case.OffsetO.ref}"
+      "ragged_offset_tensor_uid": "${case.OffsetO.ref|OffsetQ.ref}"
     },
     {
       "alignment": 16,
@@ -318,6 +318,39 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.DescaleVHeads.strides}",
       "uid": "${case.DescaleVHeads.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.DescaleQDevice.data_type}",
+      "dims": "${case.DescaleQDevice.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "descale_q_device",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.DescaleQDevice.strides}",
+      "uid": "${case.DescaleQDevice.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.DescaleKDevice.data_type}",
+      "dims": "${case.DescaleKDevice.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "descale_k_device",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.DescaleKDevice.strides}",
+      "uid": "${case.DescaleKDevice.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.DescaleVDevice.data_type}",
+      "dims": "${case.DescaleVDevice.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "descale_v_device",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.DescaleVDevice.strides}",
+      "uid": "${case.DescaleVDevice.uid}",
       "virtual": false
     },
     {

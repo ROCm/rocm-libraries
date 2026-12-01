@@ -220,7 +220,12 @@ public:
             out.inputs[uid("PageTableV")] = valuesRecipe(table, false);
         }
 
-        for(const char* id : {"DescaleQHeads", "DescaleKHeads", "DescaleVHeads"})
+        for(const char* id : {"DescaleQHeads",
+                              "DescaleKHeads",
+                              "DescaleVHeads",
+                              "DescaleQDevice",
+                              "DescaleKDevice",
+                              "DescaleVDevice"})
         {
             if(const auto tensor = shape(id))
             {
@@ -231,6 +236,8 @@ public:
         const std::string packing = valueOf(model, c, "batch_packing");
         if(!packing.empty() && packing != "padded")
         {
+            // A shared table counts tokens. A table of one tensor counts that tensor's elements.
+            const bool sharedTables = packing == "ragged_shared_offsets";
             const std::pair<const char*, const char*> packed[] = {{"OffsetQ", "Q"},
                                                                   {"OffsetK", "K"},
                                                                   {"OffsetV", "V"},
@@ -244,8 +251,9 @@ public:
                     continue;
                 }
                 const bool kv = std::string(tensorId) == "K" || std::string(tensorId) == "V";
-                out.inputs[uid(offsetId)]
-                    = valuesRecipe(offsets(kv ? lenKv : lenQ, tensor->strides[2]), false);
+                const bool tokens = sharedTables && std::string(tensorId) != "Stats";
+                out.inputs[uid(offsetId)] = valuesRecipe(
+                    offsets(kv ? lenKv : lenQ, tokens ? 1 : tensor->strides[2]), false);
             }
         }
         else if(variable && model.operation == "SdpaFwd")

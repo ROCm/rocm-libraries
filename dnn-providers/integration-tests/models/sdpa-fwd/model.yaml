@@ -17,8 +17,9 @@ axes:
       - {id: padded, usage: common}
       - {id: ragged, usage: common}
       - {id: ragged_q_side, usage: common}
+      - {id: ragged_shared_offsets, usage: common}
   - id: ragged_offset_dtype
-    parent: {batch_packing: [ragged, ragged_q_side]}
+    parent: {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets]}
     base: int32
     values:
       - {id: int32, usage: common}
@@ -266,6 +267,7 @@ axes:
       - {id: absent, usage: common}
       - {id: present, usage: common}
       - {id: per_head, usage: common}
+      - {id: device_scalar, usage: common}
   - {id: descale_k, base: absent, values: *descales}
   - {id: descale_v, base: absent, values: *descales}
 
@@ -350,38 +352,38 @@ rules:
   - id: F-PAGED-NEEDS-SEQ-LENS
     requires: {when: {paged_kv: present}, then: {sequence_lengths: variable}}
   - id: D-RAGGED-NOT-THROUGH-PAGES
-    forbid: {batch_packing: ragged, paged_kv: present}
+    forbid: {batch_packing: [ragged, ragged_shared_offsets], paged_kv: present}
   # A causal mask sets the right bound of the band to 0.
   - id: MR-CAUSAL-ONE-RIGHT-BOUND
     forbid: {causal_mask: present, window_right: [partial, whole_span]}
   # Ragged tensors are token-major, with offsets that count tokens of H x D elements.
   - id: MR-RAGGED-TOKEN-MAJOR-Q
-    requires: {when: {batch_packing: [ragged, ragged_q_side]}, then: {dim_order_q: bshd}}
+    requires: {when: {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets]}, then: {dim_order_q: bshd}}
   - id: MR-RAGGED-TOKEN-MAJOR-K
-    requires: {when: {batch_packing: ragged}, then: {dim_order_k: bshd}}
+    requires: {when: {batch_packing: [ragged, ragged_shared_offsets]}, then: {dim_order_k: bshd}}
   - id: MR-RAGGED-TOKEN-MAJOR-V
-    requires: {when: {batch_packing: ragged}, then: {dim_order_v: bshd}}
+    requires: {when: {batch_packing: [ragged, ragged_shared_offsets]}, then: {dim_order_v: bshd}}
   - id: MR-RAGGED-TOKEN-MAJOR-O
-    requires: {when: {batch_packing: [ragged, ragged_q_side]}, then: {dim_order_o: bshd}}
+    requires: {when: {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets]}, then: {dim_order_o: bshd}}
   - id: MR-RAGGED-NO-VIEW
     forbid:
-      - {batch_packing: [ragged, ragged_q_side], strides_q: non_contiguous_view}
-      - {batch_packing: ragged, strides_k: non_contiguous_view}
-      - {batch_packing: ragged, strides_v: non_contiguous_view}
-      - {batch_packing: [ragged, ragged_q_side], strides_o: non_contiguous_view}
+      - {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], strides_q: non_contiguous_view}
+      - {batch_packing: [ragged, ragged_shared_offsets], strides_k: non_contiguous_view}
+      - {batch_packing: [ragged, ragged_shared_offsets], strides_v: non_contiguous_view}
+      - {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], strides_o: non_contiguous_view}
   - id: MR-RAGGED-DENSE-EXTRAS
     forbid:
-      - {batch_packing: [ragged, ragged_q_side], dropout: [random, caller_mask]}
-      - {batch_packing: [ragged, ragged_q_side], max_sumexp_output: requested}
+      - {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], dropout: [random, caller_mask]}
+      - {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], max_sumexp_output: requested}
   # A ragged Q over dense K and V takes the K and V lengths from seq_len_kv.
   - id: MR-RAGGED-ONE-SIDE-NEEDS-LENGTHS
     requires: {when: {batch_packing: ragged_q_side}, then: {sequence_lengths: variable}}
   # The rules below keep each case inside what the references can check.
   - id: MR-REF-DESCALE-WITH-FP8
     forbid:
-      - {dtype_q: [fp32, fp16, bf16], descale_q: [present, per_head]}
-      - {dtype_q: [fp32, fp16, bf16], descale_k: [present, per_head]}
-      - {dtype_q: [fp32, fp16, bf16], descale_v: [present, per_head]}
+      - {dtype_q: [fp32, fp16, bf16], descale_q: [present, per_head, device_scalar]}
+      - {dtype_q: [fp32, fp16, bf16], descale_k: [present, per_head, device_scalar]}
+      - {dtype_q: [fp32, fp16, bf16], descale_v: [present, per_head, device_scalar]}
       - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_q: absent}
       - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_k: absent}
       - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_v: absent}
@@ -461,7 +463,15 @@ variables:
   bias_h: {by: bias_broadcast, values: {batch_or_heads: "1", heads_only: "1", all: "1"}, default: H_q}
   bias_sq: {by: bias_broadcast, values: {sequence: "1", all: "1"}, default: S_q}
   bias_skv: {by: bias_broadcast, values: {all: "1"}, default: S_kv}
-  perm_stats: {by: batch_packing, values: {ragged: "1324", ragged_q_side: "1324"}, default: "1234"}
+  perm_stats:
+    by: batch_packing
+    values: {ragged: "1324", ragged_q_side: "1324", ragged_shared_offsets: "1324"}
+    default: "1234"
+  # A shared offset table counts tokens. Each tensor on it scales the table by its sequence stride.
+  ragged_mult_q: {by: batch_packing, values: {ragged_shared_offsets: "H_q * (D_qk + pad_q)"}, default: "1"}
+  ragged_mult_k: {by: batch_packing, values: {ragged_shared_offsets: "H_k * (D_qk + pad_k)"}, default: "1"}
+  ragged_mult_v: {by: batch_packing, values: {ragged_shared_offsets: "H_v * (D_v + pad_v)"}, default: "1"}
+  ragged_mult_o: {by: batch_packing, values: {ragged_shared_offsets: "H_q * (D_v + pad_o)"}, default: "1"}
 
 tensors:
   - {id: Q, uid: 0, dims: [B, H_q, S_q, D_qk], strides: "strides(perm_q, pad_q, view_q)", dtype: dtype_q}
@@ -491,16 +501,19 @@ tensors:
   - {id: DescaleQHeads, uid: 19, when: {descale_q: per_head}, dims: [B, H_k, "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
   - {id: DescaleKHeads, uid: 20, when: {descale_k: per_head}, dims: [B, H_k, "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
   - {id: DescaleVHeads, uid: 21, when: {descale_v: per_head}, dims: [B, H_v, "1", "1"], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
+  - {id: DescaleQDevice, uid: 30, when: {descale_q: device_scalar}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
+  - {id: DescaleKDevice, uid: 31, when: {descale_k: device_scalar}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
+  - {id: DescaleVDevice, uid: 32, when: {descale_v: device_scalar}, dims: ["1"], strides: ["1"], dtype: {value: fp32}}
   - {id: Stats, uid: 22, when: {stats_output: requested}, dims: [B, H_q, S_q, "1"], strides: "strides(perm_stats, 0, 1)", dtype: {value: fp32}}
   - {id: Max, uid: 23, when: {max_sumexp_output: requested}, dims: [B, H_q, S_q, "1"], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
   - {id: SumExp, uid: 24, when: {max_sumexp_output: requested}, dims: [B, H_q, S_q, "1"], strides: "strides(1234, 0, 1)", dtype: {value: fp32}}
-  - {id: OffsetQ, uid: 25, when: {batch_packing: [ragged, ragged_q_side]}, dims: [B_plus_1, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: ragged_offset_dtype}
-  - {id: OffsetK, uid: 26, when: {batch_packing: ragged}, dims: [B_plus_1, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: ragged_offset_dtype}
+  - {id: OffsetQ, uid: 25, when: {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets]}, dims: [B_plus_1, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: ragged_offset_dtype}
+  - {id: OffsetK, uid: 26, when: {batch_packing: [ragged, ragged_shared_offsets]}, dims: [B_plus_1, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: ragged_offset_dtype}
   - {id: OffsetV, uid: 27, when: {batch_packing: ragged}, dims: [B_plus_1, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: ragged_offset_dtype}
   - {id: OffsetO, uid: 28, when: {batch_packing: [ragged, ragged_q_side]}, dims: [B_plus_1, "1", "1", "1"], strides: "strides(1234, 0, 1)", dtype: ragged_offset_dtype}
   - id: OffsetStats
     uid: 29
-    when: {batch_packing: [ragged, ragged_q_side], stats_output: requested}
+    when: {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], stats_output: requested}
     dims: [B_plus_1, "1", "1", "1"]
     strides: "strides(1234, 0, 1)"
     dtype: ragged_offset_dtype
@@ -511,6 +524,10 @@ bindings:
   generate_stats: {by: stats_output, values: {requested: "true"}, default: "null"}
   alibi_mask: {by: alibi, values: {present: "true"}, default: "false"}
   implementation: {by: implementation, values: {auto: AUTO, composite: COMPOSITE, unified: UNIFIED}}
+  ragged_multiplier_q: ragged_mult_q
+  ragged_multiplier_k: ragged_mult_k
+  ragged_multiplier_v: ragged_mult_v
+  ragged_multiplier_o: ragged_mult_o
 
 schema_exclusions:
   - {field: SdpaAttributes.block_mask_tensor_uid, reason: "block masks need a bit-pattern hook; not in the model yet"}

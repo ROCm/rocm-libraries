@@ -22,6 +22,7 @@ namespace hipdnn_integration_tests::model_runner
 // - "${case.<T>.uid}": the tensor uid, or null when T is absent. "${case.<A>.uid|<B>.uid}"
 //   gives the uid of the first tensor that is present.
 // - "${case.<T>.ref}": the tensor uid; the object member is removed when T is absent.
+//   "${case.<A>.ref|<B>.ref}" gives the uid of the first tensor that is present.
 class GraphTemplate
 {
 public:

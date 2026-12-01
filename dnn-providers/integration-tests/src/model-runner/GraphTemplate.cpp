@@ -122,26 +122,30 @@ private:
             return Action::Keep;
         }
         const std::string field = name.substr(name.rfind('.') + 1);
-        if(field == "uid" && name.find('|') != std::string::npos)
+        if((field == "uid" || field == "ref") && name.find('|') != std::string::npos)
         {
             std::stringstream alternatives(name);
             std::string item;
-            node = nullptr;
             while(std::getline(alternatives, item, '|'))
             {
                 const std::size_t itemDot = item.find('.');
-                if(itemDot == std::string::npos || item.substr(itemDot + 1) != "uid")
+                if(itemDot == std::string::npos || item.substr(itemDot + 1) != field)
                 {
                     throw std::runtime_error("template placeholder " + text
-                                             + ": alternatives must all be <tensor>.uid");
+                                             + ": alternatives must all be <tensor>." + field);
                 }
                 const TensorDef& def = tensorNamed(item.substr(0, itemDot), text);
                 if(shapeOf(def))
                 {
                     node = def.uid;
-                    break;
+                    return Action::Keep;
                 }
             }
+            if(field == "ref")
+            {
+                return Action::RemoveMember;
+            }
+            node = nullptr;
             return Action::Keep;
         }
         const TensorDef& def = tensorNamed(name.substr(0, dot), text);
