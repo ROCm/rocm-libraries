@@ -191,7 +191,11 @@ What changes when a call is forwarded
   * vectorized tensor layouts
   * tensors with a cast type set by ``miopenSetTensorCastType``. ``miopenGetTensorCastType`` reads
     it back.
-  * dimensions or strides above ``INT_MAX``
+  * dimensions or strides above ``INT_MAX``. This is a permanent limit of forwarding, not a gap
+    that is waiting for a fix: MIOpen has no public getter that reports 64-bit dimensions and
+    strides, and the hipDNN providers run the same MIOpen solvers, some of which fail on tensors
+    that large. Run these problems with forwarding off, or add the function to
+    ``MIOPEN_DISABLE_HIPDNN_FOR``.
   * anything other than 2D and 3D convolution
   * data types that hipDNN has no convolution for
   * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC``,

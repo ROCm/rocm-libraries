@@ -88,7 +88,10 @@ size_t TypeSize(miopenDataType_t type)
 }
 
 // miopenGetTensorDescriptor fills caller-provided int arrays, so the size query
-// has to come first.
+// has to come first. A dim or stride above INT_MAX is cut down and detected below, and the
+// call is then declined. That is deliberate and permanent: there is no public 64-bit getter,
+// and the providers behind hipDNN run MIOpen solvers, some of which fail on tensors that
+// large, so lifting the limit would trade a clear decline for a possible GPU fault.
 miopenStatus_t ReadTensor(miopenTensorDescriptor_t desc, TensorInfo& out)
 {
     int size = 0;
