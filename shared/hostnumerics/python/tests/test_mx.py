@@ -61,8 +61,11 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 expected = np.empty(dimensions, dtype=np.float32)
                 for row in range(dimensions[0]):
                     for column in range(dimensions[1]):
-                        scale_index = ((column, row // options.block_size) if block_axis == 0
-                                       else (column // options.block_size, row))
+                        scale_index = (
+                            (column, row // options.block_size)
+                            if block_axis == 0
+                            else (column // options.block_size, row)
+                        )
                         expected[row, column] = data[row, column] * scales[scale_index]
                 np.testing.assert_array_equal(reference, expected)
 
@@ -114,12 +117,7 @@ class MxTests(unittest.TestCase):  # noqa: F405
                 self.assertEqual(observed.scales.storage, expected_scales)
                 decoded = hv.to_numpy(observed.dequantize())
                 np.testing.assert_array_equal(decoded, expected_reference)
-                self.assertTrue(
-                    np.all(
-                        (decoded >= minimum)
-                        & (decoded <= maximum)
-                    )
-                )
+                self.assertTrue(np.all((decoded >= minimum) & (decoded <= maximum)))
 
     def test_mx_scale_policy_is_independent_of_data_generation(self):
         data_generation = hv.MxDataGeneration.preserve_range(
