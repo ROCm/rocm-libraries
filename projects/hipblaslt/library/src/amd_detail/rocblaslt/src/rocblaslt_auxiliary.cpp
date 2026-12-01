@@ -3550,7 +3550,6 @@ rocblaslt_status
     }
     return rocblaslt_status_success;
 }
-
 }
 
 void rocblaslt_init_gemmData(rocblaslt_handle       handle,

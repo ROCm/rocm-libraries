@@ -30,8 +30,8 @@
 
 #pragma once
 
-#include <hip/hip_bfloat16.h>
 #include <array>
+#include <hip/hip_bfloat16.h>
 #ifndef LEGACY_HIPBLAS_DIRECT
 #include <hipblas-common/hipblas-common.h>
 #else
