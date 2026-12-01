@@ -519,9 +519,6 @@ if(ROCSOLVER_USE_REFERENCE_SECULAR_EQUATIONS_SOLVER)
 endif()
 
 # Feature flags
-if(ROCSOLVER_ENABLE_CHOLQR)
-  target_compile_definitions(rocsolver PRIVATE ROCSOLVER_ENABLE_CHOLQR)
-endif()
 if(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
   target_compile_definitions(rocsolver PUBLIC ROCSOLVER_ENABLE_EIGENSOLVERS_64)
 endif()

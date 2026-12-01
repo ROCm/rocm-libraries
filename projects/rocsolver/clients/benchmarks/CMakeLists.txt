@@ -63,9 +63,6 @@ target_compile_definitions(rocsolver-bench PRIVATE
 )
 
 # Mirror feature flags to test behaviour
-if(ROCSOLVER_ENABLE_CHOLQR)
-  target_compile_definitions(rocsolver-bench PRIVATE ROCSOLVER_ENABLE_CHOLQR)
-endif()
 if(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
   target_compile_definitions(rocsolver-bench PRIVATE ROCSOLVER_ENABLE_EIGENSOLVERS_64)
 endif()
