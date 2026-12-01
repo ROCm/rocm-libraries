@@ -50,28 +50,29 @@ struct Power {
     }
 };
 
+// The 2D form is a mel spectrogram (NFT): kMelRows filters by one frame per kFrameStep samples.
+constexpr Rpp32u kMelRows = 40;
+constexpr Rpp32s kFrameStep = 256;
+
 struct ToDecibelsParams {
     float cutOffDB;
     float multiplier;
     float referenceMagnitude;  // 0: each sample's maximum
+    bool twoD;                 // a mel spectrogram instead of the signal
     std::string name() const {
         return "cut" + num_token(cutOffDB) + "_m" + num_token(multiplier) + "_ref" +
-               num_token(referenceMagnitude);
+               num_token(referenceMagnitude) + (twoD ? "_2d" : "_1d");
     }
 };
 
-void run_to_decibels(const AudioConfig& cfg, const ToDecibelsParams& p) {
-    const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
-    RpptDesc desc = make_audio_descriptor(cfg);
+// Runs rppt_to_decibels on input and returns its output. dst starts as the sentinel.
+std::vector<Rpp32f> rpp_to_decibels(const AudioConfig& cfg, RpptDesc desc,
+                                    const std::vector<Rpp32f>& input,
+                                    const std::vector<RpptImagePatch>& patches,
+                                    const ToDecibelsParams& p) {
     const std::size_t bytes = audio_byte_size(desc);
+    std::vector<Rpp32f> actual = make_audio_output(desc);
 
-    const std::vector<Rpp32f> input = make_audio_input(desc, lengths, Power{});
-    std::vector<Rpp32f> golden = make_audio_output(desc);
-    std::vector<Rpp32f> actual = golden;
-    to_decibels_reference(input.data(), golden.data(), desc, lengths, p.cutOffDB, p.multiplier,
-                          p.referenceMagnitude);
-
-    const std::vector<RpptImagePatch> patches = audio_patch_tensor(lengths);
     PinnedArray<RpptImagePatch> srcDims(cfg.backend, patches.size());
     for (std::size_t i = 0; i < patches.size(); ++i) srcDims[i] = patches[i];
 
@@ -80,16 +81,55 @@ void run_to_decibels(const AudioConfig& cfg, const ToDecibelsParams& p) {
     dst.write(actual.data(), bytes);
 
     RppHandle handle(cfg.backend, desc.n);
-    ASSERT_EQ(rppt_to_decibels(src.ptr(), &desc, dst.ptr(), &desc, srcDims.data(), p.cutOffDB,
-                               p.multiplier, p.referenceMagnitude, handle.get(), cfg.backend),
-              RPP_SUCCESS);
+    const RppStatus status =
+        rppt_to_decibels(src.ptr(), &desc, dst.ptr(), &desc, srcDims.data(), p.cutOffDB,
+                         p.multiplier, p.referenceMagnitude, handle.get(), cfg.backend);
+    EXPECT_EQ(status, RPP_SUCCESS);
 
     handle.sync();
     dst.read(actual.data(), bytes);
+    return actual;
+}
 
-    // HOST computes the ratio and log in float, so both the ratio's and the result's rounding show
-    // up. Padding is not checked: the HIP kernel stores whole vectors.
-    EXPECT_TRUE(compare_audio(actual.data(), golden.data(), desc, lengths, Bound{1e-5, 1e-6}));
+// HOST computes the ratio and log in float, so both the ratio's and the result's rounding show
+// up. Padding is not checked: the HIP kernel stores whole vectors.
+const Bound kBound{1e-5, 1e-6};
+
+void run_to_decibels_1d(const AudioConfig& cfg, const ToDecibelsParams& p) {
+    const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
+    RpptDesc desc = make_audio_descriptor(cfg);
+
+    const std::vector<Rpp32f> input = make_audio_input(desc, lengths, Power{});
+    std::vector<Rpp32f> golden = make_audio_output(desc);
+    to_decibels_reference(input.data(), golden.data(), desc, lengths, p.cutOffDB, p.multiplier,
+                          p.referenceMagnitude);
+
+    const std::vector<Rpp32f> actual =
+        rpp_to_decibels(cfg, desc, input, audio_patch_tensor(lengths), p);
+    EXPECT_TRUE(compare_audio(actual.data(), golden.data(), desc, lengths, kBound));
+}
+
+void run_to_decibels_2d(const AudioConfig& cfg, const ToDecibelsParams& p) {
+    const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
+    const Rpp32u n = static_cast<Rpp32u>(lengths.size());
+    std::vector<AudioPlane> planes(n);
+    std::vector<RpptImagePatch> patches(n);
+    for (Rpp32u i = 0; i < n; ++i) {
+        planes[i] = {kMelRows, static_cast<Rpp32u>(lengths[i] / kFrameStep + 1)};
+        patches[i] = {planes[i].cols, planes[i].rows};  // width, height
+    }
+    RpptDesc desc = make_audio_plane_descriptor(planes, NFT);
+
+    std::vector<Rpp32f> input = make_audio_output(desc);
+    for_each_audio_plane_element(desc, planes, [&](Rpp32u s, Rpp32u k, Rpp32u t, std::size_t i) {
+        input[i] = Power{}(s, k * 1000 + t, 0);
+    });
+    std::vector<Rpp32f> golden = make_audio_output(desc);
+    to_decibels_reference(input.data(), golden.data(), desc, planes, p.cutOffDB, p.multiplier,
+                          p.referenceMagnitude);
+
+    const std::vector<Rpp32f> actual = rpp_to_decibels(cfg, desc, input, patches, p);
+    EXPECT_TRUE(compare_audio_plane(actual.data(), golden.data(), desc, planes, kBound));
 }
 
 }  // namespace
@@ -100,13 +140,19 @@ class ToDecibelsTest : public SkipListTest<AudioWithParams<ToDecibelsParams>> {}
 
 TEST_P(ToDecibelsTest, Correctness) {
     const auto& p = GetParam();
-    run_to_decibels(p.cfg, p.op);
+    if (p.op.twoD)
+        run_to_decibels_2d(p.cfg, p.op);
+    else
+        run_to_decibels_1d(p.cfg, p.op);
 }
 
-// Power dB against each sample's maximum, and amplitude dB against a fixed reference. Both
-// cut-offs floor a few percent of the signal. Mono only: see the reference model.
+// Power dB against each sample's maximum, and amplitude dB against a fixed reference, on a signal
+// and on a mel spectrogram (a separate path in both backends). Both cut-offs floor a few percent
+// of the values. Mono only: the 1D form is a single channel.
 INSTANTIATE_TEST_SUITE_P(Audio_Arithmetic, ToDecibelsTest,
                          ::testing::ValuesIn(audio_with_params<ToDecibelsParams>(
-                             make_audio_configs({1}),
-                             {{-30.0f, 10.0f, 0.0f}, {-40.0f, 20.0f, 2.0f}})),
+                             make_audio_configs({1}), {{-30.0f, 10.0f, 0.0f, false},
+                                                       {-40.0f, 20.0f, 2.0f, false},
+                                                       {-30.0f, 10.0f, 0.0f, true},
+                                                       {-40.0f, 20.0f, 2.0f, true}})),
                          audio_op_config_name<ToDecibelsParams>);

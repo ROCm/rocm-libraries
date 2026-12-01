@@ -57,16 +57,26 @@ Notes
     by zero.
   - minRatio is a float, raised to the smallest positive float if it
     underflows to 0, as both backends do.
-  - Only the 1D form is modelled: a mono signal, srcDims = (width 1,
-    height length). The 2D form (a spectrogram, srcDims = (width, height))
-    is not.
+  - Two forms: 1D, a mono signal of length frames; 2D, a plane of rows x
+    cols at the descriptor's hStride (e.g. a mel spectrogram). The maximum
+    is over the whole sample.
 */
 
+inline Rpp32f to_decibels_min_ratio(Rpp32f cutOffDB, Rpp32f multiplier) {
+    Rpp32f minRatio = static_cast<Rpp32f>(std::pow(10.0, cutOffDB / multiplier));
+    if (minRatio == 0.0f) minRatio = std::nextafter(0.0f, 1.0f);
+    return minRatio;
+}
+
+inline Rpp32f to_decibels_value(Rpp32f src, double ref, Rpp32f minRatio, Rpp32f multiplier) {
+    return static_cast<Rpp32f>(multiplier * std::log10(std::max<double>(minRatio, src / ref)));
+}
+
+// 1D: sample n is lengths[n] contiguous frames.
 inline void to_decibels_reference(const Rpp32f* src, Rpp32f* dst, const RpptDesc& desc,
                                   const std::vector<Rpp32s>& lengths, Rpp32f cutOffDB,
                                   Rpp32f multiplier, Rpp32f referenceMagnitude) {
-    Rpp32f minRatio = static_cast<Rpp32f>(std::pow(10.0, cutOffDB / multiplier));
-    if (minRatio == 0.0f) minRatio = std::nextafter(0.0f, 1.0f);
+    const Rpp32f minRatio = to_decibels_min_ratio(cutOffDB, multiplier);
     for (Rpp32u n = 0; n < desc.n; ++n) {
         const Rpp32f* in = src + static_cast<std::size_t>(n) * desc.strides.nStride;
         Rpp32f* out = dst + static_cast<std::size_t>(n) * desc.strides.nStride;
@@ -77,8 +87,30 @@ inline void to_decibels_reference(const Rpp32f* src, Rpp32f* dst, const RpptDesc
             if (ref == 0.0) ref = 1.0;
         }
         for (Rpp32s i = 0; i < lengths[n]; ++i)
-            out[i] = static_cast<Rpp32f>(multiplier *
-                                         std::log10(std::max<double>(minRatio, in[i] / ref)));
+            out[i] = to_decibels_value(in[i], ref, minRatio, multiplier);
+    }
+}
+
+// 2D: sample n is a plane of planes[n].rows x planes[n].cols.
+inline void to_decibels_reference(const Rpp32f* src, Rpp32f* dst, const RpptDesc& desc,
+                                  const std::vector<AudioPlane>& planes, Rpp32f cutOffDB,
+                                  Rpp32f multiplier, Rpp32f referenceMagnitude) {
+    const Rpp32f minRatio = to_decibels_min_ratio(cutOffDB, multiplier);
+    for (Rpp32u n = 0; n < desc.n; ++n) {
+        double ref = referenceMagnitude;
+        if (ref == 0.0) {
+            ref = -std::numeric_limits<double>::infinity();
+            for (Rpp32u row = 0; row < planes[n].rows; ++row)
+                for (Rpp32u col = 0; col < planes[n].cols; ++col)
+                    ref = std::max(ref,
+                                   static_cast<double>(src[audio_plane_index(desc, n, row, col)]));
+            if (ref == 0.0) ref = 1.0;
+        }
+        for (Rpp32u row = 0; row < planes[n].rows; ++row)
+            for (Rpp32u col = 0; col < planes[n].cols; ++col) {
+                const std::size_t i = audio_plane_index(desc, n, row, col);
+                dst[i] = to_decibels_value(src[i], ref, minRatio, multiplier);
+            }
     }
 }
 
