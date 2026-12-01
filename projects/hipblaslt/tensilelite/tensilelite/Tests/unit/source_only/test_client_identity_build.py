@@ -282,8 +282,7 @@ def test_source_export_override_survives_rebuild(project):
     assert _query(build, "--build-rocm") == "10.3.0 base"
 
 
-def test_canonical_wheel_and_client_stay_paired_through_incremental_builds(project):
-    src, build = project
+def _add_canonical_wheel(src):
     # Use the real distributable package and production wheel build module.
     stager = _ROOT / "tensilelite/scripts/stage_release_source.py"
     _run(
@@ -304,6 +303,11 @@ hipblaslt_add_tensilelite_release_wheel("${CMAKE_CURRENT_SOURCE_DIR}/tensilelite
 """)
     _git(src, "add", ".")
     _git(src, "commit", "-qm", "wheel fixture")
+
+
+def test_canonical_wheel_and_client_stay_paired_through_incremental_builds(project):
+    src, build = project
+    _add_canonical_wheel(src)
     _configure(src, build)
     manifest = build / "tensilelite-release-wheels/.published"
 
@@ -387,3 +391,31 @@ hipblaslt_add_tensilelite_release_wheel("${CMAKE_CURRENT_SOURCE_DIR}/tensilelite
         _git(src, "rev-parse", "HEAD")
         in (unpacked / "tensilelite/_build_info.py").read_text()
     )
+
+
+def test_fixed_revision_wheel_rebuilds_only_for_its_inputs(project):
+    # In a checkout every edit changes the dirty revision; a source export
+    # with an explicit revision depends on the input list alone.
+    src, build = project
+    _add_canonical_wheel(src)
+    shutil.rmtree(src / ".git")
+    _configure(src, build, f"-DTENSILELITE_SOURCE_REVISION={_SHA}")
+    manifest = build / "tensilelite-release-wheels/.published"
+
+    def publication():
+        _run("cmake", "--build", str(build), "--target", "tensilelite-canonical-release-wheel")
+        return manifest.stat().st_mtime_ns
+
+    published = publication()
+    package = src / "tensilelite"
+    for path, rebuilds in [
+        (package / "tensilelite/Tests/unit/test_KnownBugs.py", False),
+        (package / "tensilelite/Utilities/archive/__init__.py", False),
+        (package / "packaging_backend/_tensilelite_build_backend.py", True),
+        (package / "LICENSE.md", True),
+    ]:
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write("\n# edited\n")
+        current = publication()
+        assert (current != published) == rebuilds, path
+        published = current

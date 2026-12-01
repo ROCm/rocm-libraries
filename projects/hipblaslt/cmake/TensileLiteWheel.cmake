@@ -6,16 +6,20 @@ include_guard(GLOBAL)
 function(hipblaslt_add_tensilelite_release_wheel source_root)
     set(_wheel_dir "${CMAKE_CURRENT_BINARY_DIR}/tensilelite-release-wheels")
     set(_stamp "${_wheel_dir}/.published")
-    file(GLOB_RECURSE _sources CONFIGURE_DEPENDS
+    file(GLOB_RECURSE _sources CONFIGURE_DEPENDS RELATIVE "${source_root}"
         "${source_root}/tensilelite/*.py"
         "${source_root}/tensilelite/CustomKernels/*.s"
         "${source_root}/tensilelite/Source/*.h"
         "${source_root}/tensilelite/logic/*.yaml"
-        "${source_root}/tensilelite/ductile/config/*.yaml")
+        "${source_root}/tensilelite/ductile/config/*.yaml"
+        "${source_root}/packaging_backend/*.py")
+    # pyproject.toml excludes these packages from the wheel.
+    list(FILTER _sources EXCLUDE REGEX "^tensilelite/(Tests|Utilities/archive)/")
+    list(TRANSFORM _sources PREPEND "${source_root}/")
     set(_inputs ${_sources}
         "${source_root}/_tensilelite_client_binding.py"
         "${source_root}/tensilelite_configure_client.py"
-        "${source_root}/VERSION" "${source_root}/pyproject.toml"
+        "${source_root}/VERSION" "${source_root}/LICENSE.md" "${source_root}/pyproject.toml"
         "${source_root}/setup.py" "${source_root}/MANIFEST.in"
         "${source_root}/release_metadata.py" "${source_root}/requirements.txt"
         "${source_root}/scripts/build_release_wheel.py"
