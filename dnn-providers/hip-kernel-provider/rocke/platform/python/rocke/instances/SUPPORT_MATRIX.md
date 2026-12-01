@@ -421,8 +421,8 @@ parity runs on the matching device and is not implied by the ✅ here.
     cross-family change than this feature's scope -- callers build and
     launch the two kernels directly, in order, sharing one `Workspace`
     buffer sized by `batchnorm2d_split_workspace_floats`. Training-only (no
-    batch reduction to split in inference); does not support
-    `save_mean_invstd`. **Not GPU-verified this round**: no GPU-numeric
+    batch reduction to split in inference); the running-statistics update
+    and the saved-statistics stores are optional at run time (null pointers). **Not GPU-verified this round**: no GPU-numeric
     test harness was added for this two-kernel-launch-plus-workspace shape
     (the existing single-kernel-launch harness in `differential/numeric.py`
     does not fit it without its own orchestration logic, which needs a live
@@ -442,13 +442,15 @@ parity runs on the matching device and is not implied by the ✅ here.
     per-wave train / backward, and read-once persistent-grid train / backward
     (admitted only for tensors of at least 8,000,000 bytes with a per-channel
     split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32`, except flat
-    inference and NHWC (`f16` / `bf16`). Training updates the running
-    variance with the unbiased variance, except the static one-block and
-    static two-launch split forward kernels, which
-    still use the biased batch variance (the dispatcher can pick either, so
-    the running variance differs in the last factor `M / (M - 1)`); training
-    can save the batch mean / inverse
-    standard deviation. Byte-identity-verified in both engines
+    inference and NHWC (`f16` / `bf16`). All per-channel parameters
+    and statistics are `f32` (ABI `hipkg-batchnorm2d/v2`). Training updates
+    the running variance with the unbiased variance (every kind); the
+    running-statistics update (null `RunningMeanOut` skips it) and the saved
+    mean / inverse standard deviation (null `SavedMean` skips them) are
+    optional at run time, and the running In / Out buffers may alias.
+    Inference takes `stat_form` (`var_eps`: variance and `eps`; `inv_var`:
+    inverse standard deviation). A tensor of `N*C*H*W >= 2**31` elements is
+    refused (documented limit). Byte-identity-verified in both engines
     (`batchnorm2d_{flat,dyn_split,bwd,nhwc,mcw,ro}_emit.py`/`.c` and the
     extended `batchnorm2d_emit.py`/`.c`, all 4 LLVM flavors) and
     GPU-numeric-verified against an fp64 numpy reference without torch

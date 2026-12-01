@@ -660,7 +660,7 @@ to a multi-kernel candidate is a bigger, cross-family change than this
 feature's scope. Callers build and launch the two kernels directly, in
 order, sharing one `Workspace` buffer sized by
 `batchnorm2d_split_workspace_floats` (`C * split_hw * 3` f32 elements).
-Training-only; does not support `save_mean_invstd`.
+Training-only; the running-statistics update and the saved-statistics store are optional at run time (null pointers).
 
 Byte-identity-verified in both engines (18 new parity configs across both
 kernels -- training, `N>1`, `channels_per_block>1`, `fast_reduce`, and a
@@ -683,8 +683,24 @@ its runtime admission check accepts.
 
 Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel and
 the NHWC kinds (`f16` / `bf16` only). `f32` uses vector widths 2 and 4; 16-bit data
-uses 2 to 8. Running statistics are always `f32`; the saved mean / inverse standard
-deviation of a training forward and those a backward reads use the data dtype.
+uses 2 to 8. Only `X` / `Y` / `dY` / `dX` use the data dtype: `Gamma`, `Beta`, `Scale`
+and every statistic (inference `Mean` / `Var` / `InvVar`, running statistics, saved
+mean / inverse standard deviation of a training forward and those a backward reads)
+are always `f32`, the MIOpen / hipDNN contract. A tensor of `N*C*H*W >= 2**31`
+elements is refused by every kind (flat `i32` element indexes); this is a documented
+limit, not a gap.
+
+ABI of the forward kinds (`hipkg-batchnorm2d/v2`). Training: `X, Gamma, Beta, Y,
+RunningMeanIn, RunningVarIn, RunningMeanOut, RunningVarOut, SavedMean, SavedInvStd,
+N, C, H, W, eps, momentum` (the multi-launch kinds add their workspace / geometry).
+The In and Out running buffers may alias (every channel is read, then written, by the
+same thread). A null `RunningMeanOut` skips the running update, a null `SavedMean`
+skips both saved-statistic stores; the pointers are tested at run time, so one binary
+serves all four combinations. Inference takes `stat_form` (a spec field): `var_eps`
+reads `Mean`, `Var` and computes `rsqrt(Var + eps)` (no `fabs`; takes `eps`), `inv_var`
+reads `Mean`, `InvVar` directly (no `eps`). Inference kernels have no `momentum`
+argument. Every ABI choice that changes the code (`stat_form`, mode) is part of the
+kernel name.
 
 | Kind | Spec | Direction | Launches |
 |---|---|---|---|
@@ -699,10 +715,9 @@ deviation of a training forward and those a backward reads use the data dtype.
 
 Semantics shared by the training kinds: `Y` and the saved inverse standard
 deviation use the biased variance; the running variance is updated with the
-unbiased variance (all kinds except the static one-block and static two-launch
-split forward kernels, which update it with the biased batch
-variance), `var * M / max(M - 1, 1)` for `M = N*H*W` samples per channel,
-and the running mean with the batch mean. Every forward kind saves `Mean` / `InvStd` in the I/O dtype and every backward kind reads them in the I/O dtype, so the saved buffers of a forward launch feed backward directly. A thread that owns no elements
+unbiased variance (every kind), `var * M / max(M - 1, 1)` for `M = N*H*W` samples
+per channel, and the running mean with the batch mean. Every forward kind can save
+`Mean` / `InvStd` in `f32` and every backward kind reads them as `f32`, so the saved buffers of a forward launch feed backward directly. A thread that owns no elements
 contributes an empty Welford partial (not NaN). Backward takes the saved `Mean` / `InvStd` and
 produces `dX`, `dScale`, `dBias`:
 
