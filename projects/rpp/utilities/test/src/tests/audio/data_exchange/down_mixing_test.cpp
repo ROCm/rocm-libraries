@@ -92,9 +92,9 @@ TEST_P(DownMixingTest, Correctness) {
     run_down_mixing(p.cfg, p.op);
 }
 
-// The channel counts cover each kernel path: the mono copy, HOST's scalar, SSE and AVX sums with a
-// scalar tail, and HIP's vector sums with a tail.
+// The channel counts cover each kernel path: the mono copy, HOST's scalar, SSE and AVX sums with
+// and without a scalar tail (4 and 8 have none), and HIP's vector sums with a tail.
 INSTANTIATE_TEST_SUITE_P(Audio_DataExchange, DownMixingTest,
                          ::testing::ValuesIn(audio_with_params<DownMixingParams>(
-                             make_audio_configs({1, 2, 5, 9}), {{false}, {true}})),
+                             make_audio_configs({1, 2, 4, 5, 8, 9}), {{false}, {true}})),
                          audio_op_config_name<DownMixingParams>);
