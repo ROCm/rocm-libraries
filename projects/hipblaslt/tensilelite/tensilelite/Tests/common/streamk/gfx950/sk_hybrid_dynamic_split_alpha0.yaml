@@ -4,8 +4,8 @@
 # StreamK, WorkAssignment Hybrid, dynamic sub-mode, with split tiles and
 # alpha = 0, beta = 2, bias, scaleAlphaVec and an activation: D must be the
 # epilogue of beta*C alone. The sizes take the parallel (PostGSU) reduction,
-# where every work item still stores its zero partial because PostGSU reads
-# every slot, or the arrival fixup, where a part of a tile skips its partial
+# where every work item still stores its partial because PostGSU reads every
+# slot, or the arrival fixup, where a part of a tile skips its partial
 # and arrival. The client does not clear the workspace, so a skipped or stale
 # partial only shows with leftover nonzero data. Launches and validation as in
 # sk_hybrid_dynamic_split.yaml.

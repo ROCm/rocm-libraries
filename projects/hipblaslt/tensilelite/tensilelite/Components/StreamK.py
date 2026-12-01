@@ -4733,7 +4733,8 @@ class StreamKHybrid(StreamK):
                                    kernel["ProblemType"]["ComputeDataType"].toEnum(),
                                    alphaLabelD))
         # Parallel reduction: the PostGSU kernel reads every slot, so with
-        # alpha == 0 every part still stores (zero) partials.
+        # alpha == 0 every part still stores its partial; PostGSU scales the sum
+        # by alpha.
         self.emitDynamicParallelBranch(writer, kernel, mod, alphaLabelD,
                                        "parallel: every part stores its slot")
         mod.add(SCmpEQU32(src0=sgpr("StreamKLocalStart"), src1=0,
