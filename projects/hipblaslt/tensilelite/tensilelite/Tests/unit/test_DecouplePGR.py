@@ -1141,7 +1141,6 @@ def test_thin_first_accepts_the_paired_scope(pgrA, pgrB):
     ({"PrefetchLocalRead": 0}, "PrefetchLocalRead >= 1"),
     ({"PrefetchLocalRead": 2, "DepthU": 256, "MatrixInstK": 128}, "below the 2 sub-iterations of a trip"),
     ({"PrefetchLocalRead": 1, "InnerUnroll": 2, "DepthU": 256, "MatrixInstK": 128}, "below the 1 sub-iterations"),
-    ({"TDMPlusLdsBuf": 1}, "TDMPlusLdsBuf"),
     ({"ExpandPointerSwap": True}, "ExpandPointerSwap=0"),
     ({"ClusterDim": [2, 1]}, "ClusterBarrier"),
 ])
@@ -1151,12 +1150,16 @@ def test_thin_first_rejects_what_it_does_not_support(pgrA, pgrB, overrides, need
     assert reason is not None and needle in reason, reason
 
 
+@pytest.mark.parametrize("tdmPlusLdsBuf", [1, -1])
 @pytest.mark.parametrize("pgrA, pgrB", [(1, 2), (2, 1)])
-def test_solution_rejects_thin_first_outside_its_scope(_gp_gfx1250, gfx1250_iim, assembler, capsys, pgrA, pgrB):
-    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, TDMPlusLdsBuf=1,
+def test_divergent_pair_falls_back_from_tdmplusldsbuf_to_two_blocks(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                     pgrA, pgrB, tdmPlusLdsBuf):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, TDMPlusLdsBuf=tdmPlusLdsBuf,
                        PrefetchGlobalRead=2, PrefetchGlobalReadA=pgrA, PrefetchGlobalReadB=pgrB)
-    assert sol.get("Valid") is False, out
-    assert "the thin-first schedule does not support TDMPlusLdsBuf" in out, out
+    assert sol.get("Valid") is True and DP.dcpThinFirst(sol), out
+    assert sol["TDMPlusLdsBuf"] == 0
+    errs, asm = _emitDerived(sol, assembler)
+    assert errs == [0] and asm, errs
 
 
 def test_solution_keeps_an_equal_pair_off_the_thin_first_schedule(_gp_gfx1250, gfx1250_iim, assembler, capsys):

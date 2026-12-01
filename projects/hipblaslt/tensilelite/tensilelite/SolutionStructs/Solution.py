@@ -7289,7 +7289,8 @@ class Solution(collections.abc.Mapping):
     # buffers for PGR2 without requiring DirectToLds. -1 (auto) is still unresolved
     # after this block; it is settled by the MaxLDS check further below.
     if state["TDMPlusLdsBuf"] != 0:
-      if not (state["enableTDMA"] and state["enableTDMB"]) or state["PrefetchGlobalRead"] != 2:
+      # The thin-first schedule keeps a divergent pair's double-buffered side on two blocks.
+      if not (state["enableTDMA"] and state["enableTDMB"]) or state["PrefetchGlobalRead"] != 2 or dcpDivergent:
         state["TDMPlusLdsBuf"] = 0
       # PAP saves and restores the TDM LDS bank through a single bit in
       # SkPrefetchPrimed, which cannot name three buffers. PAP implies StreamK==3,

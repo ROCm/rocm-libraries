@@ -587,8 +587,6 @@ def dcpThinFirstUnsupportedReason(ks):
         return ("needs InitCIterWmma=0 or PrefetchLocalRead=%u under ClusterDim %s: the single-buffered refill sits "
                 "in sub-iteration %u, after the init-C copy rejoins the loop"
                 % (refillIter + ks["PrefetchLocalRead"], list(ks["ClusterDim"]), refillIter))
-    if ks.get("TDMPlusLdsBuf", 0):
-        return "does not support TDMPlusLdsBuf, which rotates every LDS token"
     if ks.get("ExpandPointerSwap", False):
         return "needs ExpandPointerSwap=0: the thick side renames its two blocks once per trip"
     if clusterEnabled(ks.get("ClusterDim", [1, 1])) and not ks.get("ClusterBarrier", False):
