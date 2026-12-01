@@ -94,6 +94,9 @@ bool rocke_llvm_flavor_is_known(rocke_llvm_flavor_t flavor);
  *   ROCKE_ERR_NOTIMPL op or type with no LLVM lowering
  *   ROCKE_ERR_KEY     unknown arch backend
  *   ROCKE_ERR_OOM     allocation failure
+ *
+ * Threads: concurrent calls are safe when each lowers its own kernel; a kernel
+ * must not be mutated while it is being lowered.
  */
 rocke_status_t rocke_lower_kernel_to_llvm(const rocke_kernel_def_t* kernel,
                                           rocke_llvm_flavor_t flavor,

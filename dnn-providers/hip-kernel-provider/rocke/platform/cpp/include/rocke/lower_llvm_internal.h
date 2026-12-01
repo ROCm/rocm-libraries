@@ -15,7 +15,7 @@
  * DEFINITIONS of everything declared here live in BUCKET 0
  * (lower_llvm_core.c). The other buckets only call them. The per-op handlers
  * are NOT declared here individually; they are reached through the dispatch
- * table that bucket 0 builds (rocke_ll_dispatch), and each bucket registers its
+ * table that bucket 0 builds (private to it), and each bucket registers its
  * own handlers via a per-bucket rocke_ll_register_<bucket>() hook (see below).
  *
  * Naming: internal helpers are prefixed rocke_ll_ (ll = lower_llvm) to keep them
@@ -725,16 +725,13 @@ void rocke_ll_lower_op(rocke_lower_t* L, const rocke_op_t* op);
 /* Lower every op in a region (Python lower_region). */
 void rocke_ll_lower_region(rocke_lower_t* L, const rocke_region_t* region);
 
-/* The opcode-indexed handler table. Bucket 0 owns the storage; every bucket's
- * register hook installs its handlers into it. Indexed by rocke_opcode_t. */
-extern rocke_ll_op_fn rocke_ll_dispatch[ROCKE_OP__COUNT];
-
-/* Install a handler for an opcode (used by the per-bucket register hooks). */
+/* Install a handler for an opcode in bucket 0's opcode-indexed handler table
+ * (used by the per-bucket register hooks). */
 void rocke_ll_set_handler(rocke_opcode_t opcode, rocke_ll_op_fn fn);
 
-/* Per-bucket registration hooks. Bucket 0's init calls each of these once so
- * every bucket's handlers are present in rocke_ll_dispatch before lowering. Each
- * is DEFINED in its own bucket .c file. */
+/* Per-bucket registration hooks. Bucket 0 calls each of these once per process,
+ * before the first lowering, so every bucket's handlers are in the table before
+ * any lowering reads it. Each is DEFINED in its own bucket .c file. */
 void rocke_ll_register_arith(void); /* bucket 1 */
 void rocke_ll_register_convert(void); /* bucket 2 */
 void rocke_ll_register_mem(void); /* bucket 3 */

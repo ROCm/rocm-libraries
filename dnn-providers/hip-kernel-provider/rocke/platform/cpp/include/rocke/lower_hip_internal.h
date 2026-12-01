@@ -36,6 +36,10 @@ namespace ckc
 
 /* --------------------------------------------------------- lowerer state */
 
+/* One recorded smem storage name (rocke_h_smem_set_storage); defined in
+ * core.cpp, which alone walks the list. */
+typedef struct rocke_h_smem_storage_node rocke_h_smem_storage_node_t;
+
 /* The C analog of the Python _Lowerer instance. One per lower_kernel_to_hip
  * call; lives on the stack of bucket 0's driver and is threaded by pointer into
  * every per-op handler. `lines` accumulates the indented body statements and
@@ -58,6 +62,9 @@ typedef struct rocke_h_lowerer
     /* The GPU-check word's symbol once a tile.gpu_check_failed stores to it
      * (Python self.gpu_check_word); NULL until then. */
     const char* gpu_check_word;
+    /* Storage name of each tile.smem_alloc result lowered so far (rocke_h_smem_storage),
+     * newest first; nodes live in the builder arena. NULL until the first. */
+    rocke_h_smem_storage_node_t* smem_storage;
 
     rocke_status_t status; /* ROCKE_OK; failures unwind via exceptions */
     char err[ROCKE_ERR_MSG_CAP];
@@ -115,12 +122,15 @@ typedef rocke_status_t (*rocke_h_handler_fn)(rocke_h_lowerer_t* lw, const rocke_
 /* Look up the handler for an opcode, or NULL if none. The table is assembled in
  * bucket 0 from each bucket's exported registration array (rocke_h_handlers_*),
  * so adding an op family means adding a registration entry, not editing a
- * central switch. NULL handler => NotImplementedError parity. */
+ * central switch. NULL handler => NotImplementedError parity. Valid only inside
+ * a lowering: rocke_lower_kernel_to_hip builds the table before any handler
+ * runs. */
 rocke_h_handler_fn rocke_h_dispatch(rocke_opcode_t opcode);
 
 /* Per-bucket handler registration. Each non-core bucket exposes a static array
  * of (opcode, handler) pairs via these accessors; bucket 0 stitches them into
- * the dispatch table at first use. (opcode==ROCKE_OP_INVALID terminates a table.)
+ * the dispatch table once per process, at the lowering entry.
+ * (opcode==ROCKE_OP_INVALID terminates a table.)
  */
 typedef struct rocke_h_handler_entry
 {
