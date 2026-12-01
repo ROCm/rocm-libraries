@@ -1,0 +1,9 @@
+{
+  "base": "98737a5c5f49bda8145832118cad3b443e550d8f",
+  "canonical": true,
+  "fixture_sha256": "4ea4d7ef3651bf12918d3e4a0edad1ffc597456f2270ce5ab1029c25dd4177b1",
+  "sources": {
+    "stock": "82b7f25c0d3429c5f09118da01b5c57884989dc3c49a0d20101518c3656dc762",
+    "keyless_no_bias": "d839d8ff8e590f0522903d5c773fb61ab46787fd62f93a6c276b54ee41cc4e03"
+  }
+}

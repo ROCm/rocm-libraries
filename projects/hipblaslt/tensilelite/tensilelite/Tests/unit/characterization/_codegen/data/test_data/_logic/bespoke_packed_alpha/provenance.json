@@ -1,0 +1,22 @@
+{
+  "base": "bc0535e5dc2befa0643c3c8d31699250d9a75387",
+  "recipes": {
+    "f32_streamk.yaml": {
+      "source": "../bespoke_codegen/f32_streamk.yaml",
+      "source_sha256": "4fd014017f16431c67b26958bfa9fbdb7ac10ef8f7469717c466ee7ba644aefd",
+      "solutions": 1,
+      "controlled_changes": {
+        "ProblemType": {
+          "Activation": false,
+          "ActivationType": "none",
+          "UseScaleAlphaVec": 0
+        },
+        "Solution": {
+          "NumElementsPerBatchStore": 12
+        }
+      },
+      "trim": "Remove redundant solution defaults, derived output fields and identifiers; retain matrix input fields required by normal LibraryIO derivation. Canonical source equals the untrimmed controlled input.",
+      "fixture_sha256": "4ea4d7ef3651bf12918d3e4a0edad1ffc597456f2270ce5ab1029c25dd4177b1"
+    }
+  }
+}
