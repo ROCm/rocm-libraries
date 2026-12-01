@@ -1,6 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// Converts hipDNN SDK-dialect graph JSON files (the AICK-3060 replay corpus "graph" form) to
+// Converts hipDNN SDK-dialect graph JSON files (the engine replay corpus "graph" form) to
 // flatbuffer Graph binaries, through the same hipdnn_flatbuffers_sdk::json::to the replay test
 // uses. Usage: graph_json_to_fb <out dir> <in.json>...
 #include <filesystem>

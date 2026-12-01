@@ -52,7 +52,6 @@ import sys
 from pathlib import Path
 
 _HKP = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 for _sub in ("rocke/platform/python", "rocke/library"):
     _p = str(_HKP / _sub)
     while _p in sys.path:

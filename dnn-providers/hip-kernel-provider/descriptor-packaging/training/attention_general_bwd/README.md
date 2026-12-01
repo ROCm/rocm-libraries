@@ -54,7 +54,7 @@ content depends on the engine and plugin build that filtered them.
 ### Tool revisions
 
 - `uhd_gen`, `hipdnn_bench`, `hipdnn_corpus_gen`, `hipdnn_uhd_features` and the hipDNN backend:
-  rocm-libraries `00cec915b4f` (the AICK-3060 PR head this work branched from). Nothing under
+  rocm-libraries `00cec915b4f` (the commit this work branched from). Nothing under
   `projects/hipdnn` other than `tools/IngestorGenerator` changed on the branch up to the
   training runs, so the branch commits the sweeps and training ran at use the same tools.
   `sdpa_bwd.opmeta.json` sha256 `6c1118324dbfcb493e794da3a6ffde78efc766ed0a140b7ebd6093c89bd9b2f2`.

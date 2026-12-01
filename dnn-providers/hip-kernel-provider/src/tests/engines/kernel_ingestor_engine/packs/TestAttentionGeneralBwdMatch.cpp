@@ -595,6 +595,9 @@ TEST(TestAttentionGeneralBwdMatch, KernelMatchPinsTheClassAndTheExactPrepKernel)
     }
 }
 
+namespace
+{
+
 // The value a field takes in another kernel of the same engine: a spelling swapped for its
 // counterpart, an int moved by one, a bool flipped.
 hipdnn_plugin_sdk::ingestor::MetadataValue
@@ -624,6 +627,8 @@ hipdnn_plugin_sdk::ingestor::MetadataValue
     }
     return text == pair->second.first ? pair->second.second : pair->second.first;
 }
+
+} // namespace
 
 TEST(TestAttentionGeneralBwdMatch, KernelMatchPinsExactlyTheGeneratedPinnedFields)
 {

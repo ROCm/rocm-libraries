@@ -35,6 +35,11 @@ import subprocess
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[6]
+_HKP = REPO / "dnn-providers/hip-kernel-provider"
+sys.path[:0] = [str(_HKP / "rocke/platform/python"), str(_HKP / "rocke/library")]
+os.environ.setdefault("ROCKE_BACKEND", "python")
+from dispatch.attention_bwd import hipdnn as H  # noqa: E402
+
 TOOLS = REPO / "projects/hipdnn/tools"
 DESCRIPTORS = (
     REPO
@@ -54,13 +59,7 @@ FEATURES = [
     f"{N}.q.data_type",
     f"{N}.causal_mask",
     f"{N}.causal_mask_bottom_right",
-    "kernel.main_block_n",
-    "kernel.tuning_key_id",
-    "kernel.head_pack_on",
-    "kernel.lb_mirror_on",
-    "kernel.lb_interleave_on",
-    "kernel.worklist_on",
-    "kernel.static_scale_id",
+    *(f"kernel.{knob}" for knob in H.MAIN_KNOBS),
 ]
 
 

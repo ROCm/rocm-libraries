@@ -611,6 +611,10 @@ def _import_tool(module):
         return importlib.import_module(module)
     finally:
         sys.path.remove(str(TOOLS))
+        assert str(TOOLS) not in sys.path, (
+            f"{module} left tools/ on sys.path: spawned pack workers would import "
+            "tools/hkp_pack.py as the hkp_pack package"
+        )
 
 
 def test_the_pinned_class_and_knobs_have_one_source(knob_sources, rocke_sources):
