@@ -84,6 +84,11 @@ struct GraphSpec
     std::optional<data_objects::DataType> biasDtype;
     /// The bias shape; (1, C, 1, 1) unless set.
     std::optional<std::vector<int64_t>> biasDims;
+    /// The bias strides doubled: its channels two elements apart.
+    bool biasStrided = false;
+    bool biasVirtual = false;
+    /// A conv_fprop node in place of the conv_dgrad one.
+    bool forwardConv = false;
     bool biasFirst = false;
     data_objects::PointwiseMode mode = data_objects::PointwiseMode::ADD;
     /// The ADD reads dy instead of the conv_dgrad output.
@@ -167,7 +172,14 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
     const auto dxStrides = packedStrides(dxDims, spec.channelsLast);
     const auto wStrides = packedStrides(wDims, spec.channelsLast);
     const auto dyStrides = packedStrides(dyDims, spec.channelsLast);
-    const auto bStrides = packedStrides(bDims, spec.channelsLast);
+    auto bStrides = packedStrides(bDims, spec.channelsLast);
+    if(spec.biasStrided)
+    {
+        for(auto& stride : bStrides)
+        {
+            stride *= 2;
+        }
+    }
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
@@ -183,8 +195,14 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         &dxStrides,
         &dxDims,
         spec.dgradOutVirtual && !spec.dgradOnly));
-    tensors.push_back(data_objects::CreateTensorAttributesDirect(
-        builder, B_UID, nullptr, spec.biasDtype.value_or(spec.dtype), &bStrides, &bDims));
+    tensors.push_back(
+        data_objects::CreateTensorAttributesDirect(builder,
+                                                   B_UID,
+                                                   nullptr,
+                                                   spec.biasDtype.value_or(spec.dtype),
+                                                   &bStrides,
+                                                   &bDims,
+                                                   spec.biasVirtual));
     tensors.push_back(data_objects::CreateTensorAttributesDirect(
         builder, DX_UID, nullptr, spec.dtype, &dxStrides, &dxDims, spec.reluAfter));
     tensors.push_back(data_objects::CreateTensorAttributesDirect(
@@ -201,12 +219,34 @@ flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         &spec.stride,
         &spec.dilation,
         data_objects::ConvMode::CROSS_CORRELATION);
-    nodes.push_back(
-        data_objects::CreateNodeDirect(builder,
-                                       "conv_dgrad",
-                                       spec.computeType,
-                                       data_objects::NodeAttributes::ConvolutionBwdAttributes,
-                                       dgrad.Union()));
+    if(spec.forwardConv)
+    {
+        auto fprop = data_objects::CreateConvolutionFwdAttributesDirect(
+            builder,
+            DY_UID,
+            W_UID,
+            DGRAD_OUT_UID,
+            &spec.prePad,
+            &spec.postPad,
+            &spec.stride,
+            &spec.dilation,
+            data_objects::ConvMode::CROSS_CORRELATION);
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           "conv_fprop",
+                                           spec.computeType,
+                                           data_objects::NodeAttributes::ConvolutionFwdAttributes,
+                                           fprop.Union()));
+    }
+    else
+    {
+        nodes.push_back(
+            data_objects::CreateNodeDirect(builder,
+                                           "conv_dgrad",
+                                           spec.computeType,
+                                           data_objects::NodeAttributes::ConvolutionBwdAttributes,
+                                           dgrad.Union()));
+    }
     if(!spec.dgradOnly)
     {
         const int64_t dgradSide = spec.addReadsDy ? DY_UID : DGRAD_OUT_UID;
@@ -343,6 +383,18 @@ TEST(TestHipConvDgradBiasFma2dRdnaGraphMatcher, RefusesWhatItCannotServe)
     wrongBiasDtype.dtype = data_objects::DataType::HALF;
     wrongBiasDtype.biasDtype = data_objects::DataType::FLOAT;
     EXPECT_FALSE(matches(wrongBiasDtype)) << "a bias of another dtype";
+
+    GraphSpec stridedBias;
+    stridedBias.biasStrided = true;
+    EXPECT_FALSE(matches(stridedBias)) << "a bias whose channels are not contiguous";
+
+    GraphSpec virtualBias;
+    virtualBias.biasVirtual = true;
+    EXPECT_FALSE(matches(virtualBias)) << "a virtual bias";
+
+    GraphSpec forward;
+    forward.forwardConv = true;
+    EXPECT_FALSE(matches(forward)) << "conv_fprop -> ADD(bias)";
 
     GraphSpec otherDgradOutDtype;
     otherDgradOutDtype.dtype = data_objects::DataType::HALF;
