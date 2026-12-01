@@ -18,6 +18,9 @@ ROUNDS interleaved rounds (order reversed every other round), each arm 1 s idle,
 example's sustained mode (-warmup/-repeat launches, one event pair). Correctness is checked
 afterwards, for the --verify-top best arms only (verify-sparse and verify-rand at K = 8192).
 
+A config with "example": "53" drives the plain FP8 example (53) instead: its source, target and
+CK_EX53_* defines, verify-int and verify-rand, no -c_dtype, and no scale bytes in the TB/s.
+
     python3 sweep.py --build-dir <build> --config sweep_mx.json --gpu 0 --out <dir> [--jobs 8]
                      [--runner "gpu-guard run --"] [--verify-top 3] [--no-build]
 
@@ -46,9 +49,10 @@ from pathlib import Path
 
 SRC = "gemm_comp_tdm_v3_mx_fp8_bench.cpp"
 TARGET = "tile_example_gemm_comp_tdm_v3_mx_fp8_bench"
+MX = True  # False for example 53 (plain FP8), set from the config
 # Experiment defines owned by the variants: stripped from the base compile command first, so
 # a build tree configured with its own CK_EX55_* flags does not redefine them.
-OWNED = re.compile(r"^-D(CK_EX55_|CK_TILE_GFX125_|CK_TILE_EXP_)")
+OWNED = re.compile(r"^-D(CK_EX55_|CK_EX53_|CK_TILE_GFX125_|CK_TILE_EXP_)")
 LLVM = os.environ.get("ROCM_LLVM", "/opt/rocm/llvm/bin")
 
 
@@ -188,8 +192,9 @@ def arm_args(arm, shape, cfg):
     a = [f"-m={m}", f"-n={n}", f"-k={k}", f"-tile={arm.get('tile', '256x256x256')}",
          f"-epilogue={arm.get('epilogue', 'tdm')}", f"-k_batch={arm.get('k_batch', 1)}",
          f"-warps={arm.get('warps', '2x2')}",
-         f"-cluster={arm.get('cluster', '1x1')}", f"-place={arm.get('place', 'default')}",
-         f"-c_dtype={arm.get('c_dtype', cfg.get('c_dtype', 'bf16'))}"]
+         f"-cluster={arm.get('cluster', '1x1')}", f"-place={arm.get('place', 'default')}"]
+    if MX:
+        a.append(f"-c_dtype={arm.get('c_dtype', cfg.get('c_dtype', 'bf16'))}")
     if "wt" in arm:
         a.append(f"-wt={arm['wt']}")
     return a
@@ -321,6 +326,9 @@ def main():
     o = ap.parse_args()
 
     cfg = json.loads(o.config.read_text())
+    global SRC, TARGET, MX
+    if str(cfg.get("example", "55")) == "53":
+        SRC, TARGET, MX = "gemm_comp_tdm_v3_fp8_bench.cpp", "tile_example_gemm_comp_tdm_v3_fp8_bench", False
     out = o.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     defaults = cfg.get("default_defines", [])
@@ -417,7 +425,7 @@ def main():
         # effective bandwidth over the minimum DRAM traffic: fp8 A and B once, their E8M0
         # scales (one byte per 32 K), C once (bf16 / fp16: 2 bytes)
         m_, n_, k_ = shape
-        nbytes = (m_ + n_) * k_ + (m_ + n_) * (k_ // 32) + m_ * n_ * 2
+        nbytes = (m_ + n_) * k_ + ((m_ + n_) * (k_ // 32) if MX else 0) + m_ * n_ * 2
         flops = 2.0 * m_ * n_ * k_
         for med, lo, hi, p in rows:
             n_ok = len([x for x in res.get((p["tag"], tuple(shape)), []) if x is not None])
@@ -431,7 +439,7 @@ def main():
         log("\n== verify (K = 8192) of the best arms")
         for shape, p in best:
             vshape = [shape[0], shape[1], min(shape[2], 8192)]
-            for mode in ("verify-sparse", "verify-rand"):
+            for mode in (("verify-sparse", "verify-rand") if MX else ("verify-int", "verify-rand")):
                 rc, txt = run([str(p["exe"])] + arm_args(p["arm"], vshape, cfg) + [f"-mode={mode}"],
                               env, o.runner)
                 m = re.search(r'"bad":(\d+).*?"result":"([A-Z]+)"', txt)

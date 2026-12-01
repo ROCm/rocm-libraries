@@ -1,0 +1,62 @@
+{
+  "_comment": "Plain FP8 (example 53) at 4096x4096x65536 on B0: CK's current comp_tdm_v3 loop (cur) against the read-ahead K loop ported from the MX work (example 55): halves form with A split and the last reads 8 WMMAs into the second half (ra_l8pf6), and the block B read order (g1) with L2 prefetch 6 / 4 ahead; cluster barriers with the early signal; 256x256x256, 2x2 waves, warp tile 16, clusters 4x4 and 1x1.",
+  "example": "53",
+  "default_defines": [
+    "-DCK_EX53_FOCUS",
+    "-DCK_TILE_GFX125_FP8_K1PERLANE=16",
+    "-DCK_EX53_A_ROW_PREFETCH=1"
+  ],
+  "variants": [
+    {
+      "name": "cur",
+      "defines": []
+    },
+    {
+      "name": "ra_l8pf6",
+      "defines": [
+        "-DCK_EX53_RA=1",
+        "-DCK_EX53_RA_CB=2",
+        "-DCK_EX53_RA_BLOCKB=0",
+        "-DCK_EX53_RA_SPLITA=1",
+        "-DCK_EX53_RA_LATEAT=8",
+        "-DCK_EX53_RA_GL2=6"
+      ]
+    },
+    {
+      "name": "ra_g1pf6",
+      "defines": [
+        "-DCK_EX53_RA=1",
+        "-DCK_EX53_RA_CB=2",
+        "-DCK_EX53_RA_GL2=6"
+      ]
+    },
+    {
+      "name": "ra_g1pf4",
+      "defines": [
+        "-DCK_EX53_RA=1",
+        "-DCK_EX53_RA_CB=2",
+        "-DCK_EX53_RA_GL2=4"
+      ]
+    }
+  ],
+  "arms": [
+    {
+      "wt": 16,
+      "cluster": "4x4"
+    },
+    {
+      "wt": 16,
+      "cluster": "1x1"
+    }
+  ],
+  "shapes": [
+    [
+      4096,
+      4096,
+      65536
+    ]
+  ],
+  "rounds": 5,
+  "warmup": 50,
+  "repeat": 100
+}

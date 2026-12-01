@@ -82,7 +82,7 @@ using ALayout     = ck_tile::tensor_layout::gemm::RowMajor;
 using BLayout     = ck_tile::tensor_layout::gemm::ColumnMajor;
 using CLayout     = ck_tile::tensor_layout::gemm::RowMajor;
 
-#if defined(CK_EX53_TDM_MASK_MODE) || defined(CK_EX53_A_ROW_PREFETCH)
+#if defined(CK_EX53_TDM_MASK_MODE) || defined(CK_EX53_A_ROW_PREFETCH) || defined(CK_EX53_RA)
 // EXPERIMENT: -DCK_EX53_A_ROW_PREFETCH=1 sets kStreamARowPrefetch. -DCK_EX53_TDM_MASK_MODE=N
 // overrides the TDM multicast masks of a cluster launch. 1: a mask that names only the issuing
 // workgroup becomes 0 (plain load); 2: every mask is 0 (cluster launch and placement kept, nothing
@@ -103,6 +103,32 @@ struct Ex53Policy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
 #endif
 #if defined(CK_EX53_REFILL_ROW)
     [[maybe_unused]] static constexpr ck_tile::index_t kRefillAfterRow = CK_EX53_REFILL_ROW;
+#endif
+#if defined(CK_EX53_RA)
+    // EXPERIMENT: -DCK_EX53_RA=1 sets kReadAhead (the read-ahead K loop, as in example 55);
+    // -DCK_EX53_RA_SPLITA, _RA_SPLIT, _RA_CB (1: cluster barriers, 2: with the early signal),
+    // _RA_GL2=D (L2 prefetch D K tiles ahead), _RA_LATEAT, _RA_BLOCKB set the matching
+    // kReadAhead* policy flags.
+    [[maybe_unused]] static constexpr bool kReadAhead = CK_EX53_RA != 0;
+#endif
+#if defined(CK_EX53_RA_SPLITA)
+    [[maybe_unused]] static constexpr bool kReadAheadSplitA = CK_EX53_RA_SPLITA != 0;
+#endif
+#if defined(CK_EX53_RA_SPLIT)
+    [[maybe_unused]] static constexpr bool kReadAheadSplitLoad = CK_EX53_RA_SPLIT != 0;
+#endif
+#if defined(CK_EX53_RA_CB)
+    [[maybe_unused]] static constexpr bool kReadAheadCluster      = CK_EX53_RA_CB != 0;
+    [[maybe_unused]] static constexpr bool kReadAheadClusterEarly = CK_EX53_RA_CB == 2;
+#endif
+#if defined(CK_EX53_RA_GL2)
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadGl2Dist = CK_EX53_RA_GL2;
+#endif
+#if defined(CK_EX53_RA_LATEAT)
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadLateAt = CK_EX53_RA_LATEAT;
+#endif
+#if defined(CK_EX53_RA_BLOCKB)
+    [[maybe_unused]] static constexpr bool kReadAheadBlockB = CK_EX53_RA_BLOCKB != 0;
 #endif
     template <ck_tile::MultiCastDirection Direction, typename Problem>
     CK_TILE_DEVICE static uint16_t GetTDMWorkgroupMask(dim3 block_id_in_cluster)
@@ -877,6 +903,13 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
         if(arg.get_str("tile") == "256x256x256" && arg.get_str("warps") == "2x2" &&
            arg.get_str("wt") == "16" && cluster == "1x1" && arg.get_str("place") == "default")
             return run<Instance<256, 256, 256, 2, 2, 16, 16, 128, TdmEpi>>(arg, name);
+        // 2x2 and 4x4 clusters (the read-ahead loop's bests in example 55 use 4x4)
+        if(arg.get_str("tile") == "256x256x256" && arg.get_str("warps") == "2x2" &&
+           arg.get_str("wt") == "16" && arg.get_str("place") == "default" &&
+           (cluster == "2x2" || cluster == "4x4"))
+            return cluster == "4x4"
+                       ? run<Instance<256, 256, 256, 2, 2, 16, 16, 128, TdmEpi, 4, 4>>(arg, name)
+                       : run<Instance<256, 256, 256, 2, 2, 16, 16, 128, TdmEpi, 2, 2>>(arg, name);
         if(arg.get_str("tile") == "256x256x256" && arg.get_str("warps") == "2x2" &&
            arg.get_str("wt") == "16" && arg.get_str("place") == "8x4" &&
            (cluster == "2x1" || cluster == "4x1"))
@@ -887,7 +920,7 @@ int dispatch_tile(const ck_tile::ArgParser& arg, const std::string& name)
                                                                                              name);
     }
     std::printf("CK_EX53_FOCUS build: only -tile=256x256x256 -warps=2x2 -wt=16 -cluster=2x1|4x1 "
-                "-place=8x4 (or -cluster=1x1) -epilogue=tdm\n");
+                "-place=8x4 (or -cluster=1x1|2x2|4x4) -epilogue=tdm\n");
     return 2;
 #else
     const std::string tile    = arg.get_str("tile");
