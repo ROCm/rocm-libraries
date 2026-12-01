@@ -28,8 +28,8 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:ResampleBwd", &registerHipMlopsResampleBwdSymbols, nullptr},
         {"hipkernel:LayernormFwd", &registerHipMlopsLayernormFwdSymbols, nullptr},
         {"hipkernel:LayernormBwd", &registerHipMlopsLayernormBwdSymbols, nullptr},
-        {"hipkernel:RmsNormFwd", &registerHipMlopsRmsNormFwdSymbols, nullptr},
-        {"hipkernel:RmsNormBwd", &registerHipMlopsRmsNormBwdSymbols, nullptr},
+        {RMS_NORM_FWD_ENGINE_NAME, &registerHipMlopsRmsNormFwdSymbols, nullptr},
+        {RMS_NORM_BWD_ENGINE_NAME, &registerHipMlopsRmsNormBwdSymbols, nullptr},
         {"hipkernel:BatchnormInference", &registerHipMlopsBatchnormInferenceSymbols, nullptr},
         {"hipkernel:BatchnormTraining", &registerHipMlopsBatchnormTrainingSymbols, nullptr},
         {"hipkernel:BatchnormBackward", &registerHipMlopsBatchnormBackwardSymbols, nullptr},
@@ -37,7 +37,7 @@ const std::vector<IngestorPack>& ingestorPacks()
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
         {"hipkernel:FlydslRmsNorm", &registerFlydslRmsNormSymbols, &resetFlydslRmsNormModuleCache},
-        {"hipkernel:flydsl_rmsnorm_bwd",
+        {FLYDSL_RMSNORM_BWD_ENGINE_NAME,
          &registerFlydslRmsNormBwdSymbols,
          &resetFlydslRmsNormBwdModuleCache},
         {"hipkernel:FlydslSdpaRdna",
