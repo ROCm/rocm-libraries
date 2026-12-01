@@ -16,7 +16,7 @@ engine:
   # Trained sort_kernel_catalog models (tflops, time) for gfx950, beside the native
   # default, and the catalog they were trained on; retrain when it changes
   # (tests/test_trained_rankers.py, README "Shipping a trained model"). The engine
-  # predictor (L1, `predict_engine`, da215992) estimates the engine under their pick, and
+  # predictor (L1, `predict_engine`, 6c1a2295) estimates the engine under their pick, and
   # its selector revision digests them and the code identity of the pack-time rocKE kernels:
   # retrain it (`uhd_gen generate --role predict_engine`, then `uhd_gen promote --role
   # predict_engine`; uhd_gen README "Regenerating a shipped model") whenever they, the catalog
@@ -29,7 +29,7 @@ engine:
       - d83da43e-f23a-4216-ba8a-8c047880a8f2
     predict_engine:
       gfx950:
-      - da215992-9d94-4cdc-aa8d-fca47a9e1f63
+      - 6c1a2295-a8d9-4a15-813c-493de7e4e9aa
   trained_catalog_sha256:
     gfx950: 4fabc35df9a992176a08839d0176e2dc16183cd63854bc545d4f78ac8fa2a1bd
 kmd_fields:

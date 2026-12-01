@@ -43,11 +43,11 @@ engine:
   heuristics:
     predict_engine:
       gfx1100:
-      - eaf6ff4c-d2cb-4b29-80c2-d612e7b3580b
+      - 987fb834-fd41-4792-acbd-76c561aaba29
       gfx1101:
-      - 593153fb-9d58-418a-9cf4-edb015e4203f
+      - 035a1117-66d6-4028-b9b6-7fdd84ecaf99
       gfx1201:
-      - b86745fd-82e6-4d71-bbde-375bd0b0e511
+      - 33621d41-f236-4774-9df3-0b9c0f41cd22
 
 kmd_fields:
 - name: dtype

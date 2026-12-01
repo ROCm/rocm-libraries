@@ -114,7 +114,7 @@ TFLOPS scores it reports for them, are extrapolated. Retrain it when the catalog
 matches the fingerprint the configs record.
 
 The UED also binds `predict_engine` for gfx942: the trained `tflops` model
-`e5d1835f-899e-483b-933c-3dce45e4e327`, under
+`6dc43ea0-e7f7-4485-8f63-f38786a9044e`, under
 `heuristics/a74a5afb-30c0-41c2-8006-501d2961f808/predict_engine/gfx942/tflops/`
 (`heuristic.uhd.json` in git, `model.bin` in DVC, `model.bin.dvc`). It estimates the engine's
 TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine with
