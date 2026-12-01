@@ -17,12 +17,16 @@
 // makeImages returns hold 5620 MiB of host memory. The test skips on the same device
 // and driver conditions.
 
+#include "mxDataGen.hpp"
+
 #include <gtest/gtest.h>
+
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
 
-#include "mxDataGen.hpp"
 #include "mx_tile128x4.hpp"
 
 #include <Tensile/hip/HipHardware.hpp>
@@ -772,3 +776,5 @@ TEST(NearDieTransform_pre_checkin, GemmReadsTheTransformOutput)
               hipSuccess);
     checkSample("f6_r", "near-die, transformed", images.refA, images.refB, result);
 }
+
+#endif
