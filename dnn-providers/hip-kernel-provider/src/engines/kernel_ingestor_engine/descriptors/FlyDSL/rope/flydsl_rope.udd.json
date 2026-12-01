@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "697ee19c-2cf4-4c2f-ba04-f35dff5728bc",
+  "name": "flydsl rope dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_rope.dispatch"
+}

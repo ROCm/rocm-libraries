@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "id": "747f03ac-f9ce-4969-8d58-9698f474c25e",
+  "name": "hipkernel:flydsl_rope",
+  "sdk_version": "1.2.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_rope.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "b7283782-5c9e-4f7c-88fc-77ea76bd34aa"
+  },
+  "predict_engine": {
+    "default": "c9577dcb-8ba0-4f5f-bf2b-56437c29269d"
+  },
+  "metadata": "d3cf8db2-74d3-452b-8db0-54dcb8be539e",
+  "knobs": [
+    "block_threads"
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "b7283782-5c9e-4f7c-88fc-77ea76bd34aa",
+  "name": "flydsl rope selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_rope.score"
+  }
+}

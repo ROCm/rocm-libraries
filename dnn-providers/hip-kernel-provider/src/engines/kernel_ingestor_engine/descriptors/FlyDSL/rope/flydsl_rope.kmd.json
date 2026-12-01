@@ -1,0 +1,28 @@
+{
+  "version": "1.0",
+  "id": "d3cf8db2-74d3-452b-8db0-54dcb8be539e",
+  "name": "flydsl rope variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "N",
+      "type": "int"
+    },
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    },
+    {
+      "name": "scale_f32",
+      "type": "int"
+    },
+    {
+      "name": "store_rstd",
+      "type": "int"
+    }
+  ]
+}
