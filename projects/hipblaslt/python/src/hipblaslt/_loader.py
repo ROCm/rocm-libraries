@@ -29,6 +29,7 @@ __all__ = [
     "check_companions",
     "check_hip_runtime_before_load",
     "check_override_can_take_effect",
+    "check_runtime_matches_core",
     "check_single_hip_runtime",
     "check_single_hipblaslt",
     "check_soname",
@@ -40,6 +41,7 @@ __all__ = [
     "hip_runtime_to_preload",
     "HipblasLtLoadError",
     "HipblasLtLoadWarning",
+    "is_build_library",
     "loaded_hip_runtimes",
     "loaded_hipblaslt",
     "LoadInfo",
@@ -222,17 +224,31 @@ def compatible_already_loaded(
     )
 
 
+def is_build_library(chosen: Candidate, build_library: str, platform: str) -> bool:
+    """True if the chosen file is the build-time library, however it was found (the override
+    can name it too)."""
+    if chosen.source == "build":
+        return True
+    return bool(build_library) and _same_file(chosen.path, build_library, platform)
+
+
 def hip_runtime_to_preload(
-    chosen: Candidate, build_hip_runtime: str, loaded: Iterable[str], platform: str
+    chosen: Candidate,
+    build_hip_runtime: str,
+    loaded: Iterable[str],
+    platform: str,
+    build_library: str = "",
 ) -> str | None:
-    """The build-time HIP runtime to load before a build-time libhipblaslt, or None.
+    """The build-time HIP runtime to load before the build-time libhipblaslt, or None.
 
     A hipBLASLt installed on its own (invoke build) can sit outside the ROCm whose HIP runtime
     it needs, with nothing on the search path pointing there.
     """
-    if platform == "win32" or chosen.source != "build" or not build_hip_runtime:
+    if platform == "win32" or not build_hip_runtime:
         return None
-    if any(_base(p, platform).startswith("libamdhip64.so") for p in loaded):
+    if not is_build_library(chosen, build_library, platform):
+        return None
+    if any(_is_hip_runtime(p, platform) for p in loaded):
         return None
     return build_hip_runtime
 
@@ -243,11 +259,13 @@ def dependencies_to_preload(
     isfile: Callable[[str], bool],
     loaded: Iterable[str],
     platform: str,
+    soname_of: Callable[[str], str] | None = None,
 ) -> list[str]:
     """The libraries in `path`'s own directory that it needs, dependencies before dependents.
 
-    `needed_of` gives a library's NEEDED names. A dependency the process already has under its
-    name is left alone: loading a second copy by full path would put two in the process.
+    `needed_of` gives a library's NEEDED names. A dependency the process already has under that
+    name, by SONAME when `soname_of` can read it, is left alone: loading a second copy by full
+    path would put two in the process.
     """
     pm = _pathmod(platform)
     home = pm.dirname(path)
@@ -262,7 +280,7 @@ def dependencies_to_preload(
             seen.add(name)
             dep = pm.join(home, name)
             if not isfile(dep) or any(
-                matches_lib_name(p, name, platform) for p in loaded
+                _has_name(p, name, platform, soname_of) for p in loaded
             ):
                 continue
             visit(dep)
@@ -322,9 +340,24 @@ def check_hip_runtime_before_load(
     ]
     if others:
         raise HipblasLtLoadError(
-            f"This process already has the HIP runtime {others[0]}, but hipBLASLt needs "
-            f"{wanted[0]}, and the two can't share a process. Import hipblaslt before the code "
+            f"This process already has the HIP runtime {others[0]}, but importing hipblaslt "
+            f"needs {wanted[0]}, and the two can't share a process. Import hipblaslt before the code "
             "that loaded it, or make sure one ROCm comes first on the search path."
+        )
+
+
+def check_runtime_matches_core(
+    path: str, needed: Sequence[str], core_needed: Sequence[str], platform: str
+) -> None:
+    """Raise, before anything is loaded, if the chosen library needs another HIP runtime than
+    _core does: importing _core would then load a second one."""
+    ours = [n for n in core_needed if _is_hip_runtime(n, platform)]
+    theirs = [n for n in needed if _is_hip_runtime(n, platform)]
+    if ours and theirs and ours[0] != theirs[0]:
+        raise HipblasLtLoadError(
+            f"{path} needs the HIP runtime {theirs[0]}, but these bindings were built against "
+            f"{ours[0]}, and the two can't share a process. Point {LIBRARY_ENV} at a hipBLASLt "
+            "built for the same ROCm, or rebuild the bindings against that one."
         )
 
 
@@ -646,6 +679,18 @@ def _rocm_sdk_find(name: str) -> list[str]:
         return []
 
 
+def _core_needed() -> list[str]:
+    """_core's NEEDED names, read from the extension file without importing it."""
+    import importlib.machinery
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+        dynamic = elf_dynamic(os.path.join(here, "_core" + suffix))
+        if dynamic:
+            return dynamic.needed
+    return []
+
+
 def _soname_of(path: str) -> str:
     dynamic = elf_dynamic(path) if sys.platform != "win32" else None
     return dynamic.soname if dynamic else ""
@@ -691,11 +736,14 @@ def load(
         if msg:
             warnings.warn(msg, HipblasLtLoadWarning, stacklevel=4)
 
+    # The HIP runtime _core itself loads must be the only one, whichever hipBLASLt is used.
+    core_needed = _core_needed() if platform != "win32" else []
     if override:
         check_override_can_take_effect(override, before, platform)
     else:
         already = compatible_already_loaded(before, platform, lib_name, _soname_of)
         if already:
+            check_hip_runtime_before_load(core_needed, before, platform, _soname_of)
             # Torch (or something else) got here first. _core binds to that copy by name, and
             # preloading another one would put two hipBLASLt builds in the process.
             warn_if_not_the_build(already, "already loaded")
@@ -709,9 +757,11 @@ def load(
     )
     if platform != "win32":
         dynamic = elf_dynamic(chosen.path)
+        needed = dynamic.needed if dynamic else []
         check_soname(chosen.path, dynamic.soname if dynamic else "", lib_name)
+        check_runtime_matches_core(chosen.path, needed, core_needed, platform)
         check_hip_runtime_before_load(
-            dynamic.needed if dynamic else [], before, platform, _soname_of
+            core_needed or needed, before, platform, _soname_of
         )
     # Companions already loaded from another build would make the preload fail with an
     # "undefined symbol" error, or, between ABI-compatible builds, load and mix silently.
@@ -727,7 +777,9 @@ def load(
             os.add_dll_directory(d)
         _preload(chosen.path, environ)
     else:
-        runtime = hip_runtime_to_preload(chosen, build_hip_runtime, before, platform)
+        runtime = hip_runtime_to_preload(
+            chosen, build_hip_runtime, before, platform, build_library
+        )
         first = [runtime] if runtime and os.path.isfile(runtime) else []
         if environ.get("LD_LIBRARY_PATH") and dynamic and not dynamic.rpath_governs:
             # LD_LIBRARY_PATH is searched before DT_RUNPATH, so another ROCm there would supply
@@ -738,6 +790,7 @@ def load(
                 os.path.isfile,
                 before + first,
                 platform,
+                _soname_of,
             )
         for lib in first + [chosen.path]:
             _preload(lib, environ)
@@ -753,9 +806,8 @@ def load(
     else:
         _log.info("hipBLASLt loaded from %s (%s)", chosen.path, chosen.source)
         warn_if_not_the_build(chosen.path, chosen.source)
-        msg = build_runtime_warning(
-            runtimes, chosen.source, build_hip_runtime, platform
-        )
+        source = "build" if is_build_library(chosen, build_library, platform) else ""
+        msg = build_runtime_warning(runtimes, source, build_hip_runtime, platform)
         if msg:
             warnings.warn(msg, HipblasLtLoadWarning, stacklevel=3)
     return LoadInfo(chosen.path, chosen.source, preloaded=True)

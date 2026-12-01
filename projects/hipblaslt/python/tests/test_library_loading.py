@@ -145,6 +145,66 @@ def _run_child(code: str, **env_overrides: str) -> str:
     return out.stdout.strip()
 
 
+def _hipblaslt_needing_runtime_6(dest_dir) -> str:
+    """A copy of hipBLASLt that needs libamdhip64.so.6, with a .so.6 runtime copy beside it."""
+    from hipblaslt import _loader
+
+    runtime = _loader.loaded_hip_runtimes(_loader.loaded_libraries(), sys.platform)[0]
+    copy, _, wrong = _copy_with_soname(runtime, dest_dir, b"6")
+    os.rename(copy, dest_dir / wrong)
+    data = open(hipblaslt.library.path, "rb").read()
+    needed = _loader.elf_dynamic(runtime).soname.encode()
+    assert needed.endswith(b".so.7") and data.count(needed + b"\0") == 1
+    fake = dest_dir / os.path.basename(hipblaslt.library.path)
+    fake.write_bytes(data.replace(needed + b"\0", needed[:-1] + b"6\0"))
+    return str(fake)
+
+
+def test_an_override_needing_another_hip_runtime_than_core_is_refused(tmp_path):
+    fake = _hipblaslt_needing_runtime_6(tmp_path)
+    out = _run_child(
+        """
+        import os, warnings
+        warnings.simplefilter("ignore")
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "libamdhip64.so.6" in str(e), e
+        assert not any("libamdhip64" in l for l in open("/proc/self/maps"))
+        del os.environ["HIPBLASLT_PY_LIBRARY"]
+        import hipblaslt
+        print("recovered")
+        """,
+        HIPBLASLT_PY_LIBRARY=fake,
+        LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
+    )
+    assert out.endswith("recovered")
+
+
+def test_a_preloaded_hipblaslt_on_another_runtime_maps_nothing_more(tmp_path):
+    fake = _hipblaslt_needing_runtime_6(tmp_path)
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        maps = lambda: {{l.split()[-1] for l in open("/proc/self/maps") if "/" in l}}
+        ctypes.CDLL("{fake}", mode=ctypes.RTLD_GLOBAL)
+        before = maps()
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "libamdhip64.so.6" in str(e), e
+        new = {{p for p in maps() - before if "libamdhip64" in p or "libhipblaslt" in p}}
+        assert not new, new
+        print("refused")
+        """,
+        LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
+    )
+    assert out.endswith("refused")
+
+
 def test_an_override_with_the_wrong_soname_is_refused_before_loading(tmp_path):
     # Its file name says libhipblaslt.so.N; its SONAME doesn't. Refused before it's mapped, so
     # the process can recover.

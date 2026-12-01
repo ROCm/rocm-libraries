@@ -320,6 +320,20 @@ def test_dependencies_come_from_hipblaslts_directory_before_their_dependents():
                 assert order.index(dep) < order.index(lib), (dep, lib)
 
 
+def test_a_loaded_dependency_is_recognized_by_its_soname():
+    # A copy of the .so.7 runtime named libamdhip64.so.6 is still the .so.7 runtime.
+    loaded = ["/x/libamdhip64.so.6"]
+    order = L.dependencies_to_preload(
+        "/r/lib/libhipblaslt.so.1",
+        lambda p: _NEEDED.get(p, []),
+        _NEEDED.__contains__,
+        loaded,
+        "linux",
+        {"/x/libamdhip64.so.6": "libamdhip64.so.7"}.get,
+    )
+    assert "/r/lib/libamdhip64.so.7" not in order
+
+
 def test_an_already_loaded_dependency_isnt_loaded_again():
     order = _plan(loaded=["/opt/rocm/lib/libamdhip64.so.7.2.0"])
     assert "/r/lib/libamdhip64.so.7" not in order
@@ -389,6 +403,24 @@ def test_another_hip_runtime_is_refused_before_loading():
     )
     L.check_hip_runtime_before_load(needed, [], "linux", sonames.get)
     L.check_hip_runtime_before_load(["libc.so.6"], list(sonames), "linux", sonames.get)
+
+
+def test_a_hipblaslt_needing_another_runtime_than_core_is_refused():
+    core = ["libhipblaslt.so.1", "libamdhip64.so.7"]
+    with pytest.raises(
+        L.HipblasLtLoadError, match="needs the HIP runtime libamdhip64.so.6"
+    ):
+        L.check_runtime_matches_core(
+            "/f/libhipblaslt.so.1", ["libamdhip64.so.6"], core, "linux"
+        )
+    L.check_runtime_matches_core(
+        "/r/libhipblaslt.so.1", ["libamdhip64.so.7"], core, "linux"
+    )
+    # Unknown on either side: nothing to compare.
+    L.check_runtime_matches_core("/r/libhipblaslt.so.1", [], core, "linux")
+    L.check_runtime_matches_core(
+        "/r/libhipblaslt.so.1", ["libamdhip64.so.6"], [], "linux"
+    )
 
 
 def test_two_hip_runtimes_raise():
@@ -463,6 +495,18 @@ def test_a_build_time_library_gets_its_hip_runtime_first():
     build = L.Candidate("/install/lib/libhipblaslt.so.1", "build")
     runtime = "/custom/rocm/lib/libamdhip64.so.7"
     assert L.hip_runtime_to_preload(build, runtime, [], "linux") == runtime
+
+
+def test_the_build_time_library_named_by_the_override_gets_its_runtime_too():
+    # The same file, chosen through HIPBLASLT_PY_LIBRARY instead of the build-time fallback.
+    lib = "/install/lib/libhipblaslt.so.1"
+    runtime = "/custom/rocm/lib/libamdhip64.so.7"
+    chosen = L.Candidate(lib, L.LIBRARY_ENV)
+    assert L.is_build_library(chosen, lib, "linux")
+    assert L.hip_runtime_to_preload(chosen, runtime, [], "linux", lib) == runtime
+    other = L.Candidate("/elsewhere/libhipblaslt.so.1", L.LIBRARY_ENV)
+    assert not L.is_build_library(other, lib, "linux")
+    assert L.hip_runtime_to_preload(other, runtime, [], "linux", lib) is None
 
 
 @pytest.mark.parametrize(
