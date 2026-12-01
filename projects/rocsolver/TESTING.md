@@ -1,9 +1,4 @@
-# rocSOLVER Testing Strategy
-
-Status: Draft\
-Owning team: `@ROCm/solvers-reviewers` (see [Owners and Review Cadence](#owners-and-review-cadence))\
-Technical POC: *TBD*\
-Last Updated: November 30, 2026
+# rocSOLVER Testing
 
 This document describes how rocSOLVER is tested today, which signals gate a
 merge, and how to run each part of the suite yourself. It follows the ROCm-wide
@@ -40,8 +35,8 @@ tests instantiate each path explicitly rather than relying on a default.
 
 Dependencies: HIP, rocBLAS and rocPRIM are required; rocSPARSE is optional
 (`BUILD_WITH_SPARSE`) and enables the sparse re-factorization routines. The
-clients additionally need a host LAPACK (reference LAPACK or OpenBLAS) and
-googletest. CI infrastructure: `shared/ctest` and TheRock in the monorepo, and
+clients additionally need a host LAPACK (reference LAPACK or OpenBLAS),
+googletest, fmt and a Fortran compiler. CI infrastructure: `shared/ctest` and TheRock in the monorepo, and
 Math CI, which consumes the Jenkins pipelines under `.jenkins/`.
 
 ## Development Workflow
@@ -50,6 +45,8 @@ What a developer typically does between a change and merge:
 
 **1. Build** with clients enabled: `./install.sh -c` (add `-d` to build the
 dependencies first). Binaries land under `build/release/clients/staging/`.
+Build types, dependencies, GPU targets and the flags that change what the
+tests exercise are under [Building the clients](#building-the-clients).
 
 **2. Run the tests matched to the change.**
 
@@ -77,12 +74,88 @@ do not cover rocSOLVER paths.
 The rest of this document has two layers: **testing mechanics** -- how the
 clients, test patterns, categories and runners are wired -- and **testing
 strategy** -- what is validated, what gates a merge, and what a contributor is
-expected to add. Known pitfalls (LAPACK discovery, sparse checkouts, startup
-cost) are collected at the end under [Troubleshooting](#troubleshooting).
+expected to add.
 
 ## Testing mechanics
 
 How the rocSOLVER test clients are built and executed.
+
+### Building the clients
+
+`install.sh` is the Linux entry point and drives CMake; `rmake.py` is the
+Windows equivalent. These notes cover what differs from a plain CMake build.
+
+#### Enabling the test targets
+
+Nothing test-related is built by default: `BUILD_TESTING` is `OFF`,
+`BUILD_CLIENTS_TESTS` inherits it, and `BUILD_CLIENTS_EXTRA_TESTS` depends on
+it. `./install.sh -c` turns all of them on, together with
+`BUILD_CLIENTS_BENCHMARKS` and `BUILD_CLIENTS_SAMPLES`; `--clients-only` builds
+the clients against an already installed library. Flags that change what the
+tests exercise:
+
+| Flag | Effect |
+| --- | --- |
+| `--no-sparse` | No rocSPARSE. The `refact` tests then `GTEST_SKIP()`; a clean run means skipped coverage, not validated behaviour. |
+| `--address-sanitizer` | ASAN build; see [Sanitizer Coverage](#sanitizer-coverage). |
+| `--codecoverage` | llvm-cov instrumentation; refused in Release. See [Coverage](#coverage). |
+| `--cmake-arg` | Pass an argument to CMake, e.g. `-DWERROR=ON` as the Jenkins jobs do. |
+
+#### Build types and output directories
+
+| Flag | Build type | Directory |
+| --- | --- | --- |
+| (none) | Release | `build/release/` |
+| `-g` | Debug; `ARMOR_LEVEL` defaults to 1 | `build/debug/` |
+| `-k` | RelWithDebInfo | `build/release-debug/` |
+
+Clients are staged under `<build dir>/clients/staging/`; CTest runs from
+`<build dir>` itself.
+
+#### Dependencies, and finding LAPACK
+
+The library needs HIP, rocBLAS and rocPRIM, plus rocSPARSE unless built with
+`--no-sparse` (`BUILD_WITH_SPARSE=OFF`). The clients additionally need a host
+LAPACK, googletest, fmt and a Fortran compiler (`gfortran` by default).
+`./install.sh -d` downloads and builds reference LAPACK, fmt and googletest
+from source and installs them under `/usr/local`, elevating with `sudo` when
+not run as root.
+
+LAPACK is looked up in CMake config mode by default
+(`ROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=ON`), which needs a `LAPACKConfig.cmake`.
+Most distribution packages, Ubuntu's `liblapack-dev` included, do not ship one,
+so configure fails even though a usable LAPACK is installed. Either switch to
+module mode, which also finds an OpenBLAS-provided `liblapack.so`:
+
+```bash
+./install.sh -c --cmake-arg="-DROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=OFF"
+```
+
+or build reference LAPACK from source with `./install.sh -d -c`.
+
+#### GPU targets and build time
+
+Without `-a`, CMake builds for `gfx900`, `gfx906` and `gfx908` plus every
+optional target the compiler supports -- gfx90a, gfx942, gfx950 and the gfx10,
+gfx11 and gfx12 families -- which makes a full build slow. Restrict it to the
+hardware you have, e.g. `-a gfx950`. `-n` additionally skips the small-size
+optimized kernels, which cuts compile time further but is not representative
+for performance. With `--address-sanitizer` the default list switches to the
+`xnack+` targets (`gfx90a`, `gfx908`, `gfx942`, `gfx950`).
+
+#### Monorepo checkout and CTest tiers
+
+The tier entries are generated by `shared/ctest/TestCategories.cmake` in the
+monorepo, which also needs Python3. From a checkout of `projects/rocsolver/`
+alone the step is skipped silently: configure does not print
+`-- rocSOLVER: YAML-based test categorization`, `ctest -N` lists 3 tests
+instead of 9, and `ctest -L` matches nothing.
+
+```bash
+git sparse-checkout set projects/rocsolver shared
+# reconfigure from a clean CMakeCache.txt, then:
+ctest -N                 # expect 9 tests
+```
 
 ### Client executables
 
@@ -282,9 +355,11 @@ cd build/release/clients/staging
 ./rocsolver-test --help
 ```
 
-Filters are case-sensitive and routine names are upper case. Every invocation,
-including `--gtest_list_tests`, first queries the device and initializes
-rocBLAS; see [Troubleshooting](#troubleshooting) if that looks like a hang.
+Filters are case-sensitive and routine names are upper case.
+
+Note: every invocation, including `--gtest_list_tests`, queries the device and
+initializes rocBLAS before printing anything past the version banner. On a
+heavily loaded machine this can take minutes; it is not a hang.
 
 #### CTest (`shared/ctest`)
 
@@ -300,8 +375,8 @@ Run from the build root (or pass `--test-dir build/release`); from `staging`
 CTest finds no tests and reports no error. Anchor label patterns: `-L` is a
 regular expression, so a bare `quick` also selects `ffm-quick` and `full`
 selects `ffm-full`. The tier entries exist only when the monorepo's `shared/`
-is present -- see [Troubleshooting](#troubleshooting). After install the same
-selection works from `bin/rocsolver/`.
+is present -- see [Monorepo checkout and CTest tiers](#monorepo-checkout-and-ctest-tiers).
+After install the same selection works from `bin/rocsolver/`.
 
 #### `rtest.py`
 
@@ -339,23 +414,6 @@ Output is a two-row `Arguments:` / `Results:` table; `gpu_time_us` is a time in
 microseconds, lower is better. For sweeps, `scripts/perf/perfoptim-suite` runs
 sets of routines across precisions and size classes and writes one CSV per
 routine and precision (`./perfoptim-suite -h`).
-
-#### Build variants
-
-`./install.sh -c` enables the test, benchmark, sample and extra-test targets.
-Flags that change what the tests exercise:
-
-| Flag | Effect |
-| --- | --- |
-| `-g` / `-k` | Debug / RelWithDebInfo. Debug defaults `ARMOR_LEVEL` to 1. |
-| `-n` | Skip the small-size optimized kernels; much faster to compile, not representative for performance. |
-| `--no-sparse` | Build without rocSPARSE. The `refact` tests then `GTEST_SKIP()`; a clean run means skipped coverage, not validated behaviour. |
-| `--address-sanitizer` | ASAN build; see [Sanitizer Coverage](#sanitizer-coverage). |
-| `--codecoverage` | llvm-cov instrumentation; refused in Release. |
-| `--clients-only` | Build the clients against an installed library. |
-| `--cmake-arg` | Pass an argument to CMake, e.g. `-DWERROR=ON`. |
-
-On Windows, `rmake.py` takes the equivalent `-c` / `--clients-only` options.
 
 ### Useful environment variables
 
@@ -489,7 +547,7 @@ definition.
 rocSOLVER's side of the contract is `clients/gtest/CMakeLists.txt`, which
 generates one labelled `rocsolver-test_<category>_suite` entry per category in
 `clients/gtest/test_categories.yaml`. It needs the super-repo's `shared/` -- see
-[Troubleshooting](#ctest-categories-are-missing-sparse-checkout).
+[Monorepo checkout and CTest tiers](#monorepo-checkout-and-ctest-tiers).
 
 The installed file holds those six suites only, so `test-rocsolver-dlopen` and
 `test-rocsolver-bench` are not run this way.
@@ -697,69 +755,12 @@ while developing.
 New test cases should be small enough for the `checkin` tier unless they
 genuinely need size -- the `checkin` budget is 45 minutes for the whole suite.
 
-## Troubleshooting
-
-### CMake cannot find LAPACK
-
-By default the clients look for LAPACK in CMake config mode
-(`ROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=ON`), which needs a `LAPACKConfig.cmake`.
-Most distribution packages, Ubuntu's `liblapack-dev` included, do not ship one,
-so configure fails even though a usable LAPACK is installed. Either switch to
-module mode, which also finds an OpenBLAS-provided `liblapack.so`:
-
-```bash
-./install.sh -c --cmake-arg="-DROCSOLVER_FIND_PACKAGE_LAPACK_CONFIG=OFF"
-```
-
-or build reference LAPACK from source with `./install.sh -d -c`.
-
-### CTest categories are missing (sparse checkout)
-
-The tier entries are generated by `shared/ctest/TestCategories.cmake` in the
-monorepo, which also needs Python3. From a checkout of `projects/rocsolver/`
-alone the step is skipped silently: configure does not print
-`-- rocSOLVER: YAML-based test categorization`, `ctest -N` lists 3 tests
-instead of 9, and `ctest -L` matches nothing.
-
-```bash
-git sparse-checkout set projects/rocsolver shared
-# reconfigure from a clean CMakeCache.txt, then:
-ctest -N                 # expect 9 tests
-```
-
-### `rocsolver-test` appears to hang at startup
-
-Every invocation, including `--gtest_list_tests`, queries the device and
-initializes rocBLAS before Google Test prints anything after the version
-banner. On an idle node this takes seconds; on a heavily loaded one (for
-example beside a parallel build) it can take minutes with no output. It is not
-hung.
-
 ## Owners and Review Cadence
 
-The enforced ownership is defined in the super-repo's root `.github/CODEOWNERS`:
-
-```
-/projects/rocsolver/                      @ROCm/solvers-reviewers
-/projects/rocsolver/**/*.md               @ROCm/solvers-reviewers @ROCm/solvers-docs-reviewers
-/projects/rocsolver/**/*.rst              @ROCm/solvers-reviewers @ROCm/solvers-docs-reviewers
-/projects/rocsolver/docs/                 @ROCm/solvers-reviewers @ROCm/solvers-docs-reviewers
-/projects/rocsolver/library/include/      @ROCm/solvers-reviewers @ROCm/solvers-docs-reviewers
-```
-
-Changes to this file therefore require both the solvers and the documentation
-reviewer groups.
-
-This project also carries its own `.github/CODEOWNERS` listing individual
-maintainers. GitHub only honours a `CODEOWNERS` file at the repository root,
-`.github/` or `docs/`, so the nested file is informational; the root file is what
-is enforced.
-
-Technical POC: *TBD*.
-
-Review cadence for this document: *TBD*. It should be revisited whenever the CI
-topology changes -- in particular as the migration from Jenkins to TheRock
-progresses.
+rocSOLVER paths are owned by `@ROCm/solvers-reviewers`, with
+`@ROCm/solvers-docs-reviewers` added for documentation and the public headers
+(see the root `.github/CODEOWNERS`). Update this document when test tiers, the
+CTest categories or CI gates change.
 
 ## Further Reading
 
