@@ -67,7 +67,7 @@
  * The graphs cover fp32 and a half or bfloat16 case of every engine, both layouts for
  * batchnorm, the fused activations, batchnorm training with saved and running statistics,
  * batchnorm and layernorm backward with and without saved statistics, and RMSnorm backward in
- * bfloat16 at the reduction-heavy shapes config/hipkernel_RmsNormBwd.toml skips as flaky. No
+ * bfloat16 at the three reduction-heavy shapes config/hipkernel_RmsNormBwd.toml skips. No
  * HIP MLOps kernel uses atomics, and every cross-workgroup reduction is a later launch of the
  * same plan, so nothing here should depend on scheduling; this suite is what holds the engines
  * to that.
@@ -906,10 +906,12 @@ DeterminismCase rmsnormCase(bool backward,
 
 // 16 rows of 800, more than one workgroup's 256 lanes each.
 const std::vector<int64_t> DIMS = {16, 4, 10, 20};
-// config/hipkernel_RmsNormBwd.toml's flaky pure-bfloat16 backward shapes: dscale and dbias each
-// sum 4096 rows, and each row of the second sums 50176 values.
+// config/hipkernel_RmsNormBwd.toml's three skipped pure-bfloat16 backward shapes: dscale and
+// dbias each sum 4096 rows in the first, each row of the second sums 50176 values, and the
+// third is the 5-D one, 16 rows of 4704.
 const std::vector<int64_t> LONG_COLUMN_DIMS = {4096, 128, 1, 1};
 const std::vector<int64_t> LONG_ROW_DIMS = {5, 256, 14, 14};
+const std::vector<int64_t> VOLUMETRIC_DIMS = {16, 3, 8, 14, 14};
 
 std::vector<DeterminismCase> forwardCases()
 {
@@ -923,22 +925,28 @@ std::vector<DeterminismCase> forwardCases()
 
 std::vector<DeterminismCase> backwardCases()
 {
-    return {
-        rmsnormCase(true, DIMS, DataType::FLOAT, true, false, Activation::NONE),
-        rmsnormCase(true, DIMS, DataType::FLOAT, false, false, Activation::NONE),
-        rmsnormCase(true, DIMS, DataType::FLOAT, true, false, Activation::RELU),
-        rmsnormCase(true, DIMS, DataType::FLOAT, true, false, Activation::CLIPPED_RELU),
-        rmsnormCase(true, DIMS, DataType::FLOAT, false, false, Activation::IDENTITY),
-        rmsnormCase(true, DIMS, DataType::HALF, true, false, Activation::NONE),
-        rmsnormCase(true,
-                    LONG_COLUMN_DIMS,
-                    DataType::BFLOAT16,
-                    true,
-                    false,
-                    Activation::NONE,
-                    "LongColumns"),
-        rmsnormCase(
-            true, LONG_ROW_DIMS, DataType::BFLOAT16, true, false, Activation::NONE, "LongRows")};
+    return {rmsnormCase(true, DIMS, DataType::FLOAT, true, false, Activation::NONE),
+            rmsnormCase(true, DIMS, DataType::FLOAT, false, false, Activation::NONE),
+            rmsnormCase(true, DIMS, DataType::FLOAT, true, false, Activation::RELU),
+            rmsnormCase(true, DIMS, DataType::FLOAT, true, false, Activation::CLIPPED_RELU),
+            rmsnormCase(true, DIMS, DataType::FLOAT, false, false, Activation::IDENTITY),
+            rmsnormCase(true, DIMS, DataType::HALF, true, false, Activation::NONE),
+            rmsnormCase(true,
+                        LONG_COLUMN_DIMS,
+                        DataType::BFLOAT16,
+                        true,
+                        false,
+                        Activation::NONE,
+                        "LongColumns"),
+            rmsnormCase(
+                true, LONG_ROW_DIMS, DataType::BFLOAT16, true, false, Activation::NONE, "LongRows"),
+            rmsnormCase(true,
+                        VOLUMETRIC_DIMS,
+                        DataType::BFLOAT16,
+                        true,
+                        false,
+                        Activation::NONE,
+                        "Volumetric")};
 }
 
 } // namespace rmsnorm
