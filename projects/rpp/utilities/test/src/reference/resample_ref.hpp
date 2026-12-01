@@ -57,10 +57,12 @@ Notes
   - Frames past the input's ends contribute nothing (zero padding).
   - The window is an input: lookup, scale, center and lobes come from the
     RpptResamplingWindow the test builds.
+  - outLength is computed in float, as both backends do, since it sizes the
+    destination and decides which frames are padding.
 */
 
 inline Rpp32s resampled_length(Rpp32s length, Rpp32f inRate, Rpp32f outRate) {
-    return static_cast<Rpp32s>(std::ceil(static_cast<double>(length) * outRate / inRate));
+    return static_cast<Rpp32s>(std::ceil(length * outRate / inRate));
 }
 
 inline double resampling_window_weight(const RpptResamplingWindow& window, double x) {
