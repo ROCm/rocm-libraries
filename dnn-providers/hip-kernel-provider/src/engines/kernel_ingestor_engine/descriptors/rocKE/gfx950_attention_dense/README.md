@@ -45,7 +45,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   practice means a build whose `model.bin` was never pulled. The two do not always agree,
   and the knob suite's cold cases pin where they differ.
 - **An engine estimate (L1) beside the rankers.** The UED also binds `predict_engine` for
-  gfx950: the trained `tflops` model `6eb31f6a-5373-4579-8e9f-ebe46f414678`, installed under
+  gfx950: the trained `tflops` model `b759b1b8-6771-4978-996f-d1955ca5bb6a`, installed under
   `heuristics/4b3a0123-578f-4e9c-a965-b010a18ff107/predict_engine/gfx950/tflops/`
   (`heuristic.uhd.json` in git, `model.bin` in DVC). It estimates the engine's TFLOPS on a
   graph, measured under the L2's pick, so engine selection can compare this engine with the

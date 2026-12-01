@@ -50,7 +50,7 @@ and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `mod
 
 - The L2 `sort_kernel_catalog` kernel ranker `ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8` ranks this
   catalog's kernels.
-- The L1 `predict_engine` model `d598fc46-a87e-4169-bf1a-5e7d4db41541` estimates the engine's
+- The L1 `predict_engine` model `19bd6436-5991-494a-a802-ded84ec14c7e` estimates the engine's
   TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine
   with the others.
 
