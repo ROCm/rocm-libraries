@@ -201,7 +201,7 @@
   ],
   "features_hash": "sha256:46cedf171a2e2997",
   "trained_against": {
-    "selector_revision": "hip-kernel-provider/asm-sdpa/407f68b47cac5426",
+    "selector_revision": "hip-kernel-provider/asm-sdpa/7d8b3d771ca9a92e",
     "feature_semantics_revision": 1
   },
   "objective": "max",

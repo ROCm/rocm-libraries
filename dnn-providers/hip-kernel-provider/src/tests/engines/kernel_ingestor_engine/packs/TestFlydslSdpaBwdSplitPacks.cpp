@@ -624,10 +624,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     // companion built from the gfx11 kernel). A bias row built without the dBias store carries none.
                     const bool storesDb = hasBias && storeDb != 0;
                     const auto reduce = text("reduce_symbol");
-                    const char* storedSymbol = dtype == "fp32" ? content().reduceSymbolFp32
-                                               : integer("bias_f32") == 1
-                                                   ? content().reduceSymbolF32Bias16Bit
-                                                   : content().reduceSymbol16Bit;
+                    const auto storedSymbol = [&]() -> const char* {
+                        if(dtype == "fp32")
+                        {
+                            return content().reduceSymbolFp32;
+                        }
+                        if(integer("bias_f32") == 1)
+                        {
+                            return content().reduceSymbolF32Bias16Bit;
+                        }
+                        return content().reduceSymbol16Bit;
+                    }();
                     const std::string expectedSymbol
                         = !storesDb ? std::string() : std::string(storedSymbol);
                     EXPECT_EQ(reduce, expectedSymbol) << kernel.name;
@@ -1494,9 +1501,17 @@ std::optional<ManifestHashes> tryLoadManifestHashes(const char* content)
 /// rows whose priorities differ.
 TEST_F(TestFlydslSdpaBwdSplitPacks, EveryProbeGraphIsServedByTheRowsTheModelNames)
 {
-    const std::string tableArch = arch() == "gfx950"              ? "gfx950"
-                                  : arch().rfind("gfx11", 0) == 0 ? "gfx11-generic"
-                                                                  : arch();
+    const std::string tableArch = [&]() -> std::string {
+        if(arch() == "gfx950")
+        {
+            return "gfx950";
+        }
+        if(arch().rfind("gfx11", 0) == 0)
+        {
+            return "gfx11-generic";
+        }
+        return arch();
+    }();
     const auto rows = loadProbeRows();
     const auto installed = installedKernels(loadedSet(ENGINE_NAME));
     const auto hashes = tryLoadManifestHashes(tableArch.c_str());
@@ -1818,13 +1833,12 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, TheCoverageConstantsAreTheHeadDimsTheShipped
 
 // The ingestor declines a graph whose schema floor is above the engine's `sdk_version` before
 // the matcher runs. The matcher serves ragged tensors, non-default alignment and ragged offset
-// multipliers, so the engine declares the schema that introduced the last of them: an SDK that
-// raises the multiplier floor again fails here until the matcher has been reviewed for it.
+// multipliers, so the engine must declare at least the schema that introduced multipliers.
 TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor)
 {
     const auto& set = loadedSet(ENGINE_NAME);
     const auto& floor = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-        false, false, false, false, true, false);
+        false, false, false, false, true, false, false);
     EXPECT_FALSE(set.engine.sdkVersion < floor) << set.engine.sdkVersion.str();
 }
 
@@ -1855,6 +1869,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
 TEST_F(TestFlydslSdpaBwdSplitPacks, RefusesPlanSerialization)
 {
     expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+}
+
+// The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
+// run-to-run deterministic over all three slots. An absent key states nothing, so a lost key
+// fails here.
+TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresItsNumericalNotes)
+{
+    const auto& set = loadedSet(ENGINE_NAME);
+
+    ASSERT_TRUE(set.engine.numericalNotes.has_value());
+    EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
 } // namespace

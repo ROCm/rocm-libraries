@@ -95,7 +95,7 @@ TEST(TestContainer, CopyEngineIdsAdvertisesEveryExpectedEngine)
 {
     std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
     uint32_t numEngines = 0;
-    auto totalEngines
+    const auto totalEngines
         = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
 
     ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
@@ -135,7 +135,7 @@ TEST(TestContainer, CopyEngineIdsWithBufferContainsHipMlopsEngineId)
 #else
     std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
     uint32_t numEngines = 0;
-    auto totalEngines
+    const auto totalEngines
         = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
 
     EXPECT_EQ(numEngines, totalEngines);
@@ -444,11 +444,10 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
 // The provider's schema guard's opt-in list (GraphSchema.hpp): the HIP MLOps and HIP Flash2
 // engines claim graph schema 1.4.0 (each of them gates ragged tensors, declared alignments and
 // offset multipliers), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim 1.6.0,
-// the SDK's newest (their forward matchers also gate cu_seq_len), and the two FlyDSL SDPA
-// backward engines claim 1.4.0 (their UEDs' sdk_version; their matchers reviewed against every field
-// up to it, and a backward graph never carries cu_seq_len). So does the RDNA WMMA prefill engine,
-// whose matcher gates paged K/V, ragged Q / O and their offset multipliers, and every declared
-// alignment. The gfx950 rocKE conv dgrad engine
+// where their forward matchers also gate cu_seq_len. The two FlyDSL SDPA backward engines
+// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
+// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
+// and every declared alignment. The gfx950 rocKE conv dgrad engine
 // claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
 // tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
 // multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
@@ -467,10 +466,10 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_bwd_merged", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.4.0"}};
+        {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
     Container container;
-    auto& manager = container.getEngineManager();
+    const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();
     for(const auto engineId : manager.getAllEngineIds())
     {
@@ -495,7 +494,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 TEST(TestContainer, GetEngineManagerReturnsValidReference)
 {
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
 
     (void)engineManager;
 }
@@ -506,7 +505,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
     Handle handle;
-    auto deviceString = hip_kernel_provider_common::getDeviceString(handle.getStream());
+    const auto deviceString = hip_kernel_provider_common::getDeviceString(handle.getStream());
     if(deviceString != "gfx90a" && deviceString != "gfx942" && deviceString != "gfx950")
     {
         GTEST_SKIP();
@@ -515,7 +514,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
     auto& engineManager = container.getEngineManager();
 
     const std::vector<int64_t> dims{4, 8, 256, 128};
-    auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
     auto graph = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(dims,
                                                                      strides,
                                                                      dims,
@@ -528,7 +527,7 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
                                                                      DataType::FLOAT);
     auto graphBuffer = graph.Release();
 
-    auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuffer.data(), graphBuffer.size());
 
     auto applicableEngines = engineManager.getApplicableEngineIds(handle, graphWrapper);
@@ -600,7 +599,7 @@ TEST(TestContainer, GetApplicableEngineIdsPointwiseAddGraph)
 TEST(TestContainer, GetAllEngineIds)
 {
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
 
     auto allEngines = engineManager.getAllEngineIds();
 
@@ -664,7 +663,7 @@ TEST(TestContainer, RoutesARaggedSdpaGraphToTheAsmEngine)
     }
     const std::vector<int64_t> dims{4, 8, 256, 128};
     const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims, {3, 1, 2, 0});
-    auto ragged = hipdnn_test_sdk::utilities::sdpa::withRaggedTensors(
+    const auto ragged = hipdnn_test_sdk::utilities::sdpa::withRaggedTensors(
         hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(
             dims,
             strides,
@@ -736,14 +735,14 @@ TEST(TestContainer, RanksTheAsmEngineFirstForTheSdpaForwardGraphsItServes)
     };
     const auto mutate
         = [](flatbuffers::FlatBufferBuilder&& builder, const std::function<void(GraphT&)>& change) {
-              auto graph = UnPackGraph(builder.GetBufferPointer());
+              const auto graph = UnPackGraph(builder.GetBufferPointer());
               change(*graph);
               flatbuffers::FlatBufferBuilder mutated;
               mutated.Finish(CreateGraph(mutated, graph.get()));
               return mutated;
           };
     const auto tensorNamed = [](GraphT& graph, const std::string& name) -> TensorAttributesT& {
-        for(auto& tensor : graph.tensors)
+        for(const auto& tensor : graph.tensors)
         {
             if(tensor->name == name)
             {
@@ -808,7 +807,7 @@ TEST(TestContainer, RanksTheAsmEngineFirstForTheSdpaForwardGraphsItServes)
     Container container;
     auto& manager = container.getEngineManager();
     const auto asmId = asm_sdpa_engine::AsmSdpaEngine::staticId();
-    for(auto& testCase : cases)
+    for(const auto& testCase : cases)
     {
         SCOPED_TRACE(testCase.name);
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(

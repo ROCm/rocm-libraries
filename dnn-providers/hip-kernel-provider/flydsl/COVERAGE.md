@@ -563,9 +563,8 @@ queries than keys — gets O = 0 and LSE = −inf, as the reference defines it.
 
 **Graph schema.** Before a matcher runs, the ingestor declines a graph whose schema floor
 (hipDNN's `computeMinimumEnginePluginApiVersion`) is above the engine's UED `sdk_version`.
-Every FlyDSL SDPA forward engine (RDNA, aiw and CDNA alike) claims **1.6.0**, the newest version
-the SDK defines (`K_MAX_SUPPORTED_API_VERSION`), so ragged graphs reach the matchers; each
-field the schema added up to it is gated:
+Every FlyDSL SDPA forward engine (RDNA, aiw and CDNA alike) declares **1.6.0**
+(`K_CU_SEQ_LEN_MIN_API_VERSION`). The matchers handle the graph properties through that floor:
 
 | Schema | Field | Gate |
 |---|---|---|
@@ -576,11 +575,10 @@ field the schema added up to it is gated:
 | 1.4.0 | tensor `ragged_offset_multiplier` | a ragged tensor's must be its own sequence stride (`isPackedThrough`); on a tensor that is not ragged anything but 1 declines (`usesUnreadSchemaFields`) |
 | 1.6.0 | SDPA `cu_seq_len_q` / `cu_seq_len_kv` | declined in the CDNA and RDNA matchers before the varlen rules read the graph: the kernels read per-batch lengths (`seq_len_*`), not cumulative ones |
 
-`TestFlydslSdpaGraphSchema` pins the claim to the SDK's newest version: an SDK that adds one
-fails it until the new fields are reviewed here. RMSNorm stays at 1.2.0 (§2), and the two
-backward engines at 1.4.0, the schema that introduced the last field they read: `cu_seq_len_*`
-exists on the forward node only. **Through
-hipDNN's backend:** the provider declares engine plugin API 1.6.0, the SDK's newest
+`TestFlydslSdpaGraphSchema` pins the forward declarations to 1.6.0. RMSNorm declares 1.2.0 (§2).
+The two backward engines declare 1.7.0: both handle a deterministic request and decline an RNG dump;
+only the split engine with the gfx950 sink twin serves a sink gradient.
+**Through hipDNN's backend:** the provider declares engine plugin API 1.7.0
 (`src/core/PluginPublic.cpp`), so the backend routes it ragged graphs; its schema guard
 (`src/core/GraphSchema.hpp`) declines a graph for every engine whose declared schema is below
 the graph's floor: built-in engines declare theirs in `Container.cpp`, ingestor engines their
@@ -1229,7 +1227,7 @@ hipDNN states dropout cuDNN's way: `dropout_probability` with a seed and an offs
   and `TestGpuFlydslSdpaCdnaComprehensiveTier.DropsF32PackedSequencesWithTheDenseMask`;
   on gfx12 the only RDNA prefill dropout objects). The references also run
   `TestRaggedSdpaDensify.PhiloxDropoutThroughTheRewriteAppliesTheDenseDump` and
-  `TestGpuRaggedSdpaDensify.PhiloxDropoutWithItsDumpMatchesCpu`, and the frontend-built lane
+  `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithItsDumpMatchesCpu`, and the frontend-built lane
   `StandardPackedDropout/IntegrationGpuFlydslSdpaFrontendParity`.
 - **Dropout with a strided mask and at `head_dim` 96 on gfx12:** the gfx12 dropout objects gained builds that read a mask one
   key at a time (24, so a mask broadcast along the keys or at any key stride drops on gfx12 as on
