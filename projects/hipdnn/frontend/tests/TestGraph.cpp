@@ -11,6 +11,7 @@
 #include <hipdnn_frontend/attributes/ConvolutionWgradAttributes.hpp>
 #include <hipdnn_frontend/attributes/CustomOpAttributes.hpp>
 #include <hipdnn_frontend/attributes/LayernormAttributes.hpp>
+#include <hipdnn_frontend/attributes/MegakernelDecodeAttributes.hpp>
 #include <hipdnn_frontend/attributes/PointwiseAttributes.hpp>
 #include <hipdnn_frontend/attributes/ResampleFwdAttributes.hpp>
 #include <hipdnn_frontend/autotune/PlanSpec.hpp>
@@ -7594,7 +7595,6 @@ TEST_F(TestGraph, CustomOpValidateFailsWithNullInput)
     EXPECT_FALSE(err.is_good());
 }
 
-#if defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
 namespace
 {
 MegakernelDecodeAttributes gemmaDecodeAttributes()
@@ -7614,6 +7614,34 @@ MegakernelDecodeAttributes gemmaDecodeAttributes()
     return attributes;
 }
 } // namespace
+
+TEST_F(TestGraph, MegakernelDecodeAttributesValidateAndAccessors)
+{
+    const auto valid = gemmaDecodeAttributes();
+    EXPECT_TRUE(valid.validate().is_good());
+    EXPECT_EQ(valid.get_model(), "gemma4-26b-a4b-fp8-gfx942");
+    EXPECT_EQ(valid.get_src(), "8224cd6018173b2341e67a98948ebedcd0f38cad14158cbd6a95d1393e404f11");
+    EXPECT_EQ(valid.get_arch(), "gfx942");
+    EXPECT_EQ(valid.get_cus(), 304);
+    EXPECT_EQ(valid.get_kv(), "TRITON_ATTN:1");
+    EXPECT_EQ(valid.get_block(), 16);
+    EXPECT_EQ(valid.get_m(), 1);
+    EXPECT_EQ(valid.get_tp(), 1);
+    EXPECT_EQ(valid.get_rt(), 0);
+    EXPECT_EQ(valid.get_lm_head(), false);
+    EXPECT_EQ(valid.get_nlayers(), 1);
+
+    EXPECT_EQ(MegakernelDecodeAttributes{}.validate().code, ErrorCode::ATTRIBUTE_NOT_SET);
+    auto missing = gemmaDecodeAttributes();
+    EXPECT_EQ(missing.set_src("").validate().code, ErrorCode::ATTRIBUTE_NOT_SET);
+    auto bad = gemmaDecodeAttributes();
+    EXPECT_EQ(bad.set_cus(0).validate().code, ErrorCode::INVALID_VALUE);
+    bad = gemmaDecodeAttributes();
+    EXPECT_EQ(bad.set_nlayers(0).validate().code, ErrorCode::INVALID_VALUE);
+    EXPECT_EQ(bad.set_nlayers(int64_t{1} << 31).validate().code, ErrorCode::INVALID_VALUE);
+}
+
+#if defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
 
 TEST_F(TestGraph, MegakernelDecodeMatchesManifestEntry)
 {
