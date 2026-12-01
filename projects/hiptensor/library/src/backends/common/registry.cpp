@@ -123,20 +123,23 @@ namespace hiptensor
                         servedBy = name;
                         return status;
                     }
-                    if(!isDecline(status))
-                    {
-                        return status;
-                    }
 
+                    bool const decline = isDecline(status);
                     snprintf(msg,
                              sizeof(msg),
-                             "Backend %s declined the %s problem: %s (%s)%s",
+                             "Backend %s %s the %s problem: %s (%s)%s",
                              name.c_str(),
+                             decline ? "declined" : "failed",
                              opKindName(problem.kind),
                              reason.c_str(),
                              hiptensorGetErrorString(status),
-                             i + 1 < order.size() ? ", trying the next backend" : "");
+                             decline && i + 1 < order.size() ? ", trying the next backend" : "");
                     logger->logHeuristics("hiptensorCreatePlan", msg);
+
+                    if(!decline)
+                    {
+                        return status;
+                    }
                 }
                 return status;
             }

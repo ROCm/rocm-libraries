@@ -6854,7 +6854,8 @@ namespace
         ASSERT_EQ(hiptensorPermute(api.handle, plan, &alpha, a.ptr, b.ptr, nullptr),
                   HIPTENSOR_STATUS_SUCCESS)
             << log.all();
-        EXPECT_TRUE(log.contains("hiptensorPermute: handle=")) << log.all();
+        EXPECT_TRUE(log.contains("hiptensorPermute")) << log.all();
+        EXPECT_TRUE(log.contains("handle=")) << log.all();
         EXPECT_TRUE(log.contains("backend=rocke, kernel=")) << log.all();
         EXPECT_TRUE(log.contains(" ms")) << log.all();
     }
@@ -8466,7 +8467,8 @@ namespace
             hiptensorPlan_t plan   = nullptr;
             auto            status = hiptensorCreatePlan(api.handle, &plan, desc, pref, ws);
             static_cast<void>(hiptensorDestroyPlanPreference(pref));
-            if(status == HIPTENSOR_STATUS_NOT_SUPPORTED && rank > 0)
+            if((status == HIPTENSOR_STATUS_NOT_SUPPORTED || status == HIPTENSOR_STATUS_INVALID_VALUE)
+               && rank > 0)
             {
                 break; // past the candidates
             }

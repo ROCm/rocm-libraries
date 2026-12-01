@@ -193,20 +193,29 @@ namespace hiptensor
                             lm.reason = "the GEMM selection model index " + r.dir + "/"
                                         + kModelIndex + " names no file";
                         }
-                        else if(!models->load(readModelFile, &r, pack.arch(), &why))
-                        {
-                            lm.reason = "the GEMM selection models do not load: " + why;
-                        }
-                        else if(!r.damaged.empty())
-                        {
-                            lm.reason = "the GEMM selection model " + r.dir + "/" + r.damaged
-                                        + " does not match its digest";
-                        }
                         else
                         {
-                            lm.models = std::move(models);
-                            lm.digest = hexOf(sha256(reinterpret_cast<uint8_t const*>(index.data()),
-                                                     index.size()));
+                            // A damaged file's digest mismatch is the specific diagnosis: check
+                            // it before the generic load failure it also causes (readModelFile
+                            // returns false for a damaged file the same way it does for one
+                            // missing from the index).
+                            bool const loaded = models->load(readModelFile, &r, pack.arch(), &why);
+                            if(!r.damaged.empty())
+                            {
+                                lm.reason = "the GEMM selection model " + r.dir + "/" + r.damaged
+                                            + " does not match its digest";
+                            }
+                            else if(!loaded)
+                            {
+                                lm.reason = "the GEMM selection models do not load: " + why;
+                            }
+                            else
+                            {
+                                lm.models = std::move(models);
+                                lm.digest
+                                    = hexOf(sha256(reinterpret_cast<uint8_t const*>(index.data()),
+                                                   index.size()));
+                            }
                         }
                     }
                     double const ms

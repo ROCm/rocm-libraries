@@ -157,8 +157,42 @@ function(hiptensor_add_rocke_engine)
         COMMENT "Generating rocKE's C++ arch-domain table"
         VERBATIM)
 
+    # rocKE's C++ keyword table (cpp/core/ir/core_builder.cpp includes rocke/cxx_keywords.inc):
+    # both engines refuse a value name an author picks when it is a C++ keyword. Generated at
+    # build time from the one list, python/rocke/core/cxx_keywords.py, as rocKE's own build does.
+    set(cxx_keywords_inc "${generated}/rocke/cxx_keywords.inc")
+    add_custom_command(
+        OUTPUT "${cxx_keywords_inc}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${engine}/tools/gen_cxx_keywords_cpp.py"
+                --out "${cxx_keywords_inc}"
+        DEPENDS "${engine}/tools/gen_cxx_keywords_cpp.py"
+                "${engine}/python/rocke/core/cxx_keywords.py"
+        COMMENT "Generating rocKE's C++ keyword table"
+        VERBATIM)
+
+    # rocKE's gemm_skinny dispatch tables (cpp/instances/common/gemm_dispatch_skinny.cpp includes
+    # gemm_dispatch_skinny_tables.inc): an X-macro copy generated at build time from the one,
+    # DVC-tracked copy, python/rocke/dispatch/gemm/skinny_table.json and skinny_native_table.json.
+    set(skinny_json_dir "${engine}/python/rocke/dispatch/gemm")
+    set(skinny_tables_inc "${generated}/gemm_dispatch_skinny_tables.inc")
+    foreach(required "${skinny_json_dir}/skinny_table.json" "${skinny_json_dir}/skinny_native_table.json")
+        if(NOT EXISTS "${required}")
+            message(FATAL_ERROR "HIPTENSOR_ROCKE_SOURCE_DIR=${HIPTENSOR_ROCKE_SOURCE_DIR}: ${required} "
+                                "is missing (run `dvc pull` in the rocKE source tree)")
+        endif()
+    endforeach()
+    add_custom_command(
+        OUTPUT "${skinny_tables_inc}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${engine}/tools/gen_gemm_skinny_tables_cpp.py"
+                --out "${skinny_tables_inc}"
+        DEPENDS "${engine}/tools/gen_gemm_skinny_tables_cpp.py"
+                "${skinny_json_dir}/skinny_table.json"
+                "${skinny_json_dir}/skinny_native_table.json"
+        COMMENT "Generating rocKE's gemm_skinny dispatch tables"
+        VERBATIM)
+
     add_library(hiptensor_rocke_core STATIC ${engine_sources} "${tuned_source}" "${aot_source}"
-                "${rreduce_source}" "${arch_domain_inc}")
+                "${rreduce_source}" "${arch_domain_inc}" "${cxx_keywords_inc}" "${skinny_tables_inc}")
     add_dependencies(hiptensor_rocke_core hiptensor_rocke_build_id)
     set_target_properties(hiptensor_rocke_core PROPERTIES
         CXX_STANDARD 20
