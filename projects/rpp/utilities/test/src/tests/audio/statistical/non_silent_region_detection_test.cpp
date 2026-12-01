@@ -42,7 +42,8 @@ using namespace rpptest;
 namespace {
 
 // Full-scale noise between loudBegin[n] and loudEnd[n], and low-level noise elsewhere, so
-// the silence is not exact zeros. The loud span is placed differently in each sample.
+// the silence is not exact zeros. Sample 0 is loud in the middle, sample 1 up to its last frame,
+// and sample 2 nowhere: against a fixed reference power, nothing in it reaches the cut-off.
 struct Burst {
     std::vector<Rpp32s> loudBegin, loudEnd;
 
@@ -54,12 +55,7 @@ struct Burst {
 };
 
 Burst make_burst(const std::vector<Rpp32s>& lengths) {
-    Burst b;
-    for (std::size_t n = 0; n < lengths.size(); ++n) {
-        b.loudBegin.push_back(lengths[n] * static_cast<Rpp32s>(1 + n) / 8);
-        b.loudEnd.push_back(lengths[n] * static_cast<Rpp32s>(5 + n) / 8);
-    }
-    return b;
+    return {{lengths[0] / 8, lengths[1] * 3 / 8, 0}, {lengths[0] * 5 / 8, lengths[1], 0}};
 }
 
 struct NonSilentParams {
