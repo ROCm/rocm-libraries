@@ -73,8 +73,9 @@
  * nothing (stinkytofu-opt `--keep-authored=<list>`). Tokens are lower-case and
  * matched exactly, spaces and tabs around a token are ignored, and an unknown
  * token is an error (ModuleOptions::keepAuthored).
- *   nop:   StinkyRemoveNopPass does not run, so no s_nop or v_nop is removed
- *          (the scheduler can still move them).
+ *   nop:   StinkyRemoveNopPass does not run, so no s_nop or v_nop is removed.
+ *          The DAG scheduler does not move them either: both carry
+ *          HasSideEffect, so each one ends a scheduling region.
  *   mov:   AsmMovePropagationPass does not run.
  *   reuse: SetMatrixReusePass does not run, so StinkyTofu adds no matrix-reuse
  *          hints and keeps any the producer wrote; keeping those valid for the
