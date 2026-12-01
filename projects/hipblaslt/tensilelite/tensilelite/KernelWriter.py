@@ -7877,8 +7877,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         25 if kernel["ProblemType"]["DataTypeA"].numBytes() < 1 else 30
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
-      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk) \
-        if self.states.useGirFrame else None
+      # Several loop bodies per trip advance the ring more than once; not modeled yet.
+      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
+                                        self.girEdgeTargets) \
+        if self.states.useGirFrame and self.states.unrollLoopCopies == 1 else None
       if girContract is not None:
         stinky_module_options["EnableGirFramePipeline"] = True
       # Tuning overrides from GlobalParameters win over the values above.
@@ -8560,6 +8562,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.lockLdsReadTokenSwap = False
     self.states.useGirFrame = girFrameApplies(kernel, self.states.version,
                                               self.states.numLDSBlk, self.states.dcpTokenGate)
+    # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
+    self.girEdgeTargets = []
 
     # NamedTuple is immutable
     class intermediateTPValues(NamedTuple):
