@@ -1634,15 +1634,20 @@ TEST(TestConvDirectPlan, RowsTilesAreFixedAndTheGridIsOneBlockPerUnitAtMost)
     huge.input = {4096, 4096};
     huge.c = 128;
     EXPECT_TRUE(planOf(huge, rowsFields(), "HALF", 256).has_value());
-    // The window is the limit: 18 halo rows of 64 fp16 channels, 932067 columns are
-    // 2,147,482,368 bytes and plan; one column more is past the 31-bit range and declines.
+    // In the K2_LARGE build (images past 2 GiB) the window is the limit: 18 halo rows of 64 fp16
+    // channels, 932067 columns are 2,147,482,368 bytes and plan; one column more is past the
+    // 31-bit range and declines. (16 rows of them fit the default build's one buffer.)
     auto wide = shape;
     wide.n = 1;
     wide.c = 64;
-    wide.input = {16, 932067};
-    EXPECT_TRUE(planOf(wide, rowsFields(), "HALF", 256).has_value());
-    wide.input = {16, 932068};
+    wide.input = {32, 932067};
+    const auto widePlan = planOf(wide, rowsFields(), "HALF", 256);
+    ASSERT_TRUE(widePlan.has_value());
+    EXPECT_TRUE(widePlan->large);
+    wide.input = {32, 932068};
     EXPECT_FALSE(planOf(wide, rowsFields(), "HALF", 256).has_value());
+    wide.input = {16, 932068};
+    EXPECT_FALSE(planOf(wide, rowsFields(), "HALF", 256)->large);
 }
 
 TEST(TestConvDirectPlan, Rows3dTilesWalkEveryOutputPlane)
@@ -1706,16 +1711,19 @@ TEST(TestConvDirectPlan, EveryKindAddressesItsInputThroughBoundedWindows)
     small.input = {8192, 4096}; // 2^31 bytes
     EXPECT_TRUE(planOf(small, ConfigFields{}, "HALF", 304)->large);
     EXPECT_TRUE(planOf(big, fmaFields(8), "HALF", 304).has_value());
+    // Three rows of 11184810 columns (2,147,483,520 bytes) fit the default build's buffer; of
+    // 11184811 columns they pass it, and the K2_LARGE build's window (at least 3 halo rows)
+    // passes 2^31 bytes too: declined.
     auto row = big;
-    row.input = {1, 11184810};
-    EXPECT_TRUE(planOf(row, ConfigFields{}, "HALF", 304).has_value());
-    EXPECT_TRUE(planOf(row, fmaFields(8), "HALF", 304).has_value());
-    row.input = {1, 11184811};
+    row.input = {3, 11184810};
+    EXPECT_FALSE(planOf(row, ConfigFields{}, "HALF", 304)->large);
+    EXPECT_FALSE(planOf(row, fmaFields(8), "HALF", 304)->large);
+    row.input = {3, 11184811};
     EXPECT_FALSE(planOf(row, ConfigFields{}, "HALF", 304).has_value());
     EXPECT_FALSE(planOf(row, fmaFields(8), "HALF", 304).has_value());
 
-    // Three-bf16 rows: 18 halo rows of 3 x 64 bf16 channels of an fp32 graph; 310689 columns
-    // are 2,147,482,368 bytes, one more declines.
+    // Three-bf16 rows (an image past 2 GiB as read: 3 x 64 bf16 channels of an fp32 graph): 18
+    // halo rows of 310689 columns are 2,147,482,368 bytes, one more declines.
     auto x3 = rowsFields();
     x3.atom = "mfma16x32_bf16";
     x3.math = 1;
@@ -1723,9 +1731,9 @@ TEST(TestConvDirectPlan, EveryKindAddressesItsInputThroughBoundedWindows)
     auto fp32 = big;
     fp32.c = 64;
     fp32.dataType = DataType::FLOAT;
-    fp32.input = {16, 310689};
+    fp32.input = {32, 310689};
     EXPECT_TRUE(planOf(fp32, x3, "FLOAT", 256).has_value());
-    fp32.input = {16, 310690};
+    fp32.input = {32, 310690};
     EXPECT_FALSE(planOf(fp32, x3, "FLOAT", 256).has_value());
 
     // Run tiles: the planes a tile's rows span (two here) from the tile's first plane. 16 fp16
