@@ -762,13 +762,10 @@ static bool rocke__tile_copy_pages(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                    rocke_value_t* const* pages,
                                    rocke_kv_tile_pages_t* out)
 {
-    return rocke_kv_page_copies_tile_pages(&ctx->page_copies,
-                                           ctx->block_tables,
-                                           rocke__seq_base(ctx),
-                                           rocke__block_table_max_idx(ctx),
-                                           kv_tile_idx,
-                                           pages,
-                                           out);
+    rocke_value_t* seq_base = rocke__seq_base(ctx);
+    rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
+    return rocke_kv_page_copies_tile_pages(
+        &ctx->page_copies, ctx->block_tables, seq_base, max_idx, kv_tile_idx, pages, out);
 }
 
 /* ==========================================================================
