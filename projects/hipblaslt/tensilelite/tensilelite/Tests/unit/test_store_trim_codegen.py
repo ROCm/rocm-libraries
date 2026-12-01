@@ -192,7 +192,7 @@ def _emit_store_boundary(monkeypatch, tmp_path, parent, mode):
     logic, = (request / "bespoke").glob("*.yaml")
     src = _emit_variant(tmp_path, parent + "_" + mode,
                         af0=mt0 if mode in ("m", "both") else 1,
-                        af1=mt1 if mode in ("n", "both") else 1, logic=logic)
+                        af1=mt1 if mode in ("n", "both") else 1, logic=logic, sol={})
     assert batches, "the full GEMM must emit real store batches"
     return src, batches, remaps
 
