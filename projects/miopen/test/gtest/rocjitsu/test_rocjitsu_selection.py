@@ -15,6 +15,7 @@ from rocjitsu_selection import (
     listed_tests,
     reference_features,
 )
+from run_rocjitsu import restrict_to_smoke
 
 
 def matches(name, test_filter):
@@ -100,11 +101,11 @@ class SelectionTests(unittest.TestCase):
         with open(Path(__file__).parent.parent / "test_categories.yaml") as source:
             categories = yaml.safe_load(source)["test_categories"]
         inventory = [
-            "Smoke/GPU_UnitTestConvSolverConvHipConv_FP16.Run/0",
-            "Smoke/GPU_Reduce_FP32.Run/0",
-            "Smoke/GPU_Dropout_FP16.Run/0",
-            "Smoke/GPU_UnitTestConvSolverDirectNaiveFwd_FP16.Run/0",
-            "CPU_UnitTestConvSolverConvHipConv_NONE.IsApplicable",
+            "Quick/GPU_UnitTestConvSolverConvHipConv_FP16.Run/0",
+            "Quick/GPU_Reduce_FP32.Run/0",
+            "Quick/GPU_Dropout_FP16.Run/0",
+            "Quick/GPU_UnitTestConvSolverDirectNaiveFwd_FP16.Run/0",
+            "Quick/CPU_UnitTestConvSolverConvHipConv_NONE.IsApplicable/0",
         ]
         selections = {}
         for key in ("quick", "ffm-quick"):
@@ -112,13 +113,27 @@ class SelectionTests(unittest.TestCase):
             base = (
                 ":".join(category["test_patterns"])
                 + "-"
-                + ":".join(category["exclude"])
+                + ":".join(category.get("exclude", []))
             )
             selections[key] = [name for name in inventory if matches(name, base)]
         self.assertEqual(selections["quick"], inventory)
         self.assertEqual(selections["ffm-quick"], [inventory[3]])
         _, emulated, _ = build_filter(self.base, inventory, self.policy)
         self.assertEqual(emulated, inventory[1:])
+
+    def test_smoke_requires_every_exact_case_in_the_installed_category(self):
+        smoke = self.category["smoke_cases"]
+        extra = "Quick/GPU_Reduce_FP32.Run/0"
+        base_filter, selected, _ = build_filter(self.base, smoke + [extra], self.policy)
+        restricted, chosen = restrict_to_smoke(base_filter, selected, smoke)
+        self.assertEqual(chosen, smoke)
+        self.assertEqual(
+            [name for name in selected if matches(name, restricted)], smoke
+        )
+        with self.assertRaisesRegex(ValueError, "smoke tests absent"):
+            restrict_to_smoke(base_filter, selected[1:], smoke)
+        with self.assertRaisesRegex(ValueError, "unique exact"):
+            restrict_to_smoke(base_filter, selected, ["Quick/*"])
 
     def test_listing_parameter_comments_and_non_listing_output(self):
         listing = """Running main() from gtest_main.cc
@@ -155,27 +170,27 @@ CPU_Example_NONE.
 
     def test_static_policy_boundaries(self):
         retained = [
-            "CPU_UnitTestConvSolverConvHipConv_NONE.IsApplicable",
-            "Smoke/GPU_UnitTestConvSolverImplicitGemm3DGroupBwdXdlops_FP16.Run/0",
-            "Smoke/GPU_ConvGrpBiasActivInfer3D_FP32.Run/shape_G_1_N_1_C_3_K_4_D_4_H_4_W_4_pad_0",
-            "Smoke/GPU_MultiMarginLoss_FP32.Run/5",
-            "Smoke/GPU_BNFWDTrainSmall3D_FP32.Run/NCDHW_test_id_7",
-            "Smoke/GPU_BNInferSmall3D_FP32.Run/NCDHW_test_id_24",
-            "Smoke/GPU_Find2Conv_FP32.Run/direction_0_tune_0_preallocate_0_ws_limit_1_attach_binaries_0",
-            "Smoke/GPU_Reduce_FP32.Run/0",
-            "Smoke/GPU_reference_kernel_fwd_3d_NCDHW_BFP16_BFP16.Run/unknown",
+            "Quick/CPU_UnitTestConvSolverConvHipConv_NONE.IsApplicable/0",
+            "Quick/GPU_UnitTestConvSolverImplicitGemm3DGroupBwdXdlops_FP16.Run/0",
+            "Quick/GPU_ConvGrpBiasActivInfer3D_FP32.Run/shape_G_1_N_1_C_3_K_4_D_4_W_4_pad_0",
+            "Quick/GPU_MultiMarginLoss_FP32.Run/5",
+            "Quick/GPU_BNFWDTrainSmall3D_FP32.Run/NCDHW_test_id_7",
+            "Quick/GPU_BNInferSmall3D_FP32.Run/NCDHW_test_id_24",
+            "Quick/GPU_Find2Conv_FP32.Run/direction_0_tune_0_preallocate_0_ws_limit_1_attach_binaries_0",
+            "Quick/GPU_Reduce_FP32.Run/0",
+            "Quick/GPU_reference_kernel_fwd_3d_NCDHW_BFP16_BFP16.Run/unknown",
         ]
         excluded = [
-            "Smoke/GPU_UnitTestConvSolverConvHipConv_FP16.Run/0",
-            "Smoke/GPU_UnitTestConvSolverImplicitGemm3DGroupFwdXdlops_FP16.Run/0",
-            "Smoke/GPU_ConvGrpBiasActivInfer3D_FP32.Run/shape_G_1_N_32_C_64_K_128_D_28_H_28_W_28_pad_0",
-            "Smoke/GPU_MultiMarginLoss_FP32.Run/6",
-            "Smoke/GPU_BNFWDTrainSmall3D_FP32.Run/NCDHW_test_id_8",
-            "Smoke/GPU_BNInferSmall3D_FP32.Run/NCDHW_test_id_23",
-            "Smoke/GPU_Find2Conv_FP32.Run/direction_0_tune_1_preallocate_0_ws_limit_1_attach_binaries_0",
-            "Smoke/GPU_Find2Conv_FP32.Run/direction_0_tune_0_preallocate_0_ws_limit_0_attach_binaries_0",
-            "CPU_PerfDb_NONE.Run",
-            "Smoke/GPU_MIOpenDriverConv_FP32.Run/0",
+            "Quick/GPU_UnitTestConvSolverConvHipConv_FP16.Run/0",
+            "Quick/GPU_UnitTestConvSolverImplicitGemm3DGroupFwdXdlops_FP16.Run/0",
+            "Quick/GPU_ConvGrpBiasActivInfer3D_FP32.Run/shape_G_1_N_32_C_64_K_128_D_28_H_28_W_28_pad_0",
+            "Quick/GPU_MultiMarginLoss_FP32.Run/6",
+            "Quick/GPU_BNFWDTrainSmall3D_FP32.Run/NCDHW_test_id_8",
+            "Quick/GPU_BNInferSmall3D_FP32.Run/NCDHW_test_id_23",
+            "Quick/GPU_Find2Conv_FP32.Run/direction_0_tune_1_preallocate_0_ws_limit_1_attach_binaries_0",
+            "Quick/GPU_Find2Conv_FP32.Run/direction_0_tune_0_preallocate_0_ws_limit_0_attach_binaries_0",
+            "Standard/CPU_PerfDb_NONE.Run/0",
+            "Quick/GPU_MIOpenDriverConv_FP32.Run/0",
             "Standard/GPU_Reduce_FP32.Run/0",
         ]
         result, selected, _ = build_filter(self.base, retained + excluded, self.policy)
@@ -204,15 +219,15 @@ CPU_Example_NONE.
         ):
             a, b, c, d = shape
             name = (
-                f"Smoke/GPU_TensorReorder_{dtype}.Run/perm_{permutation}"
+                f"Quick/GPU_TensorReorder_{dtype}.Run/perm_{permutation}"
                 f"_dim0_{a}_dim1_{b}_dim2_{c}_dim3_{d}_case"
             )
             names.append(name)
             identities[name] = (dtype, permutation, shape)
-        unknown = "Smoke/GPU_TensorReorder_FP32.Run/new_parameter_format"
+        unknown = "Quick/GPU_TensorReorder_FP32.Run/new_parameter_format"
         unrelated = "Standard/GPU_TensorReorder_FP32.Run/shape"
         result, selected, exclusions = build_filter(
-            "Smoke/*", names + [unknown, unrelated], self.policy
+            "Quick/*", names + [unknown, unrelated], self.policy
         )
         for dtype, permutation in itertools.product(("FP32", "FP16"), ("0123", "3210")):
             shapes = {
@@ -235,9 +250,9 @@ CPU_Example_NONE.
         fewer_channels = "n1c8k4wi4hi4fx3fy3g1"
         geometries = [small, large, grouped, fewer_channels]
         families = [
-            "Smoke/GPU_reference_kernel_fwd_2d_NCHW_FP32_FP32",
-            "Smoke/GPU_reference_kernel_bwd_2d_NHWC_FP16_FP16",
-            "Smoke/GPU_reference_kernel_wrw_3d_NCDHW_BFP16_BFP16",
+            "Quick/GPU_reference_kernel_fwd_2d_NCHW_FP32_FP32",
+            "Quick/GPU_reference_kernel_bwd_2d_NHWC_FP16_FP16",
+            "Quick/GPU_reference_kernel_wrw_3d_NCDHW_BFP16_BFP16",
         ]
         names = [
             f"{family}.Run/{g}" for family, g in itertools.product(families, geometries)
@@ -249,7 +264,7 @@ CPU_Example_NONE.
         ]
         unknown = f"{families[0]}.Run/new_geometry_format"
         result, selected, _ = build_filter(
-            "Smoke/*", names + protected_names + [unknown], self.policy
+            "Quick/*", names + protected_names + [unknown], self.policy
         )
         for family in families:
             self.assertIn(f"{family}.Run/{small}", selected)
@@ -290,14 +305,14 @@ CPU_Example_NONE.
             )
             geometries[geometry] = (grouped, strided, dilated)
         families = [
-            "Smoke/GPU_reference_kernel_fwd_3d_NDHWC_FP16_FP16",
-            "Smoke/GPU_reference_kernel_bwd_3d_NCDHW_FP32_FP32",
+            "Quick/GPU_reference_kernel_fwd_3d_NDHWC_FP16_FP16",
+            "Quick/GPU_reference_kernel_bwd_3d_NCDHW_FP32_FP32",
         ]
         names = [
             f"{family}.Run/{geometry}"
             for family, geometry in itertools.product(families, geometries)
         ]
-        _, selected, _ = build_filter("Smoke/*", names, self.policy)
+        _, selected, _ = build_filter("Quick/*", names, self.policy)
         for family in families:
             classes = [
                 geometries[name.rsplit("/", 1)[-1]]
@@ -312,8 +327,8 @@ CPU_Example_NONE.
 
     def test_reference_policy_boundaries_and_inventory_order(self):
         geometries = ["n1c4k4wi4hi4fx1fy1g1", "n1c4k4wi40hi40fx1fy1g1"]
-        family = "Smoke/GPU_reference_kernel_fwd_2d_NCHW_FP32_FP32"
-        outside = "Smoke/GPU_reference_kernel_bwd_2d_NHWC_FP32_FP32"
+        family = "Quick/GPU_reference_kernel_fwd_2d_NCHW_FP32_FP32"
+        outside = "Quick/GPU_reference_kernel_bwd_2d_NHWC_FP32_FP32"
         names = [
             f"{f}.Run/{g}" for f, g in itertools.product((family, outside), geometries)
         ]
@@ -322,10 +337,10 @@ CPU_Example_NONE.
                 self.policy["reference_kernels"], suite_pattern=family
             )
         }
-        result, selected, _ = build_filter("Smoke/*", names, policy)
+        result, selected, _ = build_filter("Quick/*", names, policy)
         self.assertIn(names[-1], selected)
         reversed_result, reversed_selected, _ = build_filter(
-            "Smoke/*", list(reversed(names)), policy
+            "Quick/*", list(reversed(names)), policy
         )
         self.assertEqual(result, reversed_result)
         self.assertEqual(set(selected), set(reversed_selected))

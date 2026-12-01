@@ -216,7 +216,16 @@ def suite_metadata(test_dir: Path, reports: Path):
     return command, properties, working_dir.resolve()
 
 
-def curate_command(command, launcher, env, working_dir, reports, representative_cases):
+def curate_command(
+    command,
+    launcher,
+    env,
+    working_dir,
+    reports,
+    representative_cases,
+    *,
+    smoke_cases=None,
+):
     indices = [
         i for i, value in enumerate(command) if value.startswith("--gtest_filter=")
     ]
@@ -245,6 +254,8 @@ def curate_command(command, launcher, env, working_dir, reports, representative_
     filtered, selected, exclusions = build_filter(
         base_filter, names, representative_cases
     )
+    if smoke_cases is not None:
+        filtered, selected = restrict_to_smoke(filtered, selected, smoke_cases)
     if not selected:
         raise RuntimeError(f"{CATEGORY} filter selects no listed tests")
     original_suites = {name.split(".", 1)[0] for name in names}
@@ -273,6 +284,32 @@ def curate_command(command, launcher, env, working_dir, reports, representative_
     )
     command[index] = f"--gtest_filter={filtered}"
     return command, selected
+
+
+def restrict_to_smoke(test_filter, selected, smoke_cases):
+    """Use exact identities without bypassing the installed category's exclusions."""
+    if (
+        not isinstance(smoke_cases, list)
+        or not smoke_cases
+        or any(
+            not isinstance(name, str)
+            or not re.fullmatch(
+                r"Quick[A-Za-z0-9_]*/[A-Za-z0-9_]+\.[A-Za-z0-9_/]+", name
+            )
+            for name in smoke_cases
+        )
+        or len(set(smoke_cases)) != len(smoke_cases)
+    ):
+        raise ValueError(
+            "Expected a nonempty list of unique exact quick smoke identities"
+        )
+    missing = set(smoke_cases).difference(selected)
+    if missing:
+        raise ValueError(
+            f"Configured rocjitsu smoke tests absent: {', '.join(sorted(missing))}"
+        )
+    _, sep, negatives = test_filter.partition("-")
+    return ":".join(smoke_cases) + sep + negatives, smoke_cases
 
 
 def is_cpu_test(name: str) -> bool:
@@ -400,6 +437,9 @@ def main():
         "--arch", help="Exact AMDGPU target (default: unambiguous CI target/family)"
     )
     parser.add_argument(
+        "--smoke", action="store_true", help="Run only the configured CK smoke cases"
+    )
+    parser.add_argument(
         "--dispatch-threads",
         type=int,
         default=None,
@@ -412,6 +452,7 @@ def main():
         "--gpu-timeout", type=int, default=2400, help="Seconds for the GPU phase"
     )
     args = parser.parse_args()
+    reports_dir = "reports-smoke" if args.smoke else "reports"
     # An exact CLI/CI target identifies its old verdict even if policy loading fails.
     requested = (
         {args.arch}
@@ -429,7 +470,7 @@ def main():
         except ValueError:
             parser.error(f"Invalid AMDGPU target: {startup_arch}")
         (
-            Path("rocjitsu-work") / startup_arch / "reports" / f"{REPORT_NAME}.xml"
+            Path("rocjitsu-work") / startup_arch / reports_dir / f"{REPORT_NAME}.xml"
         ).unlink(missing_ok=True)
     policy = load_policy(Path(__file__).with_name("rocjitsu_policy.json"))
     try:
@@ -442,7 +483,7 @@ def main():
         parser.error(str(error))
     workdir = (Path("rocjitsu-work") / args.arch).resolve()
     # Invalidate family-resolved verdicts before artifact/launch validation.
-    reports = workdir / "reports"
+    reports = workdir / reports_dir
     reports.mkdir(parents=True, exist_ok=True)
     report = reports / f"{REPORT_NAME}.xml"
     report.unlink(missing_ok=True)
@@ -552,14 +593,15 @@ def main():
             working_dir,
             reports,
             representative_cases,
+            smoke_cases=policy["smoke_cases"] if args.smoke else None,
         )
         cpu_command, gpu_command, cpu_names, gpu_names = split_execution_commands(
             command, expected_names
         )
         cpu_command = command_with_filter_file(cpu_command, reports / "cpu.gtest-flags")
         gpu_command = command_with_filter_file(gpu_command, reports / "gpu.gtest-flags")
-        cpu_workers = min(8, max(1, cpu_count // 4))
-        cpu_dispatch_threads = min(4, cpu_count // cpu_workers)
+        cpu_workers = 1 if args.smoke else min(8, max(1, cpu_count // 4))
+        cpu_dispatch_threads = 1 if args.smoke else min(4, cpu_count // cpu_workers)
         gpu_report = reports / "gpu.xml"
         cpu_report = reports / "cpu.xml"
         gpu_phase_report = reports / "gpu-phase.xml"
@@ -628,6 +670,8 @@ def main():
             raise RuntimeError(
                 f"{CATEGORY} failed: {counts['failed']} tests; {'; '.join(errors)}"
             )
+        if args.smoke and counts["passed"] != len(expected_names):
+            raise RuntimeError("Every rocjitsu smoke test must execute and pass")
         print(f"Complete merged execution report: {report}", flush=True)
     return 0
 

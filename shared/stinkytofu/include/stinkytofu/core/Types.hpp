@@ -151,6 +151,10 @@ struct PassFeatureConfig {
         /// CDNA5ReadyQueue paths that enforce it (see
         /// ReadyQueue::clusterBarrierEnabled).
         bool clusterBarrier = false;
+        /// The GIR frame pipeline owns synchronization and materializes its fences after
+        /// scheduling. Keep the DAG unconstrained, but let candidate selection avoid orders that
+        /// the final InsertWaitAluPass would have to repair.
+        bool girFramePipeline = false;
         /// Mirrors ModuleOptions::LockDsReadOrder. Defaults on: ds_loads that
         /// share a PSEUDO memory token are chained into dsReadPriority order.
         /// Loads on different tokens are not ordered against each other. Set
@@ -201,6 +205,14 @@ enum class VgprMsbMode : uint8_t {
 /// layer, or discovered by ToolchainCaps::probe() for the standalone path.
 struct AsmCapsConfig {
     VgprMsbMode vgprMsbMode = VgprMsbMode::None;
+
+    /// Treat the VGPR bank slots an instruction does not use as don't-care
+    /// (VgprMsbPolicy::UnusedSlotsDontCare): a setter is needed only when a slot
+    /// it uses holds another bank, and a setter nothing has read since takes the
+    /// banks a later instruction needs. InsertVgprMsbPass emits by it, the
+    /// scheduler's bank tiebreak and the RA's switch prediction follow it.
+    /// Set from module option `VgprMsbUnusedSlotsDontCare`. On by default, like the option.
+    bool vgprMsbUnusedSlotsDontCare = true;
 
     /// rocisa archCaps `RequiresXCntForVolatileVMEM`. False on the standalone
     /// path, which has no rocisa to ask.

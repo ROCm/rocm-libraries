@@ -21,7 +21,7 @@ a copy of the bundle tree in `build/lib/integration-test-bundles/`
 | `hipdnn_integration_tests` | The bundles (plus any C++ tests compiled in) against **one provider's engine** | yes |
 | `hipdnn_golden_data_tests` | Our checked-in golden `.bin` data against the CPU/GPU reference executors | **no** |
 | `hipdnn_gpu_ref_tests` | The GPU/CPU reference executors themselves | no |
-| `hipdnn_integration_tests_unit_tests` | The harness (discovery, TOML, claims, verdicts) — no device needed | no |
+| `hipdnn_integration_tests_unit_tests` | The harness (discovery, TOML, claims, verdicts) and the GPU reference plan builders and executors. The quick tier needs no device; the tests that need one carry the `Device` suite marker and run in standard | no |
 
 `hipdnn_integration_tests` is built once in `dnn-providers/integration-tests/`
 and run by **each provider** against its own plugin. That is how one bundle
@@ -128,6 +128,32 @@ build/bin/hipdnn_integration_tests \
   them, the binary stops with `STATUS_DLL_NOT_FOUND` (`0xc0000135`) before it
   runs anything.
 - Standard GTest sharding (`GTEST_TOTAL_SHARDS` / `GTEST_SHARD_INDEX`) works.
+
+#### HIP headers for GPU reference kernel compilation
+
+Block-scale GPU reference kernels need the HIP FP4/FP6/FP8 headers. The compiler
+checks `HIP_PATH/include`, then `ROCM_PATH/include`, then `../include` relative
+to the loaded hiprtc library's directory. On Windows, it identifies that DLL by
+its `hiprtcCompileProgram` export, not by the imported function's address in
+the test executable. No environment override is needed when the headers are
+installed alongside hiprtc in the usual ROCm layout.
+
+On Windows, environment lookups use the Win32 environment, matching the test
+SDK's setters rather than the C runtime's potentially stale environment copy.
+Module snapshots retry transient `ERROR_BAD_LENGTH` failures up to 10 attempts.
+Module paths use the shared library-origin helper. HIPRTC include options still
+use the native narrow encoding, so non-ANSI Windows install paths are not covered
+by this fix. Multiple loaded modules exporting `hiprtcCompileProgram` remain an
+error rather than selecting an arbitrary SDK.
+
+The quick-tier regression
+`TestGpuRefKernelCompiler.CompilesLowPrecisionKernelWithoutEnvironmentPaths`
+unsets both variables and compiles an uncached block-scale kernel. To run it
+alone (with a GPU available):
+
+```bash
+build/bin/hipdnn_gpu_ref_tests --gtest_filter=TestGpuRefKernelCompiler.CompilesLowPrecisionKernelWithoutEnvironmentPaths
+```
 
 ### 4. Time the engine (`--benchmark`)
 
@@ -467,8 +493,11 @@ bundle patterns to `*Sdpa*`, uses `Smoke/*Sdpa*` as its only tier-prefixed C++
 pattern, and its `full` tier is `*Sdpa*`. The hip-kernel-provider gfx950
 attention lanes and gfx942 unified 3D lane (see
 [Tier YAML files](file-formats.md#tier-yaml-files--test_categoriesyaml)) select
-only `*_SdpaFwd_Default.*` bundles in every tier, `full` included. The gfx942
-dense lane also selects the BSHD stats bundles `*_SdpaFwd_bshd_*_stats_*`:
+only the `*_SdpaFwd_Default.*` and `*_SdpaFwdPlan_*` bundles in every tier,
+`full` included. The gfx942 dense lane also selects the BSHD stats bundles
+`*_SdpaFwd_bshd_*_stats_*`. The FlyDSL SDPA lanes select the `*_SdpaFwd_*` and
+`*_SdpaFwdPlan_*` bundles. The miopen, hipblaslt and HIP_MLOPS files exclude
+`*_SdpaFwdPlan_*` from every tier:
 
 | CTest label | Bundle suites | C++ tests | Other labels on the suite |
 |---|---|---|---|
@@ -517,16 +546,26 @@ lanes follow:
   `Standard`.
 - A test with **no** tier prefix runs only from `comprehensive` up.
 
-### The project's own binaries use a catch-all
+### The project's own binaries
 
 `dnn-providers/integration-tests/test_categories.yaml` (for the harness unit
-tests and `hipdnn_golden_data_tests`) and `test_categories_gpu_ref.yaml` (for
-`hipdnn_gpu_ref_tests`) write their quick tier as an exclusion: `*` minus
-`Standard*`, `Comprehensive*` and `Full*`. Therefore any test without a tier
-prefix goes into quick. If the quick tier starts to time out, look for a large
-shape that has no prefix. `test_categories_gpu_ref.yaml` also moves the
-reduced-precision and mixed-type comparison cases to standard by name pattern
-(the list is in that file), so its quick tier holds the fp32 comparison cases.
+tests and `hipdnn_golden_data_tests`) writes its quick tier as an exclusion: `*` minus
+`Standard*`, `Comprehensive*` and `Full*`, minus the unit tests that need a device (suite
+names with the marker `Device`, for example `TestGpuMatmulPlanPureDeviceFp32`), which
+compile GPU kernels. Therefore any other test without a tier prefix goes into quick. If
+the quick tier starts to time out, look for a large shape that has no prefix, or for a
+device test whose suite lacks the marker.
+
+`test_categories_gpu_ref.yaml` (for `hipdnn_gpu_ref_tests`) does the opposite: quick is
+an opt-in list (`Quick/*` plus a short list of named tests, one fp32 case per kernel
+family) and standard is the catch-all, so a new test runs in standard. The
+`hipdnn_gpu_ref_tests_tier_partition` and `hipdnn_integration_tests_unit_tests_tier_partition`
+CTest checks fail when a test of the binary runs in no tier or in two, or when a pattern of the
+YAML breaks the shared parser's pattern rule. The unit-test check also runs the quick tier with
+no visible device (`HIP_VISIBLE_DEVICES` and `ROCR_VISIBLE_DEVICES` set to -1) and fails when
+that run exits non-zero or a test skips for lack of a device; as a control it fails when no
+standard test skips in the same environment, because the device is then not hidden. They run
+in the superbuild lane (they carry no tier label).
 In GTest filter syntax, only the first `-` starts the negative list. A `:-`
 between patterns does not negate.
 
@@ -540,7 +579,7 @@ it passes all of them.
 | 1 | Build options (`-DBUILD_CPP_GRAPH_TESTS`, op enables) | configure | A test not compiled cannot be selected. C++ graph tests are **off by default**. |
 | 2 | `exclude_gpu` in the tier YAML | configure (suites) and `ctest` (selection) | Adds per-arch variant suites (`…_<category>_<arch>_suite`, label `ex_gpu_<arch>`) carrying that arch's negative patterns, or `DISABLED` for `"*"`. To pick the variant, use `-L ex_gpu_<arch>`. A plain `-L quick` also runs the unfiltered suite. See `shared/ctest/README.md`. |
 | 3 | `ctest -L` / `-LE` / `-R` | ctest invocation | Selects suites by label or name. |
-| 4 | `--gtest_filter` (from the YAML, or yours) | binary start | Selects cases by GTest name. Bundles that the filter excludes are dropped **before** they are parsed or read, which keeps startup fast. |
+| 4 | `--gtest_filter` (from the YAML, or yours) | binary start | Selects cases by GTest name. Bundles that the filter excludes are dropped **before** they are loaded, which keeps startup fast. The harness applies the filter to each sweep folder by its suite name before it parses the `sweep.json`. It does not parse the `sweep.json` of a folder that the filter cannot select: it reads the file only to count its cases. With `--write-support-claims`, the harness parses every folder. The harness also parses a `sweep.json` when the case count cannot read its structure. |
 | 5 | Metadata guards and TOML `test_skips` | each test's `SetUp()` | Skip on VRAM, arch-locked golden data, or a recorded engine limitation. |
 | 6 | The engine's ranked list | each test body | The engine declines the graph → the case is skipped (or fails if a claim promised support). |
 

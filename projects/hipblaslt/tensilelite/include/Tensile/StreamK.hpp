@@ -53,7 +53,8 @@ namespace TensileLite
              * @param itersPerTile getItersPerTile(sizeMapping), clamped to at least 1.
              * @param skGrid       Resolved StreamK grid. 0 yields an all-zero split.
              * @param skFullTiles  AMDGPU::skFullTiles (TENSILE_STREAMK_FULL_TILES).
-             * @param forceDPOnly  SizeMapping::streamKForceDPOnly != 0.
+             * @param forceDPOnly  Pack skTiles = 0: the DataParallel
+             *                     TileProcessingStrategy, or uniformOrderDataParallel().
              * @param kGranularity Iterations per indivisible K unit,
              *                     ContractionSolution::skKGranularity(). 1 leaves
              *                     the historical flat space unchanged.
@@ -65,6 +66,32 @@ namespace TensileLite
                              int    skFullTiles,
                              bool   forceDPOnly,
                              size_t kGranularity = 1);
+
+            /**
+             * Whether a StreamK launch with a static WorkAssignment runs every tile
+             * data-parallel under uniform summation order: skTiles is packed as 0,
+             * every tile is computed whole by one workgroup, and each workgroup
+             * loops over about tiles / skGrid tiles.
+             *
+             * When the grid is smaller than the tile count, the usual split mixes
+             * data-parallel tiles with StreamK tiles whose K is cut into chunks. If
+             * the grid does not divide the tile count, those chunks have different
+             * lengths from tile to tile, so tiles are not summed in the same order.
+             * If it does divide, the split is refused by isRowUniform. Packing
+             * skTiles = 0 avoids both, instead of raising the grid to one workgroup
+             * per tile, which would leave each workgroup a single tile and no
+             * persistent loop.
+             *
+             * Arithmetic only; ContractionSolution::streamKUniformOrderDataParallel()
+             * adds the kernel-level checks and is what the launch sites call. Its
+             * result selects computeSplit()'s all data-parallel packing.
+             */
+            static inline bool uniformOrderDataParallel(bool   uniformSummationOrder,
+                                                        size_t tiles,
+                                                        size_t skGrid)
+            {
+                return uniformSummationOrder && skGrid > 0 && skGrid < tiles;
+            }
 
             /**
              * Whether every output tile of a static two-tile StreamK split is folded
@@ -302,12 +329,13 @@ namespace TensileLite
             // available: problem.getNumTiles(sizeMapping, 1), the same call solve() makes.
             size_t tiles = 0;
             // available: getSKGridImpl out-param -- grid selected by its config/CU/override
-            // logic BEFORE the "reset to tiles" clamps (tree-fixup bounds / ForceDPOnly
-            // cluster multicast / workspace-DP).
+            // logic BEFORE the "reset to tiles" clamps (tree-fixup bounds / workspace-DP)
+            // and, for spatial-cluster StreamK, before the cluster grid sizing.
             size_t selectedGrid = 0;
-            // available: getSKGridImpl return -- AFTER the tree-fixup-bounds fallback and
-            // the ForceDPOnly cluster-multicast clamp, but BEFORE the workspace-DP
-            // fallback in computeStreamKDecisions(). Diagnostic intermediate.
+            // available: getSKGridImpl return -- AFTER the tree-fixup-bounds fallback, but
+            // BEFORE the workspace-DP fallback in computeStreamKDecisions(). Spatial-cluster
+            // StreamK reports its cluster-sized grid before either fallback. Diagnostic
+            // intermediate.
             size_t skGridPreFallback = 0;
 
             // StreamK-specific kernel arguments
@@ -425,9 +453,11 @@ namespace TensileLite
             bool workspaceDPFallbackFired = false;
             // available: getSKGridImpl out-param (24-bit tree-fixup bounds -> grid=tiles).
             bool treeBoundsFallbackFired = false;
-            // DataParallel cluster prefetch clamp: PrefetchAcrossPersistent uses one
-            // cluster per padded tile block so prefetch cannot overwrite a peer's LDS.
-            // Ordinary persistent clusters keep the selected grid in whole clusters.
+            // Spatial-cluster StreamK only, copied from
+            // PersistentLaunchSettings::clusterGridClamp: the cluster schedule's physical
+            // grid (whole clusters, padded boundary blocks, launch and residency limits)
+            // differs from selectedGrid. getPersistentGridImpl() leaves it false, including
+            // when it rounds a DataParallel cluster grid to whole clusters.
             bool clusterDPGridClamped = false;
             // available: getSKGridImpl out-param (AMDGPU persistentFixedGrid override applied).
             bool fixedGridUsed = false;
