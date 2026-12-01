@@ -366,11 +366,10 @@ typedef struct rocke_gemm_universal_spec
      * gemm_prologue.attach_prologue): the fused operand prologue, or NULL (the
      * default: every kernel unchanged). See rocke/instance_gemm_prologue.h. */
     const struct rocke_gemm_prologue* _prologue;
-    /* object.__setattr__(spec, "_gett", hooks) side channel (Python
-     * rocke.instances.common.tensor.gett.GettHooks): the native tensor
+    /* object.__setattr__(spec, "_gett", hooks) side channel: the native tensor
      * contraction hooks, or NULL (the default: every kernel unchanged). See
-     * rocke/instance_tensor_gett.h. */
-    const struct rocke_gett_hooks* _gett;
+     * rocke/instance_gemm_gett_hooks.h. */
+    const struct rocke_gemm_gett_hooks* _gett;
 } rocke_gemm_universal_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). The

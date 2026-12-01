@@ -24,7 +24,7 @@
 #include "rocke/helper_rocke.helpers.fuse.h" /* FusedEpilogue apply/decl */
 #include "rocke/helper_rocke.helpers.io.h" /* rocke_io_ir_type           */
 #include "rocke/instance_gemm_internal.h"
-#include "rocke/instance_tensor_gett.h" /* the _gett epilogue hook */
+#include "rocke/instance_gemm_gett_hooks.h" /* the _gett epilogue hook */
 #include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
 
 #include <vector>
@@ -647,7 +647,7 @@ static void gemm_emit_rilv_vec_epilogue(rocke_ir_builder_t* b,
         std::vector<rocke_value_t*> accf;
         for(int i = 0; i < mfmas_m * mfmas_n; ++i)
             accf.push_back(rocke_gemm_acc_agpr_out(b, spec, accs[i]));
-        const_cast<struct rocke_gett_hooks*>(spec->_gett)
+        const_cast<struct rocke_gemm_gett_hooks*>(spec->_gett)
             ->epilogue_rve(b, accf, row0, col0, mfmas_m, mfmas_n, c_per_lane, C);
         return;
     }

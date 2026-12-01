@@ -21,7 +21,7 @@
 #include "rocke/helper_rocke.helpers.grid.h"
 #include "rocke/helper_rocke.helpers.streamk.h"
 #include "rocke/instance_gemm_internal.h"
-#include "rocke/instance_tensor_gett.h" /* the _gett side channel */
+#include "rocke/instance_gemm_gett_hooks.h" /* the _gett side channel */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 #include <algorithm>

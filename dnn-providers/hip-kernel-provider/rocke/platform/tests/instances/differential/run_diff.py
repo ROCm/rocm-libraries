@@ -235,12 +235,10 @@ FAMILY_MAX_CFG = {
     "gemm_vp_pro2": 4096,
     "gemm_vp_sk": 512,
     "gfx1250_lowering": 512,
-    "gett_f64_pack": 1024,
-    "tensor_gett_aot": 512,
 }
-# Families whose every config must be compared: the kernel sets of hipTensor's kernel pack and
-# JIT, which the pack ships whole. Reaching the cap before the emitters' end record is an
-# incomplete batch for them (raise the cap), not a sampled family.
+# Families whose every config must be compared: the GEMM kernel sets hipTensor's kernel pack
+# ships whole. Reaching the cap before the emitters' end record is an incomplete batch for
+# them (raise the cap), not a sampled family.
 EXHAUSTIVE_FAMILIES = frozenset(
     {
         "gemm_vp_h16",
@@ -250,9 +248,6 @@ EXHAUSTIVE_FAMILIES = frozenset(
         "gemm_vp_pro",
         "gemm_vp_pro2",
         "gemm_vp_sk",
-        "gett_f64_pack",
-        "tensor_gett_aot",
-        "tensor_pack",
     }
 )
 TIMEOUT = 120  # seconds per emitter invocation
@@ -414,7 +409,9 @@ def generate_c_cases(name, src_dir, out_dir) -> tuple[list[str], bytes, str]:
         return [], b"", f"{name}_emit.py --c-cases TIMEOUT"
     if p.returncode != 0:
         return [], b"", p.stderr.decode("utf-8", "replace")
-    gen_dir = Path(out_dir) / f"{name}_cases_{hashlib.sha256(p.stdout).hexdigest()[:16]}"
+    gen_dir = (
+        Path(out_dir) / f"{name}_cases_{hashlib.sha256(p.stdout).hexdigest()[:16]}"
+    )
     gen_dir.mkdir(parents=True, exist_ok=True)
     inc = gen_dir / inc_name
     if not inc.is_file():

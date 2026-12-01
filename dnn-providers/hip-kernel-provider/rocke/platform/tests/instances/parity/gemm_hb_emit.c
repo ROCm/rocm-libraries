@@ -4,7 +4,7 @@
  * tests/parity/gemm_hb_emit.c -- C-side emitter for the universal GEMM bodies
  * with the hb_sched slot schedule and its levers. Builds the rows of
  * gemm_hb_emit.py (same order) from their selector config strings
- * (rocke::gett::parse_config) through rocke_build_universal_gemm_new.
+ * (rocke::parse_universal_config) through rocke_build_universal_gemm_new.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "rocke/instance_gemm_config.h"
 #include "rocke/instance_gemm_universal.h"
-#include "rocke/instance_tensor_gett.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_llvm.h"
@@ -938,7 +938,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, int idx, int* known)
     const Row& r = ROWS[idx];
     rocke_gemm_universal_spec_t spec = rocke_gemm_universal_spec_default();
     std::string why;
-    if(!rocke::gett::parse_config(r.cfg, &spec.tile, &spec.trait, &why))
+    if(!rocke::parse_universal_config(r.cfg, &spec.tile, &spec.trait, &why))
     {
         fprintf(stderr, "config: %s\n", why.c_str());
         exit(1);

@@ -10,7 +10,7 @@
  */
 #include "rocke/instance_gemm_mn_operand.h"
 
-#include "rocke/instance_tensor_gett.h" /* rocke_gett_hooks_a_sub_perm */
+#include "rocke/instance_gemm_gett_hooks.h" /* the _gett side channel */
 #include "rocke/ir_internal.h"
 
 #include <stdarg.h>
@@ -276,7 +276,7 @@ bool rocke_gemm_spec_mn_layouts(const rocke_gemm_universal_spec_t* spec,
     int pad = tr->mn_pad_set ? tr->mn_pad : 32;
     if(a_mn)
     {
-        bool sub = spec->_gett != nullptr && rocke_gett_hooks_a_sub_perm(spec->_gett);
+        bool sub = spec->_gett != nullptr && spec->_gett->a_sub_perm;
         if(!rocke_gemm_mn_layout_init(la,
                                       t->tile_m,
                                       t->tile_k,
