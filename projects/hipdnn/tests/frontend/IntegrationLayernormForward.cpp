@@ -25,10 +25,10 @@ namespace
 
 enum class FailurePoint
 {
-    NONE, // No failure expected
-    VALIDATE, // Expect failure at validate
-    CREATE_EXECUTION_PLAN, // Expect failure at create execution plan
-    EXECUTE // Expect failure at execute
+    NONE,
+    VALIDATE,
+    CREATE_EXECUTION_PLAN,
+    EXECUTE
 };
 
 struct IntegrationTestCase

@@ -22,7 +22,6 @@ TEST(TestSdpaBackwardAttributes, DefaultValues)
 {
     const SdpaBackwardAttributes attrs;
 
-    // Required I/O tensors should be null
     EXPECT_EQ(attrs.get_q(), nullptr);
     EXPECT_EQ(attrs.get_k(), nullptr);
     EXPECT_EQ(attrs.get_v(), nullptr);
@@ -33,7 +32,6 @@ TEST(TestSdpaBackwardAttributes, DefaultValues)
     EXPECT_EQ(attrs.get_dk(), nullptr);
     EXPECT_EQ(attrs.get_dv(), nullptr);
 
-    // Optional input tensors
     EXPECT_EQ(attrs.get_attn_scale(), nullptr);
     EXPECT_EQ(attrs.get_bias(), nullptr);
     EXPECT_EQ(attrs.get_seq_len_q(), nullptr);
@@ -44,22 +42,18 @@ TEST(TestSdpaBackwardAttributes, DefaultValues)
     EXPECT_EQ(attrs.get_dropout_scale(), nullptr);
     EXPECT_EQ(attrs.get_dropout_scale_inv(), nullptr);
 
-    // Optional output tensors
     EXPECT_EQ(attrs.get_dbias(), nullptr);
 
-    // Boolean flags
     EXPECT_FALSE(attrs.alibi_mask);
     EXPECT_FALSE(attrs.padding_mask);
     EXPECT_FALSE(attrs.causal_mask);
     EXPECT_FALSE(attrs.causal_mask_bottom_right);
 
-    // Scalar attributes
     EXPECT_FALSE(attrs.dropout_probability.has_value());
     EXPECT_FALSE(attrs.attn_scale_value.has_value());
     EXPECT_FALSE(attrs.left_bound.has_value());
     EXPECT_FALSE(attrs.right_bound.has_value());
 
-    // Enum defaults
     EXPECT_EQ(attrs.diagonal_alignment, DiagonalAlignment::TOP_LEFT);
 }
 
@@ -97,7 +91,6 @@ TEST(TestSdpaBackwardAttributes, SetRequiredTensors)
     EXPECT_EQ(attrs.get_dk(), dk);
     EXPECT_EQ(attrs.get_dv(), dv);
 
-    // Unset optional tensors remain null
     EXPECT_EQ(attrs.get_attn_scale(), nullptr);
     EXPECT_EQ(attrs.get_bias(), nullptr);
     EXPECT_EQ(attrs.get_dbias(), nullptr);
@@ -151,7 +144,6 @@ TEST(TestSdpaBackwardAttributes, SetBooleanFlags)
     attrs.set_padding_mask(true);
     EXPECT_TRUE(attrs.padding_mask);
 
-    // Reset to false
     attrs.set_alibi_mask(false);
     EXPECT_FALSE(attrs.alibi_mask);
 }
@@ -320,80 +312,67 @@ TEST(TestSdpaBackwardAttributes, LogicalAndStrictEquality)
     dv2->set_uid(9).set_name("dV").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_dv(dv2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchQ->set_uid(99).set_name("MismatchedQ");
     attr2.set_q(structuralMismatchQ);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_q(q2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_q(q2);
 
-    // alibi_mask mismatch: semantic, must fail both checks
     attr2.set_alibi_mask(true);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_alibi_mask(false); // Revert
+    attr2.set_alibi_mask(false);
 
-    // padding_mask mismatch
     attr2.set_padding_mask(true);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_padding_mask(false); // Revert
+    attr2.set_padding_mask(false);
 
-    // causal_mask mismatch (deprecated field, still live state)
     attr2.causal_mask = false;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.causal_mask = true; // Revert
+    attr2.causal_mask = true;
 
-    // causal_mask_bottom_right mismatch (deprecated field, still live state)
     attr2.causal_mask_bottom_right = true;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.causal_mask_bottom_right = false; // Revert
+    attr2.causal_mask_bottom_right = false;
 
-    // dropout_probability mismatch
     // NOTE: SdpaBackwardAttributes has no standalone set_dropout_probability
     // (unlike SdpaAttributes) — only set_dropout(prob, seed, offset), so the
     // public field is set directly here to avoid touching seed/offset tensors.
     attr2.dropout_probability = 0.2f;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.dropout_probability = 0.1f; // Revert
+    attr2.dropout_probability = 0.1f;
 
-    // attn_scale_value mismatch
     attr2.set_attn_scale(0.25f);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_attn_scale(0.125f); // Revert
+    attr2.set_attn_scale(0.125f);
 
-    // left_bound mismatch
     attr2.set_diagonal_band_left_bound(10);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_diagonal_band_left_bound(5); // Revert
+    attr2.set_diagonal_band_left_bound(5);
 
-    // right_bound mismatch
     attr2.set_diagonal_band_right_bound(3);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_diagonal_band_right_bound(0); // Revert
+    attr2.set_diagonal_band_right_bound(0);
 
-    // diagonal_alignment mismatch: semantic, must fail both checks
     attr2.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::BOTTOM_RIGHT);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::TOP_LEFT); // Revert
+    attr2.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::TOP_LEFT);
 
-    // Unset-vs-unset optional fields: two attrs with the same fields left
-    // unset should still compare equal
     hipdnn_frontend::graph::SdpaBackwardAttributes sparse1;
     sparse1.set_diagonal_alignment(hipdnn_frontend::DiagonalAlignment::TOP_LEFT);
     hipdnn_frontend::graph::SdpaBackwardAttributes sparse2;
@@ -401,27 +380,19 @@ TEST(TestSdpaBackwardAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(sparse1 == sparse2);
     EXPECT_TRUE(sparse1.logicallyEquals(sparse2));
 
-    // Set-vs-unset should differ
     sparse2.set_attn_scale(0.1f);
     EXPECT_FALSE(sparse1 == sparse2);
     EXPECT_FALSE(sparse1.logicallyEquals(sparse2));
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchQ
-        ->set_uid(555) // Diverges from attr1's q1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's q1 ("Q")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchQ->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_q(logicalMatchQ);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }
-
-//==============================================================================
-// cuDNN source-compatibility setters (native surface)
-//==============================================================================
 
 TEST(TestSdpaBackwardAttributes, NativeSetAttnScaleFloatPopulatesValueNotTensor)
 {
@@ -522,14 +493,12 @@ TEST(TestSdpaBackwardAttributes, NativeDeterministicAlgorithmTrueUnsupportedFals
 
 TEST(TestSdpaBackwardAttributes, UnsupportedReasonFirstWinsLatch)
 {
-    // First unsupported setter wins: max_total_seq_len_q recorded, score mod not.
     SdpaBackwardAttributes seqFirst;
     seqFirst.set_max_total_seq_len_q(1).set_score_mod([](int) { return 0; });
     ASSERT_TRUE(seqFirst.hasUnsupportedUsage());
     EXPECT_NE(seqFirst.getUnsupportedReason().find("max_total_seq_len_q"), std::string::npos);
     EXPECT_EQ(seqFirst.getUnsupportedReason().find("score modifier"), std::string::npos);
 
-    // Reverse order: score modifier recorded first and retained.
     SdpaBackwardAttributes scoreFirst;
     scoreFirst.set_score_mod([](int) { return 0; }).set_max_total_seq_len_q(1);
     ASSERT_TRUE(scoreFirst.hasUnsupportedUsage());

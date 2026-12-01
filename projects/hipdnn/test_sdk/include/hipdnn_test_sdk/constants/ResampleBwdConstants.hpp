@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard 2D resample backward constants for testing.
-// Represents: DY(1,3,16,16) -> DX(1,3,32,32) with 3x3 window, stride 2, padding 1.
-
 constexpr int64_t K_TENSOR_DY_UID = 50;
 constexpr std::array<int64_t, 4> K_TENSOR_DY_DIMS = {1, 3, 16, 16};
 constexpr std::array<int64_t, 4> K_TENSOR_DY_STRIDES = {768, 256, 16, 1};

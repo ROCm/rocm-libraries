@@ -107,35 +107,30 @@ TEST(TestPointwiseSignatureKey, EqualityOperator)
         PointwiseMode::RELU_FWD, DataType::HALF, DataType::FLOAT, DataType::HALF};
     EXPECT_TRUE(key3 == key4);
 
-    // Different operations
     const PointwiseSignatureKey key5{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const PointwiseSignatureKey key6{
         PointwiseMode::SUB, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     EXPECT_FALSE(key5 == key6);
 
-    // Different input data types
     const PointwiseSignatureKey key7{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const PointwiseSignatureKey key8{
         PointwiseMode::ADD, DataType::HALF, DataType::FLOAT, DataType::HALF};
     EXPECT_FALSE(key7 == key8);
 
-    // Different output data types
     const PointwiseSignatureKey key9{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const PointwiseSignatureKey key10{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::HALF};
     EXPECT_FALSE(key9 == key10);
 
-    // Different input1 data types (all other fields equal)
     const PointwiseSignatureKey key11{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const PointwiseSignatureKey key12{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::HALF};
     EXPECT_FALSE(key11 == key12);
 
-    // Different input2 data types (all other fields, including input1, equal)
     const PointwiseSignatureKey key13{PointwiseMode::BINARY_SELECT,
                                       DataType::FLOAT,
                                       DataType::FLOAT,
@@ -170,7 +165,6 @@ TEST(TestPointwiseSignatureKey, HashFunction)
 
     EXPECT_TRUE(hash3 != hash4);
 
-    // Test that different operations produce different hashes
     const PointwiseSignatureKey key5{
         PointwiseMode::RELU_FWD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const PointwiseSignatureKey key6{
@@ -236,7 +230,6 @@ TEST(TestPointwiseSignatureKey, CreateFromNodeAndTensorMapUnary)
 
     const PointwiseSignatureKey keyFromNode(graphWrap.getNode(0), graphWrap.getTensorMap());
 
-    // Debug output to see the actual mismatch
     std::cout << "Expected key: operation=" << static_cast<int>(expectedKey.operation)
               << ", inputDataType=" << static_cast<int>(expectedKey.inputDataType)
               << ", computeDataType=" << static_cast<int>(expectedKey.computeDataType)
@@ -279,7 +272,6 @@ TEST(TestPointwiseSignatureKey, CreateFromNodeAndTensorMapBinary)
 
     const PointwiseSignatureKey keyFromNode(graphWrap.getNode(0), graphWrap.getTensorMap());
 
-    // Debug output to see the actual mismatch
     std::cout << "Expected key: operation=" << static_cast<int>(expectedKey.operation)
               << ", inputDataType=" << static_cast<int>(expectedKey.inputDataType)
               << ", computeDataType=" << static_cast<int>(expectedKey.computeDataType)
@@ -405,7 +397,6 @@ TEST(TestPointwiseSignatureKey, UnorderedMapUsage)
     EXPECT_EQ(testMap[key2], 2);
     EXPECT_EQ(testMap[key3], 3);
 
-    // Test that equal keys map to same value
     const PointwiseSignatureKey key1Copy{
         PointwiseMode::ADD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     EXPECT_EQ(testMap[key1Copy], 1);
@@ -419,20 +410,18 @@ TEST(TestPointwiseSignatureKey, UnorderedSetUsage)
         PointwiseMode::RELU_FWD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
     const PointwiseSignatureKey key2{
         PointwiseMode::SIGMOID_FWD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
-    const PointwiseSignatureKey key3{PointwiseMode::RELU_FWD,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT,
-                                     DataType::FLOAT}; // Duplicate of key1
+    const PointwiseSignatureKey key3{
+        PointwiseMode::RELU_FWD, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT};
 
     testSet.insert(key1);
     testSet.insert(key2);
     testSet.insert(key3);
 
-    EXPECT_EQ(testSet.size(), 2); // key3 should be treated as duplicate of key1
+    EXPECT_EQ(testSet.size(), 2);
 
     EXPECT_TRUE(testSet.find(key1) != testSet.end());
     EXPECT_TRUE(testSet.find(key2) != testSet.end());
-    EXPECT_TRUE(testSet.find(key3) != testSet.end()); // Should find key1 instead
+    EXPECT_TRUE(testSet.find(key3) != testSet.end());
 }
 
 TEST(TestPointwiseSignatureKey, DifferentOperationsAreDifferent)
@@ -440,10 +429,8 @@ TEST(TestPointwiseSignatureKey, DifferentOperationsAreDifferent)
     const auto unaryModesBitset = hipdnn_flatbuffers_sdk::utilities::getUnaryModesBitset();
     const auto binaryModesBitset = hipdnn_flatbuffers_sdk::utilities::getBinaryModesBitset();
 
-    // Test that all supported operations create different keys
     std::unordered_set<PointwiseSignatureKey, PointwiseSignatureKey> uniqueKeys;
 
-    // Add all unary operations
     size_t unaryCount = 0;
     for(size_t i = 0; i < unaryModesBitset.size(); ++i)
     {
@@ -456,7 +443,6 @@ TEST(TestPointwiseSignatureKey, DifferentOperationsAreDifferent)
         }
     }
 
-    // Add all binary operations
     size_t binaryCount = 0;
     for(size_t i = 0; i < binaryModesBitset.size(); ++i)
     {

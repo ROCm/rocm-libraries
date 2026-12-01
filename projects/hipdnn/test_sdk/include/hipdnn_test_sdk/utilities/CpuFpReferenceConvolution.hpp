@@ -20,7 +20,6 @@ class CpuFpReferenceConvolution
     static constexpr auto PREFIX = "CpuFpReferenceConvolution: ";
 
 public:
-    // Check if this CPU implementation supports the given node configuration
     static bool isApplicable(const hipdnn_flatbuffers_sdk::data_objects::Node& node)
     {
         using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -43,7 +42,6 @@ public:
         return validNode;
     }
 
-    // Overload for uniform padding
     template <class XDataType, class WDataType, class YDataType, class ComputeDataType = float>
     static void fprop(const hipdnn_data_sdk::utilities::TensorBase<XDataType>& x,
                       const hipdnn_data_sdk::utilities::TensorBase<WDataType>& w,
@@ -66,22 +64,20 @@ public:
     {
         validateInput(x, w, y, {"x", "w", "y"}, strides, dilations, prePadding, postPadding);
 
-        // Extract dimensions - NC[spatial...] format for x/y, [G*K][C][spatial...] for w
         const auto& xDims = x.dims();
         const auto& wDims = w.dims();
         const auto& yDims = y.dims();
 
         const int64_t nBatch = xDims[0];
         const int64_t nInputChannels = xDims[1];
-        const int64_t totalOutputChannels = wDims[0]; // G * K (flattened)
-        int64_t channelsPerGroup = wDims[1]; // C
+        const int64_t totalOutputChannels = wDims[0];
+        int64_t channelsPerGroup = wDims[1];
 
         const std::size_t nSpatialDims = xDims.size() - 2;
         std::vector<int64_t> xSpatialDims(xDims.begin() + 2, xDims.end());
         std::vector<int64_t> kernelSpatialDims(wDims.begin() + 2, wDims.end());
         std::vector<int64_t> ySpatialDims(yDims.begin() + 2, yDims.end());
 
-        // Calculate groups from x/w channel relationship
         const int64_t nGroups = nInputChannels / channelsPerGroup;
         const int64_t yChannelsPerGroup = totalOutputChannels / nGroups;
 
@@ -99,11 +95,10 @@ public:
         // scratch owned by the parallel functor, so rebuilding it here costs no allocation.
         const auto convolutionFunc = [&](hipdnn_test_sdk::detail::ConvolutionWindow& window,
                                          const std::vector<int64_t>& indices) {
-            const int64_t gIdx = indices[0]; // group index
-            const int64_t nIdx = indices[1]; // batch index
-            const int64_t kIdx = indices[2]; // y channel within group
+            const int64_t gIdx = indices[0];
+            const int64_t nIdx = indices[1];
+            const int64_t kIdx = indices[2];
 
-            // Add 3 because [gIdx, nIdx, kIdx] are the first 3 elements
             const int64_t* ySpatialIndices = indices.data() + 3;
 
             // Which kernel taps hit the logical x tensor depends only on the y spatial
@@ -158,7 +153,6 @@ public:
             yBase[yOffset] = static_cast<YDataType>(accumulator);
         };
 
-        // Build dimensions for parallel iteration
         std::vector<int64_t> parallelDims = {nGroups, nBatch, yChannelsPerGroup};
         parallelDims.insert(parallelDims.end(), ySpatialDims.begin(), ySpatialDims.end());
 
@@ -169,7 +163,6 @@ public:
         y.memory().markHostModified();
     }
 
-    // Overload for uniform padding
     template <class DxDataType, class WDataType, class DyDataType, class ComputeDataType = float>
     static void dgrad(hipdnn_data_sdk::utilities::TensorBase<DxDataType>& gradX,
                       const hipdnn_data_sdk::utilities::TensorBase<WDataType>& w,
@@ -193,24 +186,22 @@ public:
         validateInput(
             gradX, w, gradY, {"dx", "w", "dy"}, strides, dilations, prePadding, postPadding);
 
-        // Extract dimensions - NC[spatial...] format for x/y, [G*K][C][spatial...] for w
         const auto& xDims = gradX.dims();
         const auto& wDims = w.dims();
         const auto& yDims = gradY.dims();
 
         const int64_t nBatch = xDims[0];
-        const int64_t totalOutputChannels = wDims[0]; // G * K (flattened)
-        int64_t channelsPerGroup = wDims[1]; // C
+        const int64_t totalOutputChannels = wDims[0];
+        int64_t channelsPerGroup = wDims[1];
 
         const std::size_t nSpatialDims = xDims.size() - 2;
         std::vector<int64_t> xSpatialDims(xDims.begin() + 2, xDims.end());
         std::vector<int64_t> kernelSpatialDims(wDims.begin() + 2, wDims.end());
         std::vector<int64_t> ySpatialDims(yDims.begin() + 2, yDims.end());
 
-        // Calculate groups from x/w channel relationship
         const int64_t nInputChannels = xDims[1];
-        const int64_t nGroups = nInputChannels / channelsPerGroup; // G
-        const int64_t yChannelsPerGroup = totalOutputChannels / nGroups; // K
+        const int64_t nGroups = nInputChannels / channelsPerGroup;
+        const int64_t yChannelsPerGroup = totalOutputChannels / nGroups;
 
         // Addressed through hoisted base pointers and strides; see fprop.
         DxDataType* gradXBase = gradX.memory().hostData();
@@ -225,11 +216,10 @@ public:
         // per-thread scratch owned by the parallel functor.
         const auto convolutionFunc = [&](hipdnn_test_sdk::detail::ConvolutionWindow& window,
                                          const std::vector<int64_t>& indices) {
-            const int64_t gIdx = indices[0]; // group index
-            const int64_t nIdx = indices[1]; // batch index
-            const int64_t cIdx = indices[2]; // channel index within group
+            const int64_t gIdx = indices[0];
+            const int64_t nIdx = indices[1];
+            const int64_t cIdx = indices[2];
 
-            // Add 3 because [gIdx, nIdx, cIdx] are the first 3 elements
             const int64_t* xSpatialIndices = indices.data() + 3;
 
             // Which kernel taps have a contributing y gradient depends only on the x
@@ -268,7 +258,6 @@ public:
 
             for(const auto& tap : window.expand())
             {
-                // Iterate over each y channel in the group, as they all contribute to the x gradient
                 for(int64_t k = 0; k < yChannelsPerGroup; ++k)
                 {
                     const DyDataType vOut
@@ -289,7 +278,6 @@ public:
             gradXBase[gradXOffset] = static_cast<DxDataType>(vAcc);
         };
 
-        // Build dimensions for parallel iteration
         std::vector<int64_t> parallelDims = {nGroups, nBatch, channelsPerGroup};
         parallelDims.insert(parallelDims.end(), xSpatialDims.begin(), xSpatialDims.end());
 
@@ -323,7 +311,6 @@ public:
         validateInput(
             x, gradW, gradY, {"x", "dw", "dy"}, strides, dilations, prePadding, postPadding);
 
-        // Extract dimensions - NCHW format for x/y, [G*K][C][Y][X] for w (4D flattened)
         const auto& xDims = x.dims();
         const auto& wDims = gradW.dims();
         const auto& yDims = gradY.dims();
@@ -335,13 +322,12 @@ public:
         std::vector<int64_t> kernelSpatialDims(wDims.begin() + 2, wDims.end());
         std::vector<int64_t> ySpatialDims(yDims.begin() + 2, yDims.end());
 
-        const int64_t totalOutputChannels = wDims[0]; // G * K (flattened)
-        int64_t channelsPerGroup = wDims[1]; // C
+        const int64_t totalOutputChannels = wDims[0];
+        int64_t channelsPerGroup = wDims[1];
 
-        // Calculate groups from x/w channel relationship
         const int64_t nInputChannels = xDims[1];
-        const int64_t nGroups = nInputChannels / channelsPerGroup; // G
-        const int64_t yChannelsPerGroup = totalOutputChannels / nGroups; // K
+        const int64_t nGroups = nInputChannels / channelsPerGroup;
+        const int64_t yChannelsPerGroup = totalOutputChannels / nGroups;
 
         // Addressed through hoisted base pointers and strides; see fprop.
         const XDataType* xBase = x.memory().hostData();
@@ -360,7 +346,6 @@ public:
             const int64_t kIdx = indices[1];
             const int64_t cIdx = indices[2];
 
-            // Add 3 because [gIdx, kIdx, cIdx] are the first 3 elements
             const int64_t* kernelSpatialIndices = indices.data() + 3;
 
             // Which y gradient positions sample a real x element depends only on the
@@ -404,7 +389,6 @@ public:
             gradWBase[gradWOffset] = static_cast<DwDataType>(vAcc);
         };
 
-        // Build dimensions for parallel iteration
         std::vector<int64_t> parallelDims = {nGroups, yChannelsPerGroup, channelsPerGroup};
         parallelDims.insert(parallelDims.end(), kernelSpatialDims.begin(), kernelSpatialDims.end());
 

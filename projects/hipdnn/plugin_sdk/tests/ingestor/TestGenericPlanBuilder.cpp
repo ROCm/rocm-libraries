@@ -908,10 +908,6 @@ TEST(TestIngestorGenericPlanBuilder, AnUnstampedGraphReadsAsTheBaselineAndMatche
     EXPECT_TRUE(builder.isApplicable(0, graph));
 }
 
-// ---------------------------------------------------------------------------
-// The benchmarking knob composes with the knob filter and buildPlan()
-// ---------------------------------------------------------------------------
-
 /// Every case below asserts what the knob alone decides, so a runner carrying a stray
 /// HIPDNN_FORCE_BENCHMARKING must not be able to flip the result. The guard clears the
 /// variable for the case's duration and restores whatever was there.
@@ -1559,10 +1555,6 @@ TEST(TestIngestorGenericPlanBuilder, NamesEveryCandidateReasonWhenBenchmarkingBu
         EXPECT_NE(what.find("block size 256"), std::string::npos) << what;
     }
 }
-
-// ---------------------------------------------------------------------------
-// The winner-cache coverage gate and ranked walk at the buildPlan() lookup site
-// ---------------------------------------------------------------------------
 
 /// Workspace size is the observable proxy for "which kernel was selected": the heuristic
 /// ties every score and priority puts kernel_64 at the front, so a record naming
@@ -2275,10 +2267,6 @@ TEST(TestIngestorGenericPlanBuilder, ASecondBuildPlanIsServedFromTheFirstRunsRan
            "was built and the priming sweep's ranking was thrown away";
 }
 
-// ---------------------------------------------------------------------------
-// HIPDNN_FORCE_BENCHMARKING composes as value_or, never an OR
-// ---------------------------------------------------------------------------
-
 /// Unset and never touched vs. unset via ScopedEnvironmentVariableSetter's one-arg
 /// clearing form must produce identical IngestorSettings, independent of how the test
 /// harness represents "unset".
@@ -2465,10 +2453,6 @@ TEST(TestIngestorGenericPlanBuilderOverride, TheOverrideIsReReadOnEveryCallNotCa
     builder.initializeExecutionSettings(0, graph, engineConfig, secondCall);
     EXPECT_FALSE(secondCall.ingestorSettings.benchmarkingEnabled);
 }
-
-// ---------------------------------------------------------------------------
-// The real write-back path, end to end
-// ---------------------------------------------------------------------------
 
 /// Times descending by block size (== workspace size in this fixture, unique per
 /// kernel): kernel_256 -- the LAST of the three in catalog order, the opposite of the
@@ -2837,10 +2821,6 @@ TEST(TestIngestorCandidateEnumeration, EmptyScopedCatalogIsNotUnsupportedOrAnInv
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
-// ---------------------------------------------------------------------------
-// One problem feature set for collection and for the live ranker
-// ---------------------------------------------------------------------------
-
 /// Every value shape a matcher can publish, plus two names in namespaces the engine owns
 /// that no matcher may claim: the corpus and the ranker must both carry the canonical value.
 std::optional<BoundTokens> bindEveryTokenShape(const MatchContext& context)
@@ -3058,10 +3038,6 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// HIPDNN_INGESTOR_SHORTLIST_LIMIT shortlists the ranked candidates
-// ---------------------------------------------------------------------------
 
 /// Clears both process-wide overrides, so the knob and the limit each case sets are the
 /// only things deciding its outcome.

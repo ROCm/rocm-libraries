@@ -93,8 +93,6 @@ int64_t policyId()
     return s_id;
 }
 
-// ---- Graph-walk helpers (lifted from the former PreferredEngineResolver) ---
-
 using hipdnn_flatbuffers_sdk::data_objects::Graph;
 
 std::vector<int64_t> toVector(const flatbuffers::Vector<int64_t>* fb)
@@ -563,8 +561,6 @@ std::string engineIdsToNames(const std::vector<int64_t>& ids)
     return joined;
 }
 
-// ---- Exact-match autotune cache --------------------------------------------
-
 enum class ExactCacheOutcome
 {
     HIT_EXACT,
@@ -646,8 +642,6 @@ ExactCacheApplyResult applyExactCacheEntry(const CachedEntry& entry,
     return ExactCacheApplyResult{outcome, std::move(order), std::move(dropped)};
 }
 
-// ---- Per-handle / per-descriptor state -------------------------------------
-
 struct Handle
 {
     std::vector<uint8_t> devicePropertiesBuffer;
@@ -667,8 +661,6 @@ struct PolicyDescriptor
     {
     }
 };
-
-// ---- Base plugin metadata --------------------------------------------------
 
 hipdnnPluginStatus_t getName(const char** name)
 {
@@ -720,8 +712,6 @@ void getLastErrorString(const char** errorStr)
     *errorStr = "No error information available";
 }
 
-// ---- Policy enumeration ----------------------------------------------------
-
 hipdnnPluginStatus_t
     getAllPolicyIds(int64_t* policyIds, uint32_t maxPolicies, uint32_t* numPolicies)
 {
@@ -753,8 +743,6 @@ hipdnnPluginStatus_t getPolicyName(int64_t id, const char** name)
     *name = POLICY_NAME;
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
-
-// ---- Handle lifecycle ------------------------------------------------------
 
 hipdnnPluginStatus_t handleCreate(hipdnnHeuristicHandle_t* outHandle)
 {
@@ -807,8 +795,6 @@ hipdnnPluginStatus_t handleSetDeviceProperties(hipdnnHeuristicHandle_t handle,
     }
 }
 
-// ---- Policy descriptor lifecycle ------------------------------------------
-
 hipdnnPluginStatus_t policyDescriptorCreate(hipdnnHeuristicHandle_t pluginHandle,
                                             int64_t id,
                                             hipdnnHeuristicPolicyDescriptor_t* outDesc)
@@ -845,8 +831,6 @@ hipdnnPluginStatus_t policyDescriptorDestroy(hipdnnHeuristicPolicyDescriptor_t d
     delete reinterpret_cast<PolicyDescriptor*>(desc);
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
-
-// ---- Policy inputs ---------------------------------------------------------
 
 hipdnnPluginStatus_t policySetEngineIds(hipdnnHeuristicPolicyDescriptor_t desc,
                                         const int64_t* engineIds,
@@ -901,8 +885,6 @@ hipdnnPluginStatus_t policySetSerializedGraph(hipdnnHeuristicPolicyDescriptor_t 
         return HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR;
     }
 }
-
-// ---- Selection -------------------------------------------------------------
 
 hipdnnPluginStatus_t policyFinalize(hipdnnHeuristicPolicyDescriptor_t desc, int32_t* outApplied)
 {

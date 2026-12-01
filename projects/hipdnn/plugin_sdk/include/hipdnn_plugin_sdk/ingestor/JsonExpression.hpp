@@ -69,7 +69,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr
 {
-// ---- compiled, reusable expression ----------------------------------------
 template <class DataT>
 class Expression
 {

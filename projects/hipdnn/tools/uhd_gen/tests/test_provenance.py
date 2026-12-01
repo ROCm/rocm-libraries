@@ -322,8 +322,6 @@ def test_feature_semantics_is_kept_by_both_provenance_forms():
         validate_provenance({"feature_semantics_revision": 1})
 
 
-# --- RFC 0021 kernel slots ---------------------------------------------------------------
-
 KMD_PREP = "a10c7e1d-5b3f-4c22-8d61-0e9f4a7b2c31"
 KMD_DKDV = "b27e90a4-1d6c-4f58-9a03-7c2e5d81f640"
 KMD_DQ = "d48a31bc-6e07-4d95-b1f2-3a8c0e5792d6"

@@ -64,19 +64,17 @@ float calculateConvWrwTolerance(double inputMin,
         throw std::invalid_argument("dyDims must have at least 2 dimensions (N, K).");
     }
 
-    auto numberOfAccumulations = static_cast<uint64_t>(dyDims[0]); // Batch size N
+    auto numberOfAccumulations = static_cast<uint64_t>(dyDims[0]);
     for(size_t i = 2; i < dyDims.size(); ++i)
     {
-        numberOfAccumulations *= static_cast<uint64_t>(dyDims[i]); // Spatial dimensions
+        numberOfAccumulations *= static_cast<uint64_t>(dyDims[i]);
     }
 
     const double maxAbsInput = std::max(std::abs(inputMin), std::abs(inputMax));
     const double maxAbsDy = std::max(std::abs(dyMin), std::abs(dyMax));
 
-    // Worst case product magnitude
     const double maxProduct = maxAbsInput * maxAbsDy;
 
-    // Bound on sum(|x_i * y_i|)
     const double sumAbsProductBound = static_cast<double>(numberOfAccumulations) * maxProduct;
 
     const auto epsilon = static_cast<double>(std::numeric_limits<ComputeType>::epsilon());
@@ -85,12 +83,10 @@ float calculateConvWrwTolerance(double inputMin,
 
     double accumulatedTolerance = gamma * sumAbsProductBound;
 
-    // Input casting error (2 distinct inputs: x and dy)
     accumulatedTolerance
         += hipdnn_test_sdk::utilities::computeInputCastingError<InputType, ComputeType>(
             sumAbsProductBound);
 
-    // Output casting error
     const double outputCastError
         = hipdnn_test_sdk::utilities::computeOutputCastingError<OutputType, ComputeType>(
             sumAbsProductBound);
@@ -146,22 +142,17 @@ float calculateConvDgradTolerance(
             "wDims must have at least 3 dimensions for convolution [K, C, Spatial...].");
     }
 
-    // Number of accumulations = K * (product of spatial dimensions)
-    // For 2D: K * R * S
-    // For 3D: K * D * R * S
-    auto numberOfAccumulations = static_cast<uint64_t>(wDims[0]); // K (output channels)
+    auto numberOfAccumulations = static_cast<uint64_t>(wDims[0]);
     for(size_t i = 2; i < wDims.size(); ++i)
     {
-        numberOfAccumulations *= static_cast<uint64_t>(wDims[i]); // Spatial dimensions
+        numberOfAccumulations *= static_cast<uint64_t>(wDims[i]);
     }
 
     const double maxAbsDy = std::max(std::abs(dyMin), std::abs(dyMax));
     const double maxAbsW = std::max(std::abs(wMin), std::abs(wMax));
 
-    // Worst case product magnitude
     const double maxProduct = maxAbsDy * maxAbsW;
 
-    // Bound on sum(|dy_i * w_i|)
     const double sumAbsProductBound = static_cast<double>(numberOfAccumulations) * maxProduct;
 
     const auto epsilon = static_cast<double>(std::numeric_limits<ComputeType>::epsilon());
@@ -170,12 +161,10 @@ float calculateConvDgradTolerance(
 
     double accumulatedTolerance = gamma * sumAbsProductBound;
 
-    // Input casting error (2 distinct inputs: dy and w)
     accumulatedTolerance
         += hipdnn_test_sdk::utilities::computeInputCastingError<InputType, ComputeType>(
             sumAbsProductBound);
 
-    // Output casting error
     const double outputCastError
         = hipdnn_test_sdk::utilities::computeOutputCastingError<OutputType, ComputeType>(
             sumAbsProductBound);
@@ -208,10 +197,10 @@ inline uint64_t convFpropAccumulationLength(const std::vector<int64_t>& wDims)
         throw std::invalid_argument("wDims must not have a negative extent.");
     }
 
-    auto numberOfAccumulations = static_cast<uint64_t>(wDims[1]); // Input channels C
+    auto numberOfAccumulations = static_cast<uint64_t>(wDims[1]);
     for(size_t i = 2; i < wDims.size(); ++i)
     {
-        numberOfAccumulations *= static_cast<uint64_t>(wDims[i]); // Filter spatial dimensions
+        numberOfAccumulations *= static_cast<uint64_t>(wDims[i]);
     }
     return numberOfAccumulations;
 }
@@ -250,16 +239,13 @@ float calculateConvFpropTolerance(
 {
     hipdnn_test_sdk::utilities::validateComputeType<ComputeType>();
 
-    // Accumulation for output (y) happens over C (input channels) and R, S (filter spatial dimensions).
     const uint64_t numberOfAccumulations = convFpropAccumulationLength(wDims);
 
     const double maxAbsInput = std::max(std::abs(inputMin), std::abs(inputMax));
     const double maxAbsW = std::max(std::abs(wMin), std::abs(wMax));
 
-    // Worst case product magnitude
     const double maxProduct = maxAbsInput * maxAbsW;
 
-    // Bound on sum(|x_i * w_i|)
     const double sumAbsProductBound = static_cast<double>(numberOfAccumulations) * maxProduct;
 
     const auto epsilon = static_cast<double>(std::numeric_limits<ComputeType>::epsilon());
@@ -268,12 +254,10 @@ float calculateConvFpropTolerance(
 
     double accumulatedTolerance = gamma * sumAbsProductBound;
 
-    // Input casting error (2 distinct inputs: x and w)
     accumulatedTolerance
         += hipdnn_test_sdk::utilities::computeInputCastingError<InputType, ComputeType>(
             sumAbsProductBound);
 
-    // Output casting error
     const double outputCastError
         = hipdnn_test_sdk::utilities::computeOutputCastingError<OutputType, ComputeType>(
             sumAbsProductBound);

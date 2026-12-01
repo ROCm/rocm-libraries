@@ -16,7 +16,6 @@ using namespace hipdnn_frontend::graph;
 
 // NOLINTBEGIN(misc-const-correctness)
 
-// --- Helper: create fully configured attributes for a valid node ---
 namespace
 {
 
@@ -61,16 +60,12 @@ namespace
 
 } // namespace
 
-// --- GetNodeType ---
-
 TEST(Test{{ op.frontend.node_class }}, GetNodeTypeReturns{{ op.frontend.node_type_enum | replace('NodeType::', '') | replace('_', ' ') | title | replace(' ', '') }})
 {
     const GraphAttributes graphAttrs;
     const {{ op.frontend.node_class }} node({{ op.frontend.attributes_class }}{}, graphAttrs);
     EXPECT_EQ(node.getNodeType(), {{ op.frontend.node_type_enum }});
 }
-
-// --- PreValidateNode (success case) ---
 
 TEST(Test{{ op.frontend.node_class }}, PreValidateNode)
 {
@@ -83,14 +78,12 @@ TEST(Test{{ op.frontend.node_class }}, PreValidateNode)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: missing required tensors ---
 {% for tensor in op.frontend.required_inputs + op.frontend.required_outputs %}
 
 TEST(Test{{ op.frontend.node_class }}, PreValidateNodeMissing{{ tensor.name | replace('_', ' ') | title | replace(' ', '') }}Tensor)
 {
     {{ op.frontend.attributes_class }} attrs;
 
-    // Set all required tensors except {{ tensor.name }}
 {% for other in op.frontend.all_tensors %}
 {% if other.required and other.name != tensor.name %}
 {% set tc = op.test_data.tensor_configs.get(other.name) %}
@@ -123,7 +116,6 @@ TEST(Test{{ op.frontend.node_class }}, PreValidateNodeMissing{{ tensor.name | re
 {% endif %}
 {% endfor %}
 
-    // {{ tensor.name }} tensor is missing
     const GraphAttributes graphAttributes;
     const {{ op.frontend.node_class }} node(std::move(attrs), graphAttributes);
 
@@ -137,7 +129,6 @@ TEST(Test{{ op.frontend.node_class }}, PreValidateNodeMissingParameters)
 {
     {{ op.frontend.attributes_class }} attrs;
 
-    // Set all required tensors but not data field parameters
 {% for tensor in op.frontend.all_tensors %}
 {% if tensor.required %}
 {% set tc = op.test_data.tensor_configs.get(tensor.name) %}
@@ -151,7 +142,6 @@ TEST(Test{{ op.frontend.node_class }}, PreValidateNodeMissingParameters)
 {% endif %}
 {% endfor %}
 
-    // Required parameters are missing
     const GraphAttributes graphAttributes;
     const {{ op.frontend.node_class }} node(std::move(attrs), graphAttributes);
 
@@ -171,8 +161,6 @@ TEST(Test{{ op.frontend.node_class }}, PreValidateNodeAllValuesSet)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- InferPropertiesNode ---
-
 TEST(Test{{ op.frontend.node_class }}, InferPropertiesNode)
 {
     auto attrs = createValidAttributes();
@@ -184,12 +172,9 @@ TEST(Test{{ op.frontend.node_class }}, InferPropertiesNode)
 {% if op.infer_properties and op.infer_properties.strategy != "stub" %}
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 {% else %}
-    // Stub implementation: verify the method can be called without error
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 {% endif %}
 }
-
-// --- GatherHipdnnTensors ---
 
 TEST(Test{{ op.frontend.node_class }}, GatherHipdnnTensor)
 {

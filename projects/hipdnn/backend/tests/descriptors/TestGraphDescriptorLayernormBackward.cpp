@@ -30,7 +30,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized LayernormBackwardOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedLayernormBackwardOp(HipdnnBackendDescriptor* dyDesc,
                                        HipdnnBackendDescriptor* xDesc,
@@ -239,7 +238,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -252,7 +250,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 9);
 
-    // Verify tensor attributes
     verifyTensor(findTensorByUid(*graphT, K_LAYERNORMBACKWARD_TENSOR_DY_UID),
                  K_LAYERNORMBACKWARD_TENSOR_DY_UID,
                  toVec(K_LAYERNORMBACKWARD_TENSOR_DY_DIMS),
@@ -299,14 +296,12 @@ TEST_F(TestGraphDescriptorLayernormBackward, BuildFromSingleOperation)
                  toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::LayernormBackwardAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsLayernormBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::FLOAT);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->dy_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(attrs->x_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(attrs->scale_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_SCALE_UID);
@@ -317,7 +312,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, BuildFromSingleOperation)
     EXPECT_EQ(attrs->dscale_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DSCALE_UID);
     EXPECT_EQ(attrs->dbias_tensor_uid, K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID);
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 
@@ -412,7 +406,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, LayernormBackwardAttributesPreserve
                                                  toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_DIMS),
                                                  toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_STRIDES));
 
-    // Create op with non-default parameters to test graph roundtrip
     const auto wrapper = createDescriptor<LayernormBackwardOperationDescriptor>();
     const auto opDesc = wrapper->asDescriptor<LayernormBackwardOperationDescriptor>();
 
@@ -466,7 +459,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, LayernormBackwardAttributesPreserve
     opDesc->setAttribute(
         HIPDNN_ATTR_LAYERNORM_BACKWARD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Set operation name
     const std::string opName = "test_layernormbackward";
     opDesc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                          HIPDNN_TYPE_CHAR,
@@ -490,7 +482,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, LayernormBackwardAttributesPreserve
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 9);
 
-    // Verify tensors
     verifyTensor(findTensorByUid(*graphT, K_LAYERNORMBACKWARD_TENSOR_DY_UID),
                  K_LAYERNORMBACKWARD_TENSOR_DY_UID,
                  toVec(K_LAYERNORMBACKWARD_TENSOR_DY_DIMS),
@@ -537,7 +528,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, LayernormBackwardAttributesPreserve
                  toVec(K_LAYERNORMBACKWARD_TENSOR_DBIAS_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node with non-default attribute values
     verifyLayernormBackwardNode(*graphT->nodes[0],
                                 DataType::FLOAT,
                                 K_LAYERNORMBACKWARD_TENSOR_DY_UID,
@@ -550,7 +540,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, LayernormBackwardAttributesPreserve
                                 K_LAYERNORMBACKWARD_TENSOR_DSCALE_UID,
                                 K_LAYERNORMBACKWARD_TENSOR_DBIAS_UID);
 
-    // Verify operation name
     EXPECT_EQ(graphT->nodes[0]->name, "test_layernormbackward");
 }
 
@@ -667,12 +656,10 @@ TEST_F(TestGraphDescriptorLayernormBackward, OperationNameRoundTripThroughLiftin
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -684,7 +671,6 @@ TEST_F(TestGraphDescriptorLayernormBackward, OperationNameRoundTripThroughLiftin
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 

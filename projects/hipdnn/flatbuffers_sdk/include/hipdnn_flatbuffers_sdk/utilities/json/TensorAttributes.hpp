@@ -28,7 +28,6 @@ inline void to_json(nlohmann::json& tensorAttrJson,
         tensorAttrJson["ragged_offset_tensor_uid"] = tensorAttr.ragged_offset_tensor_uid().value();
     }
 
-    // Serialize TensorValue union if present
     const auto valueType = tensorAttr.value_type();
     if(valueType != data_objects::TensorValue::NONE)
     {
@@ -88,12 +87,10 @@ inline auto to<data_objects::TensorAttributes>(flatbuffers::FlatBufferBuilder& b
         raggedOffsetTensorUid = entry.at("ragged_offset_tensor_uid").get<int64_t>();
     }
 
-    // Check if TensorValue union is present
     if(entry.contains("value_type"))
     {
         const auto valueType = entry.at("value_type").get<data_objects::TensorValue>();
 
-        // Deserialize value based on type
         flatbuffers::Offset<void> valueOffset;
         switch(valueType)
         {
@@ -173,7 +170,6 @@ inline auto to<data_objects::TensorAttributes>(flatbuffers::FlatBufferBuilder& b
                                                     raggedOffsetMultiplier);
     }
 
-    // No TensorValue, use the Direct version
     return data_objects::CreateTensorAttributesDirect(builder,
                                                       uid,
                                                       name.c_str(),

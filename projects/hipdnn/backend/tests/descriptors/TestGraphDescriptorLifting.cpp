@@ -37,7 +37,6 @@ using hipdnn_tests::toVec;
 class TestGraphDescriptorLifting : public ::testing::Test
 {
 public:
-    // Build a graph via operations, finalize, and return serialized bytes
     std::vector<uint8_t> buildAndSerializeGraph(const std::vector<HipdnnBackendDescriptor*>& ops,
                                                 hipdnnDataType_t computeDt = HIPDNN_DATA_FLOAT,
                                                 hipdnnDataType_t intermediateDt = HIPDNN_DATA_FLOAT,
@@ -93,7 +92,6 @@ public:
                 static_cast<const uint8_t*>(serialized.ptr) + serialized.size};
     }
 
-    // Create a new GraphDescriptor from serialized bytes and finalize
     std::shared_ptr<GraphDescriptor> deserializeAndFinalize(const std::vector<uint8_t>& bytes)
     {
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
@@ -115,10 +113,6 @@ protected:
     mutable MockHandle _mockHandle;
 };
 
-// =============================================================================
-// Deserialization/Lifting Round-Trip Tests
-// =============================================================================
-
 TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvFpropNode)
 {
     const auto conv = createDefaultConvOp();
@@ -129,7 +123,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvFpropNode)
     // Deserialize and finalize
     const auto liftedGraph = deserializeAndFinalize(serializedBytes);
 
-    // Verify via the serialized buffer that the node is preserved
     const auto serialized = liftedGraph->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->nodes.size(), 1);
@@ -164,7 +157,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesMultipleNodes)
 
     const auto liftedGraph = deserializeAndFinalize(serializedBytes);
 
-    // Verify via the serialized buffer
     const auto serialized = liftedGraph->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->nodes.size(), 2);
@@ -194,7 +186,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesTensorData)
 
     const auto liftedGraph = deserializeAndFinalize(serializedBytes);
 
-    // Verify tensor data via the serialized buffer
     const auto serialized = liftedGraph->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->tensors.size(), 3);
@@ -301,20 +292,17 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesNodeTensorUids)
 
     const auto liftedGraph = deserializeAndFinalize(serializedBytes);
 
-    // Verify node and tensor data via the serialized graph buffer
     const auto serialized = liftedGraph->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify the node has ConvolutionFwdAttributes with correct tensor UIDs
     const auto* convAttrs = graphT->nodes[0]->attributes.AsConvolutionFwdAttributes();
     ASSERT_NE(convAttrs, nullptr);
     EXPECT_EQ(convAttrs->x_tensor_uid, K_FPROP_TENSOR_X_UID);
     EXPECT_EQ(convAttrs->w_tensor_uid, K_FPROP_TENSOR_W_UID);
     EXPECT_EQ(convAttrs->y_tensor_uid, K_FPROP_TENSOR_Y_UID);
 
-    // Verify the tensor UIDs in the tensor list
     std::set<int64_t> tensorUids;
     for(const auto& tensor : graphT->tensors)
     {
@@ -328,7 +316,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesNodeTensorUids)
 
 TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionParameters)
 {
-    // Create a conv op with non-default parameters
     const auto xDesc = createFinalizedTensor(K_FPROP_TENSOR_X_UID);
     const auto wDesc = createFinalizedTensor(
         K_FPROP_TENSOR_W_UID, toVec(K_FPROP_TENSOR_W_DIMS), toVec(K_FPROP_TENSOR_W_STRIDES));
@@ -384,7 +371,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionParameters)
 
     const auto liftedGraph = deserializeAndFinalize(serializedBytes);
 
-    // Verify convolution parameters via the serialized graph buffer
     const auto serialized = liftedGraph->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->nodes.size(), 1);
@@ -402,7 +388,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionParameters)
 
 TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionModeConvolution)
 {
-    // Verify HIPDNN_CONVOLUTION round-trips correctly
     // (contrasting with CROSS_CORRELATION tested in DeserializePreservesConvolutionParameters)
     const auto xDesc = createFinalizedTensor(K_FPROP_TENSOR_X_UID);
     const auto wDesc = createFinalizedTensor(
@@ -447,7 +432,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionModeConvolutio
     convDesc->setAttribute(
         HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Use CONVOLUTION mode (not CROSS_CORRELATION)
     hipdnnConvolutionMode_t convMode = HIPDNN_CONVOLUTION;
     convDesc->setAttribute(
         HIPDNN_ATTR_CONVOLUTION_CONV_MODE, HIPDNN_TYPE_CONVOLUTION_MODE, 1, &convMode);
@@ -458,7 +442,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionModeConvolutio
 
     const auto liftedGraph = deserializeAndFinalize(serializedBytes);
 
-    // Verify convolution mode via the serialized graph buffer
     const auto serialized = liftedGraph->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->nodes.size(), 1);
@@ -470,7 +453,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesConvolutionModeConvolutio
 
 TEST_F(TestGraphDescriptorLifting, DoubleRoundTrip)
 {
-    // Build -> Serialize -> Deserialize -> Serialize -> Deserialize -> Verify
     const auto conv = createDefaultConvOp();
 
     const std::vector<HipdnnBackendDescriptor*> ops = {conv.convOp.get()};
@@ -495,7 +477,6 @@ TEST_F(TestGraphDescriptorLifting, DoubleRoundTrip)
     EXPECT_EQ(originalBytes, bytes1);
     EXPECT_EQ(bytes1, bytes2);
 
-    // Verify graph-level attributes on final lift
     int64_t engineIdCount = 0;
     int64_t engineId = 0;
     liftedGraph2->getAttribute(HIPDNN_ATTR_OPERATIONGRAPH_PREFERRED_ENGINE_ID_EXT,
@@ -505,30 +486,22 @@ TEST_F(TestGraphDescriptorLifting, DoubleRoundTrip)
                                &engineId);
     EXPECT_EQ(engineId, 77);
 
-    // Verify the serialized graph still has 1 node
     const auto graphT = UnPackGraph(serialized2.ptr);
     EXPECT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::ConvolutionFwdAttributes);
 
-    // Verify graph-level data types from the serialized buffer
     EXPECT_EQ(graphT->compute_data_type, DataType::HALF);
     EXPECT_EQ(graphT->intermediate_data_type, DataType::BFLOAT16);
     EXPECT_EQ(graphT->io_data_type, DataType::FLOAT);
 }
 
-// =============================================================================
-// Cross-flow Tests (FlatBuffer + C-API interoperability)
-// =============================================================================
-
 TEST_F(TestGraphDescriptorLifting, SetOperationsAfterDeserializeSucceeds)
 {
-    // Build and serialize a single conv op graph
     const auto conv1 = createDefaultConvOp();
     const std::vector<HipdnnBackendDescriptor*> ops = {conv1.convOp.get()};
     auto serializedBytes = buildAndSerializeGraph(ops);
 
-    // Create a new GraphDescriptor and deserialize the bytes
     const auto graphWrapper = createDescriptor<GraphDescriptor>();
     const auto graphDesc = graphWrapper->asDescriptor<GraphDescriptor>();
     graphDesc->deserializeGraph(serializedBytes.data(), serializedBytes.size());
@@ -547,7 +520,6 @@ TEST_F(TestGraphDescriptorLifting, SetOperationsAfterDeserializeSucceeds)
                                             1,
                                             static_cast<const void*>(&op2Ptr)));
 
-    // Verify the operations count includes both deserialized and appended ops
     int64_t elementCount = 0;
     ASSERT_NO_THROW(graphDesc->getAttribute(
         HIPDNN_ATTR_OPERATIONGRAPH_OPS, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, &elementCount, nullptr));
@@ -556,7 +528,6 @@ TEST_F(TestGraphDescriptorLifting, SetOperationsAfterDeserializeSucceeds)
 
 TEST_F(TestGraphDescriptorLifting, GetAttributeOpsAfterDeserializeSucceeds)
 {
-    // Build and serialize a single conv op graph
     const auto conv1 = createDefaultConvOp();
     const std::vector<HipdnnBackendDescriptor*> ops = {conv1.convOp.get()};
     const auto serializedBytes = buildAndSerializeGraph(ops);
@@ -573,13 +544,11 @@ TEST_F(TestGraphDescriptorLifting, GetAttributeOpsAfterDeserializeSucceeds)
 
 TEST_F(TestGraphDescriptorLifting, DeserializeOnlyFinalize)
 {
-    // Build and serialize a graph with specific graph-level attributes
     const auto conv = createDefaultConvOp();
     const std::vector<HipdnnBackendDescriptor*> ops = {conv.convOp.get()};
     auto originalBytes = buildAndSerializeGraph(
         ops, HIPDNN_DATA_HALF, HIPDNN_DATA_BFLOAT16, HIPDNN_DATA_FLOAT, 42);
 
-    // Create new GraphDescriptor, deserialize, set handle, finalize (no operations added)
     const auto graphWrapper = createDescriptor<GraphDescriptor>();
     const auto graphDesc = graphWrapper->asDescriptor<GraphDescriptor>();
     graphDesc->deserializeGraph(originalBytes.data(), originalBytes.size());
@@ -591,7 +560,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializeOnlyFinalize)
                                             static_cast<const void*>(&handle)));
     ASSERT_NO_THROW(graphDesc->finalize());
 
-    // Get the re-serialized bytes
     const auto serialized = graphDesc->getSerializedGraph();
     const std::vector<uint8_t> reSerializedBytes(static_cast<const uint8_t*>(serialized.ptr),
                                                  static_cast<const uint8_t*>(serialized.ptr)
@@ -604,7 +572,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializeOnlyFinalize)
 
 TEST_F(TestGraphDescriptorLifting, FlatBufferFlowFinalizePreservesSerialization)
 {
-    // Build and serialize a single conv op graph
     const auto conv1 = createDefaultConvOp();
     const std::vector<HipdnnBackendDescriptor*> ops = {conv1.convOp.get()};
     auto originalBytes = buildAndSerializeGraph(ops);
@@ -621,14 +588,12 @@ TEST_F(TestGraphDescriptorLifting, FlatBufferFlowFinalizePreservesSerialization)
                                             static_cast<const void*>(&handle)));
     ASSERT_NO_THROW(graphDesc->finalize());
 
-    // Get serialized bytes — they should be identical to the original
     const auto serialized = graphDesc->getSerializedGraph();
     const std::vector<uint8_t> newBytes(static_cast<const uint8_t*>(serialized.ptr),
                                         static_cast<const uint8_t*>(serialized.ptr)
                                             + serialized.size);
     EXPECT_EQ(originalBytes, newBytes);
 
-    // Verify the serialized graph content
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
@@ -642,7 +607,6 @@ TEST_F(TestGraphDescriptorLifting, FlatBufferFlowFinalizePreservesSerialization)
 
 TEST_F(TestGraphDescriptorLifting, GetAttributeWrongTypeForOpsOnCApiFlow)
 {
-    // Build a graph via the C-API flow
     const auto conv = createDefaultConvOp();
 
     const auto graphWrapper = createDescriptor<GraphDescriptor>();
@@ -661,7 +625,6 @@ TEST_F(TestGraphDescriptorLifting, GetAttributeWrongTypeForOpsOnCApiFlow)
                             static_cast<const void*>(&opPtr));
     graphDesc->finalize();
 
-    // Call getAttribute with HIPDNN_ATTR_OPERATIONGRAPH_OPS but pass HIPDNN_TYPE_INT64
     // instead of HIPDNN_TYPE_BACKEND_DESCRIPTOR
     int64_t elementCount = 0;
     std::array<int64_t, 1> wrongTypeBuffer = {0};
@@ -675,7 +638,6 @@ TEST_F(TestGraphDescriptorLifting, GetAttributeWrongTypeForOpsOnCApiFlow)
 
 TEST_F(TestGraphDescriptorLifting, GetAttributeRequestedCountTooSmallOnCApiFlow)
 {
-    // Build a graph with 2 conv ops via the C-API flow
     const auto conv1 = createDefaultConvOp();
 
     const auto xDesc2 = createFinalizedTensor(
@@ -731,18 +693,12 @@ TEST_F(TestGraphDescriptorLifting, DeserializeCorruptedBufferThrows)
                                HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// Tests for getAttribute Without Finalization
-// =============================================================================
-
 TEST_F(TestGraphDescriptorLifting, GetAttributeOpsOnFlatBufferFlowWorksWithoutFinalization)
 {
-    // Build and serialize a conv graph
     const auto conv = createDefaultConvOp();
     const std::vector<HipdnnBackendDescriptor*> ops = {conv.convOp.get()};
     auto serializedBytes = buildAndSerializeGraph(ops);
 
-    // Create a new GraphDescriptor and deserialize (no handle, no finalize)
     const auto graphWrapper = createDescriptor<GraphDescriptor>();
     const auto graphDesc = graphWrapper->asDescriptor<GraphDescriptor>();
     graphDesc->deserializeGraph(serializedBytes.data(), serializedBytes.size());
@@ -756,13 +712,11 @@ TEST_F(TestGraphDescriptorLifting, GetAttributeOpsOnFlatBufferFlowWorksWithoutFi
 
 TEST_F(TestGraphDescriptorLifting, GetAttributeDataTypesWithoutFinalization)
 {
-    // Build and serialize a conv graph with specific data types
     const auto conv = createDefaultConvOp(HIPDNN_DATA_HALF);
     const std::vector<HipdnnBackendDescriptor*> ops = {conv.convOp.get()};
     auto serializedBytes
         = buildAndSerializeGraph(ops, HIPDNN_DATA_HALF, HIPDNN_DATA_BFLOAT16, HIPDNN_DATA_FLOAT);
 
-    // Create a new GraphDescriptor and deserialize (no handle, no finalize)
     const auto graphWrapper = createDescriptor<GraphDescriptor>();
     const auto graphDesc = graphWrapper->asDescriptor<GraphDescriptor>();
     graphDesc->deserializeGraph(serializedBytes.data(), serializedBytes.size());
@@ -806,7 +760,6 @@ TEST_F(TestGraphDescriptorLifting, DeserializePreservesGraphName)
 
     const auto liftedGraph = deserializeAndFinalize(bytes);
 
-    // Verify via getAttribute (getString returns size+1 for null terminator)
     int64_t nameCount = 0;
     ASSERT_NO_THROW(liftedGraph->getAttribute(
         HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &nameCount, nullptr));

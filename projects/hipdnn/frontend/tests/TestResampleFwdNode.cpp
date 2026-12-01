@@ -24,8 +24,6 @@ using namespace hipdnn_frontend::graph;
 namespace
 {
 
-// Runs output inference for x = {1, 3, 8, 8} with the given window, stride and padding;
-// yDims receives the y dimensions afterwards.
 Error inferYFromX8x8(const std::vector<int64_t>& window,
                      const std::vector<int64_t>& stride,
                      std::vector<int64_t>& yDims,
@@ -52,8 +50,6 @@ Error inferYFromX8x8(const std::vector<int64_t>& window,
     return error;
 }
 
-// x = {1, 3, 8, 8} max-pooled to y = {1, 3, 4, 4} by a 2x2 window with stride 2 and zero
-// padding mode.
 ResampleFwdAttributes makeX8x8Attributes()
 {
     ResampleFwdAttributes attr;
@@ -81,7 +77,6 @@ Error preValidate(ResampleFwdAttributes attr)
     return node.pre_validate_node();
 }
 
-// Pre-validates makeX8x8Attributes() with the given resample parameters.
 Error preValidateX8x8(const std::vector<int64_t>& window,
                       const std::vector<int64_t>& stride,
                       const std::vector<int64_t>& prePadding,
@@ -205,7 +200,6 @@ TEST(TestResampleFwdNode, MissingIndexTensor)
 
     const GraphAttributes graphAttributes;
 
-    // Ok to not have index tensor when generate index set to false
     {
         ResampleFwdAttributes attrCopy = attr;
         attrCopy.set_generate_index(false);
@@ -216,7 +210,6 @@ TEST(TestResampleFwdNode, MissingIndexTensor)
         EXPECT_EQ(error.code, ErrorCode::OK);
     }
 
-    // Ok to not have index tensor when using a resample mode other than MAXPOOL
     {
         ResampleFwdAttributes attrCopy = attr;
         attrCopy.set_resample_mode(ResampleMode::AVGPOOL_EXCLUDE_PADDING);
@@ -226,7 +219,6 @@ TEST(TestResampleFwdNode, MissingIndexTensor)
         EXPECT_EQ(error.code, ErrorCode::OK);
     }
 
-    // Not ok to not have index tensor when MAXPOOL index generation is requested
     {
         ResampleFwdAttributes attrCopy = attr;
         attrCopy.set_generate_index(true);
@@ -653,7 +645,6 @@ TEST(TestResampleFwdNode, InferStride)
     const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, ErrorCode::OK);
 
-    // Stride should default to channel last
     EXPECT_EQ(yTensor->get_stride(), (std::vector<int64_t>{18, 1, 6, 3}));
     EXPECT_EQ(indexTensor->get_stride(), (std::vector<int64_t>{18, 1, 6, 3}));
 }
@@ -662,7 +653,6 @@ TEST(TestResampleFwdNode, InferStrideFromX)
 {
     ResampleFwdAttributes attr;
     const auto xTensor = std::make_shared<TensorAttributes>();
-    // NCHW
     xTensor->set_dim({1, 3, 32, 32}).set_stride({3072, 1024, 32, 1});
     attr.set_x(xTensor);
 
@@ -738,7 +728,6 @@ protected:
         _mockBackend.reset();
     }
 
-    // makeX8x8Attributes() with the uids, data types and strides lowering needs.
     static ResampleFwdAttributes makeLowerableX8x8Attributes()
     {
         auto attr = makeX8x8Attributes();

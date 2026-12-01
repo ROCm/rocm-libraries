@@ -31,11 +31,6 @@ from tests.helpers import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.1: Helper functions _to_camel_case and _to_snake_case
-# ---------------------------------------------------------------------------
-
-
 class TestToCamelCase:
     """Tests for the _to_camel_case helper function."""
 
@@ -95,11 +90,6 @@ class TestToSnakeCase:
         assert _to_snake_case("SDPAForward") == "sdpa_forward"
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.2: EnumValue computed properties
-# ---------------------------------------------------------------------------
-
-
 class TestEnumValue:
     """Tests for EnumValue computed properties."""
 
@@ -141,11 +131,6 @@ class TestEnumValue:
         """frontend_value=0 should be used, not treated as falsy."""
         ev = EnumValue(name="FOO", value=5, frontend_value=0)
         assert ev.effective_frontend_value == 0
-
-
-# ---------------------------------------------------------------------------
-# Task 2A.3: EnumDef.non_sentinel_values
-# ---------------------------------------------------------------------------
 
 
 class TestEnumDef:
@@ -197,11 +182,6 @@ class TestEnumDef:
         assert len(result) == 1
         assert result[0].description == "Addition"
         assert result[0].sdk_name == "ADD_OP"
-
-
-# ---------------------------------------------------------------------------
-# Task 2A.4: TensorField computed properties
-# ---------------------------------------------------------------------------
 
 
 class TestTensorField:
@@ -272,15 +252,8 @@ class TestTensorField:
         assert tf.frontend_setter == "set_inv_variance"
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.5: DataField computed properties
-# ---------------------------------------------------------------------------
-
-
 class TestDataField:
     """Tests for DataField computed properties."""
-
-    # --- Type predicates ---
 
     @pytest.mark.parametrize(
         "field_type, expected",
@@ -371,8 +344,6 @@ class TestDataField:
         df = make_data_field(type="bool", required=True, fbs_optional=True)
         assert df.is_optional_scalar is True
 
-    # --- frontend_getter_returns_optional (deprecated, Phase 0.8 compat) ---
-
     def test_frontend_getter_returns_optional_default_false(self):
         df = make_data_field()
         assert df.frontend_getter_returns_optional is False
@@ -380,8 +351,6 @@ class TestDataField:
     def test_frontend_getter_returns_optional_set_true(self):
         df = make_data_field(frontend_getter_returns_optional=True)
         assert df.frontend_getter_returns_optional is True
-
-    # --- frontend_returns_optional (replaces frontend_getter_returns_optional) ---
 
     def test_frontend_returns_optional_default_false(self):
         """Default behavior: frontend getter returns plain T (not optional)."""
@@ -400,8 +369,6 @@ class TestDataField:
             frontend_getter_returns_optional=True,
         )
         assert df.frontend_returns_optional is False
-
-    # --- effective_sentinel_value ---
 
     def test_effective_sentinel_value_with_sdk_name(self):
         """Sentinel with sdk_name uses effective_sdk_name."""
@@ -441,8 +408,6 @@ class TestDataField:
         df = make_data_field(type="mode", enum_def=enum_def)
         assert df.effective_sentinel_value == "NOT_SET"
 
-    # --- cpp_type ---
-
     @pytest.mark.parametrize(
         "field_type, expected",
         [
@@ -463,8 +428,6 @@ class TestDataField:
     def test_cpp_type_default_for_unknown(self):
         df = make_data_field(type="mode")
         assert df.cpp_type == "int64_t"
-
-    # --- backend_type ---
 
     @pytest.mark.parametrize(
         "field_type, expected",
@@ -491,8 +454,6 @@ class TestDataField:
         df = make_data_field(type="mode", backend_type_name="")
         assert df.backend_type == "HIPDNN_TYPE_INT64"
 
-    # --- camel_name and pascal_name ---
-
     def test_camel_name(self):
         df = make_data_field(name="pre_padding")
         assert df.camel_name == "prePadding"
@@ -504,8 +465,6 @@ class TestDataField:
     def test_pascal_name_single_word(self):
         df = make_data_field(name="padding")
         assert df.pascal_name == "Padding"
-
-    # --- setter/getter helper names ---
 
     def test_setter_helper_name(self):
         df = make_data_field(name="conv_mode")
@@ -523,8 +482,6 @@ class TestDataField:
         df = make_data_field(name="mode")
         assert df.getter_helper_name == "getMode"
 
-    # --- enum_short_type ---
-
     def test_enum_short_type_with_namespace(self):
         df = make_data_field(cpp_enum="hipdnn_flatbuffers_sdk::data_objects::ConvMode")
         assert df.enum_short_type == "ConvMode"
@@ -540,8 +497,6 @@ class TestDataField:
     def test_enum_short_type_deep_namespace(self):
         df = make_data_field(cpp_enum="a::b::c::PointwiseMode")
         assert df.enum_short_type == "PointwiseMode"
-
-    # --- effective_frontend_type ---
 
     def test_effective_frontend_type_uses_frontend_type(self):
         df = make_data_field(
@@ -561,8 +516,6 @@ class TestDataField:
         df = make_data_field(frontend_type="", cpp_enum="")
         assert df.effective_frontend_type == ""
 
-    # --- frontend_setter_name ---
-
     def test_frontend_setter_name_from_getter(self):
         df = make_data_field(frontend_getter="get_convolution_mode()")
         assert df.frontend_setter_name == "set_convolution_mode"
@@ -574,8 +527,6 @@ class TestDataField:
     def test_frontend_setter_name_non_get_prefix(self):
         df = make_data_field(frontend_getter="fetch_mode()")
         assert df.frontend_setter_name == "fetch_mode"
-
-    # --- frontend_uses_member_access / frontend_member_name ---
 
     def test_frontend_uses_member_access_true_for_bare_name(self):
         """A frontend_getter without parens indicates a public member."""
@@ -598,8 +549,6 @@ class TestDataField:
         defensively strips any trailing ``()`` so callers get a clean name."""
         df = make_data_field(frontend_getter="dropout_probability")
         assert df.frontend_member_name == "dropout_probability"
-
-    # --- mode_converter_returns_optional ---
 
     def test_mode_converter_returns_optional_true_for_sentinel_required(self):
         """Mode converters return optional<T> when the enum has a sentinel."""
@@ -642,8 +591,6 @@ class TestDataField:
         df = make_data_field(type="vector_int64", mode_converter_optional=True)
         assert df.mode_converter_returns_optional is False
 
-    # --- has_enum_def ---
-
     def test_has_enum_def_true(self):
         ed = EnumDef(values=[EnumValue(name="ADD", value=1)])
         df = make_data_field(enum_def=ed)
@@ -657,8 +604,6 @@ class TestDataField:
         ed = EnumDef(values=[])
         df = make_data_field(enum_def=ed)
         assert df.has_enum_def is False
-
-    # --- mode_sentinel / sentinel-check policy (Phase 0.3) ---
 
     def test_has_sentinel_in_enum_def_true_via_sentinel_flag(self):
         """A value with sentinel=True is detected as a sentinel."""
@@ -715,11 +660,6 @@ class TestDataField:
         ed = EnumDef(values=[EnumValue(name="ADD", value=0)])
         df = make_data_field(type="mode", enum_def=ed, mode_sentinel="optional")
         assert df.emit_mode_sentinel_check is False
-
-
-# ---------------------------------------------------------------------------
-# Task 2A.6: TensorArrayField computed properties
-# ---------------------------------------------------------------------------
 
 
 class TestTensorArrayField:
@@ -819,11 +759,6 @@ class TestExtraDataTypeField:
         assert edt.effective_error_label == "MMA Core"
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.7: FrontendTensorConfig computed properties
-# ---------------------------------------------------------------------------
-
-
 class TestFrontendTensorConfig:
     """Tests for FrontendTensorConfig computed properties."""
 
@@ -864,15 +799,8 @@ class TestFrontendTensorConfig:
         assert ftc.effective_setter_name == "set_input_0"
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.8: FrontendConfig computed properties
-# ---------------------------------------------------------------------------
-
-
 class TestFrontendConfig:
     """Tests for FrontendConfig computed properties."""
-
-    # --- effective_attributes_include ---
 
     def test_effective_attributes_include_uses_override(self):
         fc = make_frontend_config(attributes_include="CustomInclude")
@@ -897,8 +825,6 @@ class TestFrontendConfig:
     def test_effective_attributes_include_all_empty(self):
         fc = FrontendConfig()
         assert fc.effective_attributes_include == ""
-
-    # --- effective_attributes_filename / _full (Phase 0.4) ---
 
     def test_effective_attributes_filename_uses_explicit_override(self):
         """attributes_filename YAML override wins over class-derived defaults."""
@@ -933,8 +859,6 @@ class TestFrontendConfig:
         fc = FrontendConfig()
         assert fc.effective_attributes_filename == ""
         assert fc.effective_attributes_filename_full == ""
-
-    # --- Input/output filtering ---
 
     def test_required_inputs(self):
         inputs = [
@@ -989,8 +913,6 @@ class TestFrontendConfig:
         fc = FrontendConfig()
         assert fc.all_tensors == []
 
-    # --- deserialization_accessor ---
-
     def test_deserialization_accessor_strips_prefix(self):
         fc = make_frontend_config(
             node_attributes_union_type="NodeAttributes_ConvolutionFwdAttributes"
@@ -1006,15 +928,8 @@ class TestFrontendConfig:
         assert fc.deserialization_accessor == ""
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.9: OperationConfig effective label properties
-# ---------------------------------------------------------------------------
-
-
 class TestOperationConfigLabels:
     """Tests for OperationConfig effective label and simple derivation properties."""
-
-    # --- effective_error_label ---
 
     def test_effective_error_label_uses_override(self):
         cfg = make_minimal_config(error_label="conv")
@@ -1024,8 +939,6 @@ class TestOperationConfigLabels:
         cfg = make_minimal_config(name="ConvolutionFwd", error_label="")
         assert cfg.effective_error_label == "convolutionfwd"
 
-    # --- effective_packer_operation_label ---
-
     def test_effective_packer_operation_label_uses_override(self):
         cfg = make_minimal_config(packer_operation_label="convolution forward")
         assert cfg.effective_packer_operation_label == "convolution forward"
@@ -1033,8 +946,6 @@ class TestOperationConfigLabels:
     def test_effective_packer_operation_label_default(self):
         cfg = make_minimal_config(name="TestOp", packer_operation_label="")
         assert cfg.effective_packer_operation_label == "testop"
-
-    # --- effective_packer_finalize_label ---
 
     def test_effective_packer_finalize_label_uses_override(self):
         cfg = make_minimal_config(packer_finalize_label="conv forward")
@@ -1044,8 +955,6 @@ class TestOperationConfigLabels:
         cfg = make_minimal_config(name="TestOp", packer_finalize_label="")
         assert cfg.effective_packer_finalize_label == "testop"
 
-    # --- packer_params_label ---
-
     def test_packer_params_label_uses_packer_finalize_label(self):
         cfg = make_minimal_config(packer_finalize_label="conv")
         assert cfg.packer_params_label == "conv"
@@ -1053,8 +962,6 @@ class TestOperationConfigLabels:
     def test_packer_params_label_default(self):
         cfg = make_minimal_config(name="TestOp", packer_finalize_label="")
         assert cfg.packer_params_label == "testop"
-
-    # --- effective_test_params_method_name ---
 
     def test_effective_test_params_method_name_uses_override(self):
         cfg = make_minimal_config(test_params_method_name="setCustomParams")
@@ -1064,8 +971,6 @@ class TestOperationConfigLabels:
         cfg = make_minimal_config(name="ConvFwd", test_params_method_name="")
         assert cfg.effective_test_params_method_name == "setConvFwdParams"
 
-    # --- effective_data_fields_section_label ---
-
     def test_effective_data_fields_section_label_uses_override(self):
         cfg = make_minimal_config(data_fields_section_label="Conv Params")
         assert cfg.effective_data_fields_section_label == "Conv Params"
@@ -1074,8 +979,6 @@ class TestOperationConfigLabels:
         cfg = make_minimal_config(data_fields_section_label="")
         assert cfg.effective_data_fields_section_label == "Data Fields"
 
-    # --- effective_build_node_attrs_var ---
-
     def test_effective_build_node_attrs_var_uses_override(self):
         cfg = make_minimal_config(build_node_attrs_var="convAttrs")
         assert cfg.effective_build_node_attrs_var == "convAttrs"
@@ -1083,8 +986,6 @@ class TestOperationConfigLabels:
     def test_effective_build_node_attrs_var_default(self):
         cfg = make_minimal_config(build_node_attrs_var="")
         assert cfg.effective_build_node_attrs_var == "attrs"
-
-    # --- Simple derivation properties ---
 
     def test_error_prefix(self):
         cfg = make_minimal_config(class_name="ConvFwdOperationDescriptor")
@@ -1110,11 +1011,6 @@ class TestOperationConfigLabels:
         assert cfg.descriptor_type_enum == "HIPDNN_BACKEND_OPERATION_TEST_DESCRIPTOR"
 
 
-# ---------------------------------------------------------------------------
-# Task 2A.10: OperationConfig filename properties
-# ---------------------------------------------------------------------------
-
-
 class TestOperationConfigFilenames:
     """Tests for OperationConfig filename computed properties."""
 
@@ -1125,8 +1021,6 @@ class TestOperationConfigFilenames:
     def test_source_filename(self):
         cfg = make_minimal_config(class_name="ConvFwdOperationDescriptor")
         assert cfg.source_filename == "ConvFwdOperationDescriptor.cpp"
-
-    # --- packer_filename ---
 
     def test_packer_filename_from_node_class(self):
         frontend = make_frontend_config(
@@ -1156,8 +1050,6 @@ class TestOperationConfigFilenames:
         cfg = make_minimal_config(name="TestOp", frontend=frontend)
         assert cfg.packer_filename == "TestOpPacker.hpp"
 
-    # --- unpacker_filename ---
-
     def test_unpacker_filename_from_node_class(self):
         frontend = make_frontend_config(node_class="ConvolutionFpropNode")
         cfg = make_minimal_config(frontend=frontend)
@@ -1173,8 +1065,6 @@ class TestOperationConfigFilenames:
         cfg = make_minimal_config(name="TestOp", frontend=frontend)
         assert cfg.unpacker_filename == "TestOpUnpacker.hpp"
 
-    # --- Test filenames ---
-
     def test_test_from_node_filename(self):
         cfg = make_minimal_config(name="ConvolutionFwd")
         assert cfg.test_from_node_filename == "TestConvolutionFwdOperationFromNode.cpp"
@@ -1186,8 +1076,6 @@ class TestOperationConfigFilenames:
     def test_test_graph_filename(self):
         cfg = make_minimal_config(name="ConvolutionFwd")
         assert cfg.test_graph_filename == "TestGraphDescriptorConvolutionFwd.cpp"
-
-    # --- Integration test filenames ---
 
     def test_test_integration_filename_from_node_class(self):
         frontend = make_frontend_config(node_class="ConvolutionFpropNode")
@@ -1220,8 +1108,6 @@ class TestOperationConfigFilenames:
             == "IntegrationConvFwdDescriptorLifting.cpp"
         )
 
-    # --- _frontend_base_name ---
-
     def test_frontend_base_name_from_attributes_class(self):
         frontend = make_frontend_config(attributes_class="ConvFpropAttributes")
         cfg = make_minimal_config(frontend=frontend)
@@ -1246,8 +1132,6 @@ class TestOperationConfigFilenames:
         frontend = make_frontend_config(attributes_class="", node_class="")
         cfg = make_minimal_config(name="ConvolutionFwd", frontend=frontend)
         assert cfg._frontend_base_name == "ConvolutionFwd"
-
-    # --- Frontend filenames derived from _frontend_base_name ---
 
     def test_attributes_header_filename(self):
         frontend = make_frontend_config(attributes_class="ConvFpropAttributes")
@@ -1274,8 +1158,6 @@ class TestOperationConfigFilenames:
         cfg = make_minimal_config(frontend=frontend)
         assert cfg.test_frontend_graph_filename == "TestGraphConvFprop.cpp"
 
-    # --- effective_graph_method_name ---
-
     def test_effective_graph_method_name_uses_override(self):
         frontend = make_frontend_config(graph_method_name="conv_fprop")
         cfg = make_minimal_config(frontend=frontend)
@@ -1285,11 +1167,6 @@ class TestOperationConfigFilenames:
         frontend = make_frontend_config(graph_method_name="")
         cfg = make_minimal_config(name="ConvolutionFwd", frontend=frontend)
         assert cfg.effective_graph_method_name == "convolution_fwd"
-
-
-# ---------------------------------------------------------------------------
-# Task 2A.11: OperationConfig field filter properties
-# ---------------------------------------------------------------------------
 
 
 class TestOperationConfigFieldFilters:
@@ -1307,8 +1184,6 @@ class TestOperationConfigFieldFilters:
             data_fields=data_fields or [],
             tensor_array_fields=tensor_array_fields or [],
         )
-
-    # --- Tensor field filters ---
 
     def test_required_tensor_fields(self):
         fields = [
@@ -1339,8 +1214,6 @@ class TestOperationConfigFieldFilters:
         cfg = self._make_config_with_fields(tensor_fields=fields)
         assert len(cfg.required_tensor_fields) == 2
         assert len(cfg.optional_tensor_fields) == 0
-
-    # --- Data field filters ---
 
     def test_required_data_fields(self):
         fields = [
@@ -1469,8 +1342,6 @@ class TestOperationConfigFieldFilters:
             "flag",
         ]
 
-    # --- Boolean properties ---
-
     def test_has_enum_fields_true(self):
         fields = [make_data_field(name="data_type", type="enum")]
         cfg = self._make_config_with_fields(data_fields=fields)
@@ -1503,8 +1374,6 @@ class TestOperationConfigFieldFilters:
     def test_has_tensor_array_fields_false(self):
         cfg = self._make_config_with_fields(tensor_array_fields=[])
         assert cfg.has_tensor_array_fields is False
-
-    # --- Derived list properties ---
 
     def test_all_tensor_names(self):
         fields = [
@@ -1561,11 +1430,6 @@ class TestOperationConfigFieldFilters:
     def test_tensor_attr_cases_empty(self):
         cfg = self._make_config_with_fields(tensor_fields=[])
         assert cfg.tensor_attr_cases == []
-
-
-# ---------------------------------------------------------------------------
-# Task 2A.12: OperationConfig.tensor_field_frontend_map and reverse map
-# ---------------------------------------------------------------------------
 
 
 class TestTensorFieldFrontendMap:
@@ -1655,8 +1519,6 @@ class TestTensorFieldFrontendMap:
         assert result["x"].name == "x"
         assert result["y"].name == "y"
 
-    # --- C5: tensor_fields[].frontend_getter override resolution ---
-
     def test_override_synthesizes_when_no_frontend_tensor(self):
         """An override resolves to a synthetic FrontendTensorConfig even
         when no matching FrontendTensorConfig exists in
@@ -1722,8 +1584,6 @@ class TestTensorFieldFrontendMap:
         assert result["bareflag"].effective_getter_name == "bareflag"
         assert result["bareflag"].effective_setter_name == "set_bareflag"
 
-    # --- Reverse map ---
-
     def test_reverse_map_basic(self):
         """frontend_to_tensor_field_map is the reverse of tensor_field_frontend_map."""
         tensor_fields = [
@@ -1778,11 +1638,6 @@ class TestTensorFieldFrontendMap:
         assert "x" in forward
         assert "z" not in forward
         assert reverse == {"x": "x"}
-
-
-# ---------------------------------------------------------------------------
-# Additional edge case tests
-# ---------------------------------------------------------------------------
 
 
 class TestOperationConfigEdgeCases:
@@ -1878,18 +1733,8 @@ class TestTensorConstPrefix:
         assert cfg.tensor_const_prefix == "K_TESTOP_"
 
 
-# ---------------------------------------------------------------------------
-# Module-level frontend naming helpers shared by DataField, TensorArrayField,
-# and ExtraDataTypeField.
-# ---------------------------------------------------------------------------
-
-
 class TestFrontendNamingHelpers:
     """Tests for the shared frontend naming helper functions."""
-
-    # ------------------------------------------------------------------
-    # _derive_frontend_setter_name
-    # ------------------------------------------------------------------
 
     def test_setter_from_get_with_parens(self):
         """`get_foo()` -> `set_foo`."""
@@ -1914,10 +1759,6 @@ class TestFrontendNamingHelpers:
             == "weird_no_get_prefix"
         )
 
-    # ------------------------------------------------------------------
-    # _frontend_uses_member_access
-    # ------------------------------------------------------------------
-
     def test_member_access_empty_is_false(self):
         """Empty getter -> not member access."""
         assert _frontend_uses_member_access("") is False
@@ -1933,10 +1774,6 @@ class TestFrontendNamingHelpers:
     def test_member_access_name_with_parens_is_false(self):
         """`foo()` -> not member access (it has parens)."""
         assert _frontend_uses_member_access("foo()") is False
-
-    # ------------------------------------------------------------------
-    # _frontend_member_name
-    # ------------------------------------------------------------------
 
     def test_member_name_bare(self):
         """Bare member name returned as-is."""

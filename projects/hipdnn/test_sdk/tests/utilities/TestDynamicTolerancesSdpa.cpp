@@ -25,10 +25,6 @@ struct TypeTriple
     using ComputeType = Comp;
 };
 
-// =================================================================================================
-// TestCalculateSdpaFwdTolerance
-// =================================================================================================
-
 struct SdpaFwdToleranceTestCase
 {
     double qMin;
@@ -106,16 +102,10 @@ std::vector<SdpaFwdToleranceTestCase>
 {
     const auto u = static_cast<double>(std::numeric_limits<float>::epsilon());
 
-    // headDim=0 => throws
-    // seqKv=0 => throws
-    // D=8, Skv=4, x/k/v in [-1,1], default scale = 1.0
-    const double absScaleDefault = 1.0; // no scale given: no scaling
+    const double absScaleDefault = 1.0;
 
-    return {// headDim = 0 => throws
-            {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
-            // seqKv = 0 => throws
+    return {{-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
             {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 8, 0, std::nullopt, 0.0, true},
-            // D=8, Skv=4, all in [-1,1], default scale
             {-1.0,
              1.0,
              -1.0,
@@ -126,7 +116,6 @@ std::vector<SdpaFwdToleranceTestCase>
              4,
              std::nullopt,
              expectedSdpaTolerance(1.0, 1.0, 1.0, 8, 4, absScaleDefault, u)},
-            // D=64, Skv=128, all in [-1,1], default scale
             {-1.0,
              1.0,
              -1.0,
@@ -137,7 +126,6 @@ std::vector<SdpaFwdToleranceTestCase>
              128,
              std::nullopt,
              expectedSdpaTolerance(1.0, 1.0, 1.0, 64, 128, absScaleDefault, u)},
-            // D=8, Skv=4, all in [0,1], default scale (matches test tensor init range)
             {0.0,
              1.0,
              0.0,
@@ -148,7 +136,6 @@ std::vector<SdpaFwdToleranceTestCase>
              4,
              std::nullopt,
              expectedSdpaTolerance(1.0, 1.0, 1.0, 8, 4, absScaleDefault, u)},
-            // Custom scale = 1.0
             {-1.0,
              1.0,
              -1.0,
@@ -170,7 +157,7 @@ std::vector<SdpaFwdToleranceTestCase>
     getSdpaFwdToleranceTestCases<TypeTriple<float, double, float>>()
 {
     auto u = static_cast<double>(std::numeric_limits<float>::epsilon());
-    const double absScaleDefault = 1.0; // no scale given: no scaling
+    const double absScaleDefault = 1.0;
 
     const auto expectedWithCast = [&](int64_t headDimVal, int64_t seqKvVal, double absScale) {
         const double base = expectedSdpaTolerance(1.0, 1.0, 1.0, headDimVal, seqKvVal, absScale, u);
@@ -180,9 +167,7 @@ std::vector<SdpaFwdToleranceTestCase>
         return base + castQkt * 1.0 + castPv;
     };
 
-    return {// headDim = 0 => throws
-            {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
-            // D=8, Skv=4, all in [-1,1], default scale
+    return {{-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
             {-1.0,
              1.0,
              -1.0,
@@ -193,7 +178,6 @@ std::vector<SdpaFwdToleranceTestCase>
              4,
              std::nullopt,
              expectedWithCast(8, 4, absScaleDefault)},
-            // D=64, Skv=128, all in [-1,1]
             {-1.0,
              1.0,
              -1.0,
@@ -215,11 +199,9 @@ std::vector<SdpaFwdToleranceTestCase> getSdpaFwdToleranceTestCases<TypeTriple<ha
 {
     const auto u = static_cast<double>(std::numeric_limits<float>::epsilon());
     const auto uHalf = static_cast<double>(std::numeric_limits<half>::epsilon());
-    const double absScaleDefault = 1.0; // no scale given: no scaling
+    const double absScaleDefault = 1.0;
 
-    return {// headDim = 0 => throws
-            {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
-            // D=8, Skv=4, all in [-1,1]
+    return {{-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
             {-1.0,
              1.0,
              -1.0,
@@ -240,11 +222,9 @@ template <>
 std::vector<SdpaFwdToleranceTestCase> getSdpaFwdToleranceTestCases<TypeTriple<half, half, half>>()
 {
     const auto u = static_cast<double>(std::numeric_limits<half>::epsilon());
-    const double absScaleDefault = 1.0; // no scale given: no scaling
+    const double absScaleDefault = 1.0;
 
-    return {// headDim = 0 => throws
-            {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
-            // D=8, Skv=4, all in [-1,1]
+    return {{-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
             {-1.0,
              1.0,
              -1.0,
@@ -266,11 +246,9 @@ std::vector<SdpaFwdToleranceTestCase>
 {
     const auto u = static_cast<double>(std::numeric_limits<float>::epsilon());
     const auto uBf16 = static_cast<double>(std::numeric_limits<bfloat16>::epsilon());
-    const double absScaleDefault = 1.0; // no scale given: no scaling
+    const double absScaleDefault = 1.0;
 
-    return {// headDim = 0 => throws
-            {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
-            // D=8, Skv=4, all in [-1,1]
+    return {{-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
             {-1.0,
              1.0,
              -1.0,
@@ -292,11 +270,9 @@ std::vector<SdpaFwdToleranceTestCase>
     getSdpaFwdToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
 {
     const auto u = static_cast<double>(std::numeric_limits<bfloat16>::epsilon());
-    const double absScaleDefault = 1.0; // no scale given: no scaling
+    const double absScaleDefault = 1.0;
 
-    return {// headDim = 0 => throws
-            {-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
-            // D=8, Skv=4, all in [-1,1]
+    return {{-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 0, 4, std::nullopt, 0.0, true},
             {-1.0,
              1.0,
              -1.0,
@@ -416,10 +392,8 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalculateSdpaFwdToleranceBfp16,
     ::testing::ValuesIn(getSdpaFwdToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// Test that calculateSdpaFwdTolerance catches simulated wrong outputs
 TEST(TestCalculateSdpaFwdTolerance, DetectsFailure)
 {
-    // D=8, Skv=4, all in [-1,1]
     const std::vector<int64_t> dims = {1, 1, 4, 8}; // [B, H, Sq, D]
     const std::vector<int64_t> strides = {32, 32, 8, 1};
 
@@ -428,13 +402,12 @@ TEST(TestCalculateSdpaFwdTolerance, DetectsFailure)
     const auto actualFailing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
 
     baseline->fillTensorWithValue(0.5f);
-    actualPassing->fillTensorWithValue(0.500001f); // Small error
-    actualFailing->fillTensorWithValue(1.5f); // Large error
+    actualPassing->fillTensorWithValue(0.500001f);
+    actualFailing->fillTensorWithValue(1.5f);
 
     const auto tol
         = calculateSdpaFwdTolerance<float, float, float>(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 8, 4);
 
-    // Tolerance should be small but nonzero for FP32
     EXPECT_LT(tol, 0.01f);
     EXPECT_GT(tol, 1e-7f);
 
@@ -448,7 +421,6 @@ TEST(TestCalculateSdpaFwdTolerance, DetectsFailure)
     EXPECT_FALSE(valid);
 }
 
-// Test that calculateSdpaFwdTolerance throws when gamma >= 0.5
 TEST(TestCalculateSdpaFwdTolerance, ThrowsOnSingularity)
 {
     // For float, epsilon = 2^-23. gamma >= 0.5 with statistical bound at C ~ 2.93e11.
@@ -473,7 +445,6 @@ TEST(TestCalculateSdpaFwdTolerance, ThrowsOnSingularity)
         std::overflow_error);
 }
 
-// Test that calculateSdpaFwdTolerance throws when tolerance exceeds OutputType max
 TEST(TestCalculateSdpaFwdTolerance, ThrowsOnOutputOverflow)
 {
     // OutputType = half (max approx 65504)
@@ -484,7 +455,6 @@ TEST(TestCalculateSdpaFwdTolerance, ThrowsOnOutputOverflow)
         std::overflow_error);
 }
 
-// Test zero V input produces zero tolerance
 TEST(TestCalculateSdpaFwdTolerance, ZeroVInput)
 {
     // When V=0, maxAbsV=0. All output terms are proportional to maxAbsV => tolerance = 0.
@@ -492,12 +462,10 @@ TEST(TestCalculateSdpaFwdTolerance, ZeroVInput)
         = calculateSdpaFwdTolerance<float, float, float>(-1.0, 1.0, -1.0, 1.0, 0.0, 0.0, 8, 4);
     EXPECT_EQ(tol, 0.0f);
 
-    // With bfloat16 output: output cast of maxAbsV=0 also vanishes
     const auto tolBf16
         = calculateSdpaFwdTolerance<bfloat16, float, float>(-1.0, 1.0, -1.0, 1.0, 0.0, 0.0, 8, 4);
     EXPECT_EQ(tolBf16, 0.0f);
 
-    // With input casting (double -> float): cast errors also scale by maxAbsV => 0
     const auto tolCast
         = calculateSdpaFwdTolerance<float, double, float>(-1.0, 1.0, -1.0, 1.0, 0.0, 0.0, 8, 4);
     EXPECT_EQ(tolCast, 0.0f);
@@ -507,7 +475,6 @@ TEST(TestCalculateSdpaFwdTolerance, ZeroVInput)
 // Stage 1 (Q@K^T) scales with D. Stages 2+3 (softmax + P@V) scale with Skv.
 TEST(TestCalculateSdpaFwdTolerance, ToleranceScalesWithDimensions)
 {
-    // FP32: varying headDim (D) with fixed Skv=4, scale=1.0 to isolate Stage 1
     const auto tolD1 = calculateSdpaFwdTolerance<float, float, float>(
         -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1, 4, 1.0);
     const auto tolD10 = calculateSdpaFwdTolerance<float, float, float>(
@@ -518,11 +485,9 @@ TEST(TestCalculateSdpaFwdTolerance, ToleranceScalesWithDimensions)
     EXPECT_LT(tolD1, tolD10) << "FP32: D=10 should have higher tolerance than D=1";
     EXPECT_LT(tolD10, tolD100) << "FP32: D=100 should have higher tolerance than D=10";
 
-    // Verify D dominates Stage 1: ratio D100/D1 should reflect D growth
     const auto ratioD = static_cast<double>(tolD100) / static_cast<double>(tolD1);
     EXPECT_GT(ratioD, 5.0) << "FP32: ratio D100/D1 should reflect D growth in Stage 1";
 
-    // FP32: varying seqKv (Skv) with fixed D=8, scale=1.0 to isolate Stages 2+3
     const auto tolSkv1 = calculateSdpaFwdTolerance<float, float, float>(
         -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 8, 1, 1.0);
     const auto tolSkv10 = calculateSdpaFwdTolerance<float, float, float>(
@@ -546,17 +511,14 @@ TEST(TestCalculateSdpaFwdTolerance, ToleranceScalesWithDimensions)
     EXPECT_LT(tolBf16D10, tolBf16D50) << "BF16: D=50 should have higher tolerance than D=10";
 }
 
-// Test custom scale vs default scale
 TEST(TestCalculateSdpaFwdTolerance, CustomScaleVsDefault)
 {
-    // No scale given: 1.0 (no scaling), as in cuDNN.
     const auto tolDefault
         = calculateSdpaFwdTolerance<float, float, float>(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 64, 128);
     const auto tolScaleOne = calculateSdpaFwdTolerance<float, float, float>(
         -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 64, 128, 1.0);
     EXPECT_EQ(tolDefault, tolScaleOne);
 
-    // Custom scale = 8.0 (8x larger than the default)
     const auto tolLargeScale = calculateSdpaFwdTolerance<float, float, float>(
         -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 64, 128, 8.0);
 
@@ -564,7 +526,6 @@ TEST(TestCalculateSdpaFwdTolerance, CustomScaleVsDefault)
     EXPECT_GT(tolLargeScale, tolDefault)
         << "Larger scale should produce larger tolerance (Stage 1 amplified)";
 
-    // Custom scale = 0.0 should produce a valid (small) tolerance, not trigger default
     const auto tolZeroScale = calculateSdpaFwdTolerance<float, float, float>(
         -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 64, 128, 0.0);
 
@@ -572,13 +533,11 @@ TEST(TestCalculateSdpaFwdTolerance, CustomScaleVsDefault)
         << "scale=0.0 zeroes Stage 1, should be smaller than default";
 }
 
-// D=1 and Skv=1: minimal accumulation, tolerance should be very small for FP32
 TEST(TestCalculateSdpaFwdTolerance, MinimalDimensions)
 {
     const auto tol
         = calculateSdpaFwdTolerance<float, float, float>(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1, 1);
 
-    // Should be nonzero but small
     EXPECT_GT(tol, 0.0f);
     EXPECT_LT(tol, 1e-5f) << "D=1, Skv=1 with FP32 should produce very small tolerance";
 }

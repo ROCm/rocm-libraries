@@ -20,7 +20,6 @@ namespace hipdnn_backend::plugin
 class EnginePlugin : public PluginBase
 {
 protected:
-    // The constructor is protected to prevent direct instantiation of the class.
     EnginePlugin(SharedLibrary&& lib);
 
     // We need this to allow mocking this class
@@ -38,7 +37,6 @@ public:
      */
     virtual std::optional<hipdnn_data_sdk::utilities::Version> parsedApiVersion() const;
 
-    // Functions that don't require a handle (called first)
     virtual std::vector<int64_t> getAllEngineIds() const;
 
     /**
@@ -63,11 +61,9 @@ public:
      */
     [[nodiscard]] virtual std::optional<std::string> getEngineName(int64_t engineId) const;
 
-    // Handle lifecycle functions
     virtual hipdnnEnginePluginHandle_t createHandle() const;
     virtual void setStream(hipdnnEnginePluginHandle_t handle, hipStream_t stream) const;
 
-    // Engine discovery and configuration functions
     virtual std::vector<int64_t>
         getApplicableEngineIds(hipdnnEnginePluginHandle_t handle,
                                const hipdnnPluginConstData_t* opGraph) const;
@@ -96,7 +92,6 @@ public:
     virtual size_t getWorkspaceSize(hipdnnEnginePluginHandle_t handle,
                                     hipdnnEnginePluginExecutionContext_t executionContext) const;
 
-    // Execution functions
     [[nodiscard]] virtual hipdnnEnginePluginExecutionContext_t
         createExecutionContext(hipdnnEnginePluginHandle_t handle,
                                const hipdnnPluginConstData_t* engineConfig,
@@ -153,7 +148,6 @@ public:
                                              const int64_t* const* overrideShapes,
                                              const int64_t* const* overrideStrides) const;
 
-    // Cleanup functions (called in reverse order)
     virtual void
         destroyExecutionContext(hipdnnEnginePluginHandle_t handle,
                                 hipdnnEnginePluginExecutionContext_t executionContext) const;

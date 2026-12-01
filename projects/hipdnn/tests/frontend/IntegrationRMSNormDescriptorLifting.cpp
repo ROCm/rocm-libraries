@@ -30,7 +30,6 @@ namespace
 class IntegrationRMSNormDescriptorLifting : public IntegrationTestFixture
 {
 protected:
-    // Builds a standard training rmsnorm graph with all tensors set
     static std::shared_ptr<TestableGraphLifting> buildTrainingGraph()
     {
         auto graph = std::make_shared<TestableGraphLifting>();
@@ -75,9 +74,6 @@ protected:
     }
 };
 
-// Builds an rmsnorm graph in TRAINING mode (with inv_rms), lowers
-// via build_operation_graph(handle), lifts back with fromBackendDescriptor(),
-// and verifies all operation attributes and tensors.
 TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTrainingRoundTripViaCApi)
 {
     const auto graph = buildTrainingGraph();
@@ -85,12 +81,10 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTrainingRoundTripViaCApi)
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID (5 tensors: x, scale, epsilon, y, inv_rms)
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 5u);
 
@@ -132,7 +126,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTrainingRoundTripViaCApi)
     EXPECT_EQ(tensorMap[rms_constants::K_RMSNORM_TENSOR_INV_RMS_UID]->get_dim(),
               toVec(rms_constants::K_RMSNORM_TENSOR_INV_RMS_DIMS));
 
-    // Verify the lifted graph has 1 rmsnorm sub-node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -142,7 +135,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTrainingRoundTripViaCApi)
     EXPECT_EQ(rmsNode->attributes.get_forward_phase(), NormFwdPhase::TRAINING);
     EXPECT_EQ(rmsNode->attributes.get_name(), "rmsnorm_op");
 
-    // Verify tensor references on the node
     EXPECT_EQ(rmsNode->attributes.get_x()->get_uid(), rms_constants::K_RMSNORM_TENSOR_X_UID);
     EXPECT_EQ(rmsNode->attributes.get_scale()->get_uid(),
               rms_constants::K_RMSNORM_TENSOR_SCALE_UID);
@@ -154,9 +146,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTrainingRoundTripViaCApi)
               rms_constants::K_RMSNORM_TENSOR_INV_RMS_UID);
 }
 
-// Builds an rmsnorm graph in INFERENCE mode (no inv_rms), lowers
-// via build_operation_graph(handle), lifts back with fromBackendDescriptor(),
-// and verifies all operation attributes and that optional tensors are absent.
 TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormInferenceRoundTripViaCApi)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -193,13 +182,11 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormInferenceRoundTripViaCApi)
 
     auto [y, invRms] = graph->rmsnorm(x, scale, std::move(rmsnormAttrs));
     y->set_uid(rms_constants::K_RMSNORM_TENSOR_Y_UID).set_output(true).set_name("Y");
-    // invRms should be nullptr in INFERENCE mode
     EXPECT_EQ(invRms, nullptr);
 
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify tensors by UID (4 tensors: x, scale, epsilon, y -- no inv_rms)
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 4u);
 
@@ -208,10 +195,8 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormInferenceRoundTripViaCApi)
     ASSERT_NE(tensorMap.count(rms_constants::K_RMSNORM_TENSOR_EPSILON_UID), 0u);
     ASSERT_NE(tensorMap.count(rms_constants::K_RMSNORM_TENSOR_Y_UID), 0u);
 
-    // inv_rms should NOT be in the tensor map
     EXPECT_EQ(tensorMap.count(rms_constants::K_RMSNORM_TENSOR_INV_RMS_UID), 0u);
 
-    // Verify the lifted graph has 1 rmsnorm sub-node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -221,12 +206,9 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormInferenceRoundTripViaCApi)
     EXPECT_EQ(rmsNode->attributes.get_forward_phase(), NormFwdPhase::INFERENCE);
     EXPECT_EQ(rmsNode->attributes.get_name(), "rmsnorm_inference_op");
 
-    // Optional tensors should be null on the lifted node
     EXPECT_EQ(rmsNode->attributes.get_inv_rms(), nullptr);
 }
 
-// Verifies that tensor objects are shared between the tensor map and the
-// rmsnorm node attributes after lifting.
 TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTensorSharingPreserved)
 {
     const auto graph = buildTrainingGraph();
@@ -242,7 +224,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTensorSharingPreserved)
     auto* rmsNode = dynamic_cast<RMSNormNode*>(subNodes[0].get());
     ASSERT_NE(rmsNode, nullptr);
 
-    // Verify tensor objects are shared (same pointer) between map and node
     EXPECT_EQ(tensorMap[rms_constants::K_RMSNORM_TENSOR_X_UID].get(),
               rmsNode->attributes.get_x().get());
     EXPECT_EQ(tensorMap[rms_constants::K_RMSNORM_TENSOR_SCALE_UID].get(),
@@ -255,9 +236,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormTensorSharingPreserved)
               rmsNode->attributes.get_inv_rms().get());
 }
 
-// Builds an rmsnorm graph, serializes to binary, creates a backend descriptor
-// from bytes (no handle, no finalize), calls fromBackendDescriptor(), and verifies
-// the rmsnorm operation survives the FlatBuffer-direct deserialization path.
 TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormLiftWithoutFinalization)
 {
     const auto graph = buildTrainingGraph();
@@ -286,7 +264,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormLiftWithoutFinalization)
     EXPECT_EQ(rmsNode->attributes.get_inv_rms()->get_uid(),
               rms_constants::K_RMSNORM_TENSOR_INV_RMS_UID);
 
-    // Verify tensor dims
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 5u);
     EXPECT_EQ(tensorMap[rms_constants::K_RMSNORM_TENSOR_X_UID]->get_dim(),
@@ -298,7 +275,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormLiftWithoutFinalization)
     EXPECT_EQ(tensorMap[rms_constants::K_RMSNORM_TENSOR_Y_UID]->get_stride(),
               toVec(rms_constants::K_RMSNORM_TENSOR_Y_STRIDES));
 
-    // Verify epsilon pass-by-value preserved through FlatBuffer path
     const auto liftedEpsilon = tensorMap[rms_constants::K_RMSNORM_TENSOR_EPSILON_UID];
     EXPECT_EQ(liftedEpsilon->get_dim(), toVec(rms_constants::K_RMSNORM_TENSOR_EPSILON_DIMS));
     EXPECT_EQ(liftedEpsilon->get_stride(), toVec(rms_constants::K_RMSNORM_TENSOR_EPSILON_STRIDES));
@@ -307,7 +283,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormLiftWithoutFinalization)
     EXPECT_FLOAT_EQ(liftedEpsilon->get_compile_time_constant<float>().value(), 1e-5f);
 }
 
-// Exercises the deserialize() path with a handle for an rmsnorm graph.
 TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormDeserializeViaBackendWithHandle)
 {
     const auto graph = buildTrainingGraph();
@@ -319,17 +294,14 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormDeserializeViaBackendWithHand
     auto [data, serErr] = graph->to_binary();
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
 
-    // Create a new graph and use deserialize with handle
     const auto liftedGraph = std::make_shared<TestableGraphLifting>();
     result = liftedGraph->deserialize(_handle, data);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -339,7 +311,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormDeserializeViaBackendWithHand
     EXPECT_EQ(rmsNode->attributes.get_forward_phase(), NormFwdPhase::TRAINING);
     EXPECT_EQ(rmsNode->attributes.get_name(), "rmsnorm_op");
 
-    // Verify tensor dims
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 5u);
     EXPECT_EQ(tensorMap[rms_constants::K_RMSNORM_TENSOR_X_UID]->get_dim(),
@@ -348,7 +319,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormDeserializeViaBackendWithHand
               toVec(rms_constants::K_RMSNORM_TENSOR_SCALE_DIMS));
 }
 
-// Roundtrip with optional bias tensor set.
 TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormWithBiasRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -401,7 +371,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormWithBiasRoundTrip)
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // 6 tensors: x, scale, epsilon, bias, y, inv_rms
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 6u);
 
@@ -423,8 +392,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, RMSNormWithBiasRoundTrip)
               rms_constants::K_RMSNORM_TENSOR_INV_RMS_UID);
 }
 
-// Builds a training rmsnorm graph WITHOUT explicit UIDs, lowers,
-// lifts back, and verifies that auto-assigned UIDs are preserved and unique.
 TEST_F(IntegrationRMSNormDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLifting>();
@@ -433,7 +400,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Create tensors WITHOUT setting UIDs
     const auto x = std::make_shared<TensorAttributes>();
     x->set_name("X")
         .set_data_type(DataType::FLOAT)
@@ -465,9 +431,8 @@ TEST_F(IntegrationRMSNormDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify all auto-assigned UIDs are unique
     const auto tensorMap = liftedGraph->getTensorsByUid();
-    ASSERT_EQ(tensorMap.size(), 5u); // x, scale, epsilon, y, inv_rms
+    ASSERT_EQ(tensorMap.size(), 5u);
 
     std::unordered_set<int64_t> uids;
     for(const auto& [uid, tensor] : tensorMap)
@@ -477,7 +442,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip
     EXPECT_EQ(uids.size(), 5u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify the lifted node references UIDs that exist in the tensor map
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -494,7 +458,6 @@ TEST_F(IntegrationRMSNormDescriptorLifting, AutoAssignedUidsPreservedInRoundTrip
     ASSERT_NE(rmsNode->attributes.get_inv_rms(), nullptr);
     EXPECT_TRUE(uids.count(rmsNode->attributes.get_inv_rms()->get_uid()) > 0);
 
-    // All node tensor UIDs should be distinct
     const std::unordered_set<int64_t> nodeUids = {rmsNode->attributes.get_x()->get_uid(),
                                                   rmsNode->attributes.get_scale()->get_uid(),
                                                   rmsNode->attributes.get_epsilon()->get_uid(),

@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a block scale dequantize operation descriptor from BlockScaleDequantizeAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createBlockScaleDequantizeOperation(
     const graph::BlockScaleDequantizeAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(
         HIPDNN_BACKEND_OPERATION_BLOCK_SCALE_DEQUANTIZE_DESCRIPTOR);
     if(!opDesc.valid())
@@ -25,7 +22,6 @@ inline Error createBlockScaleDequantizeOperation(
                 "Failed to create block scale dequantize operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_XDESC,
                                              attributes.get_x(),
@@ -43,14 +39,12 @@ inline Error createBlockScaleDequantizeOperation(
                                              tensorDescs,
                                              "block_scale_dequantize Y"));
 
-    // Set block_size as int32 (matches backend and FBS schema type)
     HIPDNN_CHECK_ERROR(setDescriptorAttrVec(opDesc.get(),
                                             HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE,
                                             HIPDNN_TYPE_INT32,
                                             attributes.get_block_size(),
                                             "block_scale_dequantize block_size"));
 
-    // Set is_negative_scale
     HIPDNN_CHECK_ERROR(
         setDescriptorAttrScalar(opDesc.get(),
                                 HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_NEG_SCALE,
@@ -58,14 +52,12 @@ inline Error createBlockScaleDequantizeOperation(
                                 attributes.get_is_negative_scale(),
                                 "block_scale_dequantize is_negative_scale"));
 
-    // Set compute data type
     HIPDNN_CHECK_ERROR(
         setDescriptorAttrDataType(opDesc.get(),
                                   HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_MATH_PREC,
                                   attributes.compute_data_type,
                                   "block_scale_dequantize compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -75,7 +67,6 @@ inline Error createBlockScaleDequantizeOperation(
                                                    "block scale dequantize operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(
         finalizeDescriptor(opDesc.get(), "block_scale_dequantize operation descriptor"));
 

@@ -47,7 +47,6 @@ def load_config(path: Path) -> OperationConfig:
     if not op:
         raise ConfigError("YAML config must have a top-level 'operation' key")
 
-    # Required fields
     for required in ("name", "class_name", "fbs_table", "fbs_generated_header"):
         if required not in op:
             raise ConfigError(f"Missing required field 'operation.{required}'")
@@ -58,15 +57,12 @@ def load_config(path: Path) -> OperationConfig:
     # all.
     _reject_deprecated_keys(op)
 
-    # Descriptor type
     dt_raw = op.get("descriptor_type", {})
     descriptor_type = DescriptorTypeConfig(enum_name=dt_raw.get("enum_name", ""))
 
-    # Frontend
     fe_raw = op.get("frontend", {})
     frontend = _parse_frontend_config(fe_raw, op["name"])
 
-    # Tensor fields
     tensor_fields = []
     for tf in op.get("tensor_fields", []):
         # ``frontend_getter`` is a verbatim accessor expression (e.g.,
@@ -93,7 +89,6 @@ def load_config(path: Path) -> OperationConfig:
             )
         )
 
-    # Data fields
     data_fields = []
     op_name = op["name"]
     for df in op.get("data_fields", []):
@@ -141,7 +136,6 @@ def load_config(path: Path) -> OperationConfig:
             )
         )
 
-    # Tensor array fields
     tensor_array_fields = []
     for taf in op.get("tensor_array_fields", []):
         tensor_array_fields.append(
@@ -157,7 +151,6 @@ def load_config(path: Path) -> OperationConfig:
             )
         )
 
-    # Extra DataType-typed fields (beyond the primary compute_data_type)
     extra_data_type_fields = []
     for edt in op.get("extra_data_type_fields", []):
         extra_data_type_fields.append(
@@ -170,7 +163,6 @@ def load_config(path: Path) -> OperationConfig:
             )
         )
 
-    # Test data
     td_raw = op.get("test_data", {})
     test_data = TestData()
     if td_raw:
@@ -207,13 +199,10 @@ def load_config(path: Path) -> OperationConfig:
         )
     mode_rules = _parse_mode_rules(op.get("mode_rules"), op["name"])
 
-    # Data fields helper (shared pack/unpack functions)
     data_fields_helper = _parse_data_fields_helper(op.get("data_fields_helper"))
 
-    # Infer properties config
     infer_properties = _parse_infer_properties(op.get("infer_properties"))
 
-    # Validation config
     validation = _parse_validation(op.get("validation"))
 
     config = OperationConfig(
@@ -246,7 +235,6 @@ def load_config(path: Path) -> OperationConfig:
         test_data=test_data,
     )
 
-    # Validation (backend-safe, no frontend requirements)
     _validate_config(config)
 
     return config
@@ -272,15 +260,12 @@ def _parse_frontend_config(fe_raw: dict, operation_name: str) -> FrontendConfig:
     if not fe_raw:
         return FrontendConfig()
 
-    # Parse input tensor configs
     inputs = _parse_frontend_tensors(fe_raw.get("inputs", []), "input", operation_name)
 
-    # Parse output tensor configs
     outputs = _parse_frontend_tensors(
         fe_raw.get("outputs", []), "output", operation_name
     )
 
-    # Parse graph method params
     graph_method_params = []
     for param_raw in fe_raw.get("graph_method_params", []):
         graph_method_params.append(
@@ -326,13 +311,11 @@ def _parse_frontend_tensors(
 
     for t_raw in tensors_raw:
         if isinstance(t_raw, str):
-            # Short form: just the tensor name
             t_raw = {"name": t_raw}
 
         name = t_raw["name"]
         enum_value = t_raw.get("enum_value", -1)
 
-        # Auto-assign enum_value if not specified
         if enum_value < 0:
             enum_value = next_enum_value
         next_enum_value = enum_value + 1
@@ -493,7 +476,6 @@ def validate_for_mode(config: OperationConfig, mode: str) -> None:
 
     fe = config.frontend
 
-    # Hard requirements: inputs and outputs must be non-empty
     if not fe.inputs:
         raise ConfigError(
             f"Operation '{config.name}': frontend.inputs must be non-empty "
@@ -505,7 +487,6 @@ def validate_for_mode(config: OperationConfig, mode: str) -> None:
             f"for mode '{mode}'. Define at least one output tensor."
         )
 
-    # Soft requirements: warn if critical fields are missing
     if not fe.node_type_enum:
         print(
             f"Warning: Operation '{config.name}' has no "
@@ -522,7 +503,6 @@ def validate_for_mode(config: OperationConfig, mode: str) -> None:
             file=sys.stderr,
         )
 
-    # Validate graph_method_params reference valid input tensor names
     input_names = {t.name for t in fe.inputs}
     for param in fe.graph_method_params:
         if param.tensor_name and param.tensor_name not in input_names:
@@ -582,7 +562,6 @@ def _reject_deprecated_keys(op: dict) -> None:
 
 def _validate_config(config: OperationConfig) -> None:
     """Validate the loaded config for common errors (backend-mode safe)."""
-    # Validate compute_data_type_attr is set when has_compute_data_type is true
     if config.has_compute_data_type and not config.compute_data_type_attr:
         raise ConfigError(
             f"Operation '{config.name}' has has_compute_data_type=true but "
@@ -590,7 +569,6 @@ def _validate_config(config: OperationConfig) -> None:
             f"the backend attribute name (e.g., 'HIPDNN_ATTR_CONVOLUTION_COMP_TYPE')."
         )
 
-    # Validate enum fields have test_enum_value
     for df in config.data_fields:
         if df.type == "enum" and not df.test_enum_value:
             raise ConfigError(
@@ -599,7 +577,6 @@ def _validate_config(config: OperationConfig) -> None:
                 f"(e.g., 'CROSS_CORRELATION' for ConvMode, 'ADD' for PointwiseMode)."
             )
 
-    # Validate mode fields have required config
     for df in config.data_fields:
         if df.type == "mode":
             if not df.test_backend_value:
@@ -649,7 +626,6 @@ def _validate_config(config: OperationConfig) -> None:
                     file=sys.stderr,
                 )
 
-    # Error if any tensor field is missing from test_data.tensor_uids
     for tf in config.tensor_fields:
         if tf.name not in config.test_data.tensor_uids:
             raise ConfigError(

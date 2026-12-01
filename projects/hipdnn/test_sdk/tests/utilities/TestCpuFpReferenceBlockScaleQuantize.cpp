@@ -21,9 +21,7 @@ struct TypeTriple
     using ScaleType = T3;
 };
 
-// ============================================================================
 // Typed tests over output type: float/half/bfloat16 with float scale
-// ============================================================================
 
 using TypesBlockScaleQuantize = ::testing::Types<TypeTriple<float, float, float>,
                                                  TypeTriple<float, half, float>,
@@ -402,9 +400,7 @@ TEST(TestCpuFpReferenceBlockScaleQuantizeFp32, Fp8E8M0Scale)
     EXPECT_EQ(static_cast<int>(yTensor.getHostValue(0, 3)), -20);
 }
 
-// ============================================================================
 // Validation error path tests
-// ============================================================================
 
 TEST(TestCpuFpReferenceBlockScaleQuantizeValidation, IORankMismatch)
 {
@@ -512,9 +508,7 @@ TEST(TestCpuFpReferenceBlockScaleQuantizeValidation, ThrowsOnNaNAndInfInput)
                  std::runtime_error);
 }
 
-// ===========================================================================
 // MX quantize typed tests: all narrow types with fp8_e8m0 scale
-// ===========================================================================
 
 using MxQuantizeTypes = ::testing::Types<TypeTriple<float, fp8_e4m3, fp8_e8m0>,
                                          TypeTriple<half, fp8_e4m3, fp8_e8m0>,

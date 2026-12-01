@@ -1008,11 +1008,6 @@ def test_the_dense_registry_names_a_tuning_id_for_every_kernel(manifest, registr
         assert kernel["provenance"]["rocke_tuning_id"]
 
 
-# ---------------------------------------------------------------------------
-# enumerate.also: one pack drawn from more than one registry candidate
-# ---------------------------------------------------------------------------
-
-
 def _also(**overrides) -> dict:
     """A second section over the probe family's `persist`/`a` candidate, on a cell
     the primary section does not list."""
@@ -1082,12 +1077,6 @@ def test_an_also_section_may_not_repeat_a_kernel_name(probe):
 def test_an_also_section_must_cross_the_same_cell_fields(probe):
     manifest = _with_also(probe, cells=[{"fields": ["hdim"], "values": [[128]]}])
     assert _run_probe(probe, manifest) == 2
-
-
-# ---------------------------------------------------------------------------
-# enumerate.also spec_overrides: twins of the primary's kernels with one spec field
-# the registry never selects (e.g. an LSE output) set on
-# ---------------------------------------------------------------------------
 
 
 def _twin_section(**overrides) -> dict:

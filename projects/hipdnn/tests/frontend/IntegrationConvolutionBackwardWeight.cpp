@@ -65,7 +65,6 @@ struct IntegrationTestCase
     }
 };
 
-// Test class for frontend integration tests.
 // This class runs end-to-end tests to ensure the frontend API works as expected.
 // Notes:
 //        - We are using fake test plugins to simulate different scenarios.
@@ -86,7 +85,6 @@ protected:
             , dyTensor(Tensor<Input_type>(outputDims))
             , dwTensor(Tensor<Input_type>(filterDims))
         {
-            // Initialize with simple constant values
             xTensor.fillWithValue(static_cast<Input_type>(1.0f));
             dyTensor.fillWithValue(static_cast<Input_type>(1.0f));
             dwTensor.fillWithValue(static_cast<Input_type>(0.0f));
@@ -123,7 +121,6 @@ protected:
 
     static hipdnnHandle_t setupEnvironmentWithPlugin(const std::string& pluginPath)
     {
-        // Load specific plugin
         const std::array<const char*, 1> paths = {pluginPath.c_str()};
         EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(
                       paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
@@ -178,7 +175,6 @@ protected:
         convAttrs.set_dilation(dilation);
         convAttrs.set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
 
-        // Create the convolution backward weight operation
         tensors.dw = graph->conv_wgrad(tensors.dy, tensors.x, convAttrs);
 
         if(useManualUids)
@@ -263,7 +259,6 @@ protected:
 
         SimpleConvolution2DTensorBundle<float> tensorBundle(inputDims, filterDims, outputDims);
 
-        // Create graph and tensors with the convolution parameters
         auto [graph, tensors]
             = createConvolutionBackwardWeightGraphWithUids(testCase.graphName,
                                                            tensorBundle,

@@ -12,14 +12,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds an SDPA fprop operation descriptor from SdpaAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error
     createSdpaFwdOperation(const graph::SdpaAttributes& attributes,
                            std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
                            std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_SDPA_FWD_DESCRIPTOR);
     if(!opDesc.valid())
     {
@@ -27,7 +24,6 @@ inline Error
                 "Failed to create SDPA fprop operation descriptor"};
     }
 
-    // Required tensors
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC,
                                              attributes.get_q(),
@@ -49,7 +45,6 @@ inline Error
                                              tensorDescs,
                                              "SDPA fprop O"));
 
-    // Optional input tensors
     HIPDNN_CHECK_ERROR(ensureAndSetOptionalTensorRef(opDesc.get(),
                                                      HIPDNN_ATTR_OPERATION_SDPA_FWD_ATTN_MASK_EXT,
                                                      attributes.get_bias(),
@@ -157,7 +152,6 @@ inline Error
                                                      tensorDescs,
                                                      "SDPA fprop SCALE_O"));
 
-    // Optional output tensors
     HIPDNN_CHECK_ERROR(ensureAndSetOptionalTensorRef(opDesc.get(),
                                                      HIPDNN_ATTR_OPERATION_SDPA_FWD_STATSDESC,
                                                      attributes.get_stats(),
@@ -189,7 +183,6 @@ inline Error
                                                      tensorDescs,
                                                      "SDPA fprop AMAX_O"));
 
-    // Set boolean scalar parameters
     if(attributes.generate_stats.has_value())
     {
         const bool val = attributes.generate_stats.value();
@@ -220,7 +213,6 @@ inline Error
                                                attributes.causal_mask_bottom_right,
                                                "SDPA fprop causal_mask_bottom_right"));
 
-    // Set optional float scalar parameters
     if(attributes.dropout_probability.has_value())
     {
         const float val = attributes.dropout_probability.value();
@@ -240,7 +232,6 @@ inline Error
                                                    "SDPA fprop attn_scale_value"));
     }
 
-    // Set optional int64 scalar parameters
     if(attributes.left_bound.has_value())
     {
         const int64_t val = attributes.left_bound.value();
@@ -269,7 +260,6 @@ inline Error
                                                    "SDPA fprop max_seq_len_kv"));
     }
 
-    // Set enum parameters using dedicated backend enum types
     auto diagonalAlignment = toBackendDiagonalAlignment(attributes.diagonal_alignment);
     if(!diagonalAlignment.has_value())
     {
@@ -300,13 +290,11 @@ inline Error
                                                *implementationVal,
                                                "SDPA fprop implementation"));
 
-    // Set compute data type
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "SDPA fprop compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -314,7 +302,6 @@ inline Error
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "SDPA forward operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "SDPA fprop operation descriptor"));
 
     operations.push_back(std::move(opDesc));

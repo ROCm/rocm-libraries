@@ -32,7 +32,6 @@ extern "C" __global__ void conv_forward_naive_kernel(const float* input,
         return;
     }
 
-    // Decompose linear index into (n, k, oh, ow)
     int ow = idx % outW;
     int oh = (idx / outW) % outH;
     int kk = (idx / (static_cast<IndexType>(outW) * outH)) % K;

@@ -47,10 +47,6 @@ void SdpaBwdOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<SdpaBwdOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
                                               int64_t elementCount,
@@ -62,7 +58,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
 
     switch(attributeName)
     {
-    // Required input tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT:
         setTensorDescriptor(_qDesc,
                             _data.q_tensor_uid,
@@ -112,7 +107,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                             "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Required output tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT:
         setTensorDescriptor(_dqDesc,
                             _data.dq_tensor_uid,
@@ -138,7 +132,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                             "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Optional input tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT:
         setOptionalTensorDescriptor(_scaleDesc,
                                     _data.scale_tensor_uid,
@@ -212,7 +205,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                                     "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Optional output tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT:
         setOptionalTensorDescriptor(_dbiasDesc,
                                     _data.dbias_tensor_uid,
@@ -222,7 +214,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                                     "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Boolean flags
     case HIPDNN_ATTR_SDPA_BWD_ALIBI_MASK_EXT:
         setScalar(_data.alibi_mask,
                   HIPDNN_TYPE_BOOLEAN,
@@ -256,7 +247,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                   "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Optional scalar parameters
     case HIPDNN_ATTR_SDPA_BWD_DROPOUT_PROBABILITY_EXT:
         setOptionalScalar<HIPDNN_TYPE_FLOAT>(_data.dropout_probability,
                                              attributeType,
@@ -286,7 +276,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                                              "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Enum parameters
     case HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT:
         hipdnn_backend::setDiagonalAlignment(_data.diagonal_alignment,
                                              attributeType,
@@ -295,7 +284,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                                              "SdpaBwdOperationDescriptor::setAttribute()");
         break;
 
-    // Compute data type
     case HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT:
         setDataType(_computeDataType,
                     attributeType,
@@ -317,10 +305,6 @@ void SdpaBwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
     }
 }
 
-// ============================================================================
-// getAttribute
-// ============================================================================
-
 void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
                                               int64_t requestedElementCount,
@@ -333,7 +317,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
 
     switch(attributeName)
     {
-    // Required input tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT:
         getTensorDescriptor(_qDesc,
                             attributeType,
@@ -383,7 +366,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                             "SdpaBwdOperationDescriptor::getAttribute()");
         break;
 
-    // Required output tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT:
         getTensorDescriptor(_dqDesc,
                             attributeType,
@@ -409,7 +391,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                             "SdpaBwdOperationDescriptor::getAttribute()");
         break;
 
-    // Optional tensors
     case HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT:
         getOptionalTensorDescriptor(_scaleDesc,
                                     attributeType,
@@ -491,7 +472,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                                     "SdpaBwdOperationDescriptor::getAttribute()");
         break;
 
-    // Boolean flags
     case HIPDNN_ATTR_SDPA_BWD_ALIBI_MASK_EXT:
         getScalar(_data.alibi_mask,
                   HIPDNN_TYPE_BOOLEAN,
@@ -529,7 +509,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                   "SdpaBwdOperationDescriptor::getAttribute()");
         break;
 
-    // Optional scalars
     case HIPDNN_ATTR_SDPA_BWD_DROPOUT_PROBABILITY_EXT:
         getOptionalScalar<HIPDNN_TYPE_FLOAT>(_data.dropout_probability,
                                              attributeType,
@@ -563,7 +542,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                                              "SdpaBwdOperationDescriptor::getAttribute()");
         break;
 
-    // Enum parameters
     case HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT:
         hipdnn_backend::getDiagonalAlignment(_data.diagonal_alignment,
                                              attributeType,
@@ -573,7 +551,6 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                                              "SdpaBwdOperationDescriptor::getAttribute()");
         break;
 
-    // Compute data type
     case HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT:
         getDataType(_computeDataType,
                     attributeType,
@@ -605,15 +582,10 @@ void SdpaBwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
     }
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::vector<std::shared_ptr<TensorDescriptor>>
     SdpaBwdOperationDescriptor::getTensorDescriptors() const
 {
     std::vector<std::shared_ptr<TensorDescriptor>> tensors;
-    // Required tensors
     tensors.push_back(_qDesc);
     tensors.push_back(_kDesc);
     tensors.push_back(_vDesc);
@@ -623,7 +595,6 @@ std::vector<std::shared_ptr<TensorDescriptor>>
     tensors.push_back(_dqDesc);
     tensors.push_back(_dkDesc);
     tensors.push_back(_dvDesc);
-    // Optional tensors - only include if set
     addIfSet(tensors, _scaleDesc);
     addIfSet(tensors, _attnMaskDesc);
     addIfSet(tensors, _seqLenQDesc);
@@ -661,7 +632,6 @@ std::shared_ptr<SdpaBwdOperationDescriptor> SdpaBwdOperationDescriptor::fromNode
     desc->_computeDataType = nodeT.compute_data_type;
     desc->_name = nodeT.name;
 
-    // Required tensors
     desc->_qDesc = findTensorInMap(
         tensorMap, attrs->q_tensor_uid, "SdpaBwdOperationDescriptor::fromNode: Q");
     desc->_kDesc = findTensorInMap(
@@ -681,7 +651,6 @@ std::shared_ptr<SdpaBwdOperationDescriptor> SdpaBwdOperationDescriptor::fromNode
     desc->_dvDesc = findTensorInMap(
         tensorMap, attrs->dv_tensor_uid, "SdpaBwdOperationDescriptor::fromNode: dV");
 
-    // Optional tensors
     desc->_scaleDesc = findOptionalTensor(tensorMap, attrs->scale_tensor_uid);
     desc->_attnMaskDesc = findOptionalTensor(tensorMap, attrs->attn_mask_tensor_uid);
     desc->_seqLenQDesc = findOptionalTensor(tensorMap, attrs->seq_len_q_tensor_uid);

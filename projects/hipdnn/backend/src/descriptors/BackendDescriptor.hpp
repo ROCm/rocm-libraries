@@ -114,7 +114,6 @@ public:
 
 namespace
 {
-// Helper trait for static_asserts in unpack.
 template <typename Child_descriptor>
 constexpr bool is_valid_backend_child_descriptor_v = std::is_base_of_v<
     hipdnn_backend::HipdnnBackendDescriptorImpl<std::remove_const_t<Child_descriptor>>,

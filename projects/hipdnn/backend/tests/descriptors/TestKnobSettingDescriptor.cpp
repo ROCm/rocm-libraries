@@ -147,13 +147,11 @@ TEST_F(TestKnobSettingDescriptor, GetKnobIdAfterFinalize)
     setInt64Value(42);
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Query size first
     int64_t count = 0;
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_TYPE, HIPDNN_TYPE_CHAR, 0, &count, nullptr));
     ASSERT_EQ(count, static_cast<int64_t>(expectedId.size() + 1));
 
-    // Get the value
     std::vector<char> buffer(static_cast<size_t>(count));
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_TYPE, HIPDNN_TYPE_CHAR, count, nullptr, buffer.data()));
@@ -193,13 +191,11 @@ TEST_F(TestKnobSettingDescriptor, SetAndGetStringValue)
     setStringValue(expectedValue);
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Query size first (two-call pattern)
     int64_t count = 0;
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, HIPDNN_TYPE_CHAR, 0, &count, nullptr));
     ASSERT_EQ(count, static_cast<int64_t>(expectedValue.size() + 1));
 
-    // Get the value
     std::vector<char> buffer(static_cast<size_t>(count));
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, HIPDNN_TYPE_CHAR, count, nullptr, buffer.data()));
@@ -263,7 +259,7 @@ TEST_F(TestKnobSettingDescriptor, GetAttributeUnsupportedAttributeFails)
 
 TEST_F(TestKnobSettingDescriptor, GetKnobValueTypeMismatchFails)
 {
-    makeFinalized(); // sets int64 value
+    makeFinalized();
     double val = 0.0;
     ASSERT_THROW_HIPDNN_STATUS(
         getDescriptor()->getAttribute(
@@ -342,7 +338,6 @@ TEST_F(TestKnobSettingDescriptor, GetStringValueTruncatesToBufferSize)
     setStringValue(longValue);
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Provide a buffer smaller than the string
     const int64_t smallBufferSize = 8;
     std::array<char, 8> buffer = {};
     int64_t count = 0;
@@ -352,7 +347,6 @@ TEST_F(TestKnobSettingDescriptor, GetStringValueTruncatesToBufferSize)
                                                   &count,
                                                   buffer.data()));
 
-    // Should be truncated and null-terminated
     ASSERT_EQ(count, smallBufferSize);
     ASSERT_EQ(buffer.back(), '\0');
     ASSERT_EQ(std::string(buffer.data()),
@@ -400,10 +394,6 @@ TEST_F(TestKnobSettingDescriptor, ToKnobSettingTWithStringValue)
               hipdnn_flatbuffers_sdk::data_objects::KnobValue::StringValue);
     ASSERT_EQ(knobSettingT->value.AsStringValue()->value, value);
 }
-
-// ============================================================================
-// Validation limit tests
-// ============================================================================
 
 TEST_F(TestKnobSettingDescriptor, SetEmptyKnobIdFails)
 {
@@ -487,10 +477,6 @@ TEST_F(TestKnobSettingDescriptor, GetStringValueNegativeRequestedCountFails)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// ============================================================================
-// Overwrite behavior tests
-// ============================================================================
-
 TEST_F(TestKnobSettingDescriptor, OverwriteKnobIdBeforeFinalize)
 {
     setKnobId("first_id");
@@ -498,7 +484,6 @@ TEST_F(TestKnobSettingDescriptor, OverwriteKnobIdBeforeFinalize)
     setInt64Value(42);
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Verify the second ID took effect
     int64_t count = 0;
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_TYPE, HIPDNN_TYPE_CHAR, 0, &count, nullptr));
@@ -517,7 +502,6 @@ TEST_F(TestKnobSettingDescriptor, OverwriteKnobValueBeforeFinalize)
     setInt64Value(99);
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Verify the second value took effect
     int64_t actualValue = 0;
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, HIPDNN_TYPE_INT64, 1, nullptr, &actualValue));
@@ -531,7 +515,6 @@ TEST_F(TestKnobSettingDescriptor, OverwriteKnobValueTypeBeforeFinalize)
     setDoubleValue(3.14);
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Verify the value is now a double
     double actualValue = 0.0;
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, HIPDNN_TYPE_DOUBLE, 1, nullptr, &actualValue));
@@ -545,7 +528,6 @@ TEST_F(TestKnobSettingDescriptor, OverwriteIntValueWithStringBeforeFinalize)
     setStringValue("overwritten");
     ASSERT_NO_THROW(getDescriptor()->finalize());
 
-    // Verify the value is now a string
     int64_t count = 0;
     ASSERT_NO_THROW(getDescriptor()->getAttribute(
         HIPDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, HIPDNN_TYPE_CHAR, 0, &count, nullptr));

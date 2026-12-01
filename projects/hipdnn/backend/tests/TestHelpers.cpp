@@ -25,9 +25,7 @@ TEST(TestHelpers, TryCatchException)
 
 TEST(TestHelpers, TryCatchUnknownException)
 {
-    const auto unknownExceptionFunction = []() -> hipdnnStatus_t {
-        throw 42; // Throwing an unknown exception
-    };
+    const auto unknownExceptionFunction = []() -> hipdnnStatus_t { throw 42; };
 
     const hipdnnStatus_t status = tryCatch(unknownExceptionFunction);
     EXPECT_EQ(status, HIPDNN_STATUS_INTERNAL_ERROR);

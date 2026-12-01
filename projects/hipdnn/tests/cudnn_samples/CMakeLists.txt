@@ -49,9 +49,6 @@ set(REPORT_DIR "${CMAKE_BINARY_DIR}/cudnn_samples_report")
 file(REMOVE_RECURSE "${REPORT_DIR}")
 file(MAKE_DIRECTORY "${REPORT_DIR}")
 
-# ---------------------------------------------------------------------------------------
-# Is the shim installed at all?
-# ---------------------------------------------------------------------------------------
 # The package exports cudnn_compatibility as an optional component, so this reports what
 # hipDNN was *built* with rather than what happens to be lying on disk. With the shim off
 # we register one skipped test and stop: no clone, no staging, no build. A job that
@@ -83,9 +80,6 @@ add_test(NAME sample_probe_selftest
          COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_sample_probe.py")
 set_tests_properties(sample_probe_selftest PROPERTIES LABELS "cudnn_samples;compile;run")
 
-# ---------------------------------------------------------------------------------------
-# Catch2
-# ---------------------------------------------------------------------------------------
 # 3.3.0 is the floor for SKIP(); pin the fallback to the version already used elsewhere in
 # this repo rather than upstream cudnn-frontend's older floor.
 find_package(Catch2 3.3.0 QUIET)
@@ -107,9 +101,6 @@ if(NOT Catch2_FOUND)
     FetchContent_MakeAvailable(Catch2)
 endif()
 
-# ---------------------------------------------------------------------------------------
-# Manifest
-# ---------------------------------------------------------------------------------------
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/manifest.json" MANIFEST)
 
 string(JSON CORPUS_REPO GET "${MANIFEST}" corpus repo)
@@ -129,9 +120,6 @@ string(JSON EXPECT_CUDART_VERSION GET "${MANIFEST}" environment CUDART_VERSION)
 string(JSON EXPECT_CUDNN_VERSION GET "${MANIFEST}" environment CUDNN_VERSION)
 string(JSON SAMPLE_COUNT LENGTH "${MANIFEST}" samples)
 
-# ---------------------------------------------------------------------------------------
-# Corpus
-# ---------------------------------------------------------------------------------------
 if(HIPDNN_CUDNN_SAMPLES_CORPUS_DIR)
     set(CORPUS_ROOT "${HIPDNN_CUDNN_SAMPLES_CORPUS_DIR}")
     message(STATUS "Using the supplied cudnn-frontend checkout: ${CORPUS_ROOT}")
@@ -251,9 +239,6 @@ endforeach()
 # into a substitution rather than an edit.
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/utils/helpers.h" "${STAGE_DIR}/utils/helpers.h" COPYONLY)
 
-# ---------------------------------------------------------------------------------------
-# Version pins that only a compile can check
-# ---------------------------------------------------------------------------------------
 # CUDNN_VERSION is a computed macro, so scraping the installed header for a literal would
 # not work. CUDART_VERSION reaches the corpus via the overlay, which derives it from the
 # shim's own claim; this asserts the value that derivation lands on.
@@ -313,9 +298,6 @@ int main() { return 0; }
 endforeach()
 unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
 
-# ---------------------------------------------------------------------------------------
-# Windows DLL shadowing
-# ---------------------------------------------------------------------------------------
 # The sample exes are built outside the ROCm tree. The Windows loader searches the exe's
 # directory, then System32, and only then PATH, so the driver's older amd_comgr.dll and
 # amdhip64_<N>.dll in System32 win over the installed ones. That mix crashes MIOpen's first
@@ -356,9 +338,6 @@ if(WIN32)
         COMMENT "Staging shadowed ROCm DLLs next to the samples")
 endif()
 
-# ---------------------------------------------------------------------------------------
-# Per-sample registration
-# ---------------------------------------------------------------------------------------
 if(HIPDNN_ENABLE_SDPA)
     message(STATUS "Installed hipDNN has SDPA enabled; the whole manifest applies")
 else()
@@ -433,7 +412,7 @@ foreach(i RANGE 0 ${LAST_SAMPLE} 1)
     # same TU under different names, and the report would count both.
     set(sidecar "${REPORT_DIR}/${tu_id}.json")
 
-    # ---- EXCLUDED: no target, but the reason is re-checked rather than trusted.
+    # EXCLUDED: no target, but the reason is re-checked rather than trusted.
     if(tier STREQUAL "EXCLUDED")
         string(JSON rot ERROR_VARIABLE _ignored GET "${entry}" rot_check)
         if(NOT rot MATCHES "NOTFOUND$")
@@ -471,7 +450,7 @@ foreach(i RANGE 0 ${LAST_SAMPLE} 1)
         continue()
     endif()
 
-    # ---- Sources: normally one, but a manifest "group" adds the TUs holding definitions
+    # Sources: normally one, but a manifest "group" adds the TUs holding definitions
     # this one only declares. Upstream links all 64 into a single binary and so never has
     # to know about the dependency.
     set(sources "${STAGE_DIR}/${tu}")
@@ -552,9 +531,6 @@ endforeach()
 list(LENGTH CORPUS_SOURCES _staged_count)
 message(STATUS "cuDNN sample corpus: ${_staged_count} staged, ${SAMPLE_COUNT} manifest entries")
 
-# ---------------------------------------------------------------------------------------
-# Legacy samples
-# ---------------------------------------------------------------------------------------
 # Upstream links samples/legacy_samples into one Catch2 binary. Each TEST_CASE runs in its
 # own process against its manifest entry: many of them crash in upstream code on an empty
 # engine list, and one crash must not hide the other outcomes.

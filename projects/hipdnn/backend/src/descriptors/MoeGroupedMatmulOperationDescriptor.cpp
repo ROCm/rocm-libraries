@@ -52,10 +52,6 @@ void MoeGroupedMatmulOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<MoeGroupedMatmulOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void MoeGroupedMatmulOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                        hipdnnBackendAttributeType_t attributeType,
                                                        int64_t elementCount,
@@ -151,10 +147,6 @@ void MoeGroupedMatmulOperationDescriptor::setAttribute(hipdnnBackendAttributeNam
             "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void MoeGroupedMatmulOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                        hipdnnBackendAttributeType_t attributeType,
@@ -264,10 +256,6 @@ void MoeGroupedMatmulOperationDescriptor::getAttribute(hipdnnBackendAttributeNam
             "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     MoeGroupedMatmulOperationDescriptor::getTensorDescriptors() const

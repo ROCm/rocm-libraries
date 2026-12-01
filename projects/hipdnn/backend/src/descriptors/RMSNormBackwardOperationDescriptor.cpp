@@ -42,10 +42,6 @@ void RMSNormBackwardOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<RMSNormBackwardOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void RMSNormBackwardOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                       hipdnnBackendAttributeType_t attributeType,
                                                       int64_t elementCount,
@@ -133,10 +129,6 @@ void RMSNormBackwardOperationDescriptor::setAttribute(hipdnnBackendAttributeName
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void RMSNormBackwardOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                       hipdnnBackendAttributeType_t attributeType,
@@ -236,10 +228,6 @@ void RMSNormBackwardOperationDescriptor::getAttribute(hipdnnBackendAttributeName
                               "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     RMSNormBackwardOperationDescriptor::getTensorDescriptors() const

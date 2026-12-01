@@ -36,14 +36,6 @@ public:
 
     Error pre_validate_node() const override
     {
-        // Algorithm Overview:
-        //   normalized_shape = trailing-suffix dims where scale[i] == input[i]; leading
-        //   dims (incl. batch) are preserved. For each leading position:
-        //     inv_rms = 1 / sqrt(mean(x^2 over normalized_shape) + epsilon)
-        //     y       = scale * x * inv_rms (+ bias)
-        //   inv_rms shape: leading dims preserved, normalized dims collapsed to 1.
-
-        // SECTION 1: Validate Required Tensor Pointers
         HIPDNN_RETURN_IF_FALSE(attributes.get_x(),
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "RMSNormNode missing x for pre-validation");
@@ -60,28 +52,21 @@ public:
                                ErrorCode::ATTRIBUTE_NOT_SET,
                                "RMSNormNode missing epsilon for pre-validation");
 
-        // Get tensor references
         const auto x = attributes.get_x();
         const auto y = attributes.get_y();
         const auto scale = attributes.get_scale();
         const auto epsilon = attributes.get_epsilon();
 
-        // SECTION 2: Validate Required Parameter Dimensions
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(x, 2, "Input tensor (x)"));
         HIPDNN_CHECK_ERROR(detail::validateMinimumTensorDimensions(scale, 2, "Scale tensor"));
 
-        // Epsilon provides numerical stability in the denominator: rms = sqrt(mean(x^2) + eps)
         HIPDNN_CHECK_ERROR(detail::validateScalarParameter(epsilon, "Epsilon"));
 
-        // SECTION 3: Validate Output Tensor Shape Consistency
-        // RMSNorm preserves tensor shape - it only transforms values, not dimensions.
         HIPDNN_CHECK_ERROR(
             detail::validateTensorShapesMatchIfSet(x, y, "Input tensor (x)", "Output tensor (y)"));
 
-        // SECTION 4: Validate Scale Tensor Shape (encodes normalized_shape)
         HIPDNN_CHECK_ERROR(detail::validateScaleNormalizedShape(scale, x, "Scale tensor"));
 
-        // Bias must have the same shape as scale (scale already validated above).
         const auto bias = attributes.get_bias();
         if(bias)
         {
@@ -89,14 +74,11 @@ public:
                 detail::validateTensorShapesMatchIfSet(scale, bias, "Scale tensor", "Bias tensor"));
         }
 
-        // Validate forward_phase is set
         HIPDNN_RETURN_IF_EQ(attributes.get_forward_phase(),
                             NormFwdPhase::NOT_SET,
                             ErrorCode::ATTRIBUTE_NOT_SET,
                             "RMSNormNode forward_phase must be set to TRAINING or INFERENCE");
 
-        // Validate inv_rms tensor based on forward_phase
-        // Stats shape is derived from scale: where scale is non-1, stats must be 1
         if(attributes.get_forward_phase() == NormFwdPhase::TRAINING)
         {
             HIPDNN_CHECK_ERROR(detail::validateNormStatsShapeIfSet(
@@ -140,7 +122,6 @@ public:
             y->set_stride(x->get_stride());
         }
 
-        // Scale strides inherit x's stride order.
         if(scale->get_stride().empty() && !scale->get_dim().empty())
         {
             if(!x->get_stride().empty() && x->get_stride().size() == scale->get_dim().size())
@@ -161,9 +142,6 @@ public:
             const auto invRms = attributes.get_inv_rms();
             if(invRms)
             {
-                // Derive inv_rms dims from input and scale:
-                // Where scale has a non-1 dim, inv_rms gets 1 (normalized dimension collapses).
-                // Where scale has dim 1, inv_rms keeps the input dim.
                 if(invRms->get_dim().empty())
                 {
                     auto invRmsDims = x->get_dim();
@@ -196,7 +174,6 @@ public:
             }
         }
 
-        // Bias inherits scale's shape and stride layout (validator enforces dim match).
         const auto bias = attributes.get_bias();
         if(bias)
         {

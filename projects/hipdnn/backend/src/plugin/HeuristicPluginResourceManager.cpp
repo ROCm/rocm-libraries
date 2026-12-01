@@ -17,7 +17,6 @@ namespace hipdnn_backend::plugin
 namespace
 {
 
-// Static storage for heuristic plugin configuration
 std::mutex gHeuristicMutex;
 PluginLoadingConfig gHeuristicConfig;
 std::weak_ptr<HeuristicPluginManager> gHeuristicWeakPtr;
@@ -50,7 +49,6 @@ void safeDestroyHandle(const HeuristicPlugin* plugin, hipdnnHeuristicHandle_t ha
 
 } // anonymous namespace
 
-// Static accessor implementations for CRTP base class
 std::mutex& HeuristicPluginResourceManager::getMutex()
 {
     return gHeuristicMutex;
@@ -128,7 +126,6 @@ HeuristicPluginResourceManager::HeuristicPluginResourceManager(
             hipdnn_backend::logging::getGlobalLogLevel(level);
             plugin->setLogLevel(level);
 
-            // Create plugin handle (one per plugin, shared across all its policies)
             handle = plugin->createHandle();
             if(handle == nullptr)
             {
@@ -203,7 +200,6 @@ HeuristicPluginResourceManager::HeuristicPluginResourceManager(
     , _policyIdToHandle(std::move(other._policyIdToHandle))
     , _cachedPolicyInfos(std::move(other._cachedPolicyInfos))
 {
-    // Move base class member explicitly
     _pm = std::move(other._pm);
 }
 
@@ -275,7 +271,6 @@ void HeuristicPluginResourceManager::setDevicePropertiesOnAllHandles(
             HIPDNN_BACKEND_LOG_WARN("Failed to set device properties on heuristic plugin '{}': {}",
                                     plugin->name(),
                                     e.what());
-            // Continue with other plugins
         }
     }
 }
@@ -315,7 +310,6 @@ std::string HeuristicPluginResourceManager::toString() const
     oss << "HeuristicPluginResourceManager {\n";
     oss << "  Loaded plugins: " << _handleToPlugin.size() << "\n";
 
-    // Add loaded plugin paths
     if(_pm)
     {
         const auto loadedPlugins = _pm->getLoadedPluginFiles();

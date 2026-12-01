@@ -494,7 +494,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, RfcLayoutLiteralShape)
     }
 }
 
-// --- fp8 (E4M3) + descale vs a dequantized dense reference ---
+// fp8 (E4M3) + descale vs a dequantized dense reference
 
 TEST(TestCpuFpReferenceSdpaRaggedFp8, RaggedPerTensorDescale)
 {
@@ -528,7 +528,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp8, RaggedGqaPerKvHeadDescaleQkv)
         {4, 6}, {5, 3}, 4, numHeadsKv, 128, descaleQ, descaleK, descaleV, -1, -1, true);
 }
 
-// --- Dense LSE ([B, H, Sq_max, 1], the frontend's default stats layout) ---
+// Dense LSE ([B, H, Sq_max, 1], the frontend's default stats layout)
 // A dense LSE must match the ragged LSE on valid rows and leave padding rows untouched. The GPU
 // reference follows the same contract.
 TEST(TestCpuFpReferenceSdpaRaggedFp32, DenseLseMatchesRaggedLse)
@@ -595,7 +595,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, DenseLseMatchesRaggedLse)
     }
 }
 
-// --- Fully-masked rows: a batch with no keys gives zero output and LSE = -inf ---
+// Fully-masked rows: a batch with no keys gives zero output and LSE = -inf
 
 TEST(TestCpuFpReferenceSdpaRaggedFp32, ZeroLengthKvFullyMasked)
 {
@@ -686,7 +686,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, AllQueriesEmpty)
     }
 }
 
-// --- Validation (negative) cases ---
+// Validation (negative) cases
 
 TEST(TestCpuFpReferenceSdpaRaggedFp32, ThrowsOnNonRaggedInput)
 {
@@ -755,7 +755,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, ThrowsOnPerQueryHeadQDescaleUnderGqa)
                  std::invalid_argument);
 }
 
-// --- validateInput() cases: one dimension wrong, everything else valid ---
+// validateInput() cases: one dimension wrong, everything else valid
 
 TEST(TestCpuFpReferenceSdpaRaggedFp32, ThrowsOnBatchMismatch)
 {
@@ -799,7 +799,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, ThrowsOnKvSeqExtentMismatch)
                  std::invalid_argument);
 }
 
-// --- Tensors sharing a packing must describe the same per-batch sequence lengths ---
+// Tensors sharing a packing must describe the same per-batch sequence lengths
 
 // Reviewer repro: K lengths {2, 1} and V lengths {1, 2} with the same S_max. Without the check,
 // batch 0 averaged in batch 1's V row and returned {15, 20}.
@@ -1049,7 +1049,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, TokenOffsetsMatchElementOffsets)
     EXPECT_EQ(lseTok, lseElem);
 }
 
-// --- Edge cases checked against the dense reference ---
+// Edge cases checked against the dense reference
 
 // Empty Q batches at the front, at the back and back to back.
 TEST(TestCpuFpReferenceSdpaRaggedFp32, LeadingTrailingAndConsecutiveEmptyQBatches)
@@ -1122,7 +1122,7 @@ TEST(TestCpuFpReferenceSdpaRaggedFp32, ThrowsOnZeroKvHeads)
                  std::invalid_argument);
 }
 
-// --- Container layouts (the layout table L1-L15) checked against the dense reference ---
+// Container layouts (the layout table L1-L15) checked against the dense reference
 //
 // Each ragged role holds the same logical data (logicalValue) at the addresses its layout gives,
 // so the dense CpuFpReferenceSdpa with seq_len on the padded form of that data is the independent

@@ -59,12 +59,12 @@ def _output_layout(q_shape, q_stride, dv):
     shape = (*q_shape[:-1], dv)
     rank = len(shape)
     order = sorted(range(rank), key=lambda i: (-q_stride[i], i))
-    span = 1  # elements covered by the dims inner to the current one
+    span = 1
     for i in reversed(order):
         if q_shape[i] == 1:
             continue
         if q_stride[i] < span:
-            order = list(range(rank))  # overlapping: no order to follow
+            order = list(range(rank))
             break
         span = q_stride[i] * q_shape[i]
     alloc_dims = [shape[i] for i in order]
@@ -76,12 +76,8 @@ class SdpaOverride(OpOverride):
     op_name = "scaled_dot_product_attention"
 
     def _gate(self, query):
-        # The only two legitimate stops: we need a device pointer to execute
-        # against, and a dtype the graph builder can express. Everything about
-        # size -- B, H, D, S, GQA, causal, mask, dropout -- is built into the graph
-        # and left to hipDNN.
         if not query.is_cuda:
-            return False, "query not on cuda"  # execute() needs a device pointer
+            return False, "query not on cuda"
         if query.dtype not in self.state.dtype_map:
             return False, f"dtype {self._tok(query.dtype)} not graph-mappable"
         return True, ""
@@ -135,13 +131,13 @@ class SdpaOverride(OpOverride):
         )
         _set_scale(float(scale))
         attrs.set_causal_mask(bool(causal))
-        if dropout_p:  # 0 -> leave the setter untouched (identical to no dropout)
+        if dropout_p:
             attrs.set_dropout_probability(float(dropout_p))
         if bias_spec is not None:
             b_dims, b_str, b_dtype = bias_spec
             attrs.set_bias(_t("bias", b_dims, b_str, b_dtype, _BIAS_UID))
 
-        o_t = g.sdpa(q_t, k_t, v_t, attrs)[0]  # [o, stats]; stats is None
+        o_t = g.sdpa(q_t, k_t, v_t, attrs)[0]
         o_t.set_dim(list(o_dims))
         o_t.set_stride(list(o_str))
         o_t.set_data_type(st.dtype_map[o_dtype])
@@ -174,7 +170,6 @@ class SdpaOverride(OpOverride):
             )
 
         torch = self.state.torch
-        # Census dims are best-effort; guard the shape reads for exotic call sites.
         try:
             sq = int(query.shape[-2])
             skv = int(key.shape[-2])
@@ -190,9 +185,6 @@ class SdpaOverride(OpOverride):
 
         eff_scale = float(scale) if scale is not None else 1.0 / math.sqrt(d)
         try:
-            # attn_mask -> additive bias. A bool mask (True=keep) is materialized to
-            # a 0/-inf additive tensor; a float mask is used as-is. We own the
-            # materialized tensor, so its strides are known.
             bias = None
             bias_spec = None
             extras = {}
@@ -212,9 +204,6 @@ class SdpaOverride(OpOverride):
                     bias.dtype,
                 )
 
-            # Output takes Q's dimension order with V's head dim (Dv). We own it,
-            # so its strides are known. See the module docstring for why this does
-            # not copy any one native backend's layout.
             dv = int(value.shape[-1])
             alloc_dims, inverse = _output_layout(
                 tuple(query.shape), tuple(query.stride()), dv
@@ -272,7 +261,7 @@ class SdpaOverride(OpOverride):
             self._execute(entry, variant, query.device)
             self.note_aot(census_key, **extras)
             return o
-        except NotApplicable as na:  # no engine claims this shape -> native
+        except NotApplicable as na:
             self.note_native(census_key, str(na))
             return _native()
         except (

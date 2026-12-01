@@ -30,10 +30,6 @@ namespace hipdnn_data_sdk::utilities
  */
 inline void sortEngineIds(std::vector<int64_t>& engineIds)
 {
-    // Sort engine IDs: MIOPEN_ENGINE first, then ASM_SDPA (ASM), then ROCKE,
-    // others in the middle, MIOPEN_ENGINE_DETERMINISTIC last.
-    // Using index-based sorting with std::sort to achieve stable sort behavior
-
     std::vector<size_t> indices(engineIds.size());
     std::iota(indices.begin(), indices.end(), 0);
 
@@ -54,7 +50,7 @@ inline void sortEngineIds(std::vector<int64_t>& engineIds)
         {
             return 4;
         }
-        return 3; // Other engines
+        return 3;
     };
 
     std::sort(indices.begin(), indices.end(), [&](size_t i, size_t j) {
@@ -63,7 +59,6 @@ inline void sortEngineIds(std::vector<int64_t>& engineIds)
         return (priA != priB) ? (priA < priB) : (i < j);
     });
 
-    // Reorder engineIds based on sorted indices
     std::vector<int64_t> sorted;
     sorted.reserve(engineIds.size());
     for(const size_t idx : indices)

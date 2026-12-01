@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Fake plugin that reports the override API version but omits the override symbol.
-
 #include "TestPluginCommon.hpp"
 #include "TestPluginEngineIdMap.hpp"
 
@@ -58,11 +56,9 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<VersionLiarPlugin>());
 }
 
-// Register only the standard plugin API functions.
 REGISTER_TEST_PLUGIN_API()

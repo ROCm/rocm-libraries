@@ -25,10 +25,6 @@ using namespace hipdnn_backend;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 
-// =============================================================================
-// ConvolutionBwdOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestConvolutionBwdOperationFromNode : public ::testing::Test
 {
 protected:
@@ -100,12 +96,9 @@ TEST_F(TestConvolutionBwdOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -114,7 +107,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<ConvolutionBwdOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().dy_tensor_uid, K_DGRAD_TENSOR_DY_UID);
     EXPECT_EQ(desc->getData().w_tensor_uid, K_DGRAD_TENSOR_W_UID);
     EXPECT_EQ(desc->getData().dx_tensor_uid, K_DGRAD_TENSOR_DX_UID);
@@ -282,7 +274,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = ConvolutionBwdOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify pre_padding
     std::vector<int64_t> prePadding(2);
     int64_t prePaddingCount = 0;
     desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_PRE_PADDINGS,
@@ -293,7 +284,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(prePaddingCount, 2);
     EXPECT_EQ(prePadding, hipdnn_tests::toVec(K_DGRAD_CONV_PADDING));
 
-    // Verify post_padding
     std::vector<int64_t> postPadding(2);
     int64_t postPaddingCount = 0;
     desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_POST_PADDINGS,
@@ -304,7 +294,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(postPaddingCount, 2);
     EXPECT_EQ(postPadding, hipdnn_tests::toVec(K_DGRAD_CONV_PADDING));
 
-    // Verify stride
     std::vector<int64_t> stride(2);
     int64_t strideCount = 0;
     desc->getAttribute(
@@ -312,7 +301,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(strideCount, 2);
     EXPECT_EQ(stride, hipdnn_tests::toVec(K_DGRAD_CONV_STRIDE));
 
-    // Verify dilation
     std::vector<int64_t> dilation(2);
     int64_t dilationCount = 0;
     desc->getAttribute(
@@ -320,14 +308,12 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
     ASSERT_EQ(dilationCount, 2);
     EXPECT_EQ(dilation, hipdnn_tests::toVec(K_DGRAD_CONV_DILATION));
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify conv_mode
     hipdnnConvolutionMode_t convMode = {};
     int64_t convModeCount = 0;
     desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_CONV_MODE,
@@ -337,7 +323,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
                        &convMode);
     ASSERT_EQ(convMode, HIPDNN_CROSS_CORRELATION);
 
-    // Verify dy tensor
     hipdnn_backend::ScopedDescriptor dyScoped;
     int64_t dyCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_BWD_DATA_DY,
@@ -354,7 +339,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
         hipdnn_tests::toVec(K_DGRAD_TENSOR_DY_DIMS),
         hipdnn_tests::toVec(K_DGRAD_TENSOR_DY_STRIDES));
 
-    // Verify w tensor
     hipdnn_backend::ScopedDescriptor wScoped;
     int64_t wCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_BWD_DATA_W,
@@ -371,7 +355,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
         hipdnn_tests::toVec(K_DGRAD_TENSOR_W_DIMS),
         hipdnn_tests::toVec(K_DGRAD_TENSOR_W_STRIDES));
 
-    // Verify dx tensor
     hipdnn_backend::ScopedDescriptor dxScoped;
     int64_t dxCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_BWD_DATA_DX,
@@ -388,7 +371,6 @@ TEST_F(TestConvolutionBwdOperationFromNode, GetAttributeWorksAfterFromNode)
         hipdnn_tests::toVec(K_DGRAD_TENSOR_DX_DIMS),
         hipdnn_tests::toVec(K_DGRAD_TENSOR_DX_STRIDES));
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

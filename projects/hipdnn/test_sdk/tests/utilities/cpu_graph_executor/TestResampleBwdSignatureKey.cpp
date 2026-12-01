@@ -20,22 +20,18 @@ TEST(TestResampleBwdSignatureKey, EqualityOperator)
         DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::UNSET};
     EXPECT_TRUE(baseKey == matchingKey);
 
-    // Mismatch in dyDataType
     const ResampleBwdSignatureKey diffDyKey{
         DataType::HALF, DataType::FLOAT, DataType::FLOAT, DataType::UNSET};
     EXPECT_FALSE(baseKey == diffDyKey);
 
-    // Mismatch in dxDataType
     const ResampleBwdSignatureKey diffDxKey{
         DataType::FLOAT, DataType::HALF, DataType::FLOAT, DataType::UNSET};
     EXPECT_FALSE(baseKey == diffDxKey);
 
-    // Mismatch in computeDataType
     const ResampleBwdSignatureKey diffComputeKey{
         DataType::FLOAT, DataType::FLOAT, DataType::HALF, DataType::UNSET};
     EXPECT_FALSE(baseKey == diffComputeKey);
 
-    // Mismatch in indexDataType
     const ResampleBwdSignatureKey diffIndexKey{
         DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::INT32};
     EXPECT_FALSE(baseKey == diffIndexKey);

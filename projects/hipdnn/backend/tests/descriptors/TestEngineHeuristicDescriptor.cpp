@@ -82,7 +82,6 @@ public:
         ON_CALL(*_mockEnginePluginResourceManager, isEngineApplicable(_, _))
             .WillByDefault(Return(true));
 
-        // Set up mock heuristic plugin automatically when graph is set
         setupMockHeuristicPlugin();
 
         ASSERT_NO_THROW(
@@ -100,7 +99,7 @@ public:
 
     void makeEngineHeuristicFinalized() const
     {
-        setGraph(); // This now automatically sets up the heuristic mock
+        setGraph();
         setHeuristicMode();
         EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
             .WillRepeatedly(Return(std::vector<int64_t>{0, 1, 2}));
@@ -112,7 +111,6 @@ public:
         const int64_t staticOrderingPolicyId
             = hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering");
 
-        // Mock handles and descriptors
         auto mockHandle = reinterpret_cast<hipdnnHeuristicHandle_t>(0x1234);
         auto mockDescriptor = reinterpret_cast<hipdnnHeuristicPolicyDescriptor_t>(0x5678);
 
@@ -122,7 +120,6 @@ public:
         EXPECT_CALL(*_mockHeuristicPluginResourceManager, getHeuristicHandleForPolicyId(_))
             .WillRepeatedly(Return(nullptr));
 
-        // StaticOrdering policy succeeds
         EXPECT_CALL(*_mockHeuristicPluginResourceManager,
                     getPluginForPolicyId(staticOrderingPolicyId))
             .WillRepeatedly(Return(_mockHeuristicPlugin.get()));
@@ -132,7 +129,6 @@ public:
         EXPECT_CALL(*_mockHeuristicPluginResourceManager, setDevicePropertiesOnAllHandles(_))
             .WillRepeatedly(Return());
 
-        // Set up expectations for the mock plugin
         EXPECT_CALL(*_mockHeuristicPlugin, setDeviceProperties(mockHandle, _))
             .WillRepeatedly(Return());
         EXPECT_CALL(*_mockHeuristicPlugin,
@@ -141,7 +137,6 @@ public:
         EXPECT_CALL(*_mockHeuristicPlugin, destroyPolicyDescriptor(mockDescriptor))
             .WillRepeatedly(Return());
 
-        // Store engine IDs when setEngineIds is called
         EXPECT_CALL(*_mockHeuristicPlugin, setEngineIds(mockDescriptor, _, _))
             .WillRepeatedly([this](hipdnnHeuristicPolicyDescriptor_t,
                                    const int64_t* engineIds,
@@ -151,10 +146,8 @@ public:
 
         EXPECT_CALL(*_mockHeuristicPlugin, setSerializedGraph(mockDescriptor, _))
             .WillRepeatedly(Return());
-        EXPECT_CALL(*_mockHeuristicPlugin, finalize(mockDescriptor))
-            .WillRepeatedly(Return(true)); // Always succeed
+        EXPECT_CALL(*_mockHeuristicPlugin, finalize(mockDescriptor)).WillRepeatedly(Return(true));
 
-        // Return the same engine IDs that were set
         EXPECT_CALL(*_mockHeuristicPlugin, getSortedEngineIds(mockDescriptor))
             .WillRepeatedly([this]() { return _mockStoredEngineIds; });
 
@@ -260,14 +253,12 @@ TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorGraph)
     EXPECT_CALL(*getMockGraphBadType(), isFinalized()).Times(1);
     EXPECT_CALL(*getMockGraph(), isFinalized()).WillOnce(Return(false)).WillOnce(Return(true));
 
-    // isFinalized->false
     ASSERT_THROW_HIPDNN_STATUS(heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   1,
                                                   &_mockGraphWrapper),
                                HIPDNN_STATUS_BAD_PARAM_NOT_FINALIZED);
 
-    // isFinalized()->true
     ASSERT_NO_THROW(heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                        1,
@@ -365,8 +356,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, SetAttrOnFinalizedEngineHeuristicDescri
 TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptor)
 {
     const auto heur = getEngineHeuristicDescriptor();
-    EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds)
-        .Times(AnyNumber()); //Uninteresting call
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds).Times(AnyNumber());
 
     ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_BAD_PARAM);
 
@@ -382,8 +372,7 @@ TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptor)
 TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptorReverseOrder)
 {
     const auto heur = getEngineHeuristicDescriptor();
-    EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds)
-        .Times(AnyNumber()); //Uninteresting call
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds).Times(AnyNumber());
 
     ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_BAD_PARAM);
 
@@ -769,8 +758,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithFindFirstPassesToPluginMana
     ASSERT_NO_THROW(heur->finalize());
 }
 
-// ========== Policy Order API Tests ==========
-
 TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderValid)
 {
     const auto heur = getEngineHeuristicDescriptor();
@@ -1061,8 +1048,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderRoundTrip)
     }
 }
 
-// ========== Exception Handling Tests ==========
-
 TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithAllPoliciesFailing)
 {
     const auto heur = getEngineHeuristicDescriptor();
@@ -1072,12 +1057,10 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithAllPoliciesFailing)
     EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
         .WillRepeatedly(Return(std::vector<int64_t>{1, 2}));
 
-    // Make both policies fail
     auto mockDescriptor = reinterpret_cast<hipdnnHeuristicPolicyDescriptor_t>(0x5678);
 
     EXPECT_CALL(*_mockHeuristicPlugin, finalize(mockDescriptor)).WillRepeatedly(Return(false));
 
-    // finalize() should throw when all policies fail
     ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_INTERNAL_ERROR);
 }
 
@@ -1092,12 +1075,10 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithPolicyThrowingException)
 
     auto mockDescriptor = reinterpret_cast<hipdnnHeuristicPolicyDescriptor_t>(0x5678);
 
-    // First call to setEngineIds throws
     EXPECT_CALL(*_mockHeuristicPlugin, setEngineIds(mockDescriptor, _, _))
         .WillOnce(
             Throw(HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR, "Mock setEngineIds failure")));
 
-    // finalize() should throw when all policies fail (including exception paths)
     ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_INTERNAL_ERROR);
 }
 
@@ -1164,8 +1145,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor,
     ASSERT_NO_THROW(heur->finalize());
 }
 
-// ========== toString Tests ==========
-
 TEST_F(TestEngineHeuristicDescriptor, ToStringBeforeFinalize)
 {
     const auto heur = getEngineHeuristicDescriptor();
@@ -1189,7 +1168,7 @@ TEST_F(TestEngineHeuristicDescriptor, ToStringAfterSetGraph)
     setGraph();
     const std::string str = heur->toString();
     ASSERT_NE(str.find("graph="), std::string::npos);
-    ASSERT_EQ(str.find("graph=null"), std::string::npos); // Should not be null
+    ASSERT_EQ(str.find("graph=null"), std::string::npos);
 }
 
 TEST_F(TestEngineHeuristicDescriptor, ToStringWithPolicyOrder)
@@ -1213,8 +1192,6 @@ TEST_F(TestEngineHeuristicDescriptor, ToStringWithPolicyOrder)
     ASSERT_NE(str.find(hipdnn_data_sdk::utilities::formatEngineIdHex(policyIds[1])),
               std::string::npos);
 }
-
-// ========== Edge Case Tests ==========
 
 TEST_F(TestEngineHeuristicDescriptor, SetEmptyPolicyOrder)
 {
@@ -1259,7 +1236,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, MultipleSetPolicyOrderCalls)
 {
     const auto heur = getEngineHeuristicDescriptor();
 
-    // First set
     {
         const std::vector<int64_t> policyIds = {
             hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"),
@@ -1270,7 +1246,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, MultipleSetPolicyOrderCalls)
                                            policyIds.data()));
     }
 
-    // Second set should override
     const std::vector<int64_t> secondPolicyIds = {
         hipdnn_data_sdk::utilities::policyNameToId("Vendor::Other"),
         hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"),
@@ -1300,8 +1275,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, MultipleSetPolicyOrderCalls)
         ASSERT_EQ(getBuffer[i], secondPolicyIds[i]);
     }
 }
-
-// ========== Policy Order Resolution: Environment Variable ==========
 
 TEST_F(TestGpuEngineHeuristicDescriptor, EnvironmentVariablePolicyOrderIsRespected)
 {
@@ -1381,8 +1354,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, EnvironmentPolicyOrderAcceptsRawIds)
     ASSERT_NO_THROW(heur->finalize());
 }
 
-// ========== Failure Handling: Empty Policy List ==========
-
 TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithEmptyPolicyListThrows)
 {
     // Empty policy list reaches the "no policy succeeded" path via a different
@@ -1400,8 +1371,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithEmptyPolicyListThrows)
 
     ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_INTERNAL_ERROR);
 }
-
-// ========== Ranking Metric (RFC 0019 §11.4) ==========
 
 namespace
 {
@@ -1502,8 +1471,6 @@ TEST_F(TestGpuEngineHeuristicDescriptor, EveryResultConfigCarriesTheRankingMetri
         EXPECT_EQ(serialized->ranking_metric()->string_view(), "time");
     }
 }
-
-// ========== Prediction policy wiring (RFC 0019 §11.2, §11.4) ==========
 
 namespace
 {

@@ -89,7 +89,7 @@ TEST(TestFlatbufferTensorAttributesUtils, BindShallowTensorThrowsOnMissingUid)
     attr.dims = {2, 2};
     attr.strides = {2, 1};
 
-    const std::unordered_map<int64_t, void*> variantPack; // uid 8 absent
+    const std::unordered_map<int64_t, void*> variantPack;
 
     EXPECT_THROW(bindShallowTensor<float>(attr, variantPack), std::out_of_range);
 }
@@ -139,7 +139,6 @@ namespace
 
 constexpr int64_t OPERAND_UID = 11;
 
-// An ordinary FLOAT tensor operand.
 TensorAttributesT makeFloatOperand(std::vector<int64_t> dims, std::vector<int64_t> strides)
 {
     TensorAttributesT attr;
@@ -167,7 +166,6 @@ TensorAttributesT makeRuntimePassByValueOperand()
 
 } // namespace
 
-// A baked operand is read from the graph, even when the variant pack has a slot for its uid.
 TEST(TestFlatbufferTensorAttributesUtils, ReadHostFloatOperandBakedReadsGraphValue)
 {
     const auto attr = makeBakedOperand(2.5f);
@@ -199,7 +197,6 @@ TEST(TestFlatbufferTensorAttributesUtils, BindOptionalHostFloatOperandNulloptYie
     EXPECT_EQ(bindOptionalHostFloatOperand(std::nullopt, {}, "operand"), nullptr);
 }
 
-// A baked operand has no variant-pack slot, so its value is copied into a one-element tensor.
 TEST(TestFlatbufferTensorAttributesUtils, BindOptionalHostFloatOperandBakedYieldsOneElementTensor)
 {
     const auto tensor = bindOptionalHostFloatOperand(makeBakedOperand(2.5f), {}, "operand");
@@ -220,7 +217,6 @@ TEST(TestFlatbufferTensorAttributesUtils,
     EXPECT_FLOAT_EQ(tensor->getHostValue(0), 0.75f);
 }
 
-// An ordinary operand is viewed in place with its own dims and strides, e.g. a per-head descale.
 TEST(TestFlatbufferTensorAttributesUtils, BindOptionalHostFloatOperandOrdinaryViewsHostBuffer)
 {
     const auto attr = makeFloatOperand({1, 2, 1, 1}, {2, 1, 1, 1});
@@ -396,7 +392,6 @@ TEST(TestFlatbufferTensorAttributesUtils, IsSubByteDataType)
 namespace
 {
 
-// Logical [B, H=1, S_max=4, D=2] with BSHD strides; the sequence stride is 2.
 const std::vector<int64_t> RAGGED_DIMS = {2, 1, 4, 2};
 const std::vector<int64_t> RAGGED_STRIDES = {8, 2, 2, 1};
 
@@ -545,8 +540,6 @@ TEST(TestFlatbufferTensorAttributesUtils, CreateRaggedTensorAddressesLogicalBhsd
     EXPECT_EQ(tensor->getIndex(1, 1, 2, 1), 19);
 }
 
-// Contiguous BHSD strides with these offsets put 5 token rows under a head stride that spans 3, so
-// the heads alias the tokens.
 TEST(TestFlatbufferTensorAttributesUtils, CreateRaggedTensorRejectsAliasingStrides)
 {
     const std::vector<int64_t> dims = {2, 2, 3, 2};
@@ -557,7 +550,6 @@ TEST(TestFlatbufferTensorAttributesUtils, CreateRaggedTensorRejectsAliasingStrid
         std::invalid_argument);
 }
 
-// L9: origins in any order, lengths from the length tensor, offset[B] unused.
 TEST(TestFlatbufferTensorAttributesUtils, CreateRaggedTensorBindsLengthTensor)
 {
     const auto lengths = makeInt32Offsets({2, 3});
@@ -609,7 +601,6 @@ TEST(TestFlatbufferTensorAttributesUtils, CreateRaggedTensorFromAttributeAndOffs
     EXPECT_EQ(info->lengths, (std::vector<int64_t>{2, 3}));
 }
 
-// A length tensor with the wrong element count is rejected.
 TEST(TestFlatbufferTensorAttributesUtils, CreateRaggedTensorRejectsWrongLengthCount)
 {
     EXPECT_THROW(createRaggedTensor(DataType::FLOAT,

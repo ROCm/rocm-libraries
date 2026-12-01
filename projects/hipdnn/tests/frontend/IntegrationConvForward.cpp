@@ -67,7 +67,6 @@ struct IntegrationTestCase
     }
 };
 
-// Test class for frontend integration tests.
 // This class runs end-to-end tests to ensure the frontend API works as expected.
 // Notes:
 //        - We are using fake test plugins to simulate different scenarios.
@@ -87,7 +86,6 @@ protected:
             , wTensor(Tensor<Data_type>(wDims))
             , yTensor(Tensor<Data_type>(yDims))
         {
-            // Initialize with simple constant values
             xTensor.fillWithValue(static_cast<Data_type>(1.0));
             wTensor.fillWithValue(static_cast<Data_type>(1.0));
             yTensor.fillWithValue(static_cast<Data_type>(0.0));
@@ -124,13 +122,11 @@ protected:
 
     static hipdnnHandle_t setupEnvironmentWithPlugin(const std::string& pluginPath)
     {
-        // Set up plugin path - load specific plugin by absolute path
         const std::array<const char*, 1> paths = {pluginPath.c_str()};
         EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(
                       paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
                   HIPDNN_STATUS_SUCCESS);
 
-        // Create handle
         hipdnnHandle_t handle = nullptr;
         EXPECT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
 
@@ -262,13 +258,10 @@ protected:
         const std::vector<int64_t> stride = {1, 1};
         const std::vector<int64_t> dilation = {1, 1};
 
-        // Setup environment with specified plugin
         _handle = setupEnvironmentWithPlugin(testCase.pluginPath);
 
-        // Create tensor bundle
         SimpleConvolutionTensorBundle tensorBundle(xDims, wDims, yDims);
 
-        // Create graph and tensors using the unified function
         auto [graph, tensors] = createConvTestGraphWithUids(testCase.graphName,
                                                             tensorBundle,
                                                             prePadding,

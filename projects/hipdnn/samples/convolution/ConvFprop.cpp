@@ -28,28 +28,23 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     std::cout << "Running convolution fprop graph " << inputType << " [" << layout << "]"
               << (config.cpuValidation ? " (with CPU validation)" : "") << "...\n";
 
-    // Input (x)
-    const int64_t n = !config.dims.empty() ? config.dims[0] : 16; // Batch size
-    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16; // Channels
-    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16; // Height
-    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16; // Width
+    const int64_t n = !config.dims.empty() ? config.dims[0] : 16;
+    const int64_t c = config.dims.size() > 1 ? config.dims[1] : 16;
+    const int64_t h = config.dims.size() > 2 ? config.dims[2] : 16;
+    const int64_t w = config.dims.size() > 3 ? config.dims[3] : 16;
 
-    // Filter
-    const int64_t k = !config.filter.empty() ? config.filter[0] : 16; // Output channels
-    const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3; // Filter height
-    const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3; // Filter width
+    const int64_t k = !config.filter.empty() ? config.filter[0] : 16;
+    const int64_t r = config.filter.size() > 1 ? config.filter[1] : 3;
+    const int64_t s = config.filter.size() > 2 ? config.filter[2] : 3;
 
-    // Stride
-    const int64_t u = !config.stride.empty() ? config.stride[0] : 1; // Stride height
-    const int64_t v = config.stride.size() > 1 ? config.stride[1] : 1; // Stride width
+    const int64_t u = !config.stride.empty() ? config.stride[0] : 1;
+    const int64_t v = config.stride.size() > 1 ? config.stride[1] : 1;
 
-    // Padding
-    const int64_t padH = !config.padding.empty() ? config.padding[0] : 1; // Padding height
-    const int64_t padW = config.padding.size() > 1 ? config.padding[1] : 1; // Padding width
+    const int64_t padH = !config.padding.empty() ? config.padding[0] : 1;
+    const int64_t padW = config.padding.size() > 1 ? config.padding[1] : 1;
 
-    // Dilation
-    const int64_t dilH = !config.dilation.empty() ? config.dilation[0] : 1; // Dilation height
-    const int64_t dilW = config.dilation.size() > 1 ? config.dilation[1] : 1; // Dilation width
+    const int64_t dilH = !config.dilation.empty() ? config.dilation[0] : 1;
+    const int64_t dilW = config.dilation.size() > 1 ? config.dilation[1] : 1;
 
     const auto graph = std::make_shared<graph::Graph>();
     graph->set_io_data_type(inputType).set_compute_data_type(hipdnn_frontend::DataType::FLOAT);
@@ -112,7 +107,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
         hipdnn_test_sdk::utilities::CpuFpReferenceConvolution::fprop(
             xTensor, wTensor, yRefTensor, {u, v}, {dilH, dilW}, {padH, padW});
 
-        // Use dynamic tolerance calculation instead of static tolerance
         const auto tolerance = hipdnn_test_sdk::utilities::conv::
             calculateConvFpropTolerance<InputType, InputType, float>(
                 0.0, 1.0, 0.0, 1.0, wAttr->get_dim());

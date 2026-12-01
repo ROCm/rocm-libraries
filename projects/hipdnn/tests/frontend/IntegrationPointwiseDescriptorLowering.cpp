@@ -35,13 +35,10 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationPointwiseDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Binary pointwise (ADD) round-trip: lower and verify deserialized graph
 TEST_F(IntegrationPointwiseDescriptorLowering, PointwiseGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -67,12 +64,10 @@ TEST_F(IntegrationPointwiseDescriptorLowering, PointwiseGraphRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors (in0, in1, out0) --
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     auto tensorMap = buildTensorMap(graphT);
@@ -93,7 +88,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, PointwiseGraphRoundTrip)
     auto* out0T = tensorMap[K_PW_TENSOR_OUT0_UID];
     EXPECT_EQ(out0T->name, "OUT0");
 
-    // -- Verify pointwise operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -109,7 +103,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, PointwiseGraphRoundTrip)
     EXPECT_EQ(node->name, "add_op");
 }
 
-// Unary pointwise (RELU_FWD) round-trip with single input
 TEST_F(IntegrationPointwiseDescriptorLowering, UnaryPointwiseRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -131,7 +124,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, UnaryPointwiseRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // Unary: 2 tensors (in0, out0)
     ASSERT_EQ(graphT.tensors.size(), 2u);
     ASSERT_EQ(graphT.nodes.size(), 1u);
 
@@ -143,7 +135,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, UnaryPointwiseRoundTrip)
     EXPECT_EQ(pwNode->operation, PointwiseModeSdk::RELU_FWD);
 }
 
-// RELU_FWD with activation scalar parameters round-trip
 TEST_F(IntegrationPointwiseDescriptorLowering, ScalarAttributesPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -188,7 +179,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, ScalarAttributesPreservedInRoundT
     EXPECT_FLOAT_EQ(pwNode->relu_lower_clip_slope.value(), K_LOWER_CLIP_SLOPE);
 }
 
-// Ternary pointwise (BINARY_SELECT) round-trip with 3 inputs
 TEST_F(IntegrationPointwiseDescriptorLowering, TernaryPointwiseRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -218,7 +208,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, TernaryPointwiseRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // Ternary: 4 tensors (in0, in1, in2, out0)
     ASSERT_EQ(graphT.tensors.size(), 4u);
     ASSERT_EQ(graphT.nodes.size(), 1u);
 
@@ -232,8 +221,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, TernaryPointwiseRoundTrip)
     EXPECT_EQ(pwNode->operation, PointwiseModeSdk::BINARY_SELECT);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationPointwiseDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -258,7 +245,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AutoAssignedUidsPreservedInRoundT
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 3u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -268,12 +254,10 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AutoAssignedUidsPreservedInRoundT
     EXPECT_EQ(uids.size(), 3u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The pointwise operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* pwNode = graphT.nodes[0]->attributes.AsPointwiseAttributes();
     ASSERT_NE(pwNode, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(pwNode->in_0_tensor_uid) > 0)
         << "IN_0 tensor UID " << pwNode->in_0_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -286,14 +270,12 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AutoAssignedUidsPreservedInRoundT
         << "OUT_0 tensor UID " << pwNode->out_0_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All three tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids
         = {pwNode->in_0_tensor_uid, pwNode->in_1_tensor_uid.value(), pwNode->out_0_tensor_uid};
     EXPECT_EQ(nodeUids.size(), 3u)
         << "Pointwise node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)
 }
 
-// Additional activation scalars (swish_beta, elu_alpha, softplus_beta) round-trip
 TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -338,7 +320,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesPreserv
     EXPECT_FLOAT_EQ(pwNode->softplus_beta.value(), K_SOFTPLUS_BETA);
 }
 
-// GEN_INDEX mode with axis attribute round-trip
 TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();

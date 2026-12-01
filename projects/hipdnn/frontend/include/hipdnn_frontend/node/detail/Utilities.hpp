@@ -73,14 +73,11 @@ inline Error findCommonShape(const std::vector<std::vector<int64_t>>& inputShape
     return {};
 }
 
-// Helper to check if tensor dimensions are set (not null, has dimensions)
-// Returns true if dimensions are set by user, false if they will be inferred in infer_properties_node()
 inline bool areTensorDimensionsSet(const std::shared_ptr<graph::TensorAttributes>& tensor)
 {
     return tensor && !tensor->get_dim().empty();
 }
 
-// Helper to get tensor name for error messages (uses tensor's name if set, otherwise fallback)
 inline std::string getTensorNameForError(const std::shared_ptr<graph::TensorAttributes>& tensor,
                                          const std::string& fallbackName)
 {
@@ -100,26 +97,22 @@ inline bool isBatchNormSpatialMode(const std::shared_ptr<graph::TensorAttributes
 {
     if(!scale || scale->get_dim().empty() || scale->get_dim().size() < 2)
     {
-        return true; // Default to spatial if not fully initialized
+        return true;
     }
 
     const auto& scaleDims = scale->get_dim();
 
-    // Check if all spatial dimensions (indices 2+) are 1
     for(size_t i = 2; i < scaleDims.size(); ++i)
     {
         if(scaleDims[i] != 1)
         {
-            return false; // per-activation mode
+            return false;
         }
     }
 
-    return true; // spatial mode
+    return true;
 }
 
-// Validates batch normalization training spatial dimension constraints
-// Uses tensor names if set, otherwise uses fallback names for error messages
-// Returns an Error indicating if the input tensor dimensions are valid for batch norm training
 inline Error validateBatchNormTrainingSpatialDimensions(
     const std::shared_ptr<graph::TensorAttributes>& x,
     const std::shared_ptr<graph::TensorAttributes>& scale,
@@ -149,14 +142,10 @@ inline Error validateBatchNormTrainingSpatialDimensions(
 
     if(isBatchNormSpatialMode(scale))
     {
-        // Spatial mode: normalizes over N*spatial_dims per channel
-        // Requires N*H*W > 1 (or N*D*H*W > 1 for 3D)
-
-        // Batchnorm dims follow NCHW & NCDHW order
-        int64_t spatialElements = dims[0]; // Start with N
+        int64_t spatialElements = dims[0];
         for(size_t i = 2; i < dims.size(); ++i)
         {
-            spatialElements *= dims[i]; // Multiply by spatial dimensions
+            spatialElements *= dims[i];
         }
 
         if(spatialElements <= 1)
@@ -179,8 +168,6 @@ inline Error validateBatchNormTrainingSpatialDimensions(
     return {ErrorCode::OK, ""};
 }
 
-// Validates tensor has minimum required dimensions
-// Uses tensor's name if set, otherwise uses fallbackName for error messages
 inline Error validateMinimumTensorDimensions(const std::shared_ptr<graph::TensorAttributes>& tensor,
                                              size_t minDims,
                                              const std::string& fallbackName = "Tensor")
@@ -203,9 +190,6 @@ inline Error validateMinimumTensorDimensions(const std::shared_ptr<graph::Tensor
     return {ErrorCode::OK, ""};
 }
 
-// Validates two tensors have matching shapes
-// Uses tensor names if set, otherwise uses fallback names for error messages
-// NOTE: This function expects both tensors to have dimensions set - it will fail if not set
 inline Error validateTensorShapesMatch(const std::shared_ptr<graph::TensorAttributes>& tensor1,
                                        const std::shared_ptr<graph::TensorAttributes>& tensor2,
                                        const std::string& fallbackName1 = "Tensor1",
@@ -235,7 +219,6 @@ inline Error validateTensorShapesMatch(const std::shared_ptr<graph::TensorAttrib
                     + " vs " + std::to_string(dims2.size())};
     }
 
-    // Find first mismatch location (or end if all match)
     auto [it1, it2] = std::mismatch(dims1.begin(), dims1.end(), dims2.begin());
 
     if(it1 != dims1.end())
@@ -251,10 +234,6 @@ inline Error validateTensorShapesMatch(const std::shared_ptr<graph::TensorAttrib
     return {ErrorCode::OK, ""};
 }
 
-// Validates two tensors have matching shapes (only validates if second tensor has dimensions set)
-// Uses tensor names if set, otherwise uses fallback names for error messages
-// Returns OK if tensor2 dimensions not yet set (will be inferred in infer_properties_node)
-// Use this for validating input vs output tensor consistency when output may not be set yet
 inline Error validateTensorShapesMatchIfSet(const std::shared_ptr<graph::TensorAttributes>& tensor1,
                                             const std::shared_ptr<graph::TensorAttributes>& tensor2,
                                             const std::string& fallbackName1 = "Tensor1",
@@ -262,15 +241,12 @@ inline Error validateTensorShapesMatchIfSet(const std::shared_ptr<graph::TensorA
 {
     if(!areTensorDimensionsSet(tensor2))
     {
-        return {ErrorCode::OK, ""}; // tensor2 dimensions not set yet, will be inferred
+        return {ErrorCode::OK, ""};
     }
 
     return validateTensorShapesMatch(tensor1, tensor2, fallbackName1, fallbackName2);
 }
 
-// Validates tensor has channel-only shape [1, C, 1, 1, ...] for batch normalization parameters
-// Uses tensor's name if set, otherwise uses fallbackName for error messages
-// NOTE: This function expects tensor dimensions to be set - it will fail if not set
 inline Error validateChannelOnlyTensorShape(const std::shared_ptr<graph::TensorAttributes>& tensor,
                                             int64_t expectedChannels,
                                             const std::string& fallbackName = "Tensor")
@@ -289,7 +265,6 @@ inline Error validateChannelOnlyTensorShape(const std::shared_ptr<graph::TensorA
                         getTensorNameForError(tensor, fallbackName)
                             + " must have at least 2 dimensions for batch normalization");
 
-    // Check batch dimension is 1
     HIPDNN_RETURN_IF_NE(dims[0],
                         1,
                         ErrorCode::INVALID_VALUE,
@@ -297,7 +272,6 @@ inline Error validateChannelOnlyTensorShape(const std::shared_ptr<graph::TensorA
                             + " batch dimension (index 0) must be 1, got "
                             + std::to_string(dims[0]));
 
-    // Check channel dimension matches expected
     HIPDNN_RETURN_IF_NE(
         dims[1],
         expectedChannels,
@@ -305,7 +279,6 @@ inline Error validateChannelOnlyTensorShape(const std::shared_ptr<graph::TensorA
         getTensorNameForError(tensor, fallbackName) + " channel dimension (index 1) must be "
             + std::to_string(expectedChannels) + ", got " + std::to_string(dims[1]));
 
-    // Check all spatial dimensions are 1
     for(size_t i = 2; i < dims.size(); ++i)
     {
         HIPDNN_RETURN_IF_NE(dims[i],
@@ -366,7 +339,6 @@ inline Error validateScaleNormalizedShape(const std::shared_ptr<graph::TensorAtt
                         ErrorCode::INVALID_VALUE,
                         getTensorNameForError(scale, fallbackName) + " must match input rank");
 
-    // Check batch dimension is 1
     HIPDNN_RETURN_IF_NE(scaleDims[0],
                         1,
                         ErrorCode::INVALID_VALUE,
@@ -374,17 +346,12 @@ inline Error validateScaleNormalizedShape(const std::shared_ptr<graph::TensorAtt
                             + " batch dimension (index 0) must be 1, got "
                             + std::to_string(scaleDims[0]));
 
-    // Normalized shape = maximal trailing suffix of dims where scale[i] == input[i].
-    // The variable holds the index where the suffix starts; everything from that
-    // index on is normalized over, and everything before is leading (batch always leading).
-    // matchCount = number of trailing dims where scaleDims[i] == inputDims[i]
     const auto [scaleMismatch, _]
         = std::mismatch(scaleDims.rbegin(), scaleDims.rend(), inputDims.rbegin(), inputDims.rend());
     const auto matchCount = static_cast<size_t>(std::distance(scaleDims.rbegin(), scaleMismatch));
     const size_t reductionStart
         = (matchCount >= scaleDims.size()) ? 1 : scaleDims.size() - matchCount;
 
-    // Normalized shape must be non-empty: RMSNorm needs at least one normalized dim.
     HIPDNN_RETURN_IF_EQ(reductionStart,
                         scaleDims.size(),
                         ErrorCode::INVALID_VALUE,
@@ -392,9 +359,6 @@ inline Error validateScaleNormalizedShape(const std::shared_ptr<graph::TensorAtt
                             + " has no trailing dims matching input — RMSNorm requires "
                               "at least one normalized dim");
 
-    // Leading region [1, reductionStart) must have scale[i] == 1. Catches sandwich
-    // cases (e.g. [1,2,3,3] / [1,2,1,3]) and leading-non-match cases
-    // (e.g. [1,2,3,3] / [1,5,3,3]).
     for(size_t i = 1; i < reductionStart; ++i)
     {
         HIPDNN_RETURN_IF_NE(scaleDims[i],
@@ -409,20 +373,15 @@ inline Error validateScaleNormalizedShape(const std::shared_ptr<graph::TensorAtt
     return {ErrorCode::OK, ""};
 }
 
-// Validates channel-only shape for optional tensors (only validates if dimensions are set)
-// Uses tensor's name if set, otherwise uses fallbackName for error messages
-// Returns OK if tensor dimensions not yet set (will be inferred in infer_properties_node)
-// Use this for optional output tensors that may not have dimensions set during pre_validate_node
 inline Error validateChannelOnlyShapeIfSet(const std::shared_ptr<graph::TensorAttributes>& tensor,
                                            int64_t expectedChannels,
                                            const std::string& fallbackName = "Tensor")
 {
     if(!areTensorDimensionsSet(tensor))
     {
-        return {ErrorCode::OK, ""}; // Dimensions not set yet, will be inferred
+        return {ErrorCode::OK, ""};
     }
 
-    // Dimensions are set, validate strictly
     return validateChannelOnlyTensorShape(tensor, expectedChannels, fallbackName);
 }
 
@@ -438,7 +397,7 @@ inline Error validateNormStatsShapeIfSet(const std::shared_ptr<graph::TensorAttr
 {
     if(!areTensorDimensionsSet(tensor))
     {
-        return {ErrorCode::OK, ""}; // Dimensions not set yet, will be inferred
+        return {ErrorCode::OK, ""};
     }
 
     if(!input)
@@ -466,7 +425,6 @@ inline Error validateNormStatsShapeIfSet(const std::shared_ptr<graph::TensorAttr
     {
         if(scaleDims[i] != 1)
         {
-            // Normalized axis: stats dim must be 1
             HIPDNN_RETURN_IF_NE(dims[i],
                                 1,
                                 ErrorCode::INVALID_VALUE,
@@ -477,7 +435,6 @@ inline Error validateNormStatsShapeIfSet(const std::shared_ptr<graph::TensorAttr
         }
         else
         {
-            // Non-normalized axis: stats dim must match input
             HIPDNN_RETURN_IF_NE(dims[i],
                                 inputDims[i],
                                 ErrorCode::INVALID_VALUE,
@@ -576,7 +533,7 @@ inline Error validateLayernormAffineIfSet(const std::shared_ptr<graph::TensorAtt
 {
     if(!areTensorDimensionsSet(tensor))
     {
-        return {ErrorCode::OK, ""}; // Dimensions not set yet, will be inferred
+        return {ErrorCode::OK, ""};
     }
 
     const auto& dims = tensor->get_dim();
@@ -633,7 +590,7 @@ inline Error validateLayernormStatsIfSet(const std::shared_ptr<graph::TensorAttr
 {
     if(!areTensorDimensionsSet(tensor))
     {
-        return {ErrorCode::OK, ""}; // Dimensions not set yet, will be inferred
+        return {ErrorCode::OK, ""};
     }
 
     const auto& dims = tensor->get_dim();
@@ -712,9 +669,6 @@ inline Error validateSdpaDeprecatedCausalFlags(bool causalMask,
     return {};
 }
 
-// Validates scalar parameter tensor is properly configured
-// Uses param's name if set, otherwise uses fallbackName for error messages
-// Used for required scalar parameters (e.g., epsilon) that must have dimensions set
 inline Error validateScalarParameter(const std::shared_ptr<graph::TensorAttributes>& param,
                                      const std::string& fallbackName = "Parameter")
 {
@@ -731,8 +685,6 @@ inline Error validateScalarParameter(const std::shared_ptr<graph::TensorAttribut
                 getTensorNameForError(param, fallbackName) + " dimensions are not set"};
     }
 
-    // Scalar parameters should be single-element tensors
-    // Typically [1] or [1, 1, 1, 1] depending on how they're created
     int64_t totalElements = 1;
     for(const auto dim : dims)
     {

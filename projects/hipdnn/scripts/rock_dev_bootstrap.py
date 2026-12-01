@@ -48,9 +48,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
 
 ALL_COMPONENTS = [
     "hipdnn",
@@ -82,10 +79,6 @@ else:
 _DEFAULT_WORKFLOW = "ci_nightly.yml"
 
 CONFIG_FILENAME = ".dev_bootstrap_config.json"
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def component_to_flag(name: str) -> str:
@@ -178,10 +171,6 @@ def run_cmd_capture(cmd: list, cwd: Path = None) -> subprocess.CompletedProcess:
         sys.exit(result.returncode)
     return result
 
-
-# ---------------------------------------------------------------------------
-# MSVC environment
-# ---------------------------------------------------------------------------
 
 _VCVARS_SEARCH_ROOTS = [
     Path("D:/develop"),
@@ -281,11 +270,6 @@ def get_build_env(therock_dir: Path) -> dict:
     return env
 
 
-# ---------------------------------------------------------------------------
-# Python venv setup
-# ---------------------------------------------------------------------------
-
-
 def setup_python(therock_dir: Path) -> Path:
     """Ensure a Python venv exists in TheRock dir with deps installed.
 
@@ -307,11 +291,6 @@ def setup_python(therock_dir: Path) -> Path:
     return python
 
 
-# ---------------------------------------------------------------------------
-# Prebuilt marker removal
-# ---------------------------------------------------------------------------
-
-
 def remove_prebuilt_markers(build_dir: Path, components: list[str]) -> None:
     """Remove .prebuilt marker files for the given components."""
     print()
@@ -331,11 +310,6 @@ def remove_prebuilt_markers(build_dir: Path, components: list[str]) -> None:
         if not found:
             print(f"  {comp}: no .prebuilt marker (will build from source)")
     print()
-
-
-# ---------------------------------------------------------------------------
-# Commands
-# ---------------------------------------------------------------------------
 
 
 def do_bootstrap(args: argparse.Namespace) -> None:
@@ -589,11 +563,6 @@ def do_rebuild(args: argparse.Namespace) -> None:
     print()
 
 
-# ---------------------------------------------------------------------------
-# Argument parsing
-# ---------------------------------------------------------------------------
-
-
 def parse_args(argv: list[str] = None) -> argparse.Namespace:
     """Parse command line arguments."""
     # Shared parent parser so global options work before or after the command
@@ -737,11 +706,6 @@ Per-component ninja targets (for manual use):
             sys.exit(1)
 
     return args
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 
 def main() -> None:

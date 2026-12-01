@@ -3932,10 +3932,6 @@ TEST(TestDescriptorLoader, ValidationIsIdempotentAcrossReloads)
     EXPECT_EQ(reloaded.front().engine.name, "test:reloaded");
 }
 
-// ---------------------------------------------------------------------------
-// RFC 0020: UED format, collision handling, disable lever
-// ---------------------------------------------------------------------------
-
 /// The suffix is the only thing consulted. Nothing infers a type from a file's contents,
 /// and the stem is free-form documentation, so renaming every stem changes nothing.
 TEST(TestDescriptorLoader, ReadsTheTypeFromTheSuffixNotTheStem)
@@ -4564,10 +4560,6 @@ TEST(TestDescriptorLoader, LoadsDescriptorsFromNestedFolders)
     ASSERT_EQ(sets.size(), 1u);
     EXPECT_EQ(sets.front().engine.name, "test:nested");
 }
-
-// ---------------------------------------------------------------------------
-// UKD: standalone kernel files and by-id references from a KDP
-// ---------------------------------------------------------------------------
 
 TEST(TestDescriptorLoader, LoadsAPackMixingInlineAndReferencedKernels)
 {

@@ -170,10 +170,6 @@ inline std::string engineRoutingKey(const std::string& engineName, int64_t engin
     return hipdnn_data_sdk::utilities::formatEngineIdHex(engineId);
 }
 
-// Build a single JSON engine_overrides entry from an AutotuneResult.
-// tensorDims/tensorStrides hold one vector<int64_t> per tensor. opName is the
-// operation name for the entry (e.g. "conv_fprop"). Returns a nlohmann::json
-// object representing the entry.
 inline nlohmann::json buildOverrideEntry(const AutotuneResult& result,
                                          const std::string& opName,
                                          const std::vector<std::vector<int64_t>>& tensorDims,
@@ -197,7 +193,6 @@ inline nlohmann::json buildOverrideEntry(const AutotuneResult& result,
     }
     entry[config_json::ENGINE_NAME] = routingKey;
 
-    // Tensor patterns (dimensions and strides)
     nlohmann::json tensors = nlohmann::json::array();
     for(size_t i = 0; i < tensorDims.size(); ++i)
     {
@@ -215,7 +210,6 @@ inline nlohmann::json buildOverrideEntry(const AutotuneResult& result,
     }
     entry[config_json::TENSORS] = std::move(tensors);
 
-    // Autotune metadata
     nlohmann::json metadata;
     metadata["min_time_ms"] = result.minTimeMs;
     metadata["avg_time_ms"] = result.avgTimeMs;
@@ -226,7 +220,6 @@ inline nlohmann::json buildOverrideEntry(const AutotuneResult& result,
     metadata["rank"] = result.rank;
     metadata["workspace_size"] = result.workspaceSize;
 
-    // Timestamp in ISO 8601 format, captured at write time
     {
         const auto now = std::chrono::system_clock::now();
         const auto timeT = std::chrono::system_clock::to_time_t(now);
@@ -249,13 +242,11 @@ inline nlohmann::json buildOverrideEntry(const AutotuneResult& result,
         metadata["converged"] = result.converged;
     }
 
-    // Knob settings (informational; nested under autotune_metadata, omitted when empty)
     if(!result.knobSettings.empty())
     {
         nlohmann::json knobs = nlohmann::json::array();
         for(const auto& setting : result.knobSettings)
         {
-            // KnobSetting -> JSON via the ADL-found to_json
             knobs.push_back(setting);
         }
         metadata["knobs"] = std::move(knobs);
@@ -329,7 +320,6 @@ inline Error writeAutotuneResults(const std::filesystem::path& filePath,
         nlohmann::json root;
         bool loadedExistingConfig = false;
 
-        // Load existing file content unless we're overwriting it all.
         if(!deleteAllExisting && std::filesystem::exists(filePath))
         {
             try
@@ -343,7 +333,6 @@ inline Error writeAutotuneResults(const std::filesystem::path& filePath,
             }
             catch(const nlohmann::json::exception& e)
             {
-                // The existing file is corrupt. Attempt to move aside.
                 const auto epochSeconds = std::chrono::duration_cast<std::chrono::seconds>(
                                               std::chrono::system_clock::now().time_since_epoch())
                                               .count();
@@ -404,8 +393,6 @@ inline Error writeAutotuneResults(const std::filesystem::path& filePath,
             root[config_json::ENGINE_OVERRIDES] = nlohmann::json::array();
         }
 
-        // Build the single new entry from the rank-0 winner (the first succeeded
-        // result). Only one entry per (op, tensor shape) is ever produced.
         const auto rank0Result
             = std::find_if(results.begin(), results.end(), [](const AutotuneResult& result) {
                   return result.succeeded;
@@ -436,9 +423,6 @@ inline Error writeAutotuneResults(const std::filesystem::path& filePath,
 
         root[config_json::VERSION] = config_version::CURRENT;
 
-        // Remove the pre-existing entry that matches the new entry's (op, tensors)
-        // signature, then append the new entry. The knob configuration is
-        // unconditionally replaced.
         // Replace-match is exact (operation, tensor shape) only. It does NOT match the
         // reader's -1 wildcard patterns (TensorPattern::matches).
         auto& overrides = root[config_json::ENGINE_OVERRIDES];

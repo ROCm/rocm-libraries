@@ -39,9 +39,6 @@ protected:
 
 TEST_F(TestReductionPlan, ExecutePlan)
 {
-    // Test that reduction plan actually calls CpuFpReferenceReduction::reduce
-    // (or at least produces the same results).
-
     const std::vector<int64_t> xDims = {2, 3, 4, 4};
     const std::vector<int64_t> yDims = {2, 3, 1, 1};
 
@@ -100,20 +97,16 @@ TEST(TestReductionPlanBuilder, IsApplicable)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrap(serializedGraph.data(), serializedGraph.size());
 
-    // Correct case
     const ReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Mismatched tensor data types
     const ReductionPlanBuilder<DataType::HALF, DataType::HALF, DataType::FLOAT> halfPlanBuilder;
     EXPECT_FALSE(halfPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Missing tensor in tensorMap
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(tensorMapCopy.begin());
     EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 
-    // Incompatible node type
     const std::vector<int64_t> dims = {1, 3, 4, 4};
     auto graphPointwiseTuple = buildPointwiseUnaryGraph(dims,
                                                         dims,
@@ -137,7 +130,6 @@ TEST(TestReductionPlanBuilder, BuildNodePlan)
 {
     const ReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
 
-    // Correct case
     {
         const std::vector<int64_t> xDims = {2, 3, 4, 4};
         const std::vector<int64_t> yDims = {2, 3, 1, 1};
@@ -153,7 +145,6 @@ TEST(TestReductionPlanBuilder, BuildNodePlan)
         EXPECT_NO_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)));
     }
 
-    // Incompatible node type
     {
         const std::vector<int64_t> dims = {1, 3, 4, 4};
         auto graphTuple = buildPointwiseUnaryGraph(dims,

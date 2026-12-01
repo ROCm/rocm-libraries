@@ -102,9 +102,6 @@ _GATED = [
 ]
 
 
-# --------------------------------------------------------------------------- #
-# The two legitimate native-routing stops, for every override                 #
-# --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("cls, call", _GATED)
 @pytest.mark.parametrize("dt", [F16, BF16, F32])
 def test_gate_accepts_mappable_dtype_on_cuda(cls, call, dt):
@@ -130,9 +127,6 @@ def test_gate_routes_unmappable_dtype_to_native(cls, call):
     assert "not graph-mappable" in reason
 
 
-# --------------------------------------------------------------------------- #
-# conv._ntuple helper (rank-generic; n=2 for conv2d)                           #
-# --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     "value, expected",
     [
@@ -150,9 +144,6 @@ def test_ntuple_normalisation(value, expected):
     assert _ntuple(value, 2) == expected
 
 
-# --------------------------------------------------------------------------- #
-# conv._resolve_pads translation ('valid'/'same'/numeric)                      #
-# --------------------------------------------------------------------------- #
 def test_resolve_pads_valid_is_zero():
     assert _resolve_pads("valid", (1, 1), (3, 3), 2) == ((0, 0), (0, 0))
 
@@ -181,9 +172,6 @@ def test_resolve_pads_unknown_string_declines():
     assert _resolve_pads("wrap", (1, 1), (3, 3), 2) is None
 
 
-# --------------------------------------------------------------------------- #
-# rmsnorm._scale_view -- [1,...,1,*param.shape] rank-expanding view            #
-# --------------------------------------------------------------------------- #
 def test_scale_view_expands_leading_unit_dims():
     param = _FakeTensor((128,), F16)  # contiguous [128], stride (1,)
     dims, strides = _scale_view(param, 3)
@@ -205,9 +193,6 @@ def test_scale_view_same_rank_is_identity_shape():
     assert strides == [128, 1]
 
 
-# --------------------------------------------------------------------------- #
-# linear._operands -- N-D matmul operands from actual dims/strides             #
-# --------------------------------------------------------------------------- #
 def test_operands_nd_input():
     ov = _make(LinearOverride)
     x = _FakeTensor((4, 8, 128), F16)  # [batch, M, K], stride (1024,128,1)
@@ -231,9 +216,6 @@ def test_operands_rank1_input_gets_unit_view():
     assert rank1 is True
 
 
-# --------------------------------------------------------------------------- #
-# Activation _mode maps (SiLU / GELU tanh vs erf)                             #
-# --------------------------------------------------------------------------- #
 def test_gelu_mode_tanh_vs_erf():
     ov = _make(GeluOverride)
     tanh_mode = object()
@@ -253,9 +235,6 @@ def test_silu_mode():
     assert ov._mode() is swish
 
 
-# --------------------------------------------------------------------------- #
-# bootstrap._torch_backend_path -- find torch's bundled hipDNN backend        #
-# --------------------------------------------------------------------------- #
 def _fake_site(tmp_path, sdk_dir):
     """A site-packages holding torch and, if given, an SDK dir with the backend."""
     (tmp_path / "torch").mkdir()

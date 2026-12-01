@@ -78,16 +78,13 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, BasicConvolutionWrwRoundTri
     const auto liftedGraph = liftGraph(*originalGraph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
-    // Verify x tensor
     ASSERT_NE(tensorMap.count(K_WGRAD_TENSOR_X_UID), 0u);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_X_UID]->get_uid(), K_WGRAD_TENSOR_X_UID);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_X_UID]->get_dim(), toVec(K_WGRAD_TENSOR_X_DIMS));
@@ -95,7 +92,6 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, BasicConvolutionWrwRoundTri
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_X_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_X_UID]->get_name(), "x");
 
-    // Verify dy tensor
     ASSERT_NE(tensorMap.count(K_WGRAD_TENSOR_DY_UID), 0u);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DY_UID]->get_uid(), K_WGRAD_TENSOR_DY_UID);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DY_UID]->get_dim(), toVec(K_WGRAD_TENSOR_DY_DIMS));
@@ -103,7 +99,6 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, BasicConvolutionWrwRoundTri
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DY_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DY_UID]->get_name(), "dy");
 
-    // Verify dw tensor (strides are inferred by infer_properties)
     ASSERT_NE(tensorMap.count(K_WGRAD_TENSOR_DW_UID), 0u);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DW_UID]->get_uid(), K_WGRAD_TENSOR_DW_UID);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DW_UID]->get_dim(), toVec(K_WGRAD_TENSOR_DW_DIMS));
@@ -111,7 +106,6 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, BasicConvolutionWrwRoundTri
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DW_UID]->get_data_type(), DataType::FLOAT);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DW_UID]->get_name(), "dw");
 
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u)
         << "Expected 1 operation node in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
@@ -120,19 +114,13 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, BasicConvolutionWrwRoundTri
     ASSERT_NE(opNode, nullptr)
         << "Expected a ConvolutionWgradNode"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify mode
     EXPECT_EQ(opNode->attributes.get_convolution_mode(), ConvolutionMode::CONVOLUTION);
 
-    // Verify pre_padding
     EXPECT_EQ(opNode->attributes.get_pre_padding(), toVec(K_WGRAD_CONV_PADDING));
-    // Verify post_padding
     EXPECT_EQ(opNode->attributes.get_post_padding(), toVec(K_WGRAD_CONV_PADDING));
-    // Verify stride
     EXPECT_EQ(opNode->attributes.get_stride(), toVec(K_WGRAD_CONV_STRIDE));
-    // Verify dilation
     EXPECT_EQ(opNode->attributes.get_dilation(), toVec(K_WGRAD_CONV_DILATION));
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 }
 
@@ -153,17 +141,13 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, ConvolutionWrwTensorSharing
     auto* opNode = dynamic_cast<ConvolutionWgradNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify x tensor sharing
     EXPECT_EQ(opNode->attributes.get_x()->get_uid(), K_WGRAD_TENSOR_X_UID);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_X_UID].get(), opNode->attributes.get_x().get());
-    // Verify dy tensor sharing
     EXPECT_EQ(opNode->attributes.get_dy()->get_uid(), K_WGRAD_TENSOR_DY_UID);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DY_UID].get(), opNode->attributes.get_dy().get());
-    // Verify dw tensor sharing
     EXPECT_EQ(opNode->attributes.get_dw()->get_uid(), K_WGRAD_TENSOR_DW_UID);
     EXPECT_EQ(tensorMap[K_WGRAD_TENSOR_DW_UID].get(), opNode->attributes.get_dw().get());
 
-    // Verify tensor names
     EXPECT_EQ(opNode->attributes.get_x()->get_name(), "x");
     EXPECT_EQ(opNode->attributes.get_dy()->get_name(), "dy");
     EXPECT_EQ(opNode->attributes.get_dw()->get_name(), "dw");
@@ -179,34 +163,25 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, ConvolutionWrwLiftWithoutFi
     const auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* opNode = dynamic_cast<ConvolutionWgradNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify mode
     EXPECT_EQ(opNode->attributes.get_convolution_mode(), ConvolutionMode::CONVOLUTION);
 
-    // Verify pre_padding
     EXPECT_EQ(opNode->attributes.get_pre_padding(), toVec(K_WGRAD_CONV_PADDING));
-    // Verify post_padding
     EXPECT_EQ(opNode->attributes.get_post_padding(), toVec(K_WGRAD_CONV_PADDING));
-    // Verify stride
     EXPECT_EQ(opNode->attributes.get_stride(), toVec(K_WGRAD_CONV_STRIDE));
-    // Verify dilation
     EXPECT_EQ(opNode->attributes.get_dilation(), toVec(K_WGRAD_CONV_DILATION));
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
@@ -276,14 +251,12 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, AutoAssignedUidsPreservedIn
     EXPECT_EQ(std::adjacent_find(uids.begin(), uids.end()), uids.end())
         << "All auto-assigned UIDs must be distinct"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify the node references tensors with auto-assigned UIDs
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* opNode = dynamic_cast<ConvolutionWgradNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr);
 
-    // Verify tensor dims survived the round trip
     const auto xUid = opNode->attributes.get_x()->get_uid();
     const auto dyUid = opNode->attributes.get_dy()->get_uid();
     const auto dwUid = opNode->attributes.get_dw()->get_uid();
@@ -358,24 +331,20 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, JsonRoundTripWithHandle)
     auto result = originalGraph->validate();
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Serialize to JSON (auto-lowers internally)
     std::string jsonData;
     result = originalGraph->serialize(jsonData);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     ASSERT_FALSE(jsonData.empty());
 
-    // Deserialize from JSON with handle
     const auto liftedGraph = std::make_shared<TestableGraphLifting>();
     result = liftedGraph->deserialize(_handle, jsonData);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Verify graph-level attributes
     EXPECT_EQ(liftedGraph->get_name(), "ConvolutionWrwLiftingTestGraph");
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u) << "Expected 3 tensors (dy, x, dw)";
 
@@ -398,14 +367,12 @@ TEST_F(IntegrationConvolutionWgradDescriptorLifting, JsonRoundTripWithHandle)
                                       toVec(K_WGRAD_TENSOR_DW_STRIDES),
                                       DataType::FLOAT);
 
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u) << "Expected 1 operation node in lifted graph";
 
     auto* opNode = dynamic_cast<ConvolutionWgradNode*>(subNodes[0].get());
     ASSERT_NE(opNode, nullptr) << "Expected a ConvolutionWgradNode";
 
-    // Verify convolution parameters
     EXPECT_EQ(opNode->attributes.get_convolution_mode(), ConvolutionMode::CONVOLUTION);
     EXPECT_EQ(opNode->attributes.get_pre_padding(), toVec(K_WGRAD_CONV_PADDING));
     EXPECT_EQ(opNode->attributes.get_post_padding(), toVec(K_WGRAD_CONV_PADDING));

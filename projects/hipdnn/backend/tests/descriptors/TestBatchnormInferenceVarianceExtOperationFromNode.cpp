@@ -28,10 +28,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// BatchnormInferenceVarianceExtOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestBatchnormInferenceVarianceExtOperationFromNode : public ::testing::Test
 {
 protected:
@@ -129,12 +125,9 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, NodeFactoryDelegatesC
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -145,7 +138,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, NodeFactoryDelegatesC
         = std::static_pointer_cast<BatchnormInferenceVarianceExtOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_BN_INF_VAR_EXT_X_UID);
     EXPECT_EQ(desc->getData().mean_tensor_uid, K_BN_INF_VAR_EXT_MEAN_UID);
     EXPECT_EQ(desc->getData().variance_tensor_uid, K_BN_INF_VAR_EXT_VARIANCE_UID);
@@ -367,7 +359,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
     const auto node = createStandardNode();
     const auto desc = BatchnormInferenceVarianceExtOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_BATCHNORM_INF_VAR_COMP_TYPE_EXT,
@@ -377,7 +368,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                        &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_X_EXT,
@@ -393,7 +383,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_X_DIMS),
                            toVec(K_BN_INF_VAR_EXT_X_STRIDES));
 
-    // Verify mean tensor
     hipdnn_backend::ScopedDescriptor meanScoped;
     int64_t meanCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_MEAN_EXT,
@@ -409,7 +398,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_MEAN_DIMS),
                            toVec(K_BN_INF_VAR_EXT_MEAN_STRIDES));
 
-    // Verify variance tensor
     hipdnn_backend::ScopedDescriptor varianceScoped;
     int64_t varianceCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_VARIANCE_EXT,
@@ -425,7 +413,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_VARIANCE_DIMS),
                            toVec(K_BN_INF_VAR_EXT_VARIANCE_STRIDES));
 
-    // Verify scale tensor
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_SCALE_EXT,
@@ -441,7 +428,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_SCALE_DIMS),
                            toVec(K_BN_INF_VAR_EXT_SCALE_STRIDES));
 
-    // Verify bias tensor
     hipdnn_backend::ScopedDescriptor biasScoped;
     int64_t biasCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_BIAS_EXT,
@@ -457,7 +443,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_BIAS_DIMS),
                            toVec(K_BN_INF_VAR_EXT_BIAS_STRIDES));
 
-    // Verify y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_Y_EXT,
@@ -473,7 +458,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_Y_DIMS),
                            toVec(K_BN_INF_VAR_EXT_Y_STRIDES));
 
-    // Verify epsilon tensor
     hipdnn_backend::ScopedDescriptor epsilonScoped;
     int64_t epsilonCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BATCHNORM_INFERENCE_VARIANCE_EPSILON_EXT,
@@ -489,7 +473,6 @@ TEST_F(TestBatchnormInferenceVarianceExtOperationFromNode, GetAttributeWorksAfte
                            toVec(K_BN_INF_VAR_EXT_EPSILON_DIMS),
                            toVec(K_BN_INF_VAR_EXT_EPSILON_STRIDES));
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

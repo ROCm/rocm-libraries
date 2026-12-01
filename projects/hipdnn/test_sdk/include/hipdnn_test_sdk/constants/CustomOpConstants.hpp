@@ -11,9 +11,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard custom op constants for testing get/set of valid custom op operations.
-// Represents: custom_op("test.op") with up to 2 inputs and 2 outputs, all 2D tensors (2,3).
-
 constexpr int64_t K_CUSTOM_OP_INPUT_UID_0 = 800;
 constexpr int64_t K_CUSTOM_OP_INPUT_UID_1 = 801;
 constexpr int64_t K_CUSTOM_OP_OUTPUT_UID_0 = 802;

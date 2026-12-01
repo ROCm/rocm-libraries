@@ -14,8 +14,8 @@ using namespace hipdnn_test_sdk::utilities;
 TEST(TestShallowTensor, ConstructionAndShape)
 {
     std::array<float, 12> backing{};
-    const std::vector<int64_t> dims = {1, 3, 2, 2}; // N C H W
-    const std::vector<int64_t> strides = {12, 4, 2, 1}; // custom (not contiguous standard)
+    const std::vector<int64_t> dims = {1, 3, 2, 2};
+    const std::vector<int64_t> strides = {12, 4, 2, 1};
     const ShallowTensor<float> tensor(backing.data(), dims, strides);
 
     EXPECT_EQ(tensor.dims(), dims);
@@ -129,44 +129,32 @@ TEST(TestShallowTensor, OutOfBoundsAccessThrows)
 }
 #endif
 
-// Sparse (strided) tensor test
 TEST(TestShallowTensor, SparseTensorCreationAndUsage)
 {
-    // Create a sparse tensor with dims {2,2,2,2} and strides {2,4,8,16}
-    // This represents a non-packed layout with gaps in memory
     const std::vector<int64_t> dims = {2, 2, 2, 2};
     const std::vector<int64_t> strides = {2, 4, 8, 16};
 
     Tensor<float> tensor(dims, strides);
 
-    // Test setting and getting values at different indices
     tensor.fillWithValue(0.0f);
 
-    // Set values at specific logical indices
-    tensor.setHostValue(10.0f, 0, 0, 0, 0); // Offset: 0
-    tensor.setHostValue(20.0f, 1, 0, 0, 0); // Offset: 1*2 = 2
-    tensor.setHostValue(30.0f, 0, 1, 0, 0); // Offset: 1*4 = 4
-    tensor.setHostValue(40.0f, 0, 0, 1, 0); // Offset: 1*8 = 8
-    tensor.setHostValue(50.0f, 0, 0, 0, 1); // Offset: 1*16 = 16
-    tensor.setHostValue(99.0f, 1, 1, 1, 1); // Offset: 2+4+8+16 = 30
+    tensor.setHostValue(10.0f, 0, 0, 0, 0);
+    tensor.setHostValue(20.0f, 1, 0, 0, 0);
+    tensor.setHostValue(30.0f, 0, 1, 0, 0);
+    tensor.setHostValue(40.0f, 0, 0, 1, 0);
+    tensor.setHostValue(50.0f, 0, 0, 0, 1);
+    tensor.setHostValue(99.0f, 1, 1, 1, 1);
 
     ShallowTensor<float> shallow(tensor.rawHostData(), tensor.dims(), tensor.strides());
 
-    // Verify properties
     EXPECT_EQ(shallow.dims(), dims);
     EXPECT_EQ(shallow.strides(), strides);
-    EXPECT_EQ(shallow.elementCount(), 16); // Logical elements: 2*2*2*2
+    EXPECT_EQ(shallow.elementCount(), 16);
 
-    // But calculateElementSpace returns sum of (dim-1)*stride
-    // = (2-1)*2 + (2-1)*4 + (2-1)*8 + (2-1)*16 = 2+4+8+16 = 30
-    // Add the init value of 1 and you get 31
     EXPECT_EQ(shallow.elementSpace(), 31);
 
-    // Verify it's not packed
     EXPECT_FALSE(shallow.isPacked());
 
-    //checking the shallow tensor of tensor matches should validate the setup of shallow
-    //tensor for sparse data.
     const CpuFpReferenceValidation<float> refValidation;
     EXPECT_TRUE(refValidation.allClose(tensor, shallow));
 }

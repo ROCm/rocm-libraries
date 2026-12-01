@@ -31,14 +31,10 @@ using NodeAttrType = hipdnn_flatbuffers_sdk::data_objects::NodeAttributes;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationRMSNormBackwardDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -85,17 +81,14 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // Verify tensors: dy, x, scale, inv_rms, dx, dscale = 6 tensors
     ASSERT_EQ(graphT.tensors.size(), 6u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify DY tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DY_UID), 0u);
     auto* dyT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DY_UID];
     EXPECT_EQ(dyT->name, "DY");
@@ -104,7 +97,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(dyT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dyT->virtual_);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_RMSNORMBACKWARD_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -113,7 +105,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(xT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_RMSNORMBACKWARD_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
@@ -122,7 +113,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(scaleT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(scaleT->virtual_);
 
-    // Verify inv rms tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_INV_RMS_UID), 0u);
     auto* invRMST = tensorMap[K_RMSNORMBACKWARD_TENSOR_INV_RMS_UID];
     EXPECT_EQ(invRMST->name, "inv_rms");
@@ -131,7 +121,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(invRMST->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(invRMST->virtual_);
 
-    // Verify DX tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DX_UID), 0u);
     auto* dxT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DX_UID];
     EXPECT_EQ(dxT->name, "DX");
@@ -140,7 +129,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(dxT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dxT->virtual_);
 
-    // Verify Dscale tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DSCALE_UID), 0u);
     auto* dscaleT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DSCALE_UID];
     EXPECT_EQ(dscaleT->name, "DScale");
@@ -150,7 +138,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(dscaleT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dscaleT->virtual_);
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -159,7 +146,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     auto* opNode = node->attributes.AsRMSNormBackwardAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->dy_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(opNode->x_tensor_uid, K_RMSNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(opNode->scale_tensor_uid, K_RMSNORMBACKWARD_TENSOR_SCALE_UID);
@@ -167,11 +153,9 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardRoundTrip)
     EXPECT_EQ(opNode->dx_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DX_UID);
     EXPECT_EQ(opNode->dscale_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DSCALE_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "rmsnorm_bwd_op");
 }
 
-// Roundtrip with optional dbias tensor set, verifying it appears in the serialized graph.
 TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -219,17 +203,14 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // Verify tensors: dy, x, scale, inv_rms, dx, dscale, dbias = 7 tensors
     ASSERT_EQ(graphT.tensors.size(), 7u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify DY tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DY_UID), 0u);
     auto* dyT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DY_UID];
     EXPECT_EQ(dyT->name, "DY");
@@ -238,7 +219,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(dyT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dyT->virtual_);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_RMSNORMBACKWARD_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -247,7 +227,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(xT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_RMSNORMBACKWARD_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
@@ -256,7 +235,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(scaleT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(scaleT->virtual_);
 
-    // Verify inv rms tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_INV_RMS_UID), 0u);
     auto* invRMST = tensorMap[K_RMSNORMBACKWARD_TENSOR_INV_RMS_UID];
     EXPECT_EQ(invRMST->name, "inv_rms");
@@ -265,7 +243,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(invRMST->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(invRMST->virtual_);
 
-    // Verify DX tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DX_UID), 0u);
     auto* dxT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DX_UID];
     EXPECT_EQ(dxT->name, "DX");
@@ -274,7 +251,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(dxT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dxT->virtual_);
 
-    // Verify Dscale tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DSCALE_UID), 0u);
     auto* dscaleT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DSCALE_UID];
     EXPECT_EQ(dscaleT->name, "DScale");
@@ -284,7 +260,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(dscaleT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dscaleT->virtual_);
 
-    // Verify Dbias tensor
     ASSERT_NE(tensorMap.count(K_RMSNORMBACKWARD_TENSOR_DBIAS_UID), 0u);
     auto* dbiasT = tensorMap[K_RMSNORMBACKWARD_TENSOR_DBIAS_UID];
     EXPECT_EQ(dbiasT->name, "DBias");
@@ -293,7 +268,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(dbiasT->data_type, DataTypeSdk::FLOAT);
     EXPECT_FALSE(dbiasT->virtual_);
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -302,7 +276,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     auto* opNode = node->attributes.AsRMSNormBackwardAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->dy_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DY_UID);
     EXPECT_EQ(opNode->x_tensor_uid, K_RMSNORMBACKWARD_TENSOR_X_UID);
     EXPECT_EQ(opNode->scale_tensor_uid, K_RMSNORMBACKWARD_TENSOR_SCALE_UID);
@@ -311,12 +284,9 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, RMSNormBackwardWithDBiasRou
     EXPECT_EQ(opNode->dscale_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DSCALE_UID);
     EXPECT_EQ(opNode->dbias_tensor_uid, K_RMSNORMBACKWARD_TENSOR_DBIAS_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "rmsnorm_bwd_op");
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationRMSNormBackwardDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -362,7 +332,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, AutoAssignedUidsPreservedIn
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 7u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -372,12 +341,10 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, AutoAssignedUidsPreservedIn
     EXPECT_EQ(uids.size(), 7u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The batchnorm inference operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* rmsBwd = graphT.nodes[0]->attributes.AsRMSNormBackwardAttributes();
     ASSERT_NE(rmsBwd, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(rmsBwd->dy_tensor_uid) > 0)
         << "DY tensor UID " << rmsBwd->dy_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -401,7 +368,6 @@ TEST_F(IntegrationRMSNormBackwardDescriptorLowering, AutoAssignedUidsPreservedIn
         << "DBias tensor UID " << rmsBwd->dbias_tensor_uid.value()
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All six tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids = {rmsBwd->dy_tensor_uid,
                                                   rmsBwd->x_tensor_uid,
                                                   rmsBwd->scale_tensor_uid,

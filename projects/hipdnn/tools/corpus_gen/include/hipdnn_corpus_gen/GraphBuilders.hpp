@@ -678,10 +678,6 @@ inline GraphBytes rmsNormForward(const TensorSpec& x,
     return detail::finish(builder, "rmsnorm_fwd", types, tensors, nodes);
 }
 
-// ---------------------------------------------------------------------------
-// Attention
-// ---------------------------------------------------------------------------
-
 /// Attention options. Each is part of the problem and selects different kernels.
 struct SdpaOptions
 {
@@ -954,10 +950,6 @@ inline GraphBytes sdpaBackward(const TensorSpec& q,
     return detail::finish(builder, "sdpa_bwd", types, tensors, nodes);
 }
 
-// ---------------------------------------------------------------------------
-// Normalization, backward
-// ---------------------------------------------------------------------------
-
 /// @brief LayerNorm backward. With @p saved, the mean and inverse variance the training forward
 ///        wrote are inputs and the backward reuses them; without, it recomputes them from x.
 inline GraphBytes layernormBackward(const TensorSpec& dy,
@@ -1043,10 +1035,6 @@ inline GraphBytes rmsNormBackward(const TensorSpec& dy,
                              node.Union())};
     return detail::finish(builder, "rmsnorm_bwd", types, tensors, nodes);
 }
-
-// ---------------------------------------------------------------------------
-// Batch normalization
-// ---------------------------------------------------------------------------
 
 /// Optional batchnorm running statistics, blended by a pass-by-value momentum. All five or
 /// none.
@@ -1363,10 +1351,6 @@ inline GraphBytes batchnormInferenceActivationBackward(const TensorSpec& x,
     return detail::finish(builder, "batchnorm_activation_bwd", types, tensors, nodes);
 }
 
-// ---------------------------------------------------------------------------
-// Resample
-// ---------------------------------------------------------------------------
-
 /// Window, stride and padding of a pooling problem.
 struct ResampleGeometry
 {
@@ -1450,10 +1434,6 @@ inline GraphBytes resampleBackward(const TensorSpec& dy,
     return detail::finish(builder, "resample_bwd", types, tensors, nodes);
 }
 
-// ---------------------------------------------------------------------------
-// Block scaling
-// ---------------------------------------------------------------------------
-
 /// @brief Block-scale quantize. `blockSize` is a scalar here and a vector on the dequantize
 ///        side; that asymmetry is the schema's, not a transcription slip.
 inline GraphBytes blockScaleQuantize(const TensorSpec& x,
@@ -1485,10 +1465,6 @@ inline GraphBytes blockScaleQuantize(const TensorSpec& x,
                              node.Union())};
     return detail::finish(builder, "block_scale_quantize", types, tensors, nodes);
 }
-
-// ---------------------------------------------------------------------------
-// Mixture of experts
-// ---------------------------------------------------------------------------
 
 /// @brief MoE grouped matmul, @p mode NONE: GATHER and SCATTER also read routing index
 /// tensors this builder does not declare.

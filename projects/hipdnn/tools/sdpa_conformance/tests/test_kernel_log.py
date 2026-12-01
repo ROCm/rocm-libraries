@@ -93,8 +93,6 @@ def test_a_later_build_does_not_inherit_an_earlier_kernel():
     assert second.kernel("hipkernel:flydsl_sdpa_cdna") == ""
 
 
-# ---------------------------------------------------------------------------- declines
-
 ASM = "[hipkernel] [SdpaFwdPlanBuilder::isApplicable] Device string does not match gfx942 or gfx950 (Actual value: {n})"
 INGESTOR = (
     "[hipkernel] ingestor: engine 'flydsl_sdpa_cdna' declined the graph on device 0: "
@@ -153,9 +151,6 @@ def test_declines_are_dropped_when_no_directory_is_configured(monkeypatch, tmp_p
     with _kernel_log.capture():
         _kernel_log.on_line(ASM.format(n=0))
     assert list(tmp_path.iterdir()) == []
-
-
-# ---------------------------------------------------------------------------- install
 
 
 class FakeBackend:

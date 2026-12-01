@@ -121,10 +121,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Build From Operations Tests
-// =============================================================================
-
 TEST_F(TestGraphDescriptorOps, BuildFromSingleOperation)
 {
     const auto conv = createDefaultConvOp();
@@ -139,7 +135,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -152,7 +147,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify each tensor has correct fields
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -169,7 +163,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromSingleOperation)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify the node's convolution attributes and tensor UID references
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -211,7 +204,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromMultipleOperations)
     ASSERT_EQ(graphT->nodes.size(), 2);
     ASSERT_EQ(graphT->tensors.size(), 6);
 
-    // Verify all tensors from first conv op
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -228,7 +220,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromMultipleOperations)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify all tensors from second conv op
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X2_UID),
                  K_FPROP_TENSOR_X2_UID,
                  toVec(K_FPROP_TENSOR_X2_DIMS),
@@ -245,7 +236,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromMultipleOperations)
                  toVec(K_FPROP_TENSOR_Y2_STRIDES),
                  DataType::FLOAT);
 
-    // Verify first node references primary tensors
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -256,7 +246,6 @@ TEST_F(TestGraphDescriptorOps, BuildFromMultipleOperations)
                       toVec(K_FPROP_CONV_STRIDE),
                       toVec(K_FPROP_CONV_DILATION));
 
-    // Verify second node references second tensor set
     verifyConvFwdNode(*graphT->nodes[1],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X2_UID,
@@ -298,7 +287,6 @@ TEST_F(TestGraphDescriptorOps, TensorDeduplication)
     // Should have 5 unique tensors, not 6 (tensor Y deduplicated)
     ASSERT_EQ(graphT->tensors.size(), 5);
 
-    // Verify tensor UIDs are unique
     std::set<int64_t> tensorUids;
     for(const auto& tensor : graphT->tensors)
     {
@@ -306,7 +294,6 @@ TEST_F(TestGraphDescriptorOps, TensorDeduplication)
     }
     EXPECT_EQ(tensorUids.size(), 5);
 
-    // Verify each tensor's fields
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -333,7 +320,6 @@ TEST_F(TestGraphDescriptorOps, TensorDeduplication)
                  toVec(K_FPROP_TENSOR_W2_STRIDES),
                  DataType::FLOAT);
 
-    // Verify first node: primary tensors
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -344,7 +330,6 @@ TEST_F(TestGraphDescriptorOps, TensorDeduplication)
                       toVec(K_FPROP_CONV_STRIDE),
                       toVec(K_FPROP_CONV_DILATION));
 
-    // Verify second node also references Y (the shared tensor)
     verifyConvFwdNode(*graphT->nodes[1],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X2_UID,
@@ -393,7 +378,6 @@ TEST_F(TestGraphDescriptorOps, ComputeDataTypePreserved)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node compute data type is HALF and all conv attributes are correct
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::HALF,
                       K_FPROP_TENSOR_X_UID,
@@ -409,7 +393,6 @@ TEST_F(TestGraphDescriptorOps, ConvolutionAttributesPreserved)
 {
     const auto conv = createDefaultConvOp();
 
-    // Create conv op with non-default parameters to test graph roundtrip
     const auto wrapper = createDescriptor<ConvolutionFwdOperationDescriptor>();
     const auto convDesc = wrapper->asDescriptor<ConvolutionFwdOperationDescriptor>();
 
@@ -474,7 +457,6 @@ TEST_F(TestGraphDescriptorOps, ConvolutionAttributesPreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify tensors
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -491,7 +473,6 @@ TEST_F(TestGraphDescriptorOps, ConvolutionAttributesPreserved)
                  customYStrides,
                  DataType::FLOAT);
 
-    // Verify node with asymmetric padding and non-unit stride
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -503,13 +484,8 @@ TEST_F(TestGraphDescriptorOps, ConvolutionAttributesPreserved)
                       toVec(K_FPROP_CONV_DILATION));
 }
 
-// =============================================================================
-// SetAttribute Order Tests
-// =============================================================================
-
 TEST_F(TestGraphDescriptorOps, SetOperationsAndHandleAnyOrder)
 {
-    // Test: operations first, then handle
     {
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
         const auto desc = graphWrapper->asDescriptor<GraphDescriptor>();
@@ -561,7 +537,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsAndHandleAnyOrder)
                           toVec(K_FPROP_CONV_DILATION));
     }
 
-    // Test: handle first, then operations (with alternate UIDs)
     {
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
         const auto desc = graphWrapper->asDescriptor<GraphDescriptor>();
@@ -634,7 +609,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsMultipleBatches)
     const auto desc = getDescriptor();
     setHandle();
 
-    // Set multiple operations in a single setAttribute call
     std::array<HipdnnBackendDescriptor*, 2> ops = {conv1.convOp.get(), convOp2.get()};
     ASSERT_NO_THROW(desc->setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -650,7 +624,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsMultipleBatches)
     ASSERT_EQ(graphT->nodes.size(), 2);
     ASSERT_EQ(graphT->tensors.size(), 6);
 
-    // Verify tensors from first operation
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -667,7 +640,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsMultipleBatches)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify tensors from second operation
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X2_UID),
                  K_FPROP_TENSOR_X2_UID,
                  toVec(K_FPROP_TENSOR_X2_DIMS),
@@ -684,7 +656,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsMultipleBatches)
                  toVec(K_FPROP_TENSOR_Y2_STRIDES),
                  DataType::FLOAT);
 
-    // Verify both nodes reference correct tensor UIDs
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -705,15 +676,10 @@ TEST_F(TestGraphDescriptorOps, SetOperationsMultipleBatches)
                       toVec(K_FPROP_CONV_DILATION));
 }
 
-// =============================================================================
-// Error Cases
-// =============================================================================
-
 TEST_F(TestGraphDescriptorOps, SetOperationsFailsUnfinalized)
 {
     const auto desc = getDescriptor();
 
-    // Create unfinalized operation
     const auto unfinalizedOp = createDescriptor<ConvolutionFwdOperationDescriptor>();
 
     std::array<HipdnnBackendDescriptor*, 1> ops = {unfinalizedOp.get()};
@@ -740,7 +706,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsFailsWrongType)
 {
     const auto desc = getDescriptor();
 
-    // Use a TensorDescriptor instead of an operation descriptor
     const auto tensorDesc = createFinalizedTensor(K_FPROP_TENSOR_X_UID);
 
     std::array<HipdnnBackendDescriptor*, 1> ops = {tensorDesc.get()};
@@ -798,10 +763,6 @@ TEST_F(TestGraphDescriptorOps, FinalizeFailsWithoutOperationsOrGraph)
     ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// Serialization Tests
-// =============================================================================
-
 TEST_F(TestGraphDescriptorOps, SerializedGraphVerifiable)
 {
     const auto conv = createDefaultConvOp();
@@ -818,11 +779,9 @@ TEST_F(TestGraphDescriptorOps, SerializedGraphVerifiable)
 
     const auto serialized = desc->getSerializedGraph();
 
-    // Verify FlatBuffer is valid
     flatbuffers::Verifier verifier(static_cast<const uint8_t*>(serialized.ptr), serialized.size);
     ASSERT_TRUE(verifier.VerifyBuffer<Graph>());
 
-    // Verify the verified buffer contains the expected graph structure
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_EQ(graphT->tensors.size(), 3);
     ASSERT_EQ(graphT->nodes.size(), 1);
@@ -854,13 +813,11 @@ TEST_F(TestGraphDescriptorOps, SerializedGraphUnpackable)
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(GetGraph(serialized.ptr), nullptr);
 
-    // Unpack should work and produce correct values
     const auto graphT = UnPackGraph(serialized.ptr);
     ASSERT_NE(graphT, nullptr);
     ASSERT_EQ(graphT->tensors.size(), 3);
     ASSERT_EQ(graphT->nodes.size(), 1);
 
-    // Verify unpacked tensor values match input
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -877,7 +834,6 @@ TEST_F(TestGraphDescriptorOps, SerializedGraphUnpackable)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify unpacked node values match input
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -903,7 +859,6 @@ TEST_F(TestGraphDescriptorOps, GetSerializedGraphMultipleCalls)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Call getSerializedGraph multiple times
     const auto serialized1 = desc->getSerializedGraph();
     const auto serialized2 = desc->getSerializedGraph();
 
@@ -920,7 +875,6 @@ TEST_F(TestGraphDescriptorOps, GetSerializedGraphMultipleCalls)
     ASSERT_EQ(graphT1->nodes.size(), 1);
     ASSERT_EQ(graphT2->nodes.size(), 1);
 
-    // Verify both unpacked graphs contain identical tensor data
     for(size_t i = 0; i < graphT1->tensors.size(); ++i)
     {
         EXPECT_EQ(graphT1->tensors[i]->uid, graphT2->tensors[i]->uid);
@@ -929,14 +883,9 @@ TEST_F(TestGraphDescriptorOps, GetSerializedGraphMultipleCalls)
         EXPECT_EQ(graphT1->tensors[i]->data_type, graphT2->tensors[i]->data_type);
     }
 
-    // Verify both unpacked graphs contain identical node data
     EXPECT_EQ(graphT1->nodes[0]->compute_data_type, graphT2->nodes[0]->compute_data_type);
     EXPECT_EQ(graphT1->nodes[0]->attributes.type, graphT2->nodes[0]->attributes.type);
 }
-
-// =============================================================================
-// Graph Structure Verification Tests
-// =============================================================================
 
 TEST_F(TestGraphDescriptorOps, GraphHasCorrectNodeCount)
 {
@@ -957,7 +906,6 @@ TEST_F(TestGraphDescriptorOps, GraphHasCorrectNodeCount)
 
     ASSERT_EQ(graphT->nodes.size(), 1);
 
-    // Verify node has ConvolutionFwdAttributes and correct tensor UID references
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -988,7 +936,6 @@ TEST_F(TestGraphDescriptorOps, GraphHasCorrectTensorCount)
 
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify each tensor's full field values (not just UIDs)
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -1005,10 +952,6 @@ TEST_F(TestGraphDescriptorOps, GraphHasCorrectTensorCount)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 }
-
-// =============================================================================
-// Equivalence Tests - Compare FlatBuffer path vs Descriptor path
-// =============================================================================
 
 struct ConvEquivalenceParams
 {
@@ -1041,7 +984,6 @@ class TestGraphDescriptorEquivalence : public TestGraphDescriptorOps,
                                        public ::testing::WithParamInterface<ConvEquivalenceParams>
 {
 public:
-    // Build a graph via FlatBuffer serialization (the "old" path)
     static flatbuffers::DetachedBuffer
         buildGraphViaFlatBuffer(const TensorAttributesT& xTensor,
                                 const TensorAttributesT& wTensor,
@@ -1051,13 +993,11 @@ public:
     {
         flatbuffers::FlatBufferBuilder builder;
 
-        // Build tensors
         std::vector<flatbuffers::Offset<TensorAttributes>> tensorOffsets;
         tensorOffsets.push_back(TensorAttributes::Pack(builder, &xTensor));
         tensorOffsets.push_back(TensorAttributes::Pack(builder, &wTensor));
         tensorOffsets.push_back(TensorAttributes::Pack(builder, &yTensor));
 
-        // Build node with conv attributes
         NodeT nodeT;
         nodeT.compute_data_type = computeDataType;
         nodeT.attributes.Set(ConvolutionFwdAttributesT(convAttrs));
@@ -1065,7 +1005,6 @@ public:
         std::vector<flatbuffers::Offset<Node>> nodeOffsets;
         nodeOffsets.push_back(Node::Pack(builder, &nodeT));
 
-        // Build graph
         const auto graphOffset = CreateGraphDirect(builder,
                                                    nullptr, // name
                                                    DataType::UNSET,
@@ -1077,7 +1016,6 @@ public:
         return builder.Release();
     }
 
-    // Build a graph via descriptors (the "new" path)
     std::unique_ptr<GraphT> buildGraphViaDescriptors(int64_t xUid,
                                                      int64_t wUid,
                                                      int64_t yUid,
@@ -1094,12 +1032,10 @@ public:
                                                      hipdnnDataType_t tensorDataType,
                                                      hipdnnDataType_t computeDataType)
     {
-        // Create tensor descriptors
         const auto xDesc = createFinalizedTensor(xUid, xDims, xStrides, tensorDataType);
         const auto wDesc = createFinalizedTensor(wUid, wDims, wStrides, tensorDataType);
         const auto yDesc = createFinalizedTensor(yUid, yDims, yStrides, tensorDataType);
 
-        // Create conv op descriptor
         const auto convWrapper = createDescriptor<ConvolutionFwdOperationDescriptor>();
         const auto convDesc = convWrapper->asDescriptor<ConvolutionFwdOperationDescriptor>();
 
@@ -1142,7 +1078,6 @@ public:
             HIPDNN_ATTR_CONVOLUTION_CONV_MODE, HIPDNN_TYPE_CONVOLUTION_MODE, 1, &convMode);
         convDesc->finalize();
 
-        // Build graph via GraphDescriptor
         const auto graphWrapper = createDescriptor<GraphDescriptor>();
         const auto graphDesc = graphWrapper->asDescriptor<GraphDescriptor>();
 
@@ -1165,7 +1100,6 @@ public:
 
     void verifyEquivalence(const ConvEquivalenceParams& p)
     {
-        // Build via FlatBuffer path
         const auto sdkTensorDt = hipdnn_backend::toSdkDataType(p.tensorDataType);
         const auto sdkComputeDt = hipdnn_backend::toSdkDataType(p.computeDataType);
 
@@ -1200,7 +1134,6 @@ public:
             = buildGraphViaFlatBuffer(xTensor, wTensor, yTensor, convAttrs, sdkComputeDt);
         const auto serializedGraphT = UnPackGraph(flatbufferBuffer.data());
 
-        // Build via descriptor path
         const auto descriptorGraphT = buildGraphViaDescriptors(p.xUid,
                                                                p.wUid,
                                                                p.yUid,
@@ -1217,7 +1150,6 @@ public:
                                                                p.tensorDataType,
                                                                p.computeDataType);
 
-        // Verify structural equivalence
         ASSERT_EQ(serializedGraphT->tensors.size(), descriptorGraphT->tensors.size());
         ASSERT_EQ(serializedGraphT->nodes.size(), descriptorGraphT->nodes.size());
 
@@ -1335,10 +1267,6 @@ INSTANTIATE_TEST_SUITE_P(ConvOps,
                                                                  HIPDNN_DATA_FLOAT}),
                          convEquivalenceParamName);
 
-// =============================================================================
-// Graph-Level Attribute Tests
-// =============================================================================
-
 TEST_F(TestGraphDescriptorOps, GraphLevelDataTypesPreserved)
 {
     const auto conv = createDefaultConvOp();
@@ -1352,7 +1280,6 @@ TEST_F(TestGraphDescriptorOps, GraphLevelDataTypesPreserved)
                        1,
                        static_cast<const void*>(ops.data()));
 
-    // Set graph-level data types before finalize
     auto computeDt = HIPDNN_DATA_HALF;
     desc->setAttribute(
         HIPDNN_ATTR_OPERATIONGRAPH_COMPUTE_DATA_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeDt);
@@ -1415,7 +1342,6 @@ TEST_F(TestGraphDescriptorOps, GraphLevelDataTypesDefaultToUnset)
                        1,
                        static_cast<const void*>(ops.data()));
 
-    // Finalize without setting any graph-level data types
     desc->finalize();
 
     const auto serialized = desc->getSerializedGraph();
@@ -1438,7 +1364,6 @@ TEST_F(TestGraphDescriptorOps, SharedTensorDifferentPositions)
                             1,
                             static_cast<const void*>(&handle));
 
-    // Create tensors (Y tensor shared between ops)
     const auto xDesc1 = createFinalizedTensor(K_FPROP_TENSOR_X_UID);
     const auto wDesc1 = createFinalizedTensor(
         K_FPROP_TENSOR_W_UID, toVec(K_FPROP_TENSOR_W_DIMS), toVec(K_FPROP_TENSOR_W_STRIDES));
@@ -1471,7 +1396,6 @@ TEST_F(TestGraphDescriptorOps, SharedTensorDifferentPositions)
     ASSERT_EQ(graphT->tensors.size(), 5);
     ASSERT_EQ(graphT->nodes.size(), 2);
 
-    // Verify each tensor's fields
     verifyTensor(findTensorByUid(*graphT, K_FPROP_TENSOR_X_UID),
                  K_FPROP_TENSOR_X_UID,
                  toVec(K_FPROP_TENSOR_X_DIMS),
@@ -1498,7 +1422,6 @@ TEST_F(TestGraphDescriptorOps, SharedTensorDifferentPositions)
                  toVec(K_FPROP_TENSOR_Y_STRIDES),
                  DataType::FLOAT);
 
-    // Verify first node: x=1, w=2, y=3 (shared tensor used as Y here)
     verifyConvFwdNode(*graphT->nodes[0],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_X_UID,
@@ -1509,7 +1432,6 @@ TEST_F(TestGraphDescriptorOps, SharedTensorDifferentPositions)
                       toVec(K_FPROP_CONV_STRIDE),
                       toVec(K_FPROP_CONV_DILATION));
 
-    // Verify second node: x=3, w=4, y=5 (shared tensor reused as X here)
     verifyConvFwdNode(*graphT->nodes[1],
                       DataType::FLOAT,
                       K_FPROP_TENSOR_Y_UID,
@@ -1523,7 +1445,6 @@ TEST_F(TestGraphDescriptorOps, SharedTensorDifferentPositions)
 
 TEST_F(TestGraphDescriptorOps, FinalizeFailsDuplicateTensorUidDifferentDescriptors)
 {
-    // Create two distinct tensor descriptors with the same UID
     const auto xDesc1 = createFinalizedTensor(K_FPROP_TENSOR_X_UID);
     const auto xDesc2 = createFinalizedTensor(K_FPROP_TENSOR_X_UID);
     const auto wDesc = createFinalizedTensor(
@@ -1538,7 +1459,6 @@ TEST_F(TestGraphDescriptorOps, FinalizeFailsDuplicateTensorUidDifferentDescripto
         K_FPROP_TENSOR_X2_UID, toVec(K_FPROP_TENSOR_X2_DIMS), toVec(K_FPROP_TENSOR_X2_STRIDES));
     const auto wDesc2 = createFinalizedTensor(
         K_FPROP_TENSOR_W2_UID, toVec(K_FPROP_TENSOR_W2_DIMS), toVec(K_FPROP_TENSOR_W2_STRIDES));
-    // Use xDesc2 (same UID as xDesc1, different descriptor object) as Y
     const auto op2 = createFinalizedConvOp(xDesc2a.get(), wDesc2.get(), xDesc2.get());
 
     const auto desc = getDescriptor();
@@ -1558,14 +1478,12 @@ TEST_F(TestGraphDescriptorOps, SetOperationsRejectsNonOperationDescriptor)
     const auto graphWrapper = createDescriptor<GraphDescriptor>();
     const auto graphDesc = graphWrapper->asDescriptor<GraphDescriptor>();
 
-    // Set handle first
     auto handle = reinterpret_cast<hipdnnHandle_t>(&_mockHandle);
     graphDesc->setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_HANDLE,
                             HIPDNN_TYPE_HANDLE,
                             1,
                             static_cast<const void*>(&handle));
 
-    // Create a tensor descriptor (does NOT implement IGraphOperation)
     const auto tensorWrapper = createFinalizedTensor(99);
     HipdnnBackendDescriptor* tensorDescPtr = tensorWrapper.get();
 
@@ -1576,10 +1494,6 @@ TEST_F(TestGraphDescriptorOps, SetOperationsRejectsNonOperationDescriptor)
                                                        static_cast<const void*>(&tensorDescPtr)),
                                HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Tests
-// =============================================================================
 
 TEST_F(TestGraphDescriptorOps, GetAttributeReturnsOperationCount)
 {
@@ -1655,7 +1569,6 @@ TEST_F(TestGraphDescriptorOps, GetAttributeReturnsOperations)
     EXPECT_EQ(elementCount, 1);
     ASSERT_NE(returnedOps[0], nullptr);
 
-    // Verify the returned operation is a conv forward operation
     int64_t opTypeCount = 0;
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     ASSERT_NO_THROW(returnedOps[0]->getAttribute(
@@ -1832,7 +1745,6 @@ TEST_F(TestGraphDescriptorOps, OperationsPreservedAfterFinalize)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Verify operations are still accessible after finalize + buildGraphFromOperations
     int64_t elementCount = 0;
     std::array<HipdnnBackendDescriptor*, 1> returnedOps = {nullptr};
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
@@ -1843,7 +1755,6 @@ TEST_F(TestGraphDescriptorOps, OperationsPreservedAfterFinalize)
     EXPECT_EQ(elementCount, 1);
     ASSERT_NE(returnedOps[0], nullptr);
 
-    // Verify the returned operation is a conv forward operation
     int64_t opTypeCount = 0;
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     ASSERT_NO_THROW(returnedOps[0]->getAttribute(
@@ -1856,7 +1767,6 @@ TEST_F(TestGraphDescriptorOps, OperationsPreservedAfterFinalize)
 
 TEST_F(TestGraphDescriptorOps, GetAttributeWrongTypeForDataType)
 {
-    // Build a graph with conv op, set compute data type to HALF, finalize
     const auto conv = createDefaultConvOp(HIPDNN_DATA_HALF);
 
     const auto desc = getDescriptor();
@@ -1874,7 +1784,6 @@ TEST_F(TestGraphDescriptorOps, GetAttributeWrongTypeForDataType)
 
     desc->finalize();
 
-    // Call getAttribute with HIPDNN_ATTR_OPERATIONGRAPH_COMPUTE_DATA_TYPE_EXT
     // but pass HIPDNN_TYPE_INT64 instead of HIPDNN_TYPE_DATA_TYPE
     int64_t elementCount = 0;
     int64_t wrongTypeBuffer = 0;
@@ -1888,7 +1797,6 @@ TEST_F(TestGraphDescriptorOps, GetAttributeWrongTypeForDataType)
 
 TEST_F(TestGraphDescriptorOps, GetAttributeWrongTypeForPreferredEngineId)
 {
-    // Build a graph with conv op, set preferred engine id, finalize
     const auto conv = createDefaultConvOp();
 
     const auto desc = getDescriptor();
@@ -1906,7 +1814,6 @@ TEST_F(TestGraphDescriptorOps, GetAttributeWrongTypeForPreferredEngineId)
 
     desc->finalize();
 
-    // Call getAttribute with HIPDNN_ATTR_OPERATIONGRAPH_PREFERRED_ENGINE_ID_EXT
     // but pass HIPDNN_TYPE_DATA_TYPE instead of HIPDNN_TYPE_INT64
     int64_t elementCount = 0;
     hipdnnDataType_t wrongTypeBuffer = HIPDNN_DATA_FLOAT;
@@ -1982,7 +1889,6 @@ TEST_F(TestGraphDescriptorOps, GetAttributeNameCountWhenUnset)
 
 TEST_F(TestGraphDescriptorOps, AppendOpsAfterSerialization)
 {
-    // Set a single op, build the serialized buffer, then append more ops
     const auto conv1 = createDefaultConvOp();
 
     const auto desc = getDescriptor();
@@ -1994,7 +1900,6 @@ TEST_F(TestGraphDescriptorOps, AppendOpsAfterSerialization)
                                        1,
                                        static_cast<const void*>(ops1.data())));
 
-    // Build the serialized buffer explicitly
     desc->buildSerializedGraph();
     const auto serialized1 = desc->getSerializedGraph();
     ASSERT_NE(serialized1.ptr, nullptr);
@@ -2015,16 +1920,13 @@ TEST_F(TestGraphDescriptorOps, AppendOpsAfterSerialization)
                                        1,
                                        static_cast<const void*>(ops2.data())));
 
-    // Verify cache was invalidated by the append
     ASSERT_THROW_HIPDNN_STATUS(desc->getSerializedGraph(), HIPDNN_STATUS_BAD_PARAM);
 
-    // Verify operations count is 2
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
         HIPDNN_ATTR_OPERATIONGRAPH_OPS, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, &elementCount, nullptr));
     EXPECT_EQ(elementCount, 2);
 
-    // Verify re-serialization reflects both operations
     desc->buildSerializedGraph();
     const auto serialized2 = desc->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized2.ptr);
@@ -2053,7 +1955,6 @@ TEST_F(TestGraphDescriptorOps, GetAttributeWrongTypeForName)
 
     desc->finalize();
 
-    // Call getAttribute with HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT
     // but pass HIPDNN_TYPE_INT64 instead of HIPDNN_TYPE_CHAR
     int64_t elementCount = 0;
     int64_t wrongTypeBuffer = 0;

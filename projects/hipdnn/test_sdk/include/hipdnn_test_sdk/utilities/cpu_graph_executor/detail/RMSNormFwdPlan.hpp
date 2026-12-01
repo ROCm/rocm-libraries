@@ -154,7 +154,6 @@ public:
         CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
         CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleDataTypeEnum);
 
-        // bias is optional
         if(nodeAttributes->bias_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->bias_tensor_uid().value());
@@ -162,7 +161,6 @@ public:
                 tensorMap, nodeAttributes->bias_tensor_uid().value(), ScaleDataTypeEnum);
         }
 
-        // inv_rms is optional
         if(nodeAttributes->inv_rms_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_rms_tensor_uid().value());

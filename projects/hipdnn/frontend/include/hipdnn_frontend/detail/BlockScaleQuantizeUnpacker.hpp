@@ -20,7 +20,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::BlockScaleQuantizeAttributes& attributes)
 {
-    // Unpack X (input) tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_XDESC,
@@ -29,7 +28,6 @@ namespace hipdnn_frontend::detail
                                                "block_scale_quantize X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack Y (output) tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_YDESC,
@@ -38,7 +36,6 @@ namespace hipdnn_frontend::detail
                                                "block_scale_quantize Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack Scale tensor
     std::shared_ptr<graph::TensorAttributes> scaleTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -48,7 +45,6 @@ namespace hipdnn_frontend::detail
                                 "block_scale_quantize Scale tensor"));
     attributes.set_scale(scaleTensor);
 
-    // Unpack block_size (INT32)
     int32_t blockSize = 0;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrScalar(opDesc,
@@ -58,7 +54,6 @@ namespace hipdnn_frontend::detail
                                 "block_scale_quantize block_size"));
     attributes.set_block_size(blockSize);
 
-    // Unpack optional axis (INT64)
     std::optional<int64_t> axis;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrOptionalScalar(opDesc,
@@ -71,7 +66,6 @@ namespace hipdnn_frontend::detail
         attributes.set_axis(axis.value());
     }
 
-    // Unpack transpose (BOOLEAN)
     bool transpose = false;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrScalar(opDesc,
@@ -81,7 +75,6 @@ namespace hipdnn_frontend::detail
                                 "block_scale_quantize transpose"));
     attributes.set_transpose(transpose);
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(opDesc,
                                            HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_MATH_PREC,
                                            "block_scale_quantize compute data type");
@@ -91,7 +84,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

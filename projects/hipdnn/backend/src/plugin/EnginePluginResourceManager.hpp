@@ -19,17 +19,14 @@
 
 #include "hipdnn_backend.h"
 
-// Forward declarations
 namespace hipdnn_backend::plugin
 {
 class EnginePlugin;
 class EnginePluginManager;
 } // namespace hipdnn_backend::plugin
 
-// Include base template (manager types will be complete when base methods are used in .cpp)
 #include "PluginResourceManagerBase.hpp"
 
-// Include complete manager type for template instantiation
 #include "EnginePluginManager.hpp"
 
 namespace hipdnn_flatbuffers_sdk::data_objects
@@ -63,13 +60,11 @@ class EnginePluginResourceManager : public PluginResourceManagerBase<EnginePlugi
                                                                      EnginePluginManager,
                                                                      EnginePlugin>
 {
-    // Allow base class to access private static accessors
     friend class PluginResourceManagerBase<EnginePluginResourceManager,
                                            EnginePluginManager,
                                            EnginePlugin>;
 
 private:
-    // Static accessors for CRTP base class
     static std::mutex& getMutex();
     static PluginLoadingConfig& getConfig();
     static std::weak_ptr<EnginePluginManager>& getWeakPtr();
@@ -93,11 +88,9 @@ public:
     EnginePluginResourceManager(std::shared_ptr<EnginePluginManager> pm);
     ~EnginePluginResourceManager() override;
 
-    // Prevent copying
     EnginePluginResourceManager(const EnginePluginResourceManager&) = delete;
     EnginePluginResourceManager& operator=(const EnginePluginResourceManager&) = delete;
 
-    // Allow moving
     EnginePluginResourceManager(EnginePluginResourceManager&& other) noexcept;
     EnginePluginResourceManager& operator=(EnginePluginResourceManager&& other) noexcept;
 
@@ -193,7 +186,6 @@ public:
     ///         the ID.
     [[nodiscard]] virtual std::optional<std::string> findEngineNameById(int64_t engineId) const;
 
-    // Inherited from base: getLoadedPluginFiles()
     using PluginResourceManagerBase::getLoadedPluginFiles;
 
     virtual std::string toString() const;
@@ -215,8 +207,6 @@ public:
                             bool evaluate = true) const;
 
 protected:
-    // Note: _pm member is inherited from PluginResourceManagerBase
-
 private:
     // MT-unsafe instance methods
     // virtual for gMock testing
@@ -274,7 +264,6 @@ private:
     friend class EngineExecutionContextWrapper;
 };
 
-// A class to manage engine details lifecycle
 class EngineDetailsWrapper
 {
 public:
@@ -283,11 +272,9 @@ public:
                          const GraphDescriptor* graphDesc);
     ~EngineDetailsWrapper();
 
-    // Prevent copying
     EngineDetailsWrapper(const EngineDetailsWrapper&) = delete;
     EngineDetailsWrapper& operator=(const EngineDetailsWrapper&) = delete;
 
-    // Allow moving
     EngineDetailsWrapper(EngineDetailsWrapper&& other) noexcept;
     EngineDetailsWrapper& operator=(EngineDetailsWrapper&& other) noexcept;
 
@@ -299,7 +286,6 @@ private:
     hipdnnPluginConstData_t _engineDetailsData{nullptr, 0};
 };
 
-// A class to manage engine execution context lifecycle
 class EngineExecutionContextWrapper
 {
 public:
@@ -312,11 +298,9 @@ public:
                                   const hipdnnPluginConstData_t* serializedContext);
     ~EngineExecutionContextWrapper();
 
-    // Prevent copying
     EngineExecutionContextWrapper(const EngineExecutionContextWrapper&) = delete;
     EngineExecutionContextWrapper& operator=(const EngineExecutionContextWrapper&) = delete;
 
-    // Allow moving
     EngineExecutionContextWrapper(EngineExecutionContextWrapper&& other) noexcept;
     EngineExecutionContextWrapper& operator=(EngineExecutionContextWrapper&& other) noexcept;
 

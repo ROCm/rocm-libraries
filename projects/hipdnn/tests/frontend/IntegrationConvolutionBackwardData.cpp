@@ -65,7 +65,6 @@ struct IntegrationTestCase
     }
 };
 
-// Test class for frontend integration tests.
 // This class runs end-to-end tests to ensure the frontend API works as expected.
 // Notes:
 //        - We are using fake test plugins to simulate different scenarios.
@@ -85,7 +84,6 @@ protected:
             , wTensor(Tensor<Input_type>(filterDims))
             , dxTensor(Tensor<Input_type>(inputDims))
         {
-            // Initialize with simple constant values
             dyTensor.fillWithValue(static_cast<Input_type>(1.0f));
             wTensor.fillWithValue(static_cast<Input_type>(1.0f));
             dxTensor.fillWithValue(static_cast<Input_type>(0.0f));
@@ -122,7 +120,6 @@ protected:
 
     static hipdnnHandle_t setupEnvironmentWithPlugin(const std::string& pluginPath)
     {
-        // Load specific plugin
         const std::array<const char*, 1> paths = {pluginPath.c_str()};
         EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(
                       paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
@@ -177,7 +174,6 @@ protected:
         convAttrs.set_dilation(dilation);
         convAttrs.set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
 
-        // Create the convolution backward data operation
         tensors.dx = graph->conv_dgrad(tensors.dy, tensors.w, convAttrs);
 
         if(useManualUids)
@@ -249,7 +245,6 @@ protected:
     {
         const auto& testCase = GetParam();
 
-        // Setup environment with specified plugin
         _handle = setupEnvironmentWithPlugin(testCase.pluginPath);
 
         const std::vector<int64_t> inputDims = {2, 3, 14, 14}; // DX dimensions
@@ -266,7 +261,6 @@ protected:
 
         SimpleConvolution2DTensorBundle<float> tensorBundle(inputDims, filterDims, outputDims);
 
-        // Create graph and tensors with the convolution parameters
         auto [graph, tensors] = createConvolutionBackwardDataGraphWithUids(testCase.graphName,
                                                                            tensorBundle,
                                                                            prePadding,

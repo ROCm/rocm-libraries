@@ -16,24 +16,21 @@ NB_MODULE(hipdnn_frontend_python, m) // NOLINT(modernize-avoid-c-arrays)
 {
     m.doc() = "Python bindings for the hipDNN frontend library";
 
-    // Initialize bindings from other files
-    typesBindings(m); // Types and enums first
-    autotuneBindings(m); // Autotune and knob types (Graph defaults reference them)
-    handleBindings(m); // Handle management
-    memoryBindings(m); // Memory management
-    hipBindings(m); // Direct HIP runtime wrappers used by benchmarking
-    tensorBindings(m); // Then tensor attributes
-    attributesBindings(m); // Then node attributes
-    graphBindings(m); // Finally graph which uses all of the above
+    typesBindings(m);
+    autotuneBindings(m); // Graph defaults reference autotune/knob types
+    handleBindings(m);
+    memoryBindings(m);
+    hipBindings(m);
+    tensorBindings(m);
+    attributesBindings(m);
+    graphBindings(m);
     hipdnn_python::compatBindings(m); // GraphNotSupportedError, raised only by pygraph
-    pygraphBindings(m); // cuDNN-semantics graph class, derived from Graph
+    pygraphBindings(m); // Derived from Graph
 
-    // Module-level function to set engine plugin paths
     m.def(
         "set_engine_plugin_paths",
         [](const std::vector<std::string>& paths,
            hipdnnPluginLoadingMode_ext_t mode = HIPDNN_DEFAULT_PLUGIN_LOADING_MODE) {
-            // Convert vector<string> to const char* const*
             std::vector<const char*> cPaths;
             cPaths.reserve(paths.size());
             for(const auto& path : paths)

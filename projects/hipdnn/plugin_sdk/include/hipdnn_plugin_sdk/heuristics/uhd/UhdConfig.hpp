@@ -41,7 +41,6 @@ struct UhdConfig
     bool scoreCalibrated = false; // cross-engine comparable?
     std::string scoreTransform; // e.g., "log1p", "identity"
 
-    // Adapter configuration
     std::string adapterType = "static_order"; // "static_order", "tree_data", "linear_data", etc.
     std::string modelArtifactPath; // for tree_data/table/linear_data/mlp_data/onnx/custom_library
     std::string authoredArtifactPath; // the `artifact`/`library` value as written

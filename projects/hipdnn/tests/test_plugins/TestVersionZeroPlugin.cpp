@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Fake plugin that reports a parseable but too-low API version string.
-
 #include "TestPluginCommon.hpp"
 #include "TestPluginEngineIdMap.hpp"
 
@@ -43,11 +41,9 @@ public:
     }
 };
 
-// Initialize plugin instance on load
 __attribute__((constructor)) static void initializePlugin()
 {
     TestPluginBase::setInstance(std::make_unique<VersionZeroPlugin>());
 }
 
-// Register only the standard plugin API functions.
 REGISTER_TEST_PLUGIN_API()

@@ -30,13 +30,11 @@ public:
                       int64_t elementCount,
                       const void* arrayOfElements) override;
 
-    // Direct access to the underlying T struct for OperationGraphBuilder
     const hipdnn_flatbuffers_sdk::data_objects::BatchnormBackwardAttributesT& getData() const
     {
         return _data;
     }
 
-    // Access to tensor descriptor references for graph building
     std::shared_ptr<TensorDescriptor> getDyDesc() const
     {
         return _dyDesc;
@@ -70,13 +68,11 @@ public:
         return _invVarianceDesc;
     }
 
-    // Get compute data type for the operation (used when building graph nodes)
     hipdnn_flatbuffers_sdk::data_objects::DataType getComputeDataType() const
     {
         return _computeDataType;
     }
 
-    // IGraphOperation interface
     std::vector<std::shared_ptr<TensorDescriptor>> getTensorDescriptors() const override;
     std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::NodeT> buildNode() const override;
 
@@ -94,7 +90,6 @@ public:
 private:
     hipdnn_flatbuffers_sdk::data_objects::BatchnormBackwardAttributesT _data;
 
-    // Store tensor descriptor references for validation and graph building
     std::shared_ptr<TensorDescriptor> _dyDesc;
     std::shared_ptr<TensorDescriptor> _xDesc;
     std::shared_ptr<TensorDescriptor> _scaleDesc;
@@ -104,10 +99,8 @@ private:
     std::shared_ptr<TensorDescriptor> _meanDesc;
     std::shared_ptr<TensorDescriptor> _invVarianceDesc;
 
-    // Tensor array: peer_stats
     std::vector<std::shared_ptr<TensorDescriptor>> _peerStatsDescs;
 
-    // Compute data type for this operation (stored at node level in graph)
     hipdnn_flatbuffers_sdk::data_objects::DataType _computeDataType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET;
 

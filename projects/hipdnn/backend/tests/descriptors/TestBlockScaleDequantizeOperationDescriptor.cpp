@@ -107,10 +107,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -125,10 +121,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, FinalizeWithRequiredAttribut
     ASSERT_NO_THROW(getDescriptor()->finalize());
     ASSERT_TRUE(getDescriptor()->isFinalized());
 }
-
-// =============================================================================
-// Parameterized Finalize-Fails-Without Tests
-// =============================================================================
 
 class TestBlockScaleDequantizeOperationDescriptorFinalizeFailsWithout
     : public TestBlockScaleDequantizeOperationDescriptor,
@@ -149,10 +141,6 @@ INSTANTIATE_TEST_SUITE_P(RequiredAttributes,
                                            HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_YDESC,
                                            HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE,
                                            HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_MATH_PREC));
-
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetTensorDescriptorX)
 {
@@ -232,10 +220,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetTensorFailsNullPointer)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetBlockSize)
 {
     const auto desc = getDescriptor();
@@ -246,7 +230,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetBlockSize)
                                        1,
                                        blockSize.data()));
 
-    // Verify round-trip via getAttribute after finalize
     setAllAttributesExcept({HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE});
     desc->finalize();
 
@@ -313,10 +296,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetBlockSizeParamsWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -339,10 +318,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, SetAttributeUnsupported)
         desc->setAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors (parameterized)
-// =============================================================================
 
 struct TensorAttrCase
 {
@@ -409,10 +384,6 @@ INSTANTIATE_TEST_SUITE_P(
             HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_YDESC, "Y", K_BSD_TENSOR_Y_UID}),
     [](const ::testing::TestParamInfo<TensorAttrCase>& info) { return info.param.name; });
 
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeBlockSize)
 {
     makeFinalized();
@@ -432,11 +403,10 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeBlockSize)
 
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeIsNegativeScaleDefaultFalse)
 {
-    // is_negative_scale is optional; when not set its default value (false) should round-trip
     makeFinalized();
     const auto desc = getDescriptor();
 
-    bool isNegativeScale = true; // initialise to wrong value to confirm it is overwritten
+    bool isNegativeScale = true;
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_NEG_SCALE,
                                        HIPDNN_TYPE_BOOLEAN,
@@ -541,7 +511,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeBlockSizeQueryTh
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Query: get the element count
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE,
                                        HIPDNN_TYPE_INT32,
@@ -550,7 +519,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeBlockSizeQueryTh
                                        nullptr));
     ASSERT_EQ(elementCount, 1);
 
-    // Retrieve: use the queried count to allocate and fetch
     std::vector<int32_t> blockSize(static_cast<size_t>(elementCount));
     int64_t retrievedCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE,
@@ -561,10 +529,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeBlockSizeQueryTh
     ASSERT_EQ(retrievedCount, 1);
     EXPECT_EQ(blockSize, (std::vector<int32_t>{K_BSD_BLOCK_SIZE}));
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -620,10 +584,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetAttributeTensorQueryFails
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
@@ -638,10 +598,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, FinalizePreservesTensorRefer
     ASSERT_EQ(desc->getYDesc()->getData().uid, K_BSD_TENSOR_Y_UID);
 }
 
-// =============================================================================
-// ToString Test
-// =============================================================================
-
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, ToStringContainsExpectedInfo)
 {
     setAllAttributesExcept();
@@ -655,10 +611,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, ToStringContainsExpectedInfo
     ASSERT_NE(str.find("is_negative_scale=0"), std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, BuildNodeProducesCorrectNodeT)
 {
@@ -722,7 +674,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, GetTensorDescriptorsOrderIsX
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 3);
-    // Verify ordering: [X, SCALE, Y] matches UIDs [50, 51, 52]
     EXPECT_EQ(tensors[0], desc->getXDesc());
     EXPECT_EQ(tensors[1], desc->getScaleDesc());
     EXPECT_EQ(tensors[2], desc->getYDesc());
@@ -745,7 +696,6 @@ TEST_F(TestBlockScaleDequantizeOperationDescriptor, TryAsInterfaceReturnsValidGr
 
 TEST_F(TestBlockScaleDequantizeOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _xDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }

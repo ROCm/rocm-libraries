@@ -20,8 +20,6 @@
 // NOLINTBEGIN(readability-identifier-naming)
 extern "C" {
 
-// ========== Module Metadata (Partial) ==========
-
 hipdnnPluginStatus_t hipdnnPluginGetApiVersion(const char** version)
 {
     if(version == nullptr)
@@ -66,8 +64,6 @@ void hipdnnPluginGetLastErrorString(const char** error_str)
     }
 }
 
-// ========== Handle Lifecycle (Partial) ==========
-
 hipdnnPluginStatus_t hipdnnHeuristicHandleCreate(hipdnnHeuristicHandle_t* out_handle)
 {
     if(out_handle == nullptr)
@@ -94,8 +90,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Policy Descriptor Lifecycle (Partial) ==========
-
 hipdnnPluginStatus_t
     hipdnnHeuristicPolicyDescriptorCreate(hipdnnHeuristicHandle_t handle,
                                           int64_t policy_id,
@@ -119,8 +113,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Policy Inputs (Partial) ==========
-
 hipdnnPluginStatus_t hipdnnHeuristicPolicySetEngineIds(hipdnnHeuristicPolicyDescriptor_t descriptor,
                                                        const int64_t* engine_ids,
                                                        size_t engine_id_count)
@@ -139,11 +131,6 @@ hipdnnPluginStatus_t
     (void)serialized_graph;
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
-
-// ========== MISSING REQUIRED SYMBOLS ==========
-// hipdnnPluginGetName - NOT IMPLEMENTED
-// hipdnnHeuristicPolicyFinalize - NOT IMPLEMENTED
-// hipdnnHeuristicPolicyGetSortedEngineIds - NOT IMPLEMENTED
 
 } // extern "C"
 // NOLINTEND(readability-identifier-naming)

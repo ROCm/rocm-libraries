@@ -108,7 +108,6 @@ TEST(TestError, CudnnCompatCodesConstructAndCompare)
 
 TEST(TestError, ToStringReturnsUnknownForInvalidCode)
 {
-    // Cast an out-of-range value to ErrorCode to verify the default case
     const auto invalidCode = static_cast<hipdnn_frontend::ErrorCode>(999);
     EXPECT_EQ(hipdnn_frontend::to_string(invalidCode), "UNKNOWN_ERROR");
 }

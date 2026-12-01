@@ -56,8 +56,6 @@ TEST(TestTensorAttributesWrapper, EnsureTheTensorAttributesIsWrappedCorrectly)
 
 namespace
 {
-// Builds a TensorAttributes flatbuffer across the (runtime flag) x (value present)
-// matrix and returns the finished builder so the buffer stays alive for the caller.
 flatbuffers::FlatBufferBuilder buildTensorAttributes(bool withValue, bool isRuntimePassByValue)
 {
     const int64_t uid = 42;
@@ -90,7 +88,6 @@ flatbuffers::FlatBufferBuilder buildTensorAttributes(bool withValue, bool isRunt
 }
 } // namespace
 
-// Quadrant 1: flag=false, value=NONE -> ordinary tensor (not by value).
 TEST(TestTensorAttributesWrapper, OrdinaryTensorIsNotByValue)
 {
     const flatbuffers::FlatBufferBuilder builder = buildTensorAttributes(false, false);
@@ -102,7 +99,6 @@ TEST(TestTensorAttributesWrapper, OrdinaryTensorIsNotByValue)
     EXPECT_FALSE(wrapper.hasCompileTimeConstant());
 }
 
-// Quadrant 2: flag=false, value present -> compile-time constant.
 TEST(TestTensorAttributesWrapper, CompileTimeConstantIsByValueWithConstant)
 {
     const flatbuffers::FlatBufferBuilder builder = buildTensorAttributes(true, false);
@@ -114,7 +110,6 @@ TEST(TestTensorAttributesWrapper, CompileTimeConstantIsByValueWithConstant)
     EXPECT_TRUE(wrapper.hasCompileTimeConstant());
 }
 
-// Quadrant 3: flag=true, value=NONE -> runtime user-supplied.
 TEST(TestTensorAttributesWrapper, RuntimeUserSuppliedIsByValueNoConstant)
 {
     const flatbuffers::FlatBufferBuilder builder = buildTensorAttributes(false, true);
@@ -141,15 +136,11 @@ TEST(TestTensorAttributesWrapper, PureRuntimeIsByValueDivergesFromCApiValuePrese
     const auto* shallow = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
     const TensorAttributesWrapper wrapper(shallow);
 
-    // Wrapper umbrella: this IS a by-value tensor.
     EXPECT_TRUE(wrapper.isByValue());
-    // C-API 1307 basis: value-presence only -> false (no baked value).
     EXPECT_EQ(wrapper.valueType(), TensorValue::NONE);
-    // The runtime bit (C-API 1308 basis) is what is actually stored.
     EXPECT_TRUE(wrapper.isRuntimePassByValue());
 }
 
-// Quadrant 4: flag=true, value present -> runtime with default.
 TEST(TestTensorAttributesWrapper, RuntimeWithDefaultIsByValueNoConstant)
 {
     const flatbuffers::FlatBufferBuilder builder = buildTensorAttributes(true, true);

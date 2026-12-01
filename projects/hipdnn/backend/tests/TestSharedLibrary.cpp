@@ -109,11 +109,9 @@ TEST(TestSharedLibrary, CallFunction)
 {
     const plugin::SharedLibrary library(LIBRARY_PATH);
 
-    // Get the function pointer
     using FuncType = hipdnnPluginStatus_t (*)(const char**);
     auto funcGetName = library.getSymbol<FuncType>(SYMBOL_NAME);
 
-    // Call the function to get the plugin name
     const char* name = nullptr;
     const auto status = funcGetName(&name);
     ASSERT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
@@ -148,10 +146,6 @@ TEST_P(TestSharedLibraryPaths, LoadWithValidPathFormats)
 
 INSTANTIATE_TEST_SUITE_P(PathVariations,
                          TestSharedLibraryPaths,
-                         ::testing::Values(
-                             // Path without extension
-                             std::string(LIBRARY_PATH.string()),
-                             // Path with full filename
-                             std::string(FULL_LIBRARY_PATH.string()),
-                             // Absolute path
-                             std::filesystem::absolute(FULL_LIBRARY_PATH).string()));
+                         ::testing::Values(std::string(LIBRARY_PATH.string()),
+                                           std::string(FULL_LIBRARY_PATH.string()),
+                                           std::filesystem::absolute(FULL_LIBRARY_PATH).string()));

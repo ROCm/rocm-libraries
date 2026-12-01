@@ -154,7 +154,6 @@ public:
         }
     }
 
-    // Get host pointer (migrates if needed)
     T* hostData() override
     {
         ensureHostValid();
@@ -167,7 +166,6 @@ public:
         return static_cast<T*>(_hostPtr);
     }
 
-    // Get host pointer (migrates if needed)
     const T* hostData() const override
     {
         ensureConstHostValid();
@@ -192,7 +190,6 @@ public:
         return static_cast<T*>(_devicePtr);
     }
 
-    // Mark memory as modified on host
     void markHostModified() override
     {
         _hostValid = true;
@@ -200,7 +197,6 @@ public:
         _currentLocation = MemoryLocation::HOST;
     }
 
-    // Mark memory as modified on device
     void markDeviceModified() override
     {
         _deviceValid = true;

@@ -29,10 +29,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// ReductionOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestReductionOperationFromNode : public ::testing::Test
 {
 protected:
@@ -89,12 +85,9 @@ TEST_F(TestReductionOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -103,7 +96,6 @@ TEST_F(TestReductionOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<ReductionOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().in_tensor_uid, K_REDUCTION_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().out_tensor_uid, K_REDUCTION_TENSOR_Y_UID);
     EXPECT_EQ(desc->getData().mode, ReductionMode::ADD);
@@ -252,21 +244,18 @@ TEST_F(TestReductionOperationFromNode, GetAttributeWorksAfterFromNode)
     const auto node = createStandardNode();
     const auto desc = ReductionOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_REDUCTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &dtCount, &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify mode
     hipdnnReduceTensorOp_t mode = {};
     int64_t modeCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_REDUCTION_OPERATOR, HIPDNN_TYPE_REDUCTION_OPERATOR_TYPE, 1, &modeCount, &mode);
     ASSERT_EQ(mode, HIPDNN_REDUCE_TENSOR_ADD);
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_REDUCTION_XDESC,
@@ -279,7 +268,6 @@ TEST_F(TestReductionOperationFromNode, GetAttributeWorksAfterFromNode)
     verifyTensorDescriptor(
         xScoped.get(), K_REDUCTION_TENSOR_X_UID, HIPDNN_DATA_FLOAT, {2, 3, 4, 4}, {48, 16, 4, 1});
 
-    // Verify y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_REDUCTION_YDESC,
@@ -292,7 +280,6 @@ TEST_F(TestReductionOperationFromNode, GetAttributeWorksAfterFromNode)
     verifyTensorDescriptor(
         yScoped.get(), K_REDUCTION_TENSOR_Y_UID, HIPDNN_DATA_FLOAT, {2, 3, 1, 1}, {3, 1, 1, 1});
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(

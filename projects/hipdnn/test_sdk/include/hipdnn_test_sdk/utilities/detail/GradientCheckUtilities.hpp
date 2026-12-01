@@ -132,17 +132,14 @@ void numericalGradient(hipdnn_data_sdk::utilities::TensorBase<T>& perturbInput,
         const auto indices = flatToNdIndex(i, perturbInput.dims());
         const auto orig = safeConvert<double>(perturbInput.getHostValue(indices));
 
-        // L+
         perturbInput.setHostValue(safeConvert<T>(orig + eps), indices);
         perturbInput.memory().markHostModified();
         const double lPlus = computeForwardLoss();
 
-        // L-
         perturbInput.setHostValue(safeConvert<T>(orig - eps), indices);
         perturbInput.memory().markHostModified();
         const double lMinus = computeForwardLoss();
 
-        // Restore
         perturbInput.setHostValue(safeConvert<T>(orig), indices);
         perturbInput.memory().markHostModified();
 

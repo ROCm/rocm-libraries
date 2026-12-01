@@ -16,10 +16,6 @@ namespace hipdnn_test_sdk::utilities::pointwise
 // Defined here because M_PI is not portable across compilers.
 inline constexpr double PI = 3.14159265358979323846;
 
-// Unary operations with explicit ComputeType and OutputType
-// ComputeType: The type used for intermediate calculations
-// OutputType: The type returned from the operation
-
 template <typename ComputeType = float, typename OutputType = ComputeType>
 struct ReluForward
 {
@@ -127,7 +123,6 @@ struct GeluForward
         using hipdnn_data_sdk::types::erf;
         using hipdnn_data_sdk::types::sqrt;
         const auto xCompute = static_cast<ComputeType>(x);
-        // GELU(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
         static const ComputeType s_kSqrt2 = sqrt(static_cast<ComputeType>(2));
         const auto result = static_cast<ComputeType>(0.5) * xCompute
                             * (static_cast<ComputeType>(1) + erf(xCompute / s_kSqrt2));
@@ -144,7 +139,6 @@ struct GeluApproxTanhForward
         using hipdnn_data_sdk::types::sqrt;
         using hipdnn_data_sdk::types::tanh;
         const auto xCompute = static_cast<ComputeType>(x);
-        // GELU_tanh(x) ~= 0.5 * x * (1 + tanh(sqrt(2/π) * (x + 0.044715 * x³)))
         static const ComputeType s_kSqrt2OverPi
             = sqrt(static_cast<ComputeType>(2) / static_cast<ComputeType>(PI));
         static const auto s_kCoeff = static_cast<ComputeType>(0.044715);
@@ -170,7 +164,6 @@ struct SwishForward
     {
         using hipdnn_data_sdk::types::exp;
         const auto xCompute = static_cast<ComputeType>(x);
-        // Swish(x) = x * sigmoid(beta * x) = x / (1 + exp(-beta * x))
         const auto result = xCompute / (static_cast<ComputeType>(1) + exp(-beta * xCompute));
         return static_cast<OutputType>(result);
     }

@@ -73,7 +73,6 @@ void expectRuntimeRoundTrip(const T value)
 }
 } // namespace
 
-// --- Compile-time-constant default paths (plain ctor / set_value; flag false) ---
 // Per RFC-0016 §4.3, the plain constructor and set_value bake a baseline-1.0.0
 // compile-time constant (runtime flag clear); use the (scalar,
 // ScalarType::RUNTIME_PARAM) constructor or set_as_runtime_parameter() for a
@@ -97,8 +96,6 @@ TEST(TestTensorValueAttributes, SetValueIsCompileTimeConstant)
     expectFloatState(tensor, true, std::nullopt, PI_FLOAT, true, false);
 }
 
-// --- Compile-time-constant creation paths (flag false, value present) --------
-
 TEST(TestTensorValueAttributes, SetCompileTimeConstantIsCompileTimeConstant)
 {
     TensorAttributes tensor;
@@ -120,8 +117,6 @@ TEST(TestTensorValueAttributes, GraphTensorCompileTimeConstMode)
     expectFloatState(*tensor, true, std::nullopt, PI_FLOAT, true, false);
 }
 
-// --- Runtime-with-default creation paths (flag true, value present) ----------
-
 TEST(TestTensorValueAttributes, ConstructorRuntimeParamMode)
 {
     const TensorAttributes tensor(PI_FLOAT, ScalarType::RUNTIME_PARAM);
@@ -139,17 +134,15 @@ TEST(TestTensorValueAttributes, GraphTensorRuntimeParamMode)
 TEST(TestTensorValueAttributes, SetIsPassByValueFlipsCompileTimeConstantToRuntimeWithDefault)
 {
     TensorAttributes tensor;
-    tensor.set_compile_time_constant(PI_FLOAT); // flag false, value present
+    tensor.set_compile_time_constant(PI_FLOAT);
     tensor.set_is_pass_by_value(true); // flip only the flag; value must survive
     // Compile-time constant becomes runtime-with-default: value retained as a default.
     expectFloatState(tensor, true, PI_FLOAT, std::nullopt, false, true);
 }
 
-// --- Runtime user-supplied creation path (flag true, value cleared) ----------
-
 TEST(TestTensorValueAttributes, SetAsRuntimeParameterClearsValue)
 {
-    TensorAttributes tensor(PI_FLOAT, ScalarType::RUNTIME_PARAM); // start as runtime-with-default
+    TensorAttributes tensor(PI_FLOAT, ScalarType::RUNTIME_PARAM);
     tensor.set_as_runtime_parameter();
     expectFloatState(tensor, true, std::nullopt, std::nullopt, false, true);
 }
@@ -162,17 +155,13 @@ TEST(TestTensorValueAttributes, ClearValueOnRuntimeDefaultBecomesUserSupplied)
     expectFloatState(tensor, true, std::nullopt, std::nullopt, false, true);
 }
 
-// --- set_value always bakes a compile-time constant, regardless of prior flag state ---
-
 TEST(TestTensorValueAttributes, SetValueAfterSetIsPassByValueIsCompileTimeConstant)
 {
     TensorAttributes tensor;
     tensor.set_is_pass_by_value(true);
-    tensor.set_value(PI_FLOAT); // set_value bakes a compile-time constant, clearing the flag
+    tensor.set_value(PI_FLOAT);
     expectFloatState(tensor, true, std::nullopt, PI_FLOAT, true, false);
 }
-
-// --- Ordinary (not by-value) -------------------------------------------------
 
 TEST(TestTensorValueAttributes, DefaultConstructedIsOrdinary)
 {
@@ -180,12 +169,10 @@ TEST(TestTensorValueAttributes, DefaultConstructedIsOrdinary)
     expectFloatState(tensor, false, std::nullopt, std::nullopt, false, false);
 }
 
-// --- Type dispatch: wrong-type queries return nullopt ------------------------
-
 TEST(TestTensorValueAttributes, WrongTypeCompileTimeConstantReturnsNullopt)
 {
     TensorAttributes tensor;
-    tensor.set_compile_time_constant(42.0F); // compile-time constant float
+    tensor.set_compile_time_constant(42.0F);
 
     const std::optional<float> match = tensor.get_compile_time_constant<float>();
     ASSERT_TRUE(match.has_value());

@@ -34,10 +34,6 @@ void BlockScaleQuantizeOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<BlockScaleQuantizeOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void BlockScaleQuantizeOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                          hipdnnBackendAttributeType_t attributeType,
                                                          int64_t elementCount,
@@ -119,10 +115,6 @@ void BlockScaleQuantizeOperationDescriptor::setAttribute(hipdnnBackendAttributeN
             "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void BlockScaleQuantizeOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                          hipdnnBackendAttributeType_t attributeType,
@@ -219,10 +211,6 @@ void BlockScaleQuantizeOperationDescriptor::getAttribute(hipdnnBackendAttributeN
     }
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::vector<std::shared_ptr<TensorDescriptor>>
     BlockScaleQuantizeOperationDescriptor::getTensorDescriptors() const
 {
@@ -277,7 +265,6 @@ std::shared_ptr<BlockScaleQuantizeOperationDescriptor>
     desc->_computeDataType = nodeT.compute_data_type;
     desc->_name = nodeT.name;
 
-    // Required tensors
     desc->_xDesc = findTensorInMap(
         tensorMap, attrs->x_tensor_uid, "BlockScaleQuantizeOperationDescriptor::fromNode: X");
     desc->_yDesc = findTensorInMap(

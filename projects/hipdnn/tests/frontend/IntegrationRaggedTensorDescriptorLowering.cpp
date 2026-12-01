@@ -32,25 +32,15 @@ namespace
 
 namespace fbdata = hipdnn_flatbuffers_sdk::data_objects;
 
-// UIDs for the auxiliary ragged-offset tensors; distinct from the primary
-// pointwise tensor UIDs.
 constexpr int64_t K_RAGGED_OFFSET_UID = 1399;
 constexpr int64_t K_RAGGED_OFFSET_UID_1 = 1398;
 
-// Expected shape/type of every ragged-offset aux tensor built by the helpers.
 const std::vector<int64_t> K_RAGGED_OFFSET_DIMS{2, 1, 1, 1};
 const std::vector<int64_t> K_RAGGED_OFFSET_STRIDES{1, 1, 1, 1};
 
-// End-to-end lowering of ragged tensors (RFC 0014): builds a frontend graph,
-// lowers it through the REAL backend via
-// build_operation_graph_via_descriptors(), retrieves the serialized binary
-// graph, and deserializes the flatbuffer schema to assert the per-tensor
-// ragged-offset link was actually written into the wire image.
 class IntegrationRaggedTensorDescriptorLowering : public IntegrationTestFixture
 {
 protected:
-    // Builds a minimal unary pointwise (RELU) graph. When @p withRaggedOffset is
-    // true, the input tensor is given a ragged-offset aux tensor.
     static std::shared_ptr<TestableGraphLowering> makePointwiseGraph(bool withRaggedOffset)
     {
         auto graph = std::make_shared<TestableGraphLowering>();
@@ -84,7 +74,6 @@ protected:
         return graph;
     }
 
-    // How the two inputs of the binary graph are wired to ragged-offset auxes.
     enum class AuxWiring
     {
         SHARED, // both inputs point at the same aux tensor
@@ -94,8 +83,6 @@ protected:
         VIRTUAL, // in0's aux is marked virtual (illegal: no backing storage)
     };
 
-    // Builds a minimal binary pointwise (ADD) graph over in0/in1, wiring the
-    // ragged-offset aux tensors per @p wiring.
     static std::shared_ptr<TestableGraphLowering> makeBinaryPointwiseGraph(AuxWiring wiring)
     {
         auto graph = std::make_shared<TestableGraphLowering>();
@@ -166,7 +153,6 @@ protected:
         return graph;
     }
 
-    // Two-call serialization of a backend graph descriptor into its wire bytes.
     static std::vector<uint8_t> serializeDescriptor(hipdnnBackendDescriptor_t desc)
     {
         size_t size = 0;
@@ -181,8 +167,6 @@ protected:
         return bytes;
     }
 
-    // Lowers a frontend graph through the real backend and returns its serialized
-    // wire bytes (the same path lowerAndDeserialize() consumes internally).
     static std::vector<uint8_t> lowerToSerializedBytes(TestableGraphLowering& graph,
                                                        hipdnnHandle_t handle)
     {
@@ -214,8 +198,6 @@ protected:
         EXPECT_EQ(built.code, ErrorCode::INVALID_VALUE) << built.err_msg;
     }
 
-    // Maps each tensor UID to its ragged-offset link (-1 when absent), the
-    // invariant that must survive a serialize -> deserialize -> re-serialize.
     static std::map<int64_t, int64_t> raggedSignature(const fbdata::GraphT& graphT)
     {
         std::map<int64_t, int64_t> signature;
@@ -239,7 +221,6 @@ TEST_F(IntegrationRaggedTensorDescriptorLowering, RaggedOffsetSetsTensorLinkInSc
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // Sanity: lowering produced a well-formed graph (in0, in0Offset, out0).
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     const auto findTensorIt = [&](int64_t uid) {
@@ -276,7 +257,6 @@ TEST_F(IntegrationRaggedTensorDescriptorLowering, SharedRaggedOffsetEmitsSingleA
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // in0, in1, out0, and a single shared aux.
     ASSERT_EQ(graphT.tensors.size(), 4u);
 
     const auto auxCount
@@ -305,7 +285,6 @@ TEST_F(IntegrationRaggedTensorDescriptorLowering, SeparateRaggedOffsetsEmitDisti
 
     const auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // in0, in1, out0, and two distinct auxes.
     ASSERT_EQ(graphT.tensors.size(), 5u);
 
     const auto tensorMap = hipdnn_tests::buildTensorMap(graphT);
@@ -331,7 +310,6 @@ TEST_F(IntegrationRaggedTensorDescriptorLowering, AuxThatIsAlsoGraphInputEmitted
     fbdata::GraphT graphT;
     ASSERT_NO_THROW(graphT = lowerAndDeserialize(*graph, _handle));
 
-    // in0, in1 (== aux), out0 — the aux is not a separate tensor.
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     const auto in1Count
@@ -391,7 +369,6 @@ TEST_F(IntegrationRaggedTensorDescriptorLowering, NonRaggedGraphHasNoTensorLinkI
 
     ASSERT_EQ(graphT.tensors.size(), 2u);
 
-    // No tensor may carry a ragged-offset link in a non-ragged graph.
     for(const auto& t : graphT.tensors)
     {
         EXPECT_FALSE(t->ragged_offset_tensor_uid.has_value())

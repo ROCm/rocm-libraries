@@ -52,7 +52,6 @@ void memoryBindings(nb::module_& m)
             return "<hipdnn_frontend.DeviceBuffer size=" + std::to_string(buf.size()) + " bytes>";
         });
 
-    // Utility function to get element size for different data types
     m.def(
         "get_dtype_size",
         [](const nb::object& dtype) -> size_t {

@@ -1826,7 +1826,6 @@ class IngestorGenerator:
             return written
         emitted = emitted_inventory(config, kdp_documents)
 
-        # --- C++ stubs/tests ---
         packs_dir = output_dir / "packs"
         packs_dir.mkdir(parents=True, exist_ok=True)
         tests_dir = output_dir / "tests"
@@ -1854,7 +1853,6 @@ class IngestorGenerator:
             ),
         )
 
-        # --- fragments ---
         fragments_dir = output_dir / "fragments"
         fragments_dir.mkdir(parents=True, exist_ok=True)
         for template_name, out_name in FRAGMENT_TEMPLATES:

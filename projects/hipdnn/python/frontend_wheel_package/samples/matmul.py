@@ -13,10 +13,8 @@ def run_matmul():
     print("Matmul Test")
     print("=" * 70)
 
-    # Dimensions: A [M, K], B [K, N] -> C [M, N]
     M, K, N = 4, 3, 5
 
-    # Create a handle and graph
     print("\nCreating hipdnn handle...")
     handle = hipdnn.create_handle()
 
@@ -27,7 +25,6 @@ def run_matmul():
     graph.set_compute_data_type(hipdnn.DataType.FLOAT)
     print("Graph created with FLOAT data type")
 
-    # Create input tensors
     print("\nCreating tensors...")
     a = hipdnn.Tensor.create([M, K], hipdnn.DataType.FLOAT)
     a.set_name("A")
@@ -36,7 +33,6 @@ def run_matmul():
     print(f"  A: shape={[M, K]}, uid={a.get_uid()}")
     print(f"  B: shape={[K, N]}, uid={b.get_uid()}")
 
-    # Matmul attributes
     attrs = hipdnn.MatmulAttributes()
     attrs.set_name("matmul_node")
 
@@ -47,7 +43,6 @@ def run_matmul():
         c.set_output(True)
         print(f"  C: shape={[M, N]}, uid={c.get_uid()}")
 
-    # Validate, build, and prepare execution
     print("\nValidating graph...")
     validation_result = graph.validate()
     if validation_result.is_good():

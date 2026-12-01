@@ -134,10 +134,8 @@ inline std::string removeNewlines(const std::string& str)
     return result;
 }
 
-// Converts a vector of numbers to a string "[1, 2, 3...]".
 template <typename T>
-std::enable_if_t<std::is_arithmetic_v<T>, std::string> // Restrict template to numeric types
-    vecToString(const std::vector<T>& vec)
+std::enable_if_t<std::is_arithmetic_v<T>, std::string> vecToString(const std::vector<T>& vec)
 {
     std::string result = "[";
     if(!vec.empty())
@@ -151,7 +149,6 @@ std::enable_if_t<std::is_arithmetic_v<T>, std::string> // Restrict template to n
     return result + "]";
 }
 
-// Converts a vector of objects to an ostream "[A, B, C...]".
 template <typename T>
 inline void vecToStream(std::ostream& os, const std::vector<T>& vec)
 {
@@ -168,7 +165,6 @@ inline void vecToStream(std::ostream& os, const std::vector<T>& vec)
     os << "]";
 }
 
-// Converts a vector of strings to an ostream "[ "A", "B" , "C" ...]".
 inline void stringVecToStream(std::ostream& os, const std::vector<std::string>& vec)
 {
     os << "[";
@@ -183,7 +179,6 @@ inline void stringVecToStream(std::ostream& os, const std::vector<std::string>& 
     os << "]";
 }
 
-// Converts a vector of objects to a string "[A, B, C...]".
 template <typename T>
 std::enable_if_t<!std::is_arithmetic_v<T>, std::string> vecToString(const std::vector<T>& vec)
 {
@@ -214,7 +209,6 @@ inline std::string pathForDiagnostic(const std::filesystem::path& path)
         const std::u8string utf8 = path.u8string();
         return {reinterpret_cast<const char*>(utf8.data()), utf8.size()};
 #else
-        // Already a std::string; returning it directly moves rather than copies.
         return path.u8string();
 #endif
     }

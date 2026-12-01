@@ -32,7 +32,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized PointwiseOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedPointwiseOp(HipdnnBackendDescriptor* in0Desc,
                                HipdnnBackendDescriptor* out0Desc,
@@ -68,7 +67,6 @@ inline std::unique_ptr<HipdnnBackendDescriptor>
     return wrapper;
 }
 
-// A finalized virtual tensor, used as an invalid ragged-offset aux.
 inline std::unique_ptr<HipdnnBackendDescriptor> createFinalizedVirtualTensor(int64_t uid)
 {
     auto wrapper = createDescriptor<TensorDescriptor>();
@@ -92,9 +90,6 @@ inline std::unique_ptr<HipdnnBackendDescriptor> createFinalizedVirtualTensor(int
     return wrapper;
 }
 
-// A finalized (non-virtual) tensor whose ragged-offset points at auxDesc. A plain
-// auxDesc yields a valid primary; an auxDesc that itself carries a ragged offset
-// yields the nested case.
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedTensorWithRaggedOffset(int64_t uid, HipdnnBackendDescriptor* auxDesc)
 {
@@ -175,7 +170,6 @@ TEST_F(TestGraphDescriptorPointwise, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -188,13 +182,11 @@ TEST_F(TestGraphDescriptorPointwise, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 4);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::PointwiseAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsPointwiseAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->in_0_tensor_uid, K_PW_TENSOR_IN0_UID);
     EXPECT_EQ(attrs->out_0_tensor_uid, K_PW_TENSOR_OUT0_UID);
     EXPECT_EQ(attrs->in_1_tensor_uid, K_PW_TENSOR_IN1_UID);

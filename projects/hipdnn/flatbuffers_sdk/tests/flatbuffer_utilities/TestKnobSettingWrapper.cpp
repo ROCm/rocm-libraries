@@ -18,10 +18,8 @@ protected:
         flatbuffers::FlatBufferBuilder builder;
 
         const auto knobIdOffset = builder.CreateString(knobId);
-        // Create the value
         const auto intValue = hipdnn_flatbuffers_sdk::data_objects::CreateIntValue(builder, value);
 
-        // Create the knob setting
         hipdnn_flatbuffers_sdk::data_objects::KnobSettingBuilder settingBuilder(builder);
         settingBuilder.add_knob_id(knobIdOffset);
         settingBuilder.add_value_type(hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue);
@@ -160,7 +158,6 @@ TEST_F(TestKnobSettingWrapper, ValueAsTypeMismatchThrows)
     auto buffer = createKnobSetting("test_knob_42", 100);
     const KnobSettingWrapper wrapper(buffer.data(), buffer.size());
 
-    // Value is IntValue, trying to get as FloatValue should throw
     EXPECT_THROW(wrapper.valueAs<hipdnn_flatbuffers_sdk::data_objects::FloatValue>(),
                  std::invalid_argument);
     EXPECT_THROW(wrapper.valueAs<hipdnn_flatbuffers_sdk::data_objects::StringValue>(),
@@ -190,7 +187,6 @@ TEST_F(TestKnobSettingWrapper, AccessMethodsOnInvalidWrapperThrow)
 
 TEST_F(TestKnobSettingWrapper, MultipleDifferentKnobSettings)
 {
-    // Test that wrapper correctly handles different knob settings
     auto buffer1 = createKnobSetting("knob_1", 100);
     auto buffer2 = createKnobSettingWithString("knob_2", "config_value");
     auto buffer3 = createKnobSettingWithFloat("knob_3", 2.718);

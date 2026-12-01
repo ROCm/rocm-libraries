@@ -40,10 +40,6 @@ void BatchnormInferenceOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<BatchnormInferenceOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void BatchnormInferenceOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                                          hipdnnBackendAttributeType_t attributeType,
                                                          int64_t elementCount,
@@ -125,10 +121,6 @@ void BatchnormInferenceOperationDescriptor::setAttribute(hipdnnBackendAttributeN
             "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void BatchnormInferenceOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                                          hipdnnBackendAttributeType_t attributeType,
@@ -221,10 +213,6 @@ void BatchnormInferenceOperationDescriptor::getAttribute(hipdnnBackendAttributeN
             "supported");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 std::vector<std::shared_ptr<TensorDescriptor>>
     BatchnormInferenceOperationDescriptor::getTensorDescriptors() const

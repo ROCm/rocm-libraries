@@ -15,7 +15,6 @@ using namespace hipdnn_frontend;
 
 void typesBindings(nb::module_& m)
 {
-    // Bind DataType enum
     nb::enum_<DataType>(m, "DataType")
         .value("NOT_SET", DataType::NOT_SET)
         .value("FLOAT", DataType::FLOAT)
@@ -37,13 +36,11 @@ void typesBindings(nb::module_& m)
         .value("FP8_E4M3_FNUZ", DataType::FP8_E4M3_FNUZ)
         .value("FP8_E5M2_FNUZ", DataType::FP8_E5M2_FNUZ);
 
-    // Bind ConvolutionMode enum
     nb::enum_<ConvolutionMode>(m, "ConvolutionMode")
         .value("NOT_SET", ConvolutionMode::NOT_SET)
         .value("CROSS_CORRELATION", ConvolutionMode::CROSS_CORRELATION)
         .value("CONVOLUTION", ConvolutionMode::CONVOLUTION);
 
-    // Bind PointwiseMode enum
     nb::enum_<PointwiseMode>(m, "PointwiseMode")
         .value("NOT_SET", PointwiseMode::NOT_SET)
         .value("ABS", PointwiseMode::ABS)
@@ -140,13 +137,11 @@ void typesBindings(nb::module_& m)
         .value("INFERENCE", NormFwdPhase::INFERENCE)
         .value("TRAINING", NormFwdPhase::TRAINING);
 
-    // Bind HeuristicMode enum
     nb::enum_<HeuristicMode>(m, "HeuristicMode")
         .value("FALLBACK", HeuristicMode::FALLBACK)
         .value("A", HeuristicMode::A)
         .value("B", HeuristicMode::B);
 
-    // Bind BehaviorNote enum
     nb::enum_<BehaviorNote>(m, "BehaviorNote")
         .value("RUNTIME_COMPILATION", BehaviorNote::RUNTIME_COMPILATION)
         .value("REQUIRES_LAYOUT_TRANSFORM", BehaviorNote::REQUIRES_LAYOUT_TRANSFORM)
@@ -155,7 +150,6 @@ void typesBindings(nb::module_& m)
         .value("SUPPORTS_EXECUTION_PLAN_SERIALIZATION",
                BehaviorNote::SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
 
-    // Bind NumericalNote enum
     auto numericalNote
         = nb::enum_<NumericalNote>(m, "NumericalNote")
               .value("TENSOR_CORE", NumericalNote::TENSOR_CORE)
@@ -170,19 +164,16 @@ void typesBindings(nb::module_& m)
               .value("STRICT_NAN_PROP", NumericalNote::STRICT_NAN_PROP);
     m.attr("numerical_note") = numericalNote;
 
-    // Bind BuildPlanPolicy enum
     nb::enum_<BuildPlanPolicy>(m, "BuildPlanPolicy")
         .value("HEURISTICS_CHOICE", BuildPlanPolicy::HEURISTICS_CHOICE)
         .value("ALL", BuildPlanPolicy::ALL);
 
-    // Bind KnobValueType enum
     nb::enum_<KnobValueType>(m, "KnobValueType")
         .value("NOT_SET", KnobValueType::NOT_SET)
         .value("INT64", KnobValueType::INT64)
         .value("FLOAT64", KnobValueType::FLOAT64)
         .value("STRING", KnobValueType::STRING);
 
-    // Bind ErrorCode enum
     nb::enum_<ErrorCode>(m, "ErrorCode")
         .value("OK", ErrorCode::OK)
         .value("INVALID_VALUE", ErrorCode::INVALID_VALUE)
@@ -203,7 +194,6 @@ void typesBindings(nb::module_& m)
         .value("HANDLE_ERROR", ErrorCode::HANDLE_ERROR)
         .value("NVRTC_COMPILATION_FAILED", ErrorCode::NVRTC_COMPILATION_FAILED);
 
-    // Bind Error struct
     nb::class_<Error>(m, "Error")
         .def(nb::init<>())
         .def(nb::init<ErrorCode, std::string>())
@@ -226,7 +216,6 @@ void typesBindings(nb::module_& m)
         .def_ro("quality", &ExecutionTiming::quality)
         .def_ro("timed_out", &ExecutionTiming::timedOut);
 
-    // Bind PluginLoadingMode enum
     nb::enum_<hipdnnPluginLoadingMode_ext_t>(m, "PluginLoadingMode")
         .value("ADDITIVE", HIPDNN_PLUGIN_LOADING_ADDITIVE)
         .value("ABSOLUTE", HIPDNN_PLUGIN_LOADING_ABSOLUTE);

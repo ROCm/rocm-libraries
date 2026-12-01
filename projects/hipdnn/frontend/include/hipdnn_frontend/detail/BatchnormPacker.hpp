@@ -9,21 +9,17 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a batchnorm training forward operation descriptor from BatchnormAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createBatchnormOperation(
     const graph::BatchnormAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_BATCHNORM_DESCRIPTOR_EXT);
     if(!opDesc.valid())
     {
         return {ErrorCode::HIPDNN_BACKEND_ERROR, "Failed to create batchnorm operation descriptor"};
     }
 
-    // Required tensors
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_BATCHNORM_X_EXT,
                                              attributes.get_x(),
@@ -50,7 +46,6 @@ inline Error createBatchnormOperation(
                                              tensorDescs,
                                              "batchnorm Y"));
 
-    // Optional tensors
     HIPDNN_CHECK_ERROR(
         ensureAndSetOptionalTensorRef(opDesc.get(),
                                       HIPDNN_ATTR_OPERATION_BATCHNORM_PREV_RUNNING_MEAN_EXT,
@@ -100,13 +95,11 @@ inline Error createBatchnormOperation(
                                       tensorDescs,
                                       "batchnorm NEXT_RUNNING_VARIANCE"));
 
-    // Compute data type
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_BATCHNORM_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "batchnorm compute data type"));
 
-    // Peer stats tensor array
     {
         auto& peerStatsAttrs = attributes.get_peer_stats();
         if(!peerStatsAttrs.empty())
@@ -120,7 +113,6 @@ inline Error createBatchnormOperation(
         }
     }
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -128,7 +120,6 @@ inline Error createBatchnormOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "batchnorm operation descriptor"));
 
     operations.push_back(std::move(opDesc));

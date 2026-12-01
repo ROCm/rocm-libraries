@@ -21,7 +21,6 @@ using namespace hipdnn_frontend::graph;
 
 namespace
 {
-// Helper: create a rank-4 tensor with given dims [batch, heads, seq, head_dim]
 std::shared_ptr<TensorAttributes>
     makeTensor4D(int64_t batch, int64_t heads, int64_t seq, int64_t headDim)
 {
@@ -30,7 +29,6 @@ std::shared_ptr<TensorAttributes>
     return t;
 }
 
-// Build a minimal SdpaBackwardAttributes with Q, K, V, O, dO, Stats, dQ, dK, dV set
 SdpaBackwardAttributes makeMinimalAttrs(const std::shared_ptr<TensorAttributes>& q,
                                         const std::shared_ptr<TensorAttributes>& k,
                                         const std::shared_ptr<TensorAttributes>& v)
@@ -48,10 +46,6 @@ SdpaBackwardAttributes makeMinimalAttrs(const std::shared_ptr<TensorAttributes>&
     return attrs;
 }
 } // namespace
-
-//==============================================================================
-// pre_validate_node tests
-//==============================================================================
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsMinimal)
 {
@@ -133,7 +127,6 @@ TEST(TestSdpaBwdNode, PreValidateSetterCallsForBothCausalMasksStayValid)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsGQA)
 {
-    // num_heads=8, num_kv_heads=2 — GQA valid (8 % 2 == 0)
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 2, 32, 64);
     const auto v = makeTensor4D(2, 2, 32, 64);
@@ -147,7 +140,6 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsGQA)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsMQA)
 {
-    // MQA: num_kv_heads=1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 1, 32, 64);
     const auto v = makeTensor4D(2, 1, 32, 64);
@@ -161,7 +153,6 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsMQA)
 
 TEST(TestSdpaBwdNode, PreValidateFailsZeroKvHeads)
 {
-    // K has 0 heads — should fail positivity check before divisibility
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 0, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -174,7 +165,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsZeroKvHeads)
 
 TEST(TestSdpaBwdNode, PreValidateFailsZeroVHeads)
 {
-    // V has 0 heads — should fail positivity check
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 0, 32, 64);
@@ -187,7 +177,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsZeroVHeads)
 
 TEST(TestSdpaBwdNode, PreValidateFailsInvalidGQAKHeads)
 {
-    // Q=8 heads, K=3 (8%3!=0), V=4 (8%4==0) — K invalid, V valid
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 3, 32, 64);
     const auto v = makeTensor4D(2, 4, 32, 64);
@@ -261,7 +250,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsMissingDo)
     SdpaBackwardAttributes attrs;
     attrs.set_q(q).set_k(k).set_v(v);
     attrs.set_o(std::make_shared<TensorAttributes>());
-    // dO intentionally not set
     attrs.set_stats(std::make_shared<TensorAttributes>());
     attrs.set_dq(std::make_shared<TensorAttributes>());
     attrs.set_dk(std::make_shared<TensorAttributes>());
@@ -283,7 +271,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsMissingStats)
     attrs.set_q(q).set_k(k).set_v(v);
     attrs.set_o(std::make_shared<TensorAttributes>());
     attrs.set_do(std::make_shared<TensorAttributes>());
-    // stats intentionally not set
     attrs.set_dq(std::make_shared<TensorAttributes>());
     attrs.set_dk(std::make_shared<TensorAttributes>());
     attrs.set_dv(std::make_shared<TensorAttributes>());
@@ -305,7 +292,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsMissingDq)
     attrs.set_o(std::make_shared<TensorAttributes>());
     attrs.set_do(std::make_shared<TensorAttributes>());
     attrs.set_stats(std::make_shared<TensorAttributes>());
-    // dq intentionally not set
     attrs.set_dk(std::make_shared<TensorAttributes>());
     attrs.set_dv(std::make_shared<TensorAttributes>());
 
@@ -317,9 +303,8 @@ TEST(TestSdpaBwdNode, PreValidateFailsMissingDq)
 
 TEST(TestSdpaBwdNode, PreValidateFailsRankLessThan4)
 {
-    // Q is rank-3
     const auto q = std::make_shared<TensorAttributes>();
-    q->set_dim({2, 8, 64}); // rank-3
+    q->set_dim({2, 8, 64});
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
@@ -332,10 +317,9 @@ TEST(TestSdpaBwdNode, PreValidateFailsRankLessThan4)
 
 TEST(TestSdpaBwdNode, PreValidateFailsRankGreaterThan4)
 {
-    // K is rank-5
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = std::make_shared<TensorAttributes>();
-    k->set_dim({1, 2, 8, 32, 64}); // rank-5
+    k->set_dim({1, 2, 8, 32, 64});
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
 
@@ -348,7 +332,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsRankGreaterThan4)
 TEST(TestSdpaBwdNode, PreValidateFailsBatchMismatchQK)
 {
     const auto q = makeTensor4D(2, 8, 16, 64);
-    const auto k = makeTensor4D(4, 8, 32, 64); // batch=4 != 2
+    const auto k = makeTensor4D(4, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
 
@@ -362,7 +346,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsBatchMismatchQV)
 {
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
-    const auto v = makeTensor4D(4, 8, 32, 64); // batch=4 != 2
+    const auto v = makeTensor4D(4, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
 
     const GraphAttributes graphAttrs;
@@ -373,9 +357,8 @@ TEST(TestSdpaBwdNode, PreValidateFailsBatchMismatchQV)
 
 TEST(TestSdpaBwdNode, PreValidateFailsHeadDimMismatch)
 {
-    // K head_dim=32, Q head_dim=64 — must match
     const auto q = makeTensor4D(2, 8, 16, 64);
-    const auto k = makeTensor4D(2, 8, 32, 32); // head_dim mismatch
+    const auto k = makeTensor4D(2, 8, 32, 32);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
 
@@ -387,10 +370,9 @@ TEST(TestSdpaBwdNode, PreValidateFailsHeadDimMismatch)
 
 TEST(TestSdpaBwdNode, PreValidateFailsSeqKvMismatch)
 {
-    // K seq_kv=32, V seq_kv=16 — must match
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
-    const auto v = makeTensor4D(2, 8, 16, 64); // seq_kv mismatch
+    const auto v = makeTensor4D(2, 8, 16, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
 
     const GraphAttributes graphAttrs;
@@ -401,7 +383,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsSeqKvMismatch)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsGQADifferentKVHeads)
 {
-    // K num_kv_heads=2, V num_kv_heads=4 — both divide Q num_heads=8
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 2, 32, 64);
     const auto v = makeTensor4D(2, 4, 32, 64);
@@ -415,7 +396,6 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsGQADifferentKVHeads)
 
 TEST(TestSdpaBwdNode, PreValidateFailsInvalidGQAVHeads)
 {
-    // Q=8 heads, K=2 (valid), V=3 (8%3!=0)
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 2, 32, 64);
     const auto v = makeTensor4D(2, 3, 32, 64);
@@ -428,7 +408,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsInvalidGQAVHeads)
 
 TEST(TestSdpaBwdNode, PreValidateFailsInvalidGQA)
 {
-    // num_heads=8, num_kv_heads=3 — 8 % 3 != 0
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 3, 32, 64);
     const auto v = makeTensor4D(2, 3, 32, 64);
@@ -450,7 +429,7 @@ TEST(TestSdpaBwdNode, PreValidateSuccessDoMatchesOShape)
     attrs.set_q(q).set_k(k).set_v(v);
     const auto o = makeTensor4D(2, 8, 16, 64);
     attrs.set_o(o);
-    const auto dOut = makeTensor4D(2, 8, 16, 64); // matches O shape
+    const auto dOut = makeTensor4D(2, 8, 16, 64);
     attrs.set_do(dOut);
     attrs.set_stats(std::make_shared<TensorAttributes>());
     attrs.set_dq(std::make_shared<TensorAttributes>());
@@ -473,7 +452,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsDoShapeMismatchWithO)
     attrs.set_q(q).set_k(k).set_v(v);
     const auto o = makeTensor4D(2, 8, 16, 64);
     attrs.set_o(o);
-    const auto dOut = makeTensor4D(2, 8, 16, 99); // head_dim mismatch
+    const auto dOut = makeTensor4D(2, 8, 16, 99);
     attrs.set_do(dOut);
     attrs.set_stats(std::make_shared<TensorAttributes>());
     attrs.set_dq(std::make_shared<TensorAttributes>());
@@ -486,13 +465,8 @@ TEST(TestSdpaBwdNode, PreValidateFailsDoShapeMismatchWithO)
     EXPECT_EQ(err.code, error_code_t::INVALID_VALUE);
 }
 
-//==============================================================================
-// dropout_mask validation tests
-//==============================================================================
-
 TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskExactShape)
 {
-    // dropout_mask shape (B, H_q, S_q, S_kv) — exact match
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -507,7 +481,6 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskExactShape)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskBroadcastBatch)
 {
-    // dropout_mask dim[0]=1 broadcasts over batch
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -522,7 +495,6 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskBroadcastBatch)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskBroadcastHeads)
 {
-    // dropout_mask dim[1]=1 broadcasts over num_heads
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -537,7 +509,6 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskBroadcastHeads)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskBroadcastBothOuter)
 {
-    // dropout_mask (1, 1, S_q, S_kv) — both batch and heads broadcast
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -552,14 +523,13 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsDropoutMaskBroadcastBothOuter)
 
 TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskWrongRank)
 {
-    // dropout_mask must be rank-4; rank-3 is invalid
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
 
     const auto mask = std::make_shared<TensorAttributes>();
-    mask->set_dim({8, 16, 32}); // rank-3
+    mask->set_dim({8, 16, 32});
     attrs.set_dropout_mask(mask);
 
     const GraphAttributes graphAttrs;
@@ -570,7 +540,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskWrongRank)
 
 TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskBatchMismatch)
 {
-    // dim[0]=3 is neither batch(2) nor 1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -585,7 +554,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskBatchMismatch)
 
 TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskHeadsMismatch)
 {
-    // dim[1]=4 is neither num_heads(8) nor 1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -600,12 +568,11 @@ TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskHeadsMismatch)
 
 TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskSeqQMismatch)
 {
-    // dim[2] must exactly equal seq_q(16), not 1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
-    attrs.set_dropout_mask(makeTensor4D(2, 8, 8, 32)); // wrong seq_q
+    attrs.set_dropout_mask(makeTensor4D(2, 8, 8, 32));
 
     const GraphAttributes graphAttrs;
     const SdpaBwdNode node(std::move(attrs), graphAttrs);
@@ -615,12 +582,11 @@ TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskSeqQMismatch)
 
 TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskSeqKvMismatch)
 {
-    // dim[3] must exactly equal seq_kv(32), not 1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
-    attrs.set_dropout_mask(makeTensor4D(2, 8, 16, 16)); // wrong seq_kv
+    attrs.set_dropout_mask(makeTensor4D(2, 8, 16, 16));
 
     const GraphAttributes graphAttrs;
     const SdpaBwdNode node(std::move(attrs), graphAttrs);
@@ -628,13 +594,8 @@ TEST(TestSdpaBwdNode, PreValidateFailsDropoutMaskSeqKvMismatch)
     EXPECT_EQ(err.code, error_code_t::INVALID_VALUE);
 }
 
-//==============================================================================
-// padding_mask validation tests
-//==============================================================================
-
 namespace
 {
-// Helper: create a (B, 1, 1, 1) INT32 tensor for seq_len
 std::shared_ptr<TensorAttributes> makeSeqLenTensor(int64_t batch)
 {
     auto t = std::make_shared<TensorAttributes>();
@@ -646,7 +607,6 @@ std::shared_ptr<TensorAttributes> makeSeqLenTensor(int64_t batch)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsPaddingMaskWithValidSeqLens)
 {
-    // padding_mask=true with valid (B,1,1,1) INT32 seq_len tensors
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -663,12 +623,10 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsPaddingMaskWithValidSeqLens)
 
 TEST(TestSdpaBwdNode, PreValidateSucceedsNoPaddingMaskNoSeqLens)
 {
-    // padding_mask=false (default) — seq_len tensors not required
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
-    // no seq_len_q / seq_len_kv
 
     const GraphAttributes graphAttrs;
     const SdpaBwdNode node(std::move(attrs), graphAttrs);
@@ -678,14 +636,12 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsNoPaddingMaskNoSeqLens)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskMissingSeqLenQ)
 {
-    // padding_mask=true but seq_len_q not set
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
     attrs.set_padding_mask(true);
     attrs.set_seq_len_kv(makeSeqLenTensor(2));
-    // seq_len_q intentionally not set
 
     const GraphAttributes graphAttrs;
     const SdpaBwdNode node(std::move(attrs), graphAttrs);
@@ -695,14 +651,12 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskMissingSeqLenQ)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskMissingSeqLenKv)
 {
-    // padding_mask=true but seq_len_kv not set
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
     attrs.set_padding_mask(true);
     attrs.set_seq_len_q(makeSeqLenTensor(2));
-    // seq_len_kv intentionally not set
 
     const GraphAttributes graphAttrs;
     const SdpaBwdNode node(std::move(attrs), graphAttrs);
@@ -712,7 +666,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskMissingSeqLenKv)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQWrongRank)
 {
-    // seq_len_q must be rank-4; rank-1 is invalid
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -720,7 +673,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQWrongRank)
     attrs.set_padding_mask(true);
 
     const auto seqLenQ = std::make_shared<TensorAttributes>();
-    seqLenQ->set_dim({2}); // rank-1
+    seqLenQ->set_dim({2});
     seqLenQ->set_data_type(DataType::INT32);
     attrs.set_seq_len_q(seqLenQ);
     attrs.set_seq_len_kv(makeSeqLenTensor(2));
@@ -733,13 +686,12 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQWrongRank)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQBatchMismatch)
 {
-    // seq_len_q dim[0] must equal batch (2), not 1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
     attrs.set_padding_mask(true);
-    attrs.set_seq_len_q(makeSeqLenTensor(4)); // batch mismatch
+    attrs.set_seq_len_q(makeSeqLenTensor(4));
     attrs.set_seq_len_kv(makeSeqLenTensor(2));
 
     const GraphAttributes graphAttrs;
@@ -750,7 +702,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQBatchMismatch)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQNonOneDim)
 {
-    // seq_len_q dim[1]/[2]/[3] must be 1
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -758,7 +709,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQNonOneDim)
     attrs.set_padding_mask(true);
 
     const auto seqLenQ = std::make_shared<TensorAttributes>();
-    seqLenQ->set_dim({2, 8, 1, 1}); // dim[1] should be 1
+    seqLenQ->set_dim({2, 8, 1, 1});
     seqLenQ->set_data_type(DataType::INT32);
     attrs.set_seq_len_q(seqLenQ);
     attrs.set_seq_len_kv(makeSeqLenTensor(2));
@@ -771,7 +722,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQNonOneDim)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQWrongDataType)
 {
-    // seq_len_q must be INT32; FLOAT is invalid
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -780,7 +730,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQWrongDataType)
 
     const auto seqLenQ = std::make_shared<TensorAttributes>();
     seqLenQ->set_dim({2, 1, 1, 1});
-    seqLenQ->set_data_type(DataType::FLOAT); // wrong dtype
+    seqLenQ->set_data_type(DataType::FLOAT);
     attrs.set_seq_len_q(seqLenQ);
     attrs.set_seq_len_kv(makeSeqLenTensor(2));
 
@@ -792,7 +742,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenQWrongDataType)
 
 TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenKvWrongDataType)
 {
-    // seq_len_kv must be INT32; HALF is invalid
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -802,7 +751,7 @@ TEST(TestSdpaBwdNode, PreValidateFailsPaddingMaskSeqLenKvWrongDataType)
 
     const auto seqLenKv = std::make_shared<TensorAttributes>();
     seqLenKv->set_dim({2, 1, 1, 1});
-    seqLenKv->set_data_type(DataType::HALF); // wrong dtype
+    seqLenKv->set_data_type(DataType::HALF);
     attrs.set_seq_len_kv(seqLenKv);
 
     const GraphAttributes graphAttrs;
@@ -830,10 +779,6 @@ TEST(TestSdpaBwdNode, PreValidateFailsAttnScaleTensorAndValueBothSet)
     EXPECT_EQ(err.code, error_code_t::INVALID_VALUE);
 }
 
-//==============================================================================
-// infer_properties_node tests
-//==============================================================================
-
 TEST(TestSdpaBwdNode, InferPropertiesSetsDqShape)
 {
     const auto q = makeTensor4D(2, 8, 16, 64);
@@ -847,7 +792,6 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsDqShape)
     const auto err = node.infer_properties_node();
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
 
-    // dQ should have same shape as Q: [2, 8, 16, 64]
     auto dims = dq->get_dim();
     ASSERT_EQ(dims.size(), 4u);
     EXPECT_EQ(dims[0], 2);
@@ -859,7 +803,7 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsDqShape)
 TEST(TestSdpaBwdNode, InferPropertiesSetsDkShape)
 {
     const auto q = makeTensor4D(2, 8, 16, 64);
-    const auto k = makeTensor4D(2, 4, 32, 64); // GQA: num_kv_heads=4
+    const auto k = makeTensor4D(2, 4, 32, 64);
     const auto v = makeTensor4D(2, 4, 32, 64);
     auto attrs = makeMinimalAttrs(q, k, v);
     const auto dk = attrs.get_dk();
@@ -869,7 +813,6 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsDkShape)
     const auto err = node.infer_properties_node();
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
 
-    // dK should have same shape as K: [2, 4, 32, 64]
     auto dims = dk->get_dim();
     ASSERT_EQ(dims.size(), 4u);
     EXPECT_EQ(dims[0], 2);
@@ -882,7 +825,7 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsDvShape)
 {
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
-    const auto v = makeTensor4D(2, 8, 32, 32); // headDimV=32 differs from headDimQK=64
+    const auto v = makeTensor4D(2, 8, 32, 32);
     auto attrs = makeMinimalAttrs(q, k, v);
     const auto dv = attrs.get_dv();
 
@@ -891,7 +834,6 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsDvShape)
     const auto err = node.infer_properties_node();
     EXPECT_EQ(err.code, error_code_t::OK) << err.err_msg;
 
-    // dV should have same shape as V: [2, 8, 32, 32]
     auto dims = dv->get_dim();
     ASSERT_EQ(dims.size(), 4u);
     EXPECT_EQ(dims[0], 2);
@@ -912,7 +854,6 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsStrides)
     SdpaBwdNode node(std::move(attrs), graphAttrs);
     node.infer_properties_node();
 
-    // Row-major strides for [2, 8, 16, 64]: [8*16*64, 16*64, 64, 1]
     auto strides = dq->get_stride();
     ASSERT_EQ(strides.size(), 4u);
     EXPECT_EQ(strides[3], 1);
@@ -923,7 +864,6 @@ TEST(TestSdpaBwdNode, InferPropertiesSetsStrides)
 
 TEST(TestSdpaBwdNode, InferPropertiesPreservesExplicitShape)
 {
-    // If dQ already has dims set, they should not be overwritten
     const auto q = makeTensor4D(2, 8, 16, 64);
     const auto k = makeTensor4D(2, 8, 32, 64);
     const auto v = makeTensor4D(2, 8, 32, 64);
@@ -948,10 +888,6 @@ TEST(TestSdpaBwdNode, InferPropertiesPreservesExplicitShape)
     EXPECT_EQ(dq->get_dim(), (std::vector<int64_t>{2, 8, 16, 64}));
     EXPECT_EQ(dq->get_stride(), (std::vector<int64_t>{8192, 1024, 64, 1}));
 }
-
-//==============================================================================
-// Gradient output validation and inference
-//==============================================================================
 
 namespace
 {
@@ -1328,10 +1264,6 @@ TEST(TestSdpaBwdNode, GetNodeTypeReturnsSdpaBwd)
     const SdpaBwdNode node(SdpaBackwardAttributes{}, graphAttrs);
     EXPECT_EQ(node.getNodeType(), NodeType::SDPA_BWD);
 }
-
-//==============================================================================
-// Fail-loudly drain of unsupported cuDNN-compat setters
-//==============================================================================
 
 TEST(TestSdpaBwdNode, PreValidateFailsUnsupportedDeterministic)
 {

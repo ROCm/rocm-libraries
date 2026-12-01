@@ -59,7 +59,6 @@ using Int32VectorSetter = Attr& (Attr::*)(const std::vector<int32_t>&);
 
 void attributesBindings(nb::module_& m)
 {
-    // BatchnormAttributes
     nb::class_<graph::BatchnormAttributes>(m, "BatchnormAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::BatchnormAttributes::set_name, nb::rv_policy::reference_internal)
@@ -138,7 +137,6 @@ void attributesBindings(nb::module_& m)
         .def("get_next_running_mean", &graph::BatchnormAttributes::get_next_running_mean)
         .def("get_next_running_variance", &graph::BatchnormAttributes::get_next_running_variance);
 
-    // BatchnormBackwardAttributes
     nb::class_<graph::BatchnormBackwardAttributes>(m, "BatchnormBackwardAttributes")
         .def(nb::init<>())
         .def("set_name",
@@ -199,7 +197,6 @@ void attributesBindings(nb::module_& m)
         .def("get_dbias", &graph::BatchnormBackwardAttributes::get_dbias)
         .def("get_peer_stats", &graph::BatchnormBackwardAttributes::get_peer_stats);
 
-    // BatchnormInferenceAttributes
     nb::class_<graph::BatchnormInferenceAttributes>(m, "BatchnormInferenceAttributes")
         .def(nb::init<>())
         .def("set_name",
@@ -241,7 +238,6 @@ void attributesBindings(nb::module_& m)
         .def("get_bias", &graph::BatchnormInferenceAttributes::get_bias)
         .def("get_y", &graph::BatchnormInferenceAttributes::get_y);
 
-    // BatchnormInferenceAttributesVarianceExt
     nb::class_<graph::BatchnormInferenceAttributesVarianceExt>(
         m, "BatchnormInferenceAttributesVarianceExt")
         .def(nb::init<>())
@@ -290,7 +286,6 @@ void attributesBindings(nb::module_& m)
         .def("get_epsilon", &graph::BatchnormInferenceAttributesVarianceExt::get_epsilon)
         .def("get_y", &graph::BatchnormInferenceAttributesVarianceExt::get_y);
 
-    // BlockScaleDequantizeAttributes
     nb::class_<graph::BlockScaleDequantizeAttributes>(m, "BlockScaleDequantizeAttributes")
         .def(nb::init<>())
         .def("set_name",
@@ -334,7 +329,6 @@ void attributesBindings(nb::module_& m)
         .def("get_is_negative_scale",
              &graph::BlockScaleDequantizeAttributes::get_is_negative_scale);
 
-    // BlockScaleQuantizeAttributes
     nb::class_<graph::BlockScaleQuantizeAttributes>(m, "BlockScaleQuantizeAttributes")
         .def(nb::init<>())
         .def("set_name",
@@ -373,7 +367,6 @@ void attributesBindings(nb::module_& m)
         .def("get_axis", &graph::BlockScaleQuantizeAttributes::get_axis)
         .def("get_transpose", &graph::BlockScaleQuantizeAttributes::get_transpose);
 
-    // Convolution attributes
     auto convDgradClass
         = nb::class_<graph::ConvDgradAttributes>(m, "ConvolutionDgradAttributes")
               .def(nb::init<>())
@@ -539,7 +532,6 @@ void attributesBindings(nb::module_& m)
               .def("get_convolution_mode", &graph::ConvWgradAttributes::get_convolution_mode);
     m.attr("ConvWgradAttributes") = convWgradClass;
 
-    // CustomOpAttributes
     nb::class_<graph::CustomOpAttributes>(m, "CustomOpAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::CustomOpAttributes::set_name, nb::rv_policy::reference_internal)
@@ -562,7 +554,6 @@ void attributesBindings(nb::module_& m)
         .def("set_data", &graph::CustomOpAttributes::set_data, nb::rv_policy::reference_internal)
         .def("get_data", &graph::CustomOpAttributes::get_data);
 
-    // LayernormAttributes
     nb::class_<graph::LayernormAttributes>(m, "LayernormAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::LayernormAttributes::set_name, nb::rv_policy::reference_internal)
@@ -611,7 +602,6 @@ void attributesBindings(nb::module_& m)
         .def("get_inv_variance", &graph::LayernormAttributes::get_inv_variance)
         .def("get_forward_phase", &graph::LayernormAttributes::get_forward_phase);
 
-    // LayernormBackwardAttributes
     nb::class_<graph::LayernormBackwardAttributes>(m, "LayernormBackwardAttributes")
         .def(nb::init<>())
         .def("set_name",
@@ -677,7 +667,6 @@ void attributesBindings(nb::module_& m)
         .def("get_normalized_dim_count",
              &graph::LayernormBackwardAttributes::get_normalized_dim_count);
 
-    // MatmulAttributes
     nb::class_<graph::MatmulAttributes>(m, "MatmulAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::MatmulAttributes::set_name, nb::rv_policy::reference_internal)
@@ -699,7 +688,6 @@ void attributesBindings(nb::module_& m)
         .def("get_b", &graph::MatmulAttributes::get_b)
         .def("get_c", &graph::MatmulAttributes::get_c);
 
-    // MoeGroupedMatmulAttributes
     nb::class_<graph::MoeGroupedMatmulAttributes>(m, "MoeGroupedMatmulAttributes")
         .def(nb::init<>())
         .def("set_name",
@@ -749,7 +737,6 @@ void attributesBindings(nb::module_& m)
         .def("get_mode", &graph::MoeGroupedMatmulAttributes::get_mode)
         .def("get_top_k", &graph::MoeGroupedMatmulAttributes::get_top_k);
 
-    // PointwiseAttributes
     nb::class_<graph::PointwiseAttributes>(m, "PointwiseAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::PointwiseAttributes::set_name, nb::rv_policy::reference_internal)
@@ -807,7 +794,6 @@ void attributesBindings(nb::module_& m)
         .def("get_input_2", &graph::PointwiseAttributes::get_input_2)
         .def("get_output_0", &graph::PointwiseAttributes::get_output_0);
 
-    // ReductionAttributes
     nb::class_<graph::ReductionAttributes>(m, "ReductionAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::ReductionAttributes::set_name, nb::rv_policy::reference_internal)
@@ -833,7 +819,6 @@ void attributesBindings(nb::module_& m)
         .def("get_x", &graph::ReductionAttributes::get_x)
         .def("get_y", &graph::ReductionAttributes::get_y);
 
-    // ResampleFwdAttributes
     nb::class_<graph::ResampleFwdAttributes>(m, "ResampleFwdAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::ResampleFwdAttributes::set_name, nb::rv_policy::reference_internal)
@@ -886,7 +871,6 @@ void attributesBindings(nb::module_& m)
         .def("get_padding_mode", &graph::ResampleFwdAttributes::get_padding_mode)
         .def("get_generate_index", &graph::ResampleFwdAttributes::get_generate_index);
 
-    // ResampleBwdAttributes
     nb::class_<graph::ResampleBwdAttributes>(m, "ResampleBwdAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::ResampleBwdAttributes::set_name, nb::rv_policy::reference_internal)
@@ -939,7 +923,6 @@ void attributesBindings(nb::module_& m)
         .def("get_resample_mode", &graph::ResampleBwdAttributes::get_resample_mode)
         .def("get_padding_mode", &graph::ResampleBwdAttributes::get_padding_mode);
 
-    // RMSNormAttributes
     nb::class_<graph::RMSNormAttributes>(m, "RMSNormAttributes")
         .def(nb::init<>())
         .def("set_name", &graph::RMSNormAttributes::set_name, nb::rv_policy::reference_internal)
@@ -981,7 +964,6 @@ void attributesBindings(nb::module_& m)
         .def("get_inv_rms", &graph::RMSNormAttributes::get_inv_rms)
         .def("get_forward_phase", &graph::RMSNormAttributes::get_forward_phase);
 
-    // RMSNormBackwardAttributes
     nb::class_<graph::RMSNormBackwardAttributes>(m, "RMSNormBackwardAttributes")
         .def(nb::init<>())
         .def("set_name",

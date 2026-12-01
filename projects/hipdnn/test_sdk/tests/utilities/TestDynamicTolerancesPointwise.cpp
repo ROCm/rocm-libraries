@@ -21,10 +21,6 @@ struct TypeTriple
     using ComputeType = Comp;
 };
 
-// =================================================================================================
-// TestCalculatePointwiseTolerance
-// =================================================================================================
-
 using namespace hipdnn_test_sdk::utilities::pointwise;
 
 struct PointwiseToleranceTestCase
@@ -256,26 +252,21 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalculatePointwiseToleranceFp16,
     ::testing::ValuesIn(getPointwiseToleranceTestCases<TypeTriple<half, half, half>>()));
 
-// Bitwise must produce non-zero tolerance (epsilon floor prevents 0-tolerance fragility)
 TEST(TestCalculatePointwiseTolerance, BitwiseHasNonZeroTolerance)
 {
-    // float/float/float: C=1 * 2^-23 * 1.0 > 0
     const auto tol
         = calculatePointwiseTolerance<float, float, float>(1.0, PointwiseErrorClass::BITWISE);
     EXPECT_GT(tol, 0.0f);
 
-    // half/half/half: C=1 * 2^-10 * 1.0 > 0
     const auto tolHalf
         = calculatePointwiseTolerance<half, half, half>(1.0, PointwiseErrorClass::BITWISE);
     EXPECT_GT(tolHalf, 0.0f);
 
-    // bfloat16/bfloat16/bfloat16: C=1 * 2^-7 * 1.0 > 0
     const auto tolBf16 = calculatePointwiseTolerance<bfloat16, bfloat16, bfloat16>(
         1.0, PointwiseErrorClass::BITWISE);
     EXPECT_GT(tolBf16, 0.0f);
 }
 
-// Test that tolerance scales linearly with scale
 TEST(TestCalculatePointwiseTolerance, ScalesWithScale)
 {
     const auto tol1
@@ -286,7 +277,6 @@ TEST(TestCalculatePointwiseTolerance, ScalesWithScale)
     EXPECT_NEAR(tol100 / tol1, 100.0f, 1e-3f);
 }
 
-// Test that C_low >= C_high for all error classes (invariant)
 TEST(TestCalculatePointwiseTolerance, LowPrecisionMultiplierNotLessThanHigh)
 {
     for(const auto errorClass : {PointwiseErrorClass::BITWISE,
@@ -297,15 +287,11 @@ TEST(TestCalculatePointwiseTolerance, LowPrecisionMultiplierNotLessThanHigh)
                                  PointwiseErrorClass::COMPOSITE_FWD,
                                  PointwiseErrorClass::COMPOSITE_BWD})
     {
-        // Compare tolerance for low-precision compute vs high-precision compute,
-        // both with same type for input/output to isolate the C multiplier.
         const auto tolHigh = calculatePointwiseTolerance<float, float, float>(1.0, errorClass);
         const auto tolLowBf16
             = calculatePointwiseTolerance<bfloat16, bfloat16, bfloat16>(1.0, errorClass);
         const auto tolLowHalf = calculatePointwiseTolerance<half, half, half>(1.0, errorClass);
 
-        // Normalize by epsilon to extract C: tol = C * epsilon * inputScale
-        // C_high = tolHigh / epsilon_float, C_low_bf16 = tolLowBf16 / epsilon_bf16
         const auto epsFloat = static_cast<double>(std::numeric_limits<float>::epsilon());
         const auto epsBf16 = static_cast<double>(std::numeric_limits<bfloat16>::epsilon());
         const auto epsHalf = static_cast<double>(std::numeric_limits<half>::epsilon());
@@ -321,7 +307,6 @@ TEST(TestCalculatePointwiseTolerance, LowPrecisionMultiplierNotLessThanHigh)
     }
 }
 
-// Test that calculatePointwiseTolerance detects wrong outputs
 TEST(TestCalculatePointwiseTolerance, DetectsFailure)
 {
     const std::vector<int64_t> dims = {1, 1, 1, 1};
@@ -350,7 +335,6 @@ TEST(TestCalculatePointwiseTolerance, DetectsFailure)
     EXPECT_FALSE(valid);
 }
 
-// Test that backward ops always have higher tolerance than forward ops
 TEST(TestCalculatePointwiseTolerance, BackwardToleranceExceedsForward)
 {
     const auto transFwd = calculatePointwiseTolerance<float, float, float>(
@@ -365,18 +349,12 @@ TEST(TestCalculatePointwiseTolerance, BackwardToleranceExceedsForward)
         = calculatePointwiseTolerance<float, float, float>(1.0, PointwiseErrorClass::COMPOSITE_BWD);
     EXPECT_GT(compBwd, compFwd);
 
-    // Same invariant for low precision
     const auto transFwdBf16 = calculatePointwiseTolerance<bfloat16, bfloat16, bfloat16>(
         1.0, PointwiseErrorClass::TRANSCENDENTAL_FWD);
     const auto transBwdBf16 = calculatePointwiseTolerance<bfloat16, bfloat16, bfloat16>(
         1.0, PointwiseErrorClass::TRANSCENDENTAL_BWD);
     EXPECT_GT(transBwdBf16, transFwdBf16);
 }
-
-// =================================================================================================
-// TestClassifyPointwiseOp — exercises every PointwiseMode branch in classifyPointwiseOp
-// and isBoundedOutput for code coverage.
-// =================================================================================================
 
 using hipdnn_flatbuffers_sdk::data_objects::EnumNamesPointwiseMode;
 using hipdnn_flatbuffers_sdk::data_objects::EnumValuesPointwiseMode;

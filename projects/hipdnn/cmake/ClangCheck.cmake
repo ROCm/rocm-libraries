@@ -24,7 +24,6 @@ function(verifyAmdRocmCompiler COMPILER_PATH COMPILER_NAME)
     endif()
 endfunction()
 
-# Verify that we're using AMD/ROCm compiler.
 verifyamdrocmcompiler(${CMAKE_CXX_COMPILER} "C++")
 
 if(ENABLE_CLANG_FORMAT)
@@ -67,7 +66,6 @@ if(ENABLE_CLANG_FORMAT)
         )
     endfunction()
 
-    # Find and check clang-format version using unified function
     findandcheckclangformat()
 
     # Use prefixed target names in superbuild to avoid collisions
@@ -82,7 +80,6 @@ if(ENABLE_CLANG_FORMAT)
     add_clang_format_target(${_CHECK_FORMAT_TARGET} check)
     add_clang_format_target(${_FORMAT_TARGET} format)
 
-    # Alias targets with consistent hyphenated naming
     add_custom_target(
         ${PROJECT_NAME}-check-format
         DEPENDS ${_CHECK_FORMAT_TARGET}

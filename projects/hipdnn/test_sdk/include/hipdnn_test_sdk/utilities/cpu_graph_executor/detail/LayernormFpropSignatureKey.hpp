@@ -62,11 +62,9 @@ struct LayernormFpropSignatureKey
         outputDataType = yTensorAttr->data_type();
         computeDataType = node.compute_data_type();
 
-        // Scale/bias type: use scale tensor type
         auto scaleTensorAttr = tensorMap.at(nodeAttributes->scale_tensor_uid());
         scaleBiasDataType = scaleTensorAttr->data_type();
 
-        // Mean/inv_variance type: use mean if present, otherwise default to IO type (x type)
         if(nodeAttributes->mean_tensor_uid().has_value())
         {
             auto meanTensorAttr = tensorMap.at(nodeAttributes->mean_tensor_uid().value());

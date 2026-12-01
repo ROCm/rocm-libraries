@@ -108,7 +108,6 @@ TEST(TestBackendEnumStringUtils, GetBackendDescriptorTypeName)
                      HIPDNN_BACKEND_OPERATION_MOE_GROUPED_MATMUL_BWD_DESCRIPTOR),
                  "HIPDNN_BACKEND_OPERATION_MOE_GROUPED_MATMUL_BWD_DESCRIPTOR");
 
-    // Test unknown type
     EXPECT_STREQ(hipdnnGetBackendDescriptorTypeName(static_cast<hipdnnBackendDescriptorType_t>(-1)),
                  "UNKNOWN_TYPE");
 }
@@ -343,7 +342,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_BATCHNORM_INF_COMP_TYPE_EXT),
                  "HIPDNN_ATTR_BATCHNORM_INF_COMP_TYPE_EXT");
 
-    // Pointwise operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT),
                  "HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_POINTWISE_OUT_0_EXT),
@@ -352,7 +350,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
                  "HIPDNN_ATTR_OPERATION_POINTWISE_IN_1_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_POINTWISE_IN_2_EXT),
                  "HIPDNN_ATTR_OPERATION_POINTWISE_IN_2_EXT");
-    // Shared pointwise descriptor attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_POINTWISE_MODE),
                  "HIPDNN_ATTR_POINTWISE_MODE");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP),
@@ -434,7 +431,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_MATMUL_COMP_TYPE),
                  "HIPDNN_ATTR_MATMUL_COMP_TYPE");
 
-    // RMSNorm operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RMSNORM_X_EXT),
                  "HIPDNN_ATTR_OPERATION_RMSNORM_X_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RMSNORM_SCALE_EXT),
@@ -452,7 +448,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_RMSNORM_COMP_TYPE_EXT),
                  "HIPDNN_ATTR_RMSNORM_COMP_TYPE_EXT");
 
-    // SDPA fwd operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC),
                  "HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_SDPA_FWD_KDESC),
@@ -542,7 +537,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_KVDESC),
                  "HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_KVDESC");
 
-    // SDPA bwd operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT),
                  "HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_SDPA_BWD_K_EXT),
@@ -602,7 +596,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT),
                  "HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT");
 
-    // Layernorm operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_LAYERNORM_X_EXT),
                  "HIPDNN_ATTR_OPERATION_LAYERNORM_X_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_LAYERNORM_SCALE_EXT),
@@ -625,7 +618,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
         hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_LAYERNORM_NORMALIZED_DIM_COUNT_EXT),
         "HIPDNN_ATTR_OPERATION_LAYERNORM_NORMALIZED_DIM_COUNT_EXT");
 
-    // Block scale quantize operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_XDESC),
                  "HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_XDESC");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_YDESC),
@@ -644,7 +636,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_MATH_PREC),
                  "HIPDNN_ATTR_OPERATION_BLOCK_SCALE_QUANTIZE_MATH_PREC");
 
-    // Batchnorm training forward operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BATCHNORM_X_EXT),
                  "HIPDNN_ATTR_OPERATION_BATCHNORM_X_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BATCHNORM_SCALE_EXT),
@@ -677,7 +668,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
                  "HIPDNN_ATTR_BATCHNORM_COMP_TYPE_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BATCHNORM_PEER_STATS_EXT),
                  "HIPDNN_ATTR_OPERATION_BATCHNORM_PEER_STATS_EXT");
-    // Block scale dequantize operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_XDESC),
                  "HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_XDESC");
     EXPECT_STREQ(
@@ -695,7 +685,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
         hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_MATH_PREC),
         "HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_MATH_PREC");
 
-    // Custom op operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_CUSTOM_OP_INPUTS_EXT),
                  "HIPDNN_ATTR_OPERATION_CUSTOM_OP_INPUTS_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_CUSTOM_OP_OUTPUTS_EXT),
@@ -707,7 +696,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_CUSTOM_OP_COMP_TYPE_EXT),
                  "HIPDNN_ATTR_CUSTOM_OP_COMP_TYPE_EXT");
 
-    // Reduction operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_REDUCTION_XDESC),
                  "HIPDNN_ATTR_OPERATION_REDUCTION_XDESC");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_REDUCTION_YDESC),
@@ -719,7 +707,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_REDUCTION_IS_DETERMINISTIC),
                  "HIPDNN_ATTR_REDUCTION_IS_DETERMINISTIC");
 
-    // RMSNorm backward operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RMSNORM_BACKWARD_DY_EXT),
                  "HIPDNN_ATTR_OPERATION_RMSNORM_BACKWARD_DY_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RMSNORM_BACKWARD_X_EXT),
@@ -737,7 +724,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_RMSNORM_BACKWARD_COMP_TYPE_EXT),
                  "HIPDNN_ATTR_RMSNORM_BACKWARD_COMP_TYPE_EXT");
 
-    // Layernorm backward operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DY_EXT),
                  "HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DY_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_X_EXT),
@@ -763,7 +749,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_LAYERNORM_BACKWARD_COMP_TYPE_EXT),
                  "HIPDNN_ATTR_LAYERNORM_BACKWARD_COMP_TYPE_EXT");
 
-    // MoE grouped matmul operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_TOKEN_DESC),
                  "HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_TOKEN_DESC");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_WEIGHT_DESC),
@@ -786,7 +771,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MATH_PREC),
                  "HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_MATH_PREC");
 
-    // MoE grouped matmul backward operation attributes
     EXPECT_STREQ(
         hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_DOUTPUT_DESC),
         "HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_DOUTPUT_DESC");
@@ -803,13 +787,11 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
         hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_MATH_PREC),
         "HIPDNN_ATTR_OPERATION_MOE_GROUPED_MATMUL_BWD_MATH_PREC");
 
-    // Operation extension attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_NAME_EXT),
                  "HIPDNN_ATTR_OPERATION_NAME_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_TYPE_EXT),
                  "HIPDNN_ATTR_OPERATION_TYPE_EXT");
 
-    // Resample forward operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_XDESC),
                  "HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_XDESC");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_YDESC),
@@ -817,7 +799,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_IDXDESC),
                  "HIPDNN_ATTR_OPERATION_RESAMPLE_FWD_IDXDESC");
 
-    // ResampleBwd operation attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DYDESC),
                  "HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DYDESC");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DXDESC),
@@ -845,7 +826,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
     EXPECT_EQ(HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_DYDESC, 3408);
     EXPECT_EQ(HIPDNN_ATTR_OPERATION_RESAMPLE_BWD_IDXDESC, 3410);
 
-    // Profiling control descriptor attributes
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_PROFILING_HANDLE_EXT),
                  "HIPDNN_ATTR_PROFILING_HANDLE_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_PROFILING_START_EXT),
@@ -866,7 +846,6 @@ TEST(TestBackendEnumStringUtils, GetBackendAttributeName)
                  "HIPDNN_ATTR_PROFILING_STALL_USED_EXT");
     EXPECT_STREQ(hipdnnGetAttributeNameString(HIPDNN_ATTR_PROFILING_RESET_EXT),
                  "HIPDNN_ATTR_PROFILING_RESET_EXT");
-    // Unknown attribute
     EXPECT_STREQ(hipdnnGetAttributeNameString(static_cast<hipdnnBackendAttributeName_t>(-1)),
                  "HIPDNN_ATTR_UNKNOWN");
 }
@@ -918,7 +897,6 @@ TEST(TestBackendEnumStringUtils, GetOperationTypeString)
     EXPECT_STREQ(hipdnnGetOperationTypeString(HIPDNN_OPERATION_TYPE_SDPA_FORWARD_EXT),
                  "HIPDNN_OPERATION_TYPE_SDPA_FORWARD_EXT");
 
-    // Unknown type
     EXPECT_STREQ(hipdnnGetOperationTypeString(static_cast<hipdnnOperationType_ext_t>(-1)),
                  "HIPDNN_OPERATION_TYPE_UNKNOWN");
 }

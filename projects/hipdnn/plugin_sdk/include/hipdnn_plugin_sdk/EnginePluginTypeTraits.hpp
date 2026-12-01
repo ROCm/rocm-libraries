@@ -23,10 +23,6 @@ namespace hipdnn_plugin_sdk
  * @see SharedContainerManager.hpp for container lifecycle management
  */
 
-// =============================================================================
-// Container Type Traits
-// =============================================================================
-
 /**
  * @brief Check for getEngineManager() method.
  */
@@ -99,10 +95,6 @@ constexpr void validateContainerType()
                   "Container type must have a 'static uint32_t copyEngineIds(int64_t*, uint32_t, "
                   "uint32_t&)' method");
 }
-
-// =============================================================================
-// Handle Type Traits
-// =============================================================================
 
 /**
  * @brief Check for container member of correct type.

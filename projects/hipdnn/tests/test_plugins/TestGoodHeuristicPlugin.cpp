@@ -29,14 +29,12 @@ std::atomic<hipdnnCallback_t> g_loggingCallback{nullptr};
 std::atomic<hipdnnSeverity_t> g_logLevel{HIPDNN_SEV_INFO};
 // NOLINTEND(readability-identifier-naming)
 
-// Simple handle implementation
 struct HeuristicHandleImpl
 {
     int handleId;
     bool devicePropsSet{false};
 };
 
-// Simple policy descriptor implementation
 struct PolicyDescriptorImpl
 {
     std::vector<int64_t> inputEngineIds;
@@ -49,8 +47,6 @@ struct PolicyDescriptorImpl
 
 // NOLINTBEGIN(readability-identifier-naming)
 extern "C" {
-
-// ========== Base Plugin API (PluginApi.h) ==========
 
 hipdnnPluginStatus_t hipdnnPluginGetName(const char** name)
 {
@@ -99,8 +95,6 @@ hipdnnPluginStatus_t hipdnnPluginGetType(hipdnnPluginType_t* type)
     *type = HIPDNN_PLUGIN_TYPE_HEURISTIC;
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
-
-// ========== Policy Enumeration ==========
 
 hipdnnPluginStatus_t hipdnnHeuristicPluginGetAllPolicyIds(int64_t* policy_ids,
                                                           uint32_t max_policies,
@@ -165,8 +159,6 @@ void hipdnnPluginGetLastErrorString(const char** error_str)
     }
 }
 
-// ========== Handle Lifecycle ==========
-
 hipdnnPluginStatus_t hipdnnHeuristicHandleCreate(hipdnnHeuristicHandle_t* out_handle)
 {
     if(out_handle == nullptr)
@@ -217,8 +209,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Policy Descriptor Lifecycle ==========
-
 hipdnnPluginStatus_t
     hipdnnHeuristicPolicyDescriptorCreate(hipdnnHeuristicHandle_t handle,
                                           int64_t policy_id,
@@ -262,8 +252,6 @@ hipdnnPluginStatus_t
     delete impl;
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
-
-// ========== Policy Inputs ==========
 
 hipdnnPluginStatus_t hipdnnHeuristicPolicySetEngineIds(hipdnnHeuristicPolicyDescriptor_t descriptor,
                                                        const int64_t* engine_ids,
@@ -310,8 +298,6 @@ hipdnnPluginStatus_t
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-// ========== Selection Execution ==========
-
 hipdnnPluginStatus_t hipdnnHeuristicPolicyFinalize(hipdnnHeuristicPolicyDescriptor_t descriptor,
                                                    int32_t* applied)
 {
@@ -330,12 +316,11 @@ hipdnnPluginStatus_t hipdnnHeuristicPolicyFinalize(hipdnnHeuristicPolicyDescript
 
     auto* impl = reinterpret_cast<PolicyDescriptorImpl*>(descriptor);
 
-    // Simple policy: reverse the input order
     impl->sortedEngineIds = impl->inputEngineIds;
     std::reverse(impl->sortedEngineIds.begin(), impl->sortedEngineIds.end());
 
     impl->finalized = true;
-    *applied = 1; // Policy applied
+    *applied = 1;
 
     const hipdnnSeverity_t level = g_logLevel.load(std::memory_order_relaxed);
     const hipdnnCallback_t callback = g_loggingCallback.load(std::memory_order_relaxed);
@@ -366,12 +351,10 @@ hipdnnPluginStatus_t hipdnnHeuristicPolicyGetSortedEngineIds(
 
     if(engine_ids == nullptr)
     {
-        // Query mode: return count only
         *count = impl->sortedEngineIds.size();
         return HIPDNN_PLUGIN_STATUS_SUCCESS;
     }
 
-    // Retrieve mode: copy IDs
     const size_t numToCopy = std::min(*count, impl->sortedEngineIds.size());
     std::memcpy(engine_ids, impl->sortedEngineIds.data(), numToCopy * sizeof(int64_t));
     *count = numToCopy;

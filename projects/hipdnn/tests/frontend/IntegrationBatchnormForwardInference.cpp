@@ -25,9 +25,9 @@ namespace
 
 enum class FailurePoint
 {
-    NONE, // No failure expected
-    CREATE_EXECUTION_PLAN, // Expect failure at create execution plan
-    EXECUTE // Expect failure at execute
+    NONE,
+    CREATE_EXECUTION_PLAN,
+    EXECUTE
 };
 
 struct IntegrationTestCase
@@ -66,17 +66,10 @@ struct IntegrationTestCase
     }
 };
 
-// Test class for frontend integration tests.
-// This class runs end-to-end tests to ensure the frontend API works as expected.
-// Notes:
-//        - We are using fake test plugins to simulate different scenarios.
-//        - The tests will validate the graph creation, execution plan building, and execution through the full flow.
-//        - We are using a batchnorm graph since the graph doesn't really matter due to fake plugins.
 class IntegrationBatchnormForwardInferenceFp32
     : public ::testing::TestWithParam<IntegrationTestCase>
 {
 protected:
-    // Simplified tensor bundle for frontend integration tests
     template <typename Input_type, typename Intermediate_type>
     struct SimpleBatchnorm2DTensorBundle
     {
@@ -89,7 +82,6 @@ protected:
             , meanTensor(Tensor<Intermediate_type>(derivedDims))
             , invVarianceTensor(Tensor<Intermediate_type>(derivedDims))
         {
-            // Initialize with simple constant values
             xTensor.fillWithValue(static_cast<Input_type>(1.0f));
             yTensor.fillWithValue(static_cast<Input_type>(0.0f));
             scaleTensor.fillWithValue(static_cast<Intermediate_type>(1.0f));
@@ -136,13 +128,11 @@ protected:
 
     static hipdnnHandle_t setupEnvironmentWithPlugin(const std::string& pluginPath)
     {
-        // Set up plugin path - load specific plugin by absolute path
         const std::array<const char*, 1> paths = {pluginPath.c_str()};
         EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(
                       paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
                   HIPDNN_STATUS_SUCCESS);
 
-        // Create handle
         hipdnnHandle_t handle = nullptr;
         EXPECT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
 
@@ -280,14 +270,11 @@ protected:
     {
         const auto& testCase = GetParam();
 
-        // Setup environment with specified plugin
         _handle = setupEnvironmentWithPlugin(testCase.pluginPath);
 
-        // Create tensor bundle
-        const std::vector<int64_t> dims = {2, 3, 14, 14}; // n=2, c=3, h=14, w=14
+        const std::vector<int64_t> dims = {2, 3, 14, 14};
         SimpleBatchnorm2DTensorBundle<float, float> tensorBundle(dims);
 
-        // Create graph and tensors using the unified function
         auto [graph, tensors] = createBatchnormTestGraphWithUids(
             testCase.graphName, tensorBundle, testCase.useManualUids);
 
@@ -324,7 +311,6 @@ INSTANTIATE_TEST_SUITE_P(
                             "NoEnginesPluginBatchnormTest",
                             FailurePoint::CREATE_EXECUTION_PLAN,
                             true}),
-    // Provide a custom name for each test instance
     [](const ::testing::TestParamInfo<IntegrationTestCase>& info) {
         std::string name = info.param.description;
         std::transform(name.cbegin(), name.cend(), name.begin(), [](char c) {

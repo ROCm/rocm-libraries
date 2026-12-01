@@ -20,10 +20,6 @@
 namespace hipdnn_data_sdk::types
 {
 
-// ============================================================================
-// Forwarding functions for uint8_t
-// ============================================================================
-
 inline uint8_t max(uint8_t a, uint8_t b)
 {
     return std::max(a, b);

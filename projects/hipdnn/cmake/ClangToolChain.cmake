@@ -33,7 +33,6 @@
 #
 # The CXX and HIP compilers will be set as $ROCM_PATH/lib/llvm/bin/clang++.
 
-# Platform-specific compiler configuration
 if(WIN32)
     set(DEFAULT_ROCM_COMPILER_EXTENSION ".exe")
     # No suitable default on windows, use this as a possible example.
@@ -43,7 +42,6 @@ else()
     set(DEFAULT_ROCM_CMAKE_PATH "/opt/rocm")
 endif()
 
-# Common compiler configuration
 set(DEFAULT_ROCM_LLVM_BIN_SUFFIX "/lib/llvm/bin")
 
 message(
@@ -71,11 +69,9 @@ if(NOT _ROCM_CLANG_TOOLCHAIN_FIRST_RUN_COMPLETED)
     endif()
 endif()
 
-# Prioritize the C/C++ compiler search to ROCm compiler names: clang/clang++.
 set(CMAKE_CXX_COMPILER_NAMES clang++)
 set(CMAKE_C_COMPILER_NAMES clang)
 
-# Warn if ROCM_PATH is set in environment (can interfere with toolchain discovery).
 if(DEFINED ENV{ROCM_PATH})
     message(
         WARNING "\nROCM_PATH is set in the environment and may interfere with toolchain detection. "
@@ -93,7 +89,6 @@ if(NOT DEFINED ROCM_PATH AND NOT DEFINED ROCM_CMAKE_PATH AND TRY_TO_FIND_ROCM_PA
     if(HIPCONFIG_EXECUTABLE)
         message(VERBOSE "Found hipconfig: ${HIPCONFIG_EXECUTABLE}")
 
-        # Try to detect ROCm path using hipconfig --rocmpath
         if(HIPCONFIG_EXECUTABLE)
             execute_process(
                 COMMAND ${HIPCONFIG_EXECUTABLE} --rocmpath
@@ -148,7 +143,6 @@ if(DEFINED ROCM_CMAKE_PATH)
         file(TO_NATIVE_PATH "$ENV{PATH}" _normalized_env_path)
         string(FIND "${_normalized_env_path}" "${ROCM_BIN_DIR}" _rocm_bin_in_path)
         if(_rocm_bin_in_path EQUAL -1)
-            # Not in PATH, so add it
             if(WIN32)
                 set(ENV{PATH} "${ROCM_BIN_DIR};$ENV{PATH}")
             else()
@@ -174,7 +168,6 @@ if(DEFINED ROCM_CMAKE_PATH)
         file(TO_NATIVE_PATH "$ENV{PATH}" _normalized_env_path)
         string(FIND "${_normalized_env_path}" "${ROCM_LLVM_BIN_DIR}" _rocm_bin_in_path)
         if(_rocm_bin_in_path EQUAL -1)
-            # Not in PATH, so add it
             if(WIN32)
                 set(ENV{PATH} "${ROCM_LLVM_BIN_DIR};$ENV{PATH}")
             else()

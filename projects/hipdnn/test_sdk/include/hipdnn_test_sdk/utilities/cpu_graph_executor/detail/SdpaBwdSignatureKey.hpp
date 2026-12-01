@@ -140,7 +140,6 @@ struct SdpaBwdSignatureKey
                            SdpaBwdSignatureKey>
             map;
 
-        // All-float
         addPlanBuilderAllMasks<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -149,7 +148,6 @@ struct SdpaBwdSignatureKey
                                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT>(map);
-        // All-bfloat16
         addPlanBuilderAllMasks<hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
@@ -158,7 +156,6 @@ struct SdpaBwdSignatureKey
                                hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16>(map);
-        // All-half
         addPlanBuilderAllMasks<hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
                                hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,

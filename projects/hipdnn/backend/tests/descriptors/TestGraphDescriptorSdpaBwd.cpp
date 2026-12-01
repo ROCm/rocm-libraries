@@ -33,7 +33,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: set a single tensor attribute on a descriptor
 inline void setTensorAttr(SdpaBwdOperationDescriptor& desc,
                           hipdnnBackendAttributeName_t attr,
                           HipdnnBackendDescriptor* tensor)
@@ -41,8 +40,6 @@ inline void setTensorAttr(SdpaBwdOperationDescriptor& desc,
     desc.setAttribute(attr, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, static_cast<const void*>(&tensor));
 }
 
-// Helper: create and finalize a SdpaBwdOperationDescriptor with required tensors.
-// Pass nullptr for any optional tensor to omit it.
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedSdpaBwdOp(HipdnnBackendDescriptor* qDesc,
                              HipdnnBackendDescriptor* kDesc,
@@ -68,7 +65,6 @@ inline std::unique_ptr<HipdnnBackendDescriptor>
     auto wrapper = createDescriptor<SdpaBwdOperationDescriptor>();
     const auto desc = wrapper->asDescriptor<SdpaBwdOperationDescriptor>();
 
-    // Required input tensors
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, qDesc);
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_K_EXT, kDesc);
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_V_EXT, vDesc);
@@ -76,12 +72,10 @@ inline std::unique_ptr<HipdnnBackendDescriptor>
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_DO_EXT, doDesc);
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_STATS_EXT, statsDesc);
 
-    // Required output tensors
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT, dqDesc);
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_DK_EXT, dkDesc);
     setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_DV_EXT, dvDesc);
 
-    // Optional tensors — only set when provided
     if(scaleDesc != nullptr)
     {
         setTensorAttr(*desc, HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT, scaleDesc);
@@ -201,7 +195,6 @@ public:
                            static_cast<const void*>(&handle));
     }
 
-    // Wires the op into the graph, finalizes, serializes, and unpacks. Returns the unpacked graph.
     std::unique_ptr<GraphT>
         finalizeGraphAndUnpack(std::unique_ptr<HipdnnBackendDescriptor>& opWrapper) const
     {
@@ -219,7 +212,6 @@ public:
         return UnPackGraph(serialized.ptr);
     }
 
-    // Creates the 9 required tensor descriptors used across all tests.
     struct RequiredTensors
     {
         std::unique_ptr<HipdnnBackendDescriptor> q;
@@ -281,10 +273,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Full operation with all optional tensors
-// =============================================================================
-
 TEST_F(TestGraphDescriptorSdpaBwd, BuildFromSingleOperation)
 {
     const auto t = createRequiredTensors();
@@ -342,7 +330,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromSingleOperation)
     ASSERT_NE(graphT, nullptr);
     ASSERT_EQ(graphT->nodes.size(), 1u);
 
-    // Exact tensor count: 9 required + 10 optional = 19
     ASSERT_EQ(graphT->tensors.size(), 19u);
 
     const auto& node = graphT->nodes[0];
@@ -353,7 +340,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromSingleOperation)
 
     verifyRequiredTensorUids(attrs);
 
-    // Verify all 10 optional tensor UIDs
     ASSERT_TRUE(attrs->scale_tensor_uid.has_value());
     EXPECT_EQ(attrs->scale_tensor_uid.value(), K_SDPA_BWD_TENSOR_SCALE_UID);
 
@@ -384,7 +370,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromSingleOperation)
     ASSERT_TRUE(attrs->dbias_tensor_uid.has_value());
     EXPECT_EQ(attrs->dbias_tensor_uid.value(), K_SDPA_BWD_TENSOR_DBIAS_UID);
 
-    // Verify tensor attributes survive serialization for required tensors
     verifyTensor(findTensorByUid(*graphT, K_SDPA_BWD_TENSOR_Q_UID),
                  K_SDPA_BWD_TENSOR_Q_UID,
                  toVec(K_SDPA_BWD_TENSOR_Q_DIMS),
@@ -408,10 +393,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromSingleOperation)
 
     verifyDefaultScalarAttrs(attrs);
 }
-
-// =============================================================================
-// Required-only serialization test
-// =============================================================================
 
 TEST_F(TestGraphDescriptorSdpaBwd, BuildFromRequiredOnlyOperation)
 {
@@ -450,10 +431,8 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromRequiredOnlyOperation)
     ASSERT_NE(graphT, nullptr);
     ASSERT_EQ(graphT->nodes.size(), 1u);
 
-    // Exact tensor count: exactly 9 required tensors, no optional
     ASSERT_EQ(graphT->tensors.size(), 9u);
 
-    // Verify required tensor attributes survive serialization
     verifyTensor(findTensorByUid(*graphT, K_SDPA_BWD_TENSOR_Q_UID),
                  K_SDPA_BWD_TENSOR_Q_UID,
                  toVec(K_SDPA_BWD_TENSOR_Q_DIMS),
@@ -500,14 +479,12 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromRequiredOnlyOperation)
                  toVec(K_SDPA_BWD_TENSOR_DV_STRIDES),
                  DataType::FLOAT);
 
-    // Verify node attributes
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::SdpaBackwardAttributes);
     auto* attrs = graphT->nodes[0]->attributes.AsSdpaBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
 
     verifyRequiredTensorUids(attrs);
 
-    // No optional tensor UIDs should be set
     EXPECT_FALSE(attrs->scale_tensor_uid.has_value());
     EXPECT_FALSE(attrs->attn_mask_tensor_uid.has_value());
     EXPECT_FALSE(attrs->seq_len_q_tensor_uid.has_value());
@@ -521,13 +498,8 @@ TEST_F(TestGraphDescriptorSdpaBwd, BuildFromRequiredOnlyOperation)
 
     verifyDefaultScalarAttrs(attrs);
 
-    // Compute data type should be FLOAT
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::FLOAT);
 }
-
-// =============================================================================
-// Compute data type preservation
-// =============================================================================
 
 TEST_F(TestGraphDescriptorSdpaBwd, ComputeDataTypePreserved)
 {
@@ -560,10 +532,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, ComputeDataTypePreserved)
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::HALF);
 }
 
-// =============================================================================
-// Non-default scalar/enum fields survive serialization
-// =============================================================================
-
 TEST_F(TestGraphDescriptorSdpaBwd, NonDefaultScalarsPreservedInSerialization)
 {
     const auto t = createRequiredTensors();
@@ -584,7 +552,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, NonDefaultScalarsPreservedInSerialization)
     auto computeType = HIPDNN_DATA_FLOAT;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 
-    // Set non-default boolean flags
     bool trueVal = true;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_ALIBI_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &trueVal);
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_PADDING_MASK_EXT, HIPDNN_TYPE_BOOLEAN, 1, &trueVal);
@@ -592,20 +559,17 @@ TEST_F(TestGraphDescriptorSdpaBwd, NonDefaultScalarsPreservedInSerialization)
     desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_CAUSAL_MASK_BOTTOM_RIGHT_EXT, HIPDNN_TYPE_BOOLEAN, 1, &trueVal);
 
-    // Set non-default optional float scalars
     float dropoutProb = 0.3f;
     desc->setAttribute(
         HIPDNN_ATTR_SDPA_BWD_DROPOUT_PROBABILITY_EXT, HIPDNN_TYPE_FLOAT, 1, &dropoutProb);
     float attnScale = 0.125f;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_ATTN_SCALE_VALUE_EXT, HIPDNN_TYPE_FLOAT, 1, &attnScale);
 
-    // Set non-default optional int64 scalars
     int64_t leftBound = 5;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_LEFT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &leftBound);
     int64_t rightBound = 15;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_RIGHT_BOUND_EXT, HIPDNN_TYPE_INT64, 1, &rightBound);
 
-    // Set non-default diagonal alignment
     auto diagAlign = HIPDNN_DIAGONAL_ALIGNMENT_BOTTOM_RIGHT_EXT;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT,
                        HIPDNN_TYPE_DIAGONAL_ALIGNMENT_EXT,
@@ -617,36 +581,28 @@ TEST_F(TestGraphDescriptorSdpaBwd, NonDefaultScalarsPreservedInSerialization)
     const auto graphT = finalizeGraphAndUnpack(wrapper);
     ASSERT_NE(graphT, nullptr);
     ASSERT_EQ(graphT->nodes.size(), 1u);
-    ASSERT_EQ(graphT->tensors.size(), 9u); // required only
+    ASSERT_EQ(graphT->tensors.size(), 9u);
 
     auto* attrs = graphT->nodes[0]->attributes.AsSdpaBackwardAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify all non-default boolean flags
     EXPECT_TRUE(attrs->alibi_mask);
     EXPECT_TRUE(attrs->padding_mask);
     EXPECT_TRUE(attrs->causal_mask);
     EXPECT_TRUE(attrs->causal_mask_bottom_right);
 
-    // Verify non-default optional float scalars
     ASSERT_TRUE(attrs->dropout_probability.has_value());
     EXPECT_FLOAT_EQ(attrs->dropout_probability.value(), 0.3f);
     ASSERT_TRUE(attrs->attn_scale_value.has_value());
     EXPECT_FLOAT_EQ(attrs->attn_scale_value.value(), 0.125f);
 
-    // Verify non-default optional int64 scalars
     ASSERT_TRUE(attrs->left_bound.has_value());
     EXPECT_EQ(attrs->left_bound.value(), 5);
     ASSERT_TRUE(attrs->right_bound.has_value());
     EXPECT_EQ(attrs->right_bound.value(), 15);
 
-    // Verify non-default diagonal alignment
     EXPECT_EQ(attrs->diagonal_alignment, DiagonalAlignment::BOTTOM_RIGHT);
 }
-
-// =============================================================================
-// Verify all optional tensor UIDs present in serialized tensor list
-// =============================================================================
 
 TEST_F(TestGraphDescriptorSdpaBwd, AllOptionalTensorsPresentInSerializedTensorList)
 {
@@ -685,14 +641,12 @@ TEST_F(TestGraphDescriptorSdpaBwd, AllOptionalTensorsPresentInSerializedTensorLi
     const auto graphT = finalizeGraphAndUnpack(opWrapper);
     ASSERT_NE(graphT, nullptr);
 
-    // Collect all tensor UIDs from the serialized tensor list
     std::set<int64_t> tensorUids;
     for(const auto& tensor : graphT->tensors)
     {
         tensorUids.insert(tensor->uid);
     }
 
-    // Verify all 9 required tensor UIDs are present in the tensor list
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_Q_UID) > 0);
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_K_UID) > 0);
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_V_UID) > 0);
@@ -703,7 +657,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, AllOptionalTensorsPresentInSerializedTensorLi
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_DK_UID) > 0);
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_DV_UID) > 0);
 
-    // Verify all 10 optional tensor UIDs are present in the tensor list
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_SCALE_UID) > 0);
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_ATTN_MASK_UID) > 0);
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_SEQ_LEN_Q_UID) > 0);
@@ -715,10 +668,6 @@ TEST_F(TestGraphDescriptorSdpaBwd, AllOptionalTensorsPresentInSerializedTensorLi
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_DROPOUT_SCALE_INV_UID) > 0);
     EXPECT_TRUE(tensorUids.count(K_SDPA_BWD_TENSOR_DBIAS_UID) > 0);
 }
-
-// =============================================================================
-// Required-only: no optional tensor UIDs in tensor list
-// =============================================================================
 
 TEST_F(TestGraphDescriptorSdpaBwd, RequiredOnlyNoOptionalTensorsInList)
 {
@@ -737,14 +686,12 @@ TEST_F(TestGraphDescriptorSdpaBwd, RequiredOnlyNoOptionalTensorsInList)
     const auto graphT = finalizeGraphAndUnpack(opWrapper);
     ASSERT_NE(graphT, nullptr);
 
-    // Collect all tensor UIDs
     std::set<int64_t> tensorUids;
     for(const auto& tensor : graphT->tensors)
     {
         tensorUids.insert(tensor->uid);
     }
 
-    // No optional tensor UIDs should be present
     EXPECT_EQ(tensorUids.count(K_SDPA_BWD_TENSOR_SCALE_UID), 0u);
     EXPECT_EQ(tensorUids.count(K_SDPA_BWD_TENSOR_ATTN_MASK_UID), 0u);
     EXPECT_EQ(tensorUids.count(K_SDPA_BWD_TENSOR_SEQ_LEN_Q_UID), 0u);

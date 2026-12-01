@@ -48,7 +48,6 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
 
     int64_t uid = 1;
 
-    // Create input tensor attribute
     const auto inputStrides
         = hipdnn_data_sdk::utilities::generateStrides(inputDims, layout.strideOrder);
     const auto& inputDimsCopy = inputDims;
@@ -106,14 +105,12 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
         hipdnn_data_sdk::utilities::generateStrides(outputDims, layout.strideOrder));
     outputTensorAttr->set_output(true);
 
-    // Ensure properties are inferred
     const auto validateResult = graph->validate();
     if(validateResult.is_bad())
     {
         throw std::runtime_error("Graph validation failed: " + validateResult.get_message());
     }
 
-    // Serialize graph and create tensor bundle
     auto [serializedGraph, serErr] = graph->to_binary();
     if(serErr.is_bad())
     {
@@ -161,7 +158,6 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
 
     int64_t uid = 1;
 
-    // Create input tensor attributes
     const auto input1Strides
         = hipdnn_data_sdk::utilities::generateStrides(input1Dims, layout.strideOrder);
     const auto& input1DimsCopy = input1Dims;
@@ -228,14 +224,12 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
         hipdnn_data_sdk::utilities::generateStrides(outputDims, layout.strideOrder));
     outputTensorAttr->set_output(true);
 
-    // Ensure properties are inferred
     const auto validateResult = graph->validate();
     if(validateResult.is_bad())
     {
         throw std::runtime_error("Graph validation failed: " + validateResult.get_message());
     }
 
-    // Serialize graph and create tensor bundle
     auto [serializedGraph, serErr] = graph->to_binary();
     if(serErr.is_bad())
     {

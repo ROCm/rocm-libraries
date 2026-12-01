@@ -26,10 +26,6 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_tests::constants;
 using hipdnn_tests::toVec;
 
-// =============================================================================
-// BlockScaleDequantizeOperationDescriptor::fromNode() Tests
-// =============================================================================
-
 class TestBlockScaleDequantizeOperationFromNode : public ::testing::Test
 {
 protected:
@@ -94,12 +90,9 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, NodeFactoryDelegatesCorrectly)
 {
     const auto node = createStandardNode();
 
-    // NodeFactory::createOperationFromNode delegates to fromNode internally.
-    // Verify the delegation produces a valid, correctly-typed descriptor.
     const auto graphOp = NodeFactory::createOperationFromNode(node, _tensorMap);
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the factory dispatched to the correct operation type, then static_cast.
     // Cannot use dynamic_pointer_cast: backend tests compile with -fno-rtti.
     auto* op = graphOp->asGraphOperation();
     ASSERT_NE(op, nullptr);
@@ -108,7 +101,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, NodeFactoryDelegatesCorrectly)
     const auto desc = std::static_pointer_cast<BlockScaleDequantizeOperationDescriptor>(graphOp);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Verify all attributes are correctly populated via the delegated path
     EXPECT_EQ(desc->getData().x_tensor_uid, K_BSD_TENSOR_X_UID);
     EXPECT_EQ(desc->getData().scale_tensor_uid, K_BSD_TENSOR_SCALE_UID);
     EXPECT_EQ(desc->getData().y_tensor_uid, K_BSD_TENSOR_Y_UID);
@@ -255,7 +247,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
     const auto node = createStandardNode();
     const auto desc = BlockScaleDequantizeOperationDescriptor::fromNode(node, _tensorMap);
 
-    // Verify compute type
     hipdnnDataType_t computeType = {};
     int64_t dtCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_MATH_PREC,
@@ -265,7 +256,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
                        &computeType);
     ASSERT_EQ(computeType, HIPDNN_DATA_FLOAT);
 
-    // Verify x tensor
     hipdnn_backend::ScopedDescriptor xScoped;
     int64_t xCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_XDESC,
@@ -281,7 +271,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
                                                            toVec(K_BSD_TENSOR_X_DIMS),
                                                            toVec(K_BSD_TENSOR_X_STRIDES));
 
-    // Verify scale tensor
     hipdnn_backend::ScopedDescriptor scaleScoped;
     int64_t scaleCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_SCALE_DESC,
@@ -297,7 +286,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
                                                            toVec(K_BSD_TENSOR_SCALE_DIMS),
                                                            toVec(K_BSD_TENSOR_SCALE_STRIDES));
 
-    // Verify y tensor
     hipdnn_backend::ScopedDescriptor yScoped;
     int64_t yCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_YDESC,
@@ -313,7 +301,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
                                                            toVec(K_BSD_TENSOR_Y_DIMS),
                                                            toVec(K_BSD_TENSOR_Y_STRIDES));
 
-    // Verify operation type
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t opTypeCount = 0;
     desc->getAttribute(
@@ -321,7 +308,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
     ASSERT_EQ(opTypeCount, 1);
     EXPECT_EQ(opType, HIPDNN_OPERATION_TYPE_BLOCK_SCALE_DEQUANTIZE_EXT);
 
-    // Verify block_size
     int64_t blockSizeCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE,
                        HIPDNN_TYPE_INT32,
@@ -338,7 +324,6 @@ TEST_F(TestBlockScaleDequantizeOperationFromNode, GetAttributeWorksAfterFromNode
                        &blockSizeVal);
     EXPECT_EQ(blockSizeVal, K_BSD_BLOCK_SIZE);
 
-    // Verify is_negative_scale
     bool isNegativeScale = true;
     int64_t isNegCount = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_NEG_SCALE,

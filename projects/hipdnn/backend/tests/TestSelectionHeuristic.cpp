@@ -31,7 +31,6 @@ class TestSelectionHeuristic : public ::testing::Test
 protected:
     void SetUp() override
     {
-        // Create a mock plugin handle (just a non-null pointer for testing)
         _mockHandle = reinterpret_cast<hipdnnHeuristicHandle_t>(this);
         _mockPlugin = std::make_unique<MockHeuristicPlugin>();
         _mockResourceManager = std::make_shared<NiceMock<MockHeuristicPluginResourceManager>>();
@@ -121,13 +120,10 @@ TEST(TestSelectionHeuristicHost, BoundsRequestsAndKeepsBorrowedBuffersUntilFinal
     EXPECT_EQ(calls, 64u);
 }
 
-// ========== Constructor Tests ==========
-
 TEST_F(TestSelectionHeuristic, ConstructorWithValidInputs)
 {
     wireResourceManager();
 
-    // Expect createPolicyDescriptor to be called
     auto mockDescriptor = reinterpret_cast<hipdnnHeuristicPolicyDescriptor_t>(0x1234);
 
     EXPECT_CALL(*_mockPlugin, createPolicyDescriptor(_mockHandle, _policyId))
@@ -135,7 +131,6 @@ TEST_F(TestSelectionHeuristic, ConstructorWithValidInputs)
 
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor)).Times(1);
 
-    // Should not throw
     const SelectionHeuristic heuristic(_mockResourceManager, _policyId);
 }
 
@@ -150,7 +145,6 @@ TEST_F(TestSelectionHeuristic, ConstructorThrowsOnNullResourceManager)
 
 TEST_F(TestSelectionHeuristic, ConstructorThrowsWhenPolicyHasNoHandle)
 {
-    // Manager reports no handle for this policy ID
     EXPECT_CALL(*_mockResourceManager, getHeuristicHandleForPolicyId(_policyId))
         .WillRepeatedly(::testing::Return(nullptr));
 
@@ -161,7 +155,6 @@ TEST_F(TestSelectionHeuristic, ConstructorThrowsWhenPolicyHasNoHandle)
 
 TEST_F(TestSelectionHeuristic, ConstructorThrowsWhenPolicyHasNoPlugin)
 {
-    // Manager reports a handle but no plugin (defensive check)
     EXPECT_CALL(*_mockResourceManager, getHeuristicHandleForPolicyId(_policyId))
         .WillRepeatedly(::testing::Return(_mockHandle));
     EXPECT_CALL(*_mockResourceManager, getPluginForPolicyId(_policyId))
@@ -172,8 +165,6 @@ TEST_F(TestSelectionHeuristic, ConstructorThrowsWhenPolicyHasNoPlugin)
         hipdnn_backend::HipdnnException);
 }
 
-// ========== Move Semantics Tests ==========
-
 TEST_F(TestSelectionHeuristic, MoveConstructor)
 {
     wireResourceManager();
@@ -183,7 +174,6 @@ TEST_F(TestSelectionHeuristic, MoveConstructor)
     EXPECT_CALL(*_mockPlugin, createPolicyDescriptor(_mockHandle, _policyId))
         .WillOnce(::testing::Return(mockDescriptor));
 
-    // Destroy should be called exactly once (when moved-to object is destroyed)
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor)).Times(1);
 
     // Regression: the move must carry _inputEngineIds too, otherwise the
@@ -199,13 +189,10 @@ TEST_F(TestSelectionHeuristic, MoveConstructor)
         SelectionHeuristic heuristic1(_mockResourceManager, _policyId);
         heuristic1.setEngineIds(inputIds);
 
-        // Move construct
         SelectionHeuristic heuristic2(std::move(heuristic1)); // NOLINT(misc-const-correctness)
 
-        // heuristic2 should now own the descriptor and the input-ID candidate set
         EXPECT_EQ(heuristic2.getSortedEngineIds(), sortedIds);
-        // heuristic1 should be empty (moved-from state)
-    } // Both destructors called, but only heuristic2 has valid descriptor
+    }
 }
 
 TEST_F(TestSelectionHeuristic, MoveAssignment)
@@ -219,8 +206,6 @@ TEST_F(TestSelectionHeuristic, MoveAssignment)
         .WillOnce(::testing::Return(mockDescriptor1))
         .WillOnce(::testing::Return(mockDescriptor2));
 
-    // First descriptor destroyed during move assignment
-    // Second descriptor destroyed when moved-to object is destroyed
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor1)).Times(1);
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor2)).Times(1);
 
@@ -238,12 +223,8 @@ TEST_F(TestSelectionHeuristic, MoveAssignment)
         SelectionHeuristic heuristic2(_mockResourceManager, _policyId);
         heuristic2.setEngineIds(inputIds);
 
-        // Move assign
         heuristic1 = std::move(heuristic2);
 
-        // heuristic1 should now own mockDescriptor2 and heuristic2's input IDs
-        // heuristic2 should be empty
-        // mockDescriptor1 should have been destroyed
         EXPECT_EQ(heuristic1.getSortedEngineIds(), sortedIds);
     }
 }
@@ -262,15 +243,10 @@ TEST_F(TestSelectionHeuristic, MoveAssignmentSelfAssignment)
     {
         SelectionHeuristic heuristic(_mockResourceManager, _policyId);
 
-        // Self-assignment should be safe (use reference to avoid warning)
         SelectionHeuristic& heuristicRef = heuristic;
         heuristic = std::move(heuristicRef);
-
-        // Descriptor should still be valid
     }
 }
-
-// ========== API Tests ==========
 
 TEST_F(TestSelectionHeuristic, SetEngineIds)
 {
@@ -464,8 +440,6 @@ TEST_F(TestSelectionHeuristic, GetSortedEngineIdsAcceptsProperSubset)
     EXPECT_EQ(heuristic.getSortedEngineIds(), expectedIds);
 }
 
-// ========== Lifetime Tests ==========
-
 // Verifies the SelectionHeuristic keeps the resource manager alive even if the
 // caller drops its own shared_ptr — this is the core memory-safety guarantee
 // the shared_ptr-to-manager design provides.
@@ -485,15 +459,11 @@ TEST_F(TestSelectionHeuristic, KeepsResourceManagerAliveAcrossCallerRelease)
 
     SelectionHeuristic heuristic(_mockResourceManager, _policyId);
 
-    // Caller releases its strong reference; the slot should still hold one.
     _mockResourceManager.reset();
     EXPECT_FALSE(weakManager.expired());
 
-    // Operations through the slot still work because the manager is alive.
     EXPECT_TRUE(heuristic.finalize());
 }
-
-// ========== Exception Safety Tests ==========
 
 TEST_F(TestSelectionHeuristic, DestructorHandlesExceptionInCleanup)
 {
@@ -504,12 +474,10 @@ TEST_F(TestSelectionHeuristic, DestructorHandlesExceptionInCleanup)
     EXPECT_CALL(*_mockPlugin, createPolicyDescriptor(_mockHandle, _policyId))
         .WillOnce(::testing::Return(mockDescriptor));
 
-    // Destructor should catch and suppress exceptions
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor))
         .WillOnce(::testing::Throw(
             hipdnn_backend::HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR, "Cleanup failed")));
 
-    // Should not throw from destructor
     {
         const SelectionHeuristic heuristic(_mockResourceManager, _policyId);
     }
@@ -526,18 +494,15 @@ TEST_F(TestSelectionHeuristic, MoveAssignmentHandlesExceptionInCleanup)
         .WillOnce(::testing::Return(mockDescriptor1))
         .WillOnce(::testing::Return(mockDescriptor2));
 
-    // First descriptor cleanup throws during move assignment
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor1))
         .WillOnce(::testing::Throw(std::runtime_error("Cleanup error")));
 
-    // Second descriptor cleanup succeeds
     EXPECT_CALL(*_mockPlugin, destroyPolicyDescriptor(mockDescriptor2)).Times(1);
 
     {
         SelectionHeuristic heuristic1(_mockResourceManager, _policyId);
         SelectionHeuristic heuristic2(_mockResourceManager, _policyId);
 
-        // Move assignment should not throw even though cleanup of old descriptor throws
         heuristic1 = std::move(heuristic2);
     }
 }

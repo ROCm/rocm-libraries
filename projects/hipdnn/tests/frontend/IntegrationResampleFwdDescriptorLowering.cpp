@@ -1,7 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-//#include "hipdnn_frontend/Types.hpp"
 #include <array>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -31,8 +30,6 @@ using PaddingModeSdk = hipdnn_flatbuffers_sdk::data_objects::PaddingMode;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationResampleFwdDescriptorLowering : public hipdnn_tests::IntegrationTestFixture
 {
 protected:
@@ -79,8 +76,6 @@ protected:
     }
 };
 
-// Lowering round-trip: builds a graph, lowers via descriptors, and verifies
-// the deserialized FlatBuffer attributes match.
 TEST_F(IntegrationResampleFwdDescriptorLowering, ResampleFwdLoweringRoundTrip)
 {
     ResampleFwdAttributes attrs;
@@ -94,10 +89,8 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, ResampleFwdLoweringRoundTrip)
 
     auto graphT = buildAndDeserialize(attrs);
 
-    // Verify tensors
     ASSERT_GE(graphT.tensors.size(), 2u);
 
-    // Verify tensor attributes
     std::unordered_map<int64_t, const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT*>
         tensorMap;
     for(const auto& t : graphT.tensors)
@@ -117,7 +110,6 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, ResampleFwdLoweringRoundTrip)
               toVec(K_RESAMPLE_FWD_TENSOR_Y_STRIDES));
     EXPECT_EQ(tensorMap[K_RESAMPLE_FWD_TENSOR_Y_UID]->data_type, DataTypeSdk::FLOAT);
 
-    // Verify operation node
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -126,34 +118,24 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, ResampleFwdLoweringRoundTrip)
     auto* opNode = node->attributes.AsResampleFwdAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Verify required tensor UIDs
     EXPECT_EQ(opNode->x_tensor_uid, K_RESAMPLE_FWD_TENSOR_X_UID);
     EXPECT_EQ(opNode->y_tensor_uid, K_RESAMPLE_FWD_TENSOR_Y_UID);
 
-    // Verify operation name preserved through lowering
     EXPECT_EQ(node->name, "test_op");
 
-    // Verify mode
     EXPECT_EQ(opNode->resample_mode, ResampleModeSdk::MAXPOOL);
 
-    // Verify padding_mode
     EXPECT_EQ(opNode->padding_mode, PaddingModeSdk::ZERO_PAD);
 
-    // Verify pre_padding
     EXPECT_EQ(opNode->pre_padding, toVec(K_RESAMPLE_FWD_PRE_PADDING));
-    // Verify post_padding
     EXPECT_EQ(opNode->post_padding, toVec(K_RESAMPLE_FWD_POST_PADDING));
-    // Verify stride
     EXPECT_EQ(opNode->stride, toVec(K_RESAMPLE_FWD_STRIDE));
-    // Verify window
     EXPECT_EQ(opNode->window, toVec(K_RESAMPLE_FWD_WINDOW));
 
-    // Verify index
     EXPECT_FALSE(opNode->generate_index.has_value());
     EXPECT_FALSE(opNode->index_tensor_uid.has_value());
 }
 
-// Verifies that the optional generate_index attribute survives lowering round-trip.
 TEST_F(IntegrationResampleFwdDescriptorLowering, GenerateIndexPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<hipdnn_tests::TestableGraphLowering>();
@@ -339,8 +321,6 @@ TEST_F(IntegrationResampleFwdDescriptorLowering,
     EXPECT_EQ(tensorMap[K_RESAMPLE_FWD_TENSOR_Y_UID]->strides, std::vector<int64_t>({18, 1, 6, 3}));
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationResampleFwdDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<hipdnn_tests::TestableGraphLowering>();
@@ -373,7 +353,6 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, AutoAssignedUidsPreservedInRoun
     result = graph->build_operation_graph_via_descriptors(_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Retrieve serialized graph
     auto rawDesc = graph->get_raw_graph_descriptor();
     size_t serializedSize = 0;
     ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(rawDesc, 0, &serializedSize, nullptr),
@@ -388,8 +367,6 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, AutoAssignedUidsPreservedInRoun
     hipdnn_flatbuffers_sdk::data_objects::GraphT graphT;
     hipdnn_flatbuffers_sdk::data_objects::GetGraph(serializedData.data())->UnPackTo(&graphT);
 
-    // All tensors should have been auto-assigned unique UIDs
-    // (auto-assignment starts from 0, so UID 0 is valid)
     ASSERT_EQ(graphT.tensors.size(), 3u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -398,12 +375,10 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, AutoAssignedUidsPreservedInRoun
     }
     EXPECT_EQ(uids.size(), 3u) << "Tensor UIDs are not unique";
 
-    // The resample operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* opNode = graphT.nodes[0]->attributes.AsResampleFwdAttributes();
     ASSERT_NE(opNode, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(opNode->x_tensor_uid) > 0)
         << "X tensor UID " << opNode->x_tensor_uid << " not found in graph tensors";
     EXPECT_TRUE(uids.count(opNode->y_tensor_uid) > 0)
@@ -412,13 +387,11 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, AutoAssignedUidsPreservedInRoun
     EXPECT_TRUE(uids.count(opNode->index_tensor_uid.value()) > 0)
         << "Index tensor UID " << opNode->index_tensor_uid.value() << " not found in graph tensors";
 
-    // Both tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids
         = {opNode->x_tensor_uid, opNode->y_tensor_uid, opNode->index_tensor_uid.value()};
     EXPECT_EQ(nodeUids.size(), 3u) << "ResampleFwd node tensor UIDs are not distinct";
 }
 
-// Verifies that tensor types are preserved through the lowering round-trip.
 TEST_F(IntegrationResampleFwdDescriptorLowering, TensorTypesPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<hipdnn_tests::TestableGraphLowering>();
@@ -458,7 +431,6 @@ TEST_F(IntegrationResampleFwdDescriptorLowering, TensorTypesPreservedInRoundTrip
     result = graph->build_operation_graph_via_descriptors(_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
-    // Retrieve serialized graph
     auto rawDesc = graph->get_raw_graph_descriptor();
     size_t serializedSize = 0;
     ASSERT_EQ(hipdnnBackendGetSerializedBinaryGraph_ext(rawDesc, 0, &serializedSize, nullptr),

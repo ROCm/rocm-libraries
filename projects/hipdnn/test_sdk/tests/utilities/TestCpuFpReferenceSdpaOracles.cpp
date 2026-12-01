@@ -134,9 +134,7 @@ struct SdpaRun
 
 } // namespace
 
-// ---------------------------------------------------------------------------
 // Closed-form oracles
-// ---------------------------------------------------------------------------
 
 // Q = 0 makes every score 0, so softmax is uniform: O[i] = mean_j V[j] and LSE = ln(Skv).
 // The value gradient is then dV[j] = (1/Skv) * sum_i dO[i].
@@ -312,9 +310,7 @@ INSTANTIATE_TEST_SUITE_P(,
                              return info.param ? "WithLse" : "RecomputedSoftmax";
                          });
 
-// ---------------------------------------------------------------------------
 // Properties: features defined in terms of other features
-// ---------------------------------------------------------------------------
 
 // GQA is MHA with each KV head repeated for its query-head group; dK/dV of a shared head are the
 // sum over the group.
@@ -506,9 +502,7 @@ TEST(TestCpuFpReferenceSdpaProperty, ScaleEqualsPrescaledQuery)
     expectAllNear(scaled.dV, pre.dV, TOL, "dV");
 }
 
-// ---------------------------------------------------------------------------
 // Padding (seq_len_q / seq_len_kv)
-// ---------------------------------------------------------------------------
 
 // A padded batch equals each batch run on its own truncated tensors: O, LSE, dQ, dK and dV agree
 // on live positions; padded query rows give O = 0, LSE = -inf, dQ = 0; padded keys give dK = dV = 0.
@@ -716,9 +710,7 @@ TEST(TestCpuFpReferenceSdpaClosedForm, SeqLenValidation)
     EXPECT_NO_THROW(fwd(&lenOk, &lenOk));
 }
 
-// ---------------------------------------------------------------------------
 // Paged KV cache
-// ---------------------------------------------------------------------------
 
 // A paged cache holding the same keys as a dense padded K/V gives the same output. The cache
 // uses vLLM's NHD layout ([blocks, blockSize, H, D] in memory, so container strides
@@ -842,9 +834,7 @@ TEST(TestCpuFpReferenceSdpaClosedForm, PagedGatherValidation)
                  std::invalid_argument);
 }
 
-// ---------------------------------------------------------------------------
 // Attention sink (cuDNN sink_token)
-// ---------------------------------------------------------------------------
 
 namespace
 {

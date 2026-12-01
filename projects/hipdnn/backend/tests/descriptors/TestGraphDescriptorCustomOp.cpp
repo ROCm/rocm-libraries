@@ -117,13 +117,6 @@ protected:
 namespace
 {
 
-// Helper: builds and serializes a custom op with one tensor on the given side
-// (zero on the other). Returns the unpacked GraphT for assertion.
-//
-// @param tensorDesc  A finalized tensor descriptor to place on one side.
-// @param tensorSideAttr  The attribute to set — either INPUTS or OUTPUTS — controls which side
-//                        receives the tensor (the other side remains zero).
-// @param fixture  The test fixture (provides getDescriptor() and setHandle()).
 std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT>
     buildAndSerializeZeroPortCustomOp(HipdnnBackendDescriptor* tensorDesc,
                                       hipdnnBackendAttributeName_t tensorSideAttr,
@@ -351,11 +344,9 @@ TEST_F(TestGraphDescriptorCustomOp, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize and deserialize via FlatBuffer
     const auto serialized = desc->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
 
-    // Rebuild from the deserialized graph using NodeFactory
     const auto tensorMap = NodeFactory::buildTensorMap(graphT->tensors);
     ASSERT_EQ(graphT->nodes.size(), 1);
 

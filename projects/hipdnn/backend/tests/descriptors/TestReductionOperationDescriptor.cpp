@@ -89,10 +89,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -144,17 +140,12 @@ TEST_F(TestReductionOperationDescriptor, FinalizeFailsWithoutReductionMode)
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, SetTensorDescriptorX)
 {
     const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_REDUCTION_XDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_xDesc));
 
-    // Verify UID extracted via getData()
     ASSERT_EQ(desc->getData().in_tensor_uid, K_REDUCTION_TENSOR_X_UID);
     ASSERT_NE(desc->getXDesc(), nullptr);
 }
@@ -204,10 +195,6 @@ TEST_F(TestReductionOperationDescriptor, SetTensorFailsNullPointer)
             HIPDNN_ATTR_OPERATION_REDUCTION_XDESC, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, nullptr),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, SetReductionMode)
 {
@@ -272,15 +259,10 @@ TEST_F(TestReductionOperationDescriptor, SetComputeDataTypeWrongType)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Tests - Boolean Fields
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, SetAttributeIsDeterministic)
 {
     const auto desc = getDescriptor();
 
-    // Verify default is false
     setRequiredAttributes();
     desc->finalize();
     bool retrieved = true;
@@ -289,7 +271,6 @@ TEST_F(TestReductionOperationDescriptor, SetAttributeIsDeterministic)
         HIPDNN_ATTR_REDUCTION_IS_DETERMINISTIC, HIPDNN_TYPE_BOOLEAN, 1, &elementCount, &retrieved);
     EXPECT_FALSE(retrieved);
 
-    // Now test with explicit true
     const auto wrapper2 = createDescriptor<ReductionOperationDescriptor>();
     const auto desc2 = wrapper2->asDescriptor<ReductionOperationDescriptor>();
     desc2->setAttribute(
@@ -324,10 +305,6 @@ TEST_F(TestReductionOperationDescriptor, GetAttributeIsDeterministicQueryMode)
     ASSERT_EQ(elementCount, 1);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -349,10 +326,6 @@ TEST_F(TestReductionOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
@@ -371,16 +344,11 @@ TEST_F(TestReductionOperationDescriptor, GetAttributeTensorDescriptor)
     const std::unique_ptr<HipdnnBackendDescriptor> guardX(retrievedX);
 }
 
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, GetAttributeReductionParams)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // mode
     hipdnnReduceTensorOp_t mode = HIPDNN_REDUCE_TENSOR_ADD;
     int64_t modeCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -405,10 +373,6 @@ TEST_F(TestReductionOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(retrieved, HIPDNN_DATA_HALF);
     ASSERT_EQ(elementCount, 1);
 }
-
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
@@ -447,10 +411,6 @@ TEST_F(TestReductionOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, GetAttributeTensorXQueryReturnsOne)
 {
@@ -531,27 +491,17 @@ TEST_F(TestReductionOperationDescriptor, GetAttributeReductionModeQueryFailsNull
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestReductionOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getXDesc(), nullptr);
     ASSERT_NE(desc->getYDesc(), nullptr);
 
-    // Verify UIDs match
     ASSERT_EQ(desc->getXDesc()->getData().uid, K_REDUCTION_TENSOR_X_UID);
     ASSERT_EQ(desc->getYDesc()->getData().uid, K_REDUCTION_TENSOR_Y_UID);
 }
-
-// =============================================================================
-// ToString Test
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, ToStringContainsExpectedInfo)
 {
@@ -564,10 +514,6 @@ TEST_F(TestReductionOperationDescriptor, ToStringContainsExpectedInfo)
     ASSERT_NE(str.find("y_uid=" + std::to_string(K_REDUCTION_TENSOR_Y_UID)), std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
@@ -622,7 +568,6 @@ TEST_F(TestReductionOperationDescriptor, GetTensorDescriptorsOrderIsXY)
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 2);
-    // Verify ordering: [XDESC, YDESC] matches UIDs [90, 91]
     EXPECT_EQ(tensors[0], desc->getXDesc());
     EXPECT_EQ(tensors[1], desc->getYDesc());
 }
@@ -634,7 +579,6 @@ TEST_F(TestReductionOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
     const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
-    // Verify the returned interface is the same underlying object
     auto tensors = graphOp->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 2);
     ASSERT_EQ(tensors[0]->getData().uid, K_REDUCTION_TENSOR_X_UID);
@@ -642,14 +586,9 @@ TEST_F(TestReductionOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
 
 TEST_F(TestReductionOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
-    // TensorDescriptor does not implement IGraphOperation
     const auto graphOp = _xDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }
-
-// =============================================================================
-// Operation Name Tests
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, SetAttributeNameSuccess)
 {
@@ -661,7 +600,6 @@ TEST_F(TestReductionOperationDescriptor, SetAttributeNameSuccess)
                                        static_cast<int64_t>(name.size()),
                                        name.c_str()));
 
-    // Finalize and verify name round-trips
     setRequiredAttributes();
     desc->finalize();
 
@@ -691,10 +629,6 @@ TEST_F(TestReductionOperationDescriptor, GetAttributeNameQueryReturnsSizeInclNul
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     EXPECT_EQ(count, static_cast<int64_t>(name.size() + 1));
 }
-
-// =============================================================================
-// Operation Type Tests
-// =============================================================================
 
 TEST_F(TestReductionOperationDescriptor, GetAttributeOperationTypeReturnsCorrectType)
 {

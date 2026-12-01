@@ -32,20 +32,16 @@ class TestStrideHelpers:
 
     def test_nchw_strides_known_values(self) -> None:
         """NCHW strides: innermost dim is 1, outermost is product of inner dims."""
-        # N=2, C=3, H=4, W=5 → [C*H*W, H*W, W, 1] = [60, 20, 5, 1]
         assert nchw_strides(2, 3, 4, 5) == [60, 20, 5, 1]
 
     def test_nhwc_strides_known_values(self) -> None:
         """NHWC strides: C is innermost (stride 1), then W*C, H*W*C, etc."""
-        # N=2, C=3, H=4, W=5 → [H*W*C, 1, W*C, C] = [60, 1, 15, 3]
         assert nhwc_strides(2, 3, 4, 5) == [60, 1, 15, 3]
 
     def test_ncdhw_strides_known_values(self) -> None:
-        # N=1, C=2, D=3, H=4, W=5 → [C*D*H*W, D*H*W, H*W, W, 1] = [120, 60, 20, 5, 1]
         assert ncdhw_strides(1, 2, 3, 4, 5) == [120, 60, 20, 5, 1]
 
     def test_ndhwc_strides_known_values(self) -> None:
-        # N=1, C=2, D=3, H=4, W=5 → [D*H*W*C, 1, H*W*C, W*C, C] = [120, 1, 40, 10, 2]
         assert ndhwc_strides(1, 2, 3, 4, 5) == [120, 1, 40, 10, 2]
 
 
@@ -73,32 +69,24 @@ class TestConvOutDim:
     """Tests for convolution output dimension formula."""
 
     def test_no_pad_stride1_dil1(self) -> None:
-        # floor((16 + 0 - 1*(3-1) - 1) / 1 + 1) = floor(14/1 + 1) = 15
         assert conv_out_dim(16, 0, 1, 3, 1) == 14
 
     def test_with_pad(self) -> None:
-        # floor((16 + 2 - 1*(3-1) - 1) / 1 + 1) = floor(15/1 + 1) = 16
         assert conv_out_dim(16, 1, 1, 3, 1) == 16
 
     def test_with_stride(self) -> None:
-        # floor((16 + 0 - 1*(1-1) - 1) / 2 + 1) = floor(15/2 + 1) = 8
         assert conv_out_dim(16, 0, 1, 1, 2) == 8
 
     def test_with_dilation(self) -> None:
-        # floor((16 + 0 - 2*(3-1) - 1) / 1 + 1) = floor((16 - 4 - 1)/1 + 1) = 12
         assert conv_out_dim(16, 0, 2, 3, 1) == 12
 
     def test_stride_and_pad_combined(self) -> None:
-        # floor((16 + 2 - 1*(3-1) - 1) / 2 + 1) = floor(15/2 + 1) = 8
         assert conv_out_dim(16, 1, 1, 3, 2) == 8
 
     def test_kernel_larger_than_input_with_pad(self) -> None:
-        # Input 3, kernel 5, pad 2, dil 1, stride 1:
-        # floor((3 + 4 - 1*(5-1) - 1) / 1 + 1) = floor(2/1 + 1) = 3
         assert conv_out_dim(3, 2, 1, 5, 1) == 3
 
     def test_kernel_equal_input_no_pad(self) -> None:
-        # floor((4 + 0 - 1*(4-1) - 1) / 1 + 1) = floor(0/1 + 1) = 1
         assert conv_out_dim(4, 0, 1, 4, 1) == 1
 
 
@@ -133,7 +121,6 @@ class TestParseArgs:
         assert result == {"--verbose": "1"}
 
     def test_negative_value(self) -> None:
-        # -p -1: -1 should be treated as a value, not a new flag
         result = parse_args(["-p", "-1"])
         assert result == {"-p": "-1"}
 
@@ -213,7 +200,6 @@ class TestBuildConvJson:
         p_nhwc = self._make_params(in_layout=Layout.NHWC)
         g_nchw = build_conv_json(p_nchw)
         g_nhwc = build_conv_json(p_nhwc)
-        # Input tensor (uid=1) strides should differ
         strides_nchw = next(t["strides"] for t in g_nchw["tensors"] if t["uid"] == 1)
         strides_nhwc = next(t["strides"] for t in g_nhwc["tensors"] if t["uid"] == 1)
         assert strides_nchw != strides_nhwc
@@ -992,12 +978,10 @@ class TestBnormDataTypes:
     ) -> None:
         graph = build_bnorm_json(operation, dict(self._BASIC_ARGS))
         assert graph["io_data_type"] == expected_io_type
-        # x and y tensors should have io_type
         x_tensor = next(t for t in graph["tensors"] if t["name"] == "input_x")
         y_tensor = next(t for t in graph["tensors"] if t["name"] == "output_y")
         assert x_tensor["data_type"] == expected_io_type
         assert y_tensor["data_type"] == expected_io_type
-        # stat tensors should be float
         mean_tensor = next(t for t in graph["tensors"] if t["name"] == "mean")
         assert mean_tensor["data_type"] == expected_stat_type
 

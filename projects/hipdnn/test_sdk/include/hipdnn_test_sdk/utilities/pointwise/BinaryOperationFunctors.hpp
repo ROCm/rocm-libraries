@@ -14,10 +14,6 @@
 namespace hipdnn_test_sdk::utilities::pointwise
 {
 
-// Binary arithmetic operations with explicit ComputeType and OutputType
-// ComputeType: The type used for intermediate calculations
-// OutputType: The type returned from the operation
-
 template <typename ComputeType, typename OutputType = ComputeType>
 struct Add
 {
@@ -84,7 +80,6 @@ struct Divide
     }
 };
 
-// ADD_SQUARE(x, y) = x + y^2
 template <typename ComputeType, typename OutputType = ComputeType>
 struct AddSquare
 {
@@ -186,9 +181,6 @@ struct LogicalOr
         return isTrue(x0) || isTrue(x1);
     }
 };
-
-// Backward activation operations: dx = dy * local_gradient
-// Takes upstream gradient dy and forward input x.
 
 template <typename ComputeType, typename OutputType = ComputeType>
 struct ReluBackward

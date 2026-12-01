@@ -143,10 +143,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -164,7 +160,6 @@ TEST_F(TestLayernormOperationDescriptor, FinalizeWithRequiredAttributes)
 
 TEST_F(TestLayernormOperationDescriptor, FinalizeSucceedsWithoutOptionalTensors)
 {
-    // Mean and inv_variance are optional - finalize should succeed without them
     setRequiredAttributes();
     ASSERT_NO_THROW(getDescriptor()->finalize());
 }
@@ -178,10 +173,6 @@ TEST_F(TestLayernormOperationDescriptor, DoubleFinalizeSucceeds)
     const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->finalize());
 }
-
-// =============================================================================
-// Parameterized Finalize-fails-without Tests
-// =============================================================================
 
 class TestLayernormOperationDescriptorFinalizeFailsWithout
     : public TestLayernormOperationDescriptor,
@@ -224,10 +215,6 @@ TEST_F(TestLayernormOperationDescriptor, FinalizeFailsWithOnlyInvVariance)
                        &_invVarianceDesc);
     ASSERT_THROW_HIPDNN_STATUS(desc->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestLayernormOperationDescriptor, SetTensorDescriptorX)
 {
@@ -341,10 +328,6 @@ TEST_F(TestLayernormOperationDescriptor, SetTensorFailsNullPointer)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// SetAttribute Tests - Data Fields
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, SetNormalizedDimCount)
 {
     const auto desc = getDescriptor();
@@ -416,10 +399,6 @@ TEST_F(TestLayernormOperationDescriptor, SetComputeDataTypeWrongElementCount)
         HIPDNN_STATUS_BAD_PARAM);
 }
 
-// =============================================================================
-// SetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
@@ -441,10 +420,6 @@ TEST_F(TestLayernormOperationDescriptor, SetAttributeUnsupported)
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
 
-// =============================================================================
-// GetAttribute Tests - Tensor Descriptors (parameterized)
-// =============================================================================
-
 struct TensorAttrCase
 {
     hipdnnBackendAttributeName_t attr;
@@ -464,8 +439,6 @@ TEST_P(TestLayernormOperationDescriptorGetTensor, GetAttributeTensorDescriptorRe
     const auto desc = getDescriptor();
     const auto& tc = GetParam();
 
-    // getAttribute packs the stored TensorDescriptor into a fresh HipdnnBackendDescriptor*.
-    // Ownership is transferred to the caller — delete after use.
     HipdnnBackendDescriptor* retrieved = nullptr;
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -474,7 +447,6 @@ TEST_P(TestLayernormOperationDescriptorGetTensor, GetAttributeTensorDescriptorRe
     ASSERT_EQ(elementCount, 1);
     ASSERT_NE(retrieved, nullptr);
 
-    // Unpack the wrapper to inspect the underlying TensorDescriptor.
     const auto tensorImpl = HipdnnBackendDescriptor::unpackDescriptor<TensorDescriptor>(
         retrieved, HIPDNN_STATUS_INTERNAL_ERROR, "Failed to unpack retrieved tensor descriptor");
     delete retrieved;
@@ -485,8 +457,6 @@ TEST_P(TestLayernormOperationDescriptorGetTensor, GetAttributeTensorDescriptorRe
 
 TEST_P(TestLayernormOperationDescriptorGetTensor, QueryModeReturnsOne)
 {
-    // makeFinalized() sets all tensors including optional mean/inv_variance.
-    // Query mode (elementCount=0, arrayOfElements=nullptr) should report 1 for each.
     makeFinalized();
     const auto desc = getDescriptor();
     const auto& tc = GetParam();
@@ -515,10 +485,6 @@ INSTANTIATE_TEST_SUITE_P(
                        "InvVariance",
                        K_LAYERNORM_TENSOR_INV_VARIANCE_UID}),
     [](const ::testing::TestParamInfo<TensorAttrCase>& info) { return info.param.name; });
-
-// =============================================================================
-// GetAttribute Tests - Data Fields
-// =============================================================================
 
 TEST_F(TestLayernormOperationDescriptor, GetAttributeNormalizedDimCount)
 {
@@ -573,10 +539,6 @@ TEST_F(TestLayernormOperationDescriptor, GetAttributeComputeType)
     ASSERT_EQ(elementCount, 1);
 }
 
-// =============================================================================
-// GetAttribute Error Cases
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
     const auto desc = getDescriptor();
@@ -614,10 +576,6 @@ TEST_F(TestLayernormOperationDescriptor, GetAttributeUnsupported)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, nullptr, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// GetAttribute Query Mode Tests
-// =============================================================================
 
 TEST_F(TestLayernormOperationDescriptor, GetAttributeTensorXQueryReturnsOne)
 {
@@ -755,10 +713,6 @@ TEST_F(TestLayernormOperationDescriptor, GetAttributeTensorQueryFailsNullElement
                                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// =============================================================================
-// Accessor Tests
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
@@ -781,10 +735,6 @@ TEST_F(TestLayernormOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getInvVarianceDesc()->getData().uid, K_LAYERNORM_TENSOR_INV_VARIANCE_UID);
 }
 
-// =============================================================================
-// ToString Test
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, ToStringContainsExpectedInfo)
 {
     setRequiredAttributes();
@@ -801,7 +751,6 @@ TEST_F(TestLayernormOperationDescriptor, ToStringContainsExpectedInfo)
               std::string::npos);
     ASSERT_NE(str.find("y_uid=" + std::to_string(K_LAYERNORM_TENSOR_Y_UID)), std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
-    // Optional tensors not set — must not appear in toString output
     ASSERT_EQ(str.find("mean_uid="), std::string::npos);
     ASSERT_EQ(str.find("inv_variance_uid="), std::string::npos);
 }
@@ -816,10 +765,6 @@ TEST_F(TestLayernormOperationDescriptor, ToStringIncludesOptionalTensorsWhenSet)
               std::string::npos);
 }
 
-// =============================================================================
-// IGraphOperation Interface Tests
-// =============================================================================
-
 TEST_F(TestLayernormOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
     makeFinalized();
@@ -827,8 +772,6 @@ TEST_F(TestLayernormOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 7u);
-    // getTensorDescriptors() returns the same shared_ptr objects held internally —
-    // pointer identity proves no accidental clone was made.
     ASSERT_EQ(tensors[0].get(), desc->getXDesc().get());
     ASSERT_EQ(tensors[1].get(), desc->getScaleDesc().get());
     ASSERT_EQ(tensors[2].get(), desc->getBiasDesc().get());
@@ -875,7 +818,7 @@ TEST_F(TestLayernormOperationDescriptor, BuildNodeProducesCorrectNodeT)
     ASSERT_TRUE(attrs->inv_variance_tensor_uid.has_value());
     ASSERT_EQ(attrs->inv_variance_tensor_uid.value(), K_LAYERNORM_TENSOR_INV_VARIANCE_UID);
     ASSERT_EQ(attrs->forward_phase, NormFwdPhase::INFERENCE);
-    ASSERT_EQ(attrs->normalized_dim_count, 0); // not set via setAttribute in makeFinalized()
+    ASSERT_EQ(attrs->normalized_dim_count, 0);
 }
 
 TEST_F(TestLayernormOperationDescriptor, BuildNodePreservesNormalizedDimCount)

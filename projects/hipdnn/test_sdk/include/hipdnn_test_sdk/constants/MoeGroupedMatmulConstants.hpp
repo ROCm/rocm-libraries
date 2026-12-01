@@ -9,9 +9,6 @@
 namespace hipdnn_tests::constants
 {
 
-// Standard MoeGroupedMatmul constants for testing get/set of valid operations.
-// These represent "any valid moegroupedmatmul" — specific values are not significant.
-
 constexpr int64_t K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_UID = 1900;
 constexpr std::array<int64_t, 3> K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_DIMS = {1, 8, 16};
 constexpr std::array<int64_t, 3> K_MOE_GROUPED_MATMUL_TENSOR_TOKEN_STRIDES = {128, 16, 1};

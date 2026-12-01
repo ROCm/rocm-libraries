@@ -93,8 +93,6 @@ std::atomic<int> gWorkersReady{0};
 std::mutex gReadyMutex;
 std::condition_variable gReadyCV;
 
-// --- User callback infrastructure ---
-
 // Number of callback workers that use the slow (10ms delay) callback.
 // The remaining callback workers use the fast (no delay) callback.
 constexpr size_t NUM_SLOW_CALLBACK_WORKERS = 2;
@@ -125,8 +123,6 @@ void slowUserCallback(hipdnnUserLogCallbackHandle_t userHandle,
     data->callCount.fetch_add(1, std::memory_order_relaxed);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
-
-// --- Helpers ---
 
 // Create and immediately destroy a hipDNN handle. This triggers backend
 // logging internally, which is the operation we want to exercise during
@@ -192,14 +188,11 @@ void spawnAndJoinOneShot(const char* label)
     std::cout << "[Test] " << label << " thread joined\n";
 }
 
-// --- Worker thread functions ---
-
 void plainWorker(std::atomic<bool>& stopFlag, int threadId)
 {
     std::cout << "[Test] Plain worker " << threadId << " started\n";
 
-    // Set log level from this thread. This is idempotent — multiple workers
-    // may call it concurrently, all setting the same value.
+    // Idempotent: multiple workers may call it concurrently, all setting the same value.
     hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO);
 
     runWorkerLoop(stopFlag, "plain worker (loop)");
@@ -221,7 +214,7 @@ void callbackWorker(std::atomic<bool>& stopFlag,
 {
     std::cout << "[Test] Callback worker " << threadId << " started\n";
 
-    // Set log level from this thread. Idempotent if another worker already set it.
+    // Idempotent if another worker already set it.
     hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO);
 
     // Register user callback at INFO level, async mode.
@@ -249,8 +242,6 @@ void callbackWorker(std::atomic<bool>& stopFlag,
 
 } // namespace
 
-// --- Global shutdown test object ---
-//
 // File-scope static: constructed BEFORE main() runs.
 // BackendLogState (function-local static in getBackendLogState()) is
 // constructed DURING main() on first logging call.
@@ -265,7 +256,7 @@ struct TestLoggerShutdown
     std::vector<std::thread> workers;
     std::atomic<bool> stopFlag{false};
     std::array<CallbackData, NUM_CALLBACK_WORKERS> callbackData;
-    bool testStarted = false; // Set to true when the test actually runs
+    bool testStarted = false;
 
     ~TestLoggerShutdown()
     {
@@ -371,7 +362,6 @@ int main(int argc, char* argv[])
         }
     }
 
-    // Set log level via environment variable so the backend logger will produce output.
     // Must be set before any hipDNN function is called (i.e., before worker threads start).
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_LEVEL", "info");
 
@@ -451,10 +441,6 @@ int main(int argc, char* argv[])
             plainWorker, std::ref(sTestLoggerShutdown.stopFlag), static_cast<int>(i));
     }
 
-    // Spawn 4 callback worker threads.
-    // Each sets the log level, registers an async user callback at INFO level,
-    // then continuously creates/destroys handles. The callbacks are never
-    // explicitly deregistered.
     // The first NUM_SLOW_CALLBACK_WORKERS use slowUserCallback (10ms delay per
     // invocation) to simulate a poorly behaved callback that is still in-progress
     // when shutdown begins. The remainder use the fast testUserCallback.

@@ -34,7 +34,6 @@ using namespace hipdnn_tests::constants;
 namespace
 {
 
-// Helper: create a finalized BatchnormInferenceOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedBatchnormInferenceOp(HipdnnBackendDescriptor* xDesc,
                                         HipdnnBackendDescriptor* meanDesc,
@@ -193,7 +192,6 @@ TEST_F(TestGraphDescriptorBatchnormInference, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -206,13 +204,11 @@ TEST_F(TestGraphDescriptorBatchnormInference, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 6);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::BatchnormInferenceAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormInferenceAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->x_tensor_uid, K_BN_INF_TENSOR_X_UID);
     EXPECT_EQ(attrs->mean_tensor_uid, K_BN_INF_TENSOR_MEAN_UID);
     EXPECT_EQ(attrs->inv_variance_tensor_uid, K_BN_INF_TENSOR_INV_VARIANCE_UID);
@@ -459,12 +455,10 @@ TEST_F(TestGraphDescriptorBatchnormInference, OperationNameRoundTripThroughLifti
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     const auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     const auto liftedWrapper = createDescriptor<GraphDescriptor>();
     const auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -476,14 +470,12 @@ TEST_F(TestGraphDescriptorBatchnormInference, OperationNameRoundTripThroughLifti
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     const auto reSerialized = liftedDesc->getSerializedGraph();
     const auto graphT = UnPackGraph(reSerialized.ptr);
 
     ASSERT_EQ(graphT->nodes.size(), 1u);
     EXPECT_EQ(graphT->nodes[0]->name, "bn_inf_roundtrip");
 
-    // Verify all tensor UIDs survived
     auto* attrs = graphT->nodes[0]->attributes.AsBatchnormInferenceAttributes();
     ASSERT_NE(attrs, nullptr);
     EXPECT_EQ(attrs->x_tensor_uid, K_BN_INF_TENSOR_X_UID);

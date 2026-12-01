@@ -32,10 +32,6 @@ void SdpaFwdOperationDescriptor::finalize()
     HipdnnBackendDescriptorImpl<SdpaFwdOperationDescriptor>::finalize();
 }
 
-// ============================================================================
-// setAttribute
-// ============================================================================
-
 void SdpaFwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
                                               int64_t elementCount,
@@ -402,10 +398,6 @@ void SdpaFwdOperationDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                               "supported");
     }
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void SdpaFwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
@@ -798,20 +790,14 @@ void SdpaFwdOperationDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
     }
 }
 
-// ============================================================================
-// Other methods
-// ============================================================================
-
 std::vector<std::shared_ptr<TensorDescriptor>>
     SdpaFwdOperationDescriptor::getTensorDescriptors() const
 {
     std::vector<std::shared_ptr<TensorDescriptor>> tensors;
-    // Required tensors
     tensors.push_back(_qDesc);
     tensors.push_back(_kDesc);
     tensors.push_back(_vDesc);
     tensors.push_back(_oDesc);
-    // Optional tensors - only include if set
     addIfSet(tensors, _attnMaskDesc);
     addIfSet(tensors, _scaleDesc);
     addIfSet(tensors, _seqLenQDesc);
@@ -927,7 +913,6 @@ std::shared_ptr<SdpaFwdOperationDescriptor> SdpaFwdOperationDescriptor::fromNode
     desc->_computeDataType = nodeT.compute_data_type;
     desc->_name = nodeT.name;
 
-    // Required tensors
     desc->_qDesc = findTensorInMap(
         tensorMap, attrs->q_tensor_uid, "SdpaFwdOperationDescriptor::fromNode: Q");
     desc->_kDesc = findTensorInMap(

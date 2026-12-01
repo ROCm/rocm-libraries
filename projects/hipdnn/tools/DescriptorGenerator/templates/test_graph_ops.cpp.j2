@@ -35,7 +35,6 @@ using hipdnn_tests::toVec;
 namespace
 {
 
-// Helper: create a finalized {{ op.class_name }} from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalized{{ op.name }}Op({% for tf in op.tensor_fields %}HipdnnBackendDescriptor* {{ tf.local_desc_name }}{% if not loop.last %},
                           {% endif %}{% endfor %}{% if op.has_tensor_array_fields %},
@@ -239,7 +238,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, BuildFromSingleOperation)
         static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -252,7 +250,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), {{ op.tensor_fields | length }});
 
-    // Verify tensor attributes
 {% for tf in op.tensor_fields %}
 {% set tc = op.test_data.tensor_configs.get(tf.name) %}
 {% if tc %}
@@ -267,7 +264,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, BuildFromSingleOperation)
 {% endif %}
 {% endfor %}
 
-    // Verify node attributes
 {% if op.graph_verifiable_data_fields %}
     verify{{ op.name }}Node(*graphT->nodes[0],
 {% if op.has_compute_data_type %}
@@ -305,7 +301,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, BuildFromSingleOperation)
     EXPECT_EQ(graphT->nodes[0]->compute_data_type, DataType::FLOAT);
 {% endif %}
 
-    // Verify tensor UID references
 {% for tf in op.tensor_fields %}
 {% set uid_const = op.tensor_const_prefix ~ "TENSOR_" ~ (tf.name | upper) ~ "_UID" %}
     EXPECT_EQ(attrs->{{ tf.uid_field }}, {{ uid_const }});
@@ -313,11 +308,9 @@ TEST_F(TestGraphDescriptor{{ op.name }}, BuildFromSingleOperation)
 {% endif %}
 {% for taf in op.tensor_array_fields %}
 
-    // Verify {{ taf.name }} tensor array is empty (not set in basic test)
     EXPECT_EQ(graphT->nodes[0]->attributes.As{{ op.fbs_table }}()->{{ taf.fbs_field }}.size(), 0u);
 {% endfor %}
 
-    // Verify default node name is empty
     EXPECT_TRUE(graphT->nodes[0]->name.empty());
 }
 {% if op.has_compute_data_type %}
@@ -395,7 +388,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, BuildWith{{ taf.test_label or taf.name 
     auto* attrs = graphT->nodes[0]->attributes.As{{ op.fbs_table }}();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify {{ taf.name }} tensor array UIDs
     ASSERT_EQ(attrs->{{ taf.fbs_field }}.size(), {{ taf.test_uids | length }}u);
 {% for uid in taf.test_uids %}
     EXPECT_EQ(attrs->{{ taf.fbs_field }}[{{ loop.index0 }}], {{ uid }});
@@ -420,7 +412,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, {{ op.name }}AttributesPreserved)
 {% endif %}
 {% endfor %}
 
-    // Create op with non-default parameters to test graph roundtrip
     auto wrapper = createDescriptor<{{ op.class_name }}>();
     auto opDesc = wrapper->asDescriptor<{{ op.class_name }}>();
 
@@ -458,7 +449,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, {{ op.name }}AttributesPreserved)
     opDesc->setAttribute({{ op.compute_data_type_attr }}, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
 {% endif %}
 
-    // Set operation name
     const std::string opName = "test_{{ op.name | lower }}";
     opDesc->setAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT,
                          HIPDNN_TYPE_CHAR,
@@ -481,7 +471,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, {{ op.name }}AttributesPreserved)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), {{ op.tensor_fields | length }});
 
-    // Verify tensors
 {% for tf in op.tensor_fields %}
 {% set tc = op.test_data.tensor_configs.get(tf.name) %}
 {% if tc %}
@@ -496,7 +485,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, {{ op.name }}AttributesPreserved)
 {% endif %}
 {% endfor %}
 
-    // Verify node with non-default attribute values
     verify{{ op.name }}Node(*graphT->nodes[0],
 {% if op.has_compute_data_type %}
                       DataType::FLOAT,
@@ -525,7 +513,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, {{ op.name }}AttributesPreserved)
 {% endfor %}
 );
 
-    // Verify operation name
     EXPECT_EQ(graphT->nodes[0]->name, "test_{{ op.name | lower }}");
 }
 {% endif %}
@@ -603,12 +590,10 @@ TEST_F(TestGraphDescriptor{{ op.name }}, OperationNameRoundTripThroughLifting)
         static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize the graph
     auto serialized = desc->getSerializedGraph();
     std::vector<uint8_t> bytes(static_cast<const uint8_t*>(serialized.ptr),
                                static_cast<const uint8_t*>(serialized.ptr) + serialized.size);
 
-    // Deserialize into a new GraphDescriptor (lifting path)
     auto liftedWrapper = createDescriptor<GraphDescriptor>();
     auto liftedDesc = liftedWrapper->asDescriptor<GraphDescriptor>();
     liftedDesc->deserializeGraph(bytes.data(), bytes.size());
@@ -620,7 +605,6 @@ TEST_F(TestGraphDescriptor{{ op.name }}, OperationNameRoundTripThroughLifting)
                              static_cast<const void*>(&handle));
     liftedDesc->finalize();
 
-    // Re-serialize and verify name survived the round-trip
     auto reSerialized = liftedDesc->getSerializedGraph();
     auto graphT = UnPackGraph(reSerialized.ptr);
 

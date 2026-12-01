@@ -518,7 +518,6 @@ TEST_F(TestEngineConfigDescriptor, GetEngineDescriptorMaxWorkspaceSize)
     ASSERT_EQ(count, 1);
 }
 
-// Helper function to create a serialized KnobSetting
 static flatbuffers::DetachedBuffer createSerializedKnobSetting(const std::string& knobId,
                                                                int64_t value)
 {
@@ -793,7 +792,6 @@ TEST_F(TestEngineConfigDescriptor, SetKnobChoiceInvalidType)
     auto knobBuffer = createSerializedKnobSetting("test_knob_100", 42);
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
-    // Wrong attribute type
     ASSERT_THROW_HIPDNN_STATUS(
         engineConfig->setAttribute(
             HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE, HIPDNN_TYPE_INT64, 1, &knobData),
@@ -807,7 +805,6 @@ TEST_F(TestEngineConfigDescriptor, SetKnobChoiceInvalidCount)
     auto knobBuffer = createSerializedKnobSetting("test_knob_100", 42);
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
-    // Element count < 1
     ASSERT_THROW_HIPDNN_STATUS(engineConfig->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE,
                                                           HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
                                                           0,
@@ -860,11 +857,9 @@ TEST_F(TestEngineConfigDescriptor, SetKnobChoiceSuccess)
     EXPECT_CALL(*getMockEngine(), isFinalized()).WillRepeatedly(Return(true));
     EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
 
-    // Set engine first
     ASSERT_NO_THROW(engineConfig->setAttribute(
         HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_mockEngineWrapper));
 
-    // Now set a knob choice
     auto knobBuffer = createSerializedKnobSetting("test_knob_100", 42);
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
@@ -881,11 +876,9 @@ TEST_F(TestEngineConfigDescriptor, SetKnobChoiceMultipleKnobs)
     EXPECT_CALL(*getMockEngine(), isFinalized()).WillRepeatedly(Return(true));
     EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
 
-    // Set engine first
     ASSERT_NO_THROW(engineConfig->setAttribute(
         HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_mockEngineWrapper));
 
-    // Create multiple knob settings
     auto knobBuffer1 = createSerializedKnobSetting("test_knob_100", 42);
     auto knobBuffer2 = createSerializedKnobSetting("test_knob_101", 84);
 
@@ -913,7 +906,6 @@ TEST_F(TestEngineConfigDescriptor, SetKnobChoiceOnFinalizedDescriptor)
                                HIPDNN_STATUS_NOT_INITIALIZED);
 }
 
-// Helper to create a finalized KnobSettingDescriptor
 static std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedKnobSettingDescriptor(const std::string& knobId, int64_t value)
 {
@@ -977,7 +969,6 @@ TEST_F(TestEngineConfigDescriptor, SetKnobChoiceViaDescriptorRejectNotFinalized)
     ASSERT_NO_THROW(engineConfig->setAttribute(
         HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_mockEngineWrapper));
 
-    // Create a non-finalized knob descriptor
     const auto knobWrapper = test_utilities::createDescriptor<KnobSettingDescriptor>();
     auto* knobPtr = knobWrapper.get();
 

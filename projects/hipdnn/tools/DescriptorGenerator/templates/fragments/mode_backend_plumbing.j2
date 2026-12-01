@@ -1,22 +1,16 @@
 {% set sdk_ns = df.cpp_enum.rsplit('::', 1)[0] %}
 {% set sdk_type = df.enum_short_type %}
-# ============================================================
 # Target: backend/include/HipdnnBackendAttributeType.h
-# ============================================================
 
     {{ df.backend_type_name }} = PLACEHOLDER_VALUE,
 
-# ============================================================
 # Target: backend/src/descriptors/DataTypeConversion.hpp
-# ============================================================
 
 // Converts between C-API {{ df.test_c_type }} and SDK {{ sdk_type }} enum values.
 {{ df.cpp_enum }} toSdk{{ sdk_type }}({{ df.test_c_type }} mode);
 {{ df.test_c_type }} fromSdk{{ sdk_type }}({{ df.cpp_enum }} mode);
 
-# ============================================================
 # Target: backend/src/descriptors/DataTypeConversion.cpp
-# ============================================================
 
 {{ df.cpp_enum }} toSdk{{ sdk_type }}({{ df.test_c_type }} mode)
 {
@@ -48,9 +42,7 @@
     }
 }
 
-# ============================================================
 # Target: backend/src/descriptors/DescriptorAttributeUtils.hpp
-# ============================================================
 
 void {{ df.backend_setter }}({{ df.cpp_enum }}& target,
                  hipdnnBackendAttributeType_t attributeType,
@@ -65,9 +57,7 @@ void {{ df.backend_getter }}({{ df.cpp_enum }} source,
                  void* arrayOfElements,
                  const char* errorPrefix);
 
-# ============================================================
 # Target: backend/src/descriptors/DescriptorAttributeUtils.cpp
-# ============================================================
 
 void {{ df.backend_setter }}({{ df.cpp_enum }}& target,
                  hipdnnBackendAttributeType_t attributeType,
@@ -113,15 +103,11 @@ void {{ df.backend_getter }}({{ df.cpp_enum }} source,
     }
 }
 
-# ============================================================
 # Target: backend/src/BackendEnumStringUtils.hpp
-# ============================================================
 
 case {{ df.backend_type_name }}:
     return "{{ df.backend_type_name }}";
 
-# ============================================================
 # Target: backend/include/hipdnn_backend.h
-# ============================================================
 
 #include "{{ df.enum_def.backend_header }}"

@@ -232,13 +232,11 @@ class ConvParams:
 
 def build_conv_json(p: ConvParams, io_type: str = "bfloat16") -> Dict[str, Any]:
     """Build a hipDNN JSON graph dict from a ConvParams instance."""
-    Cg = p.C // p.groups  # channels per group for weight tensor
+    Cg = p.C // p.groups
 
-    # Compute output spatial dims
     H_out = conv_out_dim(p.H, p.pad_h, p.dil_h, p.R, p.stride_h)
     W_out = conv_out_dim(p.W, p.pad_w, p.dil_w, p.S, p.stride_w)
 
-    # Build dims in canonical NCHW / NCDHW order
     if p.is_3d:
         D_out = conv_out_dim(p.D, p.pad_d, p.dil_d, p.D_f, p.stride_d)
         x_dims = [p.N, p.C, p.D, p.H, p.W]
@@ -263,9 +261,8 @@ def build_conv_json(p: ConvParams, io_type: str = "bfloat16") -> Dict[str, Any]:
         stride_list = [p.stride_h, p.stride_w]
         dil_list = [p.dil_h, p.dil_w]
 
-    # Wire up inputs/outputs differently per direction
     match p.direction:
-        case ConvDirection.FORWARD:  # x, w → y
+        case ConvDirection.FORWARD:
             tensors = [
                 _make_tensor(0, "output_y", y_dims, y_strides, data_type=io_type),
                 _make_tensor(1, "input_x", x_dims, x_strides, data_type=io_type),
@@ -273,7 +270,7 @@ def build_conv_json(p: ConvParams, io_type: str = "bfloat16") -> Dict[str, Any]:
             ]
             node_inputs = {"x_tensor_uid": 1, "w_tensor_uid": 2}
             node_outputs = {"y_tensor_uid": 0}
-        case ConvDirection.BACKWARD_DATA:  # dy, w → dx
+        case ConvDirection.BACKWARD_DATA:
             tensors = [
                 _make_tensor(0, "output_dx", x_dims, x_strides, data_type=io_type),
                 _make_tensor(1, "input_dy", y_dims, y_strides, data_type=io_type),
@@ -281,7 +278,7 @@ def build_conv_json(p: ConvParams, io_type: str = "bfloat16") -> Dict[str, Any]:
             ]
             node_inputs = {"dy_tensor_uid": 1, "w_tensor_uid": 2}
             node_outputs = {"dx_tensor_uid": 0}
-        case ConvDirection.BACKWARD_WEIGHTS:  # dy, x → dw
+        case ConvDirection.BACKWARD_WEIGHTS:
             tensors = [
                 _make_tensor(0, "output_dw", w_dims, w_strides, data_type=io_type),
                 _make_tensor(1, "input_dy", y_dims, y_strides, data_type=io_type),

@@ -207,8 +207,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SetYWithMove)
     EXPECT_EQ(retrieved.get(), rawPtr);
 }
 
-// Simplified move tests - testing move semantics without setting uid/name
-
 TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetXWithMove)
 {
     hipdnn_frontend::graph::BatchnormInferenceAttributesVarianceExt batchnormAttributes;
@@ -216,7 +214,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetXWithMove)
     auto xTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_x(std::move(xTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_x(), nullptr);
 }
 
@@ -227,7 +224,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetMeanWithMove)
     auto meanTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_mean(std::move(meanTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_mean(), nullptr);
 }
 
@@ -238,7 +234,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetVarianceWithMove)
     auto varianceTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_variance(std::move(varianceTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_variance(), nullptr);
 }
 
@@ -249,7 +244,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetScaleWithMove)
     auto scaleTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_scale(std::move(scaleTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_scale(), nullptr);
 }
 
@@ -260,7 +254,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetBiasWithMove)
     auto biasTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_bias(std::move(biasTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_bias(), nullptr);
 }
 
@@ -271,7 +264,6 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, SimplifiedSetYWithMove)
     auto yTensor = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     batchnormAttributes.set_y(std::move(yTensor));
 
-    // Just verify the tensor was set
     EXPECT_NE(batchnormAttributes.get_y(), nullptr);
 }
 
@@ -319,12 +311,10 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, LogicalAndStrictEquality)
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Test compute data type mismatch
     attr2.set_compute_data_type(hipdnn_frontend::DataType::HALF);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_compute_data_type(hipdnn_frontend::DataType::FLOAT); // Revert
+    attr2.set_compute_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Test Strict Mismatch (Diverging UID)
     const auto mismatchedEpsilon = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     mismatchedEpsilon->set_uid(999)
         .set_name("Eps")
@@ -336,14 +326,12 @@ TEST(TestBatchnormInferenceAttributesVarianceExt, LogicalAndStrictEquality)
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
 
-    // Since layout structures match, logical identity remains intact!
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Revert and test Missing Tensor Slots
     attr2.set_epsilon(epsilon2);
     attr1.set_variance(std::make_shared<hipdnn_frontend::graph::TensorAttributes>());
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Mismatched map entry count or key availability
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
 }

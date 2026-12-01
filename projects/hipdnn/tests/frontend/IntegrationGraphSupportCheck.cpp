@@ -130,7 +130,6 @@ TEST_F(IntegrationGraphSupportCheck, SupportedAfterIsSupportedDoesNotCorruptStat
     auto result = graph.is_supported_ext(_handle);
     ASSERT_TRUE(result.is_good()) << "is_supported_ext failed: " << result.get_message();
 
-    // Then proceed with full execution plan flow
     result = graph.create_execution_plans();
     ASSERT_TRUE(result.is_good()) << "create_execution_plans failed: " << result.get_message();
 

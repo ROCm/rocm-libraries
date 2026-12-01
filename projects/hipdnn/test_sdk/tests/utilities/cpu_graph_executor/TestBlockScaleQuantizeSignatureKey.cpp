@@ -26,28 +26,24 @@ TEST(TestBlockScaleQuantizeSignatureKey, EqualityOperator)
         DataType::HALF, DataType::FP8_E4M3, DataType::FP8_E8M0, DataType::FLOAT};
     EXPECT_TRUE(key3 == key4);
 
-    // Different input type
     const BlockScaleQuantizeSignatureKey key5{
         DataType::FLOAT, DataType::FP8_E5M2, DataType::FLOAT, DataType::FLOAT};
     const BlockScaleQuantizeSignatureKey key6{
         DataType::HALF, DataType::FP8_E5M2, DataType::FLOAT, DataType::FLOAT};
     EXPECT_FALSE(key5 == key6);
 
-    // Different output type
     const BlockScaleQuantizeSignatureKey key7{
         DataType::BFLOAT16, DataType::FP4_E2M1, DataType::FP8_E8M0, DataType::FLOAT};
     const BlockScaleQuantizeSignatureKey key8{
         DataType::BFLOAT16, DataType::FP8_E4M3, DataType::FP8_E8M0, DataType::FLOAT};
     EXPECT_FALSE(key7 == key8);
 
-    // Different scale type
     const BlockScaleQuantizeSignatureKey key9{
         DataType::FLOAT, DataType::FP8_E5M2, DataType::FP8_E8M0, DataType::FLOAT};
     const BlockScaleQuantizeSignatureKey key10{
         DataType::FLOAT, DataType::FP8_E5M2, DataType::FLOAT, DataType::FLOAT};
     EXPECT_FALSE(key9 == key10);
 
-    // Different compute type
     const BlockScaleQuantizeSignatureKey key11{
         DataType::FLOAT, DataType::FP8_E5M2, DataType::FP8_E8M0, DataType::FLOAT};
     const BlockScaleQuantizeSignatureKey key12{

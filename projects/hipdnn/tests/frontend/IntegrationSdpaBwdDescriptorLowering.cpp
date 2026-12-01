@@ -158,7 +158,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
         tensorMap[t->uid] = t.get();
     }
 
-    // Verify Q tensor - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_Q_UID), 0u);
     auto* qT = tensorMap[K_SDPA_BWD_TENSOR_Q_UID];
     EXPECT_EQ(qT->name, "Q");
@@ -167,7 +166,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(qT->strides, toVec(K_SDPA_BWD_TENSOR_Q_STRIDES));
     EXPECT_FALSE(qT->virtual_);
 
-    // Verify K tensor - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_K_UID), 0u);
     auto* kT = tensorMap[K_SDPA_BWD_TENSOR_K_UID];
     EXPECT_EQ(kT->name, "K");
@@ -176,7 +174,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(kT->strides, toVec(K_SDPA_BWD_TENSOR_K_STRIDES));
     EXPECT_FALSE(kT->virtual_);
 
-    // Verify V tensor - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_V_UID), 0u);
     auto* vT = tensorMap[K_SDPA_BWD_TENSOR_V_UID];
     EXPECT_EQ(vT->name, "V");
@@ -185,7 +182,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(vT->strides, toVec(K_SDPA_BWD_TENSOR_V_STRIDES));
     EXPECT_FALSE(vT->virtual_);
 
-    // Verify O tensor - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_O_UID), 0u);
     auto* oT = tensorMap[K_SDPA_BWD_TENSOR_O_UID];
     EXPECT_EQ(oT->name, "O");
@@ -194,7 +190,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(oT->strides, toVec(K_SDPA_BWD_TENSOR_O_STRIDES));
     EXPECT_FALSE(oT->virtual_);
 
-    // Verify dO tensor - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_DO_UID), 0u);
     auto* doT = tensorMap[K_SDPA_BWD_TENSOR_DO_UID];
     EXPECT_EQ(doT->name, "dO");
@@ -203,7 +198,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(doT->strides, toVec(K_SDPA_BWD_TENSOR_DO_STRIDES));
     EXPECT_FALSE(doT->virtual_);
 
-    // Verify Stats tensor - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_STATS_UID), 0u);
     auto* statsT = tensorMap[K_SDPA_BWD_TENSOR_STATS_UID];
     EXPECT_EQ(statsT->name, "Stats");
@@ -212,7 +206,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(statsT->strides, toVec(K_SDPA_BWD_TENSOR_STATS_STRIDES));
     EXPECT_FALSE(statsT->virtual_);
 
-    // Verify Scale tensor
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_SDPA_BWD_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "SCALE");
@@ -220,7 +213,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(scaleT->dims, toVec(K_SDPA_BWD_TENSOR_SCALAR_DIMS));
     EXPECT_EQ(scaleT->strides, toVec(K_SDPA_BWD_TENSOR_SCALAR_STRIDES));
 
-    // Verify dQ tensor (output) - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_DQ_UID), 0u);
     auto* dqT = tensorMap[K_SDPA_BWD_TENSOR_DQ_UID];
     EXPECT_EQ(dqT->name, "dQ");
@@ -229,7 +221,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(dqT->strides, toVec(K_SDPA_BWD_TENSOR_DQ_STRIDES));
     EXPECT_FALSE(dqT->virtual_);
 
-    // Verify dK tensor (output) - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_DK_UID), 0u);
     auto* dkT = tensorMap[K_SDPA_BWD_TENSOR_DK_UID];
     EXPECT_EQ(dkT->name, "dK");
@@ -238,7 +229,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(dkT->strides, toVec(K_SDPA_BWD_TENSOR_DK_STRIDES));
     EXPECT_FALSE(dkT->virtual_);
 
-    // Verify dV tensor (output) - UID, name, data type, dims, strides
     ASSERT_NE(tensorMap.count(K_SDPA_BWD_TENSOR_DV_UID), 0u);
     auto* dvT = tensorMap[K_SDPA_BWD_TENSOR_DV_UID];
     EXPECT_EQ(dvT->name, "dV");
@@ -257,7 +247,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     auto* sdpa = node->attributes.AsSdpaBackwardAttributes();
     ASSERT_NE(sdpa, nullptr);
 
-    // Verify required tensor UID references in operation node
     EXPECT_EQ(sdpa->q_tensor_uid, K_SDPA_BWD_TENSOR_Q_UID);
     EXPECT_EQ(sdpa->k_tensor_uid, K_SDPA_BWD_TENSOR_K_UID);
     EXPECT_EQ(sdpa->v_tensor_uid, K_SDPA_BWD_TENSOR_V_UID);
@@ -268,7 +257,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_EQ(sdpa->dk_tensor_uid, K_SDPA_BWD_TENSOR_DK_UID);
     EXPECT_EQ(sdpa->dv_tensor_uid, K_SDPA_BWD_TENSOR_DV_UID);
 
-    // Verify the scale tensor UID while other optional tensor UIDs are absent
     ASSERT_TRUE(sdpa->scale_tensor_uid.has_value());
     EXPECT_EQ(sdpa->scale_tensor_uid.value(), K_SDPA_BWD_TENSOR_SCALE_UID);
     EXPECT_FALSE(sdpa->attn_mask_tensor_uid.has_value());
@@ -281,7 +269,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, SdpaBwdTensorScaleRoundTrip)
     EXPECT_FALSE(sdpa->dropout_scale_inv_tensor_uid.has_value());
     EXPECT_FALSE(sdpa->dbias_tensor_uid.has_value());
 
-    // Verify all default scalar/boolean/enum values
     EXPECT_EQ(sdpa->diagonal_alignment, DiagonalAlignmentSdk::TOP_LEFT);
     EXPECT_FALSE(sdpa->alibi_mask);
     EXPECT_FALSE(sdpa->padding_mask);
@@ -606,7 +593,6 @@ TEST_F(IntegrationSdpaBwdDescriptorLowering, AutoAssignedUidsPreservedInRoundTri
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    // Create tensors WITHOUT explicit UIDs
     const auto q = std::make_shared<TensorAttributes>();
     q->set_name("Q").set_data_type(DataType::FLOAT);
     q->set_dim(toVec(K_SDPA_BWD_TENSOR_Q_DIMS)).set_stride(toVec(K_SDPA_BWD_TENSOR_Q_STRIDES));

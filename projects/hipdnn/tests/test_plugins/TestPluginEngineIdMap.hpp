@@ -39,26 +39,19 @@ HIPDNN_MAP_TO_ID(KnobsPluginEngineB, -9);
 HIPDNN_MAP_TO_ID(KnobConstraintValidationPlugin, -10);
 HIPDNN_MAP_TO_ID(IncompatibleVersionPlugin, -11);
 
-// Override-execute fake plugins. Each receives a distinct id.
 HIPDNN_MAP_TO_ID(OverrideImplementingPlugin, -12);
 HIPDNN_MAP_TO_ID(OverrideOmittingPlugin, -13);
 HIPDNN_MAP_TO_ID(VersionLiarPlugin, -14);
 HIPDNN_MAP_TO_ID(SecondOverridePlugin, -15);
 
-// Malformed-version plugin used for load-time API-version parse rejection.
 HIPDNN_MAP_TO_ID(MalformedVersionPlugin, -16);
 
-// Version-zero plugin reports a parseable but too-low API version.
 HIPDNN_MAP_TO_ID(VersionZeroPlugin, -17);
 
-// Runtime pass-by-value fake reports K_PASS_BY_VALUE_MIN_API_VERSION ("1.2.0").
 HIPDNN_MAP_TO_ID(PassByValuePlugin, -24);
 
-// Runtime pass-by-value RECORDER fake reports "1.2.0" and records the scalar it
-// resolves from device_buffers at execute (delivery-verification plugin).
 HIPDNN_MAP_TO_ID(PassByValueRecorderPlugin, -25);
 
-// Autotune test plugins.
 HIPDNN_MAP_TO_ID(AutotunePlugin, -18);
 HIPDNN_MAP_TO_ID(AutotunePluginEngineB, -19);
 HIPDNN_MAP_TO_ID(AutotunePluginEngineC, -20);
@@ -74,26 +67,16 @@ HIPDNN_MAP_TO_ID(AutotunePluginEngineHostSyncs, -30);
 // precomputed for the same reason as the ids above.
 HIPDNN_MAP_TO_ID(HashedNamePlugin, static_cast<int64_t>(0xD134891277747B22ULL));
 
-// Lying-engine-name fake. Each id selects one malformed answer from the engine-name
-// entry point. See TestLyingEngineNamePlugin.cpp.
 HIPDNN_MAP_TO_ID(LyingEngineNamePlugin, -26);
 HIPDNN_MAP_TO_ID(LyingEngineNamePluginEmptyName, -27);
 HIPDNN_MAP_TO_ID(LyingEngineNamePluginErrorStatus, -28);
 
-// Mismatched-name fake: a well-formed engine name that does not hash back to
-// this id. See TestMismatchedNamePlugin.cpp.
 HIPDNN_MAP_TO_ID(MismatchedNamePlugin, -29);
 
-// No-solver fake: applicable for every graph, but plan creation always fails with
-// HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR. See TestNoSolverPlugin.cpp.
 HIPDNN_MAP_TO_ID(NoSolverPlugin, -31);
 
-// Resource-failure fake: applicable for every graph, but plan creation always fails with
-// HIPDNN_PLUGIN_STATUS_ALLOC_FAILED. See TestResourceFailPlugin.cpp.
 HIPDNN_MAP_TO_ID(ResourceFailPlugin, -32);
 
-// cuDNN v8 compatibility layer fake: E1 exposes one cuDNN-projectable knob plus hidden ones and
-// serializes plans; E2 fails at execution-context creation (plan build).
 HIPDNN_MAP_TO_ID(CudnnCompatibilityV8Plugin, -33);
 HIPDNN_MAP_TO_ID(CudnnCompatibilityV8PluginContextFails, -34);
 

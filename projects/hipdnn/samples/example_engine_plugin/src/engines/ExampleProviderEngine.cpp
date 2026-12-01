@@ -42,7 +42,6 @@ void ExampleProviderEngine::getDetails(
 {
     flatbuffers::FlatBufferBuilder builder;
 
-    // Collect custom knobs from applicable plan builders
     std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Knob>> knobsVector;
 
     for(const auto& planBuilder : _planBuilders)

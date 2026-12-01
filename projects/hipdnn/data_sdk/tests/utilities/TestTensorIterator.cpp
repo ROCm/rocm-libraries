@@ -20,7 +20,6 @@ using namespace hipdnn_ragged_test;
 namespace
 {
 
-// Helper to process ITensor polymorphically
 template <typename T>
 void processITensorErased(ITensor& tensor, const std::function<void(T&)>& func)
 {
@@ -33,17 +32,12 @@ void processITensorErased(ITensor& tensor, const std::function<void(T&)>& func)
 
 } // namespace
 
-// ============================================================================
-// Basic Type-Erased Iterator Tests
-// ============================================================================
-
 TEST(TestTypeErasedIterator, BasicIteration)
 {
     Tensor<float> tensor({2, 3});
     tensor.fillWithValue(1.0f);
     ITensor* iTensor = &tensor;
 
-    // Count elements using type-erased iterator
     int count = 0;
     for(auto it = iTensor->begin(); it != iTensor->end(); ++it)
     {
@@ -61,7 +55,6 @@ TEST(TestTypeErasedIterator, ModifyValues)
     tensor.fillWithValue(1.0f);
     ITensor* iTensor = &tensor;
 
-    // Modify all values through type-erased iterator
     for(auto it = iTensor->begin(); it != iTensor->end(); ++it)
     {
         auto* value = static_cast<float*>(*it);
@@ -79,7 +72,6 @@ TEST(TestTypeErasedIterator, IncrementPattern)
     Tensor<int> tensor({3, 3});
     ITensor* iTensor = &tensor;
 
-    // Set incremental values
     int counter = 0;
     for(auto it = iTensor->begin(); it != iTensor->end(); ++it)
     {
@@ -87,7 +79,6 @@ TEST(TestTypeErasedIterator, IncrementPattern)
         *value = counter++;
     }
 
-    // Verify pattern
     counter = 0;
     for(auto it = iTensor->begin(); it != iTensor->end(); ++it)
     {
@@ -97,10 +88,6 @@ TEST(TestTypeErasedIterator, IncrementPattern)
 
     EXPECT_EQ(counter, 9);
 }
-
-// ============================================================================
-// Const Iterator Tests
-// ============================================================================
 
 TEST(TestTypeErasedIterator, ConstIteration)
 {
@@ -119,10 +106,6 @@ TEST(TestTypeErasedIterator, ConstIteration)
 
     EXPECT_EQ(count, 4);
 }
-
-// ============================================================================
-// Iterator Comparison Tests
-// ============================================================================
 
 TEST(TestTypeErasedIterator, EqualityComparison)
 {
@@ -155,7 +138,6 @@ TEST(TestTypeErasedIterator, EndComparison)
 
     EXPECT_NE(it, end);
 
-    // Advance to end
     for(int i = 0; i < 4; ++i)
     {
         ++it;
@@ -163,10 +145,6 @@ TEST(TestTypeErasedIterator, EndComparison)
 
     EXPECT_EQ(it, end);
 }
-
-// ============================================================================
-// Copy and Move Semantics Tests
-// ============================================================================
 
 TEST(TestTypeErasedIterator, CopyConstructor)
 {
@@ -177,7 +155,7 @@ TEST(TestTypeErasedIterator, CopyConstructor)
 
     auto it1 = iTensor->begin();
     // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
-    auto it2 = it1; // Copy
+    auto it2 = it1;
 
     auto* val1 = static_cast<float*>(*it1);
     auto* val2 = static_cast<float*>(*it2);
@@ -197,7 +175,7 @@ TEST(TestTypeErasedIterator, CopyAssignment)
     auto it2 = iTensor->end();
     EXPECT_NE(it1, it2);
 
-    it2 = it1; // Copy assignment
+    it2 = it1;
 
     EXPECT_EQ(it1, it2);
 }
@@ -210,15 +188,11 @@ TEST(TestTypeErasedIterator, MoveConstructor)
     ITensor* iTensor = &tensor;
 
     auto it1 = iTensor->begin();
-    auto it2 = std::move(it1); // Move
+    auto it2 = std::move(it1);
 
     auto* val = static_cast<float*>(*it2);
     EXPECT_EQ(*val, 4.0f);
 }
-
-// ============================================================================
-// Edge Cases
-// ============================================================================
 
 TEST(TestTypeErasedIterator, EmptyTensor)
 {
@@ -238,15 +212,13 @@ TEST(TestTensor, ThrowsWhenIncrementingPastEnd)
     auto it = tensor.begin();
     const auto endIt = tensor.end();
 
-    // Increment to the end
-    ++it; // (0,1)
-    ++it; // (1,0)
-    ++it; // (1,1)
-    ++it; // Now at 1 past end
+    ++it;
+    ++it;
+    ++it;
+    ++it;
 
     EXPECT_EQ(it, endIt);
 
-    // Incrementing past the end should throw
     EXPECT_THROW(++it, std::out_of_range);
 }
 
@@ -255,7 +227,6 @@ TEST(TestTensor, ThrowsWhenAccessingEndIterator)
     Tensor<float> tensor({2, 2});
     auto it = tensor.end();
 
-    // Dereferencing the end iterator should throw
     EXPECT_THROW(*it, std::out_of_range);
 }
 
@@ -293,10 +264,6 @@ TEST(TestTypeErasedIterator, LargeTensor)
     EXPECT_EQ(count, 1000);
 }
 
-// ============================================================================
-// Different Data Types
-// ============================================================================
-
 TEST(TestTypeErasedIteratorDouble, BasicIteration)
 {
     Tensor<double> tensor({3, 3});
@@ -325,20 +292,15 @@ TEST(TestTypeErasedIteratorInt, BasicIteration)
     }
 }
 
-// ============================================================================
-// Strided Tensor Tests
-// ============================================================================
-
 TEST(TestTypeErasedIterator, StridedTensor)
 {
     const std::vector<int64_t> dims = {2, 2};
-    const std::vector<int64_t> strides = {3, 1}; // Non-standard strides
+    const std::vector<int64_t> strides = {3, 1};
 
     Tensor<float> tensor(dims, strides);
 
     ITensor* iTensor = &tensor;
 
-    // Set values using type-erased iterator
     int counter = 0;
     for(auto it = iTensor->begin(); it != iTensor->end(); ++it)
     {
@@ -346,16 +308,11 @@ TEST(TestTypeErasedIterator, StridedTensor)
         *value = static_cast<float>(counter++);
     }
 
-    // Verify using indices
     EXPECT_EQ(tensor.getHostValue(0, 0), 0.0f);
     EXPECT_EQ(tensor.getHostValue(0, 1), 1.0f);
     EXPECT_EQ(tensor.getHostValue(1, 0), 2.0f);
     EXPECT_EQ(tensor.getHostValue(1, 1), 3.0f);
 }
-
-// ============================================================================
-// Multi-Dimensional Tests
-// ============================================================================
 
 TEST(TestTypeErasedIterator, ThreeDimensionalTensor)
 {
@@ -363,7 +320,6 @@ TEST(TestTypeErasedIterator, ThreeDimensionalTensor)
 
     ITensor* iTensor = &tensor;
 
-    // Fill with index-based values
     int counter = 0;
     for(auto it = iTensor->begin(); it != iTensor->end(); ++it)
     {
@@ -373,15 +329,10 @@ TEST(TestTypeErasedIterator, ThreeDimensionalTensor)
 
     EXPECT_EQ(counter, 24);
 
-    // Verify first and last elements
     auto begin = iTensor->begin();
     auto* first = static_cast<float*>(*begin);
     EXPECT_EQ(*first, 0.0f);
 }
-
-// ============================================================================
-// Helper Function Tests
-// ============================================================================
 
 TEST(TestTypeErasedIterator, HelperFunction)
 {
@@ -390,19 +341,13 @@ TEST(TestTypeErasedIterator, HelperFunction)
 
     ITensor& iTensor = tensor;
 
-    // Use helper to double all values
     processITensorErased<float>(iTensor, [](float& val) { val *= 2.0f; });
 
-    // Verify
     for(const auto& val : tensor)
     {
         EXPECT_EQ(*static_cast<float*>(val), 4.0f);
     }
 }
-
-// ============================================================================
-// Indices Access Tests
-// ============================================================================
 
 TEST(TestTypeErasedIterator, StridedIndicesAccess)
 {
@@ -412,13 +357,11 @@ TEST(TestTypeErasedIterator, StridedIndicesAccess)
 
     auto it = iTensor->begin();
 
-    // Check initial indices
     auto indices = std::get<ITensorIterator<false>::CompositeIndex>(it.index()).indices;
     EXPECT_EQ(indices.size(), 2);
     EXPECT_EQ(indices[0], 0);
     EXPECT_EQ(indices[1], 0);
 
-    // Advance and check indices
     ++it;
     indices = std::get<ITensorIterator<false>::CompositeIndex>(it.index()).indices;
     EXPECT_EQ(indices[0], 0);
@@ -443,11 +386,9 @@ TEST(TestTypeErasedIteratorPacked, LinearIndexAccess)
 
     auto it = iTensor->begin();
 
-    // Check initial index
     auto index = std::get<ITensorIterator<false>::LinearIndex>(it.index()).getValue();
     EXPECT_EQ(index, 0);
 
-    // Advance and check index
     ++it;
     index = std::get<ITensorIterator<false>::LinearIndex>(it.index()).getValue();
     EXPECT_EQ(index, 1);
@@ -461,10 +402,6 @@ TEST(TestTypeErasedIteratorPacked, LinearIndexAccess)
     EXPECT_EQ(index, 3);
 }
 
-// ============================================================================
-// Index-strategy selection: ragged vs dense (RaggedCompositeIndex hook)
-// ============================================================================
-
 TEST(TestTypeErasedIteratorRagged, UsesRaggedCompositeIndex)
 {
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
@@ -472,7 +409,6 @@ TEST(TestTypeErasedIteratorRagged, UsesRaggedCompositeIndex)
 
     const auto it = tensor.begin();
 
-    // The iterator resolves to a RaggedCompositeIndex (not Linear/Composite).
     auto indices = std::get<ITensorIterator<false>::RaggedCompositeIndex>(it.index()).indices;
     EXPECT_EQ(indices.size(), 4);
     EXPECT_EQ(indices[0], 0);
@@ -480,7 +416,6 @@ TEST(TestTypeErasedIteratorRagged, UsesRaggedCompositeIndex)
     EXPECT_EQ(indices[2], 0);
     EXPECT_EQ(indices[3], 0);
 
-    // Visits exactly off[B] == 20 elements.
     int count = 0;
     for(auto walk = tensor.begin(); walk != tensor.end(); ++walk)
     {
@@ -514,14 +449,12 @@ TEST(TestTypeErasedIteratorRagged, IteratesLiveRowsFromEachOrigin)
 
 TEST(TestTypeErasedIteratorRagged, ShallowUsesRaggedCompositeIndex)
 {
-    // Same geometry, over a borrowed buffer.
     const auto aux = makeOffsetAux<int32_t>(K_OFFSETS);
     std::vector<float> backing(20, 0.0f);
     ShallowRaggedTensor<float> tensor(backing.data(), K_DIMS, K_STRIDES, K_SEQ_AXIS, aux);
 
     const auto it = tensor.begin();
 
-    // The iterator resolves to a RaggedCompositeIndex for the shallow type too.
     EXPECT_NO_THROW(std::ignore
                     = std::get<ITensorIterator<false>::RaggedCompositeIndex>(it.index()));
 
@@ -538,7 +471,6 @@ TEST(TestTypeErasedIteratorRagged, DensePackedStillLinear)
     Tensor<float> tensor({2, 3});
     const auto it = tensor.begin();
 
-    // Dense packed tensors still resolve to LinearIndex.
     EXPECT_NO_THROW(std::ignore = std::get<ITensorIterator<false>::LinearIndex>(it.index()));
 }
 
@@ -547,28 +479,18 @@ TEST(TestTypeErasedIteratorRagged, DenseStridedStillComposite)
     Tensor<float> tensor({2, 3}, {6, 2});
     const auto it = tensor.begin();
 
-    // Dense strided tensors still resolve to CompositeIndex.
     EXPECT_NO_THROW(std::ignore = std::get<ITensorIterator<false>::CompositeIndex>(it.index()));
 }
-
-// ============================================================================
-// Dense regression guard for the getIndexImpl refactor
-// ============================================================================
 
 TEST(TestTypeErasedIteratorRagged, DenseAddressingUnchanged)
 {
     const Tensor<float> tensor({2, 3, 4, 5});
-    // 1*60 + 2*20 + 3*5 + 4*1 = 119 (unchanged by the getIndexImpl forwarding).
     EXPECT_EQ(tensor.getIndex(1, 2, 3, 4), 119);
     EXPECT_EQ(tensor.getIndex(0, 0, 0, 0), 0);
 
     const std::vector<int64_t> indices = {1, 2, 3, 4};
     EXPECT_EQ(tensor.getIndex(indices), 119);
 }
-
-// ============================================================================
-// Prefix vs Postfix Increment
-// ============================================================================
 
 TEST(TestTypeErasedIterator, PrefixIncrement)
 {
@@ -580,9 +502,8 @@ TEST(TestTypeErasedIterator, PrefixIncrement)
     ITensor* iTensor = &tensor;
 
     auto it = iTensor->begin();
-    auto it2 = ++it; // Prefix increment
+    auto it2 = ++it;
 
-    // Both should point to same element
     int* val1 = static_cast<int*>(*it);
     int* val2 = static_cast<int*>(*it2);
     EXPECT_EQ(val1, val2);
@@ -599,13 +520,11 @@ TEST(TestTypeErasedIterator, PostfixIncrement)
     ITensor* iTensor = &tensor;
 
     auto it = iTensor->begin();
-    auto it2 = it++; // Postfix increment
+    auto it2 = it++;
 
-    // it2 should point to old position
     int* val2 = static_cast<int*>(*it2);
     EXPECT_EQ(*val2, 10);
 
-    // it should point to new position
     int* val1 = static_cast<int*>(*it);
     EXPECT_EQ(*val1, 20);
 }

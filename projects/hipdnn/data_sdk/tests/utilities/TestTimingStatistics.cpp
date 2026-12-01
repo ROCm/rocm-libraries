@@ -14,8 +14,6 @@ class TestTimingStatistics : public ::testing::Test
 {
 };
 
-// --- mean -------------------------------------------------------------------
-
 TEST_F(TestTimingStatistics, MeanAveragesSamples)
 {
     EXPECT_DOUBLE_EQ(stats::mean(std::vector<double>{2.0, 4.0, 6.0}), 4.0);
@@ -37,8 +35,6 @@ TEST_F(TestTimingStatistics, MeanRejectsEmptyInput)
     EXPECT_THROW(stats::mean(std::vector<double>{}), std::invalid_argument);
 }
 
-// --- medianOfSorted ---------------------------------------------------------
-
 TEST_F(TestTimingStatistics, MedianOfSortedHandlesOddAndEvenCounts)
 {
     EXPECT_DOUBLE_EQ(stats::medianOfSorted(std::vector<double>{1.0, 2.0, 3.0}), 2.0);
@@ -50,8 +46,6 @@ TEST_F(TestTimingStatistics, MedianOfSortedRejectsEmptyInput)
 {
     EXPECT_THROW(stats::medianOfSorted(std::vector<double>{}), std::invalid_argument);
 }
-
-// --- stddev / coefficientOfVariation ----------------------------------------
 
 TEST_F(TestTimingStatistics, StddevIsPopulationNotSample)
 {
@@ -85,8 +79,6 @@ TEST_F(TestTimingStatistics, CoefficientOfVariationRejectsEmptyInput)
 {
     EXPECT_THROW(stats::coefficientOfVariation(std::vector<double>{}), std::invalid_argument);
 }
-
-// --- robustMean -------------------------------------------------------------
 
 TEST_F(TestTimingStatistics, RobustMeanMatchesPlainMeanWhenNoOutliers)
 {

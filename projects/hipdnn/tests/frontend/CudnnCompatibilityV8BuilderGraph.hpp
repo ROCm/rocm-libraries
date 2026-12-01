@@ -1,8 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Builds cuDNN v8 graphs, configs and plans with the v0.x builders, for the
-// integration suites that run them against the real hipDNN backend.
 #pragma once
 
 #include <hipdnn_compatibility/cudnn/cudnn_frontend_Engine.h>
@@ -42,7 +40,6 @@ inline const Dims W_DIMS = {8, 4, 3, 3};
 inline const Dims Y_DIMS = {2, 8, 8, 8};
 inline const Dims CHANNEL_DIMS = {1, 4, 1, 1};
 inline const Dims SCALAR_DIMS = {1, 1, 1, 1};
-// Per-sample statistics of a norm over C, H and W.
 inline const Dims SAMPLE_DIMS = {2, 1, 1, 1};
 inline const Dims FEATURE_DIMS = {1, 4, 8, 8};
 inline const Dims POOLED_DIMS = {2, 4, 4, 4};
@@ -59,7 +56,6 @@ inline Dims packedStrides(const Dims& dims)
     return hipdnn_data_sdk::utilities::generateStrides(dims);
 }
 
-// Bytes of a dense FLOAT tensor of `dims`.
 inline std::size_t floatTensorBytes(const Dims& dims)
 {
     return sizeof(float)
@@ -92,7 +88,6 @@ inline std::string jsonEngineId(const std::string& json)
 // Zero bytes allocate nothing: get() is null, as for a plan without workspace.
 using DeviceBuffer = hipdnn_data_sdk::utilities::Workspace<>;
 
-// The status a builder call threw, or SUCCESS when it did not throw.
 template <typename Action>
 cudnnStatus_t statusOf(Action&& action)
 {
@@ -190,7 +185,6 @@ inline v8fe::Operation_v8 pointwise(v8fe::PointwiseMode_t mode,
     return builder.build();
 }
 
-// 2x2 window and stride, no padding; max pooling pads with -inf.
 inline v8fe::ResampleDesc_v8 resampleDesc(cudnnResampleMode_t mode)
 {
     const std::array<std::int64_t, 2> window = {2, 2};
@@ -248,7 +242,6 @@ protected:
     cudnnHandle_t _handle = nullptr;
 };
 
-// y = relu(x) on `handle`.
 inline v8fe::OperationGraph_v8 reluGraph(cudnnHandle_t handle,
                                          std::int64_t xUid,
                                          std::int64_t yUid,
@@ -271,11 +264,9 @@ inline v8fe::OperationGraph_v8 reluGraph(cudnnHandle_t handle,
         .build();
 }
 
-// The UIDs of the X_DIMS relu graph ReluGraphFixture builds.
 constexpr std::int64_t RELU_X_UID = 1;
 constexpr std::int64_t RELU_Y_UID = 2;
 
-// IntegrationTestFixture with y = relu(x) built on its handle.
 class ReluGraphFixture : public hipdnn_tests::IntegrationTestFixture
 {
 protected:
@@ -299,7 +290,6 @@ protected:
     std::optional<v8fe::OperationGraph_v8> _graph;
 };
 
-// Every engine config the heuristics return, in rank order.
 inline v8fe::EngineConfigList heuristicConfigs(v8fe::OperationGraph_v8& graph,
                                                cudnnBackendHeurMode_t mode
                                                = CUDNN_HEUR_MODE_FALLBACK)

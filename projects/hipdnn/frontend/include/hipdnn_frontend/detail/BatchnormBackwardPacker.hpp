@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a batchnorm backward operation descriptor from BatchnormBackwardAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createBatchnormBackwardOperation(
     const graph::BatchnormBackwardAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(
         HIPDNN_BACKEND_OPERATION_BATCHNORM_BACKWARD_DESCRIPTOR_EXT);
     if(!opDesc.valid())
@@ -25,7 +22,6 @@ inline Error createBatchnormBackwardOperation(
                 "Failed to create batchnorm backward operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_BATCHNORM_BACKWARD_DY_EXT,
                                              attributes.get_dy(),
@@ -57,7 +53,6 @@ inline Error createBatchnormBackwardOperation(
                                              tensorDescs,
                                              "batchnorm backward DBIAS"));
 
-    // Set optional tensors (mean and inv_variance)
     if(attributes.get_mean())
     {
         HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
@@ -76,13 +71,11 @@ inline Error createBatchnormBackwardOperation(
                                   "batchnorm backward INV_VARIANCE"));
     }
 
-    // Set compute data type
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_BATCHNORM_BACKWARD_COMP_TYPE_EXT,
                                                  attributes.compute_data_type,
                                                  "batchnorm backward compute data type"));
 
-    // Set peer_stats tensor array
     {
         auto& peerStatsAttrs = attributes.get_peer_stats();
         if(!peerStatsAttrs.empty())
@@ -96,7 +89,6 @@ inline Error createBatchnormBackwardOperation(
         }
     }
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -104,7 +96,6 @@ inline Error createBatchnormBackwardOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "batchnorm backward operation descriptor"));
 
     operations.push_back(std::move(opDesc));

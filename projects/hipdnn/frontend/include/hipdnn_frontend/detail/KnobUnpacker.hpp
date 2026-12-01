@@ -157,7 +157,6 @@ namespace hipdnn_frontend::detail
 
             if(actualCount > 0 && static_cast<size_t>(actualCount) <= buffer.size())
             {
-                // Parse null-separated string buffer
                 const char* data = buffer.data();
                 const char* end = data + actualCount;
                 while(data < end)
@@ -211,12 +210,10 @@ namespace hipdnn_frontend::detail
         return {{ErrorCode::INVALID_VALUE, "Knob info descriptor has empty knob ID"}, std::nullopt};
     }
 
-    // Read description
     std::string description;
     HIPDNN_FE_TRY(getDescriptorAttrString(
         knobDesc, HIPDNN_ATTR_KNOB_INFO_DESCRIPTION, description, "knob info description"));
 
-    // Read deprecated flag
     bool deprecated = false;
     HIPDNN_FE_TRY(getDescriptorAttrScalar(knobDesc,
                                           HIPDNN_ATTR_KNOB_INFO_DEPRECATED,
@@ -224,7 +221,6 @@ namespace hipdnn_frontend::detail
                                           deprecated,
                                           "knob info deprecated flag"));
 
-    // Read the default value type first
     int64_t defaultValueTypeRaw = 0;
     HIPDNN_FE_TRY(getDescriptorAttrScalar(knobDesc,
                                           HIPDNN_ATTR_KNOB_INFO_DEFAULT_VALUE_TYPE,
@@ -236,7 +232,6 @@ namespace hipdnn_frontend::detail
     KnobValueVariant defaultValue;
     std::shared_ptr<IConstraint> constraint;
 
-    // Read the default value and matching constraint fields based on type.
     switch(defaultValueType)
     {
     case HIPDNN_TYPE_INT64:

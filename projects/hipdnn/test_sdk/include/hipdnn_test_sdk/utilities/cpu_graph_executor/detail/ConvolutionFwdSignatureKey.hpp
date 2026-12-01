@@ -94,7 +94,6 @@ struct ConvolutionFwdSignatureKey
                            ConvolutionFwdSignatureKey>
             map;
 
-        // X, W, Y, Compute
         addPlanBuilder<hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,

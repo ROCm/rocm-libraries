@@ -195,8 +195,6 @@ protected:
     }
 };
 
-// ---- ConvDesc ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, ConvDescGettersReturnSetValues)
 {
     fe::ConvDescBuilder builder;
@@ -422,8 +420,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, ReorderFilterAndBiasInt8x32Sta
             c.status);
     }
 }
-
-// ---- PointWiseDesc ----
 
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, PointwiseModeSupportFollowsHipdnnMapping)
 {
@@ -772,8 +768,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, PointwiseNanPropagationSetterK
               HIPDNN_POINTWISE_RELU_BWD);
 }
 
-// ---- MatMulDesc ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, MatMulRequiresComputeType)
 {
     fe::MatMulDescBuilder unset;
@@ -801,8 +795,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, MatMulPaddingValueIsNotSupport
         expectBuildStatus(builder, CUDNN_STATUS_NOT_SUPPORTED);
     }
 }
-
-// ---- ReductionDesc ----
 
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, ReductionRequiredFieldStatuses)
 {
@@ -864,8 +856,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, ReductionParametersReachHipdnn
                                             .build();
     EXPECT_FALSE(scalarOn<bool>(lowerReduction(byDefault), HIPDNN_ATTR_REDUCTION_IS_DETERMINISTIC));
 }
-
-// ---- ResampleDesc ----
 
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, ResampleGettersReturnSetValues)
 {
@@ -1079,8 +1069,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, ResampleCudnnAvgpoolLowersAsIn
     EXPECT_EQ(int64s(op, HIPDNN_ATTR_RESAMPLE_POST_PADDINGS), (Dims{0, 1}));
 }
 
-// ---- RngDesc ----
-
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, RngRequiresDistribution)
 {
     fe::RngDescBuilder unset;
@@ -1130,8 +1118,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, RngGettersReturnSetValues)
     EXPECT_EQ(bernoulli.getBernoulliDistProbability(), 0.25);
     EXPECT_EQ(bernoulli.getNormalDistMean(), -1.5);
 }
-
-// ---- VariantPack ----
 
 TEST_F(TestCudnnCompatibilityV8BuilderParameters, VariantPackForwardsToHipdnn)
 {

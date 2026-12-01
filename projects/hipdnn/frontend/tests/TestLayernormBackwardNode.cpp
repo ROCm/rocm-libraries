@@ -13,7 +13,6 @@
 using namespace hipdnn_frontend;
 using namespace hipdnn_frontend::graph;
 
-// --- Helper: create fully configured attributes for a valid node ---
 namespace
 {
 
@@ -102,16 +101,12 @@ LayernormBackwardAttributes createShapedAttributes(const std::vector<int64_t>& x
 
 } // namespace
 
-// --- GetNodeType ---
-
 TEST(TestLayernormBackwardNode, GetNodeTypeReturnsLayernormBackward)
 {
     const GraphAttributes graphAttrs;
     const LayernormBackwardNode node(LayernormBackwardAttributes{}, graphAttrs);
     EXPECT_EQ(node.getNodeType(), NodeType::LAYERNORM_BACKWARD);
 }
-
-// --- PreValidateNode (success case) ---
 
 TEST(TestLayernormBackwardNode, PreValidateNode)
 {
@@ -124,13 +119,10 @@ TEST(TestLayernormBackwardNode, PreValidateNode)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: missing required tensors ---
-
 TEST(TestLayernormBackwardNode, PreValidateNodeMissingDyTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except dy
     const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
@@ -161,7 +153,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDyTensor)
     attrs.set_dbias(dbiasTensor);
     attrs.set_normalized_dim_count(3);
 
-    // dy tensor is missing
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -173,7 +164,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingXTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -204,7 +194,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingXTensor)
     attrs.set_dbias(dbiasTensor);
     attrs.set_normalized_dim_count(3);
 
-    // x tensor is missing
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -216,7 +205,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingScaleTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except scale
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -247,7 +235,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingScaleTensor)
     attrs.set_dbias(dbiasTensor);
     attrs.set_normalized_dim_count(3);
 
-    // scale tensor is missing
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -259,7 +246,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingMeanTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except mean
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -301,7 +287,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingInverseVarianceTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except inverse variance
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -343,7 +328,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingMeanAndInverseVarianceTens
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except inverse variance
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -381,7 +365,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDxTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except dx
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -412,7 +395,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDxTensor)
     attrs.set_dbias(dbiasTensor);
     attrs.set_normalized_dim_count(3);
 
-    // dx tensor is missing
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -424,7 +406,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDscaleTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except dscale
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -455,7 +436,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDscaleTensor)
     attrs.set_dbias(dbiasTensor);
     attrs.set_normalized_dim_count(3);
 
-    // dscale tensor is missing
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -467,7 +447,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDbiasTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Set all required tensors except dbias
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -498,7 +477,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDbiasTensor)
     attrs.set_dscale(dscaleTensor);
     attrs.set_normalized_dim_count(3);
 
-    // dbias tensor is missing
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
@@ -517,13 +495,10 @@ TEST(TestLayernormBackwardNode, PreValidateNodeAllValuesSet)
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
-// --- PreValidateNode: mismatched tensors ---
-
 TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDyTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({32, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -569,7 +544,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDxTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dx and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -615,7 +589,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingMeanAndInverseVariance
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between mean and inverse variance
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -661,7 +634,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDscaleTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dscale and scale
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -707,7 +679,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDbiasTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -753,7 +724,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeNegativeNormalizedDimCount)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -799,7 +769,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeTooLargeNormalizedDimCount)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -857,7 +826,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDims)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -903,7 +871,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedNormalizedDims)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -949,7 +916,6 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDimsLength)
 {
     LayernormBackwardAttributes attrs;
 
-    // Mismatch between dy and x
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
@@ -1163,8 +1129,6 @@ TEST(TestLayernormBackwardNode, NormalizedDimCountSpansUnitDimsAfterFirstNormali
     }
 }
 
-// --- InferPropertiesNode ---
-
 TEST(TestLayernormBackwardNode, InferPropertiesNode)
 {
     auto attrs = createValidAttributes();
@@ -1177,7 +1141,6 @@ TEST(TestLayernormBackwardNode, InferPropertiesNode)
     EXPECT_EQ(node.attributes.get_normalized_dim_count(), 3);
 }
 
-// --- InferMinimalPropertiesNode ---
 TEST(TestLayernormBackwardNode, InferMinimalPropertiesNode)
 {
     auto attrs = createMinimalAttributes();
@@ -1196,8 +1159,6 @@ TEST(TestLayernormBackwardNode, InferMinimalPropertiesNode)
     EXPECT_EQ(node.attributes.get_dbias()->get_stride(), node.attributes.get_scale()->get_stride());
     EXPECT_EQ(node.attributes.get_normalized_dim_count(), 3);
 }
-
-// --- GatherHipdnnTensors ---
 
 TEST(TestLayernormBackwardNode, GatherHipdnnTensor)
 {

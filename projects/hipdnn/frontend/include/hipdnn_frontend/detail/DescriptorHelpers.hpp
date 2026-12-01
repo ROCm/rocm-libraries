@@ -26,7 +26,6 @@ namespace hipdnn_frontend::detail
 // frontend Error values (error code + message) for the frontend's non-throwing
 // error model.
 
-// Sets a string attribute (char array) on a backend descriptor.
 inline Error setDescriptorAttrString(hipdnnBackendDescriptor_t desc,
                                      hipdnnBackendAttributeName_t attrName,
                                      const std::string& value,
@@ -39,7 +38,6 @@ inline Error setDescriptorAttrString(hipdnnBackendDescriptor_t desc,
     return {};
 }
 
-// Sets a vector-valued attribute on a backend descriptor.
 template <typename T>
 inline Error setDescriptorAttrVec(hipdnnBackendDescriptor_t desc,
                                   hipdnnBackendAttributeName_t attrName,
@@ -54,7 +52,6 @@ inline Error setDescriptorAttrVec(hipdnnBackendDescriptor_t desc,
     return {};
 }
 
-// Sets a scalar attribute on a backend descriptor.
 template <typename T>
 inline Error setDescriptorAttrScalar(hipdnnBackendDescriptor_t desc,
                                      hipdnnBackendAttributeName_t attrName,
@@ -96,8 +93,6 @@ inline Error setDescriptorAttrTensorValue(hipdnnBackendDescriptor_t desc,
     return {};
 }
 
-// Sets a data type attribute on a backend descriptor, converting from the
-// frontend DataType enum to hipdnnDataType_t.
 inline Error setDescriptorAttrDataType(hipdnnBackendDescriptor_t desc,
                                        hipdnnBackendAttributeName_t attrName,
                                        DataType type,
@@ -112,8 +107,6 @@ inline Error setDescriptorAttrDataType(hipdnnBackendDescriptor_t desc,
         desc, attrName, HIPDNN_TYPE_DATA_TYPE, *hipdnnType, errorContext);
 }
 
-// Sets an optional scalar attribute on a backend descriptor. No-op if the
-// optional has no value.
 template <typename T>
 inline Error setDescriptorAttrOptionalScalar(hipdnnBackendDescriptor_t desc,
                                              hipdnnBackendAttributeName_t attrName,
@@ -128,8 +121,6 @@ inline Error setDescriptorAttrOptionalScalar(hipdnnBackendDescriptor_t desc,
     return setDescriptorAttrScalar(desc, attrName, attrType, value.value(), errorContext);
 }
 
-// Sets a tensor reference attribute on an operation descriptor by looking up
-// the tensor UID in the tensorDescs map.
 inline Error setDescriptorAttrTensorRef(
     hipdnnBackendDescriptor_t desc,
     hipdnnBackendAttributeName_t attrName,
@@ -152,7 +143,6 @@ inline Error setDescriptorAttrTensorRef(
     return {};
 }
 
-// Finalizes a backend descriptor.
 inline Error finalizeDescriptor(hipdnnBackendDescriptor_t desc, const std::string& errorContext)
 {
     HIPDNN_RETURN_ON_BACKEND_FAILURE(hipdnnBackend()->backendFinalize(desc),
@@ -160,8 +150,6 @@ inline Error finalizeDescriptor(hipdnnBackendDescriptor_t desc, const std::strin
     return {};
 }
 
-// Creates a backend tensor descriptor for the given TensorAttributes if one
-// does not already exist in the map (keyed by UID).
 inline Error
     createOrFindTensorDesc(std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
                            const std::shared_ptr<graph::TensorAttributes>& tensor)
@@ -304,9 +292,6 @@ inline Error
     return {};
 }
 
-// Creates a tensor descriptor (if needed) and sets it as a tensor reference
-// attribute on the given operation descriptor. Combines createOrFindTensorDesc
-// + setDescriptorAttrTensorRef in a single call.
 inline Error
     ensureAndSetTensorRef(hipdnnBackendDescriptor_t desc,
                           hipdnnBackendAttributeName_t attrName,
@@ -318,8 +303,6 @@ inline Error
     return setDescriptorAttrTensorRef(desc, attrName, tensor->get_uid(), tensorDescs, errorContext);
 }
 
-// Creates a tensor descriptor (if needed) and sets it as a tensor reference
-// attribute on the given operation descriptor. No-op if the tensor is null.
 inline Error ensureAndSetOptionalTensorRef(
     hipdnnBackendDescriptor_t desc,
     hipdnnBackendAttributeName_t attrName,
@@ -334,8 +317,6 @@ inline Error ensureAndSetOptionalTensorRef(
     return ensureAndSetTensorRef(desc, attrName, tensor, tensorDescs, errorContext);
 }
 
-// Creates tensor descriptors (if needed) for each element in the array and
-// sets them as a tensor array attribute on the given operation descriptor.
 inline Error ensureAndSetTensorArrayRef(
     hipdnnBackendDescriptor_t desc,
     hipdnnBackendAttributeName_t attrName,

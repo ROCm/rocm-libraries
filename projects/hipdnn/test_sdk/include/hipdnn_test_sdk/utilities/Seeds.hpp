@@ -29,14 +29,12 @@ inline unsigned int getGlobalTestSeed()
         return DEFAULT_SEED;
     }
 
-    // Convert to uppercase for case-insensitive comparison
     std::string seedStrUpper = seedStr;
     std::transform(seedStrUpper.begin(),
                    seedStrUpper.end(),
                    seedStrUpper.begin(),
                    [](unsigned char c) { return std::toupper(c); });
 
-    // Allow random mode if desired.
     if(seedStrUpper == "RANDOM")
     {
         return std::random_device{}();

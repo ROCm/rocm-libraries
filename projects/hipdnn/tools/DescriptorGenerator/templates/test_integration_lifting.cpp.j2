@@ -41,8 +41,6 @@ namespace
 {% set non_sentinel = mf.enum_def.non_sentinel_values %}
 {% endif %}
 {% endif %}
-// Lifts a frontend graph via build_operation_graph(handle), then
-// reconstructs it with fromBackendDescriptor() for verification.
 class Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting : public IntegrationTestFixture
 {
 protected:
@@ -144,9 +142,6 @@ protected:
     }
 };
 
-// Builds a standard {{ op.name }} graph, lowers via build_operation_graph(handle),
-// lifts back with fromBackendDescriptor(), and performs comprehensive field-by-field
-// validation of graph data types, tensor attributes, and operation parameters.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, Basic{{ op.name }}RoundTrip)
 {
     auto originalGraph = buildGraph(createAttributes());
@@ -154,19 +149,16 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     auto liftedGraph = liftGraph(*originalGraph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), {{ op.required_tensor_fields | length }}u);
 
 {% for tf in op.required_tensor_fields %}
 {% set tf_upper = tf.name | upper %}
 {% set tc = op.test_data.tensor_configs.get(tf.name) %}
-    // Verify {{ tf.name }} tensor
     ASSERT_NE(tensorMap.count({{ op.tensor_const_prefix }}TENSOR_{{ tf_upper }}_UID), 0u);
     EXPECT_EQ(tensorMap[{{ op.tensor_const_prefix }}TENSOR_{{ tf_upper }}_UID]->get_uid(), {{ op.tensor_const_prefix }}TENSOR_{{ tf_upper }}_UID);
 {% if tc %}
@@ -178,7 +170,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     EXPECT_EQ(tensorMap[{{ op.tensor_const_prefix }}TENSOR_{{ tf_upper }}_UID]->get_name(), "{{ ft.name if ft else tf.name }}");
 
 {% endfor %}
-    // Verify sub-node count and type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u) << "Expected 1 operation node in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
 
@@ -187,14 +178,12 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 
 {% if op.mode_fields %}
 {% set mf = op.mode_fields[0] %}
-    // Verify mode
     EXPECT_EQ(opNode->attributes.{{ mf.frontend_getter }}, {{ mf.effective_frontend_type }}::{{ baseline_mode_name(op, mf) }});
 {% endif %}
 
 {% for df in op.data_fields if df.is_vector and df.required %}
 {% if df.name in op.test_data.field_values %}
 {% set const_name = vector_const_name(df, op) %}
-    // Verify {{ df.name }}
     EXPECT_EQ(opNode->attributes.{{ df.frontend_getter }}, toVec({{ const_name }}));
 {% endif %}
 {% endfor %}
@@ -203,12 +192,10 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     EXPECT_EQ(opNode->attributes.{{ df.frontend_getter }}, {{ value }});
 {% endfor %}
 
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 }
 
 {% if op.has_compute_data_type %}
-// Verifies an operation-level compute type survives descriptor lifting.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, OperationComputeDataTypeSurvivesLifting)
 {
     auto originalGraph = buildGraph(createAttributes(DataType::HALF));
@@ -277,8 +264,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 }
 {% endfor %}
 
-// Exercises JSON serialization and deserialization for each mode, including
-// canonicalization of mode-irrelevant frontend attributes.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, JsonRoundTripsAllModeScenarios)
 {
 {% set mf = op.mode_fields[0] %}
@@ -339,8 +324,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 {% endfor %}
 }
 
-// After lifting, verifies tensor objects in the node attributes are the same
-// shared_ptr instances as in the tensor map (pointer equality).
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, {{ op.name }}TensorSharingPreserved)
 {
     auto originalGraph = buildGraph(createAttributes());
@@ -360,7 +343,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 {% for tf in op.required_tensor_fields %}
 {% set ft = tf_map.get(tf.name) %}
 {% if ft %}
-    // Verify {{ tf.name }} tensor sharing
     EXPECT_EQ(opNode->attributes.{{ ft.effective_getter_name }}()->get_uid(), {{ op.tensor_const_prefix }}TENSOR_{{ tf.name | upper }}_UID);
     EXPECT_EQ(tensorMap[{{ op.tensor_const_prefix }}TENSOR_{{ tf.name | upper }}_UID].get(),
               opNode->attributes.{{ ft.effective_getter_name }}().get());
@@ -368,9 +350,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 {% endfor %}
 }
 
-// Builds a {{ op.name }} graph, serializes to binary, creates a backend descriptor
-// from bytes (no handle, no finalize), calls fromBackendDescriptor(), and verifies
-// all fields survive the backend C API serialization path.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, {{ op.name }}LiftWithoutFinalization)
 {
     auto originalGraph = buildGraph(createAttributes());
@@ -378,12 +357,10 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -392,14 +369,12 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 
 {% if op.mode_fields %}
 {% set mf = op.mode_fields[0] %}
-    // Verify mode
     EXPECT_EQ(opNode->attributes.{{ mf.frontend_getter }}, {{ mf.effective_frontend_type }}::{{ baseline_mode_name(op, mf) }});
 {% endif %}
 
 {% for df in op.data_fields if df.is_vector and df.required %}
 {% if df.name in op.test_data.field_values %}
 {% set const_name = vector_const_name(df, op) %}
-    // Verify {{ df.name }}
     EXPECT_EQ(opNode->attributes.{{ df.frontend_getter }}, toVec({{ const_name }}));
 {% endif %}
 {% endfor %}
@@ -408,10 +383,8 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 {% set value = baseline_scalar_value(op, df) %}
     EXPECT_EQ(opNode->attributes.{{ df.frontend_getter }}, {{ value }});
 {% endfor %}
-    // Verify operation name
     EXPECT_EQ(opNode->attributes.get_name(), "test_op");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), {{ op.required_tensor_fields | length }}u);
 
@@ -438,7 +411,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 {% else %}
 {% set test_val = '1' %}
 {% endif %}
-// Verifies that the optional {{ df.name }} attribute survives a lifting round-trip.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, {{ df.pascal_name }}PreservedInLiftingRoundTrip)
 {
     auto graph = std::make_shared<TestableGraphLifting>();
@@ -523,9 +495,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
 }
 
 {% endfor %}
-// Builds a {{ op.name }} graph without calling set_uid() on any tensor,
-// lowers to backend, lifts, and verifies all auto-assigned UIDs are
-// distinct and survive the round-trip.
 TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLifting, AutoAssignedUidsPreservedInLiftingRoundTrip)
 {
     auto graph = std::make_shared<TestableGraphLifting>();
@@ -591,11 +560,9 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify the tensor map has the expected number of tensors
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), {{ op.required_tensor_fields | length }}u);
 
-    // Verify all UIDs are positive and distinct
     std::vector<int64_t> uids;
     uids.reserve(tensorMap.size());
     for(const auto& [uid, tensor] : tensorMap)
@@ -607,7 +574,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     ASSERT_EQ(std::adjacent_find(uids.begin(), uids.end()), uids.end())
         << "Found duplicate auto-assigned UIDs"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify sub-node tensor UIDs are distinct via the node attributes
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
@@ -626,7 +592,6 @@ TEST_F(Integration{{ op.frontend.attributes_filename or op.name }}DescriptorLift
     ASSERT_EQ(nodeUids.size(), {{ op.required_tensor_fields | length }}u)
         << "Node tensor UIDs are not all distinct"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify tensor dims survived the round trip
 {% for tf in op.required_tensor_fields %}
 {% set ft = tf_map.get(tf.name) %}
 {% set tc = op.test_data.tensor_configs.get(tf.name) %}

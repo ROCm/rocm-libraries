@@ -249,10 +249,8 @@ inline void logRecordingCallback(hipdnnSeverity_t severity, const char* message)
     {
         return;
     }
-    // Always record for test harness infrastructure (ignores level)
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(severity, std::string(message));
 
-    // Forward to chained callback if test harness level allows
     LogRecordingOutput::instance().outputToChainedCallback(severity, message, false);
 }
 
@@ -267,10 +265,8 @@ inline void logChainedRecordingCallback(hipdnnSeverity_t severity, const char* m
     {
         return;
     }
-    // Always record for test harness infrastructure (ignores level)
     LogRecording::instance(LogRecording::Id::SHARED).recordLog(severity, std::string(message));
 
-    // Forward to chained callback
     LogRecordingOutput::instance().outputToChainedCallback(severity, message, true);
 }
 
@@ -304,11 +300,9 @@ public:
         LogRecording::instance(_recordingId).stopRecording();
         LogRecording::instance(_recordingId).clearLogs();
 
-        // Always restore UUT log level
         hipdnn_data_sdk::logging::setLogLevel(_savedLogLevel);
     }
 
-    // Non-copyable, non-movable
     LogRecorderBase(const LogRecorderBase&) = delete;
     LogRecorderBase& operator=(const LogRecorderBase&) = delete;
     LogRecorderBase(LogRecorderBase&&) = delete;
@@ -321,8 +315,6 @@ public:
     {
         return _savedLogLevel;
     }
-
-    // === Instance Verification Methods ===
 
     bool hasLogContaining(const std::string& text) const
     {
@@ -446,13 +438,11 @@ protected:
         : _savedLogLevel(hipdnn_data_sdk::logging::getLogLevel())
         , _recordingId(recordingId)
     {
-        // Change UUT log level if requested
         if(shouldChangeLevel)
         {
             hipdnn_data_sdk::logging::setLogLevel(captureLevel);
         }
 
-        // Clear and start recording
         LogRecording::instance(_recordingId).clearLogs();
         LogRecording::instance(_recordingId).startRecording();
     }
@@ -485,7 +475,7 @@ public:
     static SharedLogRecorder withCurrentLevel()
     {
         const hipdnnSeverity_t currentLevel = hipdnn_data_sdk::logging::getLogLevel();
-        return {currentLevel, false}; // Don't change level
+        return {currentLevel, false};
     }
 
     /**
@@ -497,7 +487,7 @@ public:
      */
     static SharedLogRecorder withOverrideLevel(hipdnnSeverity_t overrideLevel = HIPDNN_SEV_INFO)
     {
-        return {overrideLevel, true}; // Change level
+        return {overrideLevel, true};
     }
 
 private:
@@ -540,7 +530,7 @@ public:
     static IsolatedLogRecorder withCurrentLevel()
     {
         const hipdnnSeverity_t currentLevel = hipdnn_data_sdk::logging::getLogLevel();
-        return {currentLevel, false}; // Don't change level
+        return {currentLevel, false};
     }
 
     /**
@@ -550,7 +540,7 @@ public:
      */
     static IsolatedLogRecorder withOverrideLevel(hipdnnSeverity_t overrideLevel = HIPDNN_SEV_INFO)
     {
-        return {overrideLevel, true}; // Change level
+        return {overrideLevel, true};
     }
 
     /**
@@ -627,14 +617,11 @@ private:
  */
 inline hipdnnCallback_t initializeTestLogRecordingShared()
 {
-    // Initialize log level from environment
     hipdnn_data_sdk::logging::initializeLogLevel();
 
-    // Capture test harness log level and set up log output filtering
     LogRecordingOutput::instance().initialize(hipdnn_data_sdk::logging::getLogLevel(),
                                               simpleStderrOutputCallback);
 
-    // Register test recording callback
     hipdnn_data_sdk::logging::registerLoggingCallback(logRecordingCallback);
 
     return logRecordingCallback;
@@ -648,14 +635,11 @@ inline hipdnnCallback_t initializeTestLogRecordingShared()
  */
 inline hipdnnCallback_t initializeChainedTestLogRecordingShared(hipdnnCallback_t chainedCallback)
 {
-    // Initialize log level from environment
     hipdnn_data_sdk::logging::initializeLogLevel();
 
-    // Capture test harness log level and set up log output filtering
     LogRecordingOutput::instance().initialize(hipdnn_data_sdk::logging::getLogLevel(),
                                               chainedCallback);
 
-    // Register test recording callback
     hipdnn_data_sdk::logging::registerLoggingCallback(logChainedRecordingCallback);
 
     return logChainedRecordingCallback;

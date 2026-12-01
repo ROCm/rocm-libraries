@@ -34,16 +34,10 @@ using hipdnn_tests::TestableGraphLowering;
 namespace
 {
 
-// Lowers a frontend graph via build_operation_graph_via_descriptors, then
-// retrieves the serialized graph and deserializes it for verification.
 class IntegrationBlockScaleQuantizeDescriptorLowering : public IntegrationTestFixture
 {
 };
 
-// Builds a block scale quantize graph via the frontend API, lowers it to the
-// backend via build_operation_graph_via_descriptors, retrieves the serialized
-// graph, and verifies all tensor and operation attributes match the values set
-// in the frontend.
 TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, BlockScaleQuantizeGraphRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -66,17 +60,14 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, BlockScaleQuantizeGraphR
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify graph-level attributes --
     EXPECT_EQ(graphT.compute_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.intermediate_data_type, DataTypeSdk::FLOAT);
     EXPECT_EQ(graphT.io_data_type, DataTypeSdk::FLOAT);
 
-    // -- Verify tensors --
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_BSQ_TENSOR_X_UID), 0u);
     auto* xT = tensorMap[K_BSQ_TENSOR_X_UID];
     EXPECT_EQ(xT->name, "X");
@@ -85,7 +76,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, BlockScaleQuantizeGraphR
     EXPECT_EQ(xT->strides, toVec(K_BSQ_TENSOR_X_STRIDES));
     EXPECT_FALSE(xT->virtual_);
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_BSQ_TENSOR_Y_UID), 0u);
     auto* yT = tensorMap[K_BSQ_TENSOR_Y_UID];
     EXPECT_EQ(yT->name, "Y");
@@ -94,13 +84,11 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, BlockScaleQuantizeGraphR
     EXPECT_EQ(yT->strides, toVec(K_BSQ_TENSOR_Y_STRIDES));
     EXPECT_FALSE(yT->virtual_);
 
-    // Verify Scale tensor (dims/strides inferred by frontend)
     ASSERT_NE(tensorMap.count(K_BSQ_TENSOR_SCALE_UID), 0u);
     auto* scaleT = tensorMap[K_BSQ_TENSOR_SCALE_UID];
     EXPECT_EQ(scaleT->name, "Scale");
     EXPECT_FALSE(scaleT->virtual_);
 
-    // -- Verify block scale quantize operation node --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     const auto& node = graphT.nodes[0];
     EXPECT_EQ(node->compute_data_type, DataTypeSdk::FLOAT);
@@ -118,8 +106,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, BlockScaleQuantizeGraphR
     EXPECT_FALSE(bsq->transpose);
 }
 
-// Verifies that axis and transpose survive the descriptor-lowering round-trip
-// and that Y strides are correctly inferred under transpose.
 TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering,
        BlockScaleQuantizeGraphRoundTripWithAxisAndTranspose)
 {
@@ -129,7 +115,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering,
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    // Use dims where dim[axis] is divisible by block_size (64 / 32 = 2)
     const std::vector<int64_t> xDims = {2, 64, 32, 32};
     const std::vector<int64_t> xStrides = {65536, 1024, 32, 1};
     constexpr int32_t BLOCK_SIZE = 32;
@@ -153,12 +138,10 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering,
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // -- Verify tensors --
     ASSERT_EQ(graphT.tensors.size(), 3u);
 
     auto tensorMap = buildTensorMap(graphT);
 
-    // Y dims match X dims; strides are reordered by transpose
     ASSERT_NE(tensorMap.count(Y_UID), 0u);
     auto* yT = tensorMap[Y_UID];
     EXPECT_EQ(yT->dims, xDims);
@@ -166,7 +149,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering,
     // rotate axis=1 to front [1,0,3,2], inverse perm gives strideOrder [1,0,3,2]
     EXPECT_EQ(yT->strides, (std::vector<int64_t>{64, 1, 4096, 128}));
 
-    // -- Verify BSQ operation attributes --
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* bsq = graphT.nodes[0]->attributes.AsBlockScaleQuantizeAttributes();
     ASSERT_NE(bsq, nullptr);
@@ -177,8 +159,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering,
     EXPECT_TRUE(bsq->transpose);
 }
 
-// Verifies that tensor UIDs auto-assigned by the frontend are preserved
-// through the lowering round-trip.
 TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, AutoAssignedUidsPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
@@ -200,7 +180,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, AutoAssignedUidsPreserve
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
-    // All tensors should have been auto-assigned unique UIDs
     ASSERT_EQ(graphT.tensors.size(), 3u);
     std::unordered_set<int64_t> uids;
     for(const auto& t : graphT.tensors)
@@ -210,12 +189,10 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, AutoAssignedUidsPreserve
     EXPECT_EQ(uids.size(), 3u)
         << "Tensor UIDs are not unique"; // NOLINT(readability-implicit-bool-conversion)
 
-    // The block scale quantize operation should reference the auto-assigned UIDs
     ASSERT_EQ(graphT.nodes.size(), 1u);
     auto* bsq = graphT.nodes[0]->attributes.AsBlockScaleQuantizeAttributes();
     ASSERT_NE(bsq, nullptr);
 
-    // Tensor UIDs in the node should match tensors in the graph
     EXPECT_TRUE(uids.count(bsq->x_tensor_uid) > 0)
         << "X tensor UID " << bsq->x_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
@@ -226,7 +203,6 @@ TEST_F(IntegrationBlockScaleQuantizeDescriptorLowering, AutoAssignedUidsPreserve
         << "Scale tensor UID " << bsq->scale_tensor_uid
         << " not found in graph tensors"; // NOLINT(readability-implicit-bool-conversion)
 
-    // All three tensor UIDs referenced by the node should be distinct
     const std::unordered_set<int64_t> nodeUids
         = {bsq->x_tensor_uid, bsq->y_tensor_uid, bsq->scale_tensor_uid};
     EXPECT_EQ(nodeUids.size(), 3u)

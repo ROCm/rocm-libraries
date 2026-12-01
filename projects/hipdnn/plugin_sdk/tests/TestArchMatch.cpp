@@ -9,12 +9,6 @@ using hipdnn_plugin_sdk::archMatches;
 using hipdnn_plugin_sdk::ArchMatchMode;
 using hipdnn_plugin_sdk::stripArchFeatures;
 
-// ---------------------------------------------------------------------------
-// PREFIX mode — exact base-arch gate.
-// Candidate must be the base-arch prefix of the device string, terminated by
-// ':' or end-of-string.
-// ---------------------------------------------------------------------------
-
 TEST(TestPluginArchMatchPrefix, MatchesBareArchExactly)
 {
     EXPECT_TRUE(archMatches("gfx942", "gfx942", ArchMatchMode::PREFIX));
@@ -33,8 +27,6 @@ TEST(TestPluginArchMatchPrefix, MatchesFullFeatureStringExactly)
 
 TEST(TestPluginArchMatchPrefix, RejectsPartialArchName)
 {
-    // "gfx94" is a prefix of "gfx942" but not a complete base arch: the next
-    // char is '2', not ':'.
     EXPECT_FALSE(archMatches("gfx942:sramecc+:xnack-", "gfx94", ArchMatchMode::PREFIX));
 }
 
@@ -110,7 +102,6 @@ TEST(TestPluginArchMatchPrefix, StripArchFeaturesOnTrailingColonYieldsBaseId)
 
 TEST(TestPluginArchMatchPrefix, StripArchFeaturesLeavesLlvmGenericTargetUnchanged)
 {
-    // No ':', so it survives untouched.
     EXPECT_EQ(stripArchFeatures("gfx9-4-generic"), "gfx9-4-generic");
 }
 
@@ -119,11 +110,6 @@ TEST(TestPluginArchMatchPrefix, StripArchFeaturesResultNeverContainsColon)
     // ':' is illegal in Windows filenames since the result becomes a path component.
     EXPECT_EQ(stripArchFeatures("gfx942:sramecc+:xnack-").find(':'), std::string_view::npos);
 }
-
-// ---------------------------------------------------------------------------
-// SUBSTRING mode — arch-family gate.
-// Candidate is any literal substring of the device string.
-// ---------------------------------------------------------------------------
 
 TEST(TestPluginArchMatchSubstring, MatchesBaseArchAgainstFeatureSuffix)
 {

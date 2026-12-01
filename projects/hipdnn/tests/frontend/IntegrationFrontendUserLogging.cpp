@@ -54,26 +54,22 @@ protected:
         ASSERT_EQ(error.code, ErrorCode::OK);
     }
 
-    // Set the isolated user callback. Returns the error without asserting.
     Error setIsolatedUserCallback(hipdnnSeverity_t minLevel, LogCallbackMode mode)
     {
         return setUserLogCallback(
             IsolatedLogRecorder::getIsolatedUserRecordingCallback(), minLevel, mode, this);
     }
 
-    // Register/update/unregister the isolated user callback. Asserts success.
     void registerUserCallback(hipdnnSeverity_t minLevel, LogCallbackMode mode)
     {
         ASSERT_EQ(setIsolatedUserCallback(minLevel, mode).code, ErrorCode::OK);
     }
 };
 
-// Test: Frontend logs are produced on user callback
 TEST_F(IntegrationFrontendUserLogging, FrontendLogsProducedOnUserCallback)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
-    // Register user callback through frontend API
     registerUserCallback(HIPDNN_SEV_INFO, LogCallbackMode::ASYNC);
 
     const auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
@@ -90,20 +86,17 @@ TEST_F(IntegrationFrontendUserLogging, FrontendLogsProducedOnUserCallback)
         << "Timed out waiting for all expected log messages\nRecorded logs:\n"
         << recorder.getRecordedLogsAsString();
 
-    // Verify logs were received on callback with correct severity
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Test info message"));
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "Test warning message"));
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Test error message"));
 }
 
-// Test: Log level API controls which frontend logs are produced
 TEST_F(IntegrationFrontendUserLogging, LogLevelControlsFrontendLogs)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     registerUserCallback(HIPDNN_SEV_INFO, LogCallbackMode::ASYNC);
 
-    // Set to WARN level - INFO should be filtered
     const auto error = setGlobalLogLevel(HIPDNN_SEV_WARN);
     ASSERT_EQ(error.code, ErrorCode::OK);
 
@@ -123,7 +116,6 @@ TEST_F(IntegrationFrontendUserLogging, LogLevelControlsFrontendLogs)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Error should pass"));
 }
 
-// Test: Setting log level to OFF filters all logs
 TEST_F(IntegrationFrontendUserLogging, LogLevelOffFiltersAllLogs)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
@@ -146,12 +138,10 @@ TEST_F(IntegrationFrontendUserLogging, LogLevelOffFiltersAllLogs)
     EXPECT_EQ(recorder.getRecordedLogCount(), 0);
 }
 
-// Test: Unregistering callback with SEV_OFF stops log callbacks
 TEST_F(IntegrationFrontendUserLogging, UnregisterWithSevOffStopsCallbacks)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
-    // Set callback
     registerUserCallback(HIPDNN_SEV_INFO, LogCallbackMode::ASYNC);
     const auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
     ASSERT_EQ(error.code, ErrorCode::OK);
@@ -183,15 +173,12 @@ TEST_F(IntegrationFrontendUserLogging, UnregisterWithSevOffStopsCallbacks)
     EXPECT_EQ(recorder.getRecordedLogCount(), logsAfterUnregister);
 }
 
-// Test: Callback level filtering works independently of global level
 TEST_F(IntegrationFrontendUserLogging, CallbackLevelFiltersIndependently)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
-    // Register callback at WARN level (filters INFO)
     registerUserCallback(HIPDNN_SEV_WARN, LogCallbackMode::ASYNC);
 
-    // Set global level to INFO (allows INFO through)
     const auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
     ASSERT_EQ(error.code, ErrorCode::OK);
 
@@ -211,12 +198,10 @@ TEST_F(IntegrationFrontendUserLogging, CallbackLevelFiltersIndependently)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Error should pass"));
 }
 
-// Test: Sync callback executes immediately
 TEST_F(IntegrationFrontendUserLogging, SyncCallbackExecutesImmediately)
 {
     const auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
-    // Register callback in SYNC mode
     registerUserCallback(HIPDNN_SEV_INFO, LogCallbackMode::SYNC);
 
     const auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
@@ -229,12 +214,10 @@ TEST_F(IntegrationFrontendUserLogging, SyncCallbackExecutesImmediately)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Sync callback message"));
 }
 
-// Test: Async callback queues logs
 TEST_F(IntegrationFrontendUserLogging, AsyncCallbackQueuesLogs)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
-    // Register callback in ASYNC mode
     registerUserCallback(HIPDNN_SEV_INFO, LogCallbackMode::ASYNC);
 
     const auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
@@ -251,12 +234,10 @@ TEST_F(IntegrationFrontendUserLogging, AsyncCallbackQueuesLogs)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Async callback message"));
 }
 
-// Test: Update callback level
 TEST_F(IntegrationFrontendUserLogging, UpdateCallbackLevel)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
-    // Register callback at INFO
     registerUserCallback(HIPDNN_SEV_INFO, LogCallbackMode::ASYNC);
     const auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
     ASSERT_EQ(error.code, ErrorCode::OK);
@@ -288,7 +269,6 @@ TEST_F(IntegrationFrontendUserLogging, UpdateCallbackLevel)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "Warn after update"));
 }
 
-// Test: Switch between sync and async mode
 TEST_F(IntegrationFrontendUserLogging, SwitchBetweenSyncAndAsync)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
@@ -319,7 +299,6 @@ TEST_F(IntegrationFrontendUserLogging, SwitchBetweenSyncAndAsync)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Async mode message"));
 }
 
-// Test: Switch from async to sync mode
 TEST_F(IntegrationFrontendUserLogging, SwitchBetweenAsyncAndSync)
 {
     auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
@@ -350,14 +329,12 @@ TEST_F(IntegrationFrontendUserLogging, SwitchBetweenAsyncAndSync)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Sync mode message"));
 }
 
-// Test: Null callback parameter is rejected
 TEST_F(IntegrationFrontendUserLogging, RejectsNullCallback)
 {
     const auto error = setUserLogCallback(nullptr, HIPDNN_SEV_INFO, LogCallbackMode::ASYNC, this);
     EXPECT_NE(error.code, ErrorCode::OK);
 }
 
-// Test: Null userHandle parameter is rejected
 TEST_F(IntegrationFrontendUserLogging, RejectsNullHandle)
 {
     const auto error = setUserLogCallback(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
@@ -367,7 +344,6 @@ TEST_F(IntegrationFrontendUserLogging, RejectsNullHandle)
     EXPECT_NE(error.code, ErrorCode::OK);
 }
 
-// Test: Synchronous guarantee on unregister
 TEST_F(IntegrationFrontendUserLogging, SyncGuaranteeOnUnregister)
 {
     // Track callback invocations
@@ -385,7 +361,6 @@ TEST_F(IntegrationFrontendUserLogging, SyncGuaranteeOnUnregister)
     int handleToken = 0;
     s_callbackCount.store(0);
 
-    // Register async callback
     auto error = setUserLogCallback(
         trackingCallback, HIPDNN_SEV_INFO, LogCallbackMode::ASYNC, &handleToken);
     ASSERT_EQ(error.code, ErrorCode::OK);
@@ -425,7 +400,6 @@ TEST_F(IntegrationFrontendUserLogging, SyncGuaranteeOnUnregister)
         << "No new callbacks should execute after unregister";
 }
 
-// Test: Multiple callbacks (2 async + 2 sync) all receive logs independently
 TEST_F(IntegrationFrontendUserLogging, MultipleCallbacksAllReceiveLogs)
 {
     struct CounterWithNotify
@@ -450,7 +424,6 @@ TEST_F(IntegrationFrontendUserLogging, MultipleCallbacksAllReceiveLogs)
     auto error = setGlobalLogLevel(HIPDNN_SEV_INFO);
     ASSERT_EQ(error.code, ErrorCode::OK);
 
-    // Register 4 callbacks: 2 async, 2 sync
     error = setUserLogCallback(
         countingCallback, HIPDNN_SEV_INFO, LogCallbackMode::ASYNC, &asyncCount1);
     ASSERT_EQ(error.code, ErrorCode::OK);
@@ -464,7 +437,6 @@ TEST_F(IntegrationFrontendUserLogging, MultipleCallbacksAllReceiveLogs)
         = setUserLogCallback(countingCallback, HIPDNN_SEV_INFO, LogCallbackMode::SYNC, &syncCount2);
     ASSERT_EQ(error.code, ErrorCode::OK);
 
-    // Trigger logging
     HIPDNN_FE_LOG_INFO("Test message for multiple callbacks");
 
     // Wait for async callbacks to deliver logs
@@ -497,7 +469,6 @@ TEST_F(IntegrationFrontendUserLogging, MultipleCallbacksAllReceiveLogs)
     const int sync1After = syncCount1.count.load();
     const int sync2After = syncCount2.count.load();
 
-    // Trigger more logging — none of the callbacks should be invoked
     HIPDNN_FE_LOG_INFO("Message after all callbacks unregistered");
 
     // Negative assertion: bounded wait to confirm no new callbacks arrive
@@ -535,7 +506,6 @@ TEST_F(IntegrationFrontendUserLogging, GraphPlusPlanWithoutHandleDropsPlanAndWar
     hipdnnHandle_t handle = nullptr;
     ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
 
-    // Finalize a plan so the serialized blob carries one.
     const auto originalGraph = hipdnn_tests::buildConvFpropGraph();
     auto result = originalGraph->build(handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;

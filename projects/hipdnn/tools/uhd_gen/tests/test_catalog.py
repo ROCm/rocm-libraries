@@ -62,9 +62,6 @@ def _corpus(candidates_per_problem, problems: int = 12) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# ------------------------------------------------------------------------- the census
-
-
 def test_one_candidate_per_problem_is_a_deterministic_catalog():
     density = candidate_density(_corpus(1, problems=9))
     assert density.deterministic
@@ -115,9 +112,6 @@ def test_as_dict_stringifies_histogram_keys_for_json():
     assert payload["rankable_problems"] == 1
 
 
-# -------------------------------------------------------------------------- the guard
-
-
 def test_require_rankable_refuses_a_deterministic_catalog_and_names_the_other_role():
     with pytest.raises(DeterministicCatalogError) as caught:
         require_rankable(_corpus(1), engine="hipkernel:Gfx950AttentionDense")
@@ -143,9 +137,6 @@ def test_require_rankable_passes_a_contested_corpus_through():
     assert density.rankable_problems == 3
 
 
-# -------------------------------------------------------- the near-deterministic case
-
-
 def test_a_corpus_that_ranks_almost_nothing_warns_but_does_not_refuse():
     density = candidate_density(_corpus([1] * 39 + [2]))
     assert not density.deterministic
@@ -167,9 +158,6 @@ def test_the_warning_threshold_is_adjustable():
     density = candidate_density(_corpus([1, 1, 1, 2]))
     assert density.near_deterministic_warning() is None
     assert density.near_deterministic_warning(threshold=0.7) is not None
-
-
-# ------------------------------------------------------ what the report says about it
 
 
 def test_exclusions_name_the_cause_when_single_candidates_are_the_whole_reason():
@@ -225,9 +213,6 @@ def test_a_contested_report_records_the_condition_as_false():
     )
     assert result.report["metrics"]["problems_scored"] == 8
     assert result.report["metrics"]["deterministic_catalog"] is False
-
-
-# ------------------------------------------------------------------- the knob report
 
 
 def test_knob_analysis_reports_the_finding_instead_of_a_page_of_pinnable_fields(

@@ -15,9 +15,6 @@
 using namespace hipdnn_test_sdk::utilities;
 using namespace hipdnn_test_sdk::utilities::conv;
 using namespace hipdnn_data_sdk::types;
-// =================================================================================================
-// TestCalculateConvWrwTolerance
-// =================================================================================================
 
 struct ConvWrwToleranceTestCase
 {
@@ -304,19 +301,16 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalculateConvWrwToleranceFp16,
     ::testing::ValuesIn(getConvWrwToleranceTestCases<TypeTriple<half, half, half>>()));
 
-// Test that calculateConvWrwTolerance catches simulated wrong outputs
 TEST(TestCalculateConvWrwTolerance, DetectsFailure)
 {
     // N=1, Spatial=10x10 => Accumulations = 100
     const std::vector<int64_t> dims = {1, 1, 10, 10};
     const std::vector<int64_t> strides = {100, 100, 10, 1};
 
-    // Create tensors
     const auto baseline = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
     const auto actualPassing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
     const auto actualFailing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
 
-    // Populate with values
     // Correct value: 1.0
     // Tolerance for N=100, Half/Float/Half is approx 0.1
     // Okay value: 1.05 (Error 0.05)
@@ -328,7 +322,6 @@ TEST(TestCalculateConvWrwTolerance, DetectsFailure)
 
     const auto tol = calculateConvWrwTolerance<half, half, float>(-1.0, 1.0, -1.0, 1.0, dims);
 
-    // tol approx 0.1
     EXPECT_LT(tol, 0.15f);
     EXPECT_GT(tol, 0.09f);
 
@@ -342,7 +335,6 @@ TEST(TestCalculateConvWrwTolerance, DetectsFailure)
     EXPECT_FALSE(valid);
 }
 
-// Test that calculateConvWrwTolerance throws when gamma >= 0.5 (singularity)
 TEST(TestCalculateConvWrwTolerance, ThrowsOnSingularity)
 {
     // For bfloat16, epsilon = 2^-7 ≈ 7.81e-3
@@ -355,7 +347,6 @@ TEST(TestCalculateConvWrwTolerance, ThrowsOnSingularity)
         std::overflow_error);
 }
 
-// Test that calculateConvWrwTolerance throws when tolerance exceeds OutputType max
 TEST(TestCalculateConvWrwTolerance, ThrowsOnOutputOverflow)
 {
     // OutputType = half (max approx 65504)
@@ -375,10 +366,6 @@ TEST(TestCalculateConvWrwTolerance, ThrowsOnOutputOverflow)
     EXPECT_THROW((calculateConvWrwTolerance<half, float, float>(-val, val, -val, val, dims)),
                  std::overflow_error);
 }
-
-// =================================================================================================
-// TestCalculateConvDgradTolerance
-// =================================================================================================
 
 struct ConvDgradToleranceTestCase
 {
@@ -706,22 +693,19 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalculateConvDgradToleranceFp16,
     ::testing::ValuesIn(getConvDgradToleranceTestCases<TypeTriple<half, half, half>>()));
 
-// Test that calculateConvDgradTolerance catches simulated wrong outputs
 TEST(TestCalculateConvDgradTolerance, DetectsFailure)
 {
     // wDims=[K=10, C=1, R=10, S=10] => Accumulations = 10 * 10 * 10 = 1000
     const std::vector<int64_t> dims = {1, 1, 10, 10};
     const std::vector<int64_t> strides = {100, 100, 10, 1};
 
-    // Create tensors
     const auto baseline = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
     const auto actualPassing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
     const auto actualFailing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
 
-    // Populate with values
     baseline->fillTensorWithValue(1.0f);
-    actualPassing->fillTensorWithValue(1.05f); // Small error
-    actualFailing->fillTensorWithValue(2.5f); // Large error
+    actualPassing->fillTensorWithValue(1.05f);
+    actualFailing->fillTensorWithValue(2.5f);
 
     const std::vector<int64_t> wDims = {10, 1, 10, 10}; // Accum = 1000
     const auto tol = calculateConvDgradTolerance<half, half, float>(-1.0, 1.0, -1.0, 1.0, wDims);
@@ -741,7 +725,6 @@ TEST(TestCalculateConvDgradTolerance, DetectsFailure)
     EXPECT_FALSE(valid);
 }
 
-// Test that calculateConvDgradTolerance throws when gamma >= 0.5 (singularity)
 TEST(TestCalculateConvDgradTolerance, ThrowsOnSingularity)
 {
     // For bfloat16, epsilon = 2^-7 ≈ 7.81e-3
@@ -755,7 +738,6 @@ TEST(TestCalculateConvDgradTolerance, ThrowsOnSingularity)
         std::overflow_error);
 }
 
-// Test that calculateConvDgradTolerance throws when tolerance exceeds OutputType max
 TEST(TestCalculateConvDgradTolerance, ThrowsOnOutputOverflow)
 {
     // OutputType = half (max approx 65504)
@@ -774,9 +756,6 @@ TEST(TestCalculateConvDgradTolerance, ThrowsOnOutputOverflow)
     EXPECT_THROW((calculateConvDgradTolerance<half, float, float>(-val, val, -val, val, wDims)),
                  std::overflow_error);
 }
-// =================================================================================================
-// TestCalculateConvFpropTolerance
-// =================================================================================================
 
 struct ConvFpropToleranceTestCase
 {
@@ -963,7 +942,6 @@ std::vector<ConvFpropToleranceTestCase>
             {-1.0, 1.0, -1.0, 1.0, {1, 2, 2, 2, 2}, computeGamma(16, u) * 16.0}};
 }
 
-// Test fixture for ConvFprop tolerance
 template <typename Out, typename In, typename Comp>
 class TestCalculateConvFpropTolerance : public ::testing::TestWithParam<ConvFpropToleranceTestCase>
 {
@@ -993,7 +971,6 @@ protected:
     }
 };
 
-// Test cases for different type combinations
 using TestCalculateConvFpropToleranceFp32 = TestCalculateConvFpropTolerance<float, float, float>;
 TEST_P(TestCalculateConvFpropToleranceFp32, VerifyTolerance)
 {
@@ -1059,14 +1036,12 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalculateConvFpropToleranceFp16,
     ::testing::ValuesIn(getConvFpropToleranceTestCases<TypeTriple<half, half, half>>()));
 
-// Test that calculateConvFpropTolerance catches simulated wrong outputs
 TEST(TestCalculateConvFpropTolerance, DetectsFailure)
 {
     // C=10, R=10, S=1 => Accumulations = 100
     const std::vector<int64_t> dims = {1, 10, 10, 1};
     const std::vector<int64_t> strides = {100, 100, 10, 1};
 
-    // Create tensors
     const auto baseline = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
     const auto actualPassing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
     const auto actualFailing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
@@ -1096,7 +1071,6 @@ TEST(TestCalculateConvFpropTolerance, DetectsFailure)
     }
 }
 
-// Test that calculateConvFpropTolerance throws when gamma >= 0.5 (singularity)
 TEST(TestCalculateConvFpropTolerance, ThrowsOnSingularity)
 {
     // For bfloat16, epsilon = 2^-7 ≈ 7.81e-3
@@ -1110,7 +1084,6 @@ TEST(TestCalculateConvFpropTolerance, ThrowsOnSingularity)
         std::overflow_error);
 }
 
-// Test that calculateConvFpropTolerance throws when tolerance exceeds OutputType max
 TEST(TestCalculateConvFpropTolerance, ThrowsOnOutputOverflow)
 {
     // OutputType = half (max approx 65504)
@@ -1131,13 +1104,11 @@ TEST(TestCalculateConvFpropTolerance, ThrowsOnOutputOverflow)
                  std::overflow_error);
 }
 
-// =================================================================================================
 // ConvFpropOutputToleranceFixture (calculateConvFpropOutputTolerance)
 //
 // One output element of a convolution is a dot product of K input-weight pairs. These tests
 // build such dot products directly and grade two correct implementations, and a wrong one,
 // against each other with the tolerance.
-// =================================================================================================
 
 namespace
 {

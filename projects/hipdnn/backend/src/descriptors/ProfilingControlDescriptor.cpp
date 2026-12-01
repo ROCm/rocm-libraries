@@ -16,10 +16,6 @@
 namespace hipdnn_backend
 {
 
-// ============================================================================
-// Lifecycle
-// ============================================================================
-
 ProfilingControlDescriptor::~ProfilingControlDescriptor() = default;
 
 void ProfilingControlDescriptor::createEvents()
@@ -64,10 +60,6 @@ void ProfilingControlDescriptor::checkBinding() const
                   HIPDNN_STATUS_BAD_PARAM,
                   "ProfilingControlDescriptor: the bound device and stream must not change.");
 }
-
-// ============================================================================
-// finalize
-// ============================================================================
 
 void ProfilingControlDescriptor::finalize()
 {
@@ -153,10 +145,6 @@ void ProfilingControlDescriptor::finalize()
 
     HipdnnBackendDescriptorImpl<ProfilingControlDescriptor>::finalize();
 }
-
-// ============================================================================
-// setAttribute
-// ============================================================================
 
 void ProfilingControlDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
@@ -409,10 +397,6 @@ void ProfilingControlDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
     }
 }
 
-// ============================================================================
-// reset
-// ============================================================================
-
 void ProfilingControlDescriptor::reset()
 {
     // Release any armed gate before draining below: an unreleased wait would otherwise
@@ -443,10 +427,6 @@ void ProfilingControlDescriptor::reset()
     _timedOut = false;
     _finalized = false;
 }
-
-// ============================================================================
-// getAttribute
-// ============================================================================
 
 void ProfilingControlDescriptor::getAttribute(hipdnnBackendAttributeName_t attributeName,
                                               hipdnnBackendAttributeType_t attributeType,
@@ -505,10 +485,6 @@ void ProfilingControlDescriptor::getAttribute(hipdnnBackendAttributeName_t attri
                 + hipdnn_backend::hipdnnGetAttributeNameString(attributeName) + ".");
     }
 }
-
-// ============================================================================
-// Other methods
-// ============================================================================
 
 hipdnnBackendDescriptorType_t ProfilingControlDescriptor::getStaticType()
 {

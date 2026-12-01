@@ -9,21 +9,17 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a pointwise operation descriptor from PointwiseAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createPointwiseOperation(
     const graph::PointwiseAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(HIPDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR);
     if(!opDesc.valid())
     {
         return {ErrorCode::HIPDNN_BACKEND_ERROR, "Failed to create pointwise operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT,
                                              attributes.get_input_0(),
@@ -59,9 +55,6 @@ inline Error createPointwiseOperation(
                                                    "pointwise AXIS"));
     }
 
-    // Set pointwise parameters
-
-    // Set pointwise mode
     auto operation = hipdnn_frontend::toBackendPointwiseMode(attributes.get_mode());
     if(!operation.has_value())
     {
@@ -110,7 +103,6 @@ inline Error createPointwiseOperation(
                                                  attributes.compute_data_type,
                                                  "pointwise compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -118,7 +110,6 @@ inline Error createPointwiseOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "pointwise operation descriptor"));
 
     operations.push_back(std::move(opDesc));

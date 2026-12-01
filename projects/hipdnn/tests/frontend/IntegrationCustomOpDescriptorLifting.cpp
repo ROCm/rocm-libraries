@@ -132,17 +132,14 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     const auto liftedGraph = liftGraph(*originalGraph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u)
         << "Expected 3 tensors in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify input0 tensor
     ASSERT_NE(tensorMap.count(K_CUSTOM_OP_INPUT_UID_0), 0u);
     const auto liftedInput0 = tensorMap[K_CUSTOM_OP_INPUT_UID_0];
     EXPECT_EQ(liftedInput0->get_uid(), K_CUSTOM_OP_INPUT_UID_0);
@@ -151,7 +148,6 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     EXPECT_EQ(liftedInput0->get_stride(), (std::vector<int64_t>{3, 1}));
     EXPECT_EQ(liftedInput0->get_data_type(), DataType::FLOAT);
 
-    // Verify input1 tensor
     ASSERT_NE(tensorMap.count(K_CUSTOM_OP_INPUT_UID_1), 0u);
     const auto liftedInput1 = tensorMap[K_CUSTOM_OP_INPUT_UID_1];
     EXPECT_EQ(liftedInput1->get_uid(), K_CUSTOM_OP_INPUT_UID_1);
@@ -159,7 +155,6 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     EXPECT_EQ(liftedInput1->get_dim(), (std::vector<int64_t>{2, 3}));
     EXPECT_EQ(liftedInput1->get_stride(), (std::vector<int64_t>{3, 1}));
 
-    // Verify output0 tensor
     ASSERT_NE(tensorMap.count(K_CUSTOM_OP_OUTPUT_UID_0), 0u);
     const auto liftedOutput0 = tensorMap[K_CUSTOM_OP_OUTPUT_UID_0];
     EXPECT_EQ(liftedOutput0->get_uid(), K_CUSTOM_OP_OUTPUT_UID_0);
@@ -167,7 +162,6 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     EXPECT_EQ(liftedOutput0->get_dim(), (std::vector<int64_t>{2, 3}));
     EXPECT_EQ(liftedOutput0->get_stride(), (std::vector<int64_t>{3, 1}));
 
-    // Verify 1 sub-node of the correct type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u)
         << "Expected 1 operation node in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
@@ -176,13 +170,11 @@ TEST_F(IntegrationCustomOpDescriptorLifting, BasicCustomOpRoundTrip)
     ASSERT_NE(customOpNode, nullptr)
         << "Expected a CustomOpNode"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify custom op parameters
     EXPECT_EQ(customOpNode->attributes.get_custom_op_id(), K_CUSTOM_OP_ID);
     EXPECT_EQ(customOpNode->attributes.get_data(), K_CUSTOM_OP_OPAQUE_DATA);
     EXPECT_EQ(customOpNode->attributes.get_name(), "custom_op_test");
     EXPECT_EQ(customOpNode->attributes.get_compute_data_type(), DataType::FLOAT);
 
-    // Verify tensor references
     ASSERT_EQ(customOpNode->attributes.get_inputs().size(), 2u);
     EXPECT_EQ(customOpNode->attributes.get_inputs()[0]->get_uid(), K_CUSTOM_OP_INPUT_UID_0);
     EXPECT_EQ(customOpNode->attributes.get_inputs()[1]->get_uid(), K_CUSTOM_OP_INPUT_UID_1);
@@ -207,7 +199,6 @@ TEST_F(IntegrationCustomOpDescriptorLifting, CustomOpTensorSharingPreserved)
     auto* customOpNode = dynamic_cast<CustomOpNode*>(subNodes[0].get());
     ASSERT_NE(customOpNode, nullptr);
 
-    // Verify pointer equality: tensor map and node attributes share the same objects
     EXPECT_EQ(tensorMap[K_CUSTOM_OP_INPUT_UID_0].get(),
               customOpNode->attributes.get_inputs()[0].get());
     EXPECT_EQ(tensorMap[K_CUSTOM_OP_INPUT_UID_1].get(),
@@ -226,7 +217,6 @@ TEST_F(IntegrationCustomOpDescriptorLifting, AutoAssignedUidsPreservedInRoundTri
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
-    // Create tensors without explicit UIDs (auto-assigned)
     const auto input0 = std::make_shared<TensorAttributes>();
     input0->set_name("input0").set_data_type(DataType::FLOAT);
     input0->set_dim({2, 3}).set_stride({3, 1});
@@ -263,14 +253,12 @@ TEST_F(IntegrationCustomOpDescriptorLifting, AutoAssignedUidsPreservedInRoundTri
     EXPECT_EQ(std::adjacent_find(uids.begin(), uids.end()), uids.end())
         << "All auto-assigned UIDs must be distinct"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify the node references tensors with auto-assigned UIDs
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* customOpNode = dynamic_cast<CustomOpNode*>(subNodes[0].get());
     ASSERT_NE(customOpNode, nullptr);
 
-    // Verify all tensor UIDs are unique across inputs and outputs
     std::unordered_set<int64_t> nodeUids;
     for(const auto& tensor : customOpNode->attributes.get_inputs())
     {
@@ -294,24 +282,20 @@ TEST_F(IntegrationCustomOpDescriptorLifting, CustomOpLiftWithoutFinalization)
     const auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* customOpNode = dynamic_cast<CustomOpNode*>(subNodes[0].get());
     ASSERT_NE(customOpNode, nullptr);
 
-    // Verify custom op parameters
     EXPECT_EQ(customOpNode->attributes.get_custom_op_id(), K_CUSTOM_OP_ID);
     EXPECT_EQ(customOpNode->attributes.get_data(), K_CUSTOM_OP_OPAQUE_DATA);
     EXPECT_EQ(customOpNode->attributes.get_name(), "custom_op_test");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 
@@ -370,7 +354,6 @@ TEST_F(IntegrationCustomOpDescriptorLifting, SingleInputTwoOutputsRoundTrip)
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify 3 tensors: 1 input + 2 outputs
     const auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 

@@ -401,13 +401,11 @@ inline const TestPluginLastCallRecord* getLastCallRecordIfLoaded(const std::stri
     return record;
 }
 
-// Base class for test plugins
 class TestPluginBase
 {
 public:
     virtual ~TestPluginBase() = default;
 
-    // Virtual methods to be overridden by derived classes
     virtual const char* getPluginName() const = 0;
     virtual const char* getPluginVersion() const = 0;
     virtual const char* getPluginApiVersion() const = 0;
@@ -443,17 +441,14 @@ public:
         return getEngineId();
     }
 
-    // The knobs an engine's details advertise.
     virtual std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Knob>>
         engineKnobs(flatbuffers::FlatBufferBuilder& /*builder*/, int64_t /*engineId*/) const
     {
         return {};
     }
 
-    // Sees every engine config a workspace-size query receives.
     virtual void onWorkspaceSizeQuery(const hipdnnPluginConstData_t& /*engineConfig*/) const {}
 
-    // Execute graph - derived classes override this for custom behavior
     virtual void executeGraph() const
     {
         HIPDNN_PLUGIN_LOG_INFO("executeGraph called");
@@ -519,7 +514,6 @@ public:
         }
     }
 
-    // Static instance management
     static void setInstance(std::unique_ptr<TestPluginBase> instance)
     {
         s_instance = std::move(instance);
@@ -530,7 +524,6 @@ public:
         return s_instance.get();
     }
 
-    // Common API implementations
     static hipdnnPluginStatus_t pluginGetName(const char** name)
     {
         LOG_API_ENTRY("namePtr=" << static_cast<const void*>(name));
@@ -629,8 +622,8 @@ public:
             case HIPDNN_SEV_WARN:
                 HIPDNN_PLUGIN_LOG_WARN("TEST: pluginSetLogLevel level=" << level);
                 break;
-            case HIPDNN_SEV_ERROR: // Not used by tests
-            case HIPDNN_SEV_FATAL: // Not used by tests
+            case HIPDNN_SEV_ERROR:
+            case HIPDNN_SEV_FATAL:
             case HIPDNN_SEV_OFF:
             default:
                 break;
@@ -1184,7 +1177,6 @@ private:
     inline static std::unique_ptr<TestPluginBase> s_instance; //NOLINT
 };
 
-// Macro to register plugin API functions
 #define REGISTER_TEST_PLUGIN_API()                                                               \
     extern "C" {                                                                                 \
     HIPDNN_PLUGIN_NODISCARD HIPDNN_TEST_PLUGIN_EXPORT hipdnnPluginStatus_t                       \

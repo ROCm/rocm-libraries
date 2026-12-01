@@ -29,7 +29,6 @@ using hipdnn_data_sdk::types::fp8_e5m2;
 using hipdnn_data_sdk::types::fp8_e8m0;
 using hipdnn_data_sdk::types::half;
 
-// Type trait to validate tensor types (arithmetic types + half + bfloat16 + fp8 types)
 template <typename T>
 constexpr bool IS_VALID_TENSOR_TYPE_V = std::disjunction_v<std::is_arithmetic<T>,
                                                            std::is_same<T, half>,
@@ -68,12 +67,10 @@ inline TargetType safeConvert(const SourceType& value)
                       || std::is_same_v<TargetType, fp8_e5m2>
                       || std::is_same_v<TargetType, fp8_e8m0>)
     {
-        // For FP8 types, convert through float
         return TargetType(static_cast<float>(value));
     }
     else
     {
-        // For all other types, direct cast is fine
         return static_cast<TargetType>(value);
     }
 }
@@ -99,7 +96,6 @@ inline TargetType safeTestTypeCast(SourceType value)
 
     const auto src = safeConvert<double>(value);
 
-    // If SourceType is not integral, treat it as floating-like and reject NaN/Inf.
     if constexpr(!std::is_integral_v<std::remove_cv_t<SourceType>>)
     {
         if(!std::isfinite(src))

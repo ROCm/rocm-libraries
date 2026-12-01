@@ -222,8 +222,6 @@ inline void requireAllOrNone(std::initializer_list<OptionalSlot> slots)
     }
 }
 
-// ---- Tensor ----
-
 struct TensorLabels
 {
     std::string_view dataType;
@@ -423,8 +421,6 @@ inline std::shared_ptr<const TensorRecord> makeTensorRecord(TensorInputs inputs,
                              std::move(inputs.constantValue),
                              std::move(inputs.raggedOffset)});
 }
-
-// ---- Parameter descriptors ----
 
 struct ConvolutionLabels
 {
@@ -697,8 +693,6 @@ inline std::shared_ptr<const RngRecord>
 {
     return std::make_shared<const RngRecord>(requireFe(requireValue(distribution, label), label));
 }
-
-// ---- Operations ----
 
 enum class NormFamily : std::uint8_t
 {

@@ -24,10 +24,6 @@ struct TypeTriple
     using ComputeType = Comp;
 };
 
-// =================================================================================================
-// TestCalculateBatchnormTrainingTolerance
-// =================================================================================================
-
 struct BnTrainToleranceTestCase
 {
     double xMin;
@@ -67,7 +63,6 @@ std::vector<BnTrainToleranceTestCase> getBnTrainToleranceTestCases();
 //   total = ((gamma + 3u)/2 + gamma + 6u) * maxAbsScale + u * maxAbsBias
 //         = (3/2*gamma + 3u/2 + 6u) * maxAbsScale + u * maxAbsBias
 
-// Helper to compute output cast contribution for y tolerance
 static double yOutputCast(double maxAbsX,
                           double maxAbsScale,
                           double maxAbsBias,
@@ -85,7 +80,6 @@ static double yOutputCast(double maxAbsX,
     return maxOut * outputEpsilon;
 }
 
-// Float / Float / Float
 template <>
 std::vector<BnTrainToleranceTestCase>
     getBnTrainToleranceTestCases<TypeTriple<float, float, float>>()
@@ -174,7 +168,6 @@ std::vector<BnTrainToleranceTestCase> getBnTrainToleranceTestCases<TypeTriple<ha
             {0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 10, 0.0}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnTrainToleranceTestCase> getBnTrainToleranceTestCases<TypeTriple<half, half, half>>()
 {
@@ -225,7 +218,6 @@ std::vector<BnTrainToleranceTestCase>
             {0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 10, 0.0}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnTrainToleranceTestCase>
     getBnTrainToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -341,10 +333,6 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalcBnTrainTolBfp16,
     ::testing::ValuesIn(getBnTrainToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// TestCalculateBatchnormMeanTolerance
-// =================================================================================================
-
 struct BnMeanToleranceTestCase
 {
     double xMin;
@@ -371,7 +359,6 @@ std::vector<BnMeanToleranceTestCase> getBnMeanToleranceTestCases();
 //   tolerance += computeEpsilon * maxAbsX (from inputCastError / NHW)
 //   total = (gamma + 2u) * maxAbsX
 
-// Float / Float / Float
 template <>
 std::vector<BnMeanToleranceTestCase> getBnMeanToleranceTestCases<TypeTriple<float, float, float>>()
 {
@@ -389,7 +376,6 @@ std::vector<BnMeanToleranceTestCase> getBnMeanToleranceTestCases<TypeTriple<floa
             {0.0, 0.0, 10, 0.0}};
 }
 
-// Float / Double / Float
 template <>
 std::vector<BnMeanToleranceTestCase> getBnMeanToleranceTestCases<TypeTriple<float, double, float>>()
 {
@@ -422,7 +408,6 @@ std::vector<BnMeanToleranceTestCase> getBnMeanToleranceTestCases<TypeTriple<half
             {0.0, 0.0, 10, 0.0}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnMeanToleranceTestCase> getBnMeanToleranceTestCases<TypeTriple<half, half, half>>()
 {
@@ -456,7 +441,6 @@ std::vector<BnMeanToleranceTestCase>
             {0.0, 0.0, 10, 0.0}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnMeanToleranceTestCase>
     getBnMeanToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -560,10 +544,6 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalcBnMeanTolBfp16,
     ::testing::ValuesIn(getBnMeanToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// TestCalculateBatchnormInvVarianceTolerance
-// =================================================================================================
-
 struct BnInvVarToleranceTestCase
 {
     double xMin;
@@ -594,7 +574,6 @@ std::vector<BnInvVarToleranceTestCase> getBnInvVarToleranceTestCases();
 //   where invVarEstimate = 1/sqrt(varPlusEps)
 // For x=0: varEstimate = epsilonBn, varPlusEps = 2*epsilonBn
 
-// Helper to compute expected invVar tolerance
 static double expectedInvVarTol(double maxAbsX,
                                 double epsBn,
                                 double gamma,
@@ -614,7 +593,6 @@ static double expectedInvVarTol(double maxAbsX,
     return tol;
 }
 
-// Float / Float / Float
 template <>
 std::vector<BnInvVarToleranceTestCase>
     getBnInvVarToleranceTestCases<TypeTriple<float, float, float>>()
@@ -668,7 +646,6 @@ std::vector<BnInvVarToleranceTestCase>
             {0.0, 0.0, 10, 1e-5, expectedInvVarTol(0.0, 1e-5, gamma(10), u, uHalf, u)}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnInvVarToleranceTestCase> getBnInvVarToleranceTestCases<TypeTriple<half, half, half>>()
 {
@@ -684,7 +661,6 @@ std::vector<BnInvVarToleranceTestCase> getBnInvVarToleranceTestCases<TypeTriple<
             {0.0, 0.0, 10, 1e-5, expectedInvVarTol(0.0, 1e-5, gamma(10), u)}};
 }
 
-// Bfloat16 / Float / Float
 template <>
 std::vector<BnInvVarToleranceTestCase>
     getBnInvVarToleranceTestCases<TypeTriple<bfloat16, float, float>>()
@@ -702,7 +678,6 @@ std::vector<BnInvVarToleranceTestCase>
             {0.0, 0.0, 10, 1e-5, expectedInvVarTol(0.0, 1e-5, gamma(10), u, uBf16, u)}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnInvVarToleranceTestCase>
     getBnInvVarToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -807,11 +782,6 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalcBnInvVarTolBfp16,
     ::testing::ValuesIn(getBnInvVarToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// Standalone Tests
-// =================================================================================================
-
-// Test that calculateBatchnormTrainingTolerance catches simulated wrong outputs
 TEST(TestCalculateBnTrainTolerance, DetectsFailure)
 {
     // NHW=100 (shape [1,1,10,10]), x=[-1,1], scale=[-1,1]
@@ -823,8 +793,8 @@ TEST(TestCalculateBnTrainTolerance, DetectsFailure)
     const auto actualFailing = hipdnn_data_sdk::utilities::createTensor<float>(dims, strides);
 
     baseline->fillTensorWithValue(1.0f);
-    actualPassing->fillTensorWithValue(1.000001f); // Small error
-    actualFailing->fillTensorWithValue(1.2f); // Large error
+    actualPassing->fillTensorWithValue(1.000001f);
+    actualFailing->fillTensorWithValue(1.2f);
 
     const auto tol = calculateBatchnormTrainingTolerance<float, float, float>(
         -1.0, 1.0, -1.0, 1.0, 0.0, 0.0, 100);
@@ -842,7 +812,6 @@ TEST(TestCalculateBnTrainTolerance, DetectsFailure)
     EXPECT_FALSE(valid);
 }
 
-// Test that tolerance throws when gamma >= 0.5
 TEST(TestCalculateBnTrainTolerance, ThrowsOnSingularity)
 {
     // float: gamma >= 0.5 at C ~ 3e11 (same as RMSNorm)
@@ -861,7 +830,6 @@ TEST(TestCalculateBnTrainTolerance, ThrowsOnSingularity)
                  std::overflow_error);
 }
 
-// Test that tolerance throws when it exceeds OutputType max
 TEST(TestCalculateBnTrainTolerance, ThrowsOnOutputOverflow)
 {
     // half output with very large scale: output cast term >> 65504
@@ -870,7 +838,6 @@ TEST(TestCalculateBnTrainTolerance, ThrowsOnOutputOverflow)
                  std::overflow_error);
 }
 
-// Test zero input produces correct minimal tolerance
 TEST(TestCalculateBnTrainTolerance, ZeroInput)
 {
     // No bias: all terms vanish
@@ -1137,10 +1104,6 @@ TEST(TestCalculateBnInvVarTolerance, NonDefaultEpsilon)
         << "Larger eps_bn -> larger variance floor -> smaller invVar tolerance for zero input";
 }
 
-// =================================================================================================
-// TestCalculateBatchnormInferenceTolerance
-// =================================================================================================
-
 struct BnInfToleranceTestCase
 {
     double xMin;
@@ -1182,7 +1145,6 @@ std::vector<BnInfToleranceTestCase> getBnInfToleranceTestCases();
 //   maxOutMag = P + maxAbsBias
 //   total += maxOutMag * outputEpsilon
 
-// Helper to compute expected inference tolerance.
 // inputTypeEpsilon/outputTypeEpsilon are the epsilon of the InputType/OutputType respectively.
 // They are used only to detect whether casting occurs (by comparing against computeEpsilon).
 // The actual casting error magnitude is always bounded by the destination type's epsilon.
@@ -1199,12 +1161,10 @@ static double expectedBnInfTol(double maxAbsX,
     const double mainProduct = maxAbsDiff * maxAbsInvVar * maxAbsScale;
     double tol = 3.0 * computeEpsilon * mainProduct; // chain ops
     tol += computeEpsilon * (mainProduct + maxAbsBias); // bias addition
-    // Input casting: higher-precision input downcast to compute type
     if(inputTypeEpsilon > 0.0 && inputTypeEpsilon < computeEpsilon)
     {
         tol += computeEpsilon * mainProduct;
     }
-    // Output casting: compute type downcast to lower-precision output
     if(outputTypeEpsilon > computeEpsilon)
     {
         tol += (mainProduct + maxAbsBias) * outputTypeEpsilon;
@@ -1212,12 +1172,10 @@ static double expectedBnInfTol(double maxAbsX,
     return tol;
 }
 
-// Float / Float / Float
 template <>
 std::vector<BnInfToleranceTestCase> getBnInfToleranceTestCases<TypeTriple<float, float, float>>()
 {
     const auto u = static_cast<double>(std::numeric_limits<float>::epsilon());
-    // Test ranges matching BatchnormFwdTensorBundle: x=[0,1], mean=[0,1], invVar=[1,3], scale=[0,1], bias=[0,1]
     return {// Standard test: x=[0,1], mean=[0,1], invVar=[1,3], scale=[0,1], bias=[0,1]
             // maxAbsDiff = 1+1=2, P = 2*3*1=6
             {0.0,
@@ -1335,7 +1293,6 @@ std::vector<BnInfToleranceTestCase> getBnInfToleranceTestCases<TypeTriple<half, 
              expectedBnInfTol(0.0, 0.0, 3.0, 1.0, 0.5, u, 0.0, uHalf)}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnInfToleranceTestCase> getBnInfToleranceTestCases<TypeTriple<half, half, half>>()
 {
@@ -1398,7 +1355,6 @@ std::vector<BnInfToleranceTestCase> getBnInfToleranceTestCases<TypeTriple<bfloat
              expectedBnInfTol(0.0, 0.0, 3.0, 1.0, 0.0, u, 0.0, uBf16)}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnInfToleranceTestCase>
     getBnInfToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -1515,10 +1471,6 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalcBnInfTolBfp16,
     ::testing::ValuesIn(getBnInfToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// TestCalculateBatchnormInferenceWithVarianceTolerance
-// =================================================================================================
-
 struct BnInfVarToleranceTestCase
 {
     double xMin;
@@ -1559,7 +1511,6 @@ std::vector<BnInfVarToleranceTestCase> getBnInfVarToleranceTestCases();
 //   biasTol = u * (P + maxAbsBias)
 //   total = 7u * P + u * maxAbsBias
 
-// Helper to compute expected inference with variance tolerance.
 // See expectedBnInfTol for inputTypeEpsilon/outputTypeEpsilon semantics.
 static double expectedBnInfVarTol(double maxAbsX,
                                   double maxAbsMean,
@@ -1576,12 +1527,10 @@ static double expectedBnInfVarTol(double maxAbsX,
     const double mainProduct = maxAbsDiff * maxAbsInvVar * maxAbsScale;
     double tol = 6.0 * computeEpsilon * mainProduct; // 6 chain ops
     tol += computeEpsilon * (mainProduct + maxAbsBias); // bias addition
-    // Input casting: higher-precision input downcast to compute type
     if(inputTypeEpsilon > 0.0 && inputTypeEpsilon < computeEpsilon)
     {
         tol += computeEpsilon * mainProduct;
     }
-    // Output casting: compute type downcast to lower-precision output
     if(outputTypeEpsilon > computeEpsilon)
     {
         tol += (mainProduct + maxAbsBias) * outputTypeEpsilon;
@@ -1589,13 +1538,11 @@ static double expectedBnInfVarTol(double maxAbsX,
     return tol;
 }
 
-// Float / Float / Float
 template <>
 std::vector<BnInfVarToleranceTestCase>
     getBnInfVarToleranceTestCases<TypeTriple<float, float, float>>()
 {
     const auto u = static_cast<double>(std::numeric_limits<float>::epsilon());
-    // Test ranges matching BatchnormFwdWithVarianceTensorBundle: x=[0,1], mean=[0,1], var=[0.1,1], scale=[0,1], bias=[0,1]
     return {// Standard: var=[0.1,1.0], invVar = 1/sqrt(0.1+1e-5), P = 2*invVar*1
             {0.0,
              1.0,
@@ -1643,7 +1590,6 @@ std::vector<BnInfVarToleranceTestCase>
             {0.0, 1.0, 0.0, 1.0, 0.1, 1.0, 0.0, 1.0, 0.0, 1.0, -1e-5, 0.0, true}};
 }
 
-// Float / Double / Float
 template <>
 std::vector<BnInfVarToleranceTestCase>
     getBnInfVarToleranceTestCases<TypeTriple<float, double, float>>()
@@ -1678,7 +1624,6 @@ std::vector<BnInfVarToleranceTestCase>
              expectedBnInfVarTol(0.0, 0.0, 0.1, 1.0, 0.0, 1e-5, u, uDouble)}};
 }
 
-// Half / Float / Float
 template <>
 std::vector<BnInfVarToleranceTestCase>
     getBnInfVarToleranceTestCases<TypeTriple<half, float, float>>()
@@ -1713,7 +1658,6 @@ std::vector<BnInfVarToleranceTestCase>
              expectedBnInfVarTol(0.0, 0.0, 0.1, 1.0, 0.0, 1e-5, u, 0.0, uHalf)}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnInfVarToleranceTestCase> getBnInfVarToleranceTestCases<TypeTriple<half, half, half>>()
 {
@@ -1746,7 +1690,6 @@ std::vector<BnInfVarToleranceTestCase> getBnInfVarToleranceTestCases<TypeTriple<
              expectedBnInfVarTol(0.0, 0.0, 0.1, 1.0, 0.0, 1e-5, u)}};
 }
 
-// Bfloat16 / Float / Float
 template <>
 std::vector<BnInfVarToleranceTestCase>
     getBnInfVarToleranceTestCases<TypeTriple<bfloat16, float, float>>()
@@ -1781,7 +1724,6 @@ std::vector<BnInfVarToleranceTestCase>
              expectedBnInfVarTol(0.0, 0.0, 0.1, 1.0, 0.0, 1e-5, u, 0.0, uBf16)}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnInfVarToleranceTestCase>
     getBnInfVarToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -1922,11 +1864,6 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalcBnInfVarTolBfp16,
     ::testing::ValuesIn(getBnInfVarToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// Standalone Tests - BN Inference
-// =================================================================================================
-
-// BN Inference: zero scale and bias gives zero tolerance
 TEST(TestCalculateBnInfTolerance, ZeroScaleAndBias)
 {
     const auto tol = calculateBatchnormInferenceTolerance<float, float, float>(
@@ -2050,10 +1987,6 @@ TEST(TestCalculateBnTrainTolerance, NonDefaultEpsilon)
         << "Without output casting, eps_bn should not affect y tolerance";
 }
 
-// =================================================================================================
-// TestCalculateBatchnormBackwardDbiasTolerance
-// =================================================================================================
-
 struct BnBwdDbiasToleranceTestCase
 {
     double dyMin;
@@ -2081,7 +2014,6 @@ std::vector<BnBwdDbiasToleranceTestCase> getBnBwdDbiasToleranceTestCases();
 // With output casting (OutputType=half/bf16):
 //   tolerance += NHW * max|dy| * outputEpsilon
 
-// Float / Float / Float
 template <>
 std::vector<BnBwdDbiasToleranceTestCase>
     getBnBwdDbiasToleranceTestCases<TypeTriple<float, float, float>>()
@@ -2137,7 +2069,6 @@ std::vector<BnBwdDbiasToleranceTestCase>
             {0.0, 0.0, 10, 0.0}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnBwdDbiasToleranceTestCase>
     getBnBwdDbiasToleranceTestCases<TypeTriple<half, half, half>>()
@@ -2172,7 +2103,6 @@ std::vector<BnBwdDbiasToleranceTestCase>
             {0.0, 0.0, 10, 0.0}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnBwdDbiasToleranceTestCase>
     getBnBwdDbiasToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -2279,10 +2209,6 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(
         getBnBwdDbiasToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// TestCalculateBatchnormBackwardDscaleTolerance
-// =================================================================================================
-
 struct BnBwdDscaleToleranceTestCase
 {
     double dyMin;
@@ -2315,7 +2241,6 @@ std::vector<BnBwdDscaleToleranceTestCase> getBnBwdDscaleToleranceTestCases();
 // With input casting (double->float): + 2 * u * NHW * maxAbsXHat * max|dy|
 // With output casting: + NHW * maxAbsXHat * max|dy| * outputEpsilon
 
-// Helper to compute expected dscale tolerance
 static double expectedDscaleTol(double maxAbsDy,
                                 double maxAbsX,
                                 int64_t nhw,
@@ -2340,7 +2265,6 @@ static double expectedDscaleTol(double maxAbsDy,
     {
         tol += 2.0 * computeEpsilon * signalBound;
     }
-    // Output casting
     if(outputEpsilon > computeEpsilon && computeEpsilon > 0.0)
     {
         tol += signalBound * outputEpsilon;
@@ -2348,7 +2272,6 @@ static double expectedDscaleTol(double maxAbsDy,
     return tol;
 }
 
-// Float / Float / Float
 template <>
 std::vector<BnBwdDscaleToleranceTestCase>
     getBnBwdDscaleToleranceTestCases<TypeTriple<float, float, float>>()
@@ -2405,7 +2328,6 @@ std::vector<BnBwdDscaleToleranceTestCase>
             {0.0, 0.0, -1.0, 1.0, 10, 1e-5, 0.0}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnBwdDscaleToleranceTestCase>
     getBnBwdDscaleToleranceTestCases<TypeTriple<half, half, half>>()
@@ -2438,7 +2360,6 @@ std::vector<BnBwdDscaleToleranceTestCase>
             {0.0, 0.0, -1.0, 1.0, 10, 1e-5, 0.0}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnBwdDscaleToleranceTestCase>
     getBnBwdDscaleToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -2555,10 +2476,6 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(
         getBnBwdDscaleToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// TestCalculateBatchnormBackwardDxTolerance
-// =================================================================================================
-
 struct BnBwdDxToleranceTestCase
 {
     double dyMin;
@@ -2596,7 +2513,6 @@ std::vector<BnBwdDxToleranceTestCase> getBnBwdDxToleranceTestCases();
 //   tolerance = scalarCoef * (deltaMeanDy + maxAbsXHat * deltaMeanDyXhat + 3u * maxAbsE)
 //             + 2u * scalarCoef * maxAbsE
 
-// Helper to compute expected dx tolerance
 static double expectedDxTol(double maxAbsDy,
                             double maxAbsX,
                             double maxAbsScale,
@@ -2622,12 +2538,10 @@ static double expectedDxTol(double maxAbsDy,
     double tol = scalarCoef * (deltaMeanDy + maxAbsXHat * deltaMeanDyXhat + 3.0 * u * maxAbsE)
                  + 2.0 * u * scalarCoef * maxAbsE;
     const double maxAbsDx = scalarCoef * maxAbsE;
-    // Input casting (factor=2)
     if(inputEpsilon > 0.0 && inputEpsilon < computeEpsilon)
     {
         tol += 2.0 * computeEpsilon * maxAbsDx;
     }
-    // Output casting
     if(outputEpsilon > computeEpsilon && computeEpsilon > 0.0)
     {
         tol += maxAbsDx * outputEpsilon;
@@ -2635,7 +2549,6 @@ static double expectedDxTol(double maxAbsDy,
     return tol;
 }
 
-// Float / Float / Float
 template <>
 std::vector<BnBwdDxToleranceTestCase>
     getBnBwdDxToleranceTestCases<TypeTriple<float, float, float>>()
@@ -2720,7 +2633,6 @@ std::vector<BnBwdDxToleranceTestCase> getBnBwdDxToleranceTestCases<TypeTriple<ha
             {0.0, 0.0, -1.0, 1.0, -1.0, 1.0, 10, 1e-5, 0.0}};
 }
 
-// Half / Half / Half
 template <>
 std::vector<BnBwdDxToleranceTestCase> getBnBwdDxToleranceTestCases<TypeTriple<half, half, half>>()
 {
@@ -2768,7 +2680,6 @@ std::vector<BnBwdDxToleranceTestCase>
             {0.0, 0.0, -1.0, 1.0, -1.0, 1.0, 10, 1e-5, 0.0}};
 }
 
-// Bfloat16 / Bfloat16 / Bfloat16
 template <>
 std::vector<BnBwdDxToleranceTestCase>
     getBnBwdDxToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()
@@ -2885,10 +2796,6 @@ INSTANTIATE_TEST_SUITE_P(
     TestCalcBnBwdDxTolBfp16,
     ::testing::ValuesIn(getBnBwdDxToleranceTestCases<TypeTriple<bfloat16, bfloat16, bfloat16>>()));
 
-// =================================================================================================
-// Standalone Tests - BN Backward
-// =================================================================================================
-
 // dbias tolerance is simpler than dscale (pure sum vs dot-product)
 TEST(TestCalculateBnBwdDbiasTolerance, DbiasToleranceSmallerThanDscale)
 {
@@ -2901,7 +2808,6 @@ TEST(TestCalculateBnBwdDbiasTolerance, DbiasToleranceSmallerThanDscale)
         << "dbias (pure sum) should have smaller tolerance than dscale (dot-product)";
 }
 
-// Doubling scale approximately doubles dx tolerance
 TEST(TestCalculateBnBwdDxTolerance, DxToleranceScalesWithScale)
 {
     const auto tolScale1 = calculateBatchnormBackwardDxTolerance<float, float, float>(

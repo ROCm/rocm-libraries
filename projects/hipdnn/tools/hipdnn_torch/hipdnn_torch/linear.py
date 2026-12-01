@@ -51,11 +51,8 @@ class LinearOverride(OpOverride):
     op_name = "linear"
 
     def _gate(self, input):
-        # The only two legitimate stops: we need a device pointer to execute
-        # against, and a dtype the graph builder can express. Size, rank,
-        # K-agreement, mixed dtype -- all built and left to hipDNN.
         if not input.is_cuda:
-            return False, "input not on cuda"  # execute() needs a device pointer
+            return False, "input not on cuda"
         if input.dtype not in self.state.dtype_map:
             return False, f"dtype {self._tok(input.dtype)} not graph-mappable"
         return True, ""
@@ -151,12 +148,11 @@ class LinearOverride(OpOverride):
             a_dims = [int(s) for s in input.shape]
             a_str = [int(s) for s in input.stride()]
             rank1 = False
-        else:  # [K] -> logical [1, K]; leading unit dim's stride is irrelevant
+        else:
             a_dims = [1, k]
             a_str = [0, int(input.stride(0))]
             rank1 = True
         r = len(a_dims)
-        # B: the [N,K] weight described logically as [1,...,1, K, N].
         b_dims = [1] * (r - 2) + [k, n]
         b_str = [0] * (r - 2) + [int(weight.stride(1)), int(weight.stride(0))]
         c_dims = a_dims[:-1] + [n]
@@ -187,10 +183,8 @@ class LinearOverride(OpOverride):
             r = len(a_dims)
 
             def _finish(y):
-                # y is [..., M, N]; a rank-1 input produced [1, N] -> [N].
                 return y.reshape(n) if rank1 else y
 
-            # -- rung 1: fused matmul+bias (one epilogue call) -------------------
             fuse = bias is not None and bias.dim() == 1 and int(bias.shape[0]) == n
             if fuse:
                 bias_dims = [1] * (r - 1) + [n]
@@ -240,13 +234,10 @@ class LinearOverride(OpOverride):
                     self.note_aot(key, biased=1, fused=1)
                     return _finish(y)
                 except NotApplicable as na:
-                    # No engine served the fused epilogue for this shape -> degrade
-                    # to matmul + native bias. Record it as a finding.
                     self.note_native(
                         key, f"bias-fusion declined -> matmul+native bias ({na})"
                     )
 
-            # -- rung 2: matmul-only graph + native bias-add --------------------
             y = torch.empty(c_dims, dtype=input.dtype, device=input.device)
             entry = self._cached_graph(
                 (
@@ -282,13 +273,13 @@ class LinearOverride(OpOverride):
             )
             extras = {}
             if bias is not None:
-                y = y + bias  # native epilogue; this matmul graph has no bias node
+                y = y + bias
                 extras["biased"] = 1
-                if fuse:  # we tried to fuse and fell back to matmul here
+                if fuse:
                     extras["fused_declined"] = 1
             self.note_aot(key, **extras)
             return _finish(y)
-        except NotApplicable as na:  # engine can't serve this shape -> native
+        except NotApplicable as na:
             self.note_native(key, str(na))
             return _native()
         except (

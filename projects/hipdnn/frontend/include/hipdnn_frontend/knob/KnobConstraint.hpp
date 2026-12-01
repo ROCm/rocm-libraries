@@ -108,7 +108,6 @@ public:
 
         const int64_t val = *value;
 
-        // If explicit valid values are specified, check against them
         if(!_validValues.empty())
         {
             if(_validValues.count(val) == 0)
@@ -122,7 +121,6 @@ public:
             return {ErrorCode::OK, ""};
         }
 
-        // Otherwise check min/max/step
         if(val < _minValue || val > _maxValue)
         {
             std::ostringstream oss;
@@ -292,7 +290,6 @@ public:
 
         const std::string& val = *value;
 
-        // If explicit valid values are specified, check against them
         if(!_validValues.empty())
         {
             if(_validValues.count(val) == 0)
@@ -307,7 +304,6 @@ public:
             return {ErrorCode::OK, ""};
         }
 
-        // Otherwise check max length
         if(static_cast<int32_t>(val.length()) > _maxLength)
         {
             std::ostringstream oss;
@@ -351,7 +347,6 @@ private:
     std::unordered_set<std::string> _validValues; ///< Explicit allowed values
 };
 
-// Empty constraint implementation - represents an unconstrained knob
 class EmptyConstraint : public IConstraint
 {
 public:
@@ -364,7 +359,6 @@ public:
 
     Error validateKnobSetting(const KnobSetting& /*setting*/) const override
     {
-        // Always valid - no constraints apply
         return {ErrorCode::OK, ""};
     }
 

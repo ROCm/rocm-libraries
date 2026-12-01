@@ -29,13 +29,11 @@ using TensorMap = std::unordered_map<int64_t, const TensorAttributes*>;
 class TensorMapBuilder
 {
 public:
-    // Adds a non-ragged (dense) tensor with the given uid.
     void addDense(int64_t uid)
     {
         addImpl(uid, flatbuffers::nullopt);
     }
 
-    // Adds a ragged tensor with the given uid, pointing at raggedOffsetUid.
     void addRagged(int64_t uid, int64_t raggedOffsetUid)
     {
         addImpl(uid, flatbuffers::Optional<int64_t>(raggedOffsetUid));
@@ -119,7 +117,6 @@ TEST(TestApplicabilityUtils, ListUnsupportedRaggedTensorIdsReturnsAllRaggedWhenN
     builder.addDense(2);
     builder.addRagged(3, /*raggedOffsetUid=*/11);
 
-    // With an empty supported list every ragged tensor is unsupported.
     EXPECT_THAT(listUnsupportedRaggedTensorIds(builder.map()), UnorderedElementsAre(1, 3));
 }
 
@@ -129,7 +126,6 @@ TEST(TestApplicabilityUtils, ListUnsupportedRaggedTensorIdsExcludesSupportedRagg
     builder.addRagged(1, /*raggedOffsetUid=*/10);
     builder.addRagged(2, /*raggedOffsetUid=*/11);
 
-    // Both tensors are ragged but both are declared supported.
     EXPECT_THAT(listUnsupportedRaggedTensorIds(builder.map(), /*supportedRaggedIds=*/{1, 2}),
                 IsEmpty());
 }
@@ -137,10 +133,10 @@ TEST(TestApplicabilityUtils, ListUnsupportedRaggedTensorIdsExcludesSupportedRagg
 TEST(TestApplicabilityUtils, ListUnsupportedRaggedTensorIdsReturnsOnlyUnsupportedRaggedTensors)
 {
     TensorMapBuilder builder;
-    builder.addRagged(1, /*raggedOffsetUid=*/10); // ragged + supported
-    builder.addRagged(2, /*raggedOffsetUid=*/11); // ragged + unsupported
-    builder.addDense(3); // dense
-    builder.addRagged(4, /*raggedOffsetUid=*/12); // ragged + unsupported
+    builder.addRagged(1, /*raggedOffsetUid=*/10);
+    builder.addRagged(2, /*raggedOffsetUid=*/11);
+    builder.addDense(3);
+    builder.addRagged(4, /*raggedOffsetUid=*/12);
 
     EXPECT_THAT(listUnsupportedRaggedTensorIds(builder.map(), /*supportedRaggedIds=*/{1}),
                 UnorderedElementsAre(2, 4));
@@ -149,10 +145,9 @@ TEST(TestApplicabilityUtils, ListUnsupportedRaggedTensorIdsReturnsOnlyUnsupporte
 TEST(TestApplicabilityUtils, ListUnsupportedRaggedTensorIdsIgnoresSupportedIdsThatAreNotRagged)
 {
     TensorMapBuilder builder;
-    builder.addDense(1); // dense, listed as supported
-    builder.addRagged(2, /*raggedOffsetUid=*/11); // ragged + unsupported
+    builder.addDense(1);
+    builder.addRagged(2, /*raggedOffsetUid=*/11);
 
-    // Supported ids that are dense (1) or absent (99) must not affect the result.
     EXPECT_THAT(listUnsupportedRaggedTensorIds(builder.map(), /*supportedRaggedIds=*/{1, 99}),
                 UnorderedElementsAre(2));
 }

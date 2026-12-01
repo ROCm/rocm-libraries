@@ -88,7 +88,6 @@ public:
             "ConvolutionDgradNode: Weight tensor dimension count must match dy tensor "
             "dimension count");
 
-        // Validate output channels match between dy and w tensors
         HIPDNN_RETURN_IF_NE(
             dyDims[1],
             wDims[0],
@@ -108,14 +107,12 @@ public:
                             "ConvolutionDgradNode: dx tensor dimension count must match dy tensor "
                             "dimension count");
 
-        // Validate batch size matches
         HIPDNN_RETURN_IF_NE(dxDims[0],
                             dyDims[0],
                             ErrorCode::INVALID_VALUE,
                             "ConvolutionDgradNode: dx tensor batch size must match dy "
                             "tensor batch size");
 
-        // Channel counts feed the group arithmetic below
         HIPDNN_RETURN_IF_LT(dyDims[1],
                             1,
                             ErrorCode::INVALID_VALUE,
@@ -140,9 +137,6 @@ public:
                             "ConvolutionDgradNode: dx tensor channels must be divisible by weight "
                             "tensor input channels");
 
-        // dxDims[1] / wDims[1] is group count
-        // weightChannels = inputChannels / groups
-        // groups = inputChannels / weightChannels
         const auto groupCount = dxDims[1] / wDims[1];
         HIPDNN_RETURN_IF_NE(
             wDims[0] % groupCount,
@@ -151,8 +145,7 @@ public:
             "ConvolutionDgradNode: Weight tensor output channels must be divisible by "
             "the number of groups");
 
-        // Validate spatial parameter counts match spatial dimensions
-        const auto spatialDims = dyDims.size() - 2; // Skip N and C dimensions
+        const auto spatialDims = dyDims.size() - 2;
         auto& prePadding = attributes.get_pre_padding();
         auto& postPadding = attributes.get_post_padding();
         auto& stride = attributes.get_stride();
@@ -182,7 +175,6 @@ public:
             ErrorCode::INVALID_VALUE,
             "ConvolutionDgradNode: dilation parameter count must match spatial dimension count");
 
-        // Check spatial parameters for each dimension
         for(size_t i = 0; i < spatialDims; ++i)
         {
             const auto prePad = prePadding[i];
@@ -294,10 +286,8 @@ public:
                 ErrorCode::ATTRIBUTE_NOT_SET,
                 "ConvolutionDgradNode: Stride dimension mismatch between dy and dx tensors");
 
-            // Extract stride order from dy tensor and apply to dx tensor
             const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(dyStrides);
 
-            // Generate dx strides using the extracted stride order and dx dimensions
             const auto dxStrides
                 = hipdnn_data_sdk::utilities::generateStrides(dxDimsFinal, strideOrder);
 

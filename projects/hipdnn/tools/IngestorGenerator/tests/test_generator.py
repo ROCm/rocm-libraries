@@ -1982,11 +1982,6 @@ class TestPackagedHsacoKdp:
         ]
 
 
-# ---------------------------------------------------------------------------
-# Stable descriptor ids
-# ---------------------------------------------------------------------------
-
-
 def _kernel_ids(docs: dict) -> dict:
     """Kernel name -> id over every KDP; only meaningful where names are unique."""
     return {
@@ -2655,8 +2650,6 @@ class TestStableIds:
         assert len(flat.kdps()) == 2
         assert [d.type for d in flat.descriptors].count("ued") == 1
 
-    # -- reader and resolution errors -------------------------------------------
-
     def test_an_explicit_ids_from_without_the_engine_is_refused(
         self, generator, tmp_path
     ):
@@ -2951,8 +2944,6 @@ class TestStableIds:
             tmp_path / scale_add_config.descriptor_dir / "scale_add.ued.json"
         ).is_file()
 
-    # -- kernel matching across an arch change ----------------------------------
-
     @pytest.mark.parametrize(
         ("before_arch", "after_arch"),
         [
@@ -3080,8 +3071,6 @@ class TestStableIds:
         assert ids_after[untouched.name] == ids_before[untouched.name]
         assert ids_after[fixed.name] not in ids_before.values()
 
-    # -- fresh ids --------------------------------------------------------------
-
     def test_fresh_ids_ignore_the_bundle_already_in_the_output_directory(
         self, generator, scale_add_config, tmp_path
     ):
@@ -3108,8 +3097,6 @@ class TestStableIds:
         kwargs = {flag: given if flag == "ids_from" else [given]}
         with pytest.raises(ValueError, match="fresh"):
             resolve_ids(scale_add_config, tmp_path / "other", fresh=True, **kwargs)
-
-    # -- warnings ---------------------------------------------------------------
 
     def test_a_sibling_left_unnamed_in_the_family_folder_is_warned_about(
         self, generator, tmp_path
@@ -3870,8 +3857,6 @@ class TestNumericalNotesEmission:
         if descriptors is None:
             pytest.skip("hkp_pack is not importable from this checkout")
         assert NUMERICAL_NOTES == descriptors._NUMERICAL_NOTES
-
-    # --- the census case the generated Test<Engine>Packs suite renders -------------
 
     _CENSUS_CASE = "DeclaresItsNumericalNotes"
 

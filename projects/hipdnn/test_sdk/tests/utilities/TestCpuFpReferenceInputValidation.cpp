@@ -74,9 +74,7 @@ void expectRejectedWith(Callable&& call, const std::string& needle)
 
 } // namespace
 
-// ============================================================================
 // Ragged rejection
-// ============================================================================
 
 TEST(TestCpuFpReferenceRaggedRejection, ConvolutionFpropRejectsRaggedInput)
 {
@@ -201,9 +199,7 @@ TEST(TestCpuFpReferenceRaggedRejection, RmsNormBackwardRejectsRaggedGradient)
         "ragged dx tensor");
 }
 
-// ============================================================================
 // Shape validation: layernorm
-// ============================================================================
 
 TEST(TestCpuFpReferenceShapeValidation, LayernormFpropRejectsOutputNotShapedLikeInput)
 {
@@ -367,9 +363,7 @@ TEST(TestCpuFpReferenceShapeValidation, LayernormBpropRejectsRankZeroStats)
         "at least one dimension");
 }
 
-// ============================================================================
 // Shape validation: RMSNorm
-// ============================================================================
 
 TEST(TestCpuFpReferenceShapeValidation, RmsNormForwardRejectsOutputNotShapedLikeInput)
 {

@@ -97,20 +97,16 @@ TEST_F(TestBackendLogger, MacrosDontLogWhenOff)
 
 TEST_F(TestBackendLogger, SetLogLevelOverridesEnvironmentVariable)
 {
-    // Environment variable says "off", but we'll programmatically set to "info"
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_LEVEL", "off");
 
-    // Programmatically set log level to WARN (before any logging)
     hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_WARN);
 
-    // Log messages at various levels
     HIPDNN_BACKEND_LOG_INFO("Info message should not appear");
     HIPDNN_BACKEND_LOG_WARN("Warn message should appear");
     HIPDNN_BACKEND_LOG_ERROR("Error message should appear");
 
     const std::string logContent = getStderrContent();
 
-    // All messages should appear because we set log level to INFO programmatically
     EXPECT_EQ(logContent.find("Info message should not appear"), std::string::npos)
         << "Expected info message in stderr, actual content:\n"
         << logContent;
@@ -231,7 +227,6 @@ TEST_F(TestBackendLogger, MultipleMessagesAreLoggedToStderr)
     EXPECT_NE(logContent.find("Second backend message"), std::string::npos);
     EXPECT_NE(logContent.find("Third backend message"), std::string::npos);
 
-    // Verify expected order
     const size_t pos1 = logContent.find("First backend message");
     const size_t pos2 = logContent.find("Second backend message");
     const size_t pos3 = logContent.find("Third backend message");
@@ -286,7 +281,6 @@ TEST_F(TestBackendLogger, ParamsAreNotExpandedIfLogLevelIsDisabled)
         return message;
     };
 
-    // Set level to error so info and warn should be ignored
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_LEVEL", "error");
 
     HIPDNN_BACKEND_LOG_INFO(trackingLambda(wasCalledForInfo, infoMessage));
@@ -323,7 +317,6 @@ TEST_F(TestBackendLogger, ShutdownThenReinitializeConcurrently)
     std::vector<std::thread> threads;
     threads.reserve(NUM_LOGGER_THREADS + NUM_SHUTDOWN_THREADS);
 
-    // Threads that continuously log (triggering lazy init if shutdown occurred)
     for(int i = 0; i < NUM_LOGGER_THREADS; ++i)
     {
         threads.emplace_back([&, threadId = i]() {
@@ -336,7 +329,6 @@ TEST_F(TestBackendLogger, ShutdownThenReinitializeConcurrently)
             while(!stopFlag.load())
             {
                 HIPDNN_BACKEND_LOG_INFO("Logger thread {} message {}", threadId, msgCount++);
-                // Small yield to allow interleaving
                 if(msgCount % 10 == 0)
                 {
                     std::this_thread::yield();
@@ -345,7 +337,6 @@ TEST_F(TestBackendLogger, ShutdownThenReinitializeConcurrently)
         });
     }
 
-    // Threads that periodically call shutdown
     for(int i = 0; i < NUM_SHUTDOWN_THREADS; ++i)
     {
         threads.emplace_back([&]() {
@@ -357,31 +348,23 @@ TEST_F(TestBackendLogger, ShutdownThenReinitializeConcurrently)
             for(int j = 0; j < SHUTDOWN_ITERATIONS && !stopFlag.load(); ++j)
             {
                 hipdnn_backend::logging::loggerShutdown();
-                // Small delay between shutdowns
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
         });
     }
 
-    // Start all threads simultaneously
     startFlag.store(true);
 
-    // Let them race for a bit
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-    // Signal stop
     stopFlag.store(true);
 
-    // Join all threads
     for(auto& t : threads)
     {
         t.join();
     }
 
-    // Consume captured stderr to clean up for the fixture
     testing::internal::GetCapturedStderr();
-
-    // If we get here without crashing or deadlocking, the test passes
 }
 
 TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
@@ -396,11 +379,9 @@ TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
     std::vector<std::thread> threads;
     threads.reserve(NUM_THREADS);
 
-    // Create logging threads
     for(int i = 0; i < NUM_THREADS; ++i)
     {
         threads.emplace_back([&, threadId = i]() {
-            // Wait for start signal
             while(!startFlag.load())
             {
                 std::this_thread::yield();
@@ -413,19 +394,15 @@ TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
         });
     }
 
-    // Start all threads simultaneously
     startFlag.store(true);
 
-    // Join all threads
     for(auto& t : threads)
     {
         t.join();
     }
 
-    // Flush and shutdown to ensure all messages are written to file
     hipdnn_backend::logging::loggerShutdown();
 
-    // Read and verify the log file
     std::string logContent;
     std::ifstream logFileStream(_logFile);
     ASSERT_TRUE(logFileStream.is_open()) << std::string("Log file was not created: ") << _logFile;
@@ -434,7 +411,6 @@ TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
                       std::istreambuf_iterator<char>());
     logFileStream.close();
 
-    // Verify that messages from all threads appear in the log file
     for(int threadId = 0; threadId < NUM_THREADS; ++threadId)
     {
         const std::string expectedMarker = "Thread " + std::to_string(threadId) + " message";
@@ -442,7 +418,6 @@ TEST_F(TestBackendLogger, ConcurrentLoggingToFile)
             << "Expected to find messages from thread " << threadId << " in log file";
     }
 
-    // Consume captured stderr to clean up for the fixture
     testing::internal::GetCapturedStderr();
 }
 

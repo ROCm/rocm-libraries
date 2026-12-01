@@ -49,18 +49,15 @@ public:
                 desc->setAttribute(attr, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &tensor);
             }
         };
-        // Required input tensors
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, _qDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_K_EXT, _kDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_V_EXT, _vDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_O_EXT, _oDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DO_EXT, _doDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_STATS_EXT, _statsDesc);
-        // Required output tensors
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DQ_EXT, _dqDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DK_EXT, _dkDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DV_EXT, _dvDesc);
-        // Optional tensors
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT, _scaleDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_ATTN_MASK_EXT, _attnMaskDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_SEQ_LEN_Q_EXT, _seqLenQDesc);
@@ -71,7 +68,6 @@ public:
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_EXT, _dropoutScaleDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DROPOUT_SCALE_INV_EXT, _dropoutScaleInvDesc);
         setIf(HIPDNN_ATTR_OPERATION_SDPA_BWD_DBIAS_EXT, _dbiasDesc);
-        // Compute data type
         if(std::find(skip.begin(), skip.end(), HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT) == skip.end())
         {
             auto computeType = HIPDNN_DATA_FLOAT;
@@ -88,18 +84,15 @@ public:
 
 protected:
     std::unique_ptr<HipdnnBackendDescriptor> _wrapper = nullptr;
-    // Required input tensors
     std::unique_ptr<HipdnnBackendDescriptor> _qDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _kDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _vDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _oDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _doDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _statsDesc = nullptr;
-    // Required output tensors
     std::unique_ptr<HipdnnBackendDescriptor> _dqDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _dkDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _dvDesc = nullptr;
-    // Optional tensors
     std::unique_ptr<HipdnnBackendDescriptor> _scaleDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _attnMaskDesc = nullptr;
     std::unique_ptr<HipdnnBackendDescriptor> _seqLenQDesc = nullptr;
@@ -156,10 +149,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Lifecycle Tests
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, CreateDescriptor)
 {
     const auto desc = getDescriptor();
@@ -206,10 +195,6 @@ INSTANTIATE_TEST_SUITE_P(RequiredAttributes,
                                            HIPDNN_ATTR_OPERATION_SDPA_BWD_DK_EXT,
                                            HIPDNN_ATTR_OPERATION_SDPA_BWD_DV_EXT,
                                            HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT));
-
-// =============================================================================
-// SetAttribute Tests - Tensor Descriptors (required)
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorQ)
 {
@@ -300,10 +285,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDv)
     ASSERT_EQ(desc->getData().dv_tensor_uid, K_SDPA_BWD_TENSOR_DV_UID);
     ASSERT_NE(desc->getDvDesc(), nullptr);
 }
-
-// =============================================================================
-// SetAttribute Tests - Optional Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorScale)
 {
@@ -403,10 +384,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetTensorDescriptorDbias)
     ASSERT_NE(desc->getDBiasDesc(), nullptr);
 }
 
-// =============================================================================
-// SetAttribute Tests - Boolean flags
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMask)
 {
     const auto desc = getDescriptor();
@@ -442,10 +419,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetCausalMaskBottomRight)
         HIPDNN_ATTR_SDPA_BWD_CAUSAL_MASK_BOTTOM_RIGHT_EXT, HIPDNN_TYPE_BOOLEAN, 1, &val));
     ASSERT_TRUE(desc->getData().causal_mask_bottom_right);
 }
-
-// =============================================================================
-// SetAttribute Tests - Optional scalars
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetDropoutProbability)
 {
@@ -506,10 +479,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetOperationName)
                                        name.c_str()));
 }
 
-// =============================================================================
-// SetAttribute Tests - Compute data type
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataType)
 {
     const auto desc = getDescriptor();
@@ -518,10 +487,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataType)
         HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 1, &computeType));
     ASSERT_EQ(desc->getComputeDataType(), DataType::FLOAT);
 }
-
-// =============================================================================
-// SetAttribute on finalized descriptor should throw
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAttributeOnFinalizedThrows)
 {
@@ -532,10 +497,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAttributeOnFinalizedThrows)
             HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc),
         HIPDNN_STATUS_NOT_INITIALIZED);
 }
-
-// =============================================================================
-// SetAttribute Negative Coverage
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetTensorFailsWrongType)
 {
@@ -641,10 +602,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetComputeDataTypeWrongElementCount)
             HIPDNN_ATTR_SDPA_BWD_COMP_TYPE_EXT, HIPDNN_TYPE_DATA_TYPE, 2, &computeType),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// =============================================================================
-// GetAttribute Tests - Required Tensor Descriptors
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorQ)
 {
@@ -790,17 +747,11 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorDv)
     ASSERT_NE(result, nullptr);
 }
 
-// =============================================================================
-// GetAttribute Tests - Optional Tensor Descriptors (set and unset)
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorSetReturnsCount1)
 {
-    // All optional tensors are set via makeFinalized()
     makeFinalized();
     const auto desc = getDescriptor();
 
-    // Scale tensor (set)
     hipdnnBackendDescriptor_t result = nullptr;
     int64_t count = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_SDPA_BWD_SCALE_EXT,
@@ -815,7 +766,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorSetReturnsCount1)
 
 TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorUnsetReturnsCount0)
 {
-    // Build with required-only attributes, no optional tensors
     const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_SDPA_BWD_Q_EXT, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_qDesc);
@@ -861,10 +811,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetOptionalTensorUnsetReturnsCount0)
         EXPECT_EQ(count, 0) << "Expected count 0 for unset optional attr " << attr;
     }
 }
-
-// =============================================================================
-// GetAttribute Tests - Boolean flags
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetAllBooleanAttributes)
 {
@@ -919,10 +865,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetCausalMask)
     ASSERT_TRUE(result);
 }
 
-// =============================================================================
-// GetAttribute Tests - Compute data type
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, GetComputeDataType)
 {
     makeFinalized();
@@ -951,10 +893,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetComputeDataTypeHalf)
     ASSERT_EQ(result, HIPDNN_DATA_HALF);
 }
 
-// =============================================================================
-// GetAttribute Tests - Optional float scalars (set and unset)
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetDropoutProbability)
 {
     const auto desc = getDescriptor();
@@ -976,8 +914,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetDropoutProbabilityUnsetReturnsCount0)
 {
     makeFinalized();
     const auto desc = getDescriptor();
-    // dropout_probability is not explicitly set via makeFinalized, but setAllAttributesExcept
-    // does not set optional scalars either, so it should be unset
     int64_t count = 99;
     desc->getAttribute(
         HIPDNN_ATTR_SDPA_BWD_DROPOUT_PROBABILITY_EXT, HIPDNN_TYPE_FLOAT, 1, &count, nullptr);
@@ -1009,10 +945,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetAttnScaleValueUnsetReturnsCount0)
         HIPDNN_ATTR_SDPA_BWD_ATTN_SCALE_VALUE_EXT, HIPDNN_TYPE_FLOAT, 1, &count, nullptr);
     ASSERT_EQ(count, 0);
 }
-
-// =============================================================================
-// GetAttribute Tests - Optional int64 scalars (set and unset)
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetLeftBound)
 {
@@ -1062,10 +994,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetRightBoundUnsetReturnsCount0)
     ASSERT_EQ(count, 0);
 }
 
-// =============================================================================
-// GetAttribute Tests - Diagonal alignment
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetDiagonalAlignment)
 {
     const auto desc = getDescriptor();
@@ -1103,10 +1031,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetDiagonalAlignmentDefault)
     EXPECT_EQ(result, HIPDNN_DIAGONAL_ALIGNMENT_TOP_LEFT_EXT);
 }
 
-// =============================================================================
-// GetAttribute Tests - Operation name
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetOperationName)
 {
     const auto desc = getDescriptor();
@@ -1118,22 +1042,16 @@ TEST_F(TestSdpaBwdOperationDescriptor, SetAndGetOperationName)
                        name.c_str());
     desc->finalize();
 
-    // Query size first
     int64_t count = 0;
     desc->getAttribute(HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, 0, &count, nullptr);
     ASSERT_EQ(count, static_cast<int64_t>(name.size() + 1));
 
-    // Retrieve
     std::vector<char> buffer(static_cast<size_t>(count));
     int64_t actualCount = 0;
     desc->getAttribute(
         HIPDNN_ATTR_OPERATION_NAME_EXT, HIPDNN_TYPE_CHAR, count, &actualCount, buffer.data());
     EXPECT_STREQ(buffer.data(), "sdpa_bwd_test");
 }
-
-// =============================================================================
-// GetAttribute on unfinalized descriptor should throw
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, GetAttributeOnUnfinalizedThrows)
 {
@@ -1158,10 +1076,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetAttributeUnsupportedNameThrows)
         desc->getAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_INT64, 1, &count, &dummy),
         HIPDNN_STATUS_NOT_SUPPORTED);
 }
-
-// =============================================================================
-// BuildNode Tests
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, BuildNode)
 {
@@ -1191,7 +1105,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNodeWithNonDefaultScalars)
     const auto desc = getDescriptor();
     setAllAttributesExcept({});
 
-    // Set non-default scalar/enum attributes
     auto diagAlign = HIPDNN_DIAGONAL_ALIGNMENT_BOTTOM_RIGHT_EXT;
     desc->setAttribute(HIPDNN_ATTR_SDPA_BWD_DIAGONAL_ALIGNMENT_EXT,
                        HIPDNN_TYPE_DIAGONAL_ALIGNMENT_EXT,
@@ -1251,20 +1164,14 @@ TEST_F(TestSdpaBwdOperationDescriptor, BuildNodePreservesName)
     EXPECT_EQ(node->name, "bwd_node_name");
 }
 
-// =============================================================================
-// GetTensorDescriptors Tests
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptors)
 {
     makeFinalized();
     const auto desc = getDescriptor();
     const auto tensors = desc->getTensorDescriptors();
 
-    // 9 required + 10 optional tensors
     ASSERT_EQ(tensors.size(), 19u);
 
-    // Build UID->tensor map and verify every expected UID is present
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> tensorByUid;
     std::unordered_set<int64_t> uids;
     for(const auto& t : tensors)
@@ -1275,7 +1182,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptors)
         tensorByUid[uid] = t;
     }
 
-    // Required tensors with dims and strides verification
     const std::vector<std::tuple<int64_t, std::vector<int64_t>, std::vector<int64_t>>>
         requiredTensorsWithDims = {
             {K_SDPA_BWD_TENSOR_Q_UID,
@@ -1317,7 +1223,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptors)
             << "UID " << uid << " has mismatched strides";
     }
 
-    // Optional tensors (only verify UID presence, no dims/strides)
     const std::vector<int64_t> optionalUids = {
         K_SDPA_BWD_TENSOR_SCALE_UID,
         K_SDPA_BWD_TENSOR_ATTN_MASK_UID,
@@ -1364,7 +1269,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
     const auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 9u);
 
-    // Build UID->tensor map and verify dims/strides for each required tensor
     std::unordered_map<int64_t, std::shared_ptr<TensorDescriptor>> tensorByUid;
     std::unordered_set<int64_t> uids;
     for(const auto& t : tensors)
@@ -1375,7 +1279,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
         tensorByUid[uid] = t;
     }
 
-    // Required tensors with dims and strides verification
     const std::vector<std::tuple<int64_t, std::vector<int64_t>, std::vector<int64_t>>>
         requiredTensorsWithDims = {
             {K_SDPA_BWD_TENSOR_Q_UID,
@@ -1417,7 +1320,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsRequiredOnly)
             << "UID " << uid << " has mismatched strides";
     }
 
-    // No optional UIDs should be present
     const std::vector<int64_t> optionalUids = {
         K_SDPA_BWD_TENSOR_SCALE_UID,
         K_SDPA_BWD_TENSOR_ATTN_MASK_UID,
@@ -1464,10 +1366,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, GetTensorDescriptorsOrder)
     EXPECT_EQ(tensors[17], desc->getDropoutScaleInvDesc());
     EXPECT_EQ(tensors[18], desc->getDBiasDesc());
 }
-
-// =============================================================================
-// Accessor Tests - Verify UIDs after finalize
-// =============================================================================
 
 TEST_F(TestSdpaBwdOperationDescriptor, FinalizePreservesTensorReferences)
 {
@@ -1516,10 +1414,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, FinalizePreservesTensorReferences)
     ASSERT_EQ(desc->getDBiasDesc()->getData().uid, K_SDPA_BWD_TENSOR_DBIAS_UID);
 }
 
-// =============================================================================
-// ToString Tests
-// =============================================================================
-
 TEST_F(TestSdpaBwdOperationDescriptor, ToString)
 {
     makeFinalized();
@@ -1531,10 +1425,6 @@ TEST_F(TestSdpaBwdOperationDescriptor, ToString)
     ASSERT_NE(str.find("dq_uid="), std::string::npos);
     ASSERT_NE(str.find("compute_data_type="), std::string::npos);
 }
-
-// =============================================================================
-// fromNode() Tests
-// =============================================================================
 
 class TestSdpaBwdOperationFromNode : public ::testing::Test
 {
@@ -1554,7 +1444,6 @@ protected:
             _tensorMap[uid] = TensorDescriptor::fromFlatBuffer(attrs);
         };
 
-        // Required tensors
         makeTensor(K_SDPA_BWD_TENSOR_Q_UID,
                    toVec(K_SDPA_BWD_TENSOR_Q_DIMS),
                    toVec(K_SDPA_BWD_TENSOR_Q_STRIDES));
@@ -1583,7 +1472,6 @@ protected:
                    toVec(K_SDPA_BWD_TENSOR_DV_DIMS),
                    toVec(K_SDPA_BWD_TENSOR_DV_STRIDES));
 
-        // Optional tensors
         const auto makeScalarTensor = [this](int64_t uid) {
             TensorAttributesT attrs;
             attrs.uid = uid;
@@ -1681,7 +1569,6 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeRequiredOnly)
     EXPECT_EQ(desc->getData().dk_tensor_uid, K_SDPA_BWD_TENSOR_DK_UID);
     EXPECT_EQ(desc->getData().dv_tensor_uid, K_SDPA_BWD_TENSOR_DV_UID);
 
-    // Optional tensors should be null
     EXPECT_EQ(desc->getScaleDesc(), nullptr);
     EXPECT_EQ(desc->getAttnMaskDesc(), nullptr);
     EXPECT_EQ(desc->getSeqLenQDesc(), nullptr);
@@ -1693,13 +1580,11 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeRequiredOnly)
     EXPECT_EQ(desc->getDropoutScaleInvDesc(), nullptr);
     EXPECT_EQ(desc->getDBiasDesc(), nullptr);
 
-    // Optional scalars should be unset
     EXPECT_FALSE(desc->getData().dropout_probability.has_value());
     EXPECT_FALSE(desc->getData().attn_scale_value.has_value());
     EXPECT_FALSE(desc->getData().left_bound.has_value());
     EXPECT_FALSE(desc->getData().right_bound.has_value());
 
-    // Bool defaults
     EXPECT_FALSE(desc->getData().alibi_mask);
     EXPECT_FALSE(desc->getData().causal_mask);
     EXPECT_FALSE(desc->getData().padding_mask);
@@ -1714,7 +1599,6 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeAllFields)
     ASSERT_NE(desc, nullptr);
     ASSERT_TRUE(desc->isFinalized());
 
-    // Required tensors
     EXPECT_NE(desc->getQDesc(), nullptr);
     EXPECT_NE(desc->getKDesc(), nullptr);
     EXPECT_NE(desc->getVDesc(), nullptr);
@@ -1725,7 +1609,6 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeAllFields)
     EXPECT_NE(desc->getDkDesc(), nullptr);
     EXPECT_NE(desc->getDvDesc(), nullptr);
 
-    // Optional tensors
     EXPECT_NE(desc->getScaleDesc(), nullptr);
     EXPECT_NE(desc->getAttnMaskDesc(), nullptr);
     EXPECT_NE(desc->getSeqLenQDesc(), nullptr);
@@ -1737,7 +1620,6 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeAllFields)
     EXPECT_NE(desc->getDropoutScaleInvDesc(), nullptr);
     EXPECT_NE(desc->getDBiasDesc(), nullptr);
 
-    // Scalar fields
     EXPECT_TRUE(desc->getData().alibi_mask);
     EXPECT_TRUE(desc->getData().causal_mask);
     EXPECT_TRUE(desc->getData().padding_mask);
@@ -1778,7 +1660,6 @@ TEST_F(TestSdpaBwdOperationFromNode, FromNodeFailsMissingRequiredTensor)
 
 TEST_F(TestSdpaBwdOperationFromNode, FromNodeOptionalTensorUidSetButMissingInMap)
 {
-    // Set scale_tensor_uid in the node attributes, but remove it from tensor map
     _tensorMap.erase(K_SDPA_BWD_TENSOR_SCALE_UID);
 
     // NOLINTNEXTLINE(misc-const-correctness) Set(T&&) does not accept a const lvalue

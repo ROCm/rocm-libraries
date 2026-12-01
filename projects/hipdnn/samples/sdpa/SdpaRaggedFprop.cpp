@@ -69,7 +69,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     std::cout << "Running ragged SDPA forward graph " << inputType << " [bshd]...\n";
 
-    // ── Dimensions ──────────────────────────────────────────────────────
     // Logical dims: [batch, num_heads, seq_len, head_dim] (BHSD)
     constexpr int64_t B = 3;
     constexpr int64_t H = 4;
@@ -77,11 +76,9 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     constexpr int64_t D = 128;
     constexpr int64_t TOKEN_STRIDE = H * D; // elements per token (sequence stride in BSHD)
 
-    // Per-batch sequence lengths (ragged)
     const std::vector<int32_t> qSeqLens = {2, 5, 3};
     const std::vector<int32_t> kvSeqLens = {3, 5, 4};
 
-    // ── Ragged offsets (cumulative sums in token units) ─────────────────
     // Each ragged tensor sets ragged_offset_multiplier = H*D, so the backend scales these
     // token offsets to element offsets. That keeps the offset tables independent of H and D.
     const auto computeOffsets = [](const std::vector<int32_t>& seqLens) -> std::vector<int32_t> {
@@ -98,7 +95,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     const auto qOffsetsHost = computeOffsets(qSeqLens);
     const auto kvOffsetsHost = computeOffsets(kvSeqLens);
 
-    // ── Graph construction ──────────────────────────────────────────────
     const auto graph = std::make_shared<graph::Graph>();
     graph->set_io_data_type(inputType)
         .set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
@@ -122,7 +118,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     const auto vAttr = std::make_shared<graph::TensorAttributes>();
     vAttr->set_dim(kvDims).set_data_type(inputType).set_stride(bshdStrides);
 
-    // ── Ragged offset TensorAttributes ({B+1, 1, 1, 1}, INT32) ────────
     const std::vector<int64_t> raggedOffsetDims = {B + 1, 1, 1, 1};
     const auto raggedOffsetStrides = utilities::generateStrides(raggedOffsetDims);
 
@@ -142,7 +137,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     kAttr->set_ragged_offset(kvRaggedAttr).set_ragged_offset_multiplier(TOKEN_STRIDE);
     vAttr->set_ragged_offset(kvRaggedAttr).set_ragged_offset_multiplier(TOKEN_STRIDE);
 
-    // ── Sequence-length TensorAttributes ({B, 1, 1, 1}, INT32) ────────
     const std::vector<int64_t> seqLenDims = {B, 1, 1, 1};
     const auto seqLenStrides = utilities::generateStrides(seqLenDims);
 
@@ -156,13 +150,11 @@ bool SampleRunner::operator()(const TensorLayout& layout)
         .set_data_type(hipdnn_frontend::DataType::INT32)
         .set_stride(seqLenStrides);
 
-    // ── Attention scale (compile-time constant) ────────────────────────
     const float attnScaleVal = 1.0f / std::sqrt(static_cast<float>(D));
     const auto attnScale = std::make_shared<graph::TensorAttributes>();
     attnScale->set_dim({1}).set_stride({1}).set_data_type(getDataTypeEnumFromType<float>());
     attnScale->set_compile_time_constant(attnScaleVal);
 
-    // ── SDPA node ──────────────────────────────────────────────────────
     graph::SdpaAttributes sdpaAttributes;
     sdpaAttributes.set_name("sdpa_ragged_fprop_node");
     sdpaAttributes.set_padding_mask(true);
@@ -178,8 +170,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     HIPDNN_FE_CHECK_SKIPPABLE(graph->build(handle));
     std::cout << "Graph build successful.\n";
-
-    // ── Runtime tensor allocation ──────────────────────────────────────
 
     // Ragged offset aux tensors (dense Tensor<int32_t>, held as shared_ptr<ITensor>)
     const auto qRaggedOffset
@@ -229,13 +219,11 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     utilities::Tensor<int32_t> seqLenQTensor(seqLenDims);
     utilities::Tensor<int32_t> seqLenKvTensor(seqLenDims);
 
-    // Fill ragged primaries
     qTensor.fillWithRandomValues(static_cast<InputType>(0.0f), static_cast<InputType>(1.0f));
     kTensor.fillWithRandomValues(static_cast<InputType>(0.0f), static_cast<InputType>(1.0f));
     vTensor.fillWithRandomValues(static_cast<InputType>(0.0f), static_cast<InputType>(1.0f));
     oTensor.fillWithValue(static_cast<InputType>(0.0f));
 
-    // Fill seq_len tensors
     for(int64_t b = 0; b < B; ++b)
     {
         seqLenQTensor.setHostValue(
@@ -244,7 +232,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
             kvSeqLens[static_cast<size_t>(b)], b, int64_t{0}, int64_t{0}, int64_t{0});
     }
 
-    // ── Variant pack ───────────────────────────────────────────────────
     // Ragged primaries and aux tensors use rawDeviceData().
     // Dense seq_len tensors use .memory().deviceData() (as today).
     std::unordered_map<int64_t, void*> variantPack;
@@ -259,7 +246,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     variantPack[seqLenQAttr->get_uid()] = seqLenQTensor.memory().deviceData();
     variantPack[seqLenKvAttr->get_uid()] = seqLenKvTensor.memory().deviceData();
 
-    // ── Execute ────────────────────────────────────────────────────────
     int64_t workspaceSize = 0;
     HIPDNN_FE_CHECK(graph->get_workspace_size(workspaceSize));
     const utilities::Workspace workspace(static_cast<size_t>(workspaceSize));
@@ -278,7 +264,6 @@ bool SampleRunner::operator()(const TensorLayout& layout)
     }
     std::cout << '\n';
 
-    // CPU validation: ragged CPU reference is not yet wired.
     if(config.cpuValidation)
     {
         std::cout << "CPU reference validation skipped (ragged CPU ref not yet wired).\n";

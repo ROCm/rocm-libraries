@@ -267,7 +267,6 @@ template <typename T>
                                hipdnnBackendAttributeName_t attrName,
                                const std::string& errorContext)
 {
-    // Query count
     int64_t count = 0;
     const auto countStatus = hipdnnBackend()->backendGetAttribute(
         sourceDescriptor, attrName, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, &count, nullptr);
@@ -286,7 +285,6 @@ template <typename T>
         return std::make_pair(std::vector<ScopedHipdnnBackendDescriptor>{}, Error{});
     }
 
-    // Retrieve raw descriptors
     std::vector<hipdnnBackendDescriptor_t> rawDescs(static_cast<size_t>(count));
     int64_t actualCount = 0;
     const auto getStatus
@@ -328,7 +326,6 @@ template <typename T>
                   "Unexpected element count from backendGetAttribute for " + errorContext});
     }
 
-    // Wrap each in RAII
     std::vector<ScopedHipdnnBackendDescriptor> result;
     result.reserve(static_cast<size_t>(actualCount));
     for(int64_t i = 0; i < actualCount; ++i)
@@ -400,12 +397,10 @@ template <typename T>
 [[nodiscard]] inline Error unpackTensorAttributes(hipdnnBackendDescriptor_t tensorDesc,
                                                   std::shared_ptr<graph::TensorAttributes>& tensor)
 {
-    // Read UID
     int64_t uid = 0;
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(
         tensorDesc, HIPDNN_ATTR_TENSOR_UNIQUE_ID, HIPDNN_TYPE_INT64, uid, "tensor UID"));
 
-    // Read data type
     hipdnnDataType_t dataType{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(tensorDesc,
                                                HIPDNN_ATTR_TENSOR_DATA_TYPE,
@@ -413,17 +408,14 @@ template <typename T>
                                                dataType,
                                                "tensor data type"));
 
-    // Read dimensions
     std::vector<int64_t> dims;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrVec(tensorDesc, HIPDNN_ATTR_TENSOR_DIMENSIONS, dims, "tensor dimensions"));
 
-    // Read strides
     std::vector<int64_t> strides;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrVec(tensorDesc, HIPDNN_ATTR_TENSOR_STRIDES, strides, "tensor strides"));
 
-    // Read is_virtual
     bool isVirtual = false;
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(tensorDesc,
                                                HIPDNN_ATTR_TENSOR_IS_VIRTUAL,
@@ -431,25 +423,21 @@ template <typename T>
                                                isVirtual,
                                                "tensor is_virtual"));
 
-    // Read tensor name (may be empty if not set)
     std::string name;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(tensorDesc, HIPDNN_ATTR_TENSOR_NAME_EXT, name, "tensor name"));
 
-    // Convert data type
     auto [dt, dtErr] = fromHipdnnDataType(dataType);
     if(dtErr.is_bad())
     {
         return dtErr;
     }
 
-    // Construct the TensorAttributes object
     tensor = std::make_shared<graph::TensorAttributes>();
     tensor->set_uid(uid).set_data_type(dt).set_dim(dims).set_stride(strides).set_is_virtual(
         isVirtual);
     tensor->set_name(name);
 
-    // Restore pass-by-value scalar if present.
     bool isByValue = false;
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(tensorDesc,
                                                HIPDNN_ATTR_TENSOR_IS_BY_VALUE,
@@ -679,7 +667,6 @@ template <typename T>
     std::shared_ptr<graph::TensorAttributes>& outTensor,
     const std::string& errorContext)
 {
-    // Get the tensor descriptor from the operation, already wrapped in RAII.
     auto [tensorDesc, descErr] = getDescriptorAttrDesc(opDesc, tensorAttrName, errorContext);
     if(descErr.is_bad())
     {
@@ -691,7 +678,6 @@ template <typename T>
         return {ErrorCode::HIPDNN_BACKEND_ERROR, "Null tensor descriptor for " + errorContext};
     }
 
-    // First read the UID to check if we already have this tensor
     int64_t uid = 0;
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(tensorDesc.get(),
                                                HIPDNN_ATTR_TENSOR_UNIQUE_ID,
@@ -699,7 +685,6 @@ template <typename T>
                                                uid,
                                                "tensor UID for " + errorContext));
 
-    // Check if this tensor already exists in the map
     const auto it = tensorMap.find(uid);
     if(it != tensorMap.end())
     {
@@ -707,10 +692,8 @@ template <typename T>
         return {};
     }
 
-    // Tensor not in map, unpack it fully
     HIPDNN_CHECK_ERROR(unpackTensorAttributes(tensorDesc.get(), outTensor));
 
-    // Register in map for future sharing
     tensorMap[uid] = outTensor;
 
     return unpackRaggedOffset(tensorDesc.get(), tensorMap, *outTensor);

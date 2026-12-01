@@ -54,7 +54,7 @@ class TestEngineNameCheck:
         from codegen.config_loader import _check_engine_name_scoped
 
         config = make_minimal_config(engine=make_engine(name="hipkernel:Pointwise"))
-        _check_engine_name_scoped(config)  # does not raise
+        _check_engine_name_scoped(config)
 
     @pytest.mark.parametrize(
         "borrowed",
@@ -78,7 +78,7 @@ class TestEngineNameCheck:
                 name="hipkernel:TestSeed", native_symbols_from="hipkernel.test"
             )
         )
-        _check_engine_name_scoped(config)  # does not raise
+        _check_engine_name_scoped(config)
 
     def test_invalid_heuristic_value_rejected(self):
         from codegen.config_loader import _check_engine_name_scoped
@@ -143,13 +143,13 @@ class TestKnobsAddressableCheck:
             ],
             engine=make_engine(knobs=["dtype"]),
         )
-        _check_knobs_addressable(config)  # does not raise
+        _check_knobs_addressable(config)
 
     def test_int_typed_knob_accepted(self):
         from codegen.config_loader import _check_knobs_addressable
 
         config = make_minimal_config(engine=make_engine(knobs=["block_size"]))
-        _check_knobs_addressable(config)  # does not raise
+        _check_knobs_addressable(config)
 
 
 class TestKernelMetadataAgainstKmdCheck:
@@ -188,7 +188,7 @@ class TestKernelMetadataAgainstKmdCheck:
         from codegen.config_loader import _check_kernel_metadata_against_kmd
 
         config = make_minimal_config()
-        _check_kernel_metadata_against_kmd(config)  # does not raise
+        _check_kernel_metadata_against_kmd(config)
 
 
 class TestKernelArchSubsetOfPackCheck:
@@ -209,7 +209,7 @@ class TestKernelArchSubsetOfPackCheck:
         kernel = make_kernel(arch=["gfx942"])
         pack = make_pack(arch=["gfx942", "gfx950"], kernels=[kernel])
         config = make_minimal_config(packs=[pack])
-        _check_kernel_arch_subset_of_pack(config)  # does not raise
+        _check_kernel_arch_subset_of_pack(config)
 
     def test_empty_kernel_arch_inherits_pack(self):
         from codegen.config_loader import _check_kernel_arch_subset_of_pack
@@ -217,7 +217,7 @@ class TestKernelArchSubsetOfPackCheck:
         kernel = make_kernel(arch=[])
         pack = make_pack(arch=["gfx942"], kernels=[kernel])
         config = make_minimal_config(packs=[pack])
-        _check_kernel_arch_subset_of_pack(config)  # does not raise
+        _check_kernel_arch_subset_of_pack(config)
 
     def test_empty_pack_arch_covers_everything(self):
         from codegen.config_loader import _check_kernel_arch_subset_of_pack
@@ -225,7 +225,7 @@ class TestKernelArchSubsetOfPackCheck:
         kernel = make_kernel(arch=["gfx942"])
         pack = make_pack(arch=[], kernels=[kernel])
         config = make_minimal_config(packs=[pack])
-        _check_kernel_arch_subset_of_pack(config)  # does not raise
+        _check_kernel_arch_subset_of_pack(config)
 
 
 class TestGenericArchRules:
@@ -398,7 +398,7 @@ class TestKernelSourceKindRejection:
         from codegen.config_loader import _check_kernel_source_kind_implemented
 
         config = make_minimal_config()
-        _check_kernel_source_kind_implemented(config)  # does not raise
+        _check_kernel_source_kind_implemented(config)
 
     def test_rocke_accepted_under_packaged(self):
         from codegen.config_loader import _check_kernel_source_kind_implemented
@@ -417,7 +417,7 @@ class TestKernelSourceKindRejection:
             dialect=DIALECT_PACKAGED,
             packs=[make_pack(kernels=[kernel], arch=["gfx950"])],
         )
-        _check_kernel_source_kind_implemented(config)  # does not raise
+        _check_kernel_source_kind_implemented(config)
 
     def test_per_kernel_kind_also_checked(self):
         from codegen.config_loader import _check_kernel_source_kind_implemented
@@ -522,7 +522,7 @@ class TestEmittedIdentifierShape:
                 make_pack(name="b", discriminator="_scale2"),
             ],
         )
-        _check_emitted_identifiers(config)  # does not raise
+        _check_emitted_identifiers(config)
 
     def test_an_ordinary_engine_local_name_is_accepted(self):
         """Both shipped spellings are ordinary: `ConvFwd` (direct-load) and
@@ -532,7 +532,7 @@ class TestEmittedIdentifierShape:
 
         for name in ("hipkernel:ConvFwd", "hkp_example:gfx950_attention_dense"):
             config = make_minimal_config(engine=make_engine(name=name))
-            _check_emitted_identifiers(config)  # does not raise
+            _check_emitted_identifiers(config)
 
     def test_a_kebab_case_engine_local_name_is_accepted(self):
         """Holding the SLUG to the C++ identifier rule would refuse kebab-case, which
@@ -547,7 +547,7 @@ class TestEmittedIdentifierShape:
             "AttnV2",
             "attnV2",
         )
-        _check_emitted_identifiers(make_minimal_config(engine=engine))  # no raise
+        _check_emitted_identifiers(make_minimal_config(engine=engine))
 
     @pytest.mark.parametrize("slug", ["../evil", "a/b", "a.b", "", "-lead", " "])
     def test_slug_override_must_be_a_single_path_stem(self, slug):
@@ -569,7 +569,7 @@ class TestEmittedIdentifierShape:
                     slug_override="gfx950_attention_unified_2d",
                 )
             )
-        )  # no raise
+        )
 
     def test_load_config_reads_engine_slug(self, tmp_path):
         import yaml
@@ -821,7 +821,7 @@ class TestEmittedIdentifierShape:
                 make_pack(name="b", discriminator="mul"),
             ],
         )
-        _check_emitted_identifiers(config)  # does not raise
+        _check_emitted_identifiers(config)
 
     def test_the_reserved_stems_are_the_ones_the_template_actually_emits(
         self, template_dir
@@ -891,7 +891,7 @@ class TestPackNamesAreSingleFileStems:
                 make_pack(name="sub", discriminator="sub"),
             ]
         )
-        _check_emitted_identifiers(config)  # does not raise
+        _check_emitted_identifiers(config)
 
     def test_a_kebab_case_pack_name_is_accepted(self):
         """``add-fast`` emits ``binary_ops_add-fast.kdp.json``, an ordinary filename,
@@ -904,7 +904,7 @@ class TestPackNamesAreSingleFileStems:
                 make_pack(name="mul", discriminator="mul"),
             ]
         )
-        _check_emitted_identifiers(config)  # does not raise
+        _check_emitted_identifiers(config)
 
     def test_a_pack_name_that_walks_up_is_rejected(self):
         """``../evil`` puts ``..`` inside the stem of a file this tool writes."""
@@ -2438,7 +2438,7 @@ class TestSpecializationDeclaration:
         from codegen.config_loader import _check_specialization_declaration
 
         config = self._rocke_config(**self._complete_rocke_declaration())
-        _check_specialization_declaration(config)  # does not raise
+        _check_specialization_declaration(config)
 
     def test_a_partition_that_misses_a_field_is_rejected(self):
         """An unlisted field reads as one nobody specialized on, so a value that decided
@@ -2505,7 +2505,7 @@ class TestSpecializationDeclaration:
                 }
             )
         )
-        _check_specialization_declaration(config)  # does not raise
+        _check_specialization_declaration(config)
 
     def test_a_spec_carried_field_may_not_be_called_matcher_only(self):
         """A key in ``kernel_source.spec`` is hydrated into the dataclass the builder is
@@ -2550,7 +2550,7 @@ class TestSpecializationDeclaration:
                 "vocabulary": {},
             }
         )
-        _check_specialization_declaration(config)  # does not raise
+        _check_specialization_declaration(config)
 
     def test_an_authored_consumer_identity_is_rejected(self):
         """Ids are assigned at generation, never authored. A config declares exactly one

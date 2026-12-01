@@ -9,14 +9,11 @@
 namespace hipdnn_frontend::detail
 {
 
-// Builds a layernormbackward operation descriptor from LayernormBackwardAttributes.
-// Tensor descriptors are created/deduplicated via ensureAndSetTensorRef.
 inline Error createLayernormBackwardOperation(
     const graph::LayernormBackwardAttributes& attributes,
     std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
     std::vector<ScopedHipdnnBackendDescriptor>& operations)
 {
-    // Create operation descriptor
     ScopedHipdnnBackendDescriptor opDesc(
         HIPDNN_BACKEND_OPERATION_LAYERNORM_BACKWARD_DESCRIPTOR_EXT);
     if(!opDesc.valid())
@@ -25,7 +22,6 @@ inline Error createLayernormBackwardOperation(
                 "Failed to create layernormbackward operation descriptor"};
     }
 
-    // Create tensor descriptors (if needed) and set them on the operation
     HIPDNN_CHECK_ERROR(ensureAndSetTensorRef(opDesc.get(),
                                              HIPDNN_ATTR_OPERATION_LAYERNORM_BACKWARD_DY_EXT,
                                              attributes.get_dy(),
@@ -75,7 +71,6 @@ inline Error createLayernormBackwardOperation(
                                              tensorDescs,
                                              "layernormbackward DBIAS"));
 
-    // Set layernormbackward parameters
     HIPDNN_CHECK_ERROR(
         setDescriptorAttrScalar(opDesc.get(),
                                 HIPDNN_ATTR_LAYERNORM_BACKWARD_NORMALIZED_DIM_COUNT_EXT,
@@ -88,7 +83,6 @@ inline Error createLayernormBackwardOperation(
                                                  attributes.compute_data_type,
                                                  "layernormbackward compute data type"));
 
-    // Set operation name if provided
     auto& opName = attributes.get_name();
     if(!opName.empty())
     {
@@ -96,7 +90,6 @@ inline Error createLayernormBackwardOperation(
             opDesc.get(), HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));
     }
 
-    // Finalize operation descriptor
     HIPDNN_CHECK_ERROR(finalizeDescriptor(opDesc.get(), "layernormbackward operation descriptor"));
 
     operations.push_back(std::move(opDesc));

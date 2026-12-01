@@ -21,17 +21,14 @@
 # clang++ on Windows.
 #
 function(hipdnn_enable_spdlog TARGET_NAME)
-    # Try to find spdlog if not already available
     if(NOT TARGET spdlog::spdlog_header_only AND NOT TARGET spdlog_header_only)
         find_package(spdlog QUIET)
     endif()
 
-    # Handle locally fetched spdlog (creates alias if needed)
     if(TARGET spdlog_header_only AND NOT TARGET spdlog::spdlog_header_only)
         add_library(spdlog::spdlog_header_only ALIAS spdlog_header_only)
     endif()
 
-    # Determine which spdlog target to use
     if(TARGET spdlog::spdlog_header_only)
         set(_spdlog_target spdlog::spdlog_header_only)
     elseif(TARGET spdlog_header_only)
@@ -41,7 +38,6 @@ function(hipdnn_enable_spdlog TARGET_NAME)
             "Ensure spdlog is installed or available via CMAKE_PREFIX_PATH.")
     endif()
 
-    # Check if spdlog was built with external fmt by inspecting its compile definitions
     get_target_property(_spdlog_defs ${_spdlog_target} INTERFACE_COMPILE_DEFINITIONS)
     set(_spdlog_uses_external_fmt FALSE)
     if(_spdlog_defs)
@@ -55,8 +51,6 @@ function(hipdnn_enable_spdlog TARGET_NAME)
     hipdnn_add_dependency_includes(${TARGET_NAME} ${_spdlog_target}
         COMPILE_DEFINITIONS FMT_HEADER_ONLY)
 
-    # Handle external fmt configuration
-    # Only add SPDLOG_FMT_EXTERNAL if spdlog was actually built with it.
     if(_spdlog_uses_external_fmt)
         find_package(fmt QUIET)
         if(NOT fmt_FOUND)

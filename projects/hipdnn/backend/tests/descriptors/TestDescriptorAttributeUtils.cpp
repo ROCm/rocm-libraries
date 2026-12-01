@@ -19,8 +19,6 @@ namespace hipdnn_backend
 namespace testing
 {
 
-// --- setScalarVector (int64_t) ---
-
 TEST(TestDescriptorAttributeUtils, SetScalarVectorInt64ThrowsOnNegativeElementCount)
 {
     std::vector<int64_t> target;
@@ -86,8 +84,6 @@ TEST(TestDescriptorAttributeUtils, SetScalarVectorInt64Success)
     EXPECT_EQ(target[1], 20);
     EXPECT_EQ(target[2], 30);
 }
-
-// --- getScalarVector (int64_t) ---
 
 TEST(TestDescriptorAttributeUtils, GetScalarVectorInt64ThrowsOnNegativeRequestedElementCount)
 {
@@ -170,8 +166,6 @@ TEST(TestDescriptorAttributeUtils, GetScalarVectorInt64Success)
     EXPECT_EQ(output[2], 30);
 }
 
-// --- setScalar ---
-
 TEST(TestDescriptorAttributeUtils, SetScalarThrowsOnNullArrayOfElements)
 {
     int64_t target = 0;
@@ -219,8 +213,6 @@ TEST(TestDescriptorAttributeUtils, SetScalarSuccess)
     ASSERT_NO_THROW(setScalar(target, HIPDNN_TYPE_INT64, HIPDNN_TYPE_INT64, 1, &value, "test"));
     ASSERT_EQ(target, 42);
 }
-
-// --- getScalar ---
 
 TEST(TestDescriptorAttributeUtils, GetScalarQueryReturnsOneOnNullArray)
 {
@@ -286,8 +278,6 @@ TEST(TestDescriptorAttributeUtils, GetScalarSuccess)
     ASSERT_EQ(output, 42);
 }
 
-// --- setDataType ---
-
 TEST(TestDescriptorAttributeUtils, SetDataTypeThrowsOnNullArrayOfElements)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
@@ -336,8 +326,6 @@ TEST(TestDescriptorAttributeUtils, SetDataTypeSuccess)
     ASSERT_NO_THROW(setDataType(target, HIPDNN_TYPE_DATA_TYPE, 1, &value, "test"));
     ASSERT_EQ(target, DataType::FLOAT);
 }
-
-// --- getDataType ---
 
 TEST(TestDescriptorAttributeUtils, GetDataTypeQueryReturnsOneOnNullArray)
 {
@@ -425,8 +413,6 @@ TEST(TestDescriptorAttributeUtils, GetDataTypeUnsetThrowsOnNullElementCount)
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-// --- setConvMode ---
-
 TEST(TestDescriptorAttributeUtils, SetConvModeThrowsOnNullArrayOfElements)
 {
     using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
@@ -487,8 +473,6 @@ TEST(TestDescriptorAttributeUtils, SetConvModeSuccessConvolution)
     ASSERT_NO_THROW(setConvMode(target, HIPDNN_TYPE_CONVOLUTION_MODE, 1, &value, "test"));
     ASSERT_EQ(target, ConvMode::CONVOLUTION);
 }
-
-// --- getConvMode ---
 
 TEST(TestDescriptorAttributeUtils, GetConvModeQueryReturnsOneOnNullArray)
 {
@@ -565,8 +549,6 @@ TEST(TestDescriptorAttributeUtils, GetConvModeSuccessConvolution)
         ConvMode::CONVOLUTION, HIPDNN_TYPE_CONVOLUTION_MODE, 1, &count, &output, "test"));
     ASSERT_EQ(output, HIPDNN_CONVOLUTION);
 }
-
-// --- getOperationType ---
 
 TEST(TestDescriptorAttributeUtils, GetOperationTypeQueryReturnsOneOnNullArray)
 {
@@ -662,8 +644,6 @@ TEST(TestDescriptorAttributeUtils, GetOperationTypeSuccessBatchnormInference)
     ASSERT_EQ(output, HIPDNN_OPERATION_TYPE_BATCHNORM_INFERENCE_EXT);
 }
 
-// --- setTensorDescriptor ---
-
 TEST(TestDescriptorAttributeUtils, SetTensorDescriptorThrowsOnNullArrayOfElements)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
@@ -740,8 +720,6 @@ TEST(TestDescriptorAttributeUtils, SetTensorDescriptorSuccess)
     ASSERT_NE(descTarget, nullptr);
     ASSERT_EQ(uidTarget, 42);
 }
-
-// --- getTensorDescriptor ---
 
 TEST(TestDescriptorAttributeUtils, GetTensorDescriptorQueryReturnsOneOnNullArray)
 {
@@ -820,8 +798,6 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorSuccess)
     ASSERT_NE(output, nullptr);
 }
 
-// --- setString ---
-
 TEST(TestDescriptorAttributeUtils, SetStringThrowsOnWrongAttributeType)
 {
     std::string target;
@@ -857,15 +833,13 @@ TEST(TestDescriptorAttributeUtils, SetStringSuccess)
     ASSERT_EQ(target, "hello");
 }
 
-// --- getString ---
-
 TEST(TestDescriptorAttributeUtils, GetStringReturnsSizeWhenBufferNull)
 {
     const std::string source = "hello";
     int64_t count = 0;
 
     ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 0, &count, nullptr, "test"));
-    ASSERT_EQ(count, 6); // "hello" + null terminator
+    ASSERT_EQ(count, 6);
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringCopiesData)
@@ -887,7 +861,7 @@ TEST(TestDescriptorAttributeUtils, GetStringTruncatesWhenBufferSmall)
 
     ASSERT_NO_THROW(getString(source, HIPDNN_TYPE_CHAR, 4, &count, buffer.data(), "test"));
     ASSERT_EQ(count, 4);
-    ASSERT_STREQ(buffer.data(), "hel"); // 3 chars + null
+    ASSERT_STREQ(buffer.data(), "hel");
 }
 
 TEST(TestDescriptorAttributeUtils, GetStringThrowsOnWrongAttributeType)
@@ -900,8 +874,6 @@ TEST(TestDescriptorAttributeUtils, GetStringThrowsOnWrongAttributeType)
         getString(source, HIPDNN_TYPE_INT64, 16, &count, buffer.data(), "test"),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// --- setKnobValueUnion ---
 
 TEST(TestDescriptorAttributeUtils, SetKnobValueUnionInt64)
 {
@@ -977,8 +949,6 @@ TEST(TestDescriptorAttributeUtils, SetKnobValueUnionStringExceedsMaxLength)
                                HIPDNN_STATUS_BAD_PARAM);
 }
 
-// --- getKnobValueUnion ---
-
 TEST(TestDescriptorAttributeUtils, GetKnobValueUnionInt64)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -1020,7 +990,7 @@ TEST(TestDescriptorAttributeUtils, GetKnobValueUnionString)
     std::array<char, 16> buffer = {};
     int64_t count = 0;
     ASSERT_NO_THROW(getKnobValueUnion(source, HIPDNN_TYPE_CHAR, 16, &count, buffer.data(), "test"));
-    ASSERT_EQ(count, 6); // "hello" + null
+    ASSERT_EQ(count, 6);
     ASSERT_STREQ(buffer.data(), "hello");
 }
 
@@ -1055,7 +1025,7 @@ TEST(TestDescriptorAttributeUtils, GetKnobValueUnionInt64TypeMismatch)
 TEST(TestDescriptorAttributeUtils, GetKnobValueUnionThrowsOnNoneType)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
-    const KnobValueUnion source; // default is NONE
+    const KnobValueUnion source;
 
     int64_t output = 0;
     int64_t count = 0;
@@ -1076,8 +1046,6 @@ TEST(TestDescriptorAttributeUtils, GetKnobValueUnionInt64SizeQuery)
     ASSERT_NO_THROW(getKnobValueUnion(source, HIPDNN_TYPE_INT64, 0, &count, nullptr, "test"));
     ASSERT_EQ(count, 1);
 }
-
-// --- setBoundedString ---
 
 TEST(TestDescriptorAttributeUtils, SetBoundedStringSuccess)
 {
@@ -1123,8 +1091,6 @@ TEST(TestDescriptorAttributeUtils, SetBoundedStringThrowsOnNullArray)
         setBoundedString(target, HIPDNN_TYPE_CHAR, 5, nullptr, "test", 10, 0),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
-
-// --- setScalarVector / getScalarVector ---
 
 TEST(TestDescriptorAttributeUtils, SetScalarVectorSuccess)
 {
@@ -1215,8 +1181,6 @@ TEST(TestDescriptorAttributeUtils, GetScalarVectorQueryReturnsSizeOnZeroCount)
     ASSERT_EQ(count, 3);
 }
 
-// --- setPointwiseMode / getPointwiseMode ---
-
 TEST(TestDescriptorAttributeUtils, SetPointwiseModeSuccess)
 {
     using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
@@ -1302,8 +1266,6 @@ TEST(TestDescriptorAttributeUtils, GetPointwiseModeQueryReturnsSizeOnZeroCount)
     ASSERT_EQ(count, 1);
 }
 
-// --- setOptionalScalar / getOptionalScalar ---
-
 TEST(TestDescriptorAttributeUtils, SetOptionalScalarSuccess)
 {
     std::optional<int64_t> target;
@@ -1349,7 +1311,7 @@ TEST(TestDescriptorAttributeUtils, GetOptionalScalarSuccessWhenSet)
 
 TEST(TestDescriptorAttributeUtils, GetOptionalScalarSuccessWhenUnset)
 {
-    const std::optional<int64_t> source; // has no value
+    const std::optional<int64_t> source;
     int64_t output = 0;
     int64_t count = 99;
 
@@ -1378,8 +1340,6 @@ TEST(TestDescriptorAttributeUtils, GetOptionalScalarQueryReturnsSizeOnNullArray)
         source, HIPDNN_TYPE_INT64, 1, &count, nullptr, "test"));
     ASSERT_EQ(count, 1);
 }
-
-// --- setNormFwdPhase / getNormFwdPhase ---
 
 TEST(TestDescriptorAttributeUtils, SetNormFwdPhaseSuccess)
 {
@@ -1466,8 +1426,6 @@ TEST(TestDescriptorAttributeUtils, GetNormFwdPhaseQueryReturnsSizeOnZeroCount)
     ASSERT_EQ(count, 1);
 }
 
-// --- setOptionalTensorDescriptor / getOptionalTensorDescriptor ---
-
 TEST(TestDescriptorAttributeUtils, SetOptionalTensorDescriptorSuccess)
 {
     std::shared_ptr<TensorDescriptor> descTarget;
@@ -1516,7 +1474,7 @@ TEST(TestDescriptorAttributeUtils, GetOptionalTensorDescriptorSuccessWhenSet)
 
 TEST(TestDescriptorAttributeUtils, GetOptionalTensorDescriptorReturnsZeroCountWhenNull)
 {
-    const std::shared_ptr<TensorDescriptor> source; // null
+    const std::shared_ptr<TensorDescriptor> source;
     int64_t count = 99;
 
     ASSERT_NO_THROW(getOptionalTensorDescriptor(
@@ -1537,8 +1495,6 @@ TEST(TestDescriptorAttributeUtils, GetOptionalTensorDescriptorThrowsOnWrongType)
             source, HIPDNN_TYPE_INT64, 1, &count, static_cast<void*>(&rawOutput), "test"),
         HIPDNN_STATUS_BAD_PARAM);
 }
-
-// --- setTensorDescriptorArray / getTensorDescriptorArray ---
 
 TEST(TestDescriptorAttributeUtils, SetTensorDescriptorArraySuccess)
 {
@@ -1610,7 +1566,6 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArraySuccess)
     ASSERT_NE(output[0], nullptr);
     ASSERT_NE(output[1], nullptr);
 
-    // cleanup packed descriptors
     delete output[0];
     delete output[1];
 }
@@ -1644,8 +1599,6 @@ TEST(TestDescriptorAttributeUtils, GetTensorDescriptorArrayQueryReturnsSizeOnNul
         source, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &count, nullptr, "test"));
     ASSERT_EQ(count, 1);
 }
-
-// --- setDiagonalAlignment / getDiagonalAlignment ---
 
 TEST(TestDescriptorAttributeUtils, SetDiagonalAlignmentSuccess)
 {
@@ -1745,8 +1698,6 @@ TEST(TestDescriptorAttributeUtils, GetDiagonalAlignmentQueryReturnsSizeOnZeroCou
                                          "test"));
     ASSERT_EQ(count, 1);
 }
-
-// --- setAttentionImplementation / getAttentionImplementation ---
 
 TEST(TestDescriptorAttributeUtils, SetAttentionImplementationSuccess)
 {
@@ -1850,8 +1801,6 @@ TEST(TestDescriptorAttributeUtils, GetAttentionImplementationQueryReturnsSizeOnZ
     ASSERT_EQ(count, 1);
 }
 
-// --- findTensorInMap ---
-
 TEST(TestDescriptorAttributeUtils, FindTensorInMapSuccess)
 {
     const auto wrapper = test_utilities::createFinalizedTensor(42);
@@ -1873,8 +1822,6 @@ TEST(TestDescriptorAttributeUtils, FindTensorInMapThrowsWhenNotFound)
     ASSERT_THROW_HIPDNN_STATUS(findTensorInMap(tensorMap, 99, "test"),
                                HIPDNN_STATUS_INTERNAL_ERROR);
 }
-
-// --- copyKnobValueUnion ---
 
 TEST(TestDescriptorAttributeUtils, CopyKnobValueUnionInt)
 {
@@ -1921,7 +1868,7 @@ TEST(TestDescriptorAttributeUtils, CopyKnobValueUnionString)
 TEST(TestDescriptorAttributeUtils, CopyKnobValueUnionThrowsOnNoneType)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
-    const KnobValueUnion src; // default is NONE
+    const KnobValueUnion src;
 
     KnobValueUnion dst;
     ASSERT_THROW_HIPDNN_STATUS(copyKnobValueUnion(src, dst, "test"), HIPDNN_STATUS_INTERNAL_ERROR);

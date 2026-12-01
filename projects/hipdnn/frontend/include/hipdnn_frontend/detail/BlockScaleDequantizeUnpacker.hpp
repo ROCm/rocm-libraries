@@ -19,7 +19,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::BlockScaleDequantizeAttributes& attributes)
 {
-    // Unpack x tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_XDESC,
@@ -28,7 +27,6 @@ namespace hipdnn_frontend::detail
                                                "block_scale_dequantize X tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack scale tensor
     std::shared_ptr<graph::TensorAttributes> scaleTensor;
     HIPDNN_CHECK_ERROR(
         unpackAndRegisterTensor(opDesc,
@@ -38,7 +36,6 @@ namespace hipdnn_frontend::detail
                                 "block_scale_dequantize SCALE tensor"));
     attributes.set_scale(scaleTensor);
 
-    // Unpack y tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_YDESC,
@@ -47,7 +44,6 @@ namespace hipdnn_frontend::detail
                                                "block_scale_dequantize Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack block_size (int32 vector)
     std::vector<int32_t> blockSize;
     HIPDNN_CHECK_ERROR(getDescriptorAttrVec(opDesc,
                                             HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_BLOCK_SIZE,
@@ -56,7 +52,6 @@ namespace hipdnn_frontend::detail
                                             "block_scale_dequantize block_size"));
     attributes.set_block_size(blockSize);
 
-    // Unpack is_negative_scale
     {
         bool isNegativeScale = false;
         HIPDNN_CHECK_ERROR(
@@ -68,7 +63,6 @@ namespace hipdnn_frontend::detail
         attributes.set_is_negative_scale(isNegativeScale);
     }
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(opDesc,
                                            HIPDNN_ATTR_OPERATION_BLOCK_SCALE_DEQUANTIZE_MATH_PREC,
                                            "block_scale_dequantize compute data type");
@@ -78,7 +72,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

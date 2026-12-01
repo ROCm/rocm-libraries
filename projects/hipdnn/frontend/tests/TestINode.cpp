@@ -11,7 +11,6 @@ using namespace ::testing;
 namespace
 {
 
-// Mock node class for testing INode::visit()
 class FakeNode : public INode
 {
 public:
@@ -54,10 +53,6 @@ TEST(TestINode, VisitGraphSingleNode)
 
 TEST(TestINode, VisitGraphWithChildren)
 {
-    // Create a tree:
-    //       1
-    //      / \
-    //     2   3
     const auto root = std::make_shared<FakeNode>(1);
     const auto child1 = std::make_shared<FakeNode>(2);
     const auto child2 = std::make_shared<FakeNode>(3);
@@ -71,7 +66,6 @@ TEST(TestINode, VisitGraphWithChildren)
         visitedValues.push_back(mockNode.value);
     });
 
-    // Pre-order traversal: root, then children left to right
     EXPECT_EQ(visitedValues.size(), 3);
     EXPECT_EQ(visitedValues[0], 1);
     EXPECT_EQ(visitedValues[1], 2);
@@ -80,14 +74,6 @@ TEST(TestINode, VisitGraphWithChildren)
 
 TEST(TestINode, VisitGraphDeepHierarchy)
 {
-    // Create a tree:
-    //       1
-    //       |
-    //       2
-    //      / \
-    //     3   4
-    //     |
-    //     5
     const auto root = std::make_shared<FakeNode>(1);
     const auto child1 = std::make_shared<FakeNode>(2);
     const auto child2 = std::make_shared<FakeNode>(3);
@@ -105,7 +91,6 @@ TEST(TestINode, VisitGraphDeepHierarchy)
         visitedValues.push_back(mockNode.value);
     });
 
-    // Pre-order traversal: 1, 2, 3, 5, 4
     EXPECT_EQ(visitedValues.size(), 5);
     EXPECT_EQ(visitedValues[0], 1);
     EXPECT_EQ(visitedValues[1], 2);
@@ -116,14 +101,6 @@ TEST(TestINode, VisitGraphDeepHierarchy)
 
 TEST(TestINode, VisitConstGraphDeepHierarchy)
 {
-    // Create a tree:
-    //       1
-    //       |
-    //       2
-    //      / \
-    //     3   4
-    //     |
-    //     5
     const auto root = std::make_shared<FakeNode>(1);
     const auto child1 = std::make_shared<FakeNode>(2);
     const auto child2 = std::make_shared<FakeNode>(3);
@@ -143,7 +120,6 @@ TEST(TestINode, VisitConstGraphDeepHierarchy)
         visitedValues.push_back(mockNode.value);
     });
 
-    // Pre-order traversal: 1, 2, 3, 5, 4
     EXPECT_EQ(visitedValues.size(), 5);
     EXPECT_EQ(visitedValues[0], 1);
     EXPECT_EQ(visitedValues[1], 2);
@@ -158,7 +134,7 @@ TEST(TestINode, VisitGraphWithNullChildren)
     const auto child1 = std::make_shared<FakeNode>(2);
 
     root->addChild(child1);
-    root->addChild(nullptr); // Add a null child
+    root->addChild(nullptr);
     root->addChild(std::make_shared<FakeNode>(3));
 
     std::vector<int> visitedValues;
@@ -167,7 +143,6 @@ TEST(TestINode, VisitGraphWithNullChildren)
         visitedValues.push_back(mockNode.value);
     });
 
-    // Should skip null children
     EXPECT_EQ(visitedValues.size(), 3);
     EXPECT_EQ(visitedValues[0], 1);
     EXPECT_EQ(visitedValues[1], 2);
@@ -204,7 +179,6 @@ TEST(TestINode, VisitGraphModifyNodes)
     root->addChild(child1);
     root->addChild(child2);
 
-    // Modify all node values during traversal
     root->visit([](INode& node) {
         auto& mockNode = static_cast<FakeNode&>(node);
         mockNode.value *= 10;

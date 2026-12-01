@@ -110,7 +110,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicable)
 
     const GraphWrapper graphWrap(serializedGraph.data(), serializedGraph.size());
 
-    // Correct case
     const MoeGroupedMatmulBwdPlanBuilder<DataType::FLOAT,
                                          DataType::FLOAT,
                                          DataType::FLOAT,
@@ -118,7 +117,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicable)
         floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Mismatched compute data type
     const MoeGroupedMatmulBwdPlanBuilder<DataType::HALF,
                                          DataType::HALF,
                                          DataType::HALF,
@@ -126,12 +124,10 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicable)
         halfPlanBuilder;
     EXPECT_FALSE(halfPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Missing tensor in tensorMap
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(2);
     EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 
-    // Incorrect tensor data types
     const MoeGroupedMatmulBwdPlanBuilder<DataType::HALF,
                                          DataType::HALF,
                                          DataType::HALF,
@@ -139,7 +135,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, IsApplicable)
         mixedPlanBuilder;
     EXPECT_FALSE(mixedPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Incompatible node type
     auto [serializedMatmulGraph, matmulSerErr] = std::get<0>(buildIncompatibleGraph())->to_binary();
     ASSERT_TRUE(matmulSerErr.is_good()) << matmulSerErr.get_message();
     const GraphWrapper matmulGraphWrap(serializedMatmulGraph.data(), serializedMatmulGraph.size());
@@ -155,7 +150,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, BuildNodePlan)
                                          DataType::FLOAT>
         patient;
 
-    // Correct case
     {
         MoeGroupedMatmulBwdTensorBundle<float> tensorBundle(2, 3, 4, 8, getGlobalTestSeed());
         auto graphTuple
@@ -167,7 +161,6 @@ TEST(TestMoeGroupedMatmulBwdPlanBuilder, BuildNodePlan)
         EXPECT_NO_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)));
     }
 
-    // Incompatible node type
     {
         auto [serializedGraph, serErr] = std::get<0>(buildIncompatibleGraph())->to_binary();
         ASSERT_TRUE(serErr.is_good()) << serErr.get_message();

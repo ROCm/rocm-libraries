@@ -107,7 +107,7 @@ inline Error createHipdnnHandle(HipdnnHandlePtr& handle, hipStream_t stream = nu
         status = detail::hipdnnBackend()->setStream(*handle, stream);
         if(status != HIPDNN_STATUS_SUCCESS)
         {
-            handle.reset(); // Clear the handle on failure
+            handle.reset();
             HIPDNN_RETURN_ON_BACKEND_FAILURE(status, "Failed to set stream on hipdnn handle");
         }
     }

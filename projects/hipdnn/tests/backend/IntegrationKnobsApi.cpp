@@ -150,10 +150,6 @@ protected:
     }
 };
 
-// =============================================================================
-// Engine Knob Info Tests (via HIPDNN_ATTR_KNOB_INFO_SERIALIZED_VALUE)
-// =============================================================================
-
 TEST_F(IntegrationKnobsApi, GetKnobInfoCountFromEngine)
 {
     createFinalizedEngine();
@@ -175,7 +171,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDataFromEngine)
 {
     createFinalizedEngine();
 
-    // First get the count
     int64_t knobCount = 0;
     ASSERT_EQ(hipdnnBackendGetAttribute(_engine,
                                         HIPDNN_ATTR_KNOB_INFO_SERIALIZED_VALUE,
@@ -186,7 +181,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDataFromEngine)
               HIPDNN_STATUS_SUCCESS);
     ASSERT_EQ(knobCount, 5);
 
-    // Now get the actual knob data
     std::vector<hipdnnBackendFlatbufferData_t> knobData(static_cast<size_t>(knobCount));
     int64_t returnedCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(_engine,
@@ -198,7 +192,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDataFromEngine)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(returnedCount, 5);
 
-    // Verify each knob data is valid
     for(size_t i = 0; i < static_cast<size_t>(returnedCount); ++i)
     {
         EXPECT_NE(knobData[i].ptr, nullptr);
@@ -230,7 +223,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateIntKnob)
                                         knobData.data()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Find and validate the integer knob
     bool foundIntKnob = false;
     for(size_t i = 0; i < static_cast<size_t>(returnedCount); ++i)
     {
@@ -245,16 +237,13 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateIntKnob)
         {
             foundIntKnob = true;
 
-            // Verify description
             EXPECT_STREQ(knob->description()->c_str(), "Test integer knob with range 0-100");
 
-            // Verify default value type and value
             EXPECT_EQ(knob->default_value_type(), KnobValue::IntValue);
             auto intValue = knob->default_value_as_IntValue();
             ASSERT_NE(intValue, nullptr);
             EXPECT_EQ(intValue->value(), 50);
 
-            // Verify constraint
             EXPECT_EQ(knob->constraint_type(), KnobConstraint::IntConstraint);
             auto constraint = knob->constraint_as_IntConstraint();
             ASSERT_NE(constraint, nullptr);
@@ -262,7 +251,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateIntKnob)
             EXPECT_EQ(constraint->max_value(), 100);
             EXPECT_EQ(constraint->step(), 10);
 
-            // Verify not deprecated
             EXPECT_FALSE(knob->deprecated());
 
             break;
@@ -294,7 +282,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateFloatKnob)
                                         knobData.data()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Find and validate the float knob
     bool foundFloatKnob = false;
     for(size_t i = 0; i < static_cast<size_t>(returnedCount); ++i)
     {
@@ -304,23 +291,19 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateFloatKnob)
         {
             foundFloatKnob = true;
 
-            // Verify description
             EXPECT_STREQ(knob->description()->c_str(), "Test float knob with range 0.0-1.0");
 
-            // Verify default value type and value
             EXPECT_EQ(knob->default_value_type(), KnobValue::FloatValue);
             auto floatValue = knob->default_value_as_FloatValue();
             ASSERT_NE(floatValue, nullptr);
             EXPECT_DOUBLE_EQ(floatValue->value(), 0.5);
 
-            // Verify constraint
             EXPECT_EQ(knob->constraint_type(), KnobConstraint::FloatConstraint);
             auto constraint = knob->constraint_as_FloatConstraint();
             ASSERT_NE(constraint, nullptr);
             EXPECT_DOUBLE_EQ(constraint->min_value(), 0.0);
             EXPECT_DOUBLE_EQ(constraint->max_value(), 1.0);
 
-            // Verify not deprecated
             EXPECT_FALSE(knob->deprecated());
 
             break;
@@ -352,7 +335,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateStringKnob)
                                         knobData.data()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Find and validate the string knob
     bool foundStringKnob = false;
     for(size_t i = 0; i < static_cast<size_t>(returnedCount); ++i)
     {
@@ -362,16 +344,13 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateStringKnob)
         {
             foundStringKnob = true;
 
-            // Verify description
             EXPECT_STREQ(knob->description()->c_str(), "Test string knob with enum values");
 
-            // Verify default value type and value
             EXPECT_EQ(knob->default_value_type(), KnobValue::StringValue);
             auto stringValue = knob->default_value_as_StringValue();
             ASSERT_NE(stringValue, nullptr);
             EXPECT_STREQ(stringValue->value()->c_str(), "fast");
 
-            // Verify constraint
             EXPECT_EQ(knob->constraint_type(), KnobConstraint::StringConstraint);
             auto constraint = knob->constraint_as_StringConstraint();
             ASSERT_NE(constraint, nullptr);
@@ -380,7 +359,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateStringKnob)
             ASSERT_NE(constraint->valid_values(), nullptr);
             EXPECT_EQ(constraint->valid_values()->size(), 3UL);
 
-            // Check valid values
             std::vector<std::string> expectedValues = {"fast", "accurate", "balanced"};
             for(size_t j = 0; j < constraint->valid_values()->size(); ++j)
             {
@@ -388,7 +366,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateStringKnob)
                           expectedValues[j]);
             }
 
-            // Verify not deprecated
             EXPECT_FALSE(knob->deprecated());
 
             break;
@@ -420,7 +397,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateDeprecatedKnob)
                                         knobData.data()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Find and validate the deprecated knob
     bool foundDeprecatedKnob = false;
     for(size_t i = 0; i < static_cast<size_t>(returnedCount); ++i)
     {
@@ -430,7 +406,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoValidateDeprecatedKnob)
         {
             foundDeprecatedKnob = true;
 
-            // Verify deprecated flag is set
             EXPECT_TRUE(knob->deprecated());
 
             break;
@@ -443,7 +418,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoNotFinalizedEngine)
 {
     int64_t gidx = hipdnn_tests::plugin_constants::engineId<KnobsPlugin>();
 
-    // Create engine but don't finalize
     ASSERT_EQ(hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_ENGINE_DESCRIPTOR, &_engine),
               HIPDNN_STATUS_SUCCESS);
     test_util::createTestGraph(&_graph, _handle);
@@ -457,7 +431,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoNotFinalizedEngine)
     ASSERT_EQ(hipdnnBackendSetAttribute(
                   _engine, HIPDNN_ATTR_ENGINE_GLOBAL_INDEX, HIPDNN_TYPE_INT64, 1, &gidx),
               HIPDNN_STATUS_SUCCESS);
-    // Not finalizing!
 
     int64_t knobCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(_engine,
@@ -468,10 +441,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoNotFinalizedEngine)
                                         nullptr),
               HIPDNN_STATUS_NOT_INITIALIZED);
 }
-
-// =============================================================================
-// EngineConfig Knob Choice Tests (via HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE)
-// =============================================================================
 
 TEST_F(IntegrationKnobsApi, SetKnobChoiceIntValue)
 {
@@ -488,7 +457,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceIntValue)
                                         static_cast<const void*>(&_engine)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set an integer knob value
     auto knobBuffer = KnobSettingFactory::createIntKnobSetting("test.int_knob", 70);
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
@@ -499,7 +467,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceIntValue)
                                         &knobData),
               HIPDNN_STATUS_SUCCESS);
 
-    // Finalize should succeed
     EXPECT_EQ(hipdnnBackendFinalize(_engineConfig), HIPDNN_STATUS_SUCCESS);
 }
 
@@ -518,7 +485,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceFloatValue)
                                         static_cast<const void*>(&_engine)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set a float knob value
     auto knobBuffer = KnobSettingFactory::createFloatKnobSetting("test.float_knob", 0.75);
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
@@ -529,7 +495,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceFloatValue)
                                         &knobData),
               HIPDNN_STATUS_SUCCESS);
 
-    // Finalize should succeed
     EXPECT_EQ(hipdnnBackendFinalize(_engineConfig), HIPDNN_STATUS_SUCCESS);
 }
 
@@ -548,7 +513,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceStringValue)
                                         static_cast<const void*>(&_engine)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set a string knob value
     auto knobBuffer = KnobSettingFactory::createStringKnobSetting("test.string_knob", "accurate");
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
@@ -559,7 +523,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceStringValue)
                                         &knobData),
               HIPDNN_STATUS_SUCCESS);
 
-    // Finalize should succeed
     EXPECT_EQ(hipdnnBackendFinalize(_engineConfig), HIPDNN_STATUS_SUCCESS);
 }
 
@@ -578,7 +541,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceMultipleKnobs)
                                         static_cast<const void*>(&_engine)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Create multiple knob settings
     auto intKnobBuffer = KnobSettingFactory::createIntKnobSetting("test.int_knob", 80);
     auto floatKnobBuffer = KnobSettingFactory::createFloatKnobSetting("test.float_knob", 0.25);
     auto stringKnobBuffer
@@ -596,7 +558,6 @@ TEST_F(IntegrationKnobsApi, SetKnobChoiceMultipleKnobs)
                                         knobDataArray.data()),
               HIPDNN_STATUS_SUCCESS);
 
-    // Finalize should succeed
     EXPECT_EQ(hipdnnBackendFinalize(_engineConfig), HIPDNN_STATUS_SUCCESS);
 }
 
@@ -604,8 +565,6 @@ TEST_F(IntegrationKnobsApi, FinalizeEngineConfigWithKnobs)
 {
     createFinalizedEngineConfig();
 
-    // Just verify we can finalize successfully - the fixture already does this
-    // This test documents that the basic flow works
     SUCCEED();
 }
 
@@ -690,7 +649,6 @@ TEST_F(IntegrationKnobsApi, GetMaxWorkspaceSizeWithKnobs)
                                         static_cast<const void*>(&_engine)),
               HIPDNN_STATUS_SUCCESS);
 
-    // Set a knob before finalizing
     auto knobBuffer = KnobSettingFactory::createIntKnobSetting("test.int_knob", 60);
     hipdnnBackendFlatbufferData_t knobData = {knobBuffer.data(), knobBuffer.size()};
 
@@ -703,7 +661,6 @@ TEST_F(IntegrationKnobsApi, GetMaxWorkspaceSizeWithKnobs)
 
     ASSERT_EQ(hipdnnBackendFinalize(_engineConfig), HIPDNN_STATUS_SUCCESS);
 
-    // Verify we can still get workspace size after setting knobs
     int64_t workspaceSize = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(_engineConfig,
                                         HIPDNN_ATTR_ENGINECFG_WORKSPACE_SIZE,
@@ -714,10 +671,6 @@ TEST_F(IntegrationKnobsApi, GetMaxWorkspaceSizeWithKnobs)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(workspaceSize, 2048); // Test plugin returns 2048
 }
-
-// =============================================================================
-// Constraint Type Validation Tests
-// =============================================================================
 
 class IntegrationConstraintValidationApi : public ::testing::Test
 {
@@ -975,10 +928,6 @@ TEST_F(IntegrationConstraintValidationApi, MixedValidAndInvalidKnobs)
     expectExecutionPlanFinalize(HIPDNN_STATUS_PLUGIN_ERROR);
 }
 
-// =============================================================================
-// Engine Knob Info via Descriptor API (HIPDNN_ATTR_ENGINE_KNOB_INFO)
-// =============================================================================
-
 TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorCount)
 {
     createFinalizedEngine();
@@ -1004,7 +953,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateIntKnob)
     auto* intKnob = findKnobDescriptorById(knobDescs, "test.int_knob");
     ASSERT_NE(intKnob, nullptr) << "Integer knob 'test.int_knob' not found via descriptor API";
 
-    // Verify default value type
     int64_t valueType = 0;
     int64_t vtCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(intKnob,
@@ -1016,7 +964,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateIntKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(valueType, static_cast<int64_t>(HIPDNN_TYPE_INT64));
 
-    // Verify default value
     int64_t defaultVal = 0;
     int64_t dvCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(intKnob,
@@ -1028,7 +975,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateIntKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(defaultVal, 50);
 
-    // Verify min/max
     int64_t minVal = 0;
     int64_t minCount = 0;
     EXPECT_EQ(
@@ -1045,7 +991,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateIntKnob)
         HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(maxVal, 100);
 
-    // Verify stride
     int64_t stride = 0;
     int64_t strideCount = 0;
     EXPECT_EQ(
@@ -1064,7 +1009,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateFloatKnob)
     auto* floatKnob = findKnobDescriptorById(knobDescs, "test.float_knob");
     ASSERT_NE(floatKnob, nullptr) << "Float knob 'test.float_knob' not found via descriptor API";
 
-    // Verify default value type is DOUBLE
     int64_t valueType = 0;
     int64_t vtCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(floatKnob,
@@ -1076,7 +1020,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateFloatKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(valueType, static_cast<int64_t>(HIPDNN_TYPE_DOUBLE));
 
-    // Verify default value = 0.5
     double defaultVal = 0.0;
     int64_t dvCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(floatKnob,
@@ -1088,7 +1031,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateFloatKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_DOUBLE_EQ(defaultVal, 0.5);
 
-    // Verify min = 0.0
     double minVal = -1.0;
     int64_t minCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(floatKnob,
@@ -1100,7 +1042,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateFloatKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_DOUBLE_EQ(minVal, 0.0);
 
-    // Verify max = 1.0
     double maxVal = -1.0;
     int64_t maxCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(floatKnob,
@@ -1122,7 +1063,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateStringKnob)
     auto* stringKnob = findKnobDescriptorById(knobDescs, "test.string_knob");
     ASSERT_NE(stringKnob, nullptr) << "String knob 'test.string_knob' not found via descriptor API";
 
-    // Verify default value type is CHAR
     int64_t valueType = 0;
     int64_t vtCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(stringKnob,
@@ -1134,7 +1074,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateStringKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(valueType, static_cast<int64_t>(HIPDNN_TYPE_CHAR));
 
-    // Verify default value = "fast"
     std::array<char, 64> defaultVal = {};
     int64_t dvCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(stringKnob,
@@ -1146,7 +1085,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateStringKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(std::string(defaultVal.data()), "fast");
 
-    // Verify valid values buffer contains the 3 choices
     int64_t validBufLen = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(stringKnob,
                                         HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_STRING,
@@ -1168,7 +1106,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateStringKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(actualLen, validBufLen);
 
-    // Parse the null-separated buffer and verify the 3 choices are present
     std::unordered_set<std::string> validValues;
     const char* p = validBuf.data();
     const char* end = p + actualLen;
@@ -1196,7 +1133,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateDeprecatedKnob)
     ASSERT_NE(deprecatedKnob, nullptr)
         << "Deprecated knob 'test.deprecated_knob' not found via descriptor API";
 
-    // Verify deprecated flag is true
     bool isDeprecated = false;
     int64_t depCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(deprecatedKnob,
@@ -1222,7 +1158,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateValidValuesIntKnob)
     ASSERT_NE(blockSizeKnob, nullptr)
         << "Knob 'test.engine_b.block_size' not found via descriptor API";
 
-    // Verify valid values count = 4
     int64_t validCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(blockSizeKnob,
                                         HIPDNN_ATTR_KNOB_INFO_VALID_VALUES_INT,
@@ -1233,7 +1168,6 @@ TEST_F(IntegrationKnobsApi, GetKnobInfoDescriptorsAndValidateValidValuesIntKnob)
               HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(validCount, 4);
 
-    // Fetch and verify the actual valid values {8, 16, 32, 64}
     std::vector<int64_t> validValues(static_cast<size_t>(validCount));
     int64_t actualCount = 0;
     EXPECT_EQ(hipdnnBackendGetAttribute(blockSizeKnob,

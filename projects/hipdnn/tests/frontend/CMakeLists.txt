@@ -85,8 +85,6 @@ add_executable(
     IntegrationAutotuneExhaustive.cpp
     IntegrationAutotunePersistence.cpp
     IntegrationSetPluginPathsExt.cpp
-    # cuDNN-compatibility shim integration coverage
-    # only built when the shim is enabled.
     $<$<BOOL:${HIPDNN_ENABLE_CUDNN_COMPATIBILITY}>:IntegrationCudnnShimUmbrella.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_CUDNN_COMPATIBILITY}>:IntegrationCudnnShimHandle.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_CUDNN_COMPATIBILITY}>:IntegrationCudnnShimGlobalObjectDestroyedAtExit.cpp>
@@ -152,7 +150,6 @@ function(configure_hipdnn_public_frontend_test_target TARGET_NAME)
                 TEST_CUDNN_COMPATIBILITY_V8_PLUGIN_NAME="${TEST_CUDNN_COMPATIBILITY_V8_PLUGIN_NAME}"
     )
 
-    # Ensure test plugins are built before tests
     add_dependencies(
         ${TARGET_NAME}
         ${TEST_GOOD_PLUGIN_NAME}
@@ -168,7 +165,6 @@ function(configure_hipdnn_public_frontend_test_target TARGET_NAME)
         ${TEST_HASHED_NAME_PLUGIN_NAME}
         ${TEST_KNOBS_PLUGIN_NAME}
         ${TEST_KNOB_CONSTRAINT_VALIDATION_PLUGIN_NAME}
-        # Override-execute fake plugins.
         ${HIPDNN_TEST_OVERRIDE_IMPLEMENTING_PLUGIN_TARGET}
         ${HIPDNN_TEST_OVERRIDE_OMITTING_PLUGIN_TARGET}
         ${HIPDNN_TEST_VERSION_LIAR_PLUGIN_TARGET}

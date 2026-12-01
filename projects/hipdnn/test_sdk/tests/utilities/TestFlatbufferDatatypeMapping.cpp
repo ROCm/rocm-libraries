@@ -9,7 +9,6 @@
 using namespace hipdnn_test_sdk::utilities;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-// Compile-time checks for DataType to Native type mapping
 static_assert(std::is_same_v<DataTypeToNative<DataType::FLOAT>, float>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::HALF>, half>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::DOUBLE>, double>);
@@ -17,8 +16,6 @@ static_assert(std::is_same_v<DataTypeToNative<DataType::INT32>, int32_t>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::BFLOAT16>, bfloat16>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::BOOLEAN>, bool>);
 
-// Compile-time checks for Native type to DataType mapping
-// NativeToDataType is a type alias, but we can use nativeTypeToDataType in constexpr context
 static_assert(nativeTypeToDataType<float>() == DataType::FLOAT);
 static_assert(nativeTypeToDataType<half>() == DataType::HALF);
 static_assert(nativeTypeToDataType<double>() == DataType::DOUBLE);
@@ -38,7 +35,6 @@ TEST(TestFlatbufferDatatypeMapping, DataTypeToNativeRuntimeSizeChecks)
 
 TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
 {
-    // Create constexpr values using the function
     constexpr auto FLOAT_TYPE = nativeTypeToDataType<float>();
     constexpr auto HALF_TYPE = nativeTypeToDataType<half>();
     constexpr auto DOUBLE_TYPE = nativeTypeToDataType<double>();
@@ -46,7 +42,6 @@ TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
     constexpr auto BFLOAT16_TYPE = nativeTypeToDataType<bfloat16>();
     constexpr auto BOOLEAN_TYPE = nativeTypeToDataType<bool>();
 
-    // Test that the reverse mapping produces correct DataType values
     EXPECT_EQ(FLOAT_TYPE, DataType::FLOAT);
     EXPECT_EQ(HALF_TYPE, DataType::HALF);
     EXPECT_EQ(DOUBLE_TYPE, DataType::DOUBLE);
@@ -54,7 +49,6 @@ TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
     EXPECT_EQ(BFLOAT16_TYPE, DataType::BFLOAT16);
     EXPECT_EQ(BOOLEAN_TYPE, DataType::BOOLEAN);
 
-    // Verify NativeToDataType alias resolves to the correct type
     static_assert(std::is_same_v<NativeToDataType<float>, DataType>);
     static_assert(std::is_same_v<NativeToDataType<half>, DataType>);
     static_assert(std::is_same_v<NativeToDataType<double>, DataType>);
@@ -65,7 +59,6 @@ TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
 
 TEST(TestFlatbufferDatatypeMapping, BidirectionalConsistency)
 {
-    // Test that converting from DataType to native and back yields the same DataType
     constexpr auto FLOAT_TYPE = nativeTypeToDataType<DataTypeToNative<DataType::FLOAT>>();
     static_assert(FLOAT_TYPE == DataType::FLOAT);
     EXPECT_EQ(FLOAT_TYPE, DataType::FLOAT);
@@ -99,7 +92,6 @@ TEST(TestFlatbufferDatatypeMapping, BooleanRuntimeVariant)
 
 TEST(TestFlatbufferDatatypeMapping, QualifierPropagation)
 {
-    // Ensure adding const/volatile works with type traits
     using FloatType = DataTypeToNative<DataType::FLOAT>;
     static_assert(std::is_same_v<std::add_const_t<FloatType>, const float>);
     static_assert(std::is_same_v<std::add_volatile_t<FloatType>, volatile float>);
@@ -112,14 +104,12 @@ TEST(TestFlatbufferDatatypeMapping, QualifierPropagation)
 
 TEST(TestFlatbufferDatatypeMapping, TypeIdentity)
 {
-    // Verify that the types are exactly what we expect
     using FloatResult = DataTypeToNative<DataType::FLOAT>;
     using HalfResult = DataTypeToNative<DataType::HALF>;
     using DoubleResult = DataTypeToNative<DataType::DOUBLE>;
     using Int32Result = DataTypeToNative<DataType::INT32>;
     using Bfloat16Result = DataTypeToNative<DataType::BFLOAT16>;
 
-    // Runtime type checks using typeid
     EXPECT_EQ(typeid(FloatResult), typeid(float));
     EXPECT_EQ(typeid(HalfResult), typeid(half));
     EXPECT_EQ(typeid(DoubleResult), typeid(double));

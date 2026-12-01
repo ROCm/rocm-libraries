@@ -39,7 +39,6 @@ struct PointwiseTestParams
     std::vector<int64_t> in1Dims = {1, 3, 4, 4};
     std::vector<int64_t> outputDims = {1, 3, 4, 4};
 
-    // Optional mode parameters
     std::optional<float> reluLowerClip;
     std::optional<float> reluUpperClip;
     std::optional<float> reluLowerClipSlope;
@@ -51,7 +50,6 @@ struct PointwiseTestParams
     // Expected value of every element of a BOOLEAN output (comparison and logical modes)
     bool expectedBoolean = false;
 
-    // Test metadata
     std::string testDescription;
 };
 
@@ -158,7 +156,7 @@ private:
                     return params.expectedBoolean;
                 });
         }
-        else if constexpr(std::is_same_v<OutputType, int32_t>) // GEN_INDEX
+        else if constexpr(std::is_same_v<OutputType, int32_t>)
         {
             const auto& output = static_cast<const Tensor<OutputType>&>(outTensor);
             const auto axis = static_cast<size_t>(params.axis.value());
@@ -257,10 +255,6 @@ protected:
 
 using TestTypes = ::testing::Types<float, half, bfloat16>;
 TYPED_TEST_SUITE(PointwiseOperationsCpuGraphExecutor, TestTypes, );
-
-// =============================================================================
-// ReLU Forward Tests
-// =============================================================================
 
 TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluForwardStandardNegativeInput)
 {
@@ -362,15 +356,12 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluForwardUpperBoundOnlyAboveBo
     PointwiseTestHelper::runUnaryTest<TypeParam>(params);
 }
 
-// =============================================================================
-// ReLU Backward Tests
-// =============================================================================
 TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardStandardNegativeX)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 5.0f; // Dy
-    params.in1TensorValue = -10.0f; // X
+    params.in0TensorValue = 5.0f;
+    params.in1TensorValue = -10.0f;
     params.testDescription = "Standard ReLU backward with negative X";
 
     PointwiseTestHelper::runBinaryTest<TypeParam>(params);
@@ -380,8 +371,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardStandardPositiveX)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 5.0f; // Dy
-    params.in1TensorValue = 10.0f; // X
+    params.in0TensorValue = 5.0f;
+    params.in1TensorValue = 10.0f;
     params.testDescription = "Standard ReLU backward with positive X";
 
     PointwiseTestHelper::runBinaryTest<TypeParam>(params);
@@ -391,8 +382,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardClampedBelowBounds)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 5.0f; // Dy
-    params.in1TensorValue = -1.0f; // X
+    params.in0TensorValue = 5.0f;
+    params.in1TensorValue = -1.0f;
     params.reluLowerClip = 0.1f;
     params.reluUpperClip = 0.3f;
     params.testDescription = "Clamped ReLU backward with X below bounds";
@@ -404,8 +395,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardClampedAboveBounds)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 2.0f; // Dy
-    params.in1TensorValue = 1.0f; // X
+    params.in0TensorValue = 2.0f;
+    params.in1TensorValue = 1.0f;
     params.reluLowerClip = 0.1f;
     params.reluUpperClip = 0.3f;
     params.testDescription = "Clamped ReLU backward with X above bounds";
@@ -417,8 +408,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardClampedWithinBounds)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 1.0f; // Dy
-    params.in1TensorValue = 0.2f; // X
+    params.in0TensorValue = 1.0f;
+    params.in1TensorValue = 0.2f;
     params.reluLowerClip = 0.1f;
     params.reluUpperClip = 0.3f;
     params.testDescription = "Clamped ReLU backward with X within bounds";
@@ -430,8 +421,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardLeakyNegativeX)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 5.0f; // Dy
-    params.in1TensorValue = -1.0f; // X
+    params.in0TensorValue = 5.0f;
+    params.in1TensorValue = -1.0f;
     params.reluLowerClipSlope = 0.1f;
     params.testDescription = "Leaky ReLU backward with negative X";
 
@@ -442,8 +433,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardLeakyPositiveX)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 2.0f; // Dy
-    params.in1TensorValue = 1.0f; // X
+    params.in0TensorValue = 2.0f;
+    params.in1TensorValue = 1.0f;
     params.reluLowerClipSlope = 0.1f;
     params.testDescription = "Leaky ReLU backward with positive X";
 
@@ -454,8 +445,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardUpperBoundOnlyBelowB
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 5.0f; // Dy
-    params.in1TensorValue = 1.0f; // X
+    params.in0TensorValue = 5.0f;
+    params.in1TensorValue = 1.0f;
     params.reluUpperClip = 10.0f;
     params.testDescription = "Upper-bounded ReLU backward with X below bound";
 
@@ -466,8 +457,8 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, ReluBackwardUpperBoundOnlyAboveB
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::RELU_BWD;
-    params.in0TensorValue = 2.0f; // Dy
-    params.in1TensorValue = 20.0f; // X
+    params.in0TensorValue = 2.0f;
+    params.in1TensorValue = 20.0f;
     params.reluUpperClip = 10.0f;
     params.testDescription = "Upper-bounded ReLU backward with X above bound";
 
@@ -647,10 +638,6 @@ TEST(TestPointwiseOperationsCpuGraphExecutor, PreluForwardBackwardComposedGraph)
     }
 }
 
-// =============================================================================
-// Unary math operations
-// =============================================================================
-
 TYPED_TEST(PointwiseOperationsCpuGraphExecutor, UnaryExp)
 {
     PointwiseTestParams params;
@@ -706,10 +693,6 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, UnarySoftplusWithBeta)
 
     PointwiseTestHelper::runUnaryTest<TypeParam>(params);
 }
-
-// =============================================================================
-// Binary arithmetic and backward operations
-// =============================================================================
 
 TYPED_TEST(PointwiseOperationsCpuGraphExecutor, BinaryDivide)
 {
@@ -836,10 +819,6 @@ TEST(TestPointwiseOperationsCpuGraphExecutor, SoftplusBackwardMixedTypeFloatDyHa
     PointwiseTestHelper::runBinaryTest<float, half>(params);
 }
 
-// =============================================================================
-// Comparison operations
-// =============================================================================
-
 TYPED_TEST(PointwiseOperationsCpuGraphExecutor, BinaryCompareEqualEqualInputs)
 {
     PointwiseTestParams params;
@@ -896,10 +875,6 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, BinaryCompareLessFirstLarger)
     PointwiseTestHelper::runBinaryTest<TypeParam, TypeParam, bool>(params);
 }
 
-// =============================================================================
-// Logical operations
-// =============================================================================
-
 TEST(TestPointwiseOperationsCpuGraphExecutor, LogicalAndTrueAndFalse)
 {
     PointwiseTestParams params;
@@ -931,10 +906,6 @@ TEST(TestPointwiseOperationsCpuGraphExecutor, LogicalNotTrue)
 
     PointwiseTestHelper::runUnaryTest<bool>(params);
 }
-
-// =============================================================================
-// GEN_INDEX (INT32 output)
-// =============================================================================
 
 TYPED_TEST(PointwiseOperationsCpuGraphExecutor, GenIndexChannelAxis)
 {

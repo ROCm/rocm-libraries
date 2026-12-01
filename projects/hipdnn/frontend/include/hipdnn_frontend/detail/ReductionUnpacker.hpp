@@ -18,7 +18,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::ReductionAttributes& attributes)
 {
-    // Unpack x tensor
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_REDUCTION_XDESC,
@@ -27,7 +26,6 @@ namespace hipdnn_frontend::detail
                                                "reduction XDESC tensor"));
     attributes.set_x(xTensor);
 
-    // Unpack y tensor
     std::shared_ptr<graph::TensorAttributes> yTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(opDesc,
                                                HIPDNN_ATTR_OPERATION_REDUCTION_YDESC,
@@ -36,7 +34,6 @@ namespace hipdnn_frontend::detail
                                                "reduction YDESC tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack mode
     hipdnnReduceTensorOp_t mode{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_REDUCTION_OPERATOR,
@@ -50,7 +47,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_mode(modeResult);
 
-    // Unpack is_deterministic (optional)
     {
         std::optional<bool> isDeterministic;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -64,7 +60,6 @@ namespace hipdnn_frontend::detail
         }
     }
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(
         opDesc, HIPDNN_ATTR_REDUCTION_COMP_TYPE, "reduction compute data type");
     if(dtErr.is_bad())
@@ -73,7 +68,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

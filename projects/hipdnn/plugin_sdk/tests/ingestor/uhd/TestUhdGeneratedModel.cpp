@@ -165,8 +165,6 @@ TEST(TestIngestorUhdGeneratedModel, TheSameCatalogRanksDifferentlyForADifferentP
     EXPECT_EQ(shortSequence.front()->kernelId, testId(0x01)) << "short sequence wants tile 64";
 }
 
-// ---- A signature that reads a string (RFC 0019 §6.5) ---------------------------
-
 TEST(TestIngestorUhdGeneratedModel, TheModelRanksOnTheStringItWasTrainedOn)
 {
     // The catalogs differ only in dtype, so the flip comes from the categorical encoding;

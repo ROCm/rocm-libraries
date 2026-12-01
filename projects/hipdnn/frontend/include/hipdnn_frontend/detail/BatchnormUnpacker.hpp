@@ -21,7 +21,6 @@ namespace hipdnn_frontend::detail
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::BatchnormAttributes& attributes)
 {
-    // Unpack required tensors
     std::shared_ptr<graph::TensorAttributes> xTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_BATCHNORM_X_EXT, tensorMap, xTensor, "batchnorm X tensor"));
@@ -56,7 +55,6 @@ namespace hipdnn_frontend::detail
         opDesc, HIPDNN_ATTR_OPERATION_BATCHNORM_Y_EXT, tensorMap, yTensor, "batchnorm Y tensor"));
     attributes.set_y(yTensor);
 
-    // Unpack optional tensors
     std::shared_ptr<graph::TensorAttributes> prevRunningMeanTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_BATCHNORM_PREV_RUNNING_MEAN_EXT,
@@ -136,7 +134,6 @@ namespace hipdnn_frontend::detail
         attributes.set_next_running_variance(nextRunningVarianceTensor);
     }
 
-    // Unpack peer_stats tensor array
     std::vector<std::shared_ptr<graph::TensorAttributes>> peerStatsTensors;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensorArray(opDesc,
                                                     HIPDNN_ATTR_OPERATION_BATCHNORM_PEER_STATS_EXT,
@@ -148,7 +145,6 @@ namespace hipdnn_frontend::detail
         attributes.set_peer_stats(std::move(peerStatsTensors));
     }
 
-    // Unpack compute data type
     auto [dt, dtErr] = unpackGraphDataType(
         opDesc, HIPDNN_ATTR_BATCHNORM_COMP_TYPE_EXT, "batchnorm compute data type");
     if(dtErr.is_bad())
@@ -157,7 +153,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

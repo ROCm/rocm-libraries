@@ -2250,8 +2250,6 @@ TEST(TestIngestorUhdKernelHeuristic, TheDefaultRankerDecidesForAMetricWithNoRank
     EXPECT_TRUE(recorder.hasLogContaining("names no model for 'gfx942' in metric 'time'"));
 }
 
-// ---- Two-layer (grouped) selection ------------------------------------------------------
-
 namespace
 {
 /// A grouped artifact over SIGNATURE, grouping on slot 0 (`$kernel.tile_m`). Layer 1 favours

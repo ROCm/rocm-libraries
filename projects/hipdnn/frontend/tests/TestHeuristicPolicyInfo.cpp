@@ -165,7 +165,6 @@ TEST_F(TestHeuristicPolicyInfo, InfoSizeQueryFailurePropagatesAsBackendError)
 {
     EXPECT_CALL(*_mockBackend, getHeuristicPolicyCount(fakeHandle(), _))
         .WillOnce(DoAll(SetArgPointee<1>(1u), Return(HIPDNN_STATUS_SUCCESS)));
-    // First (size-query) call fails immediately.
     EXPECT_CALL(*_mockBackend, getHeuristicPolicyInfo(fakeHandle(), 0u, _, _, _, _, _, _, _, _, _))
         .WillOnce(Return(HIPDNN_STATUS_BAD_PARAM));
 

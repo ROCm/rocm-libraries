@@ -12,13 +12,10 @@
 
 using namespace hipdnn_frontend::graph;
 
-// --- Test suite: TestRMSNormBackwardAttributes ---
-
 TEST(TestRMSNormBackwardAttributes, CreateRMSNormBackwardAttributes)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Set all tensors
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_uid(70)
         .set_name("dyTensor")
@@ -67,7 +64,6 @@ TEST(TestRMSNormBackwardAttributes, CreateRMSNormBackwardAttributes)
         .set_stride({5, 6, 7, 8});
     attrs.set_inv_rms(invRMSTensor);
 
-    // Verify tensor getters
     EXPECT_NE(attrs.get_dy(), nullptr);
     EXPECT_EQ(attrs.get_dy()->get_uid(), 70);
     EXPECT_EQ(attrs.get_dy()->get_name(), "dyTensor");
@@ -115,14 +111,12 @@ TEST(TestRMSNormBackwardAttributes, DefaultValues)
 {
     const RMSNormBackwardAttributes attrs;
 
-    // Tensors should be null by default
     EXPECT_EQ(attrs.get_dy(), nullptr);
     EXPECT_EQ(attrs.get_x(), nullptr);
     EXPECT_EQ(attrs.get_scale(), nullptr);
     EXPECT_EQ(attrs.get_dx(), nullptr);
     EXPECT_EQ(attrs.get_inv_rms(), nullptr);
 
-    // dbias computation is opt-in
     EXPECT_FALSE(attrs.get_compute_dbias());
 }
 
@@ -157,15 +151,12 @@ TEST(TestRMSNormBackwardAttributes, SetDyMove)
     auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_uid(70).set_name("MovedDyTensor").set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = dyTensor.get();
 
     attrs.set_dy(std::move(dyTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(dyTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_dy();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -177,15 +168,12 @@ TEST(TestRMSNormBackwardAttributes, SetXMove)
     auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_uid(71).set_name("MovedXTensor").set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = xTensor.get();
 
     attrs.set_x(std::move(xTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(xTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_x();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -199,15 +187,12 @@ TEST(TestRMSNormBackwardAttributes, SetScaleMove)
         .set_name("MovedScaleTensor")
         .set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = scaleTensor.get();
 
     attrs.set_scale(std::move(scaleTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(scaleTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_scale();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -219,15 +204,12 @@ TEST(TestRMSNormBackwardAttributes, SetDxMove)
     auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_uid(74).set_name("MovedDxTensor").set_data_type(hipdnn_frontend::DataType::FLOAT);
 
-    // Store the raw pointer before moving
     auto rawPtr = dxTensor.get();
 
     attrs.set_dx(std::move(dxTensor));
 
-    // After move, original should be nullptr
     EXPECT_EQ(dxTensor, nullptr);
 
-    // The moved tensor should be accessible through the getter
     const auto retrievedTensor = attrs.get_dx();
     EXPECT_EQ(retrievedTensor.get(), rawPtr);
 }
@@ -236,7 +218,6 @@ TEST(TestRMSNormBackwardAttributes, SetTensorsConstRef)
 {
     RMSNormBackwardAttributes attrs;
 
-    // Create tensors
     const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_uid(70).set_name("DyConstRef");
     const auto xTensor = std::make_shared<TensorAttributes>();
@@ -246,13 +227,11 @@ TEST(TestRMSNormBackwardAttributes, SetTensorsConstRef)
     const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_uid(74).set_name("DxConstRef");
 
-    // Set using const reference (copy)
     attrs.set_dy(dyTensor);
     attrs.set_x(xTensor);
     attrs.set_scale(scaleTensor);
     attrs.set_dx(dxTensor);
 
-    // Original tensors should still be valid
     EXPECT_NE(dyTensor, nullptr);
     EXPECT_NE(xTensor, nullptr);
     EXPECT_NE(scaleTensor, nullptr);
@@ -325,29 +304,24 @@ TEST(TestRMSNormBackwardAttributes, LogicalAndStrictEquality)
     dbias2->set_uid(7).set_name("DBias").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_dbias(dbias2);
 
-    // Initial check: everything matches exactly
     EXPECT_TRUE(attr1 == attr2);
     EXPECT_FALSE(attr1 != attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
-    // Structural tensor mismatch: different UID/name/type entirely
     const auto structuralMismatchDy = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchDy->set_uid(99).set_name("MismatchedDY");
     attr2.set_dy(structuralMismatchDy);
 
     EXPECT_TRUE(attr1 != attr2);
     EXPECT_FALSE(attr1 == attr2);
-    EXPECT_FALSE(attr1.logicallyEquals(attr2)); // Structural/type gap implies logical inequality
-    attr2.set_dy(dy2); // Revert
+    EXPECT_FALSE(attr1.logicallyEquals(attr2));
+    attr2.set_dy(dy2);
 
-    // compute_dbias mismatch: semantic, must fail both checks
     attr2.set_compute_dbias(false);
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_compute_dbias(true); // Revert
+    attr2.set_compute_dbias(true);
 
-    // has_dbias is an alias for set_compute_dbias — verify it produces the
-    // same equality behavior as the primary setter
     hipdnn_frontend::graph::RMSNormBackwardAttributes aliasAttr1;
     aliasAttr1.set_compute_dbias(true);
     hipdnn_frontend::graph::RMSNormBackwardAttributes aliasAttr2;
@@ -355,15 +329,12 @@ TEST(TestRMSNormBackwardAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(aliasAttr1 == aliasAttr2);
     EXPECT_TRUE(aliasAttr1.logicallyEquals(aliasAttr2));
 
-    // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
     const auto logicalMatchDy = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
-    logicalMatchDy
-        ->set_uid(555) // Diverges from attr1's dy1 (uid: 1)
-        .set_name("DIVERGENT_NAME") // Diverges from attr1's dy1 ("DY")
-        .set_data_type(hipdnn_frontend::DataType::FLOAT); // Layout matches
+    logicalMatchDy->set_uid(555)
+        .set_name("DIVERGENT_NAME")
+        .set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_dy(logicalMatchDy);
 
-    // Expecting: strict evaluation fails, but functional logical comparison passes
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 }

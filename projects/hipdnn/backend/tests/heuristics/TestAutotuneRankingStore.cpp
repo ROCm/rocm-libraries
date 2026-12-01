@@ -409,8 +409,6 @@ TEST_F(TestAutotuneRankingStore, UnwritableCacheRootDeclinesReadAndWriteWithoutT
 }
 #endif // defined(__linux__)
 
-// --- A lookup must not create state --------------------------------------------------
-//
 // The read path runs for every graph on the default heuristic policy list, over an
 // unbounded key space: one shard per distinct (graph, device) pair. Were a miss to
 // materialize the shard it failed to find, a process finalizing many distinct graphs
@@ -524,8 +522,6 @@ TEST_F(TestAutotuneRankingStore, WriteThenReadStillHitsAfterNonCreatingRead)
     EXPECT_EQ(entry->sampledEngineIds, (std::vector<int64_t>{1, 2, 3}));
 }
 
-// --- Cross-process oracle -------------------------------------------------------------
-//
 // Persistence across process boundaries is unobservable within a single test process,
 // so these drive a real second OS process via the cross-process helper. They also prove
 // that two structurally identical graphs with differently-numbered tensors derive the

@@ -15,10 +15,6 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_data_sdk::types;
 using hipdnn_test_sdk::detail::safeTestTypeCast;
 
-// ============================================================================
-// Hand-computed golden reference tests
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropSanityValidation2D)
 {
     // Input shape: [2, 4] — normalize over last dim (4 features per sample)
@@ -61,21 +57,17 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropSanityValidation2D)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Sample 0 statistics
     EXPECT_NEAR(mean.getHostValue(0), 2.5, tolerance);
     EXPECT_NEAR(rstd.getHostValue(0), 0.894423613312618, tolerance);
 
-    // Sample 0 outputs
     EXPECT_NEAR(y.getHostValue(0, 0), -2.18327084, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 1), -0.39442361, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 2), 1.39442361, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 3), 3.18327084, tolerance);
 
-    // Sample 1 statistics
     EXPECT_NEAR(mean.getHostValue(1), 5.0, tolerance);
     EXPECT_NEAR(rstd.getHostValue(1), 0.447212474619866, tolerance);
 
-    // Sample 1 outputs
     EXPECT_NEAR(y.getHostValue(1, 0), -2.18327485, 1e-5);
     EXPECT_NEAR(y.getHostValue(1, 1), -0.39442495, 1e-5);
     EXPECT_NEAR(y.getHostValue(1, 2), 1.39442495, 1e-5);
@@ -122,7 +114,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropSanityValidation3D)
     const double expectedRstd = 1.0 / std::sqrt(expectedVar + 1e-5);
     EXPECT_NEAR(rstd.getHostValue(0), expectedRstd, tolerance);
 
-    // Verify each output element: y = (x - mean) * rstd
     for(int i = 0; i < 2; i++)
     {
         for(int j = 0; j < 3; j++)
@@ -133,10 +124,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropSanityValidation3D)
         }
     }
 }
-
-// ============================================================================
-// Corner case: all zeros input
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropAllZeros)
 {
@@ -171,17 +158,12 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropAllZeros)
         EXPECT_NEAR(mean.getHostValue(b), 0.0, tolerance);
         EXPECT_NEAR(rstd.getHostValue(b), 1.0 / std::sqrt(epsilon), rstdTolerance);
 
-        // Output should be bias since scale * 0 + bias = bias
         for(int f = 0; f < 4; f++)
         {
             EXPECT_NEAR(y.getHostValue(b, f), 3.0, tolerance);
         }
     }
 }
-
-// ============================================================================
-// Corner case: all ones input
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropAllOnes)
 {
@@ -212,17 +194,12 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropAllOnes)
         EXPECT_NEAR(mean.getHostValue(b), 1.0, tolerance);
         EXPECT_NEAR(rstd.getHostValue(b), 1.0 / std::sqrt(epsilon), rstdTolerance);
 
-        // All elements identical -> normalized to 0 -> y = bias
         for(int f = 0; f < 5; f++)
         {
             EXPECT_NEAR(y.getHostValue(b, f), 0.25, tolerance);
         }
     }
 }
-
-// ============================================================================
-// Corner case: constant input (all same non-trivial value)
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropConstantInput)
 {
@@ -256,13 +233,8 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropConstantInput)
     }
 }
 
-// ============================================================================
-// Corner case: single element per normalized group
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropSingleFeature)
 {
-    // Shape [3, 1]: normalize over dim of size 1
     // mean = x, var = 0, xhat = 0, y = bias
 
     Tensor<double> x({3, 1});
@@ -294,14 +266,8 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropSingleFeature)
     EXPECT_NEAR(y.getHostValue(2, 0), 1.0, tolerance);
 }
 
-// ============================================================================
-// Corner case: identity transform (scale=1, bias=0) — output should be xhat
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropIdentityTransform)
 {
-    // With scale=1, bias=0, output should be the standardized values
-    // Verify that the output has zero mean and unit variance
 
     Tensor<double> x({1, 6});
     Tensor<double> y({1, 6});
@@ -310,7 +276,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropIdentityTransform)
     Tensor<double> mean({1});
     Tensor<double> rstd({1});
 
-    // Known values
     x.setHostValue(10.0, 0, 0);
     x.setHostValue(20.0, 0, 1);
     x.setHostValue(30.0, 0, 2);
@@ -327,7 +292,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropIdentityTransform)
 
     EXPECT_NEAR(mean.getHostValue(0), 35.0, tolerance);
 
-    // Verify output has approximately zero mean
     double outputMean = 0.0;
     for(int i = 0; i < 6; i++)
     {
@@ -336,7 +300,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropIdentityTransform)
     outputMean /= 6.0;
     EXPECT_NEAR(outputMean, 0.0, tolerance);
 
-    // Verify output has approximately unit variance
     double outputVar = 0.0;
     for(int i = 0; i < 6; i++)
     {
@@ -347,13 +310,8 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropIdentityTransform)
     EXPECT_NEAR(outputVar, 1.0, tolerance);
 }
 
-// ============================================================================
-// Corner case: negative values and mixed signs
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropNegativeAndMixedValues)
 {
-    // Test with negative and mixed-sign values to ensure correct handling
     // x = [-3, -1, 1, 3]
     // mean = 0, var = (9+1+1+9)/4 = 5.0
     // rstd = 1/sqrt(5 + 1e-5)
@@ -383,27 +341,20 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropNegativeAndMixedValues)
     const double expectedRstd = 1.0 / std::sqrt(5.0 + 1e-5);
     EXPECT_NEAR(rstd.getHostValue(0), expectedRstd, tolerance);
 
-    // Output should be antisymmetric: y[0]=-y[3], y[1]=-y[2]
     EXPECT_NEAR(y.getHostValue(0, 0), -y.getHostValue(0, 3), tolerance);
     EXPECT_NEAR(y.getHostValue(0, 1), -y.getHostValue(0, 2), tolerance);
 
-    // And the actual values
     EXPECT_NEAR(y.getHostValue(0, 0), -3.0 * expectedRstd, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 1), -1.0 * expectedRstd, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 2), 1.0 * expectedRstd, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 3), 3.0 * expectedRstd, tolerance);
 }
 
-// ============================================================================
-// Corner case: large epsilon
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropLargeEpsilon)
 {
     // Large epsilon dominates variance, effectively suppressing normalization
     // x = [1, 2, 3, 4], mean=2.5, var=1.25
     // rstd = 1/sqrt(1.25 + 100) = 1/sqrt(101.25) ≈ 0.099380...
-    // Output should be close to bias since rstd is very small
 
     Tensor<double> x({1, 4});
     Tensor<double> y({1, 4});
@@ -430,16 +381,11 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropLargeEpsilon)
     const double expectedRstd = 1.0 / std::sqrt(1.25 + largeEpsilon);
     EXPECT_NEAR(rstd.getHostValue(0), expectedRstd, tolerance);
 
-    // With large epsilon, rstd is small so all outputs should be near 0 (bias)
     for(int i = 0; i < 4; i++)
     {
         EXPECT_NEAR(y.getHostValue(0, i), 0.0, 0.2);
     }
 }
-
-// ============================================================================
-// Numerical stability: large values with small variance
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropLargeValueNumericalStability)
 {
@@ -475,24 +421,17 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropLargeValueNumericalStability)
 
     EXPECT_NEAR(mean.getHostValue(0), offset + 2.5, tolerance);
 
-    // Variance should be exactly 1.25, same as if offset were 0
     const double expectedRstd = 1.0 / std::sqrt(1.25 + 1e-5);
     EXPECT_NEAR(rstd.getHostValue(0), expectedRstd, tolerance);
 
-    // Normalized output should match the small-value case exactly
     EXPECT_NEAR(y.getHostValue(0, 0), -1.5 * expectedRstd, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 1), -0.5 * expectedRstd, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 2), 0.5 * expectedRstd, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 3), 1.5 * expectedRstd, tolerance);
 }
 
-// ============================================================================
-// No scale/bias (optional tensors not provided)
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropWithoutScaleBias)
 {
-    // Without scale and bias, output should be pure xhat
     // x = [1, 2, 3, 4], mean=2.5, var=1.25
     // y = xhat = (x - 2.5) / sqrt(1.25 + 1e-5)
 
@@ -528,10 +467,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropWithoutScaleBias)
     EXPECT_NEAR(y.getHostValue(0, 3), (4.0 - 2.5) * expectedRstd, tolerance);
 }
 
-// ============================================================================
-// Realistic shape: typical transformer hidden dim
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp32, FpropTypicalTransformerShape)
 {
     // Batch=2, SeqLen=8, Hidden=64 — normalize over last dim (hidden)
@@ -548,9 +483,6 @@ TEST(TestCpuFpReferenceLayernormFp32, FpropTypicalTransformerShape)
 
     CpuFpReferenceLayernorm::fprop(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 1, &mean, &rstd);
 
-    // With identity scale/bias, verify output properties per normalized group:
-    // - output mean ≈ 0
-    // - output variance ≈ 1
     const auto tolerance = layernorm::getTolerance<float>();
 
     for(int b = 0; b < 2; b++)
@@ -576,10 +508,6 @@ TEST(TestCpuFpReferenceLayernormFp32, FpropTypicalTransformerShape)
         }
     }
 }
-
-// ============================================================================
-// Transformer padding: PAD (zero) positions don't affect real token outputs
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropPadPositionsDoNotAffectRealTokens)
 {
@@ -619,7 +547,7 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropPadPositionsDoNotAffectRealTokens)
     Tensor<double> mean({2, 6});
     Tensor<double> rstd({2, 6});
 
-    x.fillWithValue(0.0); // Initialize all to zero (PAD positions stay zero)
+    x.fillWithValue(0.0);
 
     // Batch 0: real tokens at positions 0-2
     x.setHostValue(0.8, 0, 0, 0);
@@ -705,10 +633,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropPadPositionsDoNotAffectRealTokens)
     }
 }
 
-// ============================================================================
-// Type compatibility: various type combinations
-// ============================================================================
-
 template <typename T1, typename T2>
 struct TypePair
 {
@@ -744,7 +668,6 @@ TYPED_TEST(CpuFpReferenceLayernormFpropTyped, FpropRunsWithoutError)
     scale.fillWithValue(safeTestTypeCast<ScaleType>(1.0));
     bias.fillWithValue(safeTestTypeCast<ScaleType>(0.0));
 
-    // Should not throw
     CpuFpReferenceLayernorm::fprop(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 1, &mean, &rstd);
 
     // All identical values -> all normalized to 0 -> y = bias = 0
@@ -760,10 +683,6 @@ TYPED_TEST(CpuFpReferenceLayernormFpropTyped, FpropRunsWithoutError)
         }
     }
 }
-
-// ============================================================================
-// Multi-dim normalization: normalize over last 2 dims
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropNormalizeLastTwoDims)
 {
@@ -808,7 +727,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropNormalizeLastTwoDims)
     // Batch 1: mean = (13+14+...+24)/12 = 222/12 = 18.5
     EXPECT_NEAR(mean.getHostValue(1), 18.5, tolerance);
 
-    // Verify output zero-mean property for each batch
     for(int b = 0; b < 2; b++)
     {
         double outSum = 0.0;
@@ -822,10 +740,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropNormalizeLastTwoDims)
         EXPECT_NEAR(outSum / 12.0, 0.0, tolerance);
     }
 }
-
-// ============================================================================
-// Corner case: "diagonal-like" pattern — one hot-per-row
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropOneHotRows)
 {
@@ -855,34 +769,24 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropOneHotRows)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // All rows have same mean = 1/3
     const double expectedMean = 1.0 / 3.0;
     for(int b = 0; b < 3; b++)
     {
         EXPECT_NEAR(mean.getHostValue(b), expectedMean, tolerance);
     }
 
-    // All rows have same rstd
     EXPECT_NEAR(rstd.getHostValue(0), rstd.getHostValue(1), tolerance);
     EXPECT_NEAR(rstd.getHostValue(1), rstd.getHostValue(2), tolerance);
 
-    // The "hot" position output should be identical across rows
-    // y[0,0] should equal y[1,1] and y[2,2]
     EXPECT_NEAR(y.getHostValue(0, 0), y.getHostValue(1, 1), tolerance);
     EXPECT_NEAR(y.getHostValue(1, 1), y.getHostValue(2, 2), tolerance);
 
-    // The "cold" position output should be identical across rows
     EXPECT_NEAR(y.getHostValue(0, 1), y.getHostValue(0, 2), tolerance);
     EXPECT_NEAR(y.getHostValue(0, 1), y.getHostValue(1, 0), tolerance);
 }
 
-// ============================================================================
-// Verify per-feature scale and bias
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, FpropPerFeatureScaleBias)
 {
-    // Verify that different scale/bias per feature are applied correctly
     // x = [[1, 2, 3, 4]]
     // scale = [1, 2, 3, 4], bias = [0, 10, 20, 30]
 
@@ -930,9 +834,7 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropPerFeatureScaleBias)
     }
 }
 
-// ============================================================================
 // Without mean/rstd outputs (optional outputs not provided)
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropWithoutMeanRstdOutputs)
 {
@@ -953,20 +855,14 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropWithoutMeanRstdOutputs)
     scale.fillWithValue(2.0);
     bias.fillWithValue(0.5);
 
-    // Call without mean/rstd pointers — should work fine
     CpuFpReferenceLayernorm::fprop(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 1);
 
-    // Verify same results as the golden test (Sample 0)
     const auto tolerance = layernorm::getTolerance<double>();
     EXPECT_NEAR(y.getHostValue(0, 0), -2.18327084, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 1), -0.39442361, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 2), 1.39442361, tolerance);
     EXPECT_NEAR(y.getHostValue(0, 3), 3.18327084, tolerance);
 }
-
-// ============================================================================
-// Error handling: invalid dimensions
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp32, FpropThrowsOnInvalidNormalizedDimCount)
 {
@@ -984,10 +880,6 @@ TEST(TestCpuFpReferenceLayernormFp32, FpropThrowsOnInvalidNormalizedDimCount)
                  std::runtime_error);
 }
 
-// ============================================================================
-// Error handling: scalar (0D) tensor
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp32, FpropThrowsOnScalarTensor)
 {
     const Tensor<float> x({});
@@ -998,10 +890,6 @@ TEST(TestCpuFpReferenceLayernormFp32, FpropThrowsOnScalarTensor)
     EXPECT_THROW(CpuFpReferenceLayernorm::fprop(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 1),
                  std::runtime_error);
 }
-
-// ============================================================================
-// Dimensionality coverage: 1D tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, Fprop1D)
 {
@@ -1042,7 +930,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop1D)
         EXPECT_NEAR(y.getHostValue(i), (xVal - 6.0) * expectedRstd, tolerance);
     }
 
-    // Output should have zero mean and unit variance
     double outSum = 0.0;
     for(int i = 0; i < 5; i++)
     {
@@ -1050,10 +937,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop1D)
     }
     EXPECT_NEAR(outSum / 5.0, 0.0, tolerance);
 }
-
-// ============================================================================
-// Dimensionality coverage: 4D tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, Fprop4DNormalizeLast1)
 {
@@ -1067,7 +950,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop4DNormalizeLast1)
     Tensor<double> mean({2, 3, 2});
     Tensor<double> rstd({2, 3, 2});
 
-    // Fill with sequential values so each group has a known pattern
     double val = 1.0;
     for(int b = 0; b < 2; b++)
     {
@@ -1091,7 +973,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop4DNormalizeLast1)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each of the 12 groups has zero-mean, unit-variance output
     for(int b = 0; b < 2; b++)
     {
         for(int c = 0; c < 3; c++)
@@ -1164,7 +1045,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop4DNormalizeLast3)
     // Batch 1: mean = (25+26+...+48)/24 = 876/24 = 36.5
     EXPECT_NEAR(mean.getHostValue(1), 36.5, tolerance);
 
-    // Verify zero-mean output per batch
     for(int b = 0; b < 2; b++)
     {
         double outSum = 0.0;
@@ -1181,10 +1061,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop4DNormalizeLast3)
         EXPECT_NEAR(outSum / 24.0, 0.0, tolerance);
     }
 }
-
-// ============================================================================
-// Full-tensor normalization (normalizedDimCount == ndim)
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, FpropFullTensorNormalization)
 {
@@ -1210,7 +1086,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropFullTensorNormalization)
 
     CpuFpReferenceLayernorm::fprop(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 2);
 
-    // Verify output has zero mean (sum to 0)
     double sum = 0.0;
     for(int i = 0; i < 2; i++)
     {
@@ -1221,7 +1096,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropFullTensorNormalization)
     }
     EXPECT_NEAR(sum / 6.0, 0.0, 1e-5);
 
-    // Verify output has unit variance
     double var = 0.0;
     for(int i = 0; i < 2; i++)
     {
@@ -1232,10 +1106,6 @@ TEST(TestCpuFpReferenceLayernormFp64, FpropFullTensorNormalization)
     }
     EXPECT_NEAR(var / 6.0, 1.0, 1e-5);
 }
-
-// ============================================================================
-// Dimensionality coverage: 5D tensor
-// ============================================================================
 
 TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2)
 {
@@ -1257,7 +1127,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each of the 12 groups has zero-mean, unit-variance output
     for(int b0 = 0; b0 < 2; b0++)
     {
         for(int b1 = 0; b1 < 2; b1++)
@@ -1291,10 +1160,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2)
     }
 }
 
-// ============================================================================
-// Scale/bias and mean/rstd padded with 1s to the input rank
-// ============================================================================
-
 TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2OnePadded)
 {
     // Shape [2, 2, 3, 4, 5], normalizedDimCount=2: normalize over last 2 dims (4*5=20)
@@ -1315,7 +1180,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2OnePadded)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each of the 12 groups has zero-mean, unit-variance output
     for(int b0 = 0; b0 < 2; b0++)
     {
         for(int b1 = 0; b1 < 2; b1++)
@@ -1369,7 +1233,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2OnePaddedBatchDims)
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each of the 12 groups has zero-mean, unit-variance output
     for(int b0 = 0; b0 < 2; b0++)
     {
         for(int b1 = 0; b1 < 2; b1++)
@@ -1423,7 +1286,6 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2OnePaddedNormalizedDi
 
     const auto tolerance = layernorm::getTolerance<double>();
 
-    // Verify each of the 12 groups has zero-mean, unit-variance output
     for(int b0 = 0; b0 < 2; b0++)
     {
         for(int b1 = 0; b1 < 2; b1++)

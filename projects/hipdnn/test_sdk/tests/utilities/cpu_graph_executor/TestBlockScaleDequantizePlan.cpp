@@ -29,12 +29,10 @@ TEST(TestBlockScaleDequantizePlan, ExecutePlan)
     const auto& node = graphWrapper.getNode(0);
     const auto& tensorMap = graphWrapper.getTensorMap();
 
-    // Create two tensor bundles with same data for plan vs direct comparison
     const unsigned int seed = getGlobalTestSeed();
     GraphTensorBundle planBundle(tensorMap);
     GraphTensorBundle directBundle(tensorMap);
 
-    // Fill x and scale with same random data
     planBundle.getTensor(1).fillTensorWithRandomValues(0.0f, 1.0f, seed);
     planBundle.getTensor(2).fillTensorWithRandomValues(0.1f, 2.0f, seed);
     directBundle.getTensor(1).fillTensorWithRandomValues(0.0f, 1.0f, seed);
@@ -50,14 +48,12 @@ TEST(TestBlockScaleDequantizePlan, ExecutePlan)
         blockSize.assign(bs->begin(), bs->end());
     }
 
-    // Execute via plan
     BlockScaleDequantizeParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
                                       *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                                       *tensorMap.at(nodeAttributes->y_tensor_uid()),
                                       blockSize,
                                       nodeAttributes->is_negative_scale());
 
-    // Direct execution for reference
     const auto directXTensor
         = createShallowTensor<float>(params.xTensor, directBundle.getTensor(1).rawHostData());
     const auto directScaleTensor
@@ -71,7 +67,6 @@ TEST(TestBlockScaleDequantizePlan, ExecutePlan)
                                                    blockSize,
                                                    nodeAttributes->is_negative_scale());
 
-    // Plan execution
     const auto variantPack = planBundle.toHostVariantPack();
     BlockScaleDequantizePlan<float, float, float, float> plan(std::move(params));
     plan.execute(variantPack);
@@ -178,7 +173,6 @@ TEST(TestBlockScaleDequantizePlanBuilder, IsApplicable)
     EXPECT_FALSE(
         badTypesPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    // MX combinations: FP8 input with E8M0 scale
     const auto mxBuilder = createValidBlockScaleDequantizeMxGraph(
         DataType::FP8_E4M3, DataType::FP8_E8M0, DataType::FLOAT);
     const GraphWrapper mxGraphWrapper(mxBuilder.GetBufferPointer(), mxBuilder.GetSize());
@@ -199,10 +193,6 @@ TEST(TestBlockScaleDequantizePlanBuilder, IsApplicable)
     EXPECT_FALSE(
         e5m2FloatBuilder.isApplicable(mxGraphWrapper.getNode(0), mxGraphWrapper.getTensorMap()));
 }
-
-// ============================================================================
-// MX plan typed tests: all narrow types with fp8_e8m0 scale
-// ============================================================================
 
 template <DataType XDT, DataType ScaleDT, DataType OutputDT>
 struct MxPlanConfig
@@ -261,7 +251,6 @@ TYPED_TEST(BlockScaleDequantizeMxPlan, ExecutePlan)
     GraphTensorBundle planBundle(tensorMap);
     GraphTensorBundle directBundle(tensorMap);
 
-    // Set x values via raw host data
     auto* planXData = static_cast<XType*>(planBundle.getTensor(1).rawHostData());
     planXData[0] = XType(1.0f);
     planXData[1] = XType(1.0f);
@@ -289,7 +278,6 @@ TYPED_TEST(BlockScaleDequantizeMxPlan, ExecutePlan)
                                       blockSize,
                                       nodeAttributes->is_negative_scale());
 
-    // Direct reference execution
     const auto directXTensor
         = createShallowTensor<XType>(params.xTensor, directBundle.getTensor(1).rawHostData());
     const auto directScaleTensor = createShallowTensor<ScaleType>(
@@ -300,7 +288,6 @@ TYPED_TEST(BlockScaleDequantizeMxPlan, ExecutePlan)
     CpuFpReferenceBlockScaleDequantize::dequantize(
         *directXTensor, *directScaleTensor, *directYTensor, blockSize, false);
 
-    // Plan execution
     const auto variantPack = planBundle.toHostVariantPack();
     BlockScaleDequantizePlan<XType, ScaleType, OutputType, float> plan(std::move(params));
     plan.execute(variantPack);
@@ -310,10 +297,6 @@ TYPED_TEST(BlockScaleDequantizeMxPlan, ExecutePlan)
     EXPECT_TRUE(
         cpuRefOutputValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
 }
-
-// ============================================================================
-// Non-float input plan typed tests: half/bfloat16 input with float scale
-// ============================================================================
 
 using NonFloatInputPlanTypes
     = ::testing::Types<MxPlanConfig<DataType::HALF, DataType::FLOAT, DataType::FLOAT>,
@@ -355,7 +338,6 @@ TYPED_TEST(BlockScaleDequantizeNonFloatInputPlan, ExecutePlan)
     GraphTensorBundle planBundle(tensorMap);
     GraphTensorBundle directBundle(tensorMap);
 
-    // Set x values
     auto* planXData = static_cast<XType*>(planBundle.getTensor(1).rawHostData());
     planXData[0] = XType(1.0f);
     planXData[1] = XType(1.0f);
@@ -368,7 +350,6 @@ TYPED_TEST(BlockScaleDequantizeNonFloatInputPlan, ExecutePlan)
     directXData[2] = XType(2.0f);
     directXData[3] = XType(2.0f);
 
-    // Set float scale values: scale[0] = 1.5, scale[1] = 2.0
     auto* planScaleData = static_cast<ScaleType*>(planBundle.getTensor(2).rawHostData());
     planScaleData[0] = ScaleType(1.5f);
     planScaleData[1] = ScaleType(2.0f);
@@ -402,10 +383,6 @@ TYPED_TEST(BlockScaleDequantizeNonFloatInputPlan, ExecutePlan)
     EXPECT_TRUE(
         cpuRefOutputValidation.allClose(directBundle.getTensor(3), planBundle.getTensor(3)));
 }
-
-// ============================================================================
-// MX IsApplicable typed tests: narrow types with fp8_e8m0 scale
-// ============================================================================
 
 template <DataType CorrectDT, DataType WrongDT>
 struct MxIsApplicableConfig

@@ -47,8 +47,6 @@ TEST_P(TestBenchmarkingOverrideVariants, ParsesAsExpected)
 
 std::string mixedCase(const std::string& spelling)
 {
-    // Alternates case per character (e.g. "enabled" -> "EnAbLeD"), a deterministic
-    // "mixed" transform distinct from all-lower and all-upper.
     std::string mixed = spelling;
     for(size_t index = 0; index < mixed.size(); ++index)
     {
@@ -102,7 +100,6 @@ std::vector<OverrideVariantCase> allAcceptedVariantCases()
             cases.push_back(std::move(variant));
         }
     }
-    // Near-misses that must resolve to nullopt, never to on.
     for(const auto& nearMiss : {std::string("2"),
                                 std::string("-1"),
                                 std::string("onn"),
@@ -200,7 +197,6 @@ std::string shortlistLimitCaseName(const ::testing::TestParamInfo<ShortlistLimit
     return name;
 }
 
-// Positive integers are limits; everything else, a zero included, means no limit.
 INSTANTIATE_TEST_SUITE_P(PositiveIntegersAndRejects,
                          TestIngestorShortlistLimitVariants,
                          ::testing::Values(ShortlistLimitCase{"1", size_t{1}},

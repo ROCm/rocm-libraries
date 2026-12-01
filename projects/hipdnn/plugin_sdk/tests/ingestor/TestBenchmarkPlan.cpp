@@ -172,12 +172,6 @@ TEST(TestIngestorBenchmarkPlan, BenchmarkingOffBuildsAPlainPlanThatLaunchesTheRa
     context.plan().execute(handle, nullptr, 0, nullptr);
 }
 
-// ---------------------------------------------------------------------------
-// BenchmarkPlan's own unit: construction, resolution, delegation. These construct
-// BenchmarkPlan directly rather than through buildPlan(), and inject a deterministic
-// timer, so selection is provable without a device.
-// ---------------------------------------------------------------------------
-
 /// A handle satisfying HasGetStream, which BenchmarkPlan's constructor static_asserts.
 /// StubHandle (used by the oracle above) has no getStream(). Defaults to the null stream,
 /// which never matters for the injected timers; the watchdog case below passes a real one,
@@ -955,10 +949,6 @@ TEST(TestIngestorBenchmarkPlan, BuffersAndWorkspaceArriveAtTheChosenSubPlanUnmod
     EXPECT_EQ(subRaw->lastNumDeviceBuffers(), 1U);
     EXPECT_EQ(subRaw->lastWorkspace(), workspace);
 }
-
-// ---------------------------------------------------------------------------
-// Ranked capture and write-back
-// ---------------------------------------------------------------------------
 
 /// Supplies deterministic times through the Timer seam so ordering, omission and the
 /// all-unusable case are decided by the code under test, not by GPU availability. The

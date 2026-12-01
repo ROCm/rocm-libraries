@@ -148,7 +148,6 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateNodeMissingValues)
 
     batchnormAttributes.set_epsilon(std::make_shared<TensorAttributes>());
 
-    // For the final test to pass with enhanced validation, set proper dimensions
     const auto xTensor = batchnormAttributes.get_x();
     xTensor->set_dim({2, 64, 32, 32}).set_stride({65536, 1024, 32, 1});
 
@@ -261,10 +260,6 @@ TEST(TestBatchnormInferenceNodeVarianceExt, GatherHipdnnTensors)
     EXPECT_EQ(allTensors.size(), 6);
 }
 
-// ============================================================================
-// Shape and Dimension Validation Tests
-// ============================================================================
-
 TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsMismatchedInputOutputShapes)
 {
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
@@ -274,7 +269,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsMismatchedInputOut
     batchnormAttributes.set_x(xTensor);
 
     const auto yTensor = std::make_shared<TensorAttributes>();
-    yTensor->set_dim({2, 64, 16, 16}); // Mismatched spatial dimensions
+    yTensor->set_dim({2, 64, 16, 16});
     batchnormAttributes.set_y(yTensor);
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
@@ -316,7 +311,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsMismatchedChannelD
     batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 128, 1, 1}); // Mismatched channel dimension
+    scaleTensor->set_dim({1, 128, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
@@ -354,7 +349,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsInvalidScaleTensor
     batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32}); // Should be [1, 64, 1, 1] for spatial mode
+    scaleTensor->set_dim({1, 64, 32, 32});
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
@@ -396,7 +391,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsInvalidBiasTensorS
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
-    biasTensor->set_dim({2, 64, 1, 1}); // Batch dimension should be 1
+    biasTensor->set_dim({2, 64, 1, 1});
     batchnormAttributes.set_bias(biasTensor);
 
     const auto meanTensor = std::make_shared<TensorAttributes>();
@@ -438,7 +433,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsInvalidMeanTensorS
     batchnormAttributes.set_bias(biasTensor);
 
     const auto meanTensor = std::make_shared<TensorAttributes>();
-    meanTensor->set_dim({1, 32, 1, 1}); // Wrong channel count
+    meanTensor->set_dim({1, 32, 1, 1});
     batchnormAttributes.set_mean(meanTensor);
 
     const auto varianceTensor = std::make_shared<TensorAttributes>();
@@ -480,7 +475,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsInvalidVarianceTen
     batchnormAttributes.set_mean(meanTensor);
 
     const auto varianceTensor = std::make_shared<TensorAttributes>();
-    varianceTensor->set_dim({1, 64, 2, 1}); // Spatial dimension should be 1
+    varianceTensor->set_dim({1, 64, 2, 1});
     batchnormAttributes.set_variance(varianceTensor);
 
     const auto epsilonTensor = std::make_shared<TensorAttributes>();
@@ -495,10 +490,6 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateRejectsInvalidVarianceTen
     EXPECT_TRUE(error.get_message().find("Variance tensor") != std::string::npos);
 }
 
-// ============================================================================
-// Spatial Dimension Validation Tests
-// ============================================================================
-
 TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAcceptsSpatialDimensionEqualsOne)
 {
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
@@ -511,7 +502,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAcceptsSpatialDimensionEq
     batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 256, 1, 1}); // Spatial mode
+    scaleTensor->set_dim({1, 256, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
@@ -543,13 +534,13 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAcceptsValidSpatialDimens
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({2, 3, 2, 2}).set_stride({12, 4, 2, 1}); // Valid: N*H*W = 2*2*2 = 8
+    xTensor->set_dim({2, 3, 2, 2}).set_stride({12, 4, 2, 1});
     batchnormAttributes.set_x(xTensor);
 
     batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 3, 1, 1}); // Spatial mode
+    scaleTensor->set_dim({1, 3, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
@@ -575,23 +566,18 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAcceptsValidSpatialDimens
     EXPECT_EQ(error.code, ErrorCode::OK);
 }
 
-// ============================================================================
-// 5D Tensor (NCDHW) Validation Tests
-// ============================================================================
-
 TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAcceptsValid5DSpatialDimensions)
 {
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({2, 64, 8, 8, 8})
-        .set_stride({32768, 512, 64, 8, 1}); // Valid: N*D*H*W = 2*8*8*8 = 1024
+    xTensor->set_dim({2, 64, 8, 8, 8}).set_stride({32768, 512, 64, 8, 1});
     batchnormAttributes.set_x(xTensor);
 
     batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 1, 1, 1}); // 5D spatial mode
+    scaleTensor->set_dim({1, 64, 1, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
@@ -622,14 +608,13 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAccepts5DSpatialDimension
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
 
     const auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({1, 64, 1, 1, 1})
-        .set_stride({64, 1, 1, 1, 1}); // Valid for inference: N*D*H*W = 1*1*1*1 = 1
+    xTensor->set_dim({1, 64, 1, 1, 1}).set_stride({64, 1, 1, 1, 1});
     batchnormAttributes.set_x(xTensor);
 
     batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 1, 1, 1}); // 5D spatial mode
+    scaleTensor->set_dim({1, 64, 1, 1, 1});
     batchnormAttributes.set_scale(scaleTensor);
 
     const auto biasTensor = std::make_shared<TensorAttributes>();
@@ -656,14 +641,10 @@ TEST(TestBatchnormInferenceNodeVarianceExt, PreValidateAccepts5DSpatialDimension
         << "Inference mode should accept N*D*H*W=1 for 5D tensors (matches PyTorch behavior)";
 }
 
-// ============================================================================
-// infer_properties_node Error Path Tests
-// ============================================================================
-
 TEST(TestBatchnormInferenceNodeVarianceExt, InferPropertiesNodeMissingX)
 {
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
-    batchnormAttributes.set_y(std::make_shared<TensorAttributes>()); // Only set y, not x
+    batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
 
     const GraphAttributes graphAttributes;
     BatchnormInferenceNodeVarianceExt node(std::move(batchnormAttributes), graphAttributes);
@@ -675,7 +656,7 @@ TEST(TestBatchnormInferenceNodeVarianceExt, InferPropertiesNodeMissingX)
 TEST(TestBatchnormInferenceNodeVarianceExt, InferPropertiesNodeMissingY)
 {
     BatchnormInferenceAttributesVarianceExt batchnormAttributes;
-    batchnormAttributes.set_x(std::make_shared<TensorAttributes>()); // Only set x, not y
+    batchnormAttributes.set_x(std::make_shared<TensorAttributes>());
 
     const GraphAttributes graphAttributes;
     BatchnormInferenceNodeVarianceExt node(std::move(batchnormAttributes), graphAttributes);

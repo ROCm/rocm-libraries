@@ -123,7 +123,6 @@ public:
     std::unordered_map<OutputNames, std::shared_ptr<TensorAttributes>> outputs;
 
     // NOLINTBEGIN(readability-identifier-naming)
-    // Boolean flags
     std::optional<bool> generate_stats;
     bool alibi_mask = false;
     bool padding_mask = false;
@@ -137,7 +136,6 @@ public:
     bool causal_mask = false;
     bool causal_mask_bottom_right = false;
 
-    // Scalar attributes
     std::optional<float> dropout_probability;
     std::optional<float> attn_scale_value;
     /// Left diagonal-band bound: each query row keeps this many keys, including the diagonal;
@@ -147,7 +145,6 @@ public:
     std::optional<int64_t> right_bound;
     std::optional<int32_t> max_seq_len_kv;
 
-    // Enum attributes
     DiagonalAlignment diagonal_alignment = DiagonalAlignment::TOP_LEFT;
     DataType mma_core_mode = DataType::NOT_SET;
     AttentionImplementation implementation = AttentionImplementation::AUTO;
@@ -156,8 +153,6 @@ public:
     // recorded here and warned-and-ignored by Graph::sdpa.
     bool unfuse_fma_hint = false;
     // NOLINTEND(readability-identifier-naming)
-
-    // -- Input tensor getters --
 
     // NOLINTNEXTLINE(readability-identifier-naming)
     std::shared_ptr<TensorAttributes> get_q() const
@@ -279,8 +274,6 @@ public:
         return getInput(InputNames::Scale_O);
     }
 
-    // -- Output tensor getters --
-
     // NOLINTNEXTLINE(readability-identifier-naming)
     std::shared_ptr<TensorAttributes> get_o() const
     {
@@ -316,8 +309,6 @@ public:
     {
         return getOutput(OutputNames::Amax_O);
     }
-
-    // -- Input tensor setters --
 
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaAttributes& set_q(const std::shared_ptr<TensorAttributes>& value)
@@ -568,8 +559,6 @@ public:
         return setInput(InputNames::Scale_O, std::move(value));
     }
 
-    // -- Output tensor setters --
-
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaAttributes& set_o(const std::shared_ptr<TensorAttributes>& value)
     {
@@ -640,8 +629,6 @@ public:
     {
         return setOutput(OutputNames::Amax_O, std::move(value));
     }
-
-    // -- Scalar/flag setters --
 
     // NOLINTNEXTLINE(readability-identifier-naming)
     SdpaAttributes& set_generate_stats(bool value)

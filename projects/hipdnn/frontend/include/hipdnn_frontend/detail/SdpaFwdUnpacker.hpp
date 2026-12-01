@@ -13,39 +13,31 @@
 namespace hipdnn_frontend::detail
 {
 
-// Unpacks a finalized HIPDNN_BACKEND_OPERATION_SDPA_FWD_DESCRIPTOR into
-// frontend SdpaAttributes. Required tensors are registered in tensorMap; optional
-// tensors and scalars are set only when present in the descriptor.
 [[nodiscard]] inline Error unpackSdpaFwdOperation(
     hipdnnBackendDescriptor_t opDesc,
     std::unordered_map<int64_t, std::shared_ptr<graph::TensorAttributes>>& tensorMap,
     graph::SdpaAttributes& attributes)
 {
-    // Unpack q tensor
     std::shared_ptr<graph::TensorAttributes> qTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_FWD_QDESC, tensorMap, qTensor, "sdpa Q_EXT tensor"));
     attributes.set_q(qTensor);
 
-    // Unpack k tensor
     std::shared_ptr<graph::TensorAttributes> kTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_FWD_KDESC, tensorMap, kTensor, "sdpa K_EXT tensor"));
     attributes.set_k(kTensor);
 
-    // Unpack v tensor
     std::shared_ptr<graph::TensorAttributes> vTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_FWD_VDESC, tensorMap, vTensor, "sdpa V_EXT tensor"));
     attributes.set_v(vTensor);
 
-    // Unpack o tensor
     std::shared_ptr<graph::TensorAttributes> oTensor;
     HIPDNN_CHECK_ERROR(unpackAndRegisterTensor(
         opDesc, HIPDNN_ATTR_OPERATION_SDPA_FWD_ODESC, tensorMap, oTensor, "sdpa O_EXT tensor"));
     attributes.set_o(oTensor);
 
-    // Unpack bias tensor
     std::shared_ptr<graph::TensorAttributes> biasTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_ATTN_MASK_EXT,
@@ -57,7 +49,6 @@ namespace hipdnn_frontend::detail
         attributes.set_bias(biasTensor);
     }
 
-    // Unpack attn_scale tensor
     std::shared_ptr<graph::TensorAttributes> attnScaleTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SCALEDESC,
@@ -69,7 +60,6 @@ namespace hipdnn_frontend::detail
         attributes.set_attn_scale(attnScaleTensor);
     }
 
-    // Unpack seq_len_q tensor
     std::shared_ptr<graph::TensorAttributes> seqLenQTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_QDESC,
@@ -81,7 +71,6 @@ namespace hipdnn_frontend::detail
         attributes.set_seq_len_q(seqLenQTensor);
     }
 
-    // Unpack seq_len_kv tensor
     std::shared_ptr<graph::TensorAttributes> seqLenKvTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SEQ_LEN_KVDESC,
@@ -93,7 +82,6 @@ namespace hipdnn_frontend::detail
         attributes.set_seq_len_kv(seqLenKvTensor);
     }
 
-    // Unpack cu_seq_len_q tensor
     std::shared_ptr<graph::TensorAttributes> cuSeqLenQTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_QDESC,
@@ -105,7 +93,6 @@ namespace hipdnn_frontend::detail
         attributes.set_cu_seq_len_q(cuSeqLenQTensor);
     }
 
-    // Unpack cu_seq_len_kv tensor
     std::shared_ptr<graph::TensorAttributes> cuSeqLenKvTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_CU_SEQ_LEN_KVDESC,
@@ -117,7 +104,6 @@ namespace hipdnn_frontend::detail
         attributes.set_cu_seq_len_kv(cuSeqLenKvTensor);
     }
 
-    // Unpack seed tensor
     std::shared_ptr<graph::TensorAttributes> seedTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SEED_EXT,
@@ -129,7 +115,6 @@ namespace hipdnn_frontend::detail
         attributes.set_seed(seedTensor);
     }
 
-    // Unpack offset tensor
     std::shared_ptr<graph::TensorAttributes> offsetTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_OFFSET_EXT,
@@ -141,7 +126,6 @@ namespace hipdnn_frontend::detail
         attributes.set_offset(offsetTensor);
     }
 
-    // Unpack dropout_mask tensor
     std::shared_ptr<graph::TensorAttributes> dropoutMaskTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_DROPOUT_MASK_EXT,
@@ -153,7 +137,6 @@ namespace hipdnn_frontend::detail
         attributes.set_dropout_mask(dropoutMaskTensor);
     }
 
-    // Unpack dropout_scale tensor
     std::shared_ptr<graph::TensorAttributes> dropoutScaleTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_DROPOUT_SCALE_EXT,
@@ -165,7 +148,6 @@ namespace hipdnn_frontend::detail
         attributes.set_dropout_scale(dropoutScaleTensor);
     }
 
-    // Unpack page_table_k tensor
     std::shared_ptr<graph::TensorAttributes> pageTableKTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_KDESC,
@@ -177,7 +159,6 @@ namespace hipdnn_frontend::detail
         attributes.set_paged_attention_k_table(pageTableKTensor);
     }
 
-    // Unpack page_table_v tensor
     std::shared_ptr<graph::TensorAttributes> pageTableVTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_PAGE_TABLE_VDESC,
@@ -189,7 +170,6 @@ namespace hipdnn_frontend::detail
         attributes.set_paged_attention_v_table(pageTableVTensor);
     }
 
-    // Unpack block_mask tensor
     std::shared_ptr<graph::TensorAttributes> blockMaskTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_BLOCK_MASK_DESC,
@@ -201,7 +181,6 @@ namespace hipdnn_frontend::detail
         attributes.set_block_mask(blockMaskTensor);
     }
 
-    // Unpack sink_token tensor
     std::shared_ptr<graph::TensorAttributes> sinkTokenTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SINK_TOKEN_EXT,
@@ -213,7 +192,6 @@ namespace hipdnn_frontend::detail
         attributes.set_sink_token(sinkTokenTensor);
     }
 
-    // Unpack descale_q tensor
     std::shared_ptr<graph::TensorAttributes> descaleQTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_Q_EXT,
@@ -225,7 +203,6 @@ namespace hipdnn_frontend::detail
         attributes.set_descale_q(descaleQTensor);
     }
 
-    // Unpack descale_k tensor
     std::shared_ptr<graph::TensorAttributes> descaleKTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_K_EXT,
@@ -237,7 +214,6 @@ namespace hipdnn_frontend::detail
         attributes.set_descale_k(descaleKTensor);
     }
 
-    // Unpack descale_v tensor
     std::shared_ptr<graph::TensorAttributes> descaleVTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_V_EXT,
@@ -249,7 +225,6 @@ namespace hipdnn_frontend::detail
         attributes.set_descale_v(descaleVTensor);
     }
 
-    // Unpack descale_s tensor
     std::shared_ptr<graph::TensorAttributes> descaleSTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_DESCALE_S_EXT,
@@ -261,7 +236,6 @@ namespace hipdnn_frontend::detail
         attributes.set_descale_s(descaleSTensor);
     }
 
-    // Unpack scale_s tensor
     std::shared_ptr<graph::TensorAttributes> scaleSTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SCALE_S_EXT,
@@ -273,7 +247,6 @@ namespace hipdnn_frontend::detail
         attributes.set_scale_s(scaleSTensor);
     }
 
-    // Unpack scale_o tensor
     std::shared_ptr<graph::TensorAttributes> scaleOTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SCALE_O_EXT,
@@ -285,7 +258,6 @@ namespace hipdnn_frontend::detail
         attributes.set_scale_o(scaleOTensor);
     }
 
-    // Unpack stats tensor
     std::shared_ptr<graph::TensorAttributes> statsTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_STATSDESC,
@@ -297,7 +269,6 @@ namespace hipdnn_frontend::detail
         attributes.set_stats(statsTensor);
     }
 
-    // Unpack max_output tensor
     std::shared_ptr<graph::TensorAttributes> maxOutputTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_MAX_EXT,
@@ -309,7 +280,6 @@ namespace hipdnn_frontend::detail
         attributes.set_logit_max(maxOutputTensor);
     }
 
-    // Unpack sum_exp tensor
     std::shared_ptr<graph::TensorAttributes> sumExpTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_SUM_EXP_EXT,
@@ -321,7 +291,6 @@ namespace hipdnn_frontend::detail
         attributes.set_score_sum_exp(sumExpTensor);
     }
 
-    // Unpack rng_dump tensor
     std::shared_ptr<graph::TensorAttributes> rngDumpTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_RNG_DUMP_EXT,
@@ -333,7 +302,6 @@ namespace hipdnn_frontend::detail
         attributes.set_rng_dump(rngDumpTensor);
     }
 
-    // Unpack amax_s tensor
     std::shared_ptr<graph::TensorAttributes> amaxSTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_AMAX_S_EXT,
@@ -345,7 +313,6 @@ namespace hipdnn_frontend::detail
         attributes.set_amax_s(amaxSTensor);
     }
 
-    // Unpack amax_o tensor
     std::shared_ptr<graph::TensorAttributes> amaxOTensor;
     HIPDNN_CHECK_ERROR(unpackOptionalTensor(opDesc,
                                             HIPDNN_ATTR_OPERATION_SDPA_FWD_AMAX_O_EXT,
@@ -371,7 +338,6 @@ namespace hipdnn_frontend::detail
         attributes.mma_core_mode = mmaCoreMode;
     }
 
-    // Unpack generate_stats (optional)
     {
         std::optional<bool> opt;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -382,7 +348,6 @@ namespace hipdnn_frontend::detail
         attributes.generate_stats = opt;
     }
 
-    // Unpack alibi_mask (optional)
     {
         std::optional<bool> opt;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -393,7 +358,6 @@ namespace hipdnn_frontend::detail
         attributes.alibi_mask = opt.value_or(false);
     }
 
-    // Unpack padding_mask (optional)
     {
         std::optional<bool> opt;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -404,7 +368,6 @@ namespace hipdnn_frontend::detail
         attributes.padding_mask = opt.value_or(false);
     }
 
-    // Unpack causal_mask (optional)
     {
         std::optional<bool> opt;
         HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
@@ -415,7 +378,6 @@ namespace hipdnn_frontend::detail
         attributes.causal_mask = opt.value_or(false);
     }
 
-    // Unpack causal_mask_bottom_right (optional)
     {
         std::optional<bool> opt;
         HIPDNN_CHECK_ERROR(
@@ -427,42 +389,36 @@ namespace hipdnn_frontend::detail
         attributes.causal_mask_bottom_right = opt.value_or(false);
     }
 
-    // Unpack dropout_probability (optional)
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_FWD_DROPOUT_PROBABILITY_EXT,
                                                        HIPDNN_TYPE_FLOAT,
                                                        attributes.dropout_probability,
                                                        "sdpa dropout_probability"));
 
-    // Unpack attn_scale_value (optional)
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_FWD_ATTN_SCALE_VALUE_EXT,
                                                        HIPDNN_TYPE_FLOAT,
                                                        attributes.attn_scale_value,
                                                        "sdpa attn_scale_value"));
 
-    // Unpack left_bound (optional)
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_FWD_LEFT_BOUND_EXT,
                                                        HIPDNN_TYPE_INT64,
                                                        attributes.left_bound,
                                                        "sdpa left_bound"));
 
-    // Unpack right_bound (optional)
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_FWD_RIGHT_BOUND_EXT,
                                                        HIPDNN_TYPE_INT64,
                                                        attributes.right_bound,
                                                        "sdpa right_bound"));
 
-    // Unpack max_seq_len_kv (optional)
     HIPDNN_CHECK_ERROR(getDescriptorAttrOptionalScalar(opDesc,
                                                        HIPDNN_ATTR_SDPA_FWD_MAX_SEQ_LEN_KV_EXT,
                                                        HIPDNN_TYPE_INT32,
                                                        attributes.max_seq_len_kv,
                                                        "sdpa max_seq_len_kv"));
 
-    // Unpack diagonal_alignment
     hipdnnDiagonalAlignment_t diagonalAlignment{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_SDPA_FWD_DIAGONAL_ALIGNMENT_EXT,
@@ -477,7 +433,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_diagonal_alignment(diagonalAlignmentResult);
 
-    // Unpack implementation
     hipdnnAttentionImplementation_t implementation{};
     HIPDNN_CHECK_ERROR(getDescriptorAttrScalar(opDesc,
                                                HIPDNN_ATTR_SDPA_FWD_IMPLEMENTATION_EXT,
@@ -492,7 +447,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_implementation(implementationResult);
 
-    // Unpack compute data type
     auto [dt, dtErr]
         = unpackGraphDataType(opDesc, HIPDNN_ATTR_SDPA_FWD_COMP_TYPE_EXT, "sdpa compute data type");
     if(dtErr.is_bad())
@@ -501,7 +455,6 @@ namespace hipdnn_frontend::detail
     }
     attributes.set_compute_data_type(dt);
 
-    // Unpack operation name
     std::string opName;
     HIPDNN_CHECK_ERROR(
         getDescriptorAttrString(opDesc, HIPDNN_ATTR_OPERATION_NAME_EXT, opName, "operation name"));

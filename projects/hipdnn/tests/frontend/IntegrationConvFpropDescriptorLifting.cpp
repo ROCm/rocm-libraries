@@ -41,17 +41,14 @@ TEST_F(IntegrationConvFpropDescriptorLifting, BasicConvFpropRoundTrip)
     const auto liftedGraph = liftGraph(*originalGraph, _handle);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify tensors by UID
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u)
         << "Expected 3 tensors (X, W, Y) in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify X tensor
     ASSERT_NE(tensorMap.count(K_FPROP_TENSOR_X_UID), 0u);
     const auto liftedX = tensorMap[K_FPROP_TENSOR_X_UID];
     EXPECT_EQ(liftedX->get_uid(), K_FPROP_TENSOR_X_UID);
@@ -60,7 +57,6 @@ TEST_F(IntegrationConvFpropDescriptorLifting, BasicConvFpropRoundTrip)
     EXPECT_EQ(liftedX->get_stride(), toVec(K_FPROP_TENSOR_X_STRIDES));
     EXPECT_EQ(liftedX->get_data_type(), DataType::FLOAT);
 
-    // Verify W tensor
     ASSERT_NE(tensorMap.count(K_FPROP_TENSOR_W_UID), 0u);
     const auto liftedW = tensorMap[K_FPROP_TENSOR_W_UID];
     EXPECT_EQ(liftedW->get_uid(), K_FPROP_TENSOR_W_UID);
@@ -69,7 +65,6 @@ TEST_F(IntegrationConvFpropDescriptorLifting, BasicConvFpropRoundTrip)
     EXPECT_EQ(liftedW->get_stride(), toVec(K_FPROP_TENSOR_W_STRIDES));
     EXPECT_EQ(liftedW->get_data_type(), DataType::FLOAT);
 
-    // Verify Y tensor
     ASSERT_NE(tensorMap.count(K_FPROP_TENSOR_Y_UID), 0u);
     const auto liftedY = tensorMap[K_FPROP_TENSOR_Y_UID];
     EXPECT_EQ(liftedY->get_uid(), K_FPROP_TENSOR_Y_UID);
@@ -78,7 +73,6 @@ TEST_F(IntegrationConvFpropDescriptorLifting, BasicConvFpropRoundTrip)
     EXPECT_EQ(liftedY->get_stride(), toVec(K_FPROP_TENSOR_Y_STRIDES));
     EXPECT_EQ(liftedY->get_data_type(), DataType::FLOAT);
 
-    // Verify 1 sub-node of the correct type
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u)
         << "Expected 1 operation node in lifted graph"; // NOLINT(readability-implicit-bool-conversion)
@@ -87,7 +81,6 @@ TEST_F(IntegrationConvFpropDescriptorLifting, BasicConvFpropRoundTrip)
     ASSERT_NE(convNode, nullptr)
         << "Expected a ConvolutionFpropNode"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify convolution parameters
     EXPECT_EQ(convNode->attributes.get_pre_padding(), toVec(K_FPROP_CONV_PADDING));
     EXPECT_EQ(convNode->attributes.get_post_padding(), toVec(K_FPROP_CONV_PADDING));
     EXPECT_EQ(convNode->attributes.get_stride(), toVec(K_FPROP_CONV_STRIDE));
@@ -144,7 +137,6 @@ TEST_F(IntegrationConvFpropDescriptorLifting, ConvFpropAsymmetricPaddingPreserve
     EXPECT_EQ(convNode->attributes.get_stride(), toVec(K_FPROP_CONV_STRIDE));
     EXPECT_EQ(convNode->attributes.get_dilation(), toVec(K_FPROP_CONV_DILATION));
 
-    // Verify Y tensor dims were inferred correctly with asymmetric padding
     // X={1,3,32,32}, W={64,3,3,3}, stride={1,1}, pre_pad={2,0}, post_pad={0,3}
     // H_out = (32 + 2 + 0 - 3) / 1 + 1 = 32
     // W_out = (32 + 0 + 3 - 3) / 1 + 1 = 33
@@ -171,17 +163,14 @@ TEST_F(IntegrationConvFpropDescriptorLifting, ConvFpropTensorSharingPreserved)
     auto* convNode = dynamic_cast<ConvolutionFpropNode*>(subNodes[0].get());
     ASSERT_NE(convNode, nullptr);
 
-    // Verify UIDs match
     EXPECT_EQ(convNode->attributes.get_x()->get_uid(), K_FPROP_TENSOR_X_UID);
     EXPECT_EQ(convNode->attributes.get_w()->get_uid(), K_FPROP_TENSOR_W_UID);
     EXPECT_EQ(convNode->attributes.get_y()->get_uid(), K_FPROP_TENSOR_Y_UID);
 
-    // Verify tensor names
     EXPECT_EQ(convNode->attributes.get_x()->get_name(), "X");
     EXPECT_EQ(convNode->attributes.get_w()->get_name(), "W");
     EXPECT_EQ(convNode->attributes.get_y()->get_name(), "Y");
 
-    // Verify pointer equality: tensor map and node attributes share the same objects
     EXPECT_EQ(tensorMap[K_FPROP_TENSOR_X_UID].get(), convNode->attributes.get_x().get());
     EXPECT_EQ(tensorMap[K_FPROP_TENSOR_W_UID].get(), convNode->attributes.get_w().get());
     EXPECT_EQ(tensorMap[K_FPROP_TENSOR_Y_UID].get(), convNode->attributes.get_y().get());
@@ -240,14 +229,12 @@ TEST_F(IntegrationConvFpropDescriptorLifting, ConvFpropAutoAssignedUidsPreserved
     EXPECT_EQ(std::adjacent_find(uids.begin(), uids.end()), uids.end())
         << "All auto-assigned UIDs must be distinct"; // NOLINT(readability-implicit-bool-conversion)
 
-    // Verify the node references tensors with auto-assigned UIDs
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* convNode = dynamic_cast<ConvolutionFpropNode*>(subNodes[0].get());
     ASSERT_NE(convNode, nullptr);
 
-    // Verify tensor dims survived the round trip
     const auto xUid = convNode->attributes.get_x()->get_uid();
     const auto wUid = convNode->attributes.get_w()->get_uid();
     const auto yUid = convNode->attributes.get_y()->get_uid();
@@ -270,19 +257,16 @@ TEST_F(IntegrationConvFpropDescriptorLifting, ConvFpropLiftWithoutFinalization)
     const auto liftedGraph = liftGraphWithoutFinalization(*originalGraph);
     ASSERT_NE(liftedGraph, nullptr);
 
-    // Verify graph-level data types
     EXPECT_EQ(liftedGraph->get_compute_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_intermediate_data_type(), DataType::FLOAT);
     EXPECT_EQ(liftedGraph->get_io_data_type(), DataType::FLOAT);
 
-    // Verify the lifted graph has 1 operation node
     auto& subNodes = liftedGraph->getSubNodes();
     ASSERT_EQ(subNodes.size(), 1u);
 
     auto* convNode = dynamic_cast<ConvolutionFpropNode*>(subNodes[0].get());
     ASSERT_NE(convNode, nullptr);
 
-    // Verify convolution parameters
     EXPECT_EQ(convNode->attributes.get_pre_padding(), toVec(K_FPROP_CONV_PADDING));
     EXPECT_EQ(convNode->attributes.get_post_padding(), toVec(K_FPROP_CONV_PADDING));
     EXPECT_EQ(convNode->attributes.get_stride(), toVec(K_FPROP_CONV_STRIDE));
@@ -290,7 +274,6 @@ TEST_F(IntegrationConvFpropDescriptorLifting, ConvFpropLiftWithoutFinalization)
     EXPECT_EQ(convNode->attributes.get_convolution_mode(), ConvolutionMode::CROSS_CORRELATION);
     EXPECT_EQ(convNode->attributes.get_name(), "conv_fprop_op");
 
-    // Verify tensor dims and strides
     auto tensorMap = liftedGraph->getTensorsByUid();
     ASSERT_EQ(tensorMap.size(), 3u);
 

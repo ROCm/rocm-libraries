@@ -33,7 +33,6 @@ namespace
 
 using namespace hipdnn_tests::constants;
 
-// Helper: create a finalized ConvolutionBwdOperationDescriptor from tensor descriptors
 inline std::unique_ptr<HipdnnBackendDescriptor>
     createFinalizedConvolutionBwdOp(HipdnnBackendDescriptor* dyDesc,
                                     HipdnnBackendDescriptor* wDesc,
@@ -144,7 +143,6 @@ TEST_F(TestGraphDescriptorConvolutionBwd, BuildFromSingleOperation)
                                        static_cast<const void*>(ops.data())));
     ASSERT_NO_THROW(desc->finalize());
 
-    // Verify the built graph
     const auto serialized = desc->getSerializedGraph();
     ASSERT_NE(serialized.ptr, nullptr);
     ASSERT_GT(serialized.size, 0UL);
@@ -157,13 +155,11 @@ TEST_F(TestGraphDescriptorConvolutionBwd, BuildFromSingleOperation)
     ASSERT_EQ(graphT->nodes.size(), 1);
     ASSERT_EQ(graphT->tensors.size(), 3);
 
-    // Verify the node has correct attributes type
     ASSERT_EQ(graphT->nodes[0]->attributes.type, NodeAttributes::ConvolutionBwdAttributes);
 
     auto* attrs = graphT->nodes[0]->attributes.AsConvolutionBwdAttributes();
     ASSERT_NE(attrs, nullptr);
 
-    // Verify tensor UID references
     EXPECT_EQ(attrs->dy_tensor_uid, K_DGRAD_TENSOR_DY_UID);
     EXPECT_EQ(attrs->w_tensor_uid, K_DGRAD_TENSOR_W_UID);
     EXPECT_EQ(attrs->dx_tensor_uid, K_DGRAD_TENSOR_DX_UID);
@@ -255,18 +251,15 @@ TEST_F(TestGraphDescriptorConvolutionBwd, OperationNameRoundTripThroughLifting)
                        static_cast<const void*>(ops.data()));
     desc->finalize();
 
-    // Serialize
     const auto serialized = desc->getSerializedGraph();
     const auto graphT = UnPackGraph(serialized.ptr);
 
     ASSERT_EQ(graphT->nodes.size(), 1);
 
-    // Lift: rebuild the descriptor from the FlatBuffer node
     const auto tensorMap = NodeFactory::buildTensorMap(graphT->tensors);
     const auto rebuiltOp = NodeFactory::createOperationFromNode(*graphT->nodes[0], tensorMap);
     ASSERT_NE(rebuiltOp, nullptr);
 
-    // Rebuild node to get name
     auto* graphOp = rebuiltOp->asGraphOperation();
     ASSERT_NE(graphOp, nullptr);
     const auto rebuiltNode = graphOp->buildNode();

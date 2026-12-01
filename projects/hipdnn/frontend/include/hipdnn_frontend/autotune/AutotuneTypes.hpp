@@ -209,14 +209,12 @@ inline const char* primingFailurePolicyToString(PrimingFailurePolicy policy)
  */
 struct AutotuneResult
 {
-    // --- Identity ---
     int64_t engineId = -1; ///< Engine that was benchmarked
     std::string engineName; ///< Human-readable engine name
 
     /// Informational, records knobs explicitly set on the engine.
     std::vector<KnobSetting> knobSettings;
 
-    // --- Timing ---
     float minTimeMs = 0.0f; ///< Fastest single iteration (used for default ranking)
     float avgTimeMs = 0.0f; ///< Mean across all iterations
     float stddevMs = 0.0f; ///< Standard deviation of timing measurements
@@ -244,7 +242,6 @@ struct AutotuneResult
     /// its measured timings like any other.
     bool converged = false;
 
-    // --- Status ---
     int rank = -1; ///< 0-based ranking (0 = fastest); -1 for failed engines
     bool succeeded = false; ///< Whether this engine succeeded benchmarking
 

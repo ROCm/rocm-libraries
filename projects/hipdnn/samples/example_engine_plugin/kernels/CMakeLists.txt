@@ -11,7 +11,6 @@ set(KERNEL_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/common/IndexType.hpp
 )
 
-# All generated output files produced by the embedding script
 set(KERNEL_GENERATED_FILES
     ${CMAKE_CURRENT_BINARY_DIR}/kernel_sources.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/kernel_sources.hpp
@@ -52,7 +51,6 @@ add_custom_target(example_provider_kernel_embed
     COMMENT "Updating embedded kernel sources"
 )
 
-# Export generated sources for src/ to compile
 set(KERNEL_GENERATED_SOURCES
     ${CMAKE_CURRENT_BINARY_DIR}/kernel_sources.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/kernel_includes.cpp

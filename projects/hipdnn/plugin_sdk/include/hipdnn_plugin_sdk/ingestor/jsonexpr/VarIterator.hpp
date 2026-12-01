@@ -18,7 +18,6 @@
 
 namespace hipdnn_plugin_sdk::ingestor::jsonexpr::detail
 {
-// ---- variable iteration ---------------------------------------------------
 // Walks the compiled node tree in pre-order, yielding a reference to each
 // VarNode::path as it is reached. Nothing is copied and no set is built, so an
 // iterator holds only the pending-node stack.
@@ -31,7 +30,7 @@ public:
     using difference_type = std::ptrdiff_t;
     using iterator_category = std::input_iterator_tag;
 
-    VarIterator() = default; // end
+    VarIterator() = default;
     explicit VarIterator(const Node* root)
     {
         if(root != nullptr)

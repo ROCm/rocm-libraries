@@ -191,7 +191,6 @@ protected:
 
         const auto graph = createSimplePointwiseGraph("EngineFilteringTest", dims);
 
-        // Set preferred engine ID if specified
         if(testCase.preferredEngineId.has_value())
         {
             graph->set_preferred_engine_id_ext(testCase.preferredEngineId);

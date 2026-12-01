@@ -21,7 +21,6 @@ namespace
 
 using UidMap = std::unordered_map<int64_t, int64_t>;
 
-// Uids 1-9 are the node's tensors, 20 the ragged_offset aux, 30 / 31 seq_len_q / seq_len_kv.
 constexpr int64_t OFFSET_UID = 20;
 constexpr int64_t SEQ_LEN_Q_UID = 30;
 constexpr int64_t SEQ_LEN_KV_UID = 31;
@@ -40,7 +39,6 @@ std::unique_ptr<TensorAttributesT> makeTensor(int64_t uid, bool ragged)
     return tensor;
 }
 
-// A one-node graph. Every tensor in `raggedUids` is ragged, every one in `denseUids` is not.
 flatbuffers::DetachedBuffer makeGraph(NodeAttributesUnion attributes,
                                       const std::vector<int64_t>& raggedUids,
                                       const std::vector<int64_t>& denseUids = {})
@@ -72,7 +70,6 @@ UidMap lengthUids(const flatbuffers::DetachedBuffer& buffer)
     return raggedLengthUids(*GetGraph(buffer.data()));
 }
 
-// Forward: Q=1, K=2, V=3, O=4, Stats=5, Max=6, Sum_exp=7.
 SdpaAttributesT forwardNode(bool seqLenQ = true, bool seqLenKv = true)
 {
     SdpaAttributesT attrs;
@@ -101,7 +98,6 @@ NodeAttributesUnion asUnion(SdpaAttributesT attrs)
     return u;
 }
 
-// Backward: Q=1, K=2, V=3, O=4, dO=5, Stats=6, dQ=7, dK=8, dV=9.
 NodeAttributesUnion backwardNode()
 {
     SdpaBackwardAttributesT attrs;
@@ -123,7 +119,6 @@ NodeAttributesUnion backwardNode()
 
 } // namespace
 
-// Q, O, Stats, Max and Sum_exp take seq_len_q; K and V take seq_len_kv.
 TEST(TestRaggedLengthUids, ForwardRolesIncludeMaxAndSumExp)
 {
     const auto graph = makeGraph(asUnion(forwardNode()), {1, 2, 3, 4, 5, 6, 7});
@@ -137,7 +132,6 @@ TEST(TestRaggedLengthUids, ForwardRolesIncludeMaxAndSumExp)
                       {3, SEQ_LEN_KV_UID}}));
 }
 
-// Q, O, dO, dQ and Stats take seq_len_q; K, V, dK and dV take seq_len_kv.
 TEST(TestRaggedLengthUids, BackwardRoles)
 {
     const auto graph = makeGraph(backwardNode(), {1, 2, 3, 4, 5, 6, 7, 8, 9});
@@ -153,7 +147,6 @@ TEST(TestRaggedLengthUids, BackwardRoles)
                       {9, SEQ_LEN_KV_UID}}));
 }
 
-// A role has an entry only when its node names that seq_len.
 TEST(TestRaggedLengthUids, NoEntryWithoutTheNodesSeqLen)
 {
     const auto qOnly = makeGraph(asUnion(forwardNode(true, false)), {1, 2, 3, 4, 5, 6, 7});
@@ -171,7 +164,6 @@ TEST(TestRaggedLengthUids, NoEntryWithoutTheNodesSeqLen)
         lengthUids(makeGraph(asUnion(forwardNode(false, false)), {1, 2, 3, 4, 5, 6, 7})).empty());
 }
 
-// Only ragged tensors are mapped; the ragged_offset and seq_len tensors themselves never are.
 TEST(TestRaggedLengthUids, NonRaggedTensorsHaveNoEntry)
 {
     const auto graph = makeGraph(asUnion(forwardNode()), {1, 4}, {2, 3, 5, 6, 7});
@@ -189,7 +181,6 @@ TEST(TestRaggedLengthUids, GraphWithoutSdpaNodeIsEmpty)
     EXPECT_TRUE(raggedLengthUids(*GetGraph(builder.GetBufferPointer())).empty());
 }
 
-// Q and K are one tensor; seq_len_q and seq_len_kv are different tensors.
 TEST(TestRaggedLengthUids, ThrowsWhenOneTensorTakesTwoSeqLens)
 {
     auto attrs = forwardNode();
@@ -198,7 +189,6 @@ TEST(TestRaggedLengthUids, ThrowsWhenOneTensorTakesTwoSeqLens)
     EXPECT_THROW(lengthUids(graph), std::invalid_argument);
 }
 
-// Q and K are one tensor and both roles name the same seq_len tensor.
 TEST(TestRaggedLengthUids, OneTensorInBothRolesWithOneSeqLen)
 {
     auto attrs = forwardNode();
@@ -209,7 +199,6 @@ TEST(TestRaggedLengthUids, OneTensorInBothRolesWithOneSeqLen)
               (UidMap{{1, SEQ_LEN_Q_UID}, {3, SEQ_LEN_Q_UID}, {4, SEQ_LEN_Q_UID}}));
 }
 
-// Two forward nodes share K; the second node's seq_len_kv is a different tensor.
 TEST(TestRaggedLengthUids, ThrowsWhenNodesBindSharedTensorToDifferentSeqLens)
 {
     constexpr int64_t OTHER_SEQ_LEN_KV_UID = 32;
