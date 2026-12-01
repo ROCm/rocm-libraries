@@ -356,34 +356,21 @@ def test_gate_warning_options_are_not_selection_filters(warning_arg, tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_required_compiler_gate_cannot_inherit_optional_policy(monkeypatch):
-    monkeypatch.setenv("ROCKE_COUNTED_ISA_OPTIONAL", "1")
+def test_compiler_gate_environment_drops_inherited_gate_settings(monkeypatch):
     monkeypatch.setenv("ROCKE_BWD_ISA_ARCH", "gfx942")
     monkeypatch.setenv("ROCKE_BWD_NO_COMGR_PIN", "1")
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k manifest")
     monkeypatch.setenv("ROCKE_EXPLICIT_GATE_PREFLIGHT", "1")
     monkeypatch.setenv("ROCKE_TEST_SHARD", "0/2")
-    required = _gate_environment("counted-compiler", require_compiler=True)
-    optional = _gate_environment("counted-compiler", require_compiler=False)
-    partial = _gate_environment(
-        "counted-compiler", require_compiler=True, gate_arch="gfx950"
-    )
-    assert "ROCKE_COUNTED_ISA_OPTIONAL" not in required
-    assert optional["ROCKE_COUNTED_ISA_OPTIONAL"] == "1"
-    assert "ROCKE_BWD_NO_COMGR_PIN" not in required
-    assert "ROCKE_BWD_NO_COMGR_PIN" not in optional
-    assert "ROCKE_BWD_ISA_ARCH" not in required
-    assert "ROCKE_BWD_ISA_ARCH" not in optional
-    assert "PYTEST_ADDOPTS" not in required
-    assert "PYTEST_ADDOPTS" not in optional
-    assert "PYTEST_PLUGINS" not in required
-    assert "PYTEST_PLUGINS" not in optional
-    assert required["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
-    assert optional["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
-    assert "ROCKE_EXPLICIT_GATE_PREFLIGHT" not in required
-    assert "ROCKE_EXPLICIT_GATE_PREFLIGHT" not in optional
-    assert "ROCKE_TEST_SHARD" not in required
-    assert "ROCKE_TEST_SHARD" not in optional
+    whole = _gate_environment("counted-compiler")
+    partial = _gate_environment("counted-compiler", gate_arch="gfx950")
+    assert "ROCKE_BWD_NO_COMGR_PIN" not in whole
+    assert "ROCKE_BWD_ISA_ARCH" not in whole
+    assert "PYTEST_ADDOPTS" not in whole
+    assert "PYTEST_PLUGINS" not in whole
+    assert whole["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+    assert "ROCKE_EXPLICIT_GATE_PREFLIGHT" not in whole
+    assert "ROCKE_TEST_SHARD" not in whole
     assert partial["ROCKE_TEST_SHARD"] == "0/2"
     assert partial["ROCKE_BWD_ISA_ARCH"] == "gfx950"
 
@@ -473,10 +460,10 @@ def test_the_reference_toolchain_gap_names_the_pinned_part(
 
 
 @pytest.mark.worker_integration
-def test_a_required_compiler_gate_skips_off_its_reference_toolchain(tmp_path):
+def test_the_compiler_gate_skips_off_its_reference_toolchain(tmp_path):
     """On a compiler other than the gate's reference toolchain the compiler gate
-    skips every case as waiting for AICK-3320, in required mode too, and ends
-    the session with 77 (a skip to CTest); its session attestation says so."""
+    skips every case as waiting for AICK-3320, in every run, and ends the
+    session with 77 (a skip to CTest); its session attestation says so."""
     other_flavor = next(flavor for flavor in LLVM_FLAVORS if flavor != GATE_FLAVOR)
     pin_child_rootdir(tmp_path)
     gate = tmp_path / _EXPECTED_GATES["counted-compiler"].name
@@ -489,7 +476,6 @@ def test_a_required_compiler_gate_skips_off_its_reference_toolchain(tmp_path):
             "ROCKE_EXPLICIT_GATE_PARTIAL": "0",
             "ROCKE_EXPLICIT_GATE_SENTINEL": str(sentinel),
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            "ROCKE_COUNTED_ISA_OPTIONAL": "0",
             "ROCKE_LLVM_FLAVOR": other_flavor,
         }
     )
@@ -585,16 +571,14 @@ def test_complete_gate_rejects_inherited_sharding(monkeypatch):
         gate_config.pytest_collection_finish(session)
 
 
-def test_compiler_preflight_has_one_gate_level_outcome(monkeypatch):
-    monkeypatch.setenv("ROCKE_COUNTED_ISA_OPTIONAL", "1")
-    with pytest.raises(pytest.exit.Exception) as optional:
+def test_a_broken_toolchain_fails_the_compiler_gate():
+    """A broken toolchain fails every run of the gate at preflight, the
+    installed entry's and the source runner's alike: no run turns it into a
+    skip."""
+    with pytest.raises(pytest.exit.Exception) as stopped:
         gate_config._stop("missing toolchain")
-    assert optional.value.returncode == 77
-
-    monkeypatch.setenv("ROCKE_COUNTED_ISA_OPTIONAL", "0")
-    with pytest.raises(pytest.exit.Exception) as required:
-        gate_config._stop("missing toolchain")
-    assert required.value.returncode == 1
+    assert stopped.value.returncode == 1
+    assert str(stopped.value) == "missing toolchain"
 
 
 def test_affordable_lane_marks_only_declared_modules(tmp_path):
@@ -1542,7 +1526,6 @@ def test_source_runner_keep_going_runs_named_stages_in_order(monkeypatch):
     assert structural[1]["ROCKE_EXPLICIT_GATE_RUN"] == "1"
     assert structural[1]["ROCKE_EXPLICIT_GATE_PARTIAL"] == "0"
     assert compiler[0][-1] == str(EXPLICIT_GATES["counted-compiler"])
-    assert compiler[1]["ROCKE_COUNTED_ISA_OPTIONAL"] == "1"
     assert "ROCKE_BWD_NO_COMGR_PIN" not in compiler[1]
 
 

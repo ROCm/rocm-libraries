@@ -85,6 +85,7 @@ from kernels.conv.direct_variants import (
 from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.ir import KernelDef
 from rocke.core.lower_llvm import LLVM_FLAVORS
+from rocke.helpers.spec import require_bool
 
 _ARCH = "gfx950"
 _INT32_MAX = (1 << 31) - 1
@@ -859,7 +860,8 @@ def aot_direct_fields_from_knobs(variant: str, knobs: dict) -> dict:
     """The instance fields a direct identity's ``knobs`` of ``variant`` set.
 
     Raises ``ValueError`` when the keys are not exactly the variant's (its
-    optional knobs may be absent), or a constant knob holds another value.
+    optional knobs may be absent), a constant knob holds another value, or a
+    knob rocKE spells as a bool is not exactly a bool.
     """
     mapping = AOT_DIRECT_KNOBS[variant]
     constants = _AOT_DIRECT_CONSTANT_KNOBS.get(variant, {})
@@ -879,8 +881,7 @@ def aot_direct_fields_from_knobs(variant: str, knobs: dict) -> dict:
         if field_name in _AOT_DIRECT_NONE_KNOBS and value is None:
             value = _AOT_DIRECT_NONE_KNOBS[field_name]
         elif field_name in _AOT_DIRECT_BOOL_KNOBS:
-            if type(value) is not bool:
-                raise ValueError(f"knob {key} must be a bool, got {value!r}")
+            require_bool(key, value, what="aot_direct_fields_from_knobs")
             value = int(value)
         values[field_name] = value
     for key, (field_name, default) in optional.items():

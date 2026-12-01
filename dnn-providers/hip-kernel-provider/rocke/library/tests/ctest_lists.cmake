@@ -525,7 +525,6 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n"
        "set(_rocke_counted_isa_environment\n"
        "    \"PYTHONPATH=${_ROCKE_LIBRARY_PYTHONPATH}\"\n"
-       "    \"ROCKE_COUNTED_ISA_OPTIONAL=0\"\n"
        "    \"PYTEST_ADDOPTS=\"\n"
        "    \"PYTEST_PLUGINS=\"\n"
        "    \"PYTEST_DISABLE_PLUGIN_AUTOLOAD=1\"\n"
@@ -697,9 +696,9 @@ else()
   # The scratch and resource checks compile through comgr and read the code
   # object with llvm-objdump, so the entry takes the compiler environment (as
   # rocke_library_mla_pytest does); with it a missing tool fails rather than
-  # skips. Two compile cases of test_gdn_decode_fused.py take about 30 s each
-  # with the tools on one host core, so the per-test limit is 120 s, keeping
-  # them under half of it.
+  # skips. Two compile cases of test_gdn_decode_fused.py are slow with the
+  # tools on one host core, so this entry's per-test limit is 120 s, which
+  # keeps them under half of it.
   rocke_library_pytest_entry(rocke_library_gdn_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_GDN_TESTS}
@@ -723,8 +722,8 @@ endif()
 #   there its cases skip.
 #
 # Without its C++ engine a file's cases skip, and rocke_engine_modules_check
-# says why. The GDN/KDA decode case takes about 20 s on one host core (it lowers
-# 341 kernels at four LLVM flavors with each engine), so the per-test limit is
+# says why. The GDN/KDA decode case is slow on one host core (it lowers 341
+# kernels at four LLVM flavors with each engine), so the per-test limit is
 # 120 s. The selector's full grid (its exhaustive items) runs in the
 # comprehensive entry below, registered only where the build makes
 # rocke_engine: anywhere else it would run nothing.
@@ -911,9 +910,9 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
 
 # The fp32/tf32 non-grouped direct-conv sweep sampler (the exhaustive item of
 # test_conv_direct_nongrouped_tf32.py): it compiles and runs a sample of the
-# exact-fp32 sweep grid, 14 subtests (measured wall time on gfx942: about
-# 7 s). Scheduled CI only (the comprehensive tier); the entry above runs the
-# file's fixed cases and its one-binary check.
+# exact-fp32 sweep grid, 14 subtests, in a few seconds on gfx942. Scheduled CI
+# only (the comprehensive tier); the entry above runs the file's fixed cases
+# and its one-binary check.
 rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   TESTS test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_sweep_candidates
   ARGUMENTS -v -rs
