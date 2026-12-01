@@ -624,6 +624,16 @@ class ToStinkyAsmPassImpl : public Pass {
                     // legalizations below so, e.g., v_cmpx gets its EXEC dest first.
                     legalizeImplicitSpecialRegisters(asmInst, getWaveFrontSize(arch));
 
+                    // A destination that keeps part of its old value is also a
+                    // read: v_cvt_pk_fp8_f32 with op_sel:[0,0,1] keeps the low half
+                    // an earlier write made. List it as a source too, as the
+                    // rocisa->asm path does in ToStinkyTofuUtils::legalizeInstruction,
+                    // or the register allocator sees the old value as dead and can
+                    // give its register to another value. createAsmFromIR has
+                    // already attached the op_sel this depends on.
+                    legalizeReadWriteSources(asmInst);
+                    assertReadWriteSourcesPresent(asmInst);
+
                     // gfx1250 (and other RDNA) have no ds_*_b192 / ds_store_b256
                     // encoding. Match rocisa's DSStoreB192/DSLoadB192/DSStoreB256
                     // ::toString(), which always splits into a b128 + b64/b128 pair.

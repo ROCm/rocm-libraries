@@ -152,6 +152,13 @@ STINKYTOFU_EXPORT void legalizeImplicitSpecialRegisters(StinkyInstruction* inst,
 //      Both print as: v_cvt_pk_fp8_f32 v10, v1, v2 op_sel:[0,0,1]
 STINKYTOFU_EXPORT void legalizeReadWriteSources(StinkyInstruction* inst);
 
+// Assert that every read-write destination of `inst` is also one of its sources.
+//
+// Run it right after legalizeReadWriteSources. That call adds any missing
+// source, so a failure means a destination the descriptor declares never
+// reached the instruction's destRegs. Does nothing when NDEBUG is defined.
+STINKYTOFU_EXPORT void assertReadWriteSourcesPresent(const StinkyInstruction* inst);
+
 }  // namespace stinkytofu
 
 #endif  // STINKYTOFU_LEGALIZATION_UTILS_HPP
