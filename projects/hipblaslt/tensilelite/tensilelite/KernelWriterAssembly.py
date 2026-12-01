@@ -100,12 +100,14 @@ from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
+from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
+from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
@@ -113,7 +115,7 @@ from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
-from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList
+from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
   FusedA2AWgRemap
 
@@ -219,6 +221,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import List, Mapping, NamedTuple, Optional, Tuple, Union
 
+import contextlib
 import os
 
 # The states.overflowedResources codes judgeRegisterBudget reaches, and so the
@@ -330,6 +333,7 @@ class KernelWriterAssembly(KernelWriter):
             kernel["CUOccupancy"] = occ
       else:
         code = self._getKernelSource(kernel)
+      code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
@@ -549,7 +553,7 @@ class KernelWriterAssembly(KernelWriter):
       return False
     return (numComp - 1) * (numMxKGroups // numComp) > 1
 
-  def tailFoldingShrinkTdmKDim(self, kernel, tPA, tPB) -> Module:
+  def tailFoldingShrinkTdmKDim(self, kernel, tPA, tPB, kStep=None) -> Module:
     """Shrink a descriptor set's K dim by the k-tile its address just advanced.
 
     TDM clamps the partial last k-tile at K only if the K dim, measured from the
@@ -559,9 +563,11 @@ class KernelWriterAssembly(KernelWriter):
     """
     tcA, tcB = tPA["tensorChar"], tPB["tensorChar"]
     module = Module("Tail folding: shrink TDM K dim (%s/%s)" % (tcA, tcB))
-    fields = [tdmKDimField(kernel, tc) for tc in (tcA, tcB)]
+    fields = [tdmKDimField(kernel, tc, allowIterate=not kernel["ReuseAcrossPersistent"]) for tc in (tcA, tcB)]
     assert None not in fields and fields[0][0] == fields[1][0], \
       "%s/%s do not keep K in one field: %s" % (tcA, tcB, fields)
+    if not kernel["ReuseAcrossPersistent"]:
+      return self._tailFoldingShrinkTdmKDim32(kernel, tPA, tPB, fields, module, kStep)
     assert self.rapResidentKTiles(kernel) * kernel["DepthU"] < (1 << 16), \
       "the TDM K dim's high half is not zero"
     dword = fields[0][0]
@@ -585,6 +591,80 @@ class KernelWriterAssembly(KernelWriter):
                                comment="RAP: a borrow means this wave's K ran out"))
         module.add(SAndB32(dst=sgpr(group1), src0=sgpr(group1), src1=sgpr(tmpSgprRes.idx),
                            comment="RAP: clamp the K dim at zero"))
+    return module
+
+  def tailFoldGsu(self, kernel) -> bool:
+    """The kernel carries runtime GSU (GSUSumIdx / GSU args): GlobalSplitU > 0 or -1."""
+    return kernel["GlobalSplitU"] > 0 or kernel["GlobalSplitU"] == -1
+
+  def tailFoldStepShift(self, kernel):
+    """Shift that turns the per-wave TDM address increment tdmABIncs (bytes along K) into the K dim step in
+    the field's position (bit 16 of the low dword), or None when the step cannot be derived from it.
+
+    A and B must keep K contiguous at unit stride with K dim fields that step DU elements per k-tile (not
+    packed sub-byte F6/F4), unmirrored and unswizzled, with the same power-of-2 element size, so one
+    increment * 2^shift is the step of whichever tensor this wave carries: << 16 for 1-byte types (their
+    K dim counts bytes = elements), << 15 for 2-byte, << 14 for 4-byte."""
+    if not (kernel["NumWaves"] > 1 and not tdmPairOnEveryWave(kernel, "A", "B")) or self.states.globalReadIncsUseVgpr:
+      return None
+    pt = kernel["ProblemType"]
+    unrollDim = pt["IndicesSummation"][self.states.unrollIdx]
+    unitBytes = set()
+    for tc in ("A", "B"):
+      field = tdmKDimField(kernel, tc, allowIterate=True)
+      if field is None or field[1] != kernel["DepthU"] or pt.get("SwizzleTensor%s" % tc) or unrollDim in pt["MirrorDims%s" % tc] \
+         or not self.isConstUnitStride(self.strideRef(tc, unrollDim)):
+        return None
+      incBytes = kernel["_DepthU%s" % tc] * pt["DataType%s" % tc].numBytes()
+      if incBytes != int(incBytes) or int(incBytes) % field[1]:
+        return None
+      unitBytes.add(int(incBytes) // field[1])
+    if len(unitBytes) != 1 or not isPow2(next(iter(unitBytes))):
+      return None
+    return 16 - int(log2(next(iter(unitBytes))))
+
+  def tailFoldInit(self, kernel, kSgpr, loopCounter, tmp) -> Module:
+    """Tail folding (fixed at codegen): the partial last k-tile is one more unroll iteration, the kernel has no
+    tail loop. loop count = ceil(K / DU) (+0 when K % DU == 0), before the zero-iteration test (K < DU runs one
+    iteration) and before GSU distributes the count."""
+    # Solution folds only non-persistent kernels (runtime GSU) whose K dim step derives from the TDM address
+    # increment; a gap between its gate and the writer is an error, never a silent fold
+    if not self.tailFoldGsu(kernel) or self.tailFoldStepShift(kernel) is None:
+      raise RuntimeError("tail folding: the K dim step cannot be derived from the TDM increment")
+    du = kernel["DepthU"]
+    mod = Module("TailFoldInit")
+    mod.add(SAndB32(dst=sgpr(tmp), src0=sgpr(kSgpr), src1=du - 1, comment="TailFolding: SCC = (K %% DU(%u) != 0)" % du))
+    mod.add(SAddCU32(dst=sgpr(loopCounter), src0=sgpr(loopCounter), src1=0, comment="TailFolding: loop count = ceil(K / DU)"))
+    return mod
+
+  def _tailFoldingShrinkTdmKDim32(self, kernel, tPA, tPB, fields, module, kStep=None) -> Module:
+    """TailFolding: K dim -= the k-tile the address just advanced, as a 32-bit field (low half in
+    the dword's high half, high half in the next dword's low half). It only goes below zero after
+    the last k-tile has been issued, when no TDM load reads the descriptor any more."""
+    tcA, tcB = tPA["tensorChar"], tPB["tensorChar"]
+    dword = fields[0][0]
+    group1 = "tdm%sGroup1" % self._tdmPairedParityOrder(kernel, tPA, tPB)[0]["tensorChar"]
+    lo, hi = sgpr("%s+%u" % (group1, dword)), sgpr("%s+%u" % (group1, dword + 1))
+    if fields[0][1] != fields[1][1]:
+      raise RuntimeError("tail folding: %s/%s step K differently" % (tcA, tcB))
+    step = fields[0][1]
+    if kStep is not None:
+      what = "wrapIter ? -(splitIters-1)*step : step"
+      module.add(SSubU32(dst=lo, src0=lo, src1=kStep[0], comment="TailFolding: K dim -= %s (low half)" % what))
+      module.add(SSubBU32(dst=hi, src0=hi, src1=kStep[1], comment="TailFolding: K dim -= %s (high half)" % what))
+      return module
+    # the step is this wave's address increment ((GSUC ? 1 : GSU) * DU * bytes) in K dim units, moved to
+    # the field's position; its high half (GSU * DU >= 2^16) goes to the next dword
+    shift = self.tailFoldStepShift(kernel)
+    inc = sgpr("tdm%s%sIncs" % (tcA, tcB))
+    what = "(GSUC ? 1 : GSU) * %u" % step
+    with self.allocTmpSgpr(2, tag="tailFoldStepFromInc") as t:
+      module.add(SLShiftLeftB32(dst=sgpr(t.idx), shiftHex=hex(shift), src=inc,
+                                comment="TailFolding: K dim step = address increment << %u (low half)" % shift))
+      module.add(SLShiftRightB32(dst=sgpr(t.idx + 1), shiftHex=hex(32 - shift), src=inc,
+                                 comment="TailFolding: K dim step = address increment << %u (high half)" % shift))
+      module.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim -= %s (low half)" % what))
+      module.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim -= %s (high half)" % what))
     return module
 
   def rapNullTdmDescriptorForEvenWaves(self, kernel, groupSgprName) -> Module:
@@ -1103,6 +1183,10 @@ class KernelWriterAssembly(KernelWriter):
 
     tmpSgpr = allocTmpGpr(self.sgprPool, num, self.states.regCaps["MaxSgpr"], alignment, tag, overflowListener)
     return tmpSgpr
+
+  def tmpSgprFits(self, num: int, alignment=None) -> bool:
+    """True when allocTmpSgpr(num, alignment) would stay under MaxSgpr."""
+    return tmpGprStart(self.sgprPool, num, alignment) + num <= self.states.regCaps["MaxSgpr"]
 
   def allocTmpSgprList(self, nums: List[int], alignments: Optional[List[int]]=None, tag=None):
     def overflowListener(e):
@@ -8172,6 +8256,21 @@ class KernelWriterAssembly(KernelWriter):
               src1=sgpr(offsetSgpr), comment=f"TDM addr += {commentTag} offset (lo)"))
     imod.add(SAddCU32(dst=sgpr(f"{tdmGroup0}+3"), src0=sgpr(f"{tdmGroup0}+3"), \
               src1=sgpr(offsetSgpr+1), comment=f"TDM addr += {commentTag} offset (hi)"))
+    if tdmGroupName is None and tc in ("A", "B") and commentTag == "stagger" \
+        and kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+      # the split starts StaggerUIter steps into its k-tiles: its K dim starts that much shorter
+      field = tdmKDimField(kernel, tc, allowIterate=True)
+      if field is None:
+        raise RuntimeError("tail folding: %s keeps K in no single descriptor field" % tc)
+      lo, hi = sgpr("tdm%sGroup1+%u" % (tc, field[0])), sgpr("tdm%sGroup1+%u" % (tc, field[0] + 1))
+      # offsetSgpr = StaggerUIter * the address increment (64-bit): in K dim units it is the stagger start
+      shift = self.tailFoldStepShift(kernel)
+      assert offsetSgpr % 2 == 0, "s_lshl_b64 needs an even SGPR pair"
+      with self.allocTmpSgpr(2, 2, tag="tailFoldStaggerStart") as t:
+        imod.add(SLShiftLeftB64(dst=sgpr(t.idx, 2), shiftHex=hex(shift), src=sgpr(offsetSgpr, 2),
+                                comment="TailFolding: stagger start = stagger offset << %u" % shift))
+        imod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim -= stagger start (low half)"))
+        imod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim -= stagger start (high half)"))
 
     if skipLabel is not None:
       imod.add(skipLabel)
@@ -9266,6 +9365,9 @@ class KernelWriterAssembly(KernelWriter):
       divisor = kernel["DepthU"]
 
       module.add(scalarStaticDivideAndRemainder(qReg=quotient, rReg=-1, dReg=dividend, divisor=divisor, tmpSgprRes=tmpSgprInfo, doRemainder=False))
+      if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+          # before the loop count's zero test (K < DU runs one iteration) and before GSU splits the count
+          module.add(self.tailFoldInit(kernel, dividend, quotient, tmpSgprInfo.idx))
       if self.states.tailloopInNll:
           maxUnit = self.states.tailloopInNllmaxUnit
           sgprSizesSum = sgpr("SizesSum+%u" % self.states.unrollIdx)
@@ -15505,7 +15607,6 @@ class KernelWriterAssembly(KernelWriter):
       swapMask: int = kernel[f"LdsOffsetA_Blk"]
       module.add(SXorB32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), hex(swapMask)))
     else:
-      assert kernel["NumWaves"] > 1
       with self.allocTmpSgpr(1, tag="tdmSwapLdsOffset_tmpSgprRes") as tmpSgprRes:
         tmpSgprIdx: int = tmpSgprRes.idx
         module.add(SCmpLtU32(sgpr(ldsAddrSgprName), kernel["LdsOffsetA_Blk"], "Check if < blk offset"))
@@ -17243,10 +17344,20 @@ class KernelWriterAssembly(KernelWriter):
 
     # Keep tmp SGPR usage lean for the common path.
     requiredNumSgpr = 4 if self.states.archCaps["EnableXnackReplay"] else 3
-    with self.allocTmpSgpr(requiredNumSgpr, tag="computeStoreSrdStart_tmpSgprInfo") as tmpSgprInfo:
-      tmpS0 = tmpSgprInfo.idx
+    # [tmpS0, tmpS1] and [wgMT1, wgMT1+1] are two separate groups. When one block misses the
+    # SGPR limit while free slots remain lower in the pool, each group takes its own slot.
+    if self.tmpSgprFits(requiredNumSgpr):
+      tmpSgprCtx = self.allocTmpSgpr(requiredNumSgpr, tag="computeStoreSrdStart_tmpSgprInfo")
+    else:
+      tmpSgprCtx = self.allocTmpSgprList(nums=[2, requiredNumSgpr - 2], tag="computeStoreSrdStart_tmpSgprInfo")
+    with tmpSgprCtx as tmpSgprInfo:
+      if isinstance(tmpSgprInfo, list):
+        tmpS0 = tmpSgprInfo[0].idx
+        wgMT1 = tmpSgprInfo[1].idx
+      else:
+        tmpS0 = tmpSgprInfo.idx
+        wgMT1 = tmpS0+2
       tmpS1 = tmpS0+1
-      wgMT1 = tmpS0+2
 
       assert kernel["BufferStore"]
       module.addSpaceLine()
@@ -18128,7 +18239,7 @@ class KernelWriterAssembly(KernelWriter):
           break
     self.codes.accVgprRead = mapAcctoArchRegs(kernel, self.states.maxLimitAgprs, write=False, spilledVgprBase=spilledVgprBase)
 
-    # ValuC base marker (serialized subtile store reads accs into a small window)
+    # ValuC base marker (serialized subtile store reads accs into a small window).
     fusedStartVgprValu = self.vgprPool.checkOutAligned(1, 4, tag="fusedStore_startVgprValu")
     self.states.c.startVgprValu = fusedStartVgprValu
     module.add(RegSet("v", "vgprValuC", fusedStartVgprValu))
@@ -18302,7 +18413,10 @@ class KernelWriterAssembly(KernelWriter):
       self.vgprs.coord1InMT     = _hoistedIdx["coord1InMT"]
       self.vgprs.coutRowPtrE    = _hoistedIdx["coutRowPtrE"]
       self.vgprs.coutRowPtrBias = _hoistedIdx["coutRowPtrBias"]
-      self.states.subtileHoistedWriteIndices = None
+      # A planning emit that a second emit will replace keeps the hoisted indices
+      # (and, below, their registers) for that second emit.
+      if not self.states.subtileKeepHoistedWriteIndices:
+        self.states.subtileHoistedWriteIndices = None
       # PLSIN numIter<PGR (the fused-store gate sits at 1, below PGR): the PGR>=2
       # preloop takes SkipToNLL for numIter<PGR (e.g. K==DepthU), so
       # the NGLL init-hoist never ran and the hoisted coord VGPRs hold garbage -> the
@@ -18342,6 +18456,9 @@ class KernelWriterAssembly(KernelWriter):
     self.states.subtileStoreStageHighWater = 0
     self.states.subtilePairPackSlot = 0
     self.states.subtileStagedHold = None   # staged store cacheline align: pair held for its line partner
+    self.states.subtilePendingPhase2b = None     # staggered store: buffer_store deferred across batches
+    self.states.subtileCachelineAlignVoffHoisted = None    # woven cacheline align: (arm, addrDVgpr) whose blended voffsets are live
+    self.states.subtileDeferredSrdDIncs = []     # SrdD row advances held behind that store
     self.states.subtileHoistedAddrArm = -1
     self.states.subtileHoistedAddrDVgpr = -1
     self.states.subtileHoistedAddrBlockN = -1
@@ -18442,7 +18559,10 @@ class KernelWriterAssembly(KernelWriter):
     self.states.subtileStoreTt1PerStage = 0
     self.states.subtileStoreTt0PerStage = 0
     module.add(storeModule)
-    self.cleanupGlobalWrite(kernel)
+    if _hoistedIdx and self.states.subtileKeepHoistedWriteIndices:
+      self.states.subtileHoistedCleanupDeferred = True
+    else:
+      self.cleanupGlobalWrite(kernel)
     self.states.bpeCexternal = savedBpeCext
 
     # --- release NLL-local transient SrdD + guard SGPRs, restore PLAIN store state ---
@@ -19403,6 +19523,11 @@ class KernelWriterAssembly(KernelWriter):
          and (kernel["GlobalSplitU"] > 1 or kernel["GlobalSplitU"] == -1):
         continue
       betaModule = Module("Beta_%u"%betaIdx)
+      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths)
+      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths))
+      if globalWriteMode == "MBSKBuffer":
+        # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
+        tdmVectorWidths, tdmNonEdge = [], False
 
       for fdIdx in reversed(range(len(factorDims))):
         factorDim = factorDims[fdIdx]
@@ -19461,6 +19586,8 @@ class KernelWriterAssembly(KernelWriter):
                 posLabel = self.labels.getNameInc("ThenDeferredReturnDir")
                 edgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
           else:
+            tdmStoreBlock = vectorWidth in tdmVectorWidths
+            tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmStoreBlock else None
             currentInstLength, activationTypeStr = \
             self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                           applyAlpha, beta, edge, atomic,
@@ -19470,7 +19597,10 @@ class KernelWriterAssembly(KernelWriter):
                                           edgeModule, writeLabels[beta][factorDim][vectorWidth][globalWriteMode]["Then"], endLabel,
                                           currentInstLength, betaIdx, fdIdx, vectorDataTypes, factorDims,
                                           emitGateResidual=emitGateResidual,
-                                          hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes)
+                                          hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes,
+                                          tdmStoreLdsBase=tdmStoreLdsBase)
+            if tdmStoreBlock:
+              self.vgprPool.checkIn(tdmStoreLdsBase)
           # Edge conditions and branches
           if edge == True:
             # Else label
@@ -19531,16 +19661,21 @@ class KernelWriterAssembly(KernelWriter):
                     nonEdgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
               else:
                 nonEdgeModule = Module("Non_Edge_B%u_FD%u_VW%u" % (beta, factorDim, vectorWidth))
+                tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmNonEdge else None
                 currentInstLength, activationTypeStr = \
                 self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                               applyAlpha, beta, False, atomic,
-                                              vectorWidth, element, activationLabelList,
+                                              vectorWidths[0] if tdmNonEdge else vectorWidth,
+                                              elements[0] if tdmNonEdge else element, activationLabelList,
                                               tmpVgpr, cvtVgprStruct, activationSetPCStruct, activationEnumStrList,
                                               actPCMaxTempSgpr, isInsertActFunctionCallAddrCalc, toActModuleList,
                                               nonEdgeModule, writeLabels[beta][factorDim][vectorWidth][globalWriteMode]["NonEdge"], endLabel,
                                               currentInstLength, betaIdx, fdIdx, vectorDataTypes, factorDims,
                                               emitGateResidual=emitGateResidual,
-                                              hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes)
+                                              hasMultipleGlobalWriteModes=hasMultipleGlobalWriteModes,
+                                              tdmStoreLdsBase=tdmStoreLdsBase)
+                if tdmNonEdge:
+                  self.vgprPool.checkIn(tdmStoreLdsBase)
               edgeModule.add(nonEdgeModule, pos=0)
               # NOTE: isEdgeTarget of normal and adaptive kernels are different
               #   Normal kernel: to Then/Else label, followed by edge store
@@ -20405,6 +20540,9 @@ class KernelWriterAssembly(KernelWriter):
     vgprPairPackRing: int = -1    # base of the paired-store pack ring (numPairPackQuads 4-vgpr quads)
     numPairPackQuads: int = 1     # quads in that ring; 1 puts every paired store on vgprBf16Temp
     vgprCachelineAlignTmp: int = -1         # one scratch vgpr for the store cacheline align's blend (storeCachelineAlignEnabled)
+    vgprPairAddrRing: int = -1    # second address register for the woven store cacheline align: a deferred
+                                  # buffer_store reads its pair's address after the next pair's
+                                  # Phase1 has written its own. -1 => every store uses vgprAddrScratch.
 
   class FP8CVTVgprStruct(NamedTuple):
     vgprFp8NanInf: int = -1
@@ -21195,6 +21333,7 @@ class KernelWriterAssembly(KernelWriter):
       cvtVgprStruct  = None
       cvtVgpr        = None
       pairRing       = -1
+      pairAddrRing   = -1
       cachelineAlignTmp        = -1
       # No hoisted lane math until emitSubtileStoreLaneMath below says otherwise; a
       # stale True would make batches skip a computation that never ran.
@@ -21247,6 +21386,10 @@ class KernelWriterAssembly(KernelWriter):
         # off numElementsPerBatch, which has a hard floor at MIWaveTile[0] (see _pairPackQuad).
         pairRing = self.vgprPool.checkOutAligned(4 * (pairQuads - 1), 2, tag="subtilePairPackRing") \
                    if pairQuads > 1 else -1
+        # The woven store cacheline align defers a pair's buffer_store past the next pair's prep, so
+        # that pair's address has to outlive the next Phase1: one more address register.
+        pairAddrRing = self.vgprPool.checkOut(1, tag="subtilePairAddrRing") \
+                       if (permForRing and storeCachelineAlignEnabled(kernel)) else -1
         # The store cacheline align blends in place and needs one temp. Nothing more: any further
         # register here comes off the store batch and can drop it to single elements.
         cachelineAlignTmp = self.vgprPool.checkOut(1, tag="subtileCachelineAlignTmp") \
@@ -21258,6 +21401,7 @@ class KernelWriterAssembly(KernelWriter):
                                                vgprAddrScratch=(cvtVgpr+6) if kernel.get("UseSubtileImpl") else -1, \
                                                vgprPairPackRing=pairRing, \
                                                numPairPackQuads=pairQuads, \
+                                               vgprPairAddrRing=pairAddrRing, \
                                                vgprCachelineAlignTmp=cachelineAlignTmp)
         module.add(self.emitSubtileStoreLaneMath(kernel, cvtVgprStruct))
       elif kernel["ProblemType"]["DestDataType"].isAnyFloat8() and kernel["ProblemType"]["HighPrecisionAccumulate"]:
@@ -21405,6 +21549,18 @@ class KernelWriterAssembly(KernelWriter):
         globalWriteModes = ["GSU1"]
         hasMultipleGlobalWriteModes = False
 
+      # The TDM block stores a tile that every wave of the workgroup staged. MultipleBufferSingleKernel reduces a
+      # tile with all waves of one workgroup only with MbskPrefetchMethod 0 and a GSU of at most gsuThreshold; for a
+      # larger GSU each wave takes the last decrement of its own synchronizer slot. A reduced tile that takes the
+      # block therefore gets a buffer_store copy, and the GSU picks the copy at run time.
+      mbskBufferLabels = {}
+      if kernel["MbskPrefetchMethod"] == 0 and kernel["TDMStoreInst"] and not atomic:
+        # OptNLL_MBSK runs at GSU 1 only, without a reduction, and keeps its single store.
+        if "MBSK" in globalWriteModes:
+          mbskBufferLabels["MBSK"] = Label(self.labels.getNameInc("GW_MBSKBuffer"), "buffer_store copy of the reduced tile")
+          globalWriteModes.insert(globalWriteModes.index("MBSK") + 1, "MBSKBuffer")
+        hasMultipleGlobalWriteModes = hasMultipleGlobalWriteModes or bool(mbskBufferLabels)
+
       gateTreeLabels = {}
       for globalWriteMode in globalWriteModes:
         if self.states.useGateResidual:
@@ -21448,6 +21604,8 @@ class KernelWriterAssembly(KernelWriter):
             if globalWriteMode == "MBSK":
               module.add(labelMBSK)
               kernel["_GlobalAccumulation"] = "MultipleBufferSingleKernel"
+            elif globalWriteMode == "MBSKBuffer":
+              kernel["_GlobalAccumulation"] = "MultipleBufferSingleKernel"
             elif globalWriteMode == "MB":
               module.add(labelMB)
               kernel["_GlobalAccumulation"] = "MultipleBuffer"
@@ -21455,6 +21613,16 @@ class KernelWriterAssembly(KernelWriter):
                 self.states.useBias = DataDirection.NONE
               kernel["ActivationFuncCall"] = False
               activationLabelList = {}
+
+        if globalWriteMode in mbskBufferLabels:
+          with self.allocTmpSgpr(1, tag="mbskBufferGsu") as tmpGsu:
+            module.add(SAndB32(dst=sgpr(tmpGsu.idx), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+            module.add(SCmpGtI32(src0=sgpr(tmpGsu.idx), src1=gsuComponent.gsuThreshold,
+                                 comment="GSU > %u: each wave reduces on its own" % gsuComponent.gsuThreshold))
+          module.add(self.longBranchScc1(label=mbskBufferLabels[globalWriteMode], posNeg=1,
+                                         comment="buffer_store copy of the reduced tile"))
+        elif globalWriteMode == "MBSKBuffer":
+          module.add(mbskBufferLabels["MBSK"])
 
         # A MultipleBuffer write only stores raw partial sums to the workspace;
         # beta*C is applied afterwards by the conversion kernel. Kernels compiled
@@ -21472,12 +21640,15 @@ class KernelWriterAssembly(KernelWriter):
                  or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))
         emittedGateModes = (True, False) if gateAppliesToFinalD else (False,)
         gateTrees = {}
+        # The buffer_store copy of the reduced tile keeps its cascade.
+        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic)
+        modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 
         for emitGateResidual in emittedGateModes:
           gateLabels = writeLabels[emitGateResidual]
           betaModules, currentInstLength = self.generateBetaModules(
-              kernel, tPA, tPB, activation, applyAlpha, modeBetas, edge, atomic,
-              vectorWidths, elements, activationLabelList, tmpVgpr, cvtVgprStruct,
+              kernel, tPA, tPB, activation, applyAlpha, modeBetas, edge and not singlePath, atomic,
+              modeVectorWidths, modeElements, activationLabelList, tmpVgpr, cvtVgprStruct,
               activationSetPCStruct, activationEnumStrList, actPCMaxTempSgpr,
               isInsertActFunctionCallAddrCalc, toActModuleList, gateLabels,
               endLabel, vectorDataTypes, factorDims, globalWriteMode,
@@ -21583,6 +21754,8 @@ class KernelWriterAssembly(KernelWriter):
         self.vgprPool.checkIn(cvtVgpr)
         if pairRing >= 0:
           self.vgprPool.checkIn(pairRing)
+        if pairAddrRing >= 0:
+          self.vgprPool.checkIn(pairAddrRing)
         if cachelineAlignTmp >= 0:
           self.vgprPool.checkIn(cachelineAlignTmp)
       # The hoisted values die with the cvtVgpr block.
@@ -21652,7 +21825,8 @@ class KernelWriterAssembly(KernelWriter):
     self.sgprPool.setOccupancyLimit(self.states.regCaps["MaxSgpr"], self.states.regCaps["PhysicalMaxSgpr"] // occupancy)
 
   def refineOccupancy(self, kernel, atomic, element, actPCMaxTempSgpr, \
-                      gwvw, maxVgprs, ss, beta=False, edge=False):
+                      gwvw, maxVgprs, ss, beta=False, edge=False, storeRemap=None):
+    storeRemap = kernel["StoreRemapVectorWidth"] if storeRemap is None else storeRemap
     # Get estimated numVgprAvailable
     # Use block-aware counting to avoid overestimating with fragmented pools
     # print("Max vgprs =", maxVgprs, self.vgprPool.size(), self.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align))
@@ -21677,7 +21851,7 @@ class KernelWriterAssembly(KernelWriter):
       maxVgprsN, occupancy = self.setOccupancy(kernel)
       if maxVgprs != maxVgprsN:
         #print("refineOccupancy maxVgprs, new", maxVgprsN, "old", maxVgprs)
-        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge)
+        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
       # After growing, try block-aware count again; fall back to simple count
       # if the pool is too fragmented for aligned blocks
       numVgprAvailable = self.vgprPool.availableBlockMaxVgpr(maxVgprs, ss.numVgprsPerElement, ss.align)
@@ -21759,7 +21933,7 @@ class KernelWriterAssembly(KernelWriter):
     # check best numElementsPerBatch to handle a column block
     # elements of column block must be multiple size of numElementsPerBatch
     nBatchesPerRow = 0
-    if kernel["StoreRemapVectorWidth"]:
+    if storeRemap:
       firstRow = [e for e in element if e[0]==0 and e[2]==0] # format for element = (tt1, tt0, vc1, vc0)
       # find the largest factor and smaller than numElementPerBatch
       nBatchesPerRow = 1
@@ -21779,7 +21953,7 @@ class KernelWriterAssembly(KernelWriter):
     # Shrink NEPB to an N-group divisor so CLS can compact. Skip if NEPBS is set.
     # Not used for atomic / StoreRemap / subtile.
     if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"] and kernel["EnableMatrixInstruction"] \
-        and not atomic and not kernel["StoreRemapVectorWidth"] and not kernel.get("UseSubtileImpl") \
+        and not atomic and not storeRemap and not kernel.get("UseSubtileImpl") \
         and ss.numVgprsPerElement > 0 \
         and not GlobalWriteBatchWriter.clsEpilogVectorLoopUnsafe(kernel, ss.factorDim):
       maxNIter = GlobalWriteBatchWriter.clsMaxNIter(kernel)
@@ -21830,7 +22004,7 @@ class KernelWriterAssembly(KernelWriter):
       maxVgprsN, occupancy = self.setOccupancy(kernel)
       if maxVgprs != maxVgprsN:
         #print("refineOccupancy maxVgprs, new", maxVgprsN, "old", maxVgprs)
-        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge)
+        return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
 
     # # Get true numVgprAvailable
     # numVgprAvailable = self.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
@@ -21846,7 +22020,7 @@ class KernelWriterAssembly(KernelWriter):
     maxVgprsN, occupancy = self.setOccupancy(kernel)
     if maxVgprs != maxVgprsN:
       #print("refineOccupancy maxVgprs, new", maxVgprsN, "old", maxVgprs)
-      return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge)
+      return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
     return numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs
 
 
@@ -21861,7 +22035,7 @@ class KernelWriterAssembly(KernelWriter):
                               edgeModule, writeLabel, endLabel, \
                               currentInstLength, \
                               betaIdx, fdIdx, vectorDataTypes, factorDims, emitGateResidual,
-                              hasMultipleGlobalWriteModes=False):
+                              hasMultipleGlobalWriteModes=False, tdmStoreLdsBase=None):
     factorDim = factorDims[fdIdx]
     gateAppliesToFinalD = bool(
         self.states.useGateResidual
@@ -21873,6 +22047,7 @@ class KernelWriterAssembly(KernelWriter):
 
     # for storeRemap edge case, non-beta still can enable vector stores
     gwvw = vectorWidth
+    storeRemap = storeRemapVectorWidth(kernel, tdmStoreLdsBase)
 
     #print "globalWriteElements: edge=", edge, "beta=", beta, "atomic=", atomic
 
@@ -21924,7 +22099,8 @@ class KernelWriterAssembly(KernelWriter):
       assert activationSetPCStruct, activationEnumStrList and activationLabelList and toActModuleList
       actPCMaxTempSgpr_ = actPCMaxTempSgpr
 
-    numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge)
+    numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
+                                                                                       storeRemap)
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -22002,6 +22178,9 @@ class KernelWriterAssembly(KernelWriter):
           self.states.subtileWeaveMfmaGroups = deepcopy(_weaveMaster)
           self.states.subtileWeaveEmitted = set()
           self.states.subtileWeavePairCounter = 0
+          self.states.subtilePendingPhase2b = None
+          self.states.subtileCachelineAlignVoffHoisted = None
+          self.states.subtileDeferredSrdDIncs = []
         mulAlpha = self.codes.mulAlphaMultipleBuffer if (kernel["_GlobalAccumulation"] == 'MultipleBuffer' or kernel["_GlobalAccumulation"] == 'MultipleBufferSingleKernel') else self.codes.mulAlphaOther
         codeMulAlpha = deepcopy(mulAlpha) if self.states.serializedStore else None
 
@@ -22073,7 +22252,7 @@ class KernelWriterAssembly(KernelWriter):
             # elementVgprs can be large and should be perfectly tuned to the number of available
             # VGPRS.  We do not want to accidentally overflow and grow the pool here:
 
-            if kernel["StoreRemapVectorWidth"]:
+            if storeRemap:
               #Indication if this batch is last batch for this column block shape
               self.StoreRemapLastBatch = 1 if (batchIdx+1) % nBatchesPerRow == 0 else 0
 
@@ -22086,7 +22265,7 @@ class KernelWriterAssembly(KernelWriter):
                 self.vgprs.addrScaleAVec, self.vgprs.addrScaleBVec, self.vgprs.addrScaleAlphaVec, \
                 biasLocalBarrierInit, tmpVgpr, tmpVgprDynamic, cvtVgprStruct, activationSetPCStruct, \
                 activationTypeStr, elementSgprs, tmpSgpr, passAccVgprRead, passMulAlpha, factorDim, numBatches, \
-                _next_firing_rowInc, _direct_next_rowInc))
+                _next_firing_rowInc, _direct_next_rowInc, tdmStoreLdsBase))
             biasLocalBarrierInit = True
           return m
 
@@ -22126,7 +22305,7 @@ class KernelWriterAssembly(KernelWriter):
           actLoopModule.add(_emit_batch_loop())
 
         # SRVW+CLS: check in the offset vgpr after the last store batch.
-        if kernel["StoreRemapVectorWidth"] and kernel["CompactLoopStore"] and getattr(self, "compactLoopStoreVgpr", -1) != -1:
+        if storeRemap and kernel["CompactLoopStore"] and getattr(self, "compactLoopStoreVgpr", -1) != -1:
           self.vgprPool.checkIn(self.compactLoopStoreVgpr)
           self.compactLoopStoreVgpr = -1
 
@@ -22826,7 +23005,7 @@ class KernelWriterAssembly(KernelWriter):
       addrScaleAVec, addrScaleBVec, addrScaleAlphaVec, biasLocalBarrierInit: bool, \
       tmpVgpr, tmpVgprDynamic, cvtVgprStruct, activationSetPCStruct, activationTypeStr, \
       batchElementSgprs, tmpSgpr, codeAccVgprRead, codeMulAlpha, factorDim, numBatches, \
-      inter_iter_rowInc=0, direct_next_rowInc=0) -> Module:
+      inter_iter_rowInc=0, direct_next_rowInc=0, tdmStoreLdsBase=None) -> Module:
       packdata = Component.PackData.find(self)
       gwriter  = Component.GlobalWriteComponents.find(self)
       return gwriter(kernel, tPA, tPB, activation, ss, \
@@ -22835,7 +23014,7 @@ class KernelWriterAssembly(KernelWriter):
         addrScaleAVec, addrScaleBVec, addrScaleAlphaVec, biasLocalBarrierInit, \
         tmpVgpr, tmpVgprDynamic, cvtVgprStruct, activationSetPCStruct, activationTypeStr, \
         batchElementSgprs, tmpSgpr, codeAccVgprRead, codeMulAlpha, packdata, self, factorDim, \
-        self.assembler.version, numBatches, inter_iter_rowInc, direct_next_rowInc)
+        self.assembler.version, numBatches, inter_iter_rowInc, direct_next_rowInc, tdmStoreLdsBase)
 
   ##############################################################################
   def openPrefetchGlobalRead2orMore(self, kernel, idxPgr):
@@ -25773,6 +25952,28 @@ class KernelWriterAssembly(KernelWriter):
     # Multi-wave TDMSplit recomputes the LDS/global split increments transiently at
     # point of use (see _tdmSplitMultiWaveInc); nothing is initialized here.
 
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldGsu(kernel) \
+        and tc in ("A", "B") and tc not in tdmStashedMembers(kernel):
+      # tail folding with GSU: this split starts at k-tile S (GSUC == 0: GSUSumIdx, interleaved; GSUC == 1: the
+      # k-tiles of the lower splits, contiguous, from the folded count ceil(K/DU)), so its K dim starts at
+      # K - S * DU. The split owning the partial last k-tile reaches K dim = r there. K % DU == 0: unchanged
+      # (the K dim then only stays >= what the split still reads).
+      field = tdmKDimField(kernel, tc, allowIterate=True)
+      if field is None:
+        raise RuntimeError("tail folding: %s keeps K in no single descriptor field" % tc)
+      lo, hi = sgpr("%s+%u" % (descSgprName(1), field[0])), sgpr("%s+%u" % (descSgprName(1), field[0] + 1))
+      splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
+      with self.allocTmpSgpr(2, 2, tag="tailFoldSplitKDim") as t:
+        mod.add(SAndB32(dst=sgpr(t.idx), src0=sgpr("SizesSum+%u" % self.states.unrollIdx), src1=du - 1, comment="TailFolding: r = K & (DU-1)"))
+        mod.add(SCBranchSCC0(labelName=splitDone.getLabelName(), comment="TailFolding: r == 0, K dim unchanged"))
+        mod.add(comp.gsuIterOffset(self, kernel, tc, t.idx))
+        mod.add(SMovB32(dst=sgpr(t.idx + 1), src=0, comment="TailFolding: (high)"))
+        mod.add(SLShiftLeftB64(dst=sgpr(t.idx, 2), shiftHex=hex(16 + int(log2(du))), src=sgpr(t.idx, 2),
+                               comment="TailFolding: split start = start k-tile * DU, in the K dim field"))
+        mod.add(SSubU32(dst=lo, src0=lo, src1=sgpr(t.idx), comment="TailFolding: K dim = K - split start (low half)"))
+        mod.add(SSubBU32(dst=hi, src0=hi, src1=sgpr(t.idx + 1), comment="TailFolding: K dim = K - split start (high half)"))
+      mod.add(splitDone)
+
     return mod
 
   def _tdmMulticastMask(self, kernel, tc):
@@ -26250,6 +26451,23 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # PAP TDM/DTL LDS-bank helpers.
   ##############################################################################
+  def _shiftLocalReadAddrs(self, tc: str, bank, what: str, prefix: str = "") -> Module:
+    """Move every local-read address of tc into the LDS bank `bank` names.
+
+    A tile wider than the 64 KB ds_load offset reach reads through +1.. as well:
+    +64K windows over +0, or for a 2D MX phase one address per vector, all at a
+    fixed distance from +0. Each takes the same shift. Moving +0 alone leaves the
+    reads through the others in the old bank, which is the other tile's data.
+    """
+    mod = Module("shift LocalReadAddr%s" % tc)
+    num = {"A": self.states.a, "B": self.states.b,
+           "MXSA": self.states.mxsa, "MXSB": self.states.mxsb}[tc].numVgprLocalReadAddr
+    for i in range(max(num, 1)):
+      name = f"LocalReadAddr{tc}" if i == 0 else f"LocalReadAddr{tc}+{i}"
+      mod.add(VAddU32(dst=vgpr(name), src0=vgpr(name), src1=bank,
+                      comment=f"shift {prefix}{name} {what}"))
+    return mod
+
   def papTdmRecomputeWaveIdx(self, kernel: Mapping, waveIdxSgpr: int | str) -> Module:
     mod = Module("PAP TDM recompute WaveIdx")
     with self.allocTmpSgpr(1) as tmpSgprRes:
@@ -26430,18 +26648,12 @@ class KernelWriterAssembly(KernelWriter):
                 comment="shift MX descriptor to PAP bank"))
 
       for tP in (tPA, tPB):
-        tc = tP["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tc}"), src0=vgpr(f"LocalReadAddr{tc}"),
-                src1=blkOffset, comment=f"shift LocalReadAddr{tc} to PAP bank"))
+        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], blkOffset, "to PAP bank"))
 
       if kernel["ProblemType"]["MXBlockA"]:
-        tcMX = tPA["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=blkOffset, comment=f"shift LocalReadAddr{tcMX} to PAP bank"))
+        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], blkOffset, "to PAP bank"))
       if kernel["ProblemType"]["MXBlockB"]:
-        tcMX = tPB["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=blkOffset, comment=f"shift LocalReadAddr{tcMX} to PAP bank"))
+        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], blkOffset, "to PAP bank"))
 
     mod.add(skipLbl)
     return mod
@@ -26508,18 +26720,12 @@ class KernelWriterAssembly(KernelWriter):
                     src1=sgpr(papBankSgpr), comment=f"shift LocalWriteAddr{tc} to PAP DTL bank"))
 
       for tP in (tPA, tPB):
-        tc = tP["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tc}"), src0=vgpr(f"LocalReadAddr{tc}"),
-                src1=sgpr(papBankSgpr), comment=f"shift LocalReadAddr{tc} to PAP DTL bank"))
+        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], sgpr(papBankSgpr), "to PAP DTL bank"))
 
       if kernel["ProblemType"]["MXBlockA"]:
-        tcMX = tPA["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=sgpr(papBankSgpr), comment=f"shift LocalReadAddr{tcMX} to PAP DTL bank"))
+        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], sgpr(papBankSgpr), "to PAP DTL bank"))
       if kernel["ProblemType"]["MXBlockB"]:
-        tcMX = tPB["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                src1=sgpr(papBankSgpr), comment=f"shift LocalReadAddr{tcMX} to PAP DTL bank"))
+        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], sgpr(papBankSgpr), "to PAP DTL bank"))
 
     mod.add(skipLbl)
     return mod
@@ -26609,17 +26815,11 @@ class KernelWriterAssembly(KernelWriter):
       tailBankSgpr = tmpSgprRes.idx
       mod.add(self.papTdmSelectTailLdsBank(kernel, tailBankSgpr))
       for tP in (tPA, tPB):
-        tc = tP["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tc}"), src0=vgpr(f"LocalReadAddr{tc}"),
-                        src1=sgpr(tailBankSgpr), comment=f"shift tail LocalReadAddr{tc} to TDM write bank"))
+        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
       if kernel["ProblemType"]["MXBlockA"]:
-        tcMX = tPA["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                        src1=sgpr(tailBankSgpr), comment=f"shift tail LocalReadAddr{tcMX} to TDM write bank"))
+        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
       if kernel["ProblemType"]["MXBlockB"]:
-        tcMX = tPB["MX"]["tensorChar"]
-        mod.add(VAddU32(dst=vgpr(f"LocalReadAddr{tcMX}"), src0=vgpr(f"LocalReadAddr{tcMX}"),
-                        src1=sgpr(tailBankSgpr), comment=f"shift tail LocalReadAddr{tcMX} to TDM write bank"))
+        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
     return mod
 
   def tdmIncrementAB(self, kernel, tP, loopIdx=None, prefetchIndex=0) -> Module:
@@ -26895,7 +27095,9 @@ class KernelWriterAssembly(KernelWriter):
       return mod
 
     elif loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
-      with self.allocTmpSgpr(2 if hoistedWrapUSel else 4, tag="tdmIncrementABWaveSperated_tmpSgprInfo") as tmpSgprInfo:
+      tfStagger = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+      with self.allocTmpSgpr(2 if hoistedWrapUSel else 4, tag="tdmIncrementABWaveSperated_tmpSgprInfo") as tmpSgprInfo, \
+           (self.allocTmpSgpr(2, 2, tag="tailFoldStaggerStep") if tfStagger else contextlib.nullcontext()) as kStep:
         incTmpLo = tmpSgprInfo.idx
         incTmpHi = tmpSgprInfo.idx + 1
 
@@ -26928,13 +27130,22 @@ class KernelWriterAssembly(KernelWriter):
                 comment="select WrapU or normal inc (lo)"))
         mod.add(SCSelectB32(dst=sgpr(incTmpHi), src0=wrapHi, src1=0, \
                 comment="select WrapU or normal inc (hi)"))
+        if tfStagger:
+          # the selected increment (WrapU = -(splitIters-1)*inc on the wrapIter) in K dim units is the K dim step
+          shift = self.tailFoldStepShift(kernel)
+          mod.add(SLShiftLeftB64(dst=sgpr(kStep.idx, 2), shiftHex=hex(shift), src=sgpr(incTmpLo, 2),
+                                 comment="TailFolding: K dim step = (wrapIter ? WrapU : inc) << %u" % shift))
 
         mod.add(SAddU64(dst=sgpr(f"{tdmGroup0}+2", 2), src0=sgpr(f"{tdmGroup0}+2", 2), \
                 src1=sgpr(incTmpLo, 2), comment="TDM addr += inc (with wrap, 64-bit)"))
+        if tfStagger:
+          mod.add(self.tailFoldingShrinkTdmKDim(kernel, tPA, tPB, (sgpr(kStep.idx), sgpr(kStep.idx + 1))))
     else:
       mod.add(comp.incrementGlobalAddr(self, tdmGroup0, incSgprName))
 
-    if kernel.get("_TailFolding", False):
+    # (tail folding with StaggerU shrinks the K dim in the stagger step above)
+    if kernel.get("_TailFolding", False) and not (loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode
+                                                  and not kernel["ReuseAcrossPersistent"]):
       mod.add(self.tailFoldingShrinkTdmKDim(kernel, tPA, tPB))
 
     if kernel["TDMSplit"] and not (("MXS" in tcA) or ("MXS" in tcB)):
