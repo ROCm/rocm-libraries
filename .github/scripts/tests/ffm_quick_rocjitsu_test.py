@@ -255,6 +255,25 @@ class ParseInstalledCTestTest(unittest.TestCase):
             self.assertEqual(command[0], "python3")
             self.assertEqual(command[-1], "--try-rocm-path")
 
+    def test_named_rocshmem_runs_root_ctest_tree_with_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shmem = root / "bin" / "rocshmem"
+            (shmem / "tests" / "functional").mkdir(parents=True)
+            # The root only includes the functional subdirectory, as installed.
+            (shmem / "CTestTestfile.cmake").write_text(
+                "subdirs(\"tests/functional\")\n", encoding="utf-8"
+            )
+            (shmem / "tests" / "functional" / "CTestTestfile.cmake").write_text(
+                "", encoding="utf-8"
+            )
+            found = sweep.discover(root, label="^quick$", components=["rocshmem"])
+            self.assertEqual([item["component"] for item in found], ["rocshmem"])
+            self.assertEqual(found[0]["directory"], shmem)
+            command = found[0]["tests"][0]["command"]
+            self.assertEqual(command[:2], ["ctest", "--test-dir"])
+            self.assertEqual(command[-2:], ["-L", "^quick$"])
+
     def test_named_rccl_runs_perf_binaries_and_skips_unit_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

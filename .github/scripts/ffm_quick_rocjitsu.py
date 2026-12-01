@@ -308,6 +308,24 @@ def source_quick_group(
         command = ["python3", str(driver), "--try-rocm-path"]
         tests = [_quick_test("rocr-debug-agent-driver", command)]
         return {"component": name, "directory": tests_dir, "tests": tests}
+    if name == "rocshmem":
+        # rocSHMEM's CTest root sits in bin/rocshmem and includes tests/functional,
+        # so no single line in it names a test. Run the whole tree through ctest
+        # with the requested label, as TheRock's test_runner.py does. The
+        # functional tests launch their PEs with the SLR launcher.
+        source = rocm_root / "bin" / "rocshmem"
+        if not (source / "CTestTestfile.cmake").is_file():
+            return None
+        command = [
+            "ctest",
+            "--test-dir",
+            str(source),
+            "--output-on-failure",
+            "-L",
+            label,
+        ]
+        tests = [_quick_test("rocshmem-ctest", command)]
+        return {"component": name, "directory": source, "tests": tests}
     if name == "rccl":
         # TheRock's rccl-UnitTests case skips itself when fewer than two GPUs are
         # visible, and rocJITsu simulates one GPU. It is left out rather than
