@@ -165,10 +165,12 @@ class _TorchArrays:
         self.torch = torch
 
     def half(self, values, dtype):
-        # The values are already rounded to ``dtype``, so the cast is exact.
+        # The values are already rounded to ``dtype``, so the cast is exact. The
+        # storage is the values in row-major order, as _strided_storage lays a
+        # transposed layout out, so a strided view of it reads them back.
         from rocke.runtime.torch_interop import torch_dtype_of
 
-        host = self.torch.from_numpy(np.asarray(values, np.float32))
+        host = self.torch.from_numpy(np.ascontiguousarray(values, np.float32))
         return host.to(device="cuda", dtype=torch_dtype_of(dtype))
 
     def ints(self, values):
