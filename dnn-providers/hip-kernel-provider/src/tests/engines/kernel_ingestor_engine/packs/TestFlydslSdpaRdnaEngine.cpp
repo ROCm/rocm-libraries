@@ -10374,6 +10374,37 @@ TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForAnOversizeBiasWitho
     }
 }
 
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, SizesAKeyStridedSliceThroughItsKeyStride)
+{
+    // Query rows 1 apart and keys 2^23 apart: 127 + 158 * 2^23 = 1325400191 elements, past the
+    // limit only through the key stride; keys 2^22 apart reach 662700159 and are served.
+    const auto keyStrided = [](int64_t keyStride) {
+        auto spec = pitchedBiasSpec(128);
+        spec.biasStrides = {1, 1, 1, keyStride};
+        return spec;
+    };
+    const GraphFixture served(buildFlydslSdpaRdnaGraph(keyStrided(int64_t{1} << 22)));
+    const GraphFixture oversize(buildFlydslSdpaRdnaGraph(keyStrided(int64_t{1} << 23)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, served.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(matchesGraph(*engine, oversize.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 1325400191 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
+{
+    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr, 42, 1, 8, 128, 128, DataType::HALF),
+              "bias tensor (uid 42) is not in the graph");
+}
+
 } // namespace
 
 // The same key-side form through the aiw engine, which declines a rebased query side: K's
