@@ -180,7 +180,9 @@ jobs:
             files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
                       --jq '.[].filename')
             labels=()
-            if grep -q '^projects/hipblaslt/' <<< "${files}"; then
+            # hipBLASLt builds on Origami and StinkyTofu, so a change to either
+            # also runs its tests, the same as on gfx94X.
+            if grep -qE '^(projects/hipblaslt|shared/origami|shared/stinkytofu)/' <<< "${files}"; then
               labels+=('"test:hipblaslt"')
             fi
             # hipSPARSELt builds on hipBLASLt, TensileLite, Origami and
