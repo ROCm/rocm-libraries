@@ -1627,6 +1627,7 @@ TEST_P(SwizzleNaturalMXScaleTest, MatchesGenerateMXInputWithLayout)
     ASSERT_EQ(dataNatural, dataSwizzled);
     natural.resize(naturalBytes);
 
+    // Both gfx950 paths share the permutation covered by MXPreSwizzleTest and GPU validation.
     auto const swizzled = p.layout == MXScaleLayout::GFX950
                              ? swizzleScaleGFX950(natural, rows, cols, kIsRows, mxBlock)
                              : dt::swizzleNaturalMXScaleGFX1250(natural, rows, cols, mxBlock);
