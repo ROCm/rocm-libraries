@@ -223,7 +223,18 @@ jobs:
       # RPP owns cv-libs, so rebuild that stage when projects/rpp changes.
       # Copy prebuilt stages only when the resolved reuse policy provides a
       # baseline run ID. Otherwise, leave this empty for a full stage build.
-      prebuilt_stages: ${{ needs.ci-env.outputs.baseline-run-id != '' && (inputs.prebuilt_stages || (contains(format(',{0},', needs.configure.outputs.changed_projects), ',projects/rpp,') && 'compiler-runtime,runtime-tests,comm-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg' || 'compiler-runtime,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg')) || '' }}
+      prebuilt_stages: >-
+        ${{
+          needs.ci-env.outputs.baseline-run-id != '' &&
+          (
+            inputs.prebuilt_stages ||
+            (
+              contains(format(',{0},', needs.configure.outputs.changed_projects), ',projects/rpp,') &&
+              'compiler-runtime,runtime-tests,comm-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg' ||
+              'compiler-runtime,runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg'
+            )
+          ) || ''
+        }}
       # Use the baseline selected by the artifact reuse policy above.
       baseline_run_id: ${{ needs.ci-env.outputs.baseline-run-id }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
