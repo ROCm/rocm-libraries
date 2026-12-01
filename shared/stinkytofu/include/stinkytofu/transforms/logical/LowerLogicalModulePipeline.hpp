@@ -24,6 +24,7 @@
 
 #include <array>
 #include <memory>
+#include <string>
 
 #include "stinkytofu/Export.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
@@ -66,9 +67,19 @@ struct GemmTileConfig;
 ///        duplicate s_mov_b32 assignments carried in by logical leaves. Mirrors
 ///        rocIsaPassOption::removeDupAssign so the logical path matches the
 ///        native rocisa path kernel-for-kernel.
+/// @param mxScaleInterleavePlan Serialized MXScaleVgprInterleave plan
+///        ("<base>=<pieceSize>;..." per interleaved MXS scale block, from
+///        KernelWriter._mxsInterleavePlan). Empty = not an interleave kernel; the
+///        remap pass is a no-op. On an interleave kernel it rewrites every MXS
+///        scale operand that an eager logical leaf carried in (symbolic name
+///        "vgprValuMXS<tc>_X*_I*+<off>") to its piece symbol "..._P<k>+<local>",
+///        reproducing KernelWriter.remapMXScaleInterleave for the leaf path (the
+///        non-leaf / lazy rocisa path is still remapped in Python before
+///        conversion, so those operands already read "..._P<k>" and are skipped).
 STINKYTOFU_EXPORT void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
                                                   const AsmCapsConfig& caps = {},
-                                                  bool removeDupAssign = true);
+                                                  bool removeDupAssign = true,
+                                                  const std::string& mxScaleInterleavePlan = "");
 
 /**
  * @brief One-shot helper: build a StinkyAsmModule from a Python-side
