@@ -100,7 +100,7 @@ from .Components.TDMFuse import tdmFusePaired, tdmGroupPartner, \
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
-from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
+from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStorePersistentFlush, tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
@@ -20904,6 +20904,7 @@ class KernelWriterAssembly(KernelWriter):
     gsuPasses = [(idx, False) for idx in range(gsuLimit)] # generate GSU1 and GSUM label
     if pureTerms:
       gsuPasses.append((gsuLimit - 1, True))
+    self.states.tdmStoreCopyFlush = None
     for gsuLimitIdx, isPurePass in gsuPasses:
       # Redirect GSU0 output to deferred module, keeping original label as stub
       if deferGSU0 and gsuLimitIdx == 0:
@@ -20939,6 +20940,10 @@ class KernelWriterAssembly(KernelWriter):
           kernel["GlobalSplitU"] = 2
           kernel["_GlobalAccumulation"] = kernel["_GlobalAccumulation"]
           if isPersistent(kernel):
+            # The StreamK parallel-reduction copy: a TDMStoreWorkspace flush in it waits for its store and fences the
+            # staged tile as the tile handoff of this persistent kernel needs, which the static grid below no longer
+            # shows.
+            self.states.tdmStoreCopyFlush = tdmStorePersistentFlush(kernel)
             kernel["TileProcessingStrategy"] = "None"
             kernel["WorkAssignment"] = "StaticGrid"
             kernel["_PersistentLoop"] = False
@@ -20949,6 +20954,7 @@ class KernelWriterAssembly(KernelWriter):
           if not isPurePass:
             module.add(gsuLabel)
           self.states.bpeCexternal = self.states.bpeCexternalGSU1
+          self.states.tdmStoreCopyFlush = None
           self.states.useBias = useBiasBackup
           kernel["LdsOffsetBias"] = kernel["LdsOffsetBiasNonGSU"]
           kernel["ActivationFuncCall"] = afcBackup

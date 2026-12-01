@@ -331,6 +331,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # TDMStoreInst off keeps the buffer_store epilogue, so naming it would rename every kernel.
     if not state.get("TDMStoreInst", False):
       requiredParametersTemp.discard("TDMStoreInst")
+    # Nor does TDMStoreWorkspace off, which keeps the buffer_store workspace writes.
+    if not state.get("TDMStoreWorkspace", False):
+      requiredParametersTemp.discard("TDMStoreWorkspace")
 
     # StinkyTofuRegisterAllocation=0 leaves Tensile's colouring, so naming it
     # would rename every kernel that does not opt in. Any other value changes

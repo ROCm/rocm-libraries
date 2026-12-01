@@ -4823,6 +4823,11 @@ namespace TensileLite
         {
             name += "_GateR";
         }
+        // KernelWriterConversion.kernelName appends TDM_STORE_SUFFIX for a TDMStoreInst solution.
+        if(sizeMapping.tdmStoreInst)
+        {
+            name += "_TDMStore";
+        }
         return name;
     }
 

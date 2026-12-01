@@ -1524,6 +1524,7 @@
     'TDMPlusLdsBuf',
     'TDMSplit',
     'TDMStoreInst',
+    'TDMStoreWorkspace',
     'TailloopInNll',
     'TemporalHint',
     'TemporalHintA',
@@ -2922,6 +2923,14 @@
       'type': 'list',
     }),
     'TDMStoreInst': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'TDMStoreWorkspace': dict({
       'head': list([
         False,
         True,
