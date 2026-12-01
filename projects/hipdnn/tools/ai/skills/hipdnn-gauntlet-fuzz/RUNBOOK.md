@@ -18,7 +18,7 @@ Round directory `R = <run-dir>/pr<N>/r<k>/`:
 R/PIN.md  BASELINES.md  dispatch-context.md  dispatch.tsv  ID-MAP.md  DECISIONS.md  CALIBRATION.md  groups.tsv  FINDINGS.md  NOTES.md  ISSUES.md
 R/lanes/<LANE>.md   R/triage/<LANE>.md   R/verify/<ID>.md   R/report/ (collect_report.py output)   R/stage/ (scripts and TOMLs used)
 R/stage/baselines/ (baseline spaces this round built or extended, for the user to keep)
-<run-dir>/engines/<engine-slug>/BRIEF.md  LEDGER.md      (the engine record, across PRs)
+<run-dir>/engines/<engine-slug>/BRIEF.md  LEDGER.md  ISSUE_LEDGER.md      (the engine record, across PRs)
 ```
 
 ## Pin
@@ -339,8 +339,14 @@ rows carry the verdicts.
 Write `R/FINDINGS.md` ([report.md](report.md)), fill the verdict and evidence columns of `R/report/ISSUES.md`, update the ledger's
 `Status` column, and give the chat summary. Delete dumps.
 
+**Issue ledger.** Update `<run-dir>/engines/<engine-slug>/ISSUE_LEDGER.md` in the same step: every issue found this round, from any
+source (findings, reference problems, harness and fuzzer problems, space-layer limits, skill problems), as one row with an id, one
+**category** (`engine`, `reference`, `harness`, `fuzzer`, `skill`), a severity where it has one, a status (`open`, `filed`, `fixed` with
+the commit, `refuted`, `dropped`, `duplicate`) and its Jira key. A new issue gets the next id of its category; an old one keeps its id and
+changes status. File format: [findings.md](findings.md) *Issue ledger*. Skill problems also get their file in `skill_issues/`.
+
 **Gate:** `ledger.py gate report R <ledger>` exits 0: every finding ID appears in `FINDINGS.md`; no ledger row of this round is
-`PROPOSED` or without a verdict.
+`PROPOSED` or without a verdict; `ISSUE_LEDGER.md` has a row for every issue of the round, each with a category.
 
 ## Iterate
 

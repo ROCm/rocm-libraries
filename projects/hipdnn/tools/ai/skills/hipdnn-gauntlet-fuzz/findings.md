@@ -93,3 +93,27 @@ verify` sets verdicts; the orchestrator edits `Status` by hand when a round clos
 - `Status` for findings: `OPEN`, `FIXED` (a later round shows it gone, cite the round), `DOCUMENTED` (a known divergence, cite the
   doc), `ACCEPTED` (the user decided to live with it), `REFUTED`, `PRE-EXISTING` (also on base or the shipped engine).
 - `Round`: `pr<N>/r<k>` (or `<engine-slug>/r<k>`) where the row was first filed. Later rounds update the row; they never add a twin.
+
+## Issue ledger (`<run-dir>/engines/<engine-slug>/ISSUE_LEDGER.md`)
+
+The ledger above holds the proof rows of one engine's ideas and findings. The issue ledger holds **every issue found**, merged from
+those rows and from everything else a round turns up, sorted by category, so a reader sees what is broken where and who has to fix it.
+Hand-edited; the orchestrator updates it at the end of each round (RUNBOOK *Report*).
+
+One table per category, with these ids and columns:
+
+| Category | Id | Means | Columns |
+|---|---|---|---|
+| `engine` | engine's own ids (`HMO-nn`), or `ENG-n` | the engine under test is wrong | ID, What, Severity, Kind, Status, Jira |
+| `reference` | `REF-n` | a CPU or GPU reference or a tolerance gives a wrong or unusable oracle | ID, What, Evidence, Status, Jira |
+| `harness` | `HAR-n` | the integration-test harness cannot build, fill, grade, report or dump | ID, What, Evidence, Status, Jira |
+| `fuzzer` | `FUZ-n` | the gauntlet: driver, report tool, space layer, sampler | ID, What, Status, Jira |
+| `skill` | `SKL-n` | how the agent and this skill work; points at its `skill_issues/` file | ID, File, Status |
+
+- `Status`: `open`, `filed` (Jira ticket, nothing fixed), `fixed` (name the commit), `refuted`, `dropped` (a recorded decision),
+  `duplicate`. Ids never change and never get a twin; a later round changes the status.
+- Put an issue in the category whose code has to change. One issue that touches two (a reference disagreement caused by a harness
+  default) gets one row in the category that fixes it and a note in the other.
+- A reference problem is an issue even when the fuzz ran clean: say what the reference cannot judge and the file that has to change
+  ([policy.md](policy.md) *Reference problems*).
+- A short **Not issues** list records expected behaviour and retracted claims, so they are not rediscovered.
