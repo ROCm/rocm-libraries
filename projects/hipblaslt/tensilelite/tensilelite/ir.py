@@ -551,6 +551,17 @@ _MIGRATED = {
     "GlobalStoreB64", "GlobalStoreB128", "GlobalStoreD16HIB16",
     "BufferLoadB32", "BufferLoadB64", "BufferLoadB96", "BufferLoadB128",
     "BufferLoadD16U8", "BufferLoadD16HIU8", "BufferLoadD16B16", "BufferLoadD16HIB16",
+    # The disableWmmaArbStall region ([A] prologue, decorated with
+    # logical_region("disableWmmaArbStall"), subtile-guarded) emits a single
+    # s_setreg_imm32_b32 (WmmaArbStall bit) when WmmaArbStallBitOffset>=0 and
+    # DisableXdlArbStall. SSetRegIMM32B32 is a CommonInstruction -> schedCategory
+    # Other on both sides, so schedCategoryForOpcode falls through to Other -> the
+    # oracle matches with no C++ entry. Its HWRegContainer dst is already lowered by
+    # toStinkyRegister (StinkyRegister::Hwreg) and the src is an int literal, so a
+    # leaf lowers byte-identically. The other SSetRegIMM32B32 sites (ESM enable,
+    # hw-dependency-checking in kernelBody, subtile) are outside any region and stay
+    # rocisa; only the in-region disableWmmaArbStall flips.
+    "SSetRegIMM32B32",
 }
 _MIGRATE_ALL = False
 
