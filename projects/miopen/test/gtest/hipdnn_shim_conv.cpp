@@ -164,9 +164,8 @@ class GPU_HipdnnShimConvSolutionApi_FP32 : public HipdnnShimConvFwd
 class GPU_HipdnnShimConvDeclined_FP32 : public HipdnnShimConvFwd
 {
 protected:
-    // Runs the fused entry point on the fixture's problem, or with another convolution
-    // descriptor. z is always passed because the entry point needs a valid descriptor, even
-    // when alpha2 = 0 drops it.
+    // Runs the fused entry point on the fixture's problem. z is always passed because the
+    // entry point needs a valid descriptor, even when alpha2 = 0 drops it.
     void RunFused(const float* alpha2,
                   miopenActivationMode_t mode,
                   CallResult& result,
@@ -914,7 +913,6 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
                                 "vectorized tensor layouts");
     }
 
-    // Each of the three tensors is checked, so the cast type goes on each in turn.
     for(const int cast_on : {0, 1, 2})
     {
         tensor<float> cast_x  = x;
@@ -927,7 +925,7 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
-        // A cast type equal to the data type still changes what MIOpen does.
+        // Equal to the data type still counts as set.
         tensor<float> cast_x = x;
         ASSERT_EQ(miopenSetTensorCastType(&cast_x.desc, miopenFloat), miopenStatusSuccess);
         expect_declined_because(forward(&kOne, &kZero, cast_x, w, conv.handle, y),
@@ -946,9 +944,8 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
-        // The group count disagrees with the channel counts: 4 input channels need weights with
-        // 2 channels for 2 groups, and these have 4. The check must hold in every layout, since
-        // MIOpen itself skips it for NHWC and the 3-D layouts.
+        // 4 input channels with 2 groups need 2 weight channels, not 4. MIOpen skips this check
+        // for NHWC and 3-D layouts.
         struct MismatchCase
         {
             miopenTensorLayout_t layout;
@@ -963,7 +960,7 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
              MismatchCase{miopenTensorNHWC, {2, 4, 8, 8}, {4, 4, 3, 3}, geometry_2d},
              MismatchCase{miopenTensorNCDHW, {2, 4, 5, 5, 5}, {4, 4, 3, 3, 3}, geometry_3d},
              MismatchCase{miopenTensorNDHWC, {2, 4, 5, 5, 5}, {4, 4, 3, 3, 3}, geometry_3d},
-             // The channels fit, but 3 output channels do not divide into 2 groups.
+             // 3 output channels do not divide into 2 groups.
              MismatchCase{miopenTensorNCHW, {2, 4, 8, 8}, {3, 2, 3, 3}, geometry_2d}})
         {
             OwnedConvDescriptor grouped;
@@ -971,8 +968,7 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
                 InitConvDescriptor(grouped, miopenConvolution, mismatch.geometry));
             tensor<float> mismatch_x{mismatch.layout, mismatch.x_lengths};
             tensor<float> mismatch_w{mismatch.layout, mismatch.w_lengths};
-            // The decline comes before any shape is used, so the result only needs to be a
-            // readable tensor.
+            // The decline comes before shapes are used.
             tensor<float> mismatch_y{mismatch.layout, mismatch.x_lengths};
             expect_declined_because(
                 forward(&kOne, &kZero, mismatch_x, mismatch_w, grouped.handle, mismatch_y),
@@ -1008,8 +1004,7 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
-        // Plain transposed convolution is served. The fused entry point has no transposed form,
-        // because its graph is a forward convolution.
+        // The fused entry point has no transposed form.
         OwnedConvDescriptor transposed;
         ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(transposed, miopenTranspose));
         CallResult transposed_fused;

@@ -135,15 +135,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [hipDNN] Added the experimental `miopenGetLastForwardedError` API, which reports whether the last
   call failed in hipDNN.
 * [hipDNN] Added `stderr` logging for hipDNN forwarding. See `docs/how-to/debug-log.rst`.
-* [Tensor] Added the beta API `miopenGetTensorCastType`, which reports whether a tensor has a cast
-  type set with `miopenSetTensorCastType` and which one. With hipDNN forwarding on, a convolution
-  on a tensor that has a cast type now fails with `miopenStatusUnsupportedOp`. It used to run in
-  the tensor's data type and return `miopenStatusSuccess`.
-* [hipDNN] hipDNN forwarding now runs grouped and depthwise convolutions. A call whose channel
-  counts don't match its group count still fails with `miopenStatusUnsupportedOp`.
-* [hipDNN] hipDNN forwarding now runs transposed convolutions (`miopenTranspose`), in all three
-  directions and with output padding. `miopenConvolutionBiasActivationForward` still fails for them
-  with `miopenStatusUnsupportedOp`.
+* [Tensor] Added the beta API `miopenGetTensorCastType`. With hipDNN forwarding on, a convolution
+  on a tensor with a cast type now fails with `miopenStatusUnsupportedOp` instead of running in the
+  data type.
+* [hipDNN] Forwarding now runs grouped, depthwise and transposed convolutions.
+  `miopenConvolutionBiasActivationForward` still fails for transposed ones.
 * [Conv] Added `ConvDirectDepthwiseFwd2D`, a direct 2D depthwise forward convolution solver for
   RDNA3, RDNA3.5 and RDNA4 (`gfx110X`, `gfx115X`, `gfx120X`). It covers fp16, bf16 and fp32 NCHW
   filters up to 7x7 and is selected through Find mode.

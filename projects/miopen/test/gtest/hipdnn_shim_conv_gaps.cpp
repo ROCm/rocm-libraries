@@ -1,10 +1,9 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Problems MIOpen serves in every direction. Grouped, depthwise and transposed convolution must
-// be served in both modes and match the CPU reference. The rank and scaling problems are still
-// gaps: each records what each mode did, so every gap is one known-divergence entry in the
-// parity run.
+// Problems MIOpen serves in every direction. Grouped, depthwise and transposed convolution must be
+// served in both modes. The rank and scaling problems are gaps: each records what each mode did,
+// so every gap is one known-divergence entry in the parity run.
 //
 // Every call runs Find first, because natively grouped, depthwise and transposed calls fail
 // without it. Find's status is not asserted: Find is never forwarded, and for some of these
@@ -125,7 +124,7 @@ void CheckAgainstCpu(Direction direction,
 }
 
 // y_lengths is passed in rather than queried, because MIOpen's output-size query fails for 1-D.
-// With must_serve, a decline fails the test. Without a layout the tensors are packed.
+// must_serve fails the test on a decline. Without a layout the tensors are packed.
 void RunDirections(const std::string& problem,
                    miopenConvolutionDescriptor_t conv,
                    miopenConvolutionMode_t mode,
@@ -169,7 +168,6 @@ void RunDirections(const std::string& problem,
     }
 }
 
-// Both modes must serve what this runs.
 void RunQueriedDirections(const std::string& problem,
                           miopenConvolutionMode_t mode,
                           const std::vector<std::size_t>& x_lengths,
@@ -198,9 +196,7 @@ void RunQueriedDirections(const std::string& problem,
 
 } // namespace
 
-// Grouped and depthwise convolution in every direction. The layouts matter because the forwarded
-// path checks the channel counts against the group count, and the channel is dimension 1 only
-// because layouts change the strides and not the lengths.
+// The layout cases check that the channel counts are read from dimension 1 whatever the strides.
 TEST(GPU_HipdnnShimConvGrouped_FP32, MatchesCpuReference)
 {
     ConvGeometry grouped;
@@ -242,8 +238,8 @@ TEST(GPU_HipdnnShimConvGrouped_FP32, MatchesCpuReference)
     }
 }
 
-// Transposed convolution in every direction. Output padding needs a stride above 1 to add
-// anything, and the weight is (input channels, output channels per group, ...).
+// Output padding needs a stride above 1. The weight is (input channels, output channels per
+// group, ...).
 TEST(GPU_HipdnnShimConvTransposed_FP32, MatchesCpuReference)
 {
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
@@ -253,7 +249,6 @@ TEST(GPU_HipdnnShimConvTransposed_FP32, MatchesCpuReference)
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections(
         "transposed-output-padding", miopenTranspose, {2, 4, 8, 8}, {4, 4, 3, 3}, strided, {1, 1}));
 
-    // Grouped, as in PyTorch's ConvTranspose with groups.
     const ConvGeometry strided_grouped{{1, 1}, {2, 2}, {1, 1}, 2};
     ASSERT_NO_FATAL_FAILURE(RunQueriedDirections("transposed-grouped-output-padding",
                                                  miopenTranspose,

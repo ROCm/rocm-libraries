@@ -43,8 +43,7 @@ struct TensorInfo
     int64_t vectorLength = 1;
     // Set when a dim or stride is above INT_MAX, which the int getter cuts down.
     // dims, strides and vectorLength are then unusable.
-    bool truncated = false;
-    // Set by miopenSetTensorCastType, whatever type it was set to.
+    bool truncated   = false;
     bool hasCastType = false;
 };
 
@@ -88,10 +87,9 @@ size_t TypeSize(miopenDataType_t type)
 }
 
 // miopenGetTensorDescriptor fills caller-provided int arrays, so the size query
-// has to come first. A dim or stride above INT_MAX is cut down and detected below, and the
-// call is then declined. That is deliberate and permanent: there is no public 64-bit getter,
-// and the providers behind hipDNN run MIOpen solvers, some of which fail on tensors that
-// large, so lifting the limit would trade a clear decline for a possible GPU fault.
+// has to come first. A dim or stride above INT_MAX comes back cut down and is declined. The limit
+// is permanent: there is no public 64-bit getter, and some solvers behind the providers fail at
+// that size.
 miopenStatus_t ReadTensor(miopenTensorDescriptor_t desc, TensorInfo& out)
 {
     int size = 0;
@@ -204,11 +202,10 @@ bool ScalarEquals(const void* value, miopenDataType_t type, double expected)
 constexpr size_t kMinSpatialDims = 2;
 constexpr size_t kMaxSpatialDims = 3;
 
-// hipDNN works the group count out as x channels / weight channels, so a call whose group count
-// disagrees with its channel counts would run with a different count than the caller set.
-// MIOpen checks this itself only for the NCHW-family layouts. The channel is dimension 1 in every
-// layout, because layouts only change the strides. `x` and `w` are the convolution's input and
-// weight whatever the direction: the forward result is y and the backward-data result is dx.
+// hipDNN derives the group count as x channels / weight channels, so a mismatch would run with a
+// different count than the caller set. MIOpen checks this only for NCHW-family layouts. The
+// channel is dimension 1 in every layout. `x` and `w` are the convolution's input and weight in
+// every direction.
 const char* CheckGroupCount(const ConvProblem& problem)
 {
     const TensorInfo* x = nullptr;
@@ -253,9 +250,7 @@ const char* CheckSupported(const ConvProblem& problem)
             return "this data type has no hipDNN convolution";
         if(tensor.truncated)
             return "tensors with a dim or stride above INT_MAX are not forwarded to hipDNN";
-        // A cast type asks MIOpen to convert the elements (to FP8) before the convolution. A
-        // hipDNN graph has no per-tensor conversion, so forwarding would compute in the data
-        // type instead and return a different result with a success status.
+        // A hipDNN graph cannot convert a tensor, so forwarding would compute in the data type.
         if(tensor.hasCastType)
             return "a tensor cast type (miopenSetTensorCastType) is not forwarded to hipDNN";
         // hipDNN describes a tensor only by dims and strides, which cannot
@@ -434,17 +429,11 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         workspaceSize);
 }
 
-// MIOpen runs a transposed convolution as the ordinary one with forward and backward data
-// exchanged (convolution_api.cpp): the transposed forward is the ordinary backward data with x
-// as dy and y as dx, the transposed backward data is the ordinary forward with dy as x and dx as
-// y, and the transposed backward weights is the ordinary backward weights with x and dy
-// exchanged. The weight tensor, (C, K/groups, ...), is already the ordinary one. Output padding
-// only makes the transposed result larger than the tight size, by less than the stride, and
-// hipDNN's shape rule for the ordinary node divides by the stride rounding down, so it accepts
-// that. The mode is reset afterwards so a transposed call and the ordinary call with the same
-// graph share one cached plan.
-//
-// Returns whether the node's two inputs were exchanged, so the caller exchanges their data too.
+// MIOpen runs a transposed convolution as the ordinary one in the opposite direction, and
+// transposed backward weights as ordinary backward weights with x and dy swapped (see
+// convolution_api.cpp). Output padding needs nothing: hipDNN's shape rule rounds down by the
+// stride. Resetting the mode lets both forms share one cached plan.
+// Returns true when the two inputs were swapped, so the caller swaps their data too.
 bool ToOrdinaryRoles(ConvProblem& problem)
 {
     if(problem.conv.mode != miopenTranspose)
@@ -488,8 +477,6 @@ miopenStatus_t ForwardConvolution(miopenHandle_t handle,
        ReadConvolution(convDesc, problem.conv) != miopenStatusSuccess)
         return RecordFailure(miopenStatusBadParm, "could not read the MIOpen descriptors");
 
-    // From here on the problem is in the roles of the ordinary convolution, so the checks and
-    // the graph never see a transposed one.
     if(ToOrdinaryRoles(problem))
         std::swap(aData, bData);
 
@@ -646,7 +633,7 @@ miopenStatus_t ConvolutionBiasActivationForward(miopenHandle_t handle,
         return RecordFailure(miopenStatusUnsupportedOp,
                              "hipDNN fused convolution supports only alpha2=0");
 
-    // The fused graph is a forward convolution, and ToOrdinaryRoles has no fused case.
+    // The fused graph is a forward convolution.
     if(problem.conv.mode == miopenTranspose)
         return RecordFailure(miopenStatusUnsupportedOp,
                              "a transposed fused convolution is not forwarded to hipDNN");
