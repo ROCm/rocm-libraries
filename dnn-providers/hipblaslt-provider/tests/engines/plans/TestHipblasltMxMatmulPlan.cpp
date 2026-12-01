@@ -634,14 +634,16 @@ TEST_F(TestGpuMxMatmulPlan, Gfx1250SwizzledFormatDoesNotFallBack)
 namespace
 {
 
-// M, N and K of an executed GEMM, and how many leading dims of 1 each tensor has
-// (the in-tree bundles use rank-3 and rank-4 tensors with batch 1).
+// M, N and K of an executed GEMM, how many leading dims of 1 each tensor has (the
+// in-tree bundles use rank-3 and rank-4 tensors with batch 1), and the element type
+// of A and B.
 struct MxShape
 {
     int64_t m;
     int64_t n;
     int64_t k;
     int64_t leadingOnes = 0;
+    DT xType = DT::FP8_E4M3;
 
     int64_t kBlocks() const
     {
@@ -702,7 +704,7 @@ flatbuffers::FlatBufferBuilder createExecuteGraph(const MxStorage& s, const MxSh
                                     c.strides,
                                     scaleA.dims,
                                     scaleB.dims,
-                                    DT::FP8_E4M3,
+                                    shape.xType,
                                     DT::FLOAT,
                                     DT::FP8_E8M0,
                                     DT::FP8_E8M0,
@@ -727,7 +729,20 @@ std::vector<uint8_t>
         logical, static_cast<size_t>(rows), static_cast<size_t>(cols));
 }
 
+// FP4 codes (one per byte, in memory order) packed two per byte, the first in the
+// low nibble: the layout of hipDNN's PackedFp4Tensor and hipBLASLt's HIP_R_4F_E2M1.
+std::vector<uint8_t> packFp4(const std::vector<uint8_t>& codes)
+{
+    std::vector<uint8_t> packed(codes.size() / 2);
+    for(size_t i = 0; i < packed.size(); ++i)
+    {
+        packed[i] = static_cast<uint8_t>(codes[2 * i] | (codes[2 * i + 1] << 4));
+    }
+    return packed;
+}
+
 // Logical row-major contents: A [M][K], B [K][N], scale_a [M][K/32], scale_b [K/32][N].
+// A and B hold one element code per byte, also for FP4.
 struct MxInputs
 {
     MxShape shape;
@@ -740,10 +755,12 @@ struct MxInputs
 MxInputs randomInputs(const MxShape& shape = EXEC_SHAPE)
 {
     std::mt19937 rng(20261028);
-    // Finite E4M3 values (exponent field <= 12, either sign) and E8M0 scales near 1,
-    // so every output element is a finite, nonzero-heavy sum.
+    // Finite E4M3 values (exponent field <= 12, either sign), any FP4 code (all are
+    // finite) and E8M0 scales near 1, so every output element is a finite,
+    // nonzero-heavy sum.
     const auto fp8
         = [&rng]() { return static_cast<uint8_t>((rng() % 0x68) | ((rng() & 1u) << 7)); };
+    const auto fp4 = [&rng]() { return static_cast<uint8_t>(rng() % 16); };
     const auto e8m0 = [&rng]() { return static_cast<uint8_t>(122 + rng() % 11); };
     MxInputs in;
     in.shape = shape;
@@ -755,7 +772,7 @@ MxInputs randomInputs(const MxShape& shape = EXEC_SHAPE)
     {
         for(auto& value : *bytes)
         {
-            value = fp8();
+            value = shape.xType == DT::FP4_E2M1 ? fp4() : fp8();
         }
     }
     for(auto* bytes : {&in.scaleA, &in.scaleB})
@@ -901,8 +918,12 @@ MxExecution execute(const HipdnnEnginePluginHandle& handle,
     result.bScalePrepSize = plan->bScalePrep().workspaceSize();
     result.matmulWorkspaceOffset = plan->matmulWorkspaceOffset();
 
-    auto a = upload(inMemoryOrder(in.a, m, k, s.aKContiguous));
-    auto b = upload(inMemoryOrder(in.b, k, n, !s.bKContiguous));
+    // FP4 operands are packed along K, their contiguous axis.
+    const auto deviceBytes = [&in](const std::vector<uint8_t>& codes) {
+        return in.shape.xType == DT::FP4_E2M1 ? packFp4(codes) : codes;
+    };
+    auto a = upload(deviceBytes(inMemoryOrder(in.a, m, k, s.aKContiguous)));
+    auto b = upload(deviceBytes(inMemoryOrder(in.b, k, n, !s.bKContiguous)));
     auto scaleA = upload(inMemoryOrder(in.scaleA, m, kBlocks, s.scaleAKContiguous));
     auto scaleB = upload(inMemoryOrder(in.scaleB, kBlocks, n, !s.scaleBKContiguous));
     // C starts far from any result, so a matmul that adds to it (beta != 0) changes C.
@@ -968,9 +989,18 @@ double decodeE4M3(uint8_t bits)
     return (bits & 0x80) != 0 ? -magnitude : magnitude;
 }
 
-// Expects C to equal dequant(A) x dequant(B), each E8M0 scale being 2^(value - 127),
-// computed on the host in double. On gfx950 hipBLASLt's C differs from it by up to
-// about 1.7e-4 of the sum of the products' magnitudes; the tolerance is 1e-3 of it.
+// OCP MX FP4 E2M1: sign in bit 3, magnitudes 0, 0.5, 1, 1.5, 2, 3, 4, 6.
+double decodeE2M1(uint8_t bits)
+{
+    constexpr std::array<double, 8> MAGNITUDES{0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0};
+    const double magnitude = MAGNITUDES[static_cast<size_t>(bits & 0x7)];
+    return (bits & 0x8) != 0 ? -magnitude : magnitude;
+}
+
+// Expects C to equal dequant(A) x dequant(B), A and B being E4M3 or FP4 as the shape
+// says and each E8M0 scale 2^(value - 127), computed on the host in double. On gfx950
+// hipBLASLt's C differs from it by up to about 1.7e-4 of the sum of the products'
+// magnitudes; the tolerance is 1e-3 of it.
 void expectMatchesHostReference(const MxExecution& run, const MxInputs& in, const std::string& name)
 {
     const auto m = in.shape.m;
@@ -979,6 +1009,7 @@ void expectMatchesHostReference(const MxExecution& run, const MxInputs& in, cons
     const auto kBlocks = in.shape.kBlocks();
     const auto c = asFloats(run.c);
     ASSERT_EQ(c.size(), static_cast<size_t>(m * n)) << name;
+    const auto decode = in.shape.xType == DT::FP4_E2M1 ? decodeE2M1 : decodeE4M3;
     size_t mismatches = 0;
     for(int64_t row = 0; row < m; ++row)
     {
@@ -990,9 +1021,9 @@ void expectMatchesHostReference(const MxExecution& run, const MxInputs& in, cons
             {
                 const auto block = kk / static_cast<int64_t>(VEC32_BLOCK_SIZE);
                 const double a
-                    = std::ldexp(decodeE4M3(in.a[static_cast<size_t>(row * k + kk)]),
+                    = std::ldexp(decode(in.a[static_cast<size_t>(row * k + kk)]),
                                  in.scaleA[static_cast<size_t>(row * kBlocks + block)] - 127);
-                const double b = std::ldexp(decodeE4M3(in.b[static_cast<size_t>(kk * n + col)]),
+                const double b = std::ldexp(decode(in.b[static_cast<size_t>(kk * n + col)]),
                                             in.scaleB[static_cast<size_t>(block * n + col)] - 127);
                 sum += a * b;
                 magnitude += std::abs(a * b);
@@ -1259,9 +1290,9 @@ TEST_F(TestGpuMxMatmulPlanExecute, PreparesScalesByFormat)
 
 // gfx950's Tensile kernels read 32x8 pre-swizzled scales, which only the relayout kernel
 // writes, padding included (MN_PADDED_SHAPE). Every scale order is swizzled into the
-// same bytes, so C matches the host reference and is bitwise equal across them.
-// hipBLASLt has a gfx950 Tensile kernel for both shapes, so a plan that falls back to
-// rocRoller fails.
+// same bytes, so C matches the host reference and is bitwise equal across them. Both
+// input pairs the provider routes to gfx950 Tensile run, E4M3 and FP4; hipBLASLt has a
+// Tensile kernel for each on both shapes, so a plan that falls back to rocRoller fails.
 TEST_F(TestGpuMxMatmulPlanExecute, Gfx950SwizzledScalesAnyScaleOrder)
 {
     if(!onGfx950())
@@ -1269,30 +1300,36 @@ TEST_F(TestGpuMxMatmulPlanExecute, Gfx950SwizzledScalesAnyScaleOrder)
         GTEST_SKIP() << "gfx950-only check";
     }
     const MxStorage reference{true, true, true, true};
-    for(const auto& shape : {EXEC_SHAPE, MN_PADDED_SHAPE})
+    for(const auto xType : {DT::FP8_E4M3, DT::FP4_E2M1})
     {
-        const auto inputs = randomInputs(shape);
-        const auto label = describe(reference) + " " + std::to_string(shape.m) + "x"
-                           + std::to_string(shape.n) + "x" + std::to_string(shape.k);
-        const auto swizzled
-            = execute(_handle, reference, inputs, false, MxScaleFormat::SWIZZLED_GFX950);
-        EXPECT_EQ(swizzled.format, MxScaleFormat::SWIZZLED_GFX950) << label;
-        if(swizzled.format != MxScaleFormat::SWIZZLED_GFX950)
+        for(auto shape : {EXEC_SHAPE, MN_PADDED_SHAPE})
         {
-            continue;
-        }
-        expectMatchesHostReference(swizzled, inputs, label);
-        expectDisjointAlignedRegions(swizzled, label);
+            shape.xType = xType;
+            const auto inputs = randomInputs(shape);
+            const auto label
+                = std::string(hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(xType)) + " "
+                  + describe(reference) + " " + std::to_string(shape.m) + "x"
+                  + std::to_string(shape.n) + "x" + std::to_string(shape.k);
+            const auto swizzled
+                = execute(_handle, reference, inputs, false, MxScaleFormat::SWIZZLED_GFX950);
+            EXPECT_EQ(swizzled.format, MxScaleFormat::SWIZZLED_GFX950) << label;
+            if(swizzled.format != MxScaleFormat::SWIZZLED_GFX950)
+            {
+                continue;
+            }
+            expectMatchesHostReference(swizzled, inputs, label);
+            expectDisjointAlignedRegions(swizzled, label);
 
-        for(const auto& storage : {MxStorage{true, true, false, true},
-                                   MxStorage{true, true, true, false},
-                                   MxStorage{true, true, false, false}})
-        {
-            const auto actual
-                = execute(_handle, storage, inputs, false, MxScaleFormat::SWIZZLED_GFX950);
-            const auto name = describe(storage) + " " + label;
-            EXPECT_EQ(actual.format, MxScaleFormat::SWIZZLED_GFX950) << name;
-            EXPECT_TRUE(actual.c == swizzled.c) << name << " gives a different C";
+            for(const auto& storage : {MxStorage{true, true, false, true},
+                                       MxStorage{true, true, true, false},
+                                       MxStorage{true, true, false, false}})
+            {
+                const auto actual
+                    = execute(_handle, storage, inputs, false, MxScaleFormat::SWIZZLED_GFX950);
+                const auto name = describe(storage) + " " + label;
+                EXPECT_EQ(actual.format, MxScaleFormat::SWIZZLED_GFX950) << name;
+                EXPECT_TRUE(actual.c == swizzled.c) << name << " gives a different C";
+            }
         }
     }
 }
