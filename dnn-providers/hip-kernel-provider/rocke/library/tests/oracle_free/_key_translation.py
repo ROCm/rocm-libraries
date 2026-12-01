@@ -26,7 +26,8 @@ from fractions import Fraction
 
 import numpy as np
 
-from ._analytical import _DTYPES, _FORMAT, DenseCaseShape, _ordered_array, decode_bits
+from ._analytical import _FORMAT, DenseCaseShape, _ordered_array, decode_bits
+from ._permutation import _float_not_below, _hash64, permutation_bound
 
 # The Walsh construction is proven for this head dimension only.
 CONSTRUCTION_DIM = 64
@@ -42,6 +43,15 @@ LATTICE_SUM_LIMIT = 1 << 24
 
 # One FP32 unit of faithful rounding.
 _FP32_UNIT = Fraction(1, 1 << 23)
+# ln(2) = 0.69314718055994530941..., enclosed by two exact rationals.
+_LN2_LOWER = Fraction(6931471805599453, 10**16)
+_LN2_UPPER = Fraction(6931471805599454, 10**16)
+# The per-run bound is evaluated in binary64 by a few dozen rounded
+# operations. Its only subtractions are ``1 - x``, and ``x <= 1/2`` while the
+# bound does not exceed the largest value, so no step loses more than one bit
+# and the relative evaluation error is far below 2**-40. Multiplying by this
+# factor returns a value that is not below the bound.
+_EVALUATION_MARGIN = 1.0 + 2.0**-40
 # The constant the subject scales its launch scale by to form base-2 logits.
 _LOG2E = 1.4426950408889634
 # The extreme translation and the controls put 2**12 * beta on every component.
@@ -167,103 +177,6 @@ KEY_TRANSLATION_QUICK_CASES = (
 )
 
 
-def per_run_error(
-    dtype: str,
-    *,
-    keys: int,
-    key_tiles: int,
-    value_max: float,
-    score_spread: float,
-) -> float:
-    """The per-run bound ``T_run`` of the key-permutation derivation, evaluated
-    for one format and one base-2 score spread.
-
-    It bounds the distance of every stored element of one launch from the ideal
-    output on its own computed scores, so it is ``eps_fwd`` of the general text.
-    Reuses ``permutation_bound`` rather than re-implementing the formula."""
-    from ._permutation import permutation_bound
-
-    return permutation_bound(
-        dtype,
-        keys=keys,
-        key_tiles=key_tiles,
-        value_max=value_max,
-        score_spread=score_spread,
-    ).per_run
-
-
-def sweep_ceiling(
-    case: KeyTranslationCase,
-    factor: int,
-    *,
-    key_tiles: int,
-    scale: float,
-) -> np.ndarray:
-    """The derived ceiling ``tau_{lambda,h,d}`` per query head and coordinate,
-    as a ``[Hq, D]`` array.
-
-    For a row of the ``C_lambda`` sweep in query head ``h`` and coordinate
-    ``d``, it is
-    ``Delta_{V,d} tanh(eta_lambda ln2 / 2) + T_run(sigma g_h) +
-     T_run(sigma g_h + 2 eta_lambda)``
-    with ``eta_lambda = u sigma g_h (1 + lambda/8)``. Every term is a
-    function of the format, of the fixture, of ``n_T`` read from the artifact,
-    and of the value ranges, never of an output.
-
-    ``scale`` is the launch scale (``1 / sqrt(D)``), ``key_tiles`` is the
-    subject's tile count. The logit term in position ``[h, d]`` is multiplied
-    by the value range ``Delta_{V,d}`` of head ``h``'s KV head. The result is
-    upward-safe: the intermediate products are upward-rounded with
-    ``_float_not_below``."""
-    sigma = score_scale_constant(scale)
-    u = _FP32_UNIT
-    gaps = score_gaps(case)
-    ceilings = np.empty((case.nhead_q, case.head_dim))
-    for head in range(case.nhead_q):
-        eta = _float_not_below(
-            u * sigma * gaps[head] * (1 + Fraction(factor, 8))
-        )
-        spread_base = _float_not_below(sigma * gaps[head])
-        spread_shifted = _float_not_below(
-            Fraction(spread_base) + 2 * Fraction(float(eta))
-        )
-        t_base = per_run_error(
-            case.dtype,
-            keys=case.seqlen_k,
-            key_tiles=key_tiles,
-            value_max=1.0,
-            score_spread=spread_base,
-        )
-        t_shifted = per_run_error(
-            case.dtype,
-            keys=case.seqlen_k,
-            key_tiles=key_tiles,
-            value_max=1.0,
-            score_spread=float(spread_shifted),
-        )
-        logit_term = math.tanh(float(eta) * math.log(2.0) / 2.0)
-        ceilings[head, :] = logit_term + t_base + t_shifted
-    ceilings.setflags(write=False)
-    return ceilings
-
-
-def forward_error(
-    case: KeyTranslationCase,
-    *,
-    key_tiles: int,
-    score_spread: float,
-) -> float:
-    """One per-run bound at the given spread, used as ``eps_fwd`` by the
-    control designation."""
-    return per_run_error(
-        case.dtype,
-        keys=case.seqlen_k,
-        key_tiles=key_tiles,
-        value_max=1.0,
-        score_spread=score_spread,
-    )
-
-
 def query_scale_exponents(case: KeyTranslationCase) -> tuple[int, ...]:
     """Per query head ``h``, the exponent of its scale ``alpha_h``:
     ``-1 - (h mod group)``, so the heads of one KV head have distinct gaps."""
@@ -353,18 +266,6 @@ def values(case: KeyTranslationCase, position_k: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(
         np.broadcast_to(one_head[:, :, None, :], case.key_shape)
     )
-
-
-def _hash64(count: int, seed: int) -> np.ndarray:
-    """splitmix64 of the element index offset by ``seed``, as ``uint64``.
-
-    An explicit integer hash, so the fixture does not depend on a library's
-    random stream."""
-    state = np.arange(count, dtype=np.uint64) + (np.uint64(seed) << np.uint64(32))
-    state = state + np.uint64(0x9E3779B97F4A7C15)
-    state = (state ^ (state >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
-    state = (state ^ (state >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
-    return state ^ (state >> np.uint64(31))
 
 
 def unit_gap_signs() -> np.ndarray:
@@ -604,6 +505,12 @@ def _row_extremes(
     )
 
 
+def _dyadic(levels: np.ndarray) -> np.ndarray:
+    """Where a count of eighths is zero or a signed power of two."""
+    magnitude = np.abs(levels.astype(np.int64))
+    return (magnitude & (magnitude - 1)) == 0
+
+
 class RowVerdict(str, Enum):
     """What a row of a baseline and its translation can be held to."""
 
@@ -668,9 +575,7 @@ def classify_rows(
     one_level = (base_low == base_high) & (other_low == other_high)
     dyadic_levels = np.ones(base.shape[:2], dtype=bool)
     for levels in (base, other):
-        magnitude = np.abs(levels.astype(np.int64))
-        power = (magnitude & (magnitude - 1)) == 0
-        dyadic_levels &= np.all(power | ~mask, axis=-1)
+        dyadic_levels &= np.all(_dyadic(levels) | ~mask, axis=-1)
     dyadic = dyadic_levels & ~one_level
     return RowClasses(
         one_level=one_level,
@@ -725,12 +630,12 @@ def certify_score_lattice(
     return largest
 
 
-def _float_not_below(value: Fraction) -> float:
-    """The float nearest ``value``, moved up one step if it lies below it."""
+def _float_not_above(value: Fraction) -> float:
+    """The float nearest ``value``, moved down one step if it lies above it."""
     nearest = float(value)
-    if Fraction(nearest) >= value:
+    if Fraction(nearest) <= value:
         return nearest
-    return math.nextafter(nearest, math.inf)
+    return math.nextafter(nearest, -math.inf)
 
 
 def largest_logit(case: KeyTranslationCase, levels: np.ndarray, scale: float) -> float:
@@ -773,6 +678,210 @@ def value_ranges(case: KeyTranslationCase, v: np.ndarray) -> np.ndarray:
         raise ValueError(f"V must be a finite array of shape {case.key_shape}")
     per_kv = data.max(axis=(0, 1)) - data.min(axis=(0, 1))
     return per_kv[np.arange(case.nhead_q) // case.group]
+
+
+def _unit_values(case: KeyTranslationCase, v: np.ndarray) -> np.ndarray:
+    """V as FP64 after checking the premise the bounds are evaluated under: every
+    element is 0, +1 or -1 and one of them is not zero, so the largest ``|V|``
+    is 1 and every product of a weight and a value is exact."""
+    data = np.asarray(v, dtype=np.float64)
+    if data.shape != case.key_shape:
+        raise ValueError(f"V shape {data.shape} != {case.key_shape}")
+    if not np.all(np.isin(data, (-1.0, 0.0, 1.0))) or not np.any(data):
+        raise ValueError(
+            "the bounds are derived for V in {0, +1, -1} with a nonzero element"
+        )
+    return data
+
+
+def per_run_error(
+    dtype: str,
+    *,
+    keys: int,
+    key_tiles: int,
+    value_max: float,
+    score_spread: float,
+) -> float:
+    """The per-run bound ``T_run`` of the key-permutation derivation for one
+    format and one base-2 score spread, as a float that is not below it.
+
+    It bounds the distance of every stored element of one launch from the ideal
+    output on its own computed scores, so it is ``eps_fwd`` of the general text.
+    The formula is ``permutation_bound``'s, not a second implementation; its
+    binary64 evaluation is enlarged by :data:`_EVALUATION_MARGIN`. It increases
+    with the spread, so a spread rounded up gives a bound that still holds. A
+    bound beyond ``value_max`` bounds nothing and is refused."""
+    bound = permutation_bound(
+        dtype,
+        keys=keys,
+        key_tiles=key_tiles,
+        value_max=value_max,
+        score_spread=score_spread,
+    )
+    if bound.per_run > value_max:
+        raise ValueError(
+            f"the per-run bound {bound.per_run:.6g} exceeds the largest value "
+            f"{value_max:g}: it bounds nothing at a score spread of "
+            f"{score_spread:g}"
+        )
+    return math.nextafter(bound.per_run * _EVALUATION_MARGIN, math.inf)
+
+
+def forward_error(
+    case: KeyTranslationCase,
+    *,
+    key_tiles: int,
+    score_spread: float,
+) -> float:
+    """The per-run bound of one launch of ``case`` whose rows hold base-2 score
+    spreads of at most ``score_spread``, for values of magnitude at most 1."""
+    return per_run_error(
+        case.dtype,
+        keys=case.seqlen_k,
+        key_tiles=key_tiles,
+        value_max=1.0,
+        score_spread=score_spread,
+    )
+
+
+def _require_sweep_factor(factor: int) -> None:
+    if factor not in SWEEP_FACTORS:
+        raise ValueError(f"sweep factor must be one of {SWEEP_FACTORS}")
+
+
+def sweep_ceiling(
+    case: KeyTranslationCase,
+    factor: int,
+    v: np.ndarray,
+    *,
+    key_tiles: int,
+    scale: float,
+) -> np.ndarray:
+    """The derived ceiling ``tau`` of one sweep launch against the Walsh
+    baseline, per query head and coordinate ``[Hq, D]``.
+
+    For a row in query head ``h`` and coordinate ``d`` it is
+    ``Delta_V[h, d] tanh(eta ln2 / 2) + T_run(sigma g_h)
+    + T_run(sigma g_h + 2 eta)`` with ``eta = u sigma g_h (1 + factor / 8)``:
+    the translated logits are rounded once each, which perturbs the row by a
+    spread of at most ``2 eta``, and each launch is within its per-run bound of
+    its own ideal output. ``Delta_V`` is the range of V over the keys of the
+    head's KV head. Every term is a function of the format, of the fixture and
+    of ``key_tiles`` read from the artifact, never of an output.
+
+    The result is not below that expression: ``eta`` and the spreads are exact
+    rationals, ``tanh(x)`` is replaced by ``x`` and ``ln 2`` by a rational above
+    it, the per-run bounds are taken at spreads rounded up, and the sum is
+    rounded up. It holds for rows of :func:`sweep_ceiling_rows` only."""
+    _require_sweep_factor(factor)
+    ranges = value_ranges(case, _unit_values(case, v))
+    sigma = score_scale_constant(scale)
+    ceilings = np.empty((case.nhead_q, case.head_dim))
+    for head, gap in enumerate(score_gaps(case)):
+        spread = sigma * gap
+        eta = _FP32_UNIT * spread * (1 + Fraction(factor, 8))
+        base = forward_error(
+            case, key_tiles=key_tiles, score_spread=_float_not_below(spread)
+        )
+        shifted = forward_error(
+            case, key_tiles=key_tiles, score_spread=_float_not_below(spread + 2 * eta)
+        )
+        per_run = Fraction(base) + Fraction(shifted)
+        logit = eta * _LN2_UPPER / 2
+        for coordinate in range(case.head_dim):
+            ceilings[head, coordinate] = _float_not_below(
+                Fraction(float(ranges[head, coordinate])) * logit + per_run
+            )
+    ceilings.setflags(write=False)
+    return ceilings
+
+
+def sweep_ceiling_rows(
+    base_levels: np.ndarray,
+    other_levels: np.ndarray,
+    factor: int,
+    legal: np.ndarray | None = None,
+) -> np.ndarray:
+    """The rows ``[B, Sq]`` of one sweep launch that are held to the ceiling,
+    after checking that each has the levels the ceiling is derived for.
+
+    The derivation takes a baseline row whose legal levels are 0 and one score
+    gap up or down, both present, and a translated row that is the baseline
+    moved by one common amount of ``factor`` eighths of the gap. A row the
+    classifier leaves to the ceiling without that structure has no derived
+    bound, so it raises ``ValueError`` instead of borrowing this one."""
+    _require_sweep_factor(factor)
+    classes = classify_rows(base_levels, other_levels, legal)
+    base = np.asarray(base_levels).astype(np.int64)
+    shift = np.asarray(other_levels).astype(np.int64) - base
+    mask = _legal(base, legal)
+    low, high = _row_extremes(base, mask)
+    two_levels = np.all(
+        ~mask | (base == low[:, :, None]) | (base == high[:, :, None]), axis=-1
+    )
+    walsh_row = (high - low == 8) & ((low == 0) | (high == 0)) & two_levels
+    shift_low, shift_high = _row_extremes(shift, mask)
+    common = (shift_low == shift_high) & (np.abs(shift_low) == factor)
+    foreign = classes.ceiling & ~(walsh_row & common)
+    if np.any(foreign):
+        batch, query = _first(foreign)
+        raise ValueError(
+            f"sweep_{factor}: {int(np.count_nonzero(foreign))} rows are left to the "
+            "ceiling without the levels it is derived for, first at "
+            f"b:q={batch}:{query}"
+        )
+    return classes.ceiling
+
+
+def control_forward_error(
+    case: KeyTranslationCase,
+    levels: np.ndarray,
+    v: np.ndarray,
+    *,
+    key_tiles: int,
+    scale: float,
+    legal: np.ndarray | None = None,
+) -> np.ndarray:
+    """The forward error ``eps_fwd`` of a control and its zero baseline, per
+    query head ``[Hq]``: the larger of the per-run bound at spread 0 (the
+    baseline, where every logit is zero) and at the control's largest base-2
+    logit spread ``sigma g_h (top - bottom) / 8``, rounded up.
+
+    ``levels`` are the control's raw scores ``[B, Sq, Sk]`` in eighths of the
+    gap. Every legal level must be zero or a signed power of two: only then is
+    every logit scaled exactly and the spread the one stated. Anything else
+    raises ``ValueError``."""
+    counts = np.asarray(levels)
+    if counts.ndim != 3 or counts.dtype.kind not in "iu":
+        raise ValueError("levels must be a [B, Sq, Sk] integer array")
+    if counts.shape != (case.batch, case.seqlen_q, case.seqlen_k):
+        raise ValueError("levels do not match the case shape")
+    _unit_values(case, v)
+    mask = _legal(counts, legal)
+    if np.any(mask & ~_dyadic(counts)):
+        raise ValueError(
+            "a control level is not zero or a signed power of two: its logit is "
+            "rounded and the spread of the row is not exact"
+        )
+    low, high = _row_extremes(counts, mask)
+    level_range = int((high - low).max())
+    sigma = score_scale_constant(scale)
+    baseline = forward_error(case, key_tiles=key_tiles, score_spread=0.0)
+    errors = np.array(
+        [
+            max(
+                baseline,
+                forward_error(
+                    case,
+                    key_tiles=key_tiles,
+                    score_spread=_float_not_below(sigma * gap * level_range / 8),
+                ),
+            )
+            for gap in score_gaps(case)
+        ]
+    )
+    errors.setflags(write=False)
+    return errors
 
 
 def _raw_outputs(
@@ -1047,18 +1156,23 @@ def designate_control(
     v: np.ndarray,
     forward_error: float | np.ndarray,
     legal: np.ndarray | None = None,
+    *,
+    scale: float,
 ) -> ControlDesignation:
     """Decide which rows of a control must separate from the baseline.
 
     ``levels`` are the control's raw scores ``[B, Sq, Sk]`` in eighths of the
     gap and ``forward_error`` a bound, per query head or common to all, on the
     distance of a stored output from the ideal output of its own computed
-    logits, derived from the subject's arithmetic path. A row with all or none
-    of its legal keys at the highest level is never designated. The lower keys
-    sit at least the natural-unit gap ``G`` below, so they hold at most
-    ``(N - n) exp(-G) / n`` of the weight; that tail and the forward errors are
-    rounded up and the separation down. Raises ``ValueError`` when a query head
-    is left without a designated row."""
+    logits, derived from the subject's arithmetic path
+    (:func:`control_forward_error`). ``scale`` is the launch scale. A row with
+    all or none of its legal keys at the highest level is never designated.
+    The lower keys sit at least the natural-unit gap ``G`` below, so they hold
+    at most ``(N - n) exp(-G) / n`` of the weight. ``G`` is taken from the
+    scale the subject realizes, ``sigma ln 2`` per unit of raw score, less one
+    FP32 unit of rounding on each of the two logits, and is rounded down; the
+    tail and the forward errors are rounded up and the separation down. Raises
+    ``ValueError`` when a query head is left without a designated row."""
     selected = Control(control)
     counts = np.asarray(levels)
     if counts.ndim != 3 or counts.dtype.kind not in "iu":
@@ -1095,8 +1209,17 @@ def designate_control(
     )
     separation = np.nextafter(separation, 0.0)[:, :, kv_head]
 
-    gaps = np.array([float(gap) for gap in score_gaps(case)])
-    natural_gap = level_gap[:, :, None] * gaps[None, None, :] / 64.0
+    sigma = score_scale_constant(scale)
+    per_level = np.array(
+        [_float_not_above(sigma * gap / 8 * _LN2_LOWER) for gap in score_gaps(case)]
+    )
+    rounding = float(_FP32_UNIT) * (
+        np.abs(top) + np.abs(np.where(eligible, runner_up, top))
+    )
+    natural_gap = np.nextafter(
+        np.maximum(level_gap - rounding, 0.0)[:, :, None] * per_level[None, None, :],
+        0.0,
+    )
     tail = np.nextafter(
         (legal_count - high_count)[:, :, None]
         * np.exp(-natural_gap)

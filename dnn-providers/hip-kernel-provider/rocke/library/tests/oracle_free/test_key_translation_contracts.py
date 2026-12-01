@@ -28,7 +28,6 @@ from ._key_translation import (
     KeyTranslationCase,
     RowVerdict,
     Translation,
-    _hash64,
     aligned_positions,
     analyze_control,
     analyze_sweep,
@@ -38,6 +37,7 @@ from ._key_translation import (
     classify_rows,
     compare_bits,
     contracted_levels,
+    control_forward_error,
     control_key_numerators,
     control_levels,
     designate_control,
@@ -46,15 +46,19 @@ from ._key_translation import (
     format_bit_comparison,
     format_control_result,
     format_sweep_result,
+    forward_error,
     key_scale_exponents,
     keys_from_numerators,
     largest_logit,
     mixed_gap_translation,
+    per_run_error,
     queries,
     query_scale_exponents,
     require_level_guard,
     score_gaps,
     score_scale_constant,
+    sweep_ceiling,
+    sweep_ceiling_rows,
     sweep_translation,
     translated_key_numerators,
     translated_levels,
@@ -64,8 +68,11 @@ from ._key_translation import (
     values,
     walsh,
 )
+from ._permutation import _float_not_below, _hash64, permutation_bound
 
 _SCALE = 0.125
+# Key tiles one query row of the quick cases visits in the gfx942 dense kernel.
+_KEY_TILES = 4
 # Residues ``x`` whose one-gap translation moves the row down: bit ``x`` set.
 _UNIT_GAP_NEGATIVE = 0x0397E401D0588DE2
 # A small shape for the scalar specifications of the analyzers.
@@ -489,9 +496,7 @@ def test_score_lattice_refuses_what_it_cannot_certify() -> None:
     case = KEY_TRANSLATION_SQUARE_FP16
     position_q, position_k = aligned_positions(case)
     q = queries(case, position_q)
-    k = keys_from_numerators(
-        case, baseline_key_numerators(position_k, Baseline.WALSH)
-    )
+    k = keys_from_numerators(case, baseline_key_numerators(position_k, Baseline.WALSH))
 
     doubled = q.copy()
     doubled[0, 5, 2, 7] *= 2
@@ -837,6 +842,267 @@ def test_sweep_analyzer_matches_its_scalar_specification(seed: int) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Derived bounds
+# ---------------------------------------------------------------------------
+
+# The per-run bound of the Walsh baseline at four key tiles, for the query heads
+# with the smallest (4) and the largest (64) score gap.
+_PER_RUN = {
+    "fp16": (1.0478852182e-03, 1.0550420434e-03),
+    "bf16": (7.8764104318e-03, 7.8835916522e-03),
+}
+# The ceiling of sweep_128 at four key tiles: for the score gaps 4 and 64, on a
+# coordinate of value range 1 and on one of value range 2.
+_SWEEP_128_CEILING = {
+    "fp16": (
+        (2.0962770778e-03, 2.0967837172e-03),
+        (2.1181903493e-03, 2.1262965809e-03),
+    ),
+    "bf16": (
+        (1.5753327505e-02, 1.5753834145e-02),
+        (1.5775289567e-02, 1.5783395799e-02),
+    ),
+}
+# Four forward errors of each control at four key tiles, in the head with the
+# largest score gap.
+_FOUR_FORWARD_ERRORS = {
+    "fp16": {"alternating_sign": 3.5642349785e-02, "bit_one_gate": 1.9869795510e-02},
+    "bf16": {"alternating_sign": 6.3063655407e-02, "bit_one_gate": 4.7237338031e-02},
+}
+# Query heads of the quick cases with the score gaps 4 and 64.
+_NARROW_HEAD, _WIDE_HEAD = 3, 4
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_per_run_error_is_the_key_permutation_bound_and_never_below_it(
+    dtype: str,
+) -> None:
+    previous = 0.0
+    for spread in (0.0, 0.75, 11.5, 5909.0, 11819.0):
+        arguments = {
+            "keys": 256,
+            "key_tiles": _KEY_TILES,
+            "value_max": 1.0,
+            "score_spread": spread,
+        }
+        reference = permutation_bound(dtype, **arguments).per_run
+        found = per_run_error(dtype, **arguments)
+        assert reference < found <= reference * (1.0 + 2.0**-39)
+        # It grows with the spread, so a spread rounded up keeps the bound.
+        assert found > previous
+        previous = found
+    with pytest.raises(ValueError, match="keys must be a multiple of 8"):
+        per_run_error(dtype, keys=250, key_tiles=4, value_max=1.0, score_spread=1.0)
+    with pytest.raises(ValueError, match="normalizer error bound left its valid"):
+        per_run_error(dtype, keys=256, key_tiles=4, value_max=1.0, score_spread=1e7)
+    # A normalizer error of about 0.7: the bound exists and bounds nothing.
+    with pytest.raises(ValueError, match="exceeds the largest value 1"):
+        per_run_error(dtype, keys=256, key_tiles=4, value_max=1.0, score_spread=1.6e6)
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_forward_error_is_the_per_run_bound_of_the_case(
+    case: KeyTranslationCase,
+) -> None:
+    sigma = score_scale_constant(_SCALE)
+    gaps = score_gaps(case)
+    assert (gaps[_NARROW_HEAD], gaps[_WIDE_HEAD]) == (4, 64)
+    for head, pinned in zip((_NARROW_HEAD, _WIDE_HEAD), _PER_RUN[case.dtype]):
+        # A power-of-two gap times the FP32 scale constant is exact in binary64.
+        spread = float(sigma * gaps[head])
+        found = forward_error(case, key_tiles=_KEY_TILES, score_spread=spread)
+        assert found == pytest.approx(pinned, rel=1e-8)
+        assert found == per_run_error(
+            case.dtype,
+            keys=case.seqlen_k,
+            key_tiles=_KEY_TILES,
+            value_max=1.0,
+            score_spread=spread,
+        )
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_sweep_ceiling_is_the_derived_bound_per_head_and_coordinate(
+    case: KeyTranslationCase,
+) -> None:
+    """``tau = Delta_V tanh(eta ln2 / 2) + T_run(sigma g) + T_run(sigma g + 2 eta)``
+    with ``eta = u sigma g (1 + lambda / 8)``, per query head and coordinate. The
+    scalar specification below encloses it in exact rationals: ``tanh(x) <= x``
+    above, a rational under ``ln 2`` below."""
+    _, position_k = aligned_positions(case)
+    v = values(case, position_k)
+    ranges = value_ranges(case, v)
+    sigma = score_scale_constant(_SCALE)
+    gaps = score_gaps(case)
+    ln2_below = Fraction(6931471805599453, 10**16)
+    ln2_above = Fraction(6931471805599454, 10**16)
+
+    previous = None
+    for factor in SWEEP_FACTORS:
+        ceiling = sweep_ceiling(case, factor, v, key_tiles=_KEY_TILES, scale=_SCALE)
+        assert ceiling.shape == (case.nhead_q, case.head_dim)
+        assert not ceiling.flags.writeable
+        for head in range(case.nhead_q):
+            spread = sigma * gaps[head]
+            eta = _FP32_UNIT * spread * (1 + Fraction(factor, 8))
+            base = forward_error(case, key_tiles=_KEY_TILES, score_spread=float(spread))
+            moved = forward_error(
+                case,
+                key_tiles=_KEY_TILES,
+                score_spread=_float_not_below(spread + 2 * eta),
+            )
+            per_run = Fraction(base) + Fraction(moved)
+            for coordinate in (0, 1, 2, 63):
+                value_range = Fraction(float(ranges[head, coordinate]))
+                found = Fraction(float(ceiling[head, coordinate]))
+                below = value_range * eta * ln2_below / 2 + per_run
+                above = value_range * eta * ln2_above / 2 + per_run
+                assert below < above <= found <= above * (1 + Fraction(1, 1 << 50))
+        # The value range enters: coordinates 0 and 1 have range 1, the rest 2.
+        assert np.all(ceiling[:, 0] == ceiling[:, 1])
+        assert np.all(ceiling[:, 2:] == ceiling[:, 2:3])
+        assert np.all(ceiling[:, 2] > ceiling[:, 0])
+        # The ceiling grows with the translation.
+        assert previous is None or np.all(ceiling > previous)
+        previous = ceiling
+
+    for head, pinned in zip((_NARROW_HEAD, _WIDE_HEAD), _SWEEP_128_CEILING[case.dtype]):
+        assert previous[head, 0] == pytest.approx(pinned[0], rel=1e-8)
+        assert previous[head, 2] == pytest.approx(pinned[1], rel=1e-8)
+    # More key tiles mean more rescales, so a larger bound.
+    more = sweep_ceiling(case, 128, v, key_tiles=2 * _KEY_TILES, scale=_SCALE)
+    assert np.all(more > previous)
+
+
+def test_sweep_ceiling_refuses_what_it_is_not_derived_for() -> None:
+    case = KEY_TRANSLATION_SQUARE_FP16
+    _, position_k = aligned_positions(case)
+    v = values(case, position_k)
+    with pytest.raises(ValueError, match="sweep factor must be one of"):
+        sweep_ceiling(case, 3, v, key_tiles=_KEY_TILES, scale=_SCALE)
+    with pytest.raises(ValueError, match="scale must be positive and finite"):
+        sweep_ceiling(case, 8, v, key_tiles=_KEY_TILES, scale=0.0)
+    with pytest.raises(ValueError, match="key_tiles must lie in"):
+        sweep_ceiling(case, 8, v, key_tiles=0, scale=_SCALE)
+    with pytest.raises(ValueError, match="V shape"):
+        sweep_ceiling(case, 8, v[:, :-1], key_tiles=_KEY_TILES, scale=_SCALE)
+    half = v.copy()
+    half[0, 5, 1, 9] = 0.5
+    for foreign in (half, 2.0 * v, np.zeros_like(v)):
+        with pytest.raises(ValueError, match=r"derived for V in \{0, \+1, -1\}"):
+            sweep_ceiling(case, 8, foreign, key_tiles=_KEY_TILES, scale=_SCALE)
+
+
+def test_sweep_ceiling_rows_are_the_rows_the_ceiling_is_derived_for() -> None:
+    position = np.arange(256, dtype=np.int64)[None, :]
+    base = baseline_levels(position, position, Baseline.WALSH)
+    counts = {}
+    for factor in SWEEP_FACTORS:
+        other = translated_levels(position, position, sweep_translation(factor))
+        rows = sweep_ceiling_rows(base, other, factor)
+        assert np.array_equal(rows, classify_rows(base, other).ceiling)
+        counts[factor] = int(np.count_nonzero(rows))
+    assert counts == {1: 256, 2: 256, 4: 144, 8: 0, 16: 144, 32: 256, 64: 256, 128: 256}
+
+    # The levels of another launch of the sweep.
+    other = translated_levels(position, position, sweep_translation(32))
+    with pytest.raises(ValueError, match=r"sweep_16: 256 rows .* first at b:q=0:0"):
+        sweep_ceiling_rows(base, other, 16)
+    with pytest.raises(ValueError, match="sweep factor must be one of"):
+        sweep_ceiling_rows(base, other, 3)
+
+    def pair(levels: tuple[int, ...], moved: tuple[int, ...]):
+        return np.array([[levels]]), np.array([[moved]])
+
+    refused = "left to the ceiling without the levels it is derived for"
+    for levels, moved in (
+        ((0, 16), (1, 17)),  # a baseline gap of two score gaps
+        ((0, 8, 4), (1, 9, 5)),  # a third baseline level
+        ((8, 16), (9, 17)),  # no baseline level at zero
+        ((0, 8), (1, 10)),  # a shift that is not common to the row
+    ):
+        with pytest.raises(ValueError, match=refused):
+            sweep_ceiling_rows(*pair(levels, moved), 1)
+    # A row held to bit equality is not the ceiling's to judge.
+    assert not np.any(sweep_ceiling_rows(*pair((0, 16), (16, 32)), 16))
+    # A foreign level at an illegal key does not count.
+    legal = np.array([[[True, True, False]]])
+    assert np.all(sweep_ceiling_rows(*pair((0, 8, 99), (1, 9, 5)), 1, legal))
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_control_forward_error_covers_the_baseline_and_the_control(
+    case: KeyTranslationCase,
+) -> None:
+    """Per query head, the per-run bound at the control's logit spread:
+    ``2**10 sigma g_h`` under the sign control and ``2**9 sigma g_h`` under the
+    gate. The zero baseline has spread 0 and a smaller bound."""
+    position_q, position_k = aligned_positions(case)
+    v = values(case, position_k)
+    sigma = score_scale_constant(_SCALE)
+    baseline = forward_error(case, key_tiles=_KEY_TILES, score_spread=0.0)
+    for control, gaps_spanned in (
+        (Control.ALTERNATING_SIGN, 1 << 10),
+        (Control.BIT_ONE_GATE, 1 << 9),
+    ):
+        levels = control_levels(position_q, position_k, control)
+        errors = control_forward_error(
+            case, levels, v, key_tiles=_KEY_TILES, scale=_SCALE
+        )
+        assert errors.shape == (case.nhead_q,) and not errors.flags.writeable
+        for head, gap in enumerate(score_gaps(case)):
+            spread = float(sigma * gap * gaps_spanned)
+            assert errors[head] == forward_error(
+                case, key_tiles=_KEY_TILES, score_spread=spread
+            )
+            assert errors[head] > baseline
+        assert 4.0 * errors[_WIDE_HEAD] == pytest.approx(
+            _FOUR_FORWARD_ERRORS[case.dtype][control.value], rel=1e-8
+        )
+        assert errors.max() == errors[_WIDE_HEAD]
+        # With it, every row and head of the quick fixture is designated.
+        designation = designate_control(case, control, levels, v, errors, scale=_SCALE)
+        assert designation.head_counts == (case.seqlen_q,) * case.nhead_q
+        assert designation.forward_error == tuple(errors.tolist())
+
+    # Rows that keep one level have the baseline's bound.
+    flat = control_forward_error(
+        case, np.zeros_like(levels), v, key_tiles=_KEY_TILES, scale=_SCALE
+    )
+    assert np.all(flat == baseline)
+
+
+def test_control_forward_error_refuses_what_it_is_not_derived_for() -> None:
+    case = KEY_TRANSLATION_SQUARE_FP16
+    position_q, position_k = aligned_positions(case)
+    v = values(case, position_k)
+    levels = control_levels(position_q, position_k, Control.ALTERNATING_SIGN)
+
+    def evaluate(levels: np.ndarray, v: np.ndarray = v, legal=None) -> np.ndarray:
+        return control_forward_error(
+            case, levels, v, key_tiles=_KEY_TILES, scale=_SCALE, legal=legal
+        )
+
+    # 3 * 4096 eighths is not a power of two: its logit is rounded.
+    with pytest.raises(ValueError, match="not zero or a signed power of two"):
+        evaluate(3 * levels)
+    # At an illegal key it does not count, and the spread is the legal keys'.
+    mixed = levels.copy()
+    mixed[:, :, 1::2] *= 3
+    legal = np.ones(levels.shape, dtype=bool)
+    legal[:, :, 1::2] = False
+    assert np.all(evaluate(mixed, legal=legal) == evaluate(np.zeros_like(levels)))
+    with pytest.raises(ValueError, match=r"\[B, Sq, Sk\] integer array"):
+        evaluate(levels.astype(np.float64))
+    with pytest.raises(ValueError, match="levels do not match the case shape"):
+        evaluate(levels[:, :-1])
+    with pytest.raises(ValueError, match=r"derived for V in \{0, \+1, -1\}"):
+        evaluate(levels, 2.0 * v)
+    with pytest.raises(ValueError, match="a row has no legal key"):
+        evaluate(levels, legal=np.zeros(levels.shape, dtype=bool))
+
+
+# ---------------------------------------------------------------------------
 # Controls
 # ---------------------------------------------------------------------------
 
@@ -851,6 +1117,7 @@ def _quick_designation(control: Control, forward_error=1.0e-2, legal=None):
         values(case, position_k),
         forward_error,
         legal,
+        scale=_SCALE,
     )
 
 
@@ -897,18 +1164,25 @@ def test_one_key_rows_are_never_control_witnesses() -> None:
 
 def test_designation_counts_the_weight_the_lower_keys_keep() -> None:
     """With the two key groups one eighth of a score gap apart, the lower
-    group keeps ``exp(-g_h / 64)`` of the weight per key. Only the head with
+    group keeps about ``exp(-g_h / 64)`` of the weight per key. Only the head with
     the largest gap, ``g_h = 64``, still separates enough."""
     case = KEY_TRANSLATION_SQUARE_FP16
     position_q, position_k = aligned_positions(case)
-    levels = control_levels(position_q, position_k, Control.BIT_ONE_GATE)
+    control = Control.BIT_ONE_GATE
+    v = values(case, position_k)
+    levels = control_levels(position_q, position_k, control)
     # Levels 1 on the keys with bit 1 set and 0 elsewhere, in every row.
     shallow = np.sign(levels) * np.sign(levels[:, :, 2:3])
     assert set(np.unique(shallow)) == {0, 1}
     with pytest.raises(ValueError, match=r"query heads \[0, 1, 2, 3, 5, 6, 7\]"):
-        designate_control(
-            case, Control.BIT_ONE_GATE, shallow, values(case, position_k), 1.0e-3
-        )
+        designate_control(case, control, shallow, v, 1.0e-3, scale=_SCALE)
+    # The gap is counted at the scale the launch passes: at twice the scale the
+    # two heads with ``g_h = 32`` separate as well.
+    with pytest.raises(ValueError, match=r"query heads \[1, 2, 3, 6, 7\]"):
+        designate_control(case, control, shallow, v, 1.0e-3, scale=2 * _SCALE)
+    for scale in (0.0, float("inf")):
+        with pytest.raises(ValueError, match="scale must be positive and finite"):
+            designate_control(case, control, shallow, v, 1.0e-3, scale=scale)
 
 
 def test_designation_validates_its_inputs() -> None:
@@ -918,14 +1192,22 @@ def test_designation_validates_its_inputs() -> None:
     v = values(case, position_k)
     control = Control.BIT_ONE_GATE
     with pytest.raises(ValueError, match=r"\[B, Sq, Sk\] integer array"):
-        designate_control(case, control, levels.astype(np.float64), v, 1.0e-2)
+        designate_control(
+            case, control, levels.astype(np.float64), v, 1.0e-2, scale=_SCALE
+        )
     with pytest.raises(ValueError, match="levels do not match the case shape"):
-        designate_control(case, control, levels[:, :-1], v, 1.0e-2)
+        designate_control(case, control, levels[:, :-1], v, 1.0e-2, scale=_SCALE)
     with pytest.raises(ValueError, match="V must be a finite array"):
-        designate_control(case, control, levels, v[:, :-1], 1.0e-2)
+        designate_control(case, control, levels, v[:, :-1], 1.0e-2, scale=_SCALE)
     with pytest.raises(ValueError, match="a row has no legal key"):
         designate_control(
-            case, control, levels, v, 1.0e-2, np.zeros(levels.shape, dtype=bool)
+            case,
+            control,
+            levels,
+            v,
+            1.0e-2,
+            np.zeros(levels.shape, dtype=bool),
+            scale=_SCALE,
         )
 
 
