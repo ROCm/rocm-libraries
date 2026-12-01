@@ -18,7 +18,6 @@
 #include <string>
 #include <tuple>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -515,13 +514,6 @@ TEST(TestFlydslSdpaRdnaPacks, EveryKernelDeclaresTheFortySevenSlotSignature)
     EXPECT_GT(checked, 0U);
 }
 
-/// The metadata field @p field of @p values when it is an integer, or nullptr.
-const int64_t* tryGetIntegerField(const MetadataValues& values, const char* field)
-{
-    const auto it = values.find(std::string(field));
-    return it == values.end() ? nullptr : std::get_if<int64_t>(&it->second);
-}
-
 /// The graph-set axes of one engine's census beyond the ones every RDNA-family kernel match
 /// branches on (dtype, head_dim, head_dim_v, has_sink, has_dropout, which every census sweeps in
 /// full). Each engine lists the values its own matchers tell apart; the constant that defines a
@@ -567,7 +559,7 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
             const auto& definition = definitions.emplace_back(definitionOf(pack, kernel));
             for(const char* field : {"head_dim", "head_dim_v", "head_dim_max"})
             {
-                if(const auto* shipped = tryGetIntegerField(definition.metadata, field))
+                if(const auto* shipped = tryGetMetadataField<int64_t>(definition.metadata, field))
                 {
                     for(const int64_t delta : {-8, 0, 8})
                     {

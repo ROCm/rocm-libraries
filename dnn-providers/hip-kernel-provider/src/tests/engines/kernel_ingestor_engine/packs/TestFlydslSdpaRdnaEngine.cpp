@@ -10246,11 +10246,12 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsInABatchOf300AtAHeadDimOff
 namespace
 {
 
-/// A bf16 bias [1, 1, Sq, Skv] over the default graph whose query rows are @p queryPitch
-/// elements apart.
-SdpaGraphSpec pitchedBiasSpec(int64_t queryPitch)
+/// A bf16 bias [1, 1, Sq, Skv] over the default graph at @p seqLenKv keys whose query rows are
+/// @p queryPitch elements apart.
+SdpaGraphSpec pitchedBiasSpec(int64_t queryPitch, int64_t seqLenKv = 128)
 {
     SdpaGraphSpec spec;
+    spec.seqLenKv = seqLenKv;
     spec.withBias = true;
     spec.biasDataType = DataType::BFLOAT16;
     spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv};
@@ -10316,6 +10317,60 @@ TEST(TestFlydslSdpaRdnaBiasDeclineLog, LogsNoBiasDeclineForAServableBias)
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
         EXPECT_TRUE(matchesGraph(*engine, fixture.context()).has_value());
         EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, ServesASliceAtTheLimitAndNamesOneAnElementPastIt)
+{
+    // 127 * 8454656 + (Skv - 1 + 31): exactly 2^30 - 1 elements at Skv 481, one more at 482.
+    const GraphFixture atLimit(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(8454656, 481)));
+    const GraphFixture pastLimit(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(8454656, 482)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, atLimit.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(matchesGraph(*engine, pastLimit.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 1073741824 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesASliceWhoseReachOverflowsInt64)
+{
+    // 127 * 2^57 is past int64; the broadcast axes' strides are never read.
+    auto spec = pitchedBiasSpec(128);
+    spec.biasStrides = {1, 1, int64_t{1} << 57, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "one (batch, head) slice spans more than 2^63 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForAnOversizeBiasWithoutVectorAlignment)
+{
+    // The oversize bias of NamesTheSliceElementsWhereThe32BitSizeCheckFailed, declared 8-byte
+    // aligned: the alignment check fails too, so the size is not named as the cause.
+    auto spec = pitchedBiasSpec(int64_t{1} << 24);
+    spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 8;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit buffer limit"));
     }
 }
 

@@ -1284,12 +1284,13 @@ void expectGappedOriginsLaunchCorrectly(bool bothLengths, bool shadowedTable = f
     {
         device.push_back({FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID, lengthsQ.data()});
     }
-    // A caller buffer at the first compact table's uid, as a uid-to-pointer map shared across
-    // graphs carries.
-    std::vector<uint8_t> shadow(16, 0);
-    if(shadowedTable)
+    // A caller buffer at each compact table's uid, as a uid-to-pointer map shared across graphs
+    // carries.
+    std::vector<std::vector<uint8_t>> shadows(shadowedTable ? plan.tables.size() : 0,
+                                              std::vector<uint8_t>(16, 0));
+    for(size_t index = 0; index < shadows.size(); ++index)
     {
-        device.push_back({plan.tables[0].uid, shadow.data()});
+        device.push_back({plan.tables[index].uid, shadows[index].data()});
     }
 
     CopyModel model;
@@ -1495,8 +1496,7 @@ void expectGappedOriginsLaunchCorrectly(bool bothLengths, bool shadowedTable = f
         }
         return nullptr;
     };
-    EXPECT_EQ(inner.buffersCopy.size(),
-              device.size() + plan.tables.size() - (shadowedTable ? 1 : 0));
+    EXPECT_EQ(inner.buffersCopy.size(), device.size() + plan.tables.size() - shadows.size());
     EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_Q_UID), static_cast<void*>(ws + plan.inputs[0].offset));
     EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_K_UID), static_cast<void*>(ws + plan.inputs[1].offset));
     EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_V_UID), static_cast<void*>(ws + plan.inputs[2].offset));

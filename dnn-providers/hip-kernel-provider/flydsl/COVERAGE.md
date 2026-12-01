@@ -1622,10 +1622,11 @@ Each set is the smallest that separates every pair on every shipped arch; no fea
 (`has_dropout`, `v_mask`) is needed. On `sdpa_aiw`, `sdpa_rdna` and `sdpa_rdna_decode`
 `head_dim_v` separates the same pairs as `head_dim` (every kernel's kdp carries both, the exact
 objects at their baked widths and the generic ones at 0/0), and `head_dim` is the one enrolled.
-`sdpa_cdna_decode` has no entry: no graph of the census has two candidates, which
-`TestFlydslSdpaCdnaDecodeKnobTuples` checks. The fields stay in the kernel matchers, and the unique
-ids, bindings and objects do not change. Tested: the `Test<Engine>KnobTuples` suites
-(`TestFlydslSdpaCdnaKnobTuples`, `TestFlydslSdpaCdnaDualwaveKnobTuples`,
+`sdpa_cdna_decode` has no entry: its tuning knobs already tell apart the candidates of every graph
+of the census, which `TestFlydslSdpaCdnaDecodeKnobTuples` checks. The fields stay in the kernel
+matchers, and the unique ids, bindings and objects do not change. Tested: the
+`Test<Engine>KnobTuples` suites (`TestFlydslSdpaCdnaKnobTuples`,
+`TestFlydslSdpaCdnaDualwaveKnobTuples`,
 `TestFlydslSdpaCdnaDecodeKnobTuples`, `TestFlydslSdpaAiwKnobTuples`,
 `TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`), each with
 `EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per arch; their

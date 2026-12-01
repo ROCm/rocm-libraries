@@ -12,8 +12,8 @@ into knobs. The ``Test<Engine>KnobTuples`` census suites (``TestFlydslSdpaCdnaKn
 ``TestFlydslSdpaAiwKnobTuples``, ``TestFlydslSdpaRdnaKnobTuples`` and
 ``TestFlydslSdpaRdnaDecodeKnobTuples``: a census over the shipped kernels and a graph set) check
 that the tuples are distinct; these tests hold the dict to the shipped UEDs and KMDs, which need
-no ``dvc pull``. ``sdpa_cdna_decode`` has no entry, and its census suite checks that no graph
-has two candidates.
+no ``dvc pull``. ``sdpa_cdna_decode`` has no entry: its census suite checks that its tuning knobs
+already tell apart the candidates of every graph.
 """
 
 from __future__ import annotations
