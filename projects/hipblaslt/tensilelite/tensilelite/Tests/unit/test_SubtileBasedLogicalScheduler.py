@@ -5508,7 +5508,7 @@ class TestMxfp8BodyPasses:
         from rocisa.container import DSModifiers, vgpr
         from rocisa.enum import InstType
         from rocisa.instruction import (
-            DSLoadB32, MXMFMAInstruction, SBarrier, SWaitCnt, VXorB32)
+            DSLoadB32, MXMFMAInstruction, SBarrier, SNop, SWaitCnt, VXorB32)
         from tensilelite.Components.Subtile.InstructionScheduler import (
             appendC1ScaleShadowReads, spillC0ScaleRefreshes)
 
@@ -5533,29 +5533,41 @@ class TestMxfp8BodyPasses:
         def items(module):
             return list(module.flatitems())
 
+        # Only M0 reads v18, so its refresh may follow M0 directly; it
+        # takes the first free gap from the final barrier on.
         held = Module("C1")
         for index in range(10):
-            held.add(mfma())
+            held.add(mfma(sa=18 if index == 0 else 20))
             if index == 6:
                 held.add(SBarrier(comment="final barrier"))
         placed = appendC1ScaleShadowReads(held, [entry(18, "SA", 0)], 4)
-        assert placed == ([], 10)
+        assert placed == []
         held_items = items(held)
         refresh_at = next(
             index for index, inst in enumerate(held_items)
             if "prior C1 shadow" in (getattr(inst, "comment", "") or ""))
-        target = sum(
-            1 for inst in held_items[:refresh_at]
-            if isinstance(inst, MXMFMAInstruction)) - 1
-        assert target - 0 + 1 >= 9
+        assert any(isinstance(inst, SBarrier) for inst in held_items[:refresh_at])
 
+        # A refresh ahead of a C1 MFMA that still reads the VGPR is refused.
+        stale = Module("C1-stale")
+        for index in range(10):
+            stale.add(mfma())
+            if index == 6:
+                stale.add(SBarrier(comment="final barrier"))
+        with pytest.raises(RuntimeError, match="precedes its reader M9"):
+            appendC1ScaleShadowReads(stale, [entry(18, "SA", 0)], 4)
+
+        # No room behind the last reader: the entry is handed back.
         short = Module("C1-short")
         for index in range(4):
             short.add(mfma())
             if index == 2:
                 short.add(SBarrier(comment="final barrier"))
-        missed = appendC1ScaleShadowReads(short, [entry(18, "SA", 0)], 2)
-        assert missed is not None and missed[0]
+            if index >= 2:
+                for _ in range(5):
+                    short.add(SNop(waitState=0, comment="full"))
+        missed = appendC1ScaleShadowReads(short, [entry(18, "SA", 3)], 2)
+        assert missed
 
         c0 = Module("C0")
         c0.add(SWaitCnt(
@@ -5563,7 +5575,7 @@ class TestMxfp8BodyPasses:
         c0.add(mfma())
         swap = VXorB32(dst=vgpr(1), src0=vgpr(1), src1=vgpr(2), comment="swap MXSA LR")
         c0.add(swap)
-        assert spillC0ScaleRefreshes(c0, missed[0], 16)
+        assert spillC0ScaleRefreshes(c0, missed)
         spilled = items(c0)
 
         def comment_at(needle):
@@ -5582,9 +5594,9 @@ class TestMxfp8BodyPasses:
         swap_at = next(index for index, inst in enumerate(spilled) if inst is swap)
         assert refresh_at < wait_at < use_at < swap_at
 
-    def test_short_refresh_for_mfma_0_pads_the_prologue(self):
-        """mfma 0's refresh, one short of the retain distance, issues ahead of
-        the entry wait behind enough instructions; it gets no drain of its own."""
+    def test_spilled_refresh_for_mfma_0_takes_the_prologue_unpadded(self):
+        """mfma 0's refresh issues ahead of the entry wait with no padding,
+        however late its last C1 reader; it gets no drain of its own."""
         from rocisa.code import Module
         from rocisa.container import DSModifiers, vgpr
         from rocisa.enum import InstType
@@ -5610,16 +5622,15 @@ class TestMxfp8BodyPasses:
                 instType=InstType.INST_F32, accType=InstType.INST_F32,
                 variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(4), b=vgpr(5),
                 mxsa=vgpr(18), mxsb=vgpr(19), comment="scaled"))
-            assert spillC0ScaleRefreshes(c0, entries, 16)
+            assert spillC0ScaleRefreshes(c0, entries)
             items = list(c0.flatitems())
             return items, items.index(entry_wait)
 
-        # M11 of 16 leaves four C1 MFMAs: one issue position short.
-        items, wait_at = spill([entry(19, 11)])
-        assert [type(inst).__name__ for inst in items[:wait_at]] == ["SNop", "DSLoadB32"]
-        assert str(items[0]).split()[:2] == ["s_nop", "0"]
+        # Last read by the final C1 MFMA: the write still follows it.
+        items, wait_at = spill([entry(19, 15)])
+        assert [type(inst).__name__ for inst in items[:wait_at]] == ["DSLoadB32"]
         assert sum(isinstance(inst, SWaitCnt) for inst in items) == 1
-        # A prologue read that clears the distance on its own issues first.
+        # Prologue reads issue in last-reader order.
         items, wait_at = spill([entry(19, 11), entry(18, 10)])
         assert [inst.dst.regIdx for inst in items[:wait_at]] == [18, 19]
         assert not any(isinstance(inst, SNop) for inst in items)
@@ -6431,11 +6442,18 @@ class TestC1ScaleShadowReads:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             appendC1ScaleShadowReads)
         body = Module("C1")
+
+        def scale(tensor, index, idle):
+            # Each entry's VGPR is read by its last C1 reader and by no later MFMA.
+            return next((e["canonicalVgpr"] for e in entries
+                         if e["tensor"] == tensor and e["lastC1Mfma"] == index), idle)
+
         for index in range(self.MFMAS):
             body.add(MXMFMAInstruction(
                 instType=InstType.INST_F32, accType=InstType.INST_F32,
                 variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(84, 8),
-                b=vgpr(180, 8), mxsa=vgpr(17), mxsb=vgpr(246)))
+                b=vgpr(180, 8), mxsa=vgpr(scale("SA", index, 30)),
+                mxsb=vgpr(scale("SB", index, 40))))
             if index == self.BARRIER:
                 body.add(SWaitCnt(vlcnt=2, comment="vmcnt"))
                 body.add(SBarrier(comment="barrier"))
@@ -6459,50 +6477,68 @@ class TestC1ScaleShadowReads:
                 gap += 1
             elif "prior C1 shadow" in (getattr(inst, "comment", "") or ""):
                 where.append((gap, inst.comment.split(";")[0]))
-        return where, placed[0]
+        return where, placed
 
     def test_each_refresh_takes_its_war_floor(self):
-        entries = [self._entry(17, "SA", 5, 0), self._entry(18, "SA", 7, 4),
-                   self._entry(246, "SB", 10, 0)]
+        entries = [self._entry(17, "SA", 14, 0), self._entry(18, "SA", 16, 4),
+                   self._entry(246, "SB", 19, 0)]
         where, left = self._place(entries)
         assert not left
-        # Floor = last C1 reader + 9 - 1: the write is the ninth issue.
-        assert sorted(where) == [(13, "SA v17"), (15, "SA v18"), (18, "SB v246")]
-        for gap, name in where:
-            last = next(e["lastC1Mfma"] for e in entries
-                        if name.endswith(f"v{e['canonicalVgpr']}"))
-            assert gap - last >= 8
+        # Floor = the gap after the last C1 reader: the write follows it.
+        assert sorted(where) == [(14, "SA v17"), (16, "SA v18"), (19, "SB v246")]
         # Every refresh is in C1, ahead of the next C0's head wait and use.
         assert all(gap < self.MFMAS for gap, _ in where)
 
+    def test_refresh_never_precedes_its_last_reader(self):
+        from rocisa.code import Module
+        from rocisa.container import vgpr
+        from rocisa.enum import InstType
+        from rocisa.instruction import MXMFMAInstruction, SBarrier
+        from tensilelite.Components.Subtile.InstructionScheduler import (
+            appendC1ScaleShadowReads)
+        # The plan says M5, but the scheduled body still reads v17 in M20.
+        body = Module("C1")
+        for index in range(self.MFMAS):
+            body.add(MXMFMAInstruction(
+                instType=InstType.INST_F32, accType=InstType.INST_F32,
+                variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(84, 8),
+                b=vgpr(180, 8), mxsa=vgpr(17 if index in (5, 20) else 30),
+                mxsb=vgpr(40)))
+            if index == self.BARRIER:
+                body.add(SBarrier(comment="barrier"))
+        with pytest.raises(RuntimeError, match="precedes its reader M20"):
+            appendC1ScaleShadowReads(
+                body, [self._entry(17, "SA", 5, 0)], self.MFMAS - self.BARRIER)
+
     def test_refreshes_go_in_first_c0_use_order(self):
-        # Both floors reach gap 13, which has room for one more read. The
-        # SB scale is consumed by C0 M0 and wins it, though its last C1
-        # reader is later.
+        # Both floors are behind gap 13, the first after the barrier, which
+        # has room for one more read. The SB scale is consumed by C0 M0 and
+        # wins it, though its last C1 reader is later.
         where, _left = self._place(
             [self._entry(17, "SA", 4, 4), self._entry(246, "SB", 5, 0)],
             reads=[13])
         assert where == [(13, "SB v246"), (14, "SA v17")]
 
     def test_refresh_avoids_loads_and_the_back_edge(self):
-        # Gaps 16..19 issue loads, so the read past its floor takes 20.
+        # Gaps 14..17 issue loads, so the read past its floor takes 18.
         where, _left = self._place(
-            [self._entry(17, "SA", 8, 0)], loads=[16, 17, 18, 19])
-        assert where == [(20, "SA v17")]
-        # Past gap 20 only load gaps are left before the back edge (23):
-        # the read shares one of them instead.
+            [self._entry(17, "SA", 14, 0)], loads=[14, 15, 16, 17])
+        assert where == [(18, "SA v17")]
+        # From its floor on only a load gap is left before the back edge
+        # (23): the read shares it instead.
         where, _left = self._place(
-            [self._entry(17, "SA", 13, 0)], loads=[21, 22])
-        assert where == [(21, "SA v17")]
-        where, _left = self._place([self._entry(17, "SA", 13, 0)])
-        assert where == [(21, "SA v17")]
+            [self._entry(17, "SA", 22, 0)], loads=[22])
+        assert where == [(22, "SA v17")]
+        # Last read by the final MFMA: only the back-edge gap follows it.
+        where, _left = self._place([self._entry(17, "SA", 23, 0)])
+        assert where == [(23, "SA v17")]
 
     def test_refresh_keeps_clear_of_the_next_drain(self):
         # A drain at gap 18 retires a read issued in 15..17 a few MFMAs
         # later, so the read follows that drain instead.
-        where, _left = self._place([self._entry(17, "SA", 7, 0)], waits=[18])
+        where, _left = self._place([self._entry(17, "SA", 15, 0)], waits=[18])
         assert where == [(18, "SA v17")]
-        where, _left = self._place([self._entry(17, "SA", 6, 0)], waits=[18])
+        where, _left = self._place([self._entry(17, "SA", 14, 0)], waits=[18])
         assert where == [(14, "SA v17")]
 
     def test_refresh_stays_out_of_the_barrier_gap(self):
@@ -6524,35 +6560,35 @@ class TestSpillC0ScaleRefreshesSwap:
         ri.setKernel((9, 5, 0), 64)
 
     @staticmethod
-    def _mfma():
+    def _mfma(sa=17):
         from rocisa.container import vgpr
         from rocisa.enum import InstType
         from rocisa.instruction import MXMFMAInstruction
         return MXMFMAInstruction(
             instType=InstType.INST_F32, accType=InstType.INST_F32,
             variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(84, 8),
-            b=vgpr(180, 8), mxsa=vgpr(17), mxsb=vgpr(246))
+            b=vgpr(180, 8), mxsa=vgpr(sa), mxsb=vgpr(246))
 
     def _schedule(self, swap_register):
         """C0 schedule: entry drain, eight MFMAs, and -- when swap_register is
-        not None -- an LR address swap of that VGPR in the shadow of MFMA 2."""
+        not None -- an LR address swap of that VGPR ahead of the entry drain."""
         from rocisa.code import Module
         from rocisa.container import vgpr
         from rocisa.instruction import SNop, SWaitCnt, VXorB32
         module = Module("C0")
+        if swap_register is not None:
+            module.add(VXorB32(dst=vgpr(swap_register), src0=vgpr(swap_register),
+                               src1=1, comment="LR address swap"))
         module.add(SWaitCnt(dscnt=0, comment="C0 entry drain"))
         for index in range(8):
-            module.add(self._mfma())
+            module.add(self._mfma(17 if index >= 6 else 30))
             module.add(SNop(waitState=0, comment=f"gap{index}"))
-            if index == 2 and swap_register is not None:
-                module.add(VXorB32(dst=vgpr(swap_register), src0=vgpr(swap_register),
-                                   src1=1, comment="LR address swap"))
         return module
 
     @staticmethod
     def _entry():
-        # The read's address VGPR is v12; its first C0 use is MFMA 6, and its
-        # only placement slot sits in the shadow of MFMA 2, where the swap is.
+        # The read's address VGPR is v12 and its first C0 use is MFMA 6. A
+        # swap of v12 ahead of the entry drain precedes every placement slot.
         from rocisa.container import DSModifiers, vgpr
         from rocisa.instruction import DSLoadB32
         return {"canonicalVgpr": 17, "tensor": "SA",
@@ -6565,7 +6601,7 @@ class TestSpillC0ScaleRefreshesSwap:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             spillC0ScaleRefreshes)
         return spillC0ScaleRefreshes(
-            schedule, [TestSpillC0ScaleRefreshesSwap._entry()], 8)
+            schedule, [TestSpillC0ScaleRefreshesSwap._entry()])
 
     @staticmethod
     def _has_refresh(schedule):
@@ -6573,7 +6609,7 @@ class TestSpillC0ScaleRefreshesSwap:
                    for inst in schedule.flatitems())
 
     def test_a_swap_of_the_read_address_blocks_a_later_placement(self):
-        # The only slot for this entry is past the swap of its address VGPR,
+        # Every slot for this entry is past the swap of its address VGPR,
         # so the spill refuses rather than place the read after the swap.
         schedule = self._schedule(12)
         assert self._spill(schedule) is False
@@ -6655,7 +6691,7 @@ class TestHalfDisjointCell:
         ])
 
     @staticmethod
-    def _schedule(paths, mfmas, preMfma=(), writeFloor=None, scaleShadows=None,
+    def _schedule(paths, mfmas, preMfma=(), scaleShadows=None,
                   mfmaBase=0):
         from tensilelite.Components.Subtile.InstructionScheduler import (
             _scheduleHalfDisjointCell)
@@ -6669,7 +6705,7 @@ class TestHalfDisjointCell:
             orders.append(order)
         pre = orders[:len(preMfma)]
         return _scheduleHalfDisjointCell(
-            modules, orders[len(preMfma):], pre, mfmas, 4, writeFloor or {},
+            modules, orders[len(preMfma):], pre, mfmas, 4,
             mfmaBase, scaleShadows)
 
     @staticmethod
@@ -6701,12 +6737,10 @@ class TestHalfDisjointCell:
                 comment="swap MXSA LR")]),
         ]
         scheduled = self._schedule(
-            [path], self._mfmas(8), writeFloor={245: 4})
+            [path], self._mfmas(8))
         _prefix, gaps = self._gaps(scheduled)
         where = {c: i for i, gap in enumerate(gaps) for c in gap}
         assert where["barrier"] < where["SA MT=n tile=8 K=0"]
-        # Gap i follows MFMA i, so MFMA 4 has issued before the write.
-        assert where["SA MT=n tile=8 K=0"] >= 4
         assert where["SA MT=n tile=8 K=0"] <= where["swap MXSA LR"]
         flat = [c for gap in gaps for c in gap]
         assert flat.index("SA MT=n tile=8 K=0") < flat.index("swap MXSA LR")
@@ -6930,9 +6964,9 @@ class TestHalfDisjointCell:
         taken = [i for i, load in enumerate(loads) if load]
         assert taken[1] <= 5, loads
         # The cell starts at body MFMA 40. The refresh floor is the gap of
-        # the second load: last reader + 9 - 1.
+        # the second load, the one after its last reader.
         floor = taken[1]
-        shadows = [TestC1ScaleShadowReads._entry(17, "SA", 40 + floor - 8, 0),
+        shadows = [TestC1ScaleShadowReads._entry(17, "SA", 40 + floor, 0),
                    TestC1ScaleShadowReads._entry(18, "SA", 60, 4)]
         reads, loads = self._reads_and_loads(
             reads=4, bundles=3, intervals=9, scaleShadows=shadows, mfmaBase=40)
@@ -6994,7 +7028,7 @@ class TestHalfDisjointHalf:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             _scheduleHalfDisjointHalf)
         return _scheduleHalfDisjointHalf(
-            cells, 4, {}, 0, scaleShadows,
+            cells, 4, 0, scaleShadows,
             [self._marker(f"cell {c}") for c in range(1, len(cells))],
             crossCellReads)
 
@@ -7080,9 +7114,9 @@ class TestHalfDisjointHalf:
 
     def test_half_leaves_the_scale_refresh_gap_to_the_refresh(self):
         # Without the refresh the cross-cell plan puts a load in gap 10,
-        # the WAR floor of a scale last read by MFMA 2.
+        # the WAR floor of a scale last read by MFMA 10.
         for crossCellReads in (False, True):
-            shadows = [TestC1ScaleShadowReads._entry(17, "SA", 2, 0)]
+            shadows = [TestC1ScaleShadowReads._entry(17, "SA", 10, 0)]
             scheduled = self._half(self._twoCells(reads=2, loads=2),
                                    scaleShadows=shadows,
                                    crossCellReads=crossCellReads)
@@ -7097,7 +7131,7 @@ class TestHalfDisjointHalf:
         for crossCellReads in (False, True):
             # Two loads and two reads a cell leave the half gaps to spare:
             # the refresh keeps gap 1, its WAR floor.
-            shadows = [TestC1ScaleShadowReads._entry(17, "SA", -8, 0)]
+            shadows = [TestC1ScaleShadowReads._entry(17, "SA", 0, 0)]
             sparse = self._half(self._twoCells(reads=2, loads=2), scaleShadows=shadows,
                                 crossCellReads=crossCellReads)
             _prefix, gaps = self._gaps(sparse)
@@ -7108,12 +7142,12 @@ class TestHalfDisjointHalf:
             dense = lambda shadows: self._gaps(self._half(
                 self._twoCells(reads=4, loads=5), scaleShadows=shadows,
                 crossCellReads=crossCellReads))[1]
-            shadows = [TestC1ScaleShadowReads._entry(17, "SA", -8, 0)]
+            shadows = [TestC1ScaleShadowReads._entry(17, "SA", 0, 0)]
             assert list(map(memory, dense(shadows))) == list(map(memory, dense(None)))
             assert not shadows
             # Past the fence every gap could take a load, so the refresh
             # keeps its floor, gap 10, rather than share a gap with a load.
-            shadows = [TestC1ScaleShadowReads._entry(17, "SA", 2, 0)]
+            shadows = [TestC1ScaleShadowReads._entry(17, "SA", 10, 0)]
             gaps = dense(shadows)
             assert not memory(gaps[10]) and not shadows
             assert sum(c.startswith("A MT=n+2") for gap in gaps for c in gap) == 10
@@ -7137,7 +7171,7 @@ class TestHalfDisjointHalf:
         scheduled = self._half(cells)
         assert scheduled is not None
         _prefix, gaps = self._gaps(scheduled)
-        alone = _scheduleHalfDisjointCell(*self._twoCells(6, 2, 6)[0], 4, {}, 0)
+        alone = _scheduleHalfDisjointCell(*self._twoCells(6, 2, 6)[0], 4, 0)
         _p, aloneGaps = self._gaps(alone)
         reads = lambda gs: [[c for c in g if c.startswith("B MT=n tile")] for g in gs]
         assert reads(gaps)[:5] == reads(aloneGaps)[:5]
@@ -7175,8 +7209,8 @@ class TestHalfDisjointHalf:
         for c, cell in enumerate(self._twoCells(reads=6, loads=3, mfmas=6)):
             if c:
                 cellwise.add(self._marker("cell 1"))
-            cellwise.add(IS._scheduleHalfDisjointCell(*cell, 4, {}, 6 * c))
-        chosen = IS.instructionScheduleHalf(emittedLists, 4, {}, 0, None, markers)
+            cellwise.add(IS._scheduleHalfDisjointCell(*cell, 4, 6 * c))
+        chosen = IS.instructionScheduleHalf(emittedLists, 4, 0, None, markers)
         costs = [IS._issueExcess(IS._moduleGaps(m)) for m in (joint, cellwise, chosen)]
         assert costs[2] <= min(costs[:2]), costs
         assert str(chosen).count("A MT=n+2") == 6
@@ -7212,12 +7246,12 @@ class TestHalfDisjointHalf:
                 IS, "extractPathsFromBeforeDeps", lambda em: shapes[id(em)])
             markers = [self._marker("cell 1")]
             half = IS.instructionScheduleHalf(
-                [c[0] for c in cells], 4, {}, 0, None, markers)
+                [c[0] for c in cells], 4, 0, None, markers)
             alone = Module()
             for c, (modules, paths, preMfma) in enumerate(emittedLists()):
                 alone.add(IS._scheduleHalfDisjointCell(
                     modules[:-1], paths, preMfma, modules[-1].instructions,
-                    4, {}, c * mfmas))
+                    4, c * mfmas))
             cost = lambda m: IS._issueExcess(IS._moduleGaps(m))
             assert cost(half) <= cost(alone), (reads, loads, mfmas)
 
@@ -7720,7 +7754,7 @@ class TestHalfDisjointClumping:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             _scheduleHalfDisjointHalf)
         return _scheduleHalfDisjointHalf(
-            self._firstHalf(comments), 4, {}, 0, None,
+            self._firstHalf(comments), 4, 0, None,
             [TestHalfDisjointHalf._marker("cell 1")], True)
 
     def _body(self):

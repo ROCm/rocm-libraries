@@ -555,9 +555,9 @@ def _half_gaps(body):
 
 
 def test_c1_scale_refreshes_sit_at_their_war_floors(dual_src):
-    """Each next-C0 scale refresh issues in the first legal C1 gap past
-    the ninth MFMA after its last C1 reader, and takes the back-edge gap
-    only when that is its floor."""
+    """Each next-C0 scale refresh issues in a C1 gap at or after the one
+    that follows its last C1 reader, and takes the back-edge gap only when
+    that is its floor."""
     body = _mainloop_lines(dual_src)
     gap, c1Start, refreshes = -1, None, []
     for ln in body:
@@ -568,7 +568,7 @@ def test_c1_scale_refreshes_sit_at_their_war_floors(dual_src):
             gap += 1
         elif "prior C1 shadow" in ln:
             last = int(re.search(r"last-use=M(\d+)", ln).group(1))
-            refreshes.append((gap, c1Start + last + 8))
+            refreshes.append((gap, c1Start + last))
     backEdge = gap
     assert refreshes
     gaps = _mfma_gap_lines(body)
@@ -576,7 +576,6 @@ def test_c1_scale_refreshes_sit_at_their_war_floors(dual_src):
         assert floor <= at <= backEdge, (at, floor)
         assert sum(code.startswith("ds_read") for code in gaps[at]) <= 2, gaps[at]
         assert at < backEdge or floor == backEdge, (at, floor)
-    assert [floor for _at, floor in refreshes] == [at for at, _floor in refreshes]
 
 
 def test_loads_share_a_gap_with_reads_only_when_no_free_gap_is_left(any_src):
@@ -920,7 +919,7 @@ _ROLE = {"NGLL_C1": "MAINLOOP_C0", "NGLL_C0": "MAINLOOP_C1", "NLL_C0": "MAINLOOP
 
 @pytest.fixture(scope="module")
 def spill_6x4_src():
-    """MIWT 6x4: C1's tail cannot refresh every entry scale, so some spill into C0."""
+    """MIWT 6x4: the entry scales' last C1 readers sit late in the tail."""
     return _emit_dual_period_kernel(mi=(16, 16, 128, 1, 1, 6, 4, 2, 2))
 
 
@@ -1075,17 +1074,16 @@ def test_preloop_leaves_the_loads_its_reads_skip_in_flight(any_src):
         assert "s_barrier" in body[vm:first_read], region
 
 
-def test_spilled_refresh_for_mfma_0_issues_ahead_of_the_entry_wait(spill_6x4_src):
-    """A refresh C1's tail cannot take, read by mfma 0, issues ahead of the C0
-    entry wait behind an s_nop for its retain distance, so mfma 0 waits on one
-    LDS drain. The preloop still defers MT0 loads past that repeated read."""
+def test_c1_tail_takes_every_entry_refresh(spill_6x4_src):
+    """Each entry scale is refreshed behind its last C1 reader, so none spills
+    into the next C0: its entry opens on the one LDS drain, with no padding."""
+    assert "prior C1 shadow" in spill_6x4_src
+    assert "next C0 prologue" not in spill_6x4_src
     for region in ("MAINLOOP_C0", "NGLL_C1"):
         body = [c for c in _region_lines(spill_6x4_src, region) if c and not c.startswith("/*")]
         first = next(k for k, c in enumerate(body) if c.startswith("v_mfma"))
-        assert body[0].startswith("s_nop") and body[1].startswith("ds_read"), region
+        assert not any(c.startswith("s_nop") for c in body[:first]), region
         assert sum("lgkmcnt" in c for c in body[:first]) == 1, region
-    _mt0, mt1, wait, _reads = _preloop_mt1_arm(spill_6x4_src)
-    assert wait > mt1
 
 
 def test_preloop_drains_mt0_when_an_entry_reads_before_its_wait(monkeypatch):

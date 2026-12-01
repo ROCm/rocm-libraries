@@ -344,20 +344,9 @@ _MXFP8_DATA_DS_READ_OVERFLOW = 3
 # with a direct-to-LDS load. SALU per gap stays under the follower cap.
 _MXFP8_MAX_DTL_RUN = 5
 
-# gfx950 scaled MFMAs retain their scale-source VGPR reads for nine issue
-# positions.  A direct write of that VGPR has to stay this far beyond the
-# last reader.  The loop edge between the last C1 consumer and a C0 shadow
-# is three loop-control instructions plus the C0 entry wait.  The write
-# itself issues after the target MFMA, so the earliest shadow is one less
-# than the remaining retain distance.
-_SCALE_SOURCE_WAR_MFMA_GAP = 9
-_LOOP_CONTROL_INSTRUCTIONS = 3
-_SOURCE_WAR_LOOP_EDGE = _LOOP_CONTROL_INSTRUCTIONS + 1
-
-def _physicalInstructionCount(items):
-    """Count emitted instructions while ignoring comments/text markers."""
-    return sum(not isinstance(inst, TextBlock) for inst in items)
-
+# A scale-source VGPR is rewritten only after its last reader has issued.
+# Program order is the whole constraint: once the reading MFMA has issued,
+# the direct write may follow it in the same gap.
 
 def _registerIndex(register):
     """Return a concrete VGPR index, or None for a symbolic/non-VGPR operand."""
@@ -365,14 +354,6 @@ def _registerIndex(register):
         return None
     index = getattr(register, "regIdx", None)
     return index if isinstance(index, int) else None
-
-
-def _sourceWriteShadow(lastUse, totalMfmas):
-    """Earliest C0 MFMA shadow that may overwrite a VGPR last read in C1."""
-    later = totalMfmas - 1 - lastUse
-    return max(
-        0,
-        _SCALE_SOURCE_WAR_MFMA_GAP - later - _SOURCE_WAR_LOOP_EDGE - 1)
 
 
 def selectScaleShadowPlan(
@@ -455,11 +436,6 @@ def selectScaleShadowPlan(
             0 if entry["tensor"] == "SA" else 1,
             entry["canonicalVgpr"]))
     selectedSet = set(selected)
-    writeFloor = {}
-    for register, lastUse in c1LastUse.items():
-        shadow = _sourceWriteShadow(lastUse, c1Rank)
-        if shadow > 0:
-            writeFloor[register] = shadow
     return {
         "entry": [
             entry for entry in entries
@@ -470,7 +446,6 @@ def selectScaleShadowPlan(
             if entry["canonicalVgpr"] not in selectedSet
         ],
         "totalMfmas": c1Rank,
-        "writeFloor": writeFloor,
     }
 
 
@@ -561,7 +536,6 @@ _SCALE_SHADOW_TIERS = (
 def placeScaleShadowReads(
         entries, gaps, start, base=0, backEdge=None,
         tiers=_SCALE_SHADOW_TIERS,
-        warGap=_SCALE_SOURCE_WAR_MFMA_GAP,
         avoid=(), taken=()):
     """Choose the C1 MFMA gap of each C0-entry scale refresh.
 
@@ -572,8 +546,9 @@ def placeScaleShadowReads(
     wait is taken to follow the last gap: the next C0 entry, or the head
     of the next partition.  Reads go in first-C0-use order, SA before SB,
     and each takes the earliest gap at or after ``start`` and its WAR
-    floor in the first tier that has room.  The floor puts the direct
-    write ``warGap`` issue positions past the scale's last C1 consumer.
+    floor in the first tier that has room.  The floor is the gap after
+    the scale's last C1 consumer, so the direct write never precedes a
+    reader of the value it replaces.
     Returns ``([(index, entry)], unplaced)``.
     """
     reserved = [0] * len(gaps)
@@ -611,7 +586,7 @@ def placeScaleShadowReads(
                 entry["firstC0Mfma"],
                 0 if entry["tensor"] == "SA" else 1,
                 entry["canonicalVgpr"])):
-        earliest = max(start, entry["lastC1Mfma"] + warGap - 1 - base)
+        earliest = max(start, entry["lastC1Mfma"] - base)
         target = next(
             (index for tier in tiers
              for index in range(earliest, len(gaps)) if fits(tier, index)),
@@ -624,9 +599,7 @@ def placeScaleShadowReads(
     return placed, unplaced
 
 
-def appendC1ScaleShadowReads(
-        schedule, plan, finalPartitionMfmas,
-        warGap=_SCALE_SOURCE_WAR_MFMA_GAP):
+def appendC1ScaleShadowReads(schedule, plan, finalPartitionMfmas):
     """Refresh C0-entry scales in dependency-safe C1 tail MFMA shadows.
 
     The tail is the last ``finalPartitionMfmas`` MFMAs, from their last
@@ -638,7 +611,7 @@ def appendC1ScaleShadowReads(
     barrier or VMEM wait, and the two-read cap, in that order.
 
     Returns ``None`` when the final partition has no barrier to hang the
-    reads on.  Otherwise returns ``(unplaced, c1Mfmas)``.  Unplaced
+    reads on.  Otherwise returns the unplaced entries.  Those
     entries are past the last C1 shadow or do not fit in it; the caller
     spills those into the next C0.
     """
@@ -667,9 +640,14 @@ def appendC1ScaleShadowReads(
     if not barrierShadows:
         return None
     placements, leftovers = placeScaleShadowReads(
-        plan, followers, barrierShadows[-1], backEdge=len(followers) - 1,
-        warGap=warGap)
+        plan, followers, barrierShadows[-1], backEdge=len(followers) - 1)
+    lastReader = _lastScaleReaders(mfmas)
     for target, entry in placements:
+        # Checked against the scheduled MFMA order, not the plan's last use.
+        if target < lastReader.get(entry["canonicalVgpr"], -1):
+            raise RuntimeError(
+                f"scale refresh of v{entry['canonicalVgpr']} in gap {target} "
+                f"precedes its reader M{lastReader[entry['canonicalVgpr']]}")
         read = copy.deepcopy(entry["readTemplate"])
         read.comment = (
             f"{getattr(read, 'comment', '')}; "
@@ -683,32 +661,40 @@ def appendC1ScaleShadowReads(
         items.append(mfma)
         items.extend(group)
     schedule.setItems(items)
-    return leftovers, len(mfmas)
+    return leftovers
 
 
-def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
-    """Place C1-tail overflows in the next C0, before their first use.
+def _lastScaleReaders(mfmas):
+    """Scale VGPR index -> rank of the last MFMA in ``mfmas`` that reads it."""
+    last = {}
+    for rank, mfma in enumerate(mfmas):
+        for register in (getattr(mfma, "mxsa", None), getattr(mfma, "mxsb", None)):
+            index = _registerIndex(register)
+            if index is not None:
+                last[index] = rank
+    return last
+
+
+def spillC0ScaleRefreshes(schedule, entries):
+    """Place C1-tail overflows in the next C0 prologue.
 
     A prologue write sits before the C0 entry wait, so that wait retires
-    it.  Its issue distance is the remaining C1 MFMAs, the three
-    loop-control instructions, and the write.  A write short of that gap
-    that mfma 0 reads has no C0 shadow ahead of its use; it still takes
-    the prologue, behind the instructions issued there and an s_nop for
-    whatever distance they leave.  A later C0 shadow uses the same
-    distance as a C1 shadow once the loop edge is included, and it has to
-    stay before the first consumer and before the scale-pointer swap.  A
-    shadow write that the entry wait does not cover gets an lgkmcnt drain
-    immediately before its consumer.
+    it ahead of the first MFMA.  Every C1 MFMA has issued by then and no
+    C0 MFMA has, so the write cannot precede a reader of the value it
+    replaces.  Returns False when the body has no entry wait, when the
+    scale-pointer swap of a read's address VGPR comes ahead of that wait,
+    or when no C0 MFMA reads the refreshed scale.
     """
     if not entries:
         return True
     items = list(schedule.flatitems())
-    mfmaPos = [
-        index for index, inst in enumerate(items)
-        if isinstance(inst, (MFMAInstruction, MXMFMAInstruction))
-    ]
-    if not mfmaPos:
+    first = next(
+        (index for index, inst in enumerate(items)
+         if isinstance(inst, (MFMAInstruction, MXMFMAInstruction))),
+        None)
+    if first is None:
         return False
+
     def drainsLocalReads(inst):
         # ds_read retires on the LDS counter.  The C0 entry wait is a
         # dscnt drain; older paths spell the same drain as kmcnt.
@@ -718,158 +704,38 @@ def spillC0ScaleRefreshes(schedule, entries, c1Mfmas):
             or getattr(inst, "kmcnt", -1) == 0
         )
 
-    prefix = items[:mfmaPos[0]]
     waitAt = next(
-        (
-            index for index in range(len(prefix) - 1, -1, -1)
-            if drainsLocalReads(prefix[index])
-        ),
+        (index for index in range(first - 1, -1, -1)
+         if drainsLocalReads(items[index])),
         None)
     if waitAt is None:
         return False
-    shadows = []
-    for rank, pos in enumerate(mfmaPos):
-        end = mfmaPos[rank + 1] if rank + 1 < len(mfmaPos) else len(items)
-        shadows.append(items[pos + 1:end])
 
-    def swapFlat(entry):
-        # The LR swap xors the read's address VGPR to the other buffer half.
-        address = _registerIndex(_dsReadDstAddr(entry["readTemplate"])[1])
-        if address is None:
-            return None
-        return next(
-            (
-                found for found, inst in enumerate(items)
-                if isinstance(inst, VXorB32)
-                and _registerIndex(inst.dst) == address
-            ),
-            None)
-
-    def region(flatIndex):
-        if flatIndex < mfmaPos[0]:
-            return ("prefix", flatIndex)
-        for rank, pos in enumerate(mfmaPos):
-            end = mfmaPos[rank + 1] if rank + 1 < len(mfmaPos) else len(items)
-            if flatIndex == pos:
-                return ("mfma", rank)
-            if pos < flatIndex < end:
-                return ("shadow", rank)
-        return None
-
-    def beforeSwap(entry, where):
-        flat = swapFlat(entry)
-        if flat is None:
-            return True
-        loc = region(flat)
-        if where[0] == "prologue":
-            return loc[0] != "prefix" or loc[1] > waitAt
-        rank = where[1]
-        if loc[0] == "prefix":
-            return False
-        return rank < loc[1]
-
-    def prologueShortfall(entry):
-        # Retain distance left after the remaining C1 MFMAs, the loop
-        # control, and the write itself.
-        later = c1Mfmas - 1 - entry["lastC1Mfma"]
-        return _SCALE_SOURCE_WAR_MFMA_GAP - (later + _LOOP_CONTROL_INSTRUCTIONS + 1)
-
-    refreshed = {}
-
-    def makeRead(entry, where):
-        read = copy.deepcopy(entry["readTemplate"])
-        read.comment = (
-            f"{getattr(read, 'comment', '')}; "
-            f"refresh next C0 entry scale in {where}; "
-            f"{entry['tensor']} canonical=v{entry['canonicalVgpr']} "
-            f"last-use=M{entry['lastC1Mfma']}"
-        )
-        refreshed[id(read)] = entry["canonicalVgpr"]
-        return read
-
-    prologue = []
-    padded = []
-    shadowAdds = [[] for _ in shadows]
+    reads = []
     for entry in sorted(
             entries,
             key=lambda item: (item["firstC0Mfma"], item["lastC1Mfma"])):
-        if prologueShortfall(entry) <= 0 and beforeSwap(entry, ("prologue",)):
-            prologue.append(makeRead(entry, "next C0 prologue"))
-            continue
-        if entry["firstC0Mfma"] == 0 and beforeSwap(entry, ("prologue",)):
-            padded.append(entry)
-            continue
-        placed = False
-        minimum = _sourceWriteShadow(entry["lastC1Mfma"], c1Mfmas)
-        for target in range(minimum, entry["firstC0Mfma"]):
-            if target >= len(shadows):
-                break
-            if not beforeSwap(entry, ("shadow", target)):
-                break
-            occupied = (
-                _physicalInstructionCount(shadows[target])
-                + len(shadowAdds[target]))
-            if occupied >= _MXFP8_FOLLOWER_SLOTS:
-                continue
-            shadowAdds[target].append(
-                makeRead(entry, f"C0 shadow M{target}"))
-            placed = True
-            break
-        if not placed:
+        # The LR swap xors the read's address VGPR to the other buffer half.
+        address = _registerIndex(_dsReadDstAddr(entry["readTemplate"])[1])
+        if address is not None and any(
+                isinstance(inst, VXorB32) and _registerIndex(inst.dst) == address
+                for inst in items[:waitAt]):
             return False
-
-    if padded:
-        # Each instruction issued ahead of a write counts toward its distance.
-        padded.sort(key=prologueShortfall)
-        ahead = _physicalInstructionCount(prefix[:waitAt]) + len(prologue)
-        missing = max(
-            prologueShortfall(entry) - ahead - rank
-            for rank, entry in enumerate(padded))
-        if missing > 0:
-            prologue.append(SNop(
-                waitState=missing - 1,
-                comment="scale-source retain distance for the C0 entry refresh"))
-        prologue += [makeRead(entry, "next C0 prologue") for entry in padded]
-    if prologue:
-        prefix = prefix[:waitAt] + prologue + prefix[waitAt:]
-    rebuilt = list(prefix)
-    for rank, pos in enumerate(mfmaPos):
-        rebuilt.append(items[pos])
-        rebuilt.extend(shadows[rank])
-        rebuilt.extend(shadowAdds[rank])
-
-    def usesRegister(inst, vgpr):
-        if not isinstance(inst, MXMFMAInstruction):
+        scale = entry["canonicalVgpr"]
+        if not any(
+                isinstance(inst, MXMFMAInstruction)
+                and scale in (_registerIndex(inst.mxsa), _registerIndex(inst.mxsb))
+                for inst in items[first:]):
             return False
-        return any(
-            _registerIndex(register) == vgpr
-            for register in (inst.mxsa, inst.mxsb))
-
-    waited = []
-    for index, inst in enumerate(rebuilt):
-        vgpr = refreshed.get(id(inst))
-        if vgpr is None:
-            continue
-        consumer = next(
-            (
-                later for later in range(index + 1, len(rebuilt))
-                if usesRegister(rebuilt[later], vgpr)
-            ),
-            None)
-        if consumer is None:
-            return False
-        if any(
-                drainsLocalReads(rebuilt[between])
-                for between in range(index + 1, consumer)):
-            continue
-        waited.append(consumer)
-    for consumer in sorted(set(waited), reverse=True):
-        rebuilt.insert(
-            consumer,
-            SWaitCnt(
-                dscnt=0,
-                comment="Wait spilled C0 entry scale refresh"))
-    schedule.setItems(rebuilt)
+        read = copy.deepcopy(entry["readTemplate"])
+        read.comment = (
+            f"{getattr(read, 'comment', '')}; "
+            "refresh next C0 entry scale in next C0 prologue; "
+            f"{entry['tensor']} canonical=v{scale} "
+            f"last-use=M{entry['lastC1Mfma']}"
+        )
+        reads.append(read)
+    schedule.setItems(items[:waitAt] + reads + items[waitAt:])
     return True
 
 
@@ -939,8 +805,6 @@ class _SchedulingRules:
         self.maxDsReadAfterWaitGr = -1
         self.minGap = minGapDsReadToWait
         self.allowReadsAcrossWait = allowReadsAcrossWait
-        self.earliestWriteShadow = {}
-        self.mfmaBase = 0
         self.dtlDsReadLimit: Optional[int] = None
         # Per-path state
         self._resetPath()
@@ -1119,24 +983,6 @@ class _SchedulingRules:
                         + self.bufLoadIdx * stride)
         self.bufLoadIdx += 1
         return limit
-
-    def deferLiveSourceWrite(self, placer, limit, inst):
-        """Hold a ds_read until its destination's prior reader has retired.
-
-        earliestWriteShadow maps a destination VGPR to the earliest C0 MFMA
-        shadow that may overwrite it. mfmaBase converts that global shadow
-        into this cell. A register absent from the map is unconstrained.
-        """
-        if not _isDsRead(inst) or not self.earliestWriteShadow:
-            return limit
-        dest = _registerIndex(getattr(inst, "dst", None))
-        floor = self.earliestWriteShadow.get(dest)
-        if not floor:
-            return limit
-        local = floor - self.mfmaBase
-        if local <= 0:
-            return limit
-        return max(limit, local * placer.slotsPerInterval)
 
     # ── Placement hook: (placer, pos, inst) -> None ──
 
@@ -1344,49 +1190,6 @@ def _writesScc(inst) -> bool:
 
 def _readsScc(inst) -> bool:
     return type(inst).__name__.startswith(_SCC_READERS)
-
-
-def _orderReadsAroundLiveSourceWrites(pathInsts, earliestWriteShadow, mfmaBase):
-    """Issue unconstrained ds_reads before one whose VGPR is still live.
-
-    The placer walks a path with one cursor. A personal overwrite floor
-    raises that cursor, and every later instruction inherits it. Reads that
-    do not write the live VGPR stay in their existing order and keep the
-    earlier slots. The constrained read then waits at its own floor, and
-    pointer updates stay behind the reads they belong to.
-    """
-    if not pathInsts or not earliestWriteShadow:
-        return pathInsts
-
-    def blocked(inst):
-        if not _isDsRead(inst):
-            return False
-        dest = _registerIndex(getattr(inst, "dst", None))
-        floor = earliestWriteShadow.get(dest) or 0
-        return floor - mfmaBase > 0
-
-    if not any(blocked(inst) for _, inst in pathInsts):
-        return pathInsts
-
-    prefix = []
-    unconstrained = []
-    deferred = []
-    tail = []
-    seenRead = False
-    for item in pathInsts:
-        inst = item[1]
-        if not _isDsRead(inst):
-            if seenRead:
-                tail.append(item)
-            else:
-                prefix.append(item)
-            continue
-        seenRead = True
-        if blocked(inst):
-            deferred.append(item)
-        else:
-            unconstrained.append(item)
-    return prefix + unconstrained + deferred + tail
 
 
 def _isScalarAlu(inst) -> bool:
@@ -2374,7 +2177,7 @@ def _requestBundles(requests):
 
 def _scheduleHalfDisjointCell(
         emittedModules, pathOrders, preMfmaOrders, mfmas,
-        minGapDsReadToWait, earliestWriteShadow=None, mfmaBase=0,
+        minGapDsReadToWait, mfmaBase=0,
         scaleShadows=None, commentsTakeSlots=None):
     """Schedule one partition of a half-disjoint body.
 
@@ -2413,7 +2216,7 @@ def _scheduleHalfDisjointCell(
                 scaleShadows[:] = shadows
             return _scheduleHalfDisjointCell(
                 emittedModules, pathOrders, preMfmaOrders, mfmas,
-                minGapDsReadToWait, earliestWriteShadow, mfmaBase,
+                minGapDsReadToWait, mfmaBase,
                 scaleShadows, slotted)
 
         detached = build(False)
@@ -2445,9 +2248,6 @@ def _scheduleHalfDisjointCell(
         totalSlots=(len(mfmas) - 1) * spi,
         minGapDsReadToWait=minGapDsReadToWait,
         allowReadsAcrossWait=True)
-    rules.earliestWriteShadow = earliestWriteShadow or {}
-    rules.mfmaBase = mfmaBase
-    adjusters = [rules.deferLiveSourceWrite] if rules.earliestWriteShadow else []
     dtlRun = rules.maxDtlRun(_MXFP8_MAX_DTL_RUN)
     placer = _SlotPlacer(
         len(mfmas) - 1, len(emittedModules), list(preMfmaOrders) + list(pathOrders),
@@ -2458,7 +2258,6 @@ def _scheduleHalfDisjointCell(
             rules.noValuWithDtl, dtlRun,
         ],
         preferences=[rules.valuNeedsLeader, rules.dtlAvoidsDsRead],
-        adjusters=adjusters,
         onPlace=rules.trackPlacement,
         slotsPerInterval=spi,
         maxPerSlot=1,
@@ -2474,8 +2273,7 @@ def _scheduleHalfDisjointCell(
             opened = rounded
     if reads:
         placer.placePath(
-            _orderReadsAroundLiveSourceWrites(
-                reads, rules.earliestWriteShadow, mfmaBase),
+            reads,
             startLimit=opened)
 
     bundles, pending = _requestBundles(requests)
@@ -2848,8 +2646,7 @@ def _crossCellReadFloors(readPath, mfmas, start, end, openGap, scaleModules=froz
     there, which is from openGap, the half's barrier, on. It still issues
     an MFMA after every MFMA ahead of its cell that reads its destination.
     A scale read (scaleModules holds their module ids) stays in its cell:
-    its last reader can sit in the half before, within the scale-source
-    retain distance. So does a read whose destination an MFMA of its own
+    its last reader can sit in the half before. So does a read whose destination an MFMA of its own
     cell reads. Floors never decrease along the path.
     """
     operands = [
@@ -3066,7 +2863,7 @@ def checkMainLoopLdsReads(bodies, origins):
 
 
 def _scheduleHalfDisjointHalf(
-        cells, minGapDsReadToWait, earliestWriteShadow=None, mfmaBase=0,
+        cells, minGapDsReadToWait, mfmaBase=0,
         scaleShadows=None, cellComments=(), crossCellReads=False):
     """Schedule every partition cell of one half-disjoint half together.
 
@@ -3137,9 +2934,6 @@ def _scheduleHalfDisjointHalf(
     rules = _SchedulingRules(
         totalSlots=intervals * spi, minGapDsReadToWait=minGapDsReadToWait,
         allowReadsAcrossWait=True)
-    rules.earliestWriteShadow = earliestWriteShadow or {}
-    rules.mfmaBase = mfmaBase
-    adjusters = [rules.deferLiveSourceWrite] if rules.earliestWriteShadow else []
     dtlRun = rules.maxDtlRun(_MXFP8_MAX_DTL_RUN)
 
     def outsideSeams(placer, pos, inst):
@@ -3175,7 +2969,6 @@ def _scheduleHalfDisjointHalf(
             rules.noValuWithDtl, dtlRun,
         ],
         preferences=[rules.valuNeedsLeader, rules.dtlAvoidsDsRead],
-        adjusters=adjusters,
         onPlace=rules.trackPlacement,
         slotsPerInterval=spi,
         maxPerSlot=1,
@@ -3247,10 +3040,7 @@ def _scheduleHalfDisjointHalf(
             if gap:
                 shadowReads[gap - 1] += 1
 
-    readPaths = [
-        _orderReadsAroundLiveSourceWrites(
-            split[c][2], rules.earliestWriteShadow, mfmaBase)
-        for c in range(len(cells))]
+    readPaths = [split[c][2] for c in range(len(cells))]
     requests = [item for c in range(len(cells)) for item in split[c][3]]
     bundles, pending = _requestBundles(requests)
 
@@ -3712,7 +3502,7 @@ def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], Li
 
 def instructionScheduleHalf(
         emittedLists, minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
-        earliestWriteShadow=None, mfmaBase: int = 0, scaleShadows=None,
+        mfmaBase: int = 0, scaleShadows=None,
         cellComments=()):
     """Schedule the partition cells of one half-disjoint MXFP8 half.
 
@@ -3745,7 +3535,7 @@ def instructionScheduleHalf(
         if not all(_isMx8Schedule(cell[3]) for cell in cells):
             return None
         return _scheduleHalfDisjointHalf(
-            cells, minGapDsReadToWait, earliestWriteShadow, mfmaBase,
+            cells, minGapDsReadToWait, mfmaBase,
             shadows, cellComments, crossCellReads)
 
     def alone(shadows):
@@ -3755,7 +3545,7 @@ def instructionScheduleHalf(
             if c:
                 result.add(cellComments[c - 1])
             result.add(_scheduleHalfDisjointCell(
-                *cell, minGapDsReadToWait, earliestWriteShadow, base, shadows))
+                *cell, minGapDsReadToWait, base, shadows))
             base += len(cell[3])
         return result
 
@@ -3786,7 +3576,6 @@ def instructionScheduleHalf(
 def instructionSchedule(emittedModules, multiDU: bool = False,
                       minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
                       partitionPrefetch: bool = False,
-                      earliestWriteShadow=None,
                       mfmaBase: int = 0,
                       halfDisjoint: bool = False,
                       scaleShadows=None):
@@ -3823,7 +3612,7 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
             and _isMx8Schedule(mfmas)):
         return _scheduleHalfDisjointCell(
             emittedModules, pathOrders, preMfmaOrders, mfmas,
-            minGapDsReadToWait, earliestWriteShadow, mfmaBase, scaleShadows)
+            minGapDsReadToWait, mfmaBase, scaleShadows)
 
     def _emitPreMfma(result):
         for order in preMfmaOrders:
