@@ -169,12 +169,58 @@ public:
         m_state.x[1] = m_state.x[2];
         m_state.x[2] = m_state.x[3];
         m_state.x[3] = m_state.x[4];
+    #if defined(ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH)
+        // gfx950 v_bitop3_b32 with truth table 0x96 is a three-input xor:
+        // x4' = (x4 ^ (x4 << 4) ^ t) ^ (t << 1), the same word as below.
+        {
+            const unsigned int x4 = m_state.x[4];
+            m_state.x[4] = __builtin_amdgcn_bitop3_b32(x4, x4 << 4, t, 0x96) ^ (t << 1);
+        }
+    #else
         m_state.x[4] = (m_state.x[4] ^ (m_state.x[4] << 4)) ^ (t ^ (t << 1));
+    #endif
 
         m_state.d += 362437;
 
         return m_state.d + m_state.x[4];
     }
+
+#if defined(ROCRAND_DETAIL_GFX950_EXACT_FAST_PATH)
+    // Two consecutive next() calls, with the two x0>>2 / t<<1 shifts done as one 64-bit
+    // shift each and the bits that cross the halves masked off in a v_bitop3_b32.
+    __forceinline__ __device__
+    void next2(unsigned int& o1, unsigned int& o2)
+    {
+        typedef unsigned int u32x2 __attribute__((ext_vector_type(2)));
+        // (x0, x1) and (x2, x3) as 64-bit words: the state then moves by two words as one
+        // 64-bit and one 32-bit copy, and is loaded and stored as dwordx4 + dwordx2 + dwordx4.
+        unsigned long long x01, x23;
+        __builtin_memcpy(&x01, &m_state.x[0], 8);
+        __builtin_memcpy(&x23, &m_state.x[2], 8);
+        const unsigned int x4 = m_state.x[4];
+        // x0 >> 2 and x1 >> 2 in one 64-bit shift; the two bits x1 shifts into x0's half are
+        // masked in the bitop3. The halves are taken through a 2 x 32-bit vector so that the
+        // compiler keeps the 64-bit shifts instead of splitting them back into 32-bit ones.
+        const u32x2 a = __builtin_bit_cast(u32x2, x01);
+        const u32x2 sh = __builtin_bit_cast(u32x2, x01 >> 2);
+        const u32x2 t = {static_cast<unsigned int>(
+                             __builtin_amdgcn_bitop3_b32(a.x, sh.x, 0x3fffffffu, 0x78)),
+                         a.y ^ sh.y};
+        // t1 << 1 and t2 << 1 in one 64-bit shift; the bit t1 shifts into t2's half is masked.
+        const u32x2 q = __builtin_bit_cast(u32x2, __builtin_bit_cast(unsigned long long, t) << 1);
+        const unsigned int n1 = __builtin_amdgcn_bitop3_b32(x4, x4 << 4, t.x, 0x96) ^ q.x;
+        const unsigned int r2 = __builtin_amdgcn_bitop3_b32(n1, n1 << 4, t.y, 0x96);
+        const unsigned int n2 = __builtin_amdgcn_bitop3_b32(r2, q.y, 0xfffffffeu, 0x78);
+        __builtin_memcpy(&m_state.x[0], &x23, 8);
+        m_state.x[2] = x4;
+        m_state.x[3] = n1;
+        m_state.x[4] = n2;
+        o1 = m_state.d + 362437u + n1;
+        m_state.d += 2u * 362437u;
+        o2 = m_state.d + n2;
+    }
+
+#endif
 
 protected:
     __forceinline__ __device__ __host__ void
