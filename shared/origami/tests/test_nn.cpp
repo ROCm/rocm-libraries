@@ -26,6 +26,7 @@
 #include "origami/origami.hpp"
 
 #if ORIGAMI_ENABLE_NN
+#include "golden_tw_bf16_tn.hpp"
 #include "origami/nn/features/gemm_tilewright.hpp"
 #include "origami/nn/filter.hpp"
 #include "origami/nn/nn.hpp"
@@ -1077,6 +1078,241 @@ TEST_CASE("NN: b64_decode rejects characters outside the alphabet and stray bits
   REQUIRE_FALSE(decode("TR==", &out));
   REQUIRE_FALSE(decode("TWF=", &out));
   REQUIRE(out.empty());
+}
+
+// Golden vectors from the training side. tests/include/golden_tw_bf16_tn.hpp holds the features
+// and the scores that gemmaiperf's ml_recommender computes (lib/features.py, lib/model.py) for a
+// bf16 TN problem on the gfx950 model. The tests below check that Origami reproduces them.
+// Regenerate with fixtures/gen_golden_tw_bf16_tn.py.
+namespace {
+
+namespace golden = golden_tw_bf16_tn;
+namespace gt     = origami::nn::features::gemm_tilewright;
+
+static_assert(golden::kQueryDim == gt::query_dim, "golden query dimension");
+static_assert(golden::kItemDim == gt::item_dim, "golden item dimension");
+static_assert(golden::kInteractionDim == gt::interaction_dim, "golden interaction dimension");
+
+// A model loaded straight from its manifest; unloaded on destruction.
+class ScopedModel {
+ public:
+  explicit ScopedModel(const std::string& manifest) : handle_(origami::nn::load_model(manifest)) {}
+  ~ScopedModel() { origami::nn::unload_model(handle_); }
+  ScopedModel(const ScopedModel&)            = delete;
+  ScopedModel& operator=(const ScopedModel&) = delete;
+  origami::nn::model_handle_t handle() const { return handle_; }
+
+ private:
+  origami::nn::model_handle_t handle_;
+};
+
+origami::problem_t golden_problem(const golden::Case& c) {
+  // make_problem defaults to bf16 inputs and output with A transposed and B not: TN.
+  return make_problem(c.m, c.n, c.k, origami::transpose_t::T, origami::transpose_t::N, c.batch);
+}
+
+origami::config_t golden_config(const golden::Config& g) {
+  auto config   = make_config(g.mt_m,
+                            g.mt_n,
+                            g.mt_k,
+                            g.mi_m,
+                            g.mi_n,
+                            g.mi_k,
+                            false,
+                            1,
+                            g.occupancy,
+                            g.cache_hints_a,
+                            g.cache_hints_b);
+  config.grvw_a = g.grvw_a;
+  config.grvw_b = g.grvw_b;
+  config.gwvw_d = g.gwvw_d;
+  return config;
+}
+
+// The golden features are float32 copies of values the Python side computes in double, and
+// Origami computes them in double too, so they agree to float rounding.
+void require_features_close(const float* actual, const float* expected, std::size_t n) {
+  for (std::size_t j = 0; j < n; ++j) {
+    INFO("feature " << j << ": actual " << actual[j] << ", golden " << expected[j]);
+    REQUIRE(actual[j] == Catch::Approx(expected[j]).epsilon(1e-5).margin(1e-6));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("NN golden: bf16 TN features match lib/features.py", "[nn][golden]") {
+  const auto hardware = make_hardware(950);
+
+  for (const golden::Case& c : golden::kCases) {
+    const auto problem = golden_problem(c);
+    INFO("problem M=" << c.m << " N=" << c.n << " K=" << c.k << " B=" << c.batch);
+
+    std::array<float, gt::query_dim> query{};
+    gt::build_query(problem, hardware, query.data());
+    {
+      INFO("query features");
+      require_features_close(query.data(), c.query, gt::query_dim);
+    }
+
+    REQUIRE(c.n_configs > 0);
+    for (std::size_t i = 0; i < c.n_configs; ++i) {
+      const golden::Config& g = c.configs[i];
+      const auto config       = golden_config(g);
+      INFO("config mt=(" << g.mt_m << "," << g.mt_n << "," << g.mt_k << ") mi=(" << g.mi_m << ","
+                         << g.mi_n << "," << g.mi_k << ")");
+
+      std::array<float, gt::item_dim> item{};
+      std::array<float, gt::interaction_dim> inter{};
+      gt::build_item(config, item.data());
+      gt::build_interaction(problem, config, hardware, inter.data());
+
+      {
+        INFO("item features");
+        require_features_close(item.data(), g.item, gt::item_dim);
+      }
+      {
+        INFO("interaction features");
+        require_features_close(inter.data(), g.interaction, gt::interaction_dim);
+      }
+    }
+  }
+}
+
+TEST_CASE("NN golden: bf16 TN model scores match lib/model.py", "[nn][tilewright][golden]") {
+  SKIP_UNLESS_TW_WEIGHTS();
+
+  const std::filesystem::path manifest =
+      std::filesystem::path(ORIGAMI_TEST_TW_WEIGHTS_DIR) / golden::kManifest;
+  const ScopedModel model(manifest.string());
+  REQUIRE(model.handle() >= 0);
+
+  origami::rank_options_t options;
+  options.inference  = origami::inference_mode_t::nn;
+  options.nn_backend = origami::nn_backend_t::tilewright;
+  options.nn_model   = model.handle();
+
+  const auto hardware = make_hardware(950);
+
+  for (const golden::Case& c : golden::kCases) {
+    const auto problem = golden_problem(c);
+    INFO("problem M=" << c.m << " N=" << c.n << " K=" << c.k << " B=" << c.batch << " cell "
+                      << c.cell);
+
+    // The golden configs are listed best first. Offer them worst first, so the order the runtime
+    // returns is its own and not the order it was given.
+    std::vector<origami::config_t> configs;
+    for (std::size_t i = c.n_configs; i-- > 0;) configs.push_back(golden_config(c.configs[i]));
+
+    const auto results = origami::rank_configs(problem, hardware, configs, options);
+    REQUIRE(results.size() == c.n_configs);
+
+    for (std::size_t i = 0; i < c.n_configs; ++i) {
+      const golden::Config& g = c.configs[i];
+      const auto& r           = results[i];
+      INFO("rank " << i << ": golden mt=(" << g.mt_m << "," << g.mt_n << "," << g.mt_k << ")"
+                   << ", got mt=(" << r.config.mt.m << "," << r.config.mt.n << "," << r.config.mt.k
+                   << ") score " << r.score << ", golden " << g.score);
+
+      // The same config at the same rank, scored by the model (an unscored config reports NaN).
+      REQUIRE(r.config.mt.m == g.mt_m);
+      REQUIRE(r.config.mt.n == g.mt_n);
+      REQUIRE(r.config.mt.k == g.mt_k);
+      REQUIRE(std::isnan(r.latency));
+      REQUIRE(std::isfinite(r.score));
+      REQUIRE(r.score == Catch::Approx(g.score).epsilon(1e-4).margin(1e-4));
+    }
+  }
+}
+
+// A dtype with no model. The libraries get their models per logic stem, and a dtype that was never
+// trained has no entry in origami_nn_index, so the library gets no handle. rank_configs does not
+// look at dtypes itself, so the missing handle is what decides whether NN is used.
+namespace {
+
+// Name built like the entries in origami_nn_index, for half-precision GEMM. The index has no
+// entry for it, so no model is loaded for it.
+constexpr const char* kHalfNoModelStem =
+    "TensileLibrary_HH_HH_HA_Bias_SAV_UA_Type_HH_Contraction_l_Alik_Bljk_Cijk_Dijk_ID75a0_gfx950";
+
+origami::problem_t half_problem(size_t m, size_t n, size_t k) {
+  origami::problem_t problem =
+      make_problem(m, n, k, origami::transpose_t::T, origami::transpose_t::N);
+  problem.a_dtype  = origami::data_type_t::Half;
+  problem.b_dtype  = origami::data_type_t::Half;
+  problem.c_dtype  = origami::data_type_t::Half;
+  problem.d_dtype  = origami::data_type_t::Half;
+  problem.mi_dtype = origami::data_type_t::Half;
+  return problem;
+}
+
+}  // namespace
+
+TEST_CASE("NN: a dtype with no model is not ranked by NN (fixture)", "[nn][tilewright]") {
+  const FixtureModel fixture;
+  REQUIRE(fixture.handle() >= 0);
+
+  // Control: the bf16 problem with the bf16 model is ranked by NN.
+  const auto hardware = make_hardware(950);
+  const auto bf16 =
+      make_problem(1024, 3072, 2048, origami::transpose_t::T, origami::transpose_t::N);
+  const std::vector<origami::config_t> configs = {fixture_config(128, 128, 64),
+                                                  fixture_config(256, 256, 32)};
+  const auto bf16_results                      = origami::rank_configs(
+      bf16, hardware, configs, fixture.options(origami::inference_mode_t::nn));
+  REQUIRE(bf16_results.size() == configs.size());
+  REQUIRE(std::isfinite(bf16_results.front().score));
+
+  // The half logic stem has no index entry, so the library gets no handle for half problems.
+  const origami::nn::library_models_t no_half_model =
+      origami::nn::load_models_for_logic(kHalfNoModelStem, fixture_dir());
+  REQUIRE(no_half_model.tilewright == origami::nn::invalid_handle);
+
+  const auto half = half_problem(1024, 3072, 2048);
+  origami::rank_options_t options;
+  options.nn_backend     = origami::nn_backend_t::tilewright;
+  options.library_models = &no_half_model;
+
+  SECTION("inference=nn throws, naming the arch") {
+    options.inference = origami::inference_mode_t::nn;
+    REQUIRE_THROWS_WITH(origami::rank_configs(half, hardware, configs, options),
+                        Catch::Matchers::ContainsSubstring("no tilewright model is loaded") &&
+                            Catch::Matchers::ContainsSubstring("gfx950"));
+  }
+
+  SECTION("inference=nn_fallback uses analytical with no score") {
+    options.inference  = origami::inference_mode_t::nn_fallback;
+    const auto results = origami::rank_configs(half, hardware, configs, options);
+    REQUIRE(results.size() == configs.size());
+    for (const auto& r : results) {
+      REQUIRE(std::isfinite(r.latency));
+      REQUIRE(std::isnan(r.score));
+    }
+  }
+}
+
+TEST_CASE("NN: production index has a model for bf16 TN but none for half", "[nn][tilewright]") {
+  SKIP_UNLESS_TW_WEIGHTS();
+
+  const char* bf16_stem = "TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_"
+                          "Bljk_Cijk_Dijk_ID75a0_gfx950";
+  const auto bf16_models =
+      origami::nn::load_models_for_logic(bf16_stem, ORIGAMI_TEST_TW_WEIGHTS_DIR);
+  REQUIRE(bf16_models.tilewright >= 0);
+  const auto half_models =
+      origami::nn::load_models_for_logic(kHalfNoModelStem, ORIGAMI_TEST_TW_WEIGHTS_DIR);
+  REQUIRE(half_models.tilewright == origami::nn::invalid_handle);
+
+  const auto hardware = make_hardware(950);
+  origami::rank_options_t options;
+  options.inference                            = origami::inference_mode_t::nn;
+  options.nn_backend                           = origami::nn_backend_t::tilewright;
+  options.library_models                       = &half_models;
+  const std::vector<origami::config_t> configs = {
+      make_config(128, 128, 128, 32, 32, 32, false, 1, 6, 0, 0),
+      make_config(256, 256, 64, 32, 32, 32, false, 1, 6, 0, 0)};
+  REQUIRE_THROWS_AS(
+      origami::rank_configs(half_problem(1024, 3072, 2048), hardware, configs, options),
+      std::runtime_error);
 }
 
 #else
