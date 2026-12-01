@@ -10,6 +10,7 @@ find_package(hip REQUIRED)
 # the test executables that depend on these targets, regardless of the order
 # subdirectories are added.
 
+# Function to create a test plugin with common configuration
 function(add_test_plugin target_name)
     set(source_files ${ARGN})
 

@@ -92,6 +92,7 @@ def test_a_later_build_does_not_inherit_an_earlier_kernel():
         pass
     assert second.kernel("hipkernel:flydsl_sdpa_cdna") == ""
 
+
 ASM = "[hipkernel] [SdpaFwdPlanBuilder::isApplicable] Device string does not match gfx942 or gfx950 (Actual value: {n})"
 INGESTOR = (
     "[hipkernel] ingestor: engine 'flydsl_sdpa_cdna' declined the graph on device 0: "

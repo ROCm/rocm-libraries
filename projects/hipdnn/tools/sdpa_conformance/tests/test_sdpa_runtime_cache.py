@@ -147,6 +147,7 @@ def test_pinned_plan_that_is_honored_builds(fake_graph):
     assert (plan.engine, plan.ranked) == ("plan", ())
     assert graph.pinned == 1
 
+
 KERNEL = "0b1c2d3e-0000-4000-8000-00000000000a"
 ENGINE = "hipkernel:flydsl_sdpa_cdna"
 SELECTED_LINE = f"ingestor: engine 'flydsl_sdpa_cdna' selected kernel {KERNEL} at rank 0 from 1 candidate(s)"

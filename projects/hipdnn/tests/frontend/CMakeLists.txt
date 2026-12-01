@@ -116,6 +116,8 @@ target_link_libraries(
     ${CMAKE_DL_LIBS}
 )
 
+# configures an integration test target that consumes the hipdnn_frontend library
+# or the hipdnn_frontend_dynamic library
 function(configure_hipdnn_public_frontend_test_target TARGET_NAME)
     target_include_directories(${TARGET_NAME} PRIVATE ${HIPDNN_TEST_INCLUDE_DIRS})
 

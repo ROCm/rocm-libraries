@@ -56,6 +56,7 @@ elseif(DEFINED ENV{LLVM_TOOLS_SEARCH_PREFIX})
     message(VERBOSE "Using LLVM_TOOLS_SEARCH_PREFIX hint from environment: $ENV{LLVM_TOOLS_SEARCH_PREFIX}")
 endif()
 
+# Checks the version of a tool
 function(checkToolVersion TOOL_BINARY TOOL_NAME EXPECTED_VERSION VERSION_REGEX
          SUCCESS_MESSAGE_FORMAT
 )
@@ -172,6 +173,7 @@ function(findAndCheckTool OUTPUT_VAR TOOL_NAME EXPECTED_VERSION VERSION_REGEX ER
     set(${OUTPUT_VAR} ${${OUTPUT_VAR}} PARENT_SCOPE)
 endfunction()
 
+# Finds and checks clang-format
 function(findAndCheckClangFormat)
     set(_allow_mismatch_arg "")
     if(ALLOW_CLANG_FORMAT_VERSION_MISMATCH)
@@ -185,6 +187,7 @@ function(findAndCheckClangFormat)
     set(CLANG_FORMAT_BINARY ${CLANG_FORMAT_BINARY} PARENT_SCOPE)
 endfunction()
 
+# Finds and checks clang-tidy
 function(findAndCheckClangTidy)
     if(ENABLE_CLANG_TIDY)
         set(_not_found_log_level FATAL_ERROR)

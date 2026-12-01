@@ -1,6 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
+# Helper function to verify a compiler is AMD/ROCm clang
 function(verifyAmdRocmCompiler COMPILER_PATH COMPILER_NAME)
     execute_process(
         COMMAND ${COMPILER_PATH} --version OUTPUT_VARIABLE VERSION_OUTPUT
@@ -45,6 +46,7 @@ if(ENABLE_CLANG_FORMAT)
     endif()
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
+    # Adds a format and check-format target
     function(add_clang_format_target TARGET_NAME FORMAT_MODE)
         if(NOT FORMAT_MODE STREQUAL "check" AND NOT FORMAT_MODE STREQUAL "format")
             message(FATAL_ERROR "FORMAT_MODE must be 'check' or 'format'")

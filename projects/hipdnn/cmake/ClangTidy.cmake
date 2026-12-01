@@ -25,6 +25,7 @@ if(WIN32)
     )
 endif()
 
+# Sets up clang-tidy command variables with appropriate compiler flags for C++ and HIP files
 function(setClangTidyVars)
     set(CLANG_TIDY_COMMAND ${CLANG_TIDY_EXE} -config-file=${HIPDNN_SOURCE_DIR}/.clang-tidy -p
                            ${CMAKE_BINARY_DIR} ${CLANG_TIDY_PLATFORM_ARGS} PARENT_SCOPE
@@ -50,6 +51,7 @@ function(setClangTidyVars)
     set(CLANG_TIDY_HIP_ARGS ${CLANG_TIDY_HIP_ARGS} PARENT_SCOPE)
 endfunction()
 
+# Add the 'tidy' target to the project to run tidy on all files in the hipDNN folder.
 function(add_clang_tidy_custom_target)
     if(WIN32)
         message(STATUS "Skipped creating 'tidy' targets; not available on Windows")

@@ -1,6 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
+# Function to find the version file path given the component name
 function(hipdnn_version_file_dir COMPONENT_NAME OUTPUT_PATH)
     string(REPLACE "hipdnn_" "" _simple_component_name ${COMPONENT_NAME})
     set(${OUTPUT_PATH} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../${_simple_component_name}/" PARENT_SCOPE)
@@ -80,6 +81,7 @@ function(hipdnn_generate_version_header COMPONENT_NAME)
     )
 endfunction()
 
+# Function to read component version for minimum requirement
 function(hipdnn_get_component_version COMPONENT_NAME OUTPUT_VAR)
     # Determine path to data_sdk/version.json relative to this file location
     # This makes it resilient to where the macro is called from

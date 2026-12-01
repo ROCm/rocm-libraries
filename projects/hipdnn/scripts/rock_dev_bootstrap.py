@@ -81,7 +81,6 @@ _DEFAULT_WORKFLOW = "ci_nightly.yml"
 CONFIG_FILENAME = ".dev_bootstrap_config.json"
 
 
-
 def component_to_flag(name: str) -> str:
     """Convert component name to cmake enable flag (e.g. hipdnn -> HIPDNN)."""
     return name.upper().replace("-", "_")
@@ -171,7 +170,6 @@ def run_cmd_capture(cmd: list, cwd: Path = None) -> subprocess.CompletedProcess:
         print(f"ERROR: Command failed with exit code {result.returncode}")
         sys.exit(result.returncode)
     return result
-
 
 
 _VCVARS_SEARCH_ROOTS = [
@@ -272,8 +270,6 @@ def get_build_env(therock_dir: Path) -> dict:
     return env
 
 
-
-
 def setup_python(therock_dir: Path) -> Path:
     """Ensure a Python venv exists in TheRock dir with deps installed.
 
@@ -295,8 +291,6 @@ def setup_python(therock_dir: Path) -> Path:
     return python
 
 
-
-
 def remove_prebuilt_markers(build_dir: Path, components: list[str]) -> None:
     """Remove .prebuilt marker files for the given components."""
     print()
@@ -316,8 +310,6 @@ def remove_prebuilt_markers(build_dir: Path, components: list[str]) -> None:
         if not found:
             print(f"  {comp}: no .prebuilt marker (will build from source)")
     print()
-
-
 
 
 def do_bootstrap(args: argparse.Namespace) -> None:
@@ -571,8 +563,6 @@ def do_rebuild(args: argparse.Namespace) -> None:
     print()
 
 
-
-
 def parse_args(argv: list[str] = None) -> argparse.Namespace:
     """Parse command line arguments."""
     # Shared parent parser so global options work before or after the command
@@ -716,8 +706,6 @@ Per-component ninja targets (for manual use):
             sys.exit(1)
 
     return args
-
-
 
 
 def main() -> None:
