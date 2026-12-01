@@ -607,3 +607,86 @@ Review checklist (RFC 0022 §13.3):
 - [ ] Golden follows §5 and is confirmed.
 - [x] Exhaustive section present.
 - [x] Bundles and plan items map both ways (`--report`).
+
+## 9. Questions and findings
+
+The findings below come from these runs and baselines.
+
+| Item | Value |
+|---|---|
+| CI runs | TheRock Multi-Arch CI on commit `ead0c70051d`: [run 46628708933](https://github.com/ROCm/rocm-libraries/actions/runs/46628708933) (pull request; Linux gfx94X, Windows gfx110X) and [run 46628927238](https://github.com/ROCm/rocm-libraries/actions/runs/46628927238) (dispatch; Linux gfx94X, gfx950). Both succeeded. |
+| Build path | `Linux::release` and `Windows::release`, artifact group `multi-arch-release`; stage `Build Multi-Arch Stages / math-libs` for `gfx94X-dcgpu` (gfx942), `gfx950-dcgpu` (gfx950) and `gfx110X-all` (gfx1100–gfx1103; the test runner is gfx1101). |
+| Test jobs | `Test <family> / Test miopenprovider` (2 shards) and `Test <family> / Test hipkernelprovider` (4 shards), each running `ctest -L ^standard$ -LE ex_gpu` on `hipdnn_integration_tests`, which runs the quick and standard levels. |
+| Engines | `MIOPEN_ENGINE` (MIOpen provider, `build/bin/miopen_plugin`) and `HIP_MLOPS_ENGINE` (hip kernel provider, `build/bin/hip_kernel_provider`). |
+| Code baseline | `origin/develop` at `94a668bfbfd`: the 462 captured cases of §4.6. |
+| CI baseline | [Run 45343234841](https://github.com/ROCm/rocm-libraries/actions/runs/45343234841) on commit `80255e5dda1` (Linux gfx94X, gfx950): the captured cases plus the first 5 plan cases. |
+| Local reference | gfx1030 Linux, all four levels, both engines (§4.5). |
+
+### 9.1 Findings
+
+Coverage per level, develop (the captured cases this plan retires, §4.6) against this plan.
+"All > 1" counts cases whose N, C and spatial dimensions all exceed 1. "Cells" counts the layout
+and data type cells of §4.1.
+
+| Level | Cases | Shapes | C values | Cells | Ranks | All > 1 | Upcast | Activations | Statistic dtypes | Value regimes | Probes | Plan items |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| quick, develop | 27 | 4 | 2 | 8 | 3–5 | 0 | 10 | 5 | 1 | 0 | 0 | 0 |
+| quick, plan | 55 | 3 | 1 | 18 | 3–5 | 55 | 6 | 6 | 2 | 3 | 4 | 19 |
+| standard, develop | 195 | 13 | 5 | 18 | 3–5 | 23 | 79 | 4 | 1 | 0 | 0 | 0 |
+| standard, plan | 149 | 41 | 12 | 22 | 2–6 | 126 | 24 | 7 | 3 | 4 | 27 | 39 |
+| comprehensive, develop | 45 | 6 | 4 | 11 | 3–5 | 12 | 17 | 4 | 1 | 0 | 0 | 0 |
+| comprehensive, plan | 637 | 79 | 15 | 18 | 3–5 | 408 | 93 | 6 | 3 | 9 | 49 | 45 |
+| full, develop | 195 | 7 | 5 | 18 | 3–5 | 165 | 78 | 5 | 1 | 0 | 0 | 0 |
+| full, plan | 354 | 22 | 9 | 18 | 3–5 | 349 | 48 | 4 | 1 | 3 | 2 | 21 |
+| all levels, develop | 462 | 18 | 7 | 18 | 3–5 | 200 | 184 | 5 | 1 | 0 | 0 | 0 |
+| all levels, plan | 1,195 | 85 | 15 | 22 | 2–6 | 938 | 171 | 7 | 3 | 9 | 82 | 52 |
+
+Quick holds the S defaults only, so it has few shapes by design; shape breadth starts at
+standard. Standard has fewer cases than develop because develop repeated the same upcast
+pattern across 13 shapes; the plan keeps one upcast case per cell in standard and moves further
+combinations to comprehensive (§4.1).
+
+TheRock CI on this PR ran quick and standard (204 cases) on Linux gfx942, Linux gfx950 and
+Windows gfx1101, with identical results on each and no failures. The results match the local
+gfx1030 run (§4.5). Skips are the engine declines of §4.3; probes skip on both engines.
+
+| Level | Engine | Passed | Claim cases skipped | Probes skipped |
+|---|---|---|---|---|
+| quick | MIOpen | 45 | 6 (upcast) | 4 |
+| quick | HIP_MLOPS | 51 | 0 | 4 |
+| standard | MIOpen | 98 | 24 (upcast) | 27 |
+| standard | HIP_MLOPS | 120 | 2 (`relu` slope 0) | 27 |
+
+The CI baseline run ran 225 cases per architecture and engine: HIP_MLOPS passed 224 and skipped
+1; MIOpen passed 134 and skipped 91. It had no failures.
+
+Support claims per level, gfx1030 Linux, both engines combined: quick 51, standard 122,
+comprehensive 588, full 352 (2,053 claims in total). No other architecture has claims yet.
+
+### 9.2 Questions
+
+Open questions for review. Each needs an answer before the plan is final.
+
+1. **Coverage dashboard.** How do we view the latest coverage: through the existing dashboard, or
+   is there a new one?
+2. **Platforms.** Which platforms does this plan target: TheRock CI, NPI pre-silicon, or both?
+   Which architectures and operating systems on each?
+3. **Deadline.** What is the deadline or tapeout date for this task?
+4. **Golden references and DVC.** §5 selects G1–G15, but no golden data exists yet. Who generates
+   it, on which reference, and is it stored through DVC like the other golden data?
+5. **Tier categorization.** Is the split of tests across quick, standard, comprehensive and full
+   in §4.1 right? Which tests matter most in each tier?
+6. **Matrix cases.** Which tensors, shapes, strides and depths (ranks) must the matrix cover?
+   §2 and §3 list what the plan uses today.
+7. **Support claims.** Claims exist for gfx1030 Linux only (2,053). The TheRock runs on this PR
+   (Linux gfx942 and gfx950, Windows gfx1101) passed every quick and standard case, and the
+   harvester found 171 HIP_MLOPS and 143 MIOpen claims per architecture, with no failures. Until
+   those claims are written, these cases report `unclaimed_support` there, and a regression would
+   not fail CI. Should we write claims from these runs now, and which other architectures need
+   claims?
+8. **Coverage in CI.** PR CI runs quick and standard only: 204 cases per architecture and engine,
+   against 222 captured cases on develop (§9.1). Those 204 cases cover 41 distinct shapes against
+   13, 181 cases with N, C and spatial all greater than 1 against 23, and 31 probes against none.
+   Comprehensive and full (991 cases) have not run in CI yet, so they have no claims on any
+   architecture except gfx1030. Is this coverage enough to gate PRs, and when do comprehensive and
+   full run nightly and weekly?
