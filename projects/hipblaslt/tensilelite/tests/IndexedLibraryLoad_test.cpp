@@ -905,3 +905,128 @@ TEST_F(PlaceholderIndexedShardTest, AllSolutionsIteratorLoadsUnvisitedIndexedSha
         EXPECT_NE(master->solutions.find(index), master->solutions.end())
             << "index " << index << " missing after enumeration";
 }
+
+// ---------------------------------------------------------------------------
+// 5. A lazy file serving two index ranges
+// ---------------------------------------------------------------------------
+//
+// TensileCreateLibrary numbers BespokeNarrowing solutions after every stock
+// one, so a lazy file holding both serves a stock range and a bespoke range,
+// and the Mapping keys the start of each: {first: A, second: B, third: A}.
+// An index in either range of A must load A, and A must be loaded only once.
+//
+// Both shards are the whole fixture (a shard's tree must only name solutions
+// it holds), so which file served an index shows only in the code object name
+// loadLibrary stamps and in the registered shard; each lookup that checks it
+// starts from a fresh master.
+
+namespace
+{
+    constexpr const char* kOtherShardPrefix = "TensileLibrary_other_gfx9999";
+
+    struct TwoRangeShardTest : public TempDirTest
+    {
+        int firstStart  = -1;
+        int otherStart  = -1;
+        int secondStart = -1;
+        int lastIndex   = -1;
+
+        fs::path masterPath() const
+        {
+            return tmpDir / ("TensileLibrary_lazy_" + std::string(kArch) + ".dat");
+        }
+
+        /// Writes shards A and B and a Mapping giving B the second lowest index
+        /// and A the ranges below and above it. Returns false when the fixture
+        /// is unavailable, stale or has fewer than 3 solutions.
+        bool layOutLibrary()
+        {
+            auto fixture = legacyFixture();
+            if(!fs::is_regular_file(fixture))
+                return false;
+            auto legacy = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(
+                fixture.string());
+            auto* legacyMaster = dynamic_cast<Master*>(legacy.get());
+            if(!legacyMaster || legacyMaster->solutions.size() < 3)
+                return false;
+            // `solutions` is ordered by index.
+            auto it     = legacyMaster->solutions.begin();
+            firstStart  = (it++)->first;
+            otherStart  = (it++)->first;
+            secondStart = it->first;
+            lastIndex   = legacyMaster->solutions.rbegin()->first;
+
+            std::ifstream in(fixture, std::ios::binary | std::ios::ate);
+            if(!in.good())
+                return false;
+            std::vector<char> bytes(static_cast<size_t>(in.tellg()));
+            in.seekg(0);
+            in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            auto handle  = msgpack::unpack(bytes.data(), bytes.size());
+            auto indexed = toIndexed(handle.get());
+            if(indexed.empty())
+                return false;
+
+            writeFile(tmpDir / (std::string(kShardPrefix) + ".dat.zlib"), deflateBytes(indexed));
+            writeFile(tmpDir / (std::string(kOtherShardPrefix) + ".dat.zlib"),
+                      deflateBytes(indexed));
+            writeLazyMaster(masterPath(), kShardPrefix);
+            writeMappingFile(tmpDir
+                                 / ("TensileLiteLibrary_lazy_" + std::string(kArch)
+                                    + "_Mapping.dat"),
+                             {{std::to_string(firstStart), kShardPrefix},
+                              {std::to_string(otherStart), kOtherShardPrefix},
+                              {std::to_string(secondStart), kShardPrefix}});
+            return true;
+        }
+
+        std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>>
+            loadMaster() const
+        {
+            auto lib = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(
+                masterPath().string());
+            auto* master = dynamic_cast<Master*>(lib.get());
+            if(!master || !master->initLibraryMapping(masterPath().string()))
+                return nullptr;
+            return lib;
+        }
+
+        /// The file a fresh master loads to resolve `index`, checked against the
+        /// code object name of the solution it returns.
+        std::string servedBy(int index) const
+        {
+            auto lib = loadMaster();
+            auto* master = dynamic_cast<Master*>(lib.get());
+            if(!master)
+                return "no master";
+            auto solution = master->resolveSolutionByIndex(index);
+            if(!solution || solution->index != index)
+                return "unresolved";
+            if(master->solutionSources.size() != 1)
+                return std::to_string(master->solutionSources.size()) + " shards loaded";
+            auto const& prefix = master->solutionSources.begin()->first;
+            if(solution->codeObjectFilename.load() != prefix + ".co")
+                return "code object " + solution->codeObjectFilename.load() + " from " + prefix;
+            return prefix;
+        }
+    };
+} // namespace
+
+TEST_F(TwoRangeShardTest, ResolvesIndicesInBothRangesOfOneFile)
+{
+    if(!layOutLibrary())
+        GTEST_SKIP() << "legacy fixture unavailable, stale or under 3 solutions";
+
+    EXPECT_EQ(servedBy(firstStart), kShardPrefix);
+    EXPECT_EQ(servedBy(otherStart), kOtherShardPrefix);
+    EXPECT_EQ(servedBy(secondStart), kShardPrefix);
+    EXPECT_EQ(servedBy(lastIndex), kShardPrefix);
+
+    // Second range first, then the first range: one file, loaded once.
+    auto lib     = loadMaster();
+    auto* master = dynamic_cast<Master*>(lib.get());
+    ASSERT_NE(master, nullptr);
+    ASSERT_NE(master->resolveSolutionByIndex(lastIndex), nullptr);
+    ASSERT_NE(master->resolveSolutionByIndex(firstStart), nullptr);
+    EXPECT_EQ(master->solutionSources.size(), 1u) << "a file with two ranges loads once";
+}
