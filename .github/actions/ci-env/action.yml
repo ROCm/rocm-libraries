@@ -4,7 +4,7 @@ description: "Single source of truth for shared CI constants (TheRock ref, Docke
 outputs:
   therock-ref:
     description: "TheRock commit hash to use"
-    value: "7811a7995e7a065a8ea672d75433e10e7087214c" # 2026-11-27
+    value: "c0e4200b3e65660901148f5f97739bab915d0da8" # 2026-11-27
   kpack-ref:
     description: "rocm-systems commit whose shared/kpack provides the rocm_kpack packing tooling"
     # Copied into dnn-providers/hip-kernel-provider/cmake/KpackPython.cmake and
