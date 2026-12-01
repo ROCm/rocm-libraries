@@ -47,7 +47,9 @@ lambda = 18.0
 lambda = 13.0
 
 # Backward data, half, on gfx90a: the fp16 alternate implementation, whose GEMM and xdlops
-# implicit-GEMM solvers round the operands to bf16.
+# implicit-GEMM solvers round the operands to bf16. This is MIOpen's design on gfx90a, not a
+# defect, so it has no ticket: MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL
+# (projects/miopen/src/convolution.cpp).
 [conv_dgrad_tolerance.half.gfx90a]
 lambda = 46.0
 
@@ -66,7 +68,8 @@ lambda = 13.0
 lambda_per_quartic_root_k = 2.5
 
 # Backward weights, half, on gfx90a: split-K as above (ALMIOPEN-3380), plus the bf16 operands of
-# the fp16 alternate implementation.
+# the fp16 alternate implementation (MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL, MIOpen's design on
+# gfx90a).
 [conv_wrw_tolerance.half.gfx90a]
 lambda = 35.0
 lambda_per_quartic_root_k = 2.0

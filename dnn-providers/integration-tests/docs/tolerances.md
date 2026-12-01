@@ -1413,7 +1413,10 @@ partial results in the output type, operands rounded below the io type) sets
 its own allowance in its TOML (see "SDK defaults and an engine's allowance"):
 find the solver and the element that failed, measure the `lambda` it needs as in
 "Which backward solvers need lambda", and name the ticket that tracks the
-accuracy in the comment next to the value, as MIOpen's file does. A
+accuracy in the comment next to the value, as MIOpen's file does. When the cause
+is a documented design of the engine rather than a defect (MIOpen's fp16
+alternate implementation on gfx90a), name that design and where it is
+documented instead. A
 `[[tolerance_overrides]]` entry is for what no allowance covers: a kernel that
 errs more than the model describes, or that is wrong. Find the solver and the
 element that failed before you add one, and name the ticket that tracks the
