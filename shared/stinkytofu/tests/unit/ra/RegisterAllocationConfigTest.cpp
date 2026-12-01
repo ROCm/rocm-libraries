@@ -186,6 +186,28 @@ TEST(RegisterAllocationConfigTest, NamingAMatrixRuleKeepsThePin) {
     EXPECT_EQ(parsed("3,noRule=WmmaAccumulatorReuse").options.matrix, Matrix::Auto);
 }
 
+TEST(RegisterAllocationConfigTest, SettingEveryRuleAtOnceKeepsThePin) {
+    // rules=all, noRules and ruleAudit set the matrix rules with every other,
+    // as naming one does, so a kernel that writes one keeps the pin.
+    for (const char* word : {"rules=all", "noRules", "ruleAudit"}) {
+        const std::string text = std::string("3,") + word;
+        EXPECT_EQ(parsed(text).options.matrix, Matrix::Pin) << text;
+        EXPECT_EQ(canonical(text), text) << text;
+    }
+    EXPECT_EQ(canonical("3,matrix=pin,rules=all"), "3,rules=all");
+}
+
+TEST(RegisterAllocationConfigTest, AMatrixPlacementOtherThanThePinCannotSetEveryRule) {
+    const std::string error = errorOf("3,matrix=shape,noRules");
+    EXPECT_NE(error.find("matrix=shape sets the matrix rules itself, so it cannot be combined "
+                         "with noRules"),
+              std::string::npos)
+        << error;
+    EXPECT_NE(errorOf("3,matrix=auto,rules=all").find("rules=all"), std::string::npos);
+    const std::string tool = errorOf("apply,matrix=accumulators,ruleAudit", Dialect::Tool);
+    EXPECT_NE(tool.find("ruleAudit"), std::string::npos) << tool;
+}
+
 TEST(RegisterAllocationConfigTest, ClassesAutoColoursBothClassesAndFallsBackToTheScalars) {
     EXPECT_TRUE(parsed("").options.scalarsAlone);
     EXPECT_FALSE(parsed("", Dialect::Tool).options.scalarsAlone);

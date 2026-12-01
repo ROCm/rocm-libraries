@@ -195,6 +195,14 @@ struct STINKYTOFU_EXPORT StinkyInstruction : public IRBase {
         return nullptr;
     }
 
+    /// Drops every modifier of \p ModType; returns whether there was one.
+    template <class ModType>
+    bool removeModifier() {
+        return std::erase_if(modifiers, [](const std::unique_ptr<Modifier>& mod) {
+                   return mod->getType() == ModType::Type;
+               }) > 0;
+    }
+
     const std::vector<std::unique_ptr<Modifier>>& getModifiers() const {
         return modifiers;
     }

@@ -85,11 +85,12 @@ struct RegisterAllocationOptions {
     /// keeps choosing reachable ones. Asked to freeze an out-of-reach register
     /// it refuses, having no other register to offer.
     ///
-    /// Auto tries Allocate and, when that colouring is refused, Hold. Each
+    /// Auto tries Hold and, when that colouring is refused, Allocate. Each
     /// fails where the other does not: Allocate can find no room under the
     /// ceiling once the matrix operands are pinned into the bottom bank, and
     /// Hold has nothing to offer when the producer placed an operand out of
-    /// reach. Only the colouring that succeeds is applied.
+    /// reach. Hold comes first because the schedule was made for the
+    /// producer's registers. Only the colouring that succeeds is applied.
     enum class UnbankableOperands { Hold, Allocate, Auto };
     UnbankableOperands unbankableOperands = UnbankableOperands::Auto;
 

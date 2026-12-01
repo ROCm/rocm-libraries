@@ -116,6 +116,21 @@ std::vector<std::string> namedMatrixRules(const RuleOverrides& rules) {
     return sortedUnique(std::move(named));
 }
 
+/// The words in \p rules that set every rule at once, the matrix rules
+/// included, as the configuration spells them.
+std::vector<std::string> wholeTableWords(const RuleOverrides& rules) {
+    std::vector<std::string> words;
+    if (rules.activateAll) words.push_back("rules=all");
+    if (rules.disableAll) words.push_back("noRules");
+    if (rules.auditAll) words.push_back("ruleAudit");
+    return words;
+}
+
+/// Whether \p rules sets a matrix rule, by name or with every rule at once.
+bool setsMatrixRules(const RuleOverrides& rules) {
+    return !namedMatrixRules(rules).empty() || !wholeTableWords(rules).empty();
+}
+
 /// Keys that only shape diagnostics. stinkytofu-opt takes them; for a kernel
 /// the pipeline chooses its own.
 bool isToolOnlyKey(std::string_view key) {
@@ -433,11 +448,10 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
 
     if (!kernel && config.mode == Mode::Off)
         return Result::Error("mode off runs no register allocation; leave the pass out instead");
-    // Naming a matrix rule is the spelling from before matrix=, which works
-    // under the pin, so a kernel that does so keeps the pin unless it names a
-    // placement as well.
-    if (kernel && !matrixNamed && !namedMatrixRules(options.rules).empty())
-        options.matrix = Matrix::Pin;
+    // Setting a matrix rule, by name or with every rule at once, is the
+    // spelling from before matrix=, which works under the pin, so a kernel
+    // that does so keeps the pin unless it names a placement as well.
+    if (kernel && !matrixNamed && setsMatrixRules(options.rules)) options.matrix = Matrix::Pin;
     if (options.matrix != Matrix::Pin) {
         if (const std::vector<std::string> named = namedMatrixRules(options.rules);
             !named.empty()) {
@@ -445,6 +459,11 @@ Expected<RegisterAllocationConfig> parseRegisterAllocationConfig(
                                  " sets the matrix rules itself, so rules= and noRule= cannot "
                                  "name " +
                                  joined(named, ", "));
+        }
+        if (const std::vector<std::string> words = wholeTableWords(options.rules); !words.empty()) {
+            return Result::Error(std::string("matrix=") + matrixPlacementName(options.matrix) +
+                                 " sets the matrix rules itself, so it cannot be combined with " +
+                                 joined(words, " or "));
         }
     }
     setModeOf(config, config.mode);
@@ -480,8 +499,8 @@ std::string canonicalRegisterAllocationConfig(const RegisterAllocationConfig& co
     if (options.unbankableOperands != defaults.unbankableOperands)
         words.push_back(std::string("unbankable=") +
                         unbankableOperandsName(options.unbankableOperands));
-    // A configuration that names a matrix rule reads as the pin without saying so.
-    const Matrix implied = namedMatrixRules(options.rules).empty() ? defaults.matrix : Matrix::Pin;
+    // A configuration that sets a matrix rule reads as the pin without saying so.
+    const Matrix implied = setsMatrixRules(options.rules) ? Matrix::Pin : defaults.matrix;
     if (options.matrix != implied)
         words.push_back(std::string("matrix=") + matrixPlacementName(options.matrix));
     if (options.quadrant != defaults.quadrant)

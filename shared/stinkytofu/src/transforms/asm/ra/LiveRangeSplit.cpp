@@ -1132,6 +1132,18 @@ size_t eraseIdentitySplitCopies(Function& function) {
     });
 }
 
+size_t clearSplitCopyMarks(Function& function) {
+    size_t cleared = 0;
+    for (BasicBlock& block : function) {
+        for (IRBase& ir : block) {
+            if (auto* inst = dyn_cast<StinkyInstruction>(&ir);
+                inst != nullptr && inst->removeModifier<SplitCopyData>())
+                ++cleared;
+        }
+    }
+    return cleared;
+}
+
 bool hasSplitCopies(const Function& function) {
     for (const BasicBlock& block : function) {
         for (const IRBase& ir : block) {
