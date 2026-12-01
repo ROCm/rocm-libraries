@@ -334,8 +334,13 @@ namespace TensileLite
             d.tiles = static_cast<uint32_t>(skTiles);
             d.totalItems
                 = static_cast<uint32_t>((in.totalTiles - skTiles) + skTiles * size_t{d.split});
-            d.grid = static_cast<uint32_t>(
-                in.maxGrid > 0 ? std::min(size_t{d.totalItems}, in.maxGrid) : size_t{d.totalItems});
+            // Whole tiles never touch the flag region, so only a launch that
+            // splits tiles keeps its grid within the flag slots.
+            size_t gridBound = in.residentGrid;
+            if(skTiles > 0 && in.flagSlots > 0)
+                gridBound = gridBound > 0 ? std::min(gridBound, in.flagSlots) : in.flagSlots;
+            d.grid = static_cast<uint32_t>(gridBound > 0 ? std::min(size_t{d.totalItems}, gridBound)
+                                                         : size_t{d.totalItems});
             return d;
         };
         // Whole tiles are packed with this split.
@@ -414,13 +419,13 @@ namespace TensileLite
         return r;
     }
 
-    size_t StreamK::Dynamic::maxGrid(AMDGPU const& gpu, int cuOccupancy)
+    size_t StreamK::Dynamic::residentGrid(AMDGPU const& gpu, int cuOccupancy)
     {
         const size_t occupancy = std::max(cuOccupancy, 1);
-        size_t       maxGrid   = gpu.computeUnitCount * std::min(occupancy, MaxOccupancy);
+        size_t       grid      = gpu.computeUnitCount * occupancy;
         if(gpu.persistentMaxCUs > 0)
-            maxGrid = std::min(maxGrid, static_cast<size_t>(gpu.persistentMaxCUs));
-        return maxGrid;
+            grid = std::min(grid, static_cast<size_t>(gpu.persistentMaxCUs));
+        return grid;
     }
 
     StreamK::Dynamic::KernelArguments
