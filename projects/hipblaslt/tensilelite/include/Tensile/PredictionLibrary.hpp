@@ -312,8 +312,7 @@ namespace TensileLite
                                                       : static_cast<std::size_t>(numSolutions);
                     rank_options.nn.min_scored  = nnDepth;
                 }
-#endif
-#if ORIGAMI_ENABLE_NN
+
                 // An nn call that finds no usable model throws from rank_configs, which knows the
                 // backend and architecture but not which logic library it was ranking for.
                 const bool nnRequested = rank_options.library_models != nullptr;
