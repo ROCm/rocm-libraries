@@ -160,7 +160,7 @@ TEST(TestOnnxAdapter, LoadsOnlyTheArtifactTheDescriptorPinned)
 
     EXPECT_NE(OnnxAdapter::load(fixture("good.onnx"), SIGNATURE_HASH, METRIC, digest), nullptr);
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(OnnxAdapter::load(fixture("good.onnx"), SIGNATURE_HASH, METRIC, std::string(64, '0')),
               nullptr);
@@ -220,7 +220,7 @@ TEST(TestOnnxAdapter, RefusesAModelOutsideTheContract)
     for(const auto& [name, reason] : refusals)
     {
         SCOPED_TRACE(name);
-        auto recorder
+        const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
         EXPECT_EQ(loadFixture(name), nullptr);
         EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, reason))
@@ -230,7 +230,7 @@ TEST(TestOnnxAdapter, RefusesAModelOutsideTheContract)
 
 TEST(TestOnnxAdapter, RefusesAMissingFile)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(loadFixture("not_written.onnx"), nullptr);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "cannot open"))
@@ -243,7 +243,7 @@ TEST(TestOnnxAdapter, RefusesAnEmptyFile)
     const auto path = dir.path() / "empty.onnx";
     std::ofstream(path, std::ios::binary).close();
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(OnnxAdapter::load(path.string(), SIGNATURE_HASH, METRIC), nullptr);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "is empty"))
@@ -258,7 +258,7 @@ TEST(TestOnnxAdapter, RefusesADirectoryAsNotAFile)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("onnx_directory"));
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(OnnxAdapter::load(dir.path().string(), SIGNATURE_HASH, METRIC), nullptr);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "is not a regular file"))
@@ -283,7 +283,7 @@ TEST(TestOnnxAdapter, RefusesAFileOnlyBecauseItIsPastTheSizeLimit)
 
     const auto pastLimit = writePaddedModel(dir.path(), SIZE_LIMIT + 1);
     ASSERT_EQ(std::filesystem::file_size(pastLimit), SIZE_LIMIT + 1);
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(OnnxAdapter::load(pastLimit.string(), SIGNATURE_HASH, METRIC), nullptr);
     EXPECT_TRUE(
@@ -304,7 +304,7 @@ TEST(TestOnnxAdapter, RefusesABufferOnlyBecauseItIsPastTheSizeLimit)
     auto pastLimit = paddedModelPrefix(SIZE_LIMIT + 1);
     ASSERT_FALSE(pastLimit.empty());
     pastLimit.resize(SIZE_LIMIT + 1);
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(
         OnnxAdapter::loadFromBuffer(pastLimit.data(), pastLimit.size(), SIGNATURE_HASH, METRIC),
@@ -327,7 +327,7 @@ TEST(TestOnnxAdapter, RefusesANullOrEmptyBufferAndSaysSo)
 {
     const auto bytes = bytesOf(fixture("good.onnx"));
     ASSERT_FALSE(bytes.empty());
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     EXPECT_EQ(OnnxAdapter::loadFromBuffer(nullptr, 0, SIGNATURE_HASH, METRIC), nullptr);
     EXPECT_EQ(OnnxAdapter::loadFromBuffer(nullptr, bytes.size(), SIGNATURE_HASH, METRIC), nullptr);

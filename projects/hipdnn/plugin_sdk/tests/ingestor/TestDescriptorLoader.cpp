@@ -2657,7 +2657,7 @@ TEST(TestDescriptorLoader, ReadsEachDataArtifactAdapterAsItsOwn)
 TEST(TestDescriptorLoader, RejectsAnOnnxModelInABuildWithoutTheRuntime)
 {
     const ScopedSymbols symbols;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("onnx_off"));
     writeModelHeuristicSet(dir.path(), "test:onnx_off", "model.onnx", "onnx");
