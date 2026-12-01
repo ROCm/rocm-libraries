@@ -145,10 +145,10 @@ void testing_gels_outofplace_bad_arg()
         device_batch_vector<T> dB(1, 1, 1);
         device_batch_vector<T> dX(1, 1, 1);
         device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, 1);
-        CHECK_HIP_ERROR(dA.memcheck());
-        CHECK_HIP_ERROR(dB.memcheck());
-        CHECK_HIP_ERROR(dX.memcheck());
-        CHECK_HIP_ERROR(dInfo.memcheck());
+        CHECK_DEVICE_ALLOCATION(dA.memcheck());
+        CHECK_DEVICE_ALLOCATION(dB.memcheck());
+        CHECK_DEVICE_ALLOCATION(dX.memcheck());
+        CHECK_DEVICE_ALLOCATION(dInfo.memcheck());
 
         // check bad arguments
         gels_outofplace_checkBadArgs<BATCHED, STRIDED>(handle, trans, m, n, nrhs, dA.data(), lda,
@@ -162,10 +162,10 @@ void testing_gels_outofplace_bad_arg()
         device_strided_batch_vector<T> dB(1, 1, 1, 1);
         device_strided_batch_vector<T> dX(1, 1, 1, 1);
         device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, 1);
-        CHECK_HIP_ERROR(dA.memcheck());
-        CHECK_HIP_ERROR(dB.memcheck());
-        CHECK_HIP_ERROR(dX.memcheck());
-        CHECK_HIP_ERROR(dInfo.memcheck());
+        CHECK_DEVICE_ALLOCATION(dA.memcheck());
+        CHECK_DEVICE_ALLOCATION(dB.memcheck());
+        CHECK_DEVICE_ALLOCATION(dX.memcheck());
+        CHECK_DEVICE_ALLOCATION(dInfo.memcheck());
 
         // check bad arguments
         gels_outofplace_checkBadArgs<BATCHED, STRIDED>(handle, trans, m, n, nrhs, dA.data(), lda,
@@ -294,9 +294,9 @@ void gels_outofplace_getError(const rocblas_handle handle,
 
     // execute computations
     // GPU lapack
-    CHECK_ROCBLAS_ERROR(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs, dA.data(),
-                                                  lda, stA, dB.data(), ldb, stB, dX.data(), ldx,
-                                                  stX, dInfo.data(), bc));
+    CHECK_ROCBLAS_ALLOCATION(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
+                                                       dA.data(), lda, stA, dB.data(), ldb, stB,
+                                                       dX.data(), ldx, stX, dInfo.data(), bc));
     CHECK_HIP_ERROR(hBRes.transfer_from(dB));
     CHECK_HIP_ERROR(hXRes.transfer_from(dX));
     CHECK_HIP_ERROR(hInfoRes.transfer_from(dInfo));
@@ -394,9 +394,9 @@ void gels_outofplace_getPerfData(const rocblas_handle handle,
         gels_outofplace_initData<false, true, T>(handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb,
                                                  stB, dInfo, bc, hA, hB, hX, hInfo, singular);
 
-        CHECK_ROCBLAS_ERROR(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs, dA.data(),
-                                                      lda, stA, dB.data(), ldb, stB, dX.data(), ldx,
-                                                      stX, dInfo.data(), bc));
+        CHECK_ROCBLAS_ALLOCATION(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
+                                                           dA.data(), lda, stA, dB.data(), ldb, stB,
+                                                           dX.data(), ldx, stX, dInfo.data(), bc));
     }
 
     // gpu-lapack performance
@@ -420,8 +420,9 @@ void gels_outofplace_getPerfData(const rocblas_handle handle,
                                                  stB, dInfo, bc, hA, hB, hX, hInfo, singular);
 
         timer.start(stream);
-        rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs, dA.data(), lda, stA,
-                                  dB.data(), ldb, stB, dX.data(), ldx, stX, dInfo.data(), bc);
+        CHECK_ROCBLAS_ALLOCATION(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
+                                                           dA.data(), lda, stA, dB.data(), ldb, stB,
+                                                           dX.data(), ldx, stX, dInfo.data(), bc));
         timer.end(stream);
     }
     *gpu_time_used = timer.get_combined();
@@ -530,101 +531,89 @@ void testing_gels_outofplace(Arguments& argus)
 
     if(BATCHED)
     {
-        // memory allocations
-        host_batch_vector<T> hA(size_A, 1, bc);
-        host_batch_vector<T> hB(size_B, 1, bc);
-        host_batch_vector<T> hBRes(size_BRes, 1, bc);
-        host_batch_vector<T> hX(std::max(m, n) * nrhs, 1, bc);
-        host_batch_vector<T> hXRes(size_XRes, 1, bc);
-        host_strided_batch_vector<rocblas_int> hInfo(1, 1, 1, bc);
-        host_strided_batch_vector<rocblas_int> hInfoRes(1, 1, 1, bc);
-        device_batch_vector<T> dA(size_A, 1, bc);
-        device_batch_vector<T> dB(size_B, 1, bc);
-        device_batch_vector<T> dX(size_X, 1, bc);
-        device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, bc);
-        if(size_A)
-            CHECK_HIP_ERROR(dA.memcheck());
-        if(size_B)
-            CHECK_HIP_ERROR(dB.memcheck());
-        if(size_X)
-            CHECK_HIP_ERROR(dX.memcheck());
-        if(bc)
-            CHECK_HIP_ERROR(dInfo.memcheck());
+        CHECK_HOST_ALLOCATION(
+            // memory allocations
+            host_batch_vector<T> hA(size_A, 1, bc); host_batch_vector<T> hB(size_B, 1, bc);
+            host_batch_vector<T> hBRes(size_BRes, 1, bc);
+            host_batch_vector<T> hX(std::max(m, n) * nrhs, 1, bc);
+            host_batch_vector<T> hXRes(size_XRes, 1, bc);
+            host_strided_batch_vector<rocblas_int> hInfo(1, 1, 1, bc);
+            host_strided_batch_vector<rocblas_int> hInfoRes(1, 1, 1, bc);
+            device_batch_vector<T> dA(size_A, 1, bc); device_batch_vector<T> dB(size_B, 1, bc);
+            device_batch_vector<T> dX(size_X, 1, bc);
+            device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, bc);
+            if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
+            if(size_B) CHECK_HIP_ERROR(dB.memcheck());
+            if(size_X) CHECK_DEVICE_ALLOCATION(dX.memcheck());
+            if(bc) CHECK_HIP_ERROR(dInfo.memcheck());
 
-        // check quick return
-        if(m == 0 || n == 0 || nrhs == 0 || bc == 0)
-        {
-            EXPECT_ROCBLAS_STATUS(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
-                                                            dA.data(), lda, stA, dB.data(), ldb, stB,
-                                                            dX.data(), ldx, stX, dInfo.data(), bc),
-                                  rocblas_status_success);
-            if(argus.timing)
-                rocsolver_bench_inform(inform_quick_return);
+            // check quick return
+            if(m == 0 || n == 0 || nrhs == 0 || bc == 0) {
+                EXPECT_ROCBLAS_STATUS(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
+                                                                dA.data(), lda, stA, dB.data(), ldb,
+                                                                stB, dX.data(), ldx, stX,
+                                                                dInfo.data(), bc),
+                                      rocblas_status_success);
+                if(argus.timing)
+                    rocsolver_bench_inform(inform_quick_return);
 
-            return;
-        }
+                return;
+            }
 
-        // check computations
-        if(argus.unit_check || argus.norm_check)
-            gels_outofplace_getError<STRIDED, T>(handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb,
-                                                 stB, dX, ldx, stX, dInfo, bc, hA, hB, hBRes, hX,
-                                                 hXRes, hInfo, hInfoRes, &max_error, argus.singular);
+            // check computations
+            if(argus.unit_check || argus.norm_check) gels_outofplace_getError<STRIDED, T>(
+                handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb, stB, dX, ldx, stX, dInfo, bc, hA,
+                hB, hBRes, hX, hXRes, hInfo, hInfoRes, &max_error, argus.singular);
 
-        // collect performance data
-        if(argus.timing && hot_calls > 0)
-            gels_outofplace_getPerfData<STRIDED, T>(
+            // collect performance data
+            if(argus.timing && hot_calls > 0) gels_outofplace_getPerfData<STRIDED, T>(
                 handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb, stB, dX, ldx, stX, dInfo, bc, hA,
                 hB, hX, hInfo, &gpu_time_used, &cpu_time_used, hot_calls, argus.profile,
-                argus.profile_kernels, argus.perf, argus.singular);
+                argus.profile_kernels, argus.perf, argus.singular););
     }
     else
     {
-        // memory allocations
-        host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
-        host_strided_batch_vector<T> hB(size_B, 1, stB, bc);
-        host_strided_batch_vector<T> hBRes(size_BRes, 1, stBRes, bc);
-        host_strided_batch_vector<T> hX(std::max(m, n) * nrhs, 1, std::max(m, n) * nrhs, bc);
-        host_strided_batch_vector<T> hXRes(size_XRes, 1, stXRes, bc);
-        host_strided_batch_vector<rocblas_int> hInfo(1, 1, 1, bc);
-        host_strided_batch_vector<rocblas_int> hInfoRes(1, 1, 1, bc);
-        device_strided_batch_vector<T> dA(size_A, 1, stA, bc);
-        device_strided_batch_vector<T> dB(size_B, 1, stB, bc);
-        device_strided_batch_vector<T> dX(size_X, 1, stX, bc);
-        device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, bc);
-        if(size_A)
-            CHECK_HIP_ERROR(dA.memcheck());
-        if(size_B)
-            CHECK_HIP_ERROR(dB.memcheck());
-        if(size_X)
-            CHECK_HIP_ERROR(dX.memcheck());
-        if(bc)
-            CHECK_HIP_ERROR(dInfo.memcheck());
+        CHECK_HOST_ALLOCATION(
+            // memory allocations
+            host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
+            host_strided_batch_vector<T> hB(size_B, 1, stB, bc);
+            host_strided_batch_vector<T> hBRes(size_BRes, 1, stBRes, bc);
+            host_strided_batch_vector<T> hX(std::max(m, n) * nrhs, 1, std::max(m, n) * nrhs, bc);
+            host_strided_batch_vector<T> hXRes(size_XRes, 1, stXRes, bc);
+            host_strided_batch_vector<rocblas_int> hInfo(1, 1, 1, bc);
+            host_strided_batch_vector<rocblas_int> hInfoRes(1, 1, 1, bc);
+            device_strided_batch_vector<T> dA(size_A, 1, stA, bc);
+            device_strided_batch_vector<T> dB(size_B, 1, stB, bc);
+            device_strided_batch_vector<T> dX(size_X, 1, stX, bc);
+            device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, bc);
+            if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
+            if(size_B) CHECK_HIP_ERROR(dB.memcheck());
+            if(size_X) CHECK_DEVICE_ALLOCATION(dX.memcheck());
+            if(bc) CHECK_HIP_ERROR(dInfo.memcheck());
 
-        // check quick return
-        if(m == 0 || n == 0 || nrhs == 0 || bc == 0)
-        {
-            EXPECT_ROCBLAS_STATUS(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
-                                                            dA.data(), lda, stA, dB.data(), ldb, stB,
-                                                            dX.data(), ldx, stX, dInfo.data(), bc),
-                                  rocblas_status_success);
-            if(argus.timing)
-                rocsolver_bench_inform(inform_quick_return);
+            // check quick return
+            if(m == 0 || n == 0 || nrhs == 0 || bc == 0) {
+                EXPECT_ROCBLAS_STATUS(rocsolver_gels_outofplace(STRIDED, handle, trans, m, n, nrhs,
+                                                                dA.data(), lda, stA, dB.data(), ldb,
+                                                                stB, dX.data(), ldx, stX,
+                                                                dInfo.data(), bc),
+                                      rocblas_status_success);
+                if(argus.timing)
+                    rocsolver_bench_inform(inform_quick_return);
 
-            return;
-        }
+                return;
+            }
 
-        // check computations
-        if(argus.unit_check || argus.norm_check)
-            gels_outofplace_getError<STRIDED, T>(handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb,
-                                                 stB, dX, ldx, stX, dInfo, bc, hA, hB, hBRes, hX,
-                                                 hXRes, hInfo, hInfoRes, &max_error, argus.singular);
+            // check computations
+            if(argus.unit_check || argus.norm_check) gels_outofplace_getError<STRIDED, T>(
+                handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb, stB, dX, ldx, stX, dInfo, bc, hA,
+                hB, hBRes, hX, hXRes, hInfo, hInfoRes, &max_error, argus.singular);
 
-        // collect performance data
-        if(argus.timing && hot_calls > 0)
-            gels_outofplace_getPerfData<STRIDED, T>(
+            // collect performance data
+            if(argus.timing && hot_calls > 0) gels_outofplace_getPerfData<STRIDED, T>(
                 handle, trans, m, n, nrhs, dA, lda, stA, dB, ldb, stB, dX, ldx, stX, dInfo, bc, hA,
                 hB, hX, hInfo, &gpu_time_used, &cpu_time_used, hot_calls, argus.profile,
-                argus.profile_kernels, argus.perf, argus.singular);
+                argus.profile_kernels, argus.perf, argus.singular););
     }
     // validate results for rocsolver-test
     // using max(m,n) * machine_precision as tolerance
