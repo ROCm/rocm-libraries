@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from invoke import task
@@ -300,7 +301,20 @@ def _install_blis(c, build_dir: Path):
     deps_dir = build_dir / "deps"
     deps_dir.mkdir(parents=True, exist_ok=True)
     with c.cd(str(deps_dir)):
-        c.run(f"wget -nv -O blis.tar.gz {url}")
+        # GitHub release downloads redirect to a short-lived signed URL; the
+        # redirect is occasionally served already expired ("ERROR 618:
+        # jwt:expired"). Re-requesting the github.com URL yields a fresh one,
+        # so retry the whole download with backoff instead of failing the build.
+        attempts = 5
+        for attempt in range(1, attempts + 1):
+            if c.run(f"wget -nv -O blis.tar.gz {url}", warn=True).ok:
+                break
+            (deps_dir / "blis.tar.gz").unlink(missing_ok=True)
+            if attempt == attempts:
+                sys.exit(f"Failed to download BLIS from {url} after {attempts} attempts")
+            delay = 10 * attempt
+            print(f"BLIS download failed (attempt {attempt}/{attempts}); retrying in {delay}s")
+            time.sleep(delay)
         c.run("tar -xvf blis.tar.gz")
     if (deps_dir / "amd-blis-mt").exists():
         shutil.rmtree(str(deps_dir / "blis"), ignore_errors=True)
