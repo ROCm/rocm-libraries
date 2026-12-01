@@ -21,10 +21,12 @@ non-zero, so no existing basename moves. Four goldens change:
   (`len` and `num_keys` 369 → 370); the pinned kernel name is unchanged.
 - `test_logiccontract_char.ambr`: each of the 12 pinned solution states gains
   `'A2APeerGroups': 0`.
-- `test_a2a_gemm_loop_char.ambr`: a new golden, `test_a2a_gemm_gfx950_golden[7]`,
-  pins the six kernels of the new `a2a_gemm_loop.yaml` group (A2APeerGroups 1, 2
-  and 7 at A2ASubRounds 1 and 2), all with `err` 0. The other seven groups'
-  goldens do not change.
+- `test_a2a_gemm_loop_char.ambr`: two new goldens pin the two new
+  `a2a_gemm_loop.yaml` groups, all kernels with `err` 0:
+  `test_a2a_gemm_gfx950_golden[6]` pins the three kernels of the default
+  grouping (A2ASubRounds 1, 2 and 4), and `test_a2a_gemm_gfx950_golden[7]`
+  pins the six kernels of A2APeerGroups 1, 2 and 7 at A2ASubRounds 1 and 2.
+  The other six groups' goldens do not change.
 
 Four changed `.ambr` files exceed the threshold of three in
 `check_snapshot_diff.py` (AIHPBLAS-3876). As ADR 0037 anticipated, the first
