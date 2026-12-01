@@ -17,7 +17,6 @@ GlobalParameters:
   SplitDim: N
   SplitPlacementA: Shared
   BoundsCheck: 0
-  CpuThreads: 1
   DataInitTypeA: 3
   DataInitTypeB: 3
   DataInitTypeC: 3
