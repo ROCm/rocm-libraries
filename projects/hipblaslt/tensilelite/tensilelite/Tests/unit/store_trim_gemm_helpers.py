@@ -31,10 +31,12 @@ STORE_KNOBS = {
     "subtile_remainder": {"NumElementsPerBatchStore": 16}
 }
 SYNTHETIC_SUBTILE = ("subtile_remap_off", "subtile_remap_on")
-# One case per store mechanism: classic and subtile layouts, store remap, remainder batches,
-# and each proven dimension (M, N, both).
-STORE_BOUNDARY_CASES = [("classic_remap_off", "both"), ("classic_remap_on", "m"),
-                        ("subtile_remap_off", "n"), ("classic_remainder", "both")]
+# Exercise each dimension for classic/subtile stores, with and without remap.
+STORE_BOUNDARY_CASES = [(parent, mode) for parent in
+                        ("classic_remap_off", "classic_remap_on", "subtile_remap_off", "subtile_remap_on")
+                        for mode in ("m", "n", "both")]
+STORE_BOUNDARY_CASES += [("classic_remainder", "m"), ("classic_remainder", "both"),
+                         ("subtile_remainder", "m")]
 
 
 def make_request(out, parent, mode):

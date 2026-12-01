@@ -6,10 +6,10 @@ The even-trip loop and SIMD allocation fixes must be bespoke-only. Restoring
 those gates makes the stock goldens pass; widening either gate breaks them.
 Stock-only libraries must collect helpers from the deduplicated solutions,
 not all library solutions. Removing that distinction breaks the helper golden.
+Canonical source/ABI goldens retain sha256 and text only up to 50,000 UTF-8 bytes.
 """
 import copy
 import importlib
-import re
 import sys
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from codegen_harness import (
     _isolated_globals, emit_kernels_from_logic, get_assembler,
     solutions_from_logic,
 )
+from stock_source_common import source_snapshot
 from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.Types import DebugConfig
 from tensilelite.ExecutionPolicy import isPersistent, isStreamK
@@ -70,15 +71,6 @@ def _variant(tmp_path, name, recipe, solution=None, problem=None):
     return path
 
 
-def _assembly_text(source):
-    # Keep all instructions, operands, labels, directives and argument metadata;
-    # prose is not part of the behavior under test. The harness canonicalizes
-    # random label suffixes before this comment-only filtering.
-    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
-    return "\n".join(text for line in source.splitlines()
-                     if (text := line.split("//", 1)[0].strip()))
-
-
 def assembly_outcome(name, tmp_path):
     recipe, overrides = _ASSEMBLY[name]
     path = _variant(tmp_path, name, recipe, overrides)
@@ -103,12 +95,15 @@ def assembly_outcome(name, tmp_path):
         return {"error_type": type(error).__name__}
     basename, source, error = result
     assert error == 0
-    return {"basename": basename, "assembly": _assembly_text(source), "error": error}
+    return {"basename": basename, "assembly": source_snapshot(source), "error": error}
 
 
-@pytest.mark.parametrize("name", list(_ASSEMBLY))
-def test_stock_even_trip_emission(name, tmp_path, snapshot):
-    assert assembly_outcome(name, tmp_path) == snapshot
+@pytest.mark.parametrize("names", [("pgr2", "gsu2", "runtime_gsu"), ("streamk",),
+                                  ("cms_persistent", "cms_streamk")], ids=lambda names: names[0])
+def test_stock_even_trip_emission(names, tmp_path, snapshot):
+    observations = [assembly_outcome(name, tmp_path) for name in names]
+    assert all(source == observations[0] for source in observations)
+    assert observations[0] == snapshot
 
 
 def solution_outcome(name, tmp_path):
@@ -156,9 +151,10 @@ def dispatch_outcome(num_code_paths):
     return {"error_type": None}
 
 
-@pytest.mark.parametrize("num_code_paths", [2, 4])
-def test_stock_simd_dispatch_refusal(num_code_paths, snapshot):
-    assert dispatch_outcome(num_code_paths) == snapshot
+def test_stock_simd_dispatch_refusal(snapshot):
+    observations = [dispatch_outcome(num_code_paths) for num_code_paths in (2, 4)]
+    assert observations[0] == observations[1]
+    assert observations[0] == snapshot
 
 
 class _HelpersWritten(Exception):
@@ -196,6 +192,11 @@ def stock_helpers(tmp_path, monkeypatch, lazy):
     return requested_helpers
 
 
-@pytest.mark.parametrize("lazy", [True, False], ids=["lazy", "master"])
-def test_stock_library_helper_order(tmp_path, monkeypatch, lazy, snapshot):
-    assert stock_helpers(tmp_path, monkeypatch, lazy) == snapshot
+def test_stock_library_helper_order(tmp_path, monkeypatch, snapshot):
+    observations = []
+    for lazy in (True, False):
+        case = tmp_path / ("lazy" if lazy else "master")
+        case.mkdir()
+        observations.append(stock_helpers(case, monkeypatch, lazy))
+    assert observations[0] == observations[1]
+    assert observations[0] == snapshot

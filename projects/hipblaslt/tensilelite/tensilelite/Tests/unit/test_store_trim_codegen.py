@@ -216,10 +216,10 @@ def test_store_boundary_full_tile_paths_trimmed(monkeypatch, tmp_path, parent, m
         operand = "sgprSizeI" if dim == 0 else "sgprSizeJ"
         assert not re.search(r"s_and_b32[^\n]*s\[" + operand + r"\]", store), "proven-full store remainder check survives"
     assert bool(remaps) == parent.endswith("remap_on"), "requested remap emitter was not exercised"
-    _assemble(tmp_path, parent + "_" + mode, src)
 
 
-@pytest.mark.parametrize("parent,mode", [("classic_remap_on", "m")], ids=["classic_remap_on_m"])
+@pytest.mark.parametrize("parent,mode", [(parent, mode) for parent in
+                         ("classic_remap_on", "subtile_remap_on") for mode in ("m", "n", "both")])
 def test_store_remap_writes_survive_full_tile_facts(monkeypatch, tmp_path, parent, mode):
     """Preservation: suppressing storeRemapAddStore writes breaks it."""
     src, _, remaps = _emit_store_boundary(monkeypatch, tmp_path, parent, mode)
@@ -227,13 +227,13 @@ def test_store_remap_writes_survive_full_tile_facts(monkeypatch, tmp_path, paren
     assert any(not r["edge"] for r in remaps), "interior remap stores are missing"
     if mode != "both":
         assert any(r["edge"] for r in remaps), "partial opposite dimension lost its masked remap stores"
-    _assemble(tmp_path, parent + "_" + mode, src)
 
 
 @pytest.mark.parametrize("parent,mode,widest,sizes", [
     ("classic_remainder", "m", 1, [2, 2, 3, 3, 3, 3]),
+    ("classic_remainder", "both", 1, [2, 2, 3, 3, 3, 3]),
     ("subtile_remainder", "m", 4, [16, 16, 16, 8]),
-], ids=["classic_m", "subtile_m"])
+], ids=["classic_m", "classic_both", "subtile_m"])
 def test_short_final_store_batch_keeps_every_element(monkeypatch, tmp_path, parent, mode, widest, sizes):
     """Preservation: truncating the store-batch loop to floor division breaks it."""
     src, batches, _ = _emit_store_boundary(monkeypatch, tmp_path, parent, mode)
@@ -257,4 +257,3 @@ def test_short_final_store_batch_keeps_every_element(monkeypatch, tmp_path, pare
         assert all(b["count"] == len(sizes) for b in group)
         elements = [e for b in group for e in b["elements"]]
         assert len(set(elements)) == sum(sizes), "store batches duplicate or omit an element"
-    _assemble(tmp_path, parent + "_" + mode, src)

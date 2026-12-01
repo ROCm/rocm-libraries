@@ -7,7 +7,7 @@ applying the non-CMS dead-stagger gate to CMS again breaks their GRInc schedule.
 The stock compilation in each case is a positive control for the unchanged recipe.
 The MX-file sample is an f32 CMS recipe with MXBlockA=MXBlockB=0, not a
 persistent mixed-precision kernel; it has the same scheduled GRInc contract.
-The two sampled recipes are frozen, self-contained stock records in cms_samples;
+The six sampled recipes are frozen, self-contained stock records in cms_samples;
 unrelated production tuning changes must not change these scheduling inputs.
 """
 from copy import deepcopy
@@ -20,8 +20,10 @@ from bespoke_codegen_common import DATA, compile_main, stagger_instructions, var
 
 pytestmark = pytest.mark.unit
 CMS_RECIPE = "bf16_cms_streamk.yaml"
-# One non-MX-file macro tile other than the recipe's, plus one f32 recipe from an MX logic file.
-SAMPLES = ((False, (96, 256, 64)), (True, (128, 128, 64)))
+# Five non-MX-file macro tiles, plus one f32 recipe from an MX logic file.
+SAMPLES = ((False, (96, 256, 64)), (False, (128, 192, 64)),
+           (False, (192, 256, 64)), (False, (256, 224, 64)),
+           (False, (320, 192, 64)), (True, (128, 128, 64)))
 
 
 def compiled_name(source):

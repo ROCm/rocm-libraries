@@ -10,7 +10,7 @@ stock generator emits for it (the stock generator ignores UseBeta here, so they
 equal its beta-on helpers, compared in the same run); the host does not guard it,
 so it must still apply a runtime beta. Applying the beta-free body to keyless
 solutions breaks it.
-Preservation: beta-on helper names stay those of develop.
+Preservation: complete stock helper sources are anchored in the stock source snapshots.
 """
 import re
 
@@ -19,8 +19,7 @@ import pytest
 from conversion_helper_common import DATA, beta_variant, conversion_helpers
 
 pytestmark = pytest.mark.unit
-RECIPE = "gfx950_TN_pgr2.yaml"
-STOCK_HELPERS = {f"Cijk_SB_Bias{bias}_HAS_ScaleAlphaVec_PostGSU16_VW{vw}" for bias in "BS" for vw in (1, 2, 4)}
+RECIPES = ("gfx950_TN_pgr2.yaml", "gfx950_NN_pgr0.yaml")
 
 
 def executable(source):
@@ -28,15 +27,15 @@ def executable(source):
     return re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
 
 
-@pytest.fixture(scope="module")
-def stock_helpers():
-    _, helpers = conversion_helpers(DATA / RECIPE)
-    assert set(helpers) == STOCK_HELPERS, "beta-on stock conversion helper names changed"
-    return helpers
+@pytest.fixture(scope="module", params=RECIPES, ids=lambda name: name[:-5])
+def stock_helpers(request):
+    _, helpers = conversion_helpers(DATA / request.param)
+    return request.param, helpers
 
 
-def test_beta_off_conversion_has_no_c_read(tmp_path):
-    path = beta_variant(DATA / RECIPE, tmp_path / "beta_off.yaml", False, bespoke=True)
+@pytest.mark.parametrize("recipe", RECIPES, ids=lambda name: name[:-5])
+def test_beta_off_conversion_has_no_c_read(tmp_path, recipe):
+    path = beta_variant(DATA / recipe, tmp_path / "beta_off.yaml", False, bespoke=True)
     solution, helpers = conversion_helpers(path)
     assert solution["ProblemType"]["UseBeta"] is False
     for name, source in helpers.items():
@@ -48,7 +47,8 @@ def test_beta_off_conversion_has_no_c_read(tmp_path):
 
 
 def test_beta_off_conversion_names_do_not_alias_beta_on(tmp_path, stock_helpers):
-    path = beta_variant(DATA / RECIPE, tmp_path / "beta_off.yaml", False, bespoke=True)
+    recipe, stock_helpers = stock_helpers
+    path = beta_variant(DATA / recipe, tmp_path / "beta_off.yaml", False, bespoke=True)
     _, bespoke = conversion_helpers(path)
     assert len(stock_helpers) == len(bespoke)
     assert set(stock_helpers).isdisjoint(bespoke), \
@@ -56,7 +56,8 @@ def test_beta_off_conversion_names_do_not_alias_beta_on(tmp_path, stock_helpers)
 
 
 def test_keyless_beta_off_conversion_keeps_stock_helpers(tmp_path, stock_helpers):
-    path = beta_variant(DATA / RECIPE, tmp_path / "keyless_beta_off.yaml", False, bespoke=False)
+    recipe, stock_helpers = stock_helpers
+    path = beta_variant(DATA / recipe, tmp_path / "keyless_beta_off.yaml", False, bespoke=False)
     solution, helpers = conversion_helpers(path)
     assert solution["ProblemType"]["UseBeta"] is False
     assert helpers == stock_helpers, \

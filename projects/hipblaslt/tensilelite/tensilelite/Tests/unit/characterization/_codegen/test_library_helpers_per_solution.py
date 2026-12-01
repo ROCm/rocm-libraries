@@ -70,11 +70,11 @@ def test_shared_handwritten_kernel_keeps_each_solutions_helpers(tmp_path, loadin
         f"UseBeta:false helpers missing: {sorted(alone_beta_off - together)}"
 
 
-def conversion_code(tmp_path, label, inputs):
+def conversion_code(tmp_path, label, inputs, loading=()):
     """Disassembled post-GSU helpers (address, instruction) of a library built from inputs."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
-        built_helpers(tmp_path, label, inputs)
+        built_helpers(tmp_path, label, inputs, loading)
     (obj,) = (tmp_path / label / "out/library/gfx950").glob("Kernels.so-*.hsaco")
     return {name: code for name, code in disassemble(obj).items()
             if name.startswith("Cijk_") and "_PostGSU" in name}
@@ -88,8 +88,9 @@ def instructions(code):
     return texts
 
 
+@pytest.mark.parametrize("loading", [(), ("--no-lazy-library-loading",)], ids=["lazy", "no-lazy"])
 @pytest.mark.parametrize("bespoke_first", [False, True], ids=["stock-first", "bespoke-first"])
-def test_mixed_beta_kept_library_preserves_stock_and_isolates_bespoke_helpers(tmp_path, bespoke_first):
+def test_mixed_beta_kept_library_preserves_stock_and_isolates_bespoke_helpers(tmp_path, bespoke_first, loading):
     # Feature: give beta-kept bespoke helpers their own name before name-based
     # dedup. Keeping the shared name either loses the bespoke body (stock first)
     # or replaces the stock helper code (bespoke first).
@@ -100,7 +101,7 @@ def test_mixed_beta_kept_library_preserves_stock_and_isolates_bespoke_helpers(tm
     bespoke = variant("bf16_streamk.yaml", tmp_path / "bespoke.yaml", problem=problem,
                       solution={"BespokeNarrowing": True})
     alone = conversion_code(tmp_path, "stock", [stock])
-    mixed = conversion_code(tmp_path, "mixed", [bespoke, stock] if bespoke_first else [stock, bespoke])
+    mixed = conversion_code(tmp_path, "mixed", [bespoke, stock] if bespoke_first else [stock, bespoke], loading)
     assert {name: instructions(mixed[name]) for name in alone if name in mixed} == \
         {name: instructions(code) for name, code in alone.items()}, \
         "mixed library lost or replaced stock conversion helper code"

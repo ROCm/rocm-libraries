@@ -86,21 +86,21 @@ def test_standard_baseline_without_matchtable_names_the_missing_recipe_map(tmp_p
     assert outputs(out, code)["logic"] == {}
 
 
-# Pass: optional facts reach counted refusal; the ordinary trace cannot prove its
-# route/amax absence. Break: require --route-facts syntactically or assume safety.
+# Pass: --route-facts is optional; the trace and the baseline alone specialize an
+# ordinary matmul call. Break: require --route-facts syntactically or refuse without it.
 @pytest.mark.usefixtures("tensilelite_sys_path")
-def test_omitted_route_facts_refuses_unknown_calls_instead_of_rejecting_cli(tmp_path, monkeypatch):
+def test_omitted_route_facts_specializes_from_the_trace_alone(tmp_path, monkeypatch):
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row(call_count=7)], run=False)
     args = command(tmp_path, logs.parent, facts.parent, tmp_path / "out")
     index = args.index("--route-facts")
     del args[index:index + 2]
     result = outputs(tmp_path / "out", invoke(args, monkeypatch))
-    assert result["code"] == 1, "omitting route facts is valid CLI input, not a usage error"
-    assert result["logic"] == {}
-    assert len(result["refusals"]) == 1
-    assert result["refusals"][0]["call_count"] == 7
-    assert "route" in result["refusals"][0]["reason"].lower()
+    assert result["code"] == 0, "omitting route facts is valid CLI input, not a usage error"
+    assert result["refusals"] == []
+    assert len(result["logic"]) == 1
+    assert [c["call_count"] for c in result["manifest"]["calls"]] == [7]
+    assert {r["api_path"] for r in result["calls"]} == {"gemm"}
 
 
 # Pass: distinguish unknown values from supported ones with useful alternatives.
@@ -125,9 +125,10 @@ def test_unknown_route_fact_values_are_refused_with_accepted_values(field, value
 
 # Pass: public outputs use descriptive statuses, stage labels and reasons (keep-beta).
 # Break: leak internal milestone/issue identifiers through any serialized output.
-@pytest.mark.usefixtures("tensilelite_sys_path")
 @pytest.mark.parametrize("kind", ["keep_beta", "custom_kernel", "invalid_jobs", "excluded_size"])
-def test_user_outputs_do_not_leak_internal_tracking_identifiers(kind, tmp_path, monkeypatch, capsys):
+def test_user_outputs_do_not_leak_internal_tracking_identifiers(kind, tmp_path, monkeypatch, capsys, request):
+    if kind in ("keep_beta", "custom_kernel"):
+        request.getfixturevalue("tensilelite_sys_path")
     build_fixture(tmp_path / "baseline")
     logs, facts = input_fixture(tmp_path, [row("custom" if kind == "custom_kernel" else "dp")])
     extra = ["--keep-beta"] if kind == "keep_beta" else []
