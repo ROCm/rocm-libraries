@@ -7,23 +7,15 @@
 # Pinned to hipkernel:CONV_DEPTHWISE_GENERIC_FWD via --test-engine. The engine serves only
 # 2D depthwise forward convolutions in HALF and BFLOAT16 on gfx950, so it runs the
 # ConvolutionFwd Default bundles and declines the rest of each bundle, which then skips.
-# Tiers cascade: standard runs quick + standard, comprehensive runs quick + standard +
-# comprehensive. Only "full" runs the full-tier bundles.
+# The engine runs no case of the quick bundle (it has no 2D depthwise forward graph in HALF
+# or BFLOAT16 that this engine serves), so the lane registers standard, comprehensive and
+# full only. Tiers cascade: standard runs the quick_* and standard_* bundles, comprehensive
+# adds the comprehensive_* ones; only "full" runs the full-tier bundles.
 
 _common_excludes: &common_excludes
   - "*DISABLED*"
 
 test_categories:
-  quick:
-    description: "Quick depthwise forward coverage"
-    test_patterns:
-      - "quick_ConvolutionFwd_Default.*"
-    exclude: *common_excludes
-    labels:
-      - "quick"
-      - "pre-commit"
-      - "smoke"
-
   standard:
     description: "Standard depthwise forward coverage"
     test_patterns:
@@ -60,7 +52,6 @@ execution_settings:
   default_timeout: 300
   timeout_multiplier: 1
   category_timeouts:
-    quick: 600
     standard: 3600
     comprehensive: 7200
     full: 14400

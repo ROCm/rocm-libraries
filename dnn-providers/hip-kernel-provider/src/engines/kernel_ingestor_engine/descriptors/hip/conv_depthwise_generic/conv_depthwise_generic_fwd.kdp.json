@@ -2,7 +2,9 @@
   "version": "1.0",
   "id": "f4b7afa8-c280-5c00-b3f5-d0ab63b94519",
   "name": "hipkernel:conv_depthwise_generic_fwd",
-  "arch": [],
+  "arch": [
+    "gfx950"
+  ],
   "matchers": [
     "62104390-455a-5f64-817e-5e5ac636883f"
   ],
