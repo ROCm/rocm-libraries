@@ -2935,10 +2935,15 @@ def test_hint_sets_are_the_sets_one_instruction_moves(fuse, mx, numWaves, subtil
 
 _HINT_KEYS = ("TemporalHintA", "TemporalHintB", "NonTemporalA", "NonTemporalB", "NonVolatileA",
               "TemporalHintMXSA", "NonTemporalMXSB", "NonVolatileMXSB")
-_HINT_VALUES = list(itertools.product((0, 1), (0, 1), (0, 1, 3), (0, 2), (0, 1), (0, 5), (0, 3),
-                                      (0, 1)))[::6]
+_HINT_AXES = ((0, 1), (0, 1), (0, 1, 3), (0, 2), (0, 1), (0, 5), (0, 3), (0, 1))
+_HINT_VALUES = list(itertools.product(*_HINT_AXES))[::7]
 _HINT_CELLS = list(itertools.product(sorted(TDM_FUSE_GROUPING), sorted(_MX_STATES), (1, 2, 4),
                                      (False, True)))
+
+
+def test_hint_values_reach_every_value_of_every_key():
+    for i, key in enumerate(_HINT_KEYS):
+        assert {values[i] for values in _HINT_VALUES} == set(_HINT_AXES[i]), key
 
 
 @pytest.mark.parametrize("fuse, mx, numWaves, subtile", _HINT_CELLS,
@@ -2966,9 +2971,13 @@ def test_agreeing_sets_ignore_nothing():
     assert tdmIgnoredHints(agree, HINT_CAPS) == []
 
 
-def test_tdmfuse0_scale_set_needs_agreement():
-    clash = dict(_kernel(0), TemporalHintMXSA=5, TemporalHintMXSB=0)
-    assert tdmIgnoredHints(clash, HINT_CAPS) == [("TemporalHintMXSA", 5, 0)]
+@pytest.mark.parametrize("clash, expected", [
+    (dict(TemporalHintMXSA=5, TemporalHintMXSB=0), [("TemporalHintMXSA", 5, 0)]),
+    (dict(NonVolatileMXSA=0, NonVolatileMXSB=1), [("NonVolatileMXSB", 1, 0)]),
+    (dict(NonTemporalMXSA=1, NonTemporalMXSB=2), [("NonTemporalMXSA", 1, 0), ("NonTemporalMXSB", 2, 0)]),
+], ids=["temporal-hint", "non-volatile", "non-temporal"])
+def test_tdmfuse0_scale_set_needs_agreement(clash, expected):
+    assert tdmIgnoredHints(dict(_kernel(0), **clash), HINT_CAPS) == expected
 
 
 @pytest.mark.parametrize("fuse, owners", [(1, {"MXSA": "A", "MXSB": "B"}),
@@ -3062,8 +3071,18 @@ def test_solution_rejects_adaptive_ntab_on_a_shared_ab_set(
     shared, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, AdaptiveGemmNTAB=1)
     assert shared.get("Valid") is False
     assert _AGNTAB_RULE in out, out
-    _, pairedOut = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, AdaptiveGemmNTAB=1)
-    assert _AGNTAB_RULE not in pairedOut
+    paired, pairedOut = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, AdaptiveGemmNTAB=1)
+    assert paired.get("Valid") is True, pairedOut
+
+
+@pytest.mark.parametrize("over", [_WAVES[1], dict(UseSubtileImpl=True, ProblemType=_NO_MX)],
+                         ids=["one-wave", "subtile"])
+def test_solution_keeps_adaptive_ntab_without_a_shared_ab_load(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, over):
+    """One wave and the subtile path give A and B an instruction each."""
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, AdaptiveGemmNTAB=1, **over)
+    assert _AGNTAB_RULE not in out, out
+    assert sol.get("Valid") is True, out
 
 
 @pytest.mark.parametrize("fuse, owner", [(2, "A"), (3, "B")])

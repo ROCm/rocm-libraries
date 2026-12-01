@@ -736,6 +736,32 @@ def test_validate_solution_returns_false_when_kernel_init_fails(monkeypatch):
     assert ok is False
 
 
+def test_validate_solution_returns_false_when_tensilelite_refuses_the_candidate(monkeypatch):
+    monkeypatch.setattr(
+        ductile_backend_mod,
+        "_generate_single_solution_with_groups",
+        lambda *_a, **_kw: None,
+    )
+
+    class _UnusedKW:
+        def __init__(self, *_a, **_kw):
+            raise AssertionError("a refused candidate must not reach the kernel writer")
+
+    monkeypatch.setattr(ductile_backend_mod, "KernelWriterAssembly", _UnusedKW)
+
+    ok = ductile_backend_mod._validate_solution(
+        problemType=types.SimpleNamespace(state={}),
+        constantParams={},
+        assembler=object(),
+        debugConfig=types.SimpleNamespace(),
+        isaInfoMap={"gfx942": {}},
+        perm={"DepthU": 64},
+        get_kernel_src=False,
+    )
+
+    assert ok is False
+
+
 def test_validate_solution_calls_get_kernel_source_when_requested(monkeypatch):
     monkeypatch.setattr(
         ductile_backend_mod,
