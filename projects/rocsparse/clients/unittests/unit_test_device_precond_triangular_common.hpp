@@ -187,9 +187,11 @@ namespace triangular_scenarios
 
     inline csr_matrix<double> with_zero_diagonal(csr_matrix<double> a, int32_t row)
     {
-        for(int32_t p = a.ptr[row]; p < a.ptr[row + 1]; ++p)
-            if(a.ind[p] == row)
-                a.val[p] = 0.0;
+        const size_t p = diagonal_position(a, row);
+        if(p == static_cast<size_t>(-1))
+            ADD_FAILURE() << "row " << row << " has no stored diagonal";
+        else
+            a.val[p] = 0.0;
         return a;
     }
 
@@ -235,6 +237,11 @@ namespace triangular_scenarios
             for(int32_t p = a.ptr[i]; p < a.ptr[i + 1]; ++p)
                 if(a.ind[p] == i)
                     diag[i] = p;
+        if(std::find(diag.begin(), diag.end(), -1) != diag.end())
+        {
+            ADD_FAILURE() << "host_llt_solve needs a stored diagonal in every row";
+            return x;
+        }
         for(int32_t i = 0; i < a.n; ++i)
         {
             for(int32_t p = a.ptr[i]; p < diag[i]; ++p)
@@ -329,11 +336,12 @@ namespace triangular_scenarios
         if(device_query)
         {
             device_vector<rocsparse_int> d(std::vector<rocsparse_int>{-7});
+            rocsparse_pointer_mode       previous = rocsparse_pointer_mode_host;
+            EXPECT_EQ(rocsparse_get_pointer_mode(handle, &previous), rocsparse_status_success);
             EXPECT_EQ(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_device),
                       rocsparse_status_success);
             (void)call(d.ptr);
-            EXPECT_EQ(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_host),
-                      rocsparse_status_success);
+            EXPECT_EQ(rocsparse_set_pointer_mode(handle, previous), rocsparse_status_success);
             position = to_host(d)[0];
         }
         else

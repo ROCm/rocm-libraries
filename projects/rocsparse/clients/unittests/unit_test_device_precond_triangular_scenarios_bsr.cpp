@@ -845,8 +845,9 @@ TEST_F(PrecondTriangularScenariosBsr, bsrsm_unit_solve_after_a_reused_analysis)
                        "the reused analysis does not give bsrsm a zero pivot, which the unit "
                        "diagonal solve resets"),
           "bsrsm_solve with L after reusing the analysis of bsrsv");
-    // The failed copy leaves its error behind, which the next rocsparse_create_handle
-    // would return.
+    // The hipMemcpyAsync of the reset pivot into the unallocated position fails and
+    // leaves its HIP error behind, which the next rocsparse_create_handle would return.
+    // Remove this once the solve succeeds.
     (void)hipGetLastError();
 }
 
@@ -1374,8 +1375,9 @@ TEST_F(PrecondTriangularScenariosBsr, factorization_zero_pivots)
 }
 
 // A numerical zero pivot belongs to the values factorized: a factorization of new
-// values without one reports none, and so does a new analysis, which only finds
-// missing blocks.
+// values without one reports none. The bsrilu0 and bsric0 pages tie the zero pivot to
+// the factorization only, unlike the csrilu0 and csric0 pages, so its value after a
+// new analysis is today's.
 TEST_F(PrecondTriangularScenariosBsr, factorization_pivot_of_older_values)
 {
     // The second pivot of the singular block cancels exactly.
@@ -1400,12 +1402,8 @@ TEST_F(PrecondTriangularScenariosBsr, factorization_pivot_of_older_values)
         ASSERT_EQ(factorize(p, r), rocsparse_status_success);
         ASSERT_NO_FATAL_FAILURE(p.set_values(&regular.val));
         ASSERT_EQ(analyse(p, r, rocsparse_analysis_policy_force), rocsparse_status_success);
-        check(factorization_pivot(p, r),
-              known_defect(0,
-                           no_pivot,
-                           "the analysis keeps the numerical zero pivot of the last "
-                           "factorization"),
-              "zero pivot after a new analysis of regular values");
+        check(
+            factorization_pivot(p, r), is(0), "zero pivot after a new analysis of regular values");
     }
 }
 

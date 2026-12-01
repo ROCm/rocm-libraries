@@ -33,7 +33,8 @@
 // does not depend on it.
 //
 // The expectations pin what the library returns today, including values the
-// documentation leaves open (such as the zero pivot right after an analysis). Where the
+// documentation leaves open (such as the zero pivot of csrsv right after an analysis;
+// only the csrilu0 and csric0 pages say what their zero pivot reports then). Where the
 // library is wrong and its page is right the expectation is a known_defect: it holds
 // both values and fails with its own message once the documented value is returned, so
 // the fix updates the expectation on purpose. Where the library does something on
@@ -1310,8 +1311,10 @@ TEST_F(PrecondTriangularScenarios, copy_has_its_own_tolerance)
 // pointer; the page lists invalid_pointer only for an invalid src or dest and needs to
 // say so. The page asks only for an initialized src and dest, so the other copy is to
 // succeed and replace what the destination held, as in copy_replaces_the_destination.
-// It stops with an internal error at the first analysis of another size instead,
-// leaving what it copied before that in the destination.
+// It stops with an internal error at the first analysis of another size instead. Here
+// that is the only analysis of the source, rejected before anything is copied, so the
+// destination still solves with its own analysis; the page says nothing about the
+// destination of a failed copy, so that is today's value.
 TEST_F(PrecondTriangularScenarios, copy_mat_info_status)
 {
     triangular_problem small(handle, make_grid_matrix<double>(3, true), rocsparse_index_base_zero);
@@ -1329,8 +1332,17 @@ TEST_F(PrecondTriangularScenarios, copy_mat_info_status)
     check(rocsparse_copy_mat_info(small.info, large.info),
           known_defect(rocsparse_status_internal_error,
                        rocsparse_status_success,
-                       "a copy into a mat_info analysed for another size fails part way through"),
+                       "a copy into a mat_info analysed for another size fails"),
           "copy_mat_info into a mat_info analysed for another matrix");
+
+    const auto            b = right_hand_side(small.a.n);
+    device_vector<double> x(b), y(sentinel(b.size()));
+    check(small.sv_solve(small.L, x, y),
+          is(rocsparse_status_success),
+          "csrsv_solve with L on the destination of the failed copy");
+    expect_close(to_host(y),
+                 host_lower_solve(small.a, b, 1, rocsparse_diag_type_unit),
+                 tolerance<double>(max_row_length(small.a)));
 }
 
 // destroy_mat_info of a null pointer returns early with success, a no-op as free is; the
@@ -1342,8 +1354,11 @@ TEST_F(PrecondTriangularScenarios, destroy_mat_info_of_a_null_pointer)
           "destroy_mat_info(nullptr)");
 }
 
-// The copy replaces what the destination held: an analysis that only the destination
-// had is gone.
+// The copy replaces what the destination held, as copy_mat_info "copies a matrix info
+// structure": an analysis that only the destination had is gone. The pages list no
+// status for a solve without its analysis; the expectation is
+// rocsparse_status_invalid_pointer, what csrsv_solve returns without one
+// (solve_needs_the_analysis_of_its_triangle).
 TEST_F(PrecondTriangularScenarios, copy_replaces_the_destination)
 {
     const auto         a = make_grid_matrix<double>(4, true);
@@ -1561,9 +1576,10 @@ TEST_F(PrecondTriangularScenarios, csrsv_first_of_several_zero_pivots)
     }
 }
 
-// csrsv keeps one zero pivot for both triangles of the mat_info, and the documentation
-// makes it the pivot of the matrix: the structural zero of the non unit lower triangle
-// is still reported after the analysis and the solve of a unit upper triangle.
+// csrsv keeps one zero pivot for both triangles of the mat_info. The page ties the
+// pivot to the solve and leaves open what it reports right after an analysis, so the
+// value after the analysis of the unit upper triangle is today's. The solve with the
+// non unit lower triangle A that follows has to report its structural zero again.
 TEST_F(PrecondTriangularScenarios, csrsv_pivot_of_one_triangle_survives_the_other)
 {
     const int32_t r = 4;
@@ -1577,20 +1593,16 @@ TEST_F(PrecondTriangularScenarios, csrsv_pivot_of_one_triangle_survives_the_othe
         ASSERT_EQ(rocsparse_set_mat_diag_type(p.U, rocsparse_diag_type_unit),
                   rocsparse_status_success);
         ASSERT_EQ(p.sv_analysis(p.A, rocsparse_analysis_policy_force), rocsparse_status_success);
-        check(p.csrsv_pivot(p.A), is(r), "csrsv_zero_pivot after the analysis of L");
+        check(p.csrsv_pivot(p.A), is(r), "csrsv_zero_pivot after the analysis of A");
         ASSERT_EQ(p.sv_analysis(p.U, rocsparse_analysis_policy_force), rocsparse_status_success);
-        check(p.csrsv_pivot(p.A),
-              known_defect(no_pivot,
-                           r,
-                           "the analysis of the unit upper triangle resets the zero pivot "
-                           "that csrsv keeps for both triangles"),
-              "csrsv_zero_pivot after the analysis of U");
+        check(p.csrsv_pivot(p.A), is(no_pivot), "csrsv_zero_pivot after the analysis of U");
         device_vector<double> x(b), y(a.n), z(a.n);
         ASSERT_EQ(p.sv_solve(p.U, x, y), rocsparse_status_success);
         ASSERT_EQ(p.sv_solve(p.A, y, z), rocsparse_status_success);
-        check(p.csrsv_pivot(p.A),
-              known_defect(no_pivot, r, "the solve of L does not record its structural zero again"),
-              "csrsv_zero_pivot after the solves with U and L");
+        check(
+            p.csrsv_pivot(p.A),
+            known_defect(no_pivot, r, "the solve with A does not record its structural zero again"),
+            "csrsv_zero_pivot after the solves with U and A");
     }
 }
 
@@ -1628,8 +1640,10 @@ TEST_F(PrecondTriangularScenarios, csrsm_unit_diagonal)
 // ---------------------------------------------------------------------------
 
 // A numerical zero pivot belongs to the values factorized: a factorization of new
-// values without one reports none, and so does a new analysis, which only finds
-// structural zeros.
+// values without one reports none, and so does a new analysis, after which the
+// csrilu0 and csric0 pages have the zero pivot report the structural zeros. The
+// singular pivot pages tie the singular pivot to the last factorization only, so its
+// value after the new analysis is today's.
 TEST_F(PrecondTriangularScenarios, numerical_pivot_of_older_values)
 {
     for(const auto r : factorizations)
@@ -1666,10 +1680,7 @@ TEST_F(PrecondTriangularScenarios, numerical_pivot_of_older_values)
                                "factorization"),
                   "zero pivot after a new analysis of regular values");
             check(factorization_singular_pivot(p, r),
-                  known_defect(1,
-                               no_pivot,
-                               "the analysis keeps the numerical zero pivot of the last "
-                               "factorization"),
+                  is(1),
                   "singular pivot after a new analysis of regular values");
         }
     }
@@ -1817,15 +1828,18 @@ namespace
 // csrsv_zero_pivot does not read the matrix descriptor, and the documentation lists no
 // status for a null one. hipsparseXcsrsv2_zeroPivot calls it with a null descriptor, so
 // rejecting one breaks hipSPARSE: the page needs to say that the descriptor is not read.
+// As in hipSPARSE, the query follows an analysis and a solve, here of a lower triangle
+// with a structural zero.
 TEST_F(PrecondTriangularScenarios, csrsv_zero_pivot_without_a_matrix_descriptor)
 {
-    triangular_problem p(handle, make_grid_matrix<double>(3, true), rocsparse_index_base_zero);
+    const int32_t      r = 4;
+    const auto         a = without_diagonal(make_grid_matrix<double>(3, false), r);
+    triangular_problem p(handle, a, rocsparse_index_base_zero);
     ASSERT_NO_FATAL_FAILURE(p.init());
-    rocsparse_int position = -7;
-    check(rocsparse_csrsv_zero_pivot(handle, nullptr, p.info, &position),
-          is(rocsparse_status_success),
-          "csrsv_zero_pivot with a null descr");
-    EXPECT_EQ(position, -1);
+    ASSERT_EQ(p.sv_analysis(p.A, rocsparse_analysis_policy_force), rocsparse_status_success);
+    device_vector<double> x(right_hand_side(a.n)), y(a.n);
+    ASSERT_EQ(p.sv_solve(p.A, x, y), rocsparse_status_success);
+    check(p.csrsv_pivot(nullptr), is(r), "csrsv_zero_pivot with a null descr");
 }
 
 // The csrsv, csrilu0 and csric0 buffer size pages say that the sizes are identical on

@@ -724,32 +724,36 @@ TEST_F(PrecondTriangularScenariosGeneric, descriptors_outlive_the_matrix)
 // ---------------------------------------------------------------------------
 
 // The zero pivot output of sptrsm comes with rocsparse_status_zero_pivot when there is
-// one, and with success and -1 otherwise.
+// one, in the index base of the matrix, and with success and -1 otherwise.
 TEST_F(PrecondTriangularScenariosGeneric, sptrsm_zero_pivot_position)
 {
     const int32_t r     = 4;
     const auto    clean = make_grid_matrix<double>(3, false);
-    for(const bool singular : {true, false})
+    for(const auto base : bases)
     {
-        SCOPED_TRACE(singular ? "missing diagonal" : "regular");
-        const auto a = singular ? without_diagonal(clean, r) : clean;
-        const auto b = right_hand_side(a.n, 2);
-        device_csr d;
-        d.init(a, 1, true);
-        sptrsm_solver m(handle, rocsparse_analysis_policy_force);
-        dense_matrix  X(b, a.n, 2), Y(std::vector<double>(b.size(), 0.0), a.n, 2);
-        ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_analysis), rocsparse_status_success);
-        ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_compute), rocsparse_status_success);
-        int64_t position = -7;
-        check(rocsparse_sptrsm_get_output(handle,
-                                          m.descr,
-                                          rocsparse_sptrsm_output_zero_pivot_position,
-                                          &position,
-                                          sizeof(position),
-                                          nullptr),
-              is(singular ? rocsparse_status_zero_pivot : rocsparse_status_success),
-              "sptrsm zero pivot output");
-        EXPECT_EQ(position, singular ? r : -1);
+        for(const bool singular : {true, false})
+        {
+            SCOPED_TRACE(::testing::Message()
+                         << (singular ? "missing diagonal" : "regular") << ", " << name(base));
+            const auto a = singular ? without_diagonal(clean, r) : clean;
+            const auto b = right_hand_side(a.n, 2);
+            device_csr d;
+            d.init(a, 1, true, base);
+            sptrsm_solver m(handle, rocsparse_analysis_policy_force);
+            dense_matrix  X(b, a.n, 2), Y(std::vector<double>(b.size(), 0.0), a.n, 2);
+            ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_analysis), rocsparse_status_success);
+            ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_compute), rocsparse_status_success);
+            int64_t position = -7;
+            check(rocsparse_sptrsm_get_output(handle,
+                                              m.descr,
+                                              rocsparse_sptrsm_output_zero_pivot_position,
+                                              &position,
+                                              sizeof(position),
+                                              nullptr),
+                  is(singular ? rocsparse_status_zero_pivot : rocsparse_status_success),
+                  "sptrsm zero pivot output");
+            EXPECT_EQ(position, singular ? position_in_base(r, base) : -1);
+        }
     }
 }
 
@@ -774,8 +778,9 @@ namespace
     }
 }
 
-// The boost inputs replace a pivot with |pivot| <= boost tolerance: the factor with the
-// boost differs from the one without, for spilu0 and for spic0.
+// The boost inputs replace a pivot with |pivot| <= boost tolerance: spilu0 gives the
+// boosted factor of the host reference, and the spic0 factor with the boost differs from
+// the one without.
 TEST_F(PrecondTriangularScenariosGeneric, numeric_boost_takes_effect)
 {
     csr_matrix<double> a;
@@ -783,9 +788,9 @@ TEST_F(PrecondTriangularScenariosGeneric, numeric_boost_takes_effect)
     a.ptr = {0, 2, 5, 7};
     a.ind = {0, 1, 0, 1, 2, 1, 2};
     a.val = {1e-4, 1e-3, 1e-3, 4, 1, 1, 4};
-    check(factor<Kind::ilu>(handle, a, true) == factor<Kind::ilu>(handle, a, false),
-          is(false),
-          "the spilu0 factor with the boost equals the one without");
+    expect_close(factor<Kind::ilu>(handle, a, true),
+                 host_ilu0(a, 0.1, 4.0),
+                 tolerance<double>(max_row_length(a)));
     check(factor<Kind::ic>(handle, a, true) == factor<Kind::ic>(handle, a, false),
           known_defect(true, false, "spic0 stores the boost inputs but factorizes without them"),
           "the spic0 factor with the boost equals the one without");
@@ -951,7 +956,7 @@ TEST_F(PrecondTriangularScenariosGeneric, sptrsv_input_and_output_sizes)
 }
 
 // The same for sptrsm. A non-null buffer of size zero gives invalid_size, which is not
-// among the documented statuses of rocsparse_sptrsm.
+// among the documented statuses of rocsparse_sptrsm; the page needs to list it.
 TEST_F(PrecondTriangularScenariosGeneric, sptrsm_input_and_output_sizes)
 {
     const auto a = make_grid_matrix<double>(3, false);
@@ -976,9 +981,7 @@ TEST_F(PrecondTriangularScenariosGeneric, sptrsm_input_and_output_sizes)
                            0,
                            buffer.ptr,
                            nullptr),
-          known_defect(rocsparse_status_invalid_size,
-                       rocsparse_status_invalid_pointer,
-                       "a non-null buffer of size zero is reported as an invalid size"),
+          is(rocsparse_status_invalid_size),
           "sptrsm with a buffer of size 0");
 #endif
     ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_analysis), rocsparse_status_success);
@@ -1013,8 +1016,9 @@ TEST_F(PrecondTriangularScenariosGeneric, factorization_input_and_output_sizes)
     check_factorization_sizes<Kind::ildlt>(handle);
 }
 
-// The documented statuses of rocsparse_spilu0 have no invalid_size, which a non-null
-// buffer of size zero gives.
+// A non-null buffer of size zero gives rocsparse_status_invalid_size, which the
+// documented statuses of rocsparse_spilu0 do not list; the sptrsv page lists
+// invalid_pointer for it. The page needs to list it.
 TEST_F(PrecondTriangularScenariosGeneric, spilu0_buffer_arguments)
 {
     device_csr d;
@@ -1023,9 +1027,7 @@ TEST_F(PrecondTriangularScenariosGeneric, spilu0_buffer_arguments)
     device_vector<char>      buffer(64);
     check(api<Kind::ilu>::run(
               handle, f.guard.descr, d.A, d.A, rocsparse_spilu0_stage_analysis, 0, buffer.ptr),
-          known_defect(rocsparse_status_invalid_size,
-                       rocsparse_status_invalid_pointer,
-                       "a non-null buffer of size zero is reported as an invalid size"),
+          is(rocsparse_status_invalid_size),
           "spilu0 with a buffer of size 0");
 }
 
