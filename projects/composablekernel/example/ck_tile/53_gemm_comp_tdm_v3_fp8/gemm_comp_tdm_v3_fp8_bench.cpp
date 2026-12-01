@@ -74,6 +74,14 @@ __device__ unsigned long long ck_tile_exp_bar[kExpBarSlots];
 
 namespace {
 
+// EXPERIMENT: -DCK_EX53_REBASE_E=1: the TDM epilogue rebases C's view per tile (64-bit pointer), so
+// C may exceed 2^31 elements
+#if defined(CK_EX53_REBASE_E)
+constexpr bool kRebaseE = CK_EX53_REBASE_E != 0;
+#else
+constexpr bool kRebaseE = false;
+#endif
+
 using ADataType   = ck_tile::fp8_t;
 using BDataType   = ck_tile::fp8_t;
 using AccDataType = float;
@@ -268,7 +276,7 @@ struct Instance
                                                              1,     // BlockedXDLN_PerWarp
                                                              true>; // DoubleSmemBuffer
     using Epilogue        = std::conditional_t<TdmEpi,
-                                               ck_tile::TdmEpilogue<EpilogueProblem>,
+                                               ck_tile::TdmEpilogue<EpilogueProblem, kRebaseE>,
                                                ck_tile::CShuffleEpilogue<EpilogueProblem>>;
     using Kernel          = ck_tile::GemmKernel<Partitioner, Pipeline, Epilogue>;
 };

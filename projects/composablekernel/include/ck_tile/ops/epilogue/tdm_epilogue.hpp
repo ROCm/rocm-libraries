@@ -9,7 +9,11 @@
 
 namespace ck_tile {
 // the Problem will be reused from CShuffleEpilogueProblem
-template <typename Problem_>
+//
+// RebaseE_ (default off): rebase E's view at the tile's first row with a 64-bit pointer before
+// the TDM store, whose element offset is 32-bit, so an E of 2^31 elements or more is stored
+// correctly (kRebasesE; UniversalGemmKernel then accepts such an E). Row-major E only.
+template <typename Problem_, bool RebaseE_ = false>
 struct TdmEpilogue
 {
     using Problem                          = remove_cvref_t<Problem_>;
@@ -51,6 +55,8 @@ struct TdmEpilogue
     static constexpr index_t kNPerBlock                    = Problem::kNPerBlock;
 
     static constexpr index_t NumDTensor = Problem::NumDTensor;
+    static constexpr bool kRebasesE =
+        RebaseE_ && std::is_same_v<ELayout, tensor_layout::gemm::RowMajor>;
 
     // C leaves through a plain TDM store that ignores the atomic_add memory operation, so split-K
     // would overwrite C rather than sum the splits, for every output type.
@@ -168,7 +174,31 @@ struct TdmEpilogue
         cast_lds_tile(o_acc_tile, in_lds_window);
         block_sync_lds();
 
-        store_tile_tdm(tdm_config, out_dram_window, out_lds_window);
+        if constexpr(kRebasesE)
+        {
+            // E's view rebased at the tile's first row (64-bit pointer); the rows past the end of
+            // E stay clipped.
+            using View         = remove_cvref_t<decltype(out_dram_window.get_bottom_tensor_view())>;
+            const auto& view   = out_dram_window.get_bottom_tensor_view();
+            const auto origin  = out_dram_window.get_window_origin();
+            const auto lengths = detail::tdm_real_lengths(view.get_tensor_descriptor());
+            const index_t row0 = origin[number<0>{}];
+            const index_t stride =
+                view.get_tensor_descriptor().calculate_offset(make_multi_index(1, 0));
+            const index_t rows = min(lengths[number<0>{}] - row0, index_t{kMPerBlock});
+            auto rebased = make_naive_tensor_view<address_space_enum::global, View::DstInMemOp>(
+                view.get_buffer_view().p_data_ + static_cast<long_index_t>(row0) * stride,
+                make_tuple(rows, lengths[number<1>{}]),
+                make_tuple(stride, 1));
+            auto window = make_tile_window(rebased,
+                                           make_tuple(number<kMPerBlock>{}, number<kNPerBlock>{}),
+                                           {0, origin[number<1>{}]});
+            store_tile_tdm(tdm_config, window, out_lds_window);
+        }
+        else
+        {
+            store_tile_tdm(tdm_config, out_dram_window, out_lds_window);
+        }
         // The store reads p_smem asynchronously; retire it before the caller reuses LDS.
         s_wait_tensorcnt();
     };
@@ -204,8 +234,8 @@ CK_TILE_DEVICE auto tdm_row_major_lds_view(void* p)
     return make_tensor_view<address_space_enum::lds>(static_cast<ODataType*>(p), desc);
 }
 
-template <typename Problem>
-constexpr bool is_tdm_epilogue(const TdmEpilogue<Problem>*)
+template <typename Problem, bool RebaseE>
+constexpr bool is_tdm_epilogue(const TdmEpilogue<Problem, RebaseE>*)
 {
     return true;
 }

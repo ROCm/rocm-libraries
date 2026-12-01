@@ -497,6 +497,17 @@ struct UniversalGemmKernel
     template <typename T>
     using has_ksplit_check_type = decltype(&T::IsSupportedKSplit);
 
+    template <typename T>
+    using has_rebases_e_type = decltype(T::kRebasesE);
+    /// True for an epilogue that rebases E's view per tile with a 64-bit pointer
+    /// (TdmEpilogue<..., true>), so E may exceed 2^31 elements.
+    static constexpr bool EpilogueRebasesE = []() {
+        if constexpr(is_detected<has_rebases_e_type, EpiloguePipeline>{})
+            return static_cast<bool>(EpiloguePipeline::kRebasesE);
+        else
+            return false;
+    }();
+
     // for skipping validation of launch parameters especially for TDM where padding is unused
     struct has_skip_check_valid_launch_params
     {
@@ -770,7 +781,13 @@ struct UniversalGemmKernel
                     r                = r || is_large_tensor(
                                  DiLayout{}, kargs.M, kargs.N, kargs.stride_Ds[i], DiDataType{});
                 });
-                r = r || is_large_tensor(CLayout{}, m_extent, kargs.N, kargs.stride_E, EDataType{});
+                // An epilogue that rebases E per tile (TdmEpilogue with kRebasesE) stores any E
+                // size; the A, B and D checks still apply.
+                if constexpr(!EpilogueRebasesE)
+                {
+                    r = r ||
+                        is_large_tensor(CLayout{}, m_extent, kargs.N, kargs.stride_E, EDataType{});
+                }
 
                 return r;
             }();
