@@ -17,5 +17,10 @@
   "behavior_notes": [
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx1100": [
+      "ed21f434-e9dd-431f-b115-27def2593377"
+    ]
+  }
 }
