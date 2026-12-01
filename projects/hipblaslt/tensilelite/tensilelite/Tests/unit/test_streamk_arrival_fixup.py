@@ -49,9 +49,26 @@ from tensilelite.Contractions import InternalArgsSupport
 from tensilelite.ExecutionPolicy import usesStreamKArrivalFixup
 from tensilelite.SolutionStructs.Solution import Solution
 
-from streamk5_test_helpers import FakePool
-
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("gfx950_rocisa")]
+
+
+class FakePool:
+    """Register pool stand-in handing out consecutive registers from `start`."""
+
+    def __init__(self, start=100):
+        self._next = start
+
+    def checkOut(self, n, *args, **kwargs):
+        reg = self._next
+        self._next += n
+        return reg
+
+    def checkOutAligned(self, n, align, *args, **kwargs):
+        self._next += (-self._next) % align
+        return self.checkOut(n)
+
+    def checkIn(self, *args, **kwargs):
+        return None
 
 
 _KERNEL = {

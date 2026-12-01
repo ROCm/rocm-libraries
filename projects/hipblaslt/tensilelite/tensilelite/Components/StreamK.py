@@ -510,12 +510,13 @@ class StreamK(TileProcessingStrategy):
             return module
         # Ready-flag waits point to lower items and each queue pops in increasing
         # order, so the lowest unfinished item always runs. Not covered: PAP's
-        # reserved next item with work stealing and split overrides.
+        # reserved next item with work stealing and split overrides (reachable
+        # only with the debug split overrides, as PAP launches never split).
         skDone = Label(writer.labels.getNameInc("SK_ContiguousItemDone"), "")
         sQ = writer.sgprPool.checkOut(1, "contiguousQ")
         sTmp = writer.sgprPool.checkOut(1, "contiguousTmp")
         # WGM bits: WGMXCC [13:10], chunk [21:14], K [31:22]. Any chunk is accepted;
-        # K > 1 (K-coherent) keeps the interleaved order. Bit 22 is free so K 0 and 1 match.
+        # K > 1 (K-coherent) keeps the interleaved order. Bit 22 is left out of the mask so K 0 and 1 match.
         module.add(SAndB32(dst=sgpr(sTmp), src0=sgpr("WGM"), src1=hex(0xFF803C00), comment="WGMXCC, K > 1 bits"))
         module.add(SCmpEQU32(src0=sgpr(sTmp), src1=hex(numQueues << 10), comment="static uses a block order?"))
         module.add(SCBranchSCC0(labelName=skDone.getLabelName(), comment="no: keep the interleaved order"))

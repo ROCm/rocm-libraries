@@ -12,7 +12,7 @@
 #
 # - 768 and 1024 whole tiles, one round, batch 1 and 2: renumbered;
 # - WorkGroupMapping 0, 2688 and 6144 whole tiles (several rounds): renumbered
-#   with origami's chunk (0 and 32); a K-coherent split would stay interleaved;
+#   with origami's chunk;
 # - fixed WorkGroupMappingXCC 8 with PersistentXCCMapping 8: interleaved;
 # - WorkQueueStealing: the renumbering follows the item's queue, not the
 #   popping workgroup's;
@@ -106,12 +106,12 @@ BenchmarkProblems:
           - Exact: [1024, 1536, 2, 256]
           # 1024 whole tiles, one round: renumbered.
           - Exact: [2048, 2048, 1, 256]
-          # 2688 whole tiles on the 2048 grid: several rounds, batched; origami
-          # picks chunk 0.
+          # 2688 whole tiles on the 2048 grid: several rounds, batched. Not a
+          # multiple of the grid, so origami picks chunk 0.
           - Exact: [512, 512, 42, 1024]
-          # 6144 = 3 x 2048 whole tiles on the 2048 grid (3 rounds): origami picks
-          # chunk 32, which the WorkGroupMapping 0 kernel renumbers (the others use
-          # chunk 0). 2688 tiles is not a multiple of the grid, so chunk stays 0.
+          # 6144 = 3 x 2048 whole tiles on the 2048 grid (3 rounds): origami is
+          # expected to pick chunk 32, covering the renumbering with chunk > 1 on
+          # the WorkGroupMapping 0 kernel.
           - Exact: [256, 512, 192, 512]
 
   - - OperationType: GEMM
