@@ -91,6 +91,13 @@ struct MxTensor {
     size_t blockAxis;
     size_t blockSize;
 
+    // Allocate both tensors for independently supplied values and scales. Data has
+    // strides {1, leadingDimension} and includes padding through its final column.
+    // Both buffers start with zero bits (E8M0 code zero is its smallest scale).
+    static MxTensor allocate(Shape shape, ScalarType dataType, ScalarType scaleType,
+                             std::optional<ptrdiff_t> leadingDimension, size_t blockAxis,
+                             size_t blockSize);
+
     // Decode the current data and scales into an independent Float32 tensor
     // with compact columns. Padding in the packed operand is skipped.
     [[nodiscard]] Tensor dequantize() const;

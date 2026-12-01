@@ -623,19 +623,14 @@ namespace hipblaslt::hostnumerics
             = scaleType == HIP_R_8F_E4M3 ? ScalarType::E4M3 : scalarType(scaleType);
         if(isMaf(initialization))
         {
-            MxGenerationOptions options{
-                .dataType         = hostDataType,
-                .scaleType        = hostScaleType,
-                .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
-                .blockAxis        = blockAxis,
-                .blockSize        = blockSize,
-                .scale            = roc::hostnumerics::MxScaleGenerationMode::One,
-            };
-            return maf::generateMx(std::move(shape),
-                                   options,
-                                   mafMode(initialization),
-                                   static_cast<size_t>(role),
-                                   batchIndex);
+            auto generated = MxTensor::allocate(std::move(shape),
+                                                hostDataType,
+                                                hostScaleType,
+                                                static_cast<ptrdiff_t>(leadingDimension),
+                                                blockAxis,
+                                                blockSize);
+            maf::fill(generated, mafMode(initialization), static_cast<size_t>(role), batchIndex);
+            return generated;
         }
         if(initialization == hipblaslt_initialization::integer_exact
            && ((hostDataType != ScalarType::Float8E4M3 && hostDataType != ScalarType::Float8E5M2

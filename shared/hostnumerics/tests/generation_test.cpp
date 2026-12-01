@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <vector>
 
 #include "hostnumerics_test_support.hpp"
@@ -42,6 +43,21 @@ void testIndexedGeneration() {
             candidates.loadAs<float>({index}, truncateAndWrap) == expectedCandidateValues[index],
             "Choice generation mismatch.");
     }
+
+    Tensor packed(ScalarType::Float4E2M1, Shape{4097});
+    packed.rawEncodedBackingStorage().back() = std::byte{0xa0};
+    auto direct = truncateAndWrap;
+    direct.floatingSourcePrecision = FloatingSourcePrecision::Direct;
+    // The Float32 midpoint 1.25 rounds to 1.0 in FP4. Preserve the double increment.
+    generate(packed,
+             GenerationRecipe::realOnly(GenerationRecipe::constant({.value = 1.25 + 0x1p-30}), 0,
+                                        LastDimensionFastest{}),
+             direct);
+    const auto bits = packed.rawEncodedBackingStorage();
+    require(std::all_of(bits.begin(), bits.end() - 1,
+                        [](std::byte byte) { return byte == std::byte{0x33}; }) &&
+                bits.back() == std::byte{0xa3},
+            "Packed generation lost the requested source precision or changed the tail padding.");
 
     Tensor point(ScalarType::Float32, Shape{2, 3, 2});
     generateAt(point, 3,

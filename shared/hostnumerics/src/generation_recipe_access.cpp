@@ -1360,20 +1360,24 @@ struct GenerationRecipeAccess {
             auto generator =
                 prepareNumericalComponent(realComponent(recipe), recipe.seed(), destination.type());
             generator.indexOffset = recipe.indexOffset();
-            using Writer =
-                void (*)(std::span<std::byte>, ptrdiff_t, double, const ScalarConversionOptions&);
-            const auto writer = visitScalarType(destination.type(), []<typename Tag>() -> Writer {
-                return [](std::span<std::byte> storage, ptrdiff_t offset, double value,
-                          const ScalarConversionOptions& conversion) {
-                    preparedEncodeScalarKnown<Tag>(storage, offset, value, conversion);
-                };
+            visitScalarType(destination.type(), [&]<typename Tag>() {
+                if constexpr (Tag::storageBits < 8) {
+                    if (generateContiguousPacked(
+                            destination, order, generator.usesCoordinates, [&](size_t index) {
+                                return encodeCheckedScalarCode<Tag>(
+                                    generator({}, destination.shape(), index), options);
+                            }))
+                        return;
+                }
+                const auto storage = destination.rawEncodedBackingStorage();
+                forEachGenerationElement(
+                    destination, order, generator.usesCoordinates,
+                    [&](std::span<const size_t> indices, size_t index, ptrdiff_t offset) {
+                        preparedEncodeScalarKnown<Tag>(
+                            storage, offset, generator(indices, destination.shape(), index),
+                            options);
+                    });
             });
-            forEachGenerationElement(
-                destination, order, generator.usesCoordinates,
-                [&](std::span<const size_t> indices, size_t index, ptrdiff_t offset) {
-                    writer(destination.rawEncodedBackingStorage(), offset,
-                           generator(indices, destination.shape(), index), options);
-                });
         }
     }
 

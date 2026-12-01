@@ -56,6 +56,8 @@ void registerMxBindings(nb::module_& module) {
         .def_rw("scale", &MxGenerationOptions::scale);
 
     nb::class_<MxTensor>(module, "MxTensor")
+        .def_static("allocate", &MxTensor::allocate, "shape"_a, "data_type"_a, "scale_type"_a,
+                    "leading_dimension"_a, "block_axis"_a, "block_size"_a)
         .def_ro("data", &MxTensor::data)
         .def_ro("scales", &MxTensor::scales)
         .def_ro("block_axis", &MxTensor::blockAxis)

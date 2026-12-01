@@ -144,50 +144,42 @@ namespace hipblaslt::hostnumerics::maf
             });
     }
 
-    inline roc::hostnumerics::MxTensor generateMx(roc::hostnumerics::Shape               shape,
-                                                  roc::hostnumerics::MxGenerationOptions options,
-                                                  Mode                                   mode,
-                                                  size_t                                 operand,
-                                                  size_t                                 batch)
+    inline void
+        fill(roc::hostnumerics::MxTensor& generated, Mode mode, size_t operand, size_t batch)
     {
         using namespace roc::hostnumerics;
-        if(options.dataType == ScalarType::Float4E2M1)
+        const auto dataType  = generated.data.type();
+        const auto scaleType = generated.scales.type();
+        if(dataType == ScalarType::Float4E2M1)
         {
-            const size_t expectedBlock = options.scaleType == ScalarType::E8M0 ? 32 : 16;
-            if(options.blockSize != expectedBlock
-               || (options.scaleType != ScalarType::E8M0 && options.scaleType != ScalarType::E4M3
-                   && options.scaleType != ScalarType::E5M3))
+            const size_t expectedBlock = scaleType == ScalarType::E8M0 ? 32 : 16;
+            if(generated.blockSize != expectedBlock
+               || (scaleType != ScalarType::E8M0 && scaleType != ScalarType::E4M3
+                   && scaleType != ScalarType::E5M3))
                 throw std::runtime_error("MAF FP4 requires E8M0/B32 or E4M3/E5M3/B16 scales.");
         }
-        else if(options.blockSize != 32 || options.scaleType != ScalarType::E8M0)
+        else if(generated.blockSize != 32 || scaleType != ScalarType::E8M0)
             throw std::runtime_error("MAF FP8/FP6 requires E8M0/B32 scales.");
-        const bool fp6 = options.dataType == ScalarType::Float6E2M3
-                         || options.dataType == ScalarType::Float6E3M2;
+        const bool fp6 = dataType == ScalarType::Float6E2M3 || dataType == ScalarType::Float6E3M2;
         // The unit-scale MAF2 rows cover block-scaled FP8 and FP4 only.
         if(mode == Mode::Maf2UnitScale && fp6)
             throw std::runtime_error(
                 "maf2_0_unit_scale applies to block-scaled FP8 and FP4 only; use maf2_0.");
-        options.scale            = MxScaleGenerationMode::One;
-        const bool numericalData = mode == Mode::Maf1 || mode == Mode::Maf2UnitScale;
-        auto       generated     = roc::hostnumerics::generateMx(
-            shape,
-            numericalData ? MxDataGeneration::quantize(GenerationRecipe::realOnly(
-                GenerationRecipe::zero(), 0, roc::hostnumerics::LastDimensionFastest{}))
-                                    : MxDataGeneration::preserveGeneratedEncoding(GenerationRecipe::realOnly(
-                              GenerationRecipe::uniformFiniteEncodedValue(),
-                              seed(operand, batch),
-                              roc::hostnumerics::Permutation{1, 0})),
-            options);
-        if(numericalData)
+        if(mode == Mode::Maf2)
+            generate(generated.data,
+                     GenerationRecipe::realOnly(GenerationRecipe::uniformFiniteEncodedValue(),
+                                                seed(operand, batch),
+                                                Permutation{1, 0}));
+        else
             fill(generated.data, mode, operand, batch);
         auto scaleComponent = GenerationRecipe::constant({.value = 1.0});
         if(mode == Mode::Maf1)
             scaleComponent = GenerationRecipe::constant({.value = 0.5});
-        else if(!numericalData)
+        else if(mode == Mode::Maf2)
             // E8M0 scales are 2^(k - 11), k ~ Binomial(21, 1/2), for every element type;
             // FP4 with E4M3 or E5M3 scales takes |N(0.34375, 0.08)| scales instead.
             scaleComponent
-                = options.scaleType != ScalarType::E8M0
+                = scaleType != ScalarType::E8M0
                       ? GenerationRecipe::normal({.mean = 0.34375, .standardDeviation = 0.08})
                             .withAbsoluteTransform()
                       : GenerationRecipe::binomialHalf({.trials = 21})
@@ -198,6 +190,5 @@ namespace hipblaslt::hostnumerics::maf
                                             seed(operand, batch, true),
                                             roc::hostnumerics::LastDimensionFastest{}),
                  conversion());
-        return generated;
     }
 }

@@ -217,55 +217,46 @@ namespace TensileLite
                                                               size_t   batchIndex = 0)
             {
                 using roc::hostnumerics::generateMx;
-                using roc::hostnumerics::MxDataGeneration;
-                using roc::hostnumerics::MxGenerationOptions;
                 using roc::hostnumerics::ScalarType;
                 const ScalarType hostDataType = toHostNumericsScalarType(dataType);
                 if(leadingDimension > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
                     throw std::runtime_error("TensileLite MX leading dimension exceeds ptrdiff_t.");
-                if(isMaf(dataInitialization))
+                const bool maf           = isMaf(dataInitialization);
+                const auto hostScaleType = maf
+                                                   && (scaleType == rocisa::DataType::None
+                                                       || scaleType == rocisa::DataType::E8)
+                                               ? ScalarType::E8M0
+                                               : toHostNumericsMxScaleType(scaleType);
+                if(maf || independentData)
                 {
-                    MxGenerationOptions options{
-                        .dataType = hostDataType,
-                        .scaleType
-                        = scaleType == rocisa::DataType::E8 || scaleType == rocisa::DataType::None
-                              ? ScalarType::E8M0
-                              : toHostNumericsMxScaleType(scaleType),
-                        .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
-                        .blockAxis        = blockAxis,
-                        .blockSize        = blockSize,
-                        .scale            = roc::hostnumerics::MxScaleGenerationMode::One,
-                    };
-                    return hipblaslt::hostnumerics::maf::generateMx(std::move(shape),
-                                                                    options,
-                                                                    mafMode(dataInitialization),
-                                                                    operand,
-                                                                    batchIndex);
+                    auto generated = roc::hostnumerics::MxTensor::allocate(
+                        std::move(shape),
+                        hostDataType,
+                        hostScaleType,
+                        static_cast<ptrdiff_t>(leadingDimension),
+                        blockAxis,
+                        blockSize);
+                    if(maf)
+                        hipblaslt::hostnumerics::maf::fill(
+                            generated, mafMode(dataInitialization), operand, batchIndex);
+                    else
+                        initializeMxDataIndependently(dataType,
+                                                      scaleType,
+                                                      dataInitialization,
+                                                      scaleInitialization,
+                                                      seed,
+                                                      generated);
+                    return generated;
                 }
-                MxDataGeneration dataGeneration
-                    = mxDataGeneration(independentData ? InitMode::Zero : dataInitialization,
-                                       hostDataType,
-                                       shape,
-                                       seed);
-
-                MxGenerationOptions options{
-                    .dataType         = hostDataType,
-                    .scaleType        = toHostNumericsMxScaleType(scaleType),
-                    .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
-                    .blockAxis        = blockAxis,
-                    .blockSize        = blockSize,
-                    .scale = independentData ? roc::hostnumerics::MxScaleGenerationMode::One
-                                             : mxScaleGenerationMode(scaleInitialization),
-                };
-                auto generated = generateMx(std::move(shape), std::move(dataGeneration), options);
-                if(independentData)
-                    initializeMxDataIndependently(dataType,
-                                                  scaleType,
-                                                  dataInitialization,
-                                                  scaleInitialization,
-                                                  seed,
-                                                  generated);
-                return generated;
+                auto generation = mxDataGeneration(dataInitialization, hostDataType, shape, seed);
+                return generateMx(std::move(shape),
+                                  std::move(generation),
+                                  {.dataType         = hostDataType,
+                                   .scaleType        = hostScaleType,
+                                   .leadingDimension = static_cast<ptrdiff_t>(leadingDimension),
+                                   .blockAxis        = blockAxis,
+                                   .blockSize        = blockSize,
+                                   .scale            = mxScaleGenerationMode(scaleInitialization)});
             }
 
             // E8M0 scale bytes order their values, with 0xFF (NaN) above every finite scale.

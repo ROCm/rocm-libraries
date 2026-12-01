@@ -38,7 +38,6 @@ struct MxGenerationInvocation : MxGenerationOptions {
           shape(std::move(inputShape)),
           data(std::move(dataGeneration)) {}
 
-    // Valid after validateInvocation.
     size_t physicalLeadingDimension() const {
         return leadingDimension ? static_cast<size_t>(*leadingDimension) : shape.dimensions()[0];
     }
@@ -94,11 +93,6 @@ bool isSupportedDataType(ScalarType type) {
         default:
             return false;
     }
-}
-
-bool isSupportedScaleType(ScalarType type) {
-    return type == ScalarType::E8M0 || type == ScalarType::E8M0Zero || type == ScalarType::E5M3 ||
-           type == ScalarType::E4M3;
 }
 
 bool isSupportedTypePair(ScalarType dataType, ScalarType scaleType) {
@@ -379,44 +373,51 @@ void generateQuantized(const MxGenerationInvocation& problem, const ScaleBlockin
     forEachScaleRange(blocking.scaleCount, threadCount, generateRange);
 }
 
-void validateInvocation(const MxGenerationInvocation& problem) {
-    if (problem.shape.rank() != 2)
-        throw std::runtime_error("MX generation requires a rank-two tensor.");
-    if (problem.blockAxis > 1) throw std::runtime_error("MX block axis exceeds the tensor rank.");
-    if (problem.blockSize == 0) throw std::runtime_error("MX block size must be nonzero.");
-    if (problem.shape.dimensions()[0] > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
+struct MxStorage {
+    Layout dataLayout;
+    size_t physicalElements;
+    ScaleBlocking blocking;
+};
+
+MxStorage describeStorage(const Shape& shape, ScalarType dataType, ScalarType scaleType,
+                          std::optional<ptrdiff_t> leadingDimension, size_t blockAxis,
+                          size_t blockSize) {
+    if (shape.rank() != 2) throw std::runtime_error("MX storage requires a rank-two tensor.");
+    if (blockAxis > 1) throw std::runtime_error("MX block axis exceeds the tensor rank.");
+    if (blockSize == 0) throw std::runtime_error("MX block size must be nonzero.");
+    if (!std::in_range<ptrdiff_t>(shape[0]))
         throw std::runtime_error("MX first tensor dimension exceeds ptrdiff_t.");
-    const ptrdiff_t leadingDimension =
-        problem.leadingDimension.value_or(static_cast<ptrdiff_t>(problem.shape.dimensions()[0]));
-    if (leadingDimension < static_cast<ptrdiff_t>(problem.shape.dimensions()[0]))
-        throw std::runtime_error(
-            "MX leading dimension is smaller than the first tensor dimension.");
-    if (static_cast<uintmax_t>(leadingDimension) >
-        static_cast<uintmax_t>(std::numeric_limits<size_t>::max()))
-        throw std::runtime_error("MX leading dimension exceeds size_t.");
-    if (!isSupportedDataType(problem.dataType))
-        throw std::runtime_error("Unsupported MX data scalar type.");
-    if (!isSupportedScaleType(problem.scaleType))
-        throw std::runtime_error("Unsupported MX scale scalar type.");
-    if (!isSupportedTypePair(problem.dataType, problem.scaleType))
+    const auto ld = leadingDimension.value_or(static_cast<ptrdiff_t>(shape[0]));
+    if (ld < static_cast<ptrdiff_t>(shape[0]) || !std::in_range<size_t>(ld))
+        throw std::runtime_error("Invalid MX leading dimension.");
+    if (!isSupportedTypePair(dataType, scaleType))
         throw std::runtime_error("Unsupported MX data/scale scalar type combination.");
+    return {Layout(shape, {1, ld}, 0),
+            detail::checkedMultiply(static_cast<size_t>(ld), shape[1],
+                                    "MX physical element count overflow."),
+            ScaleBlocking(shape, blockAxis, blockSize)};
 }
 }  // namespace
 
+MxTensor MxTensor::allocate(Shape shape, ScalarType dataType, ScalarType scaleType,
+                            std::optional<ptrdiff_t> leadingDimension, size_t blockAxis,
+                            size_t blockSize) {
+    auto storage =
+        describeStorage(shape, dataType, scaleType, leadingDimension, blockAxis, blockSize);
+    Tensor backing(dataType, Shape{storage.physicalElements});
+    return {backing.shareStorageWithLayout(std::move(storage.dataLayout)),
+            Tensor(scaleType, storage.blocking.naturalScaleShape()), blockAxis, blockSize};
+}
+
 MxTensor generateMx(Shape shape, MxDataGeneration generation, const MxGenerationOptions& options) {
+    auto storage = describeStorage(shape, options.dataType, options.scaleType,
+                                   options.leadingDimension, options.blockAxis, options.blockSize);
     const MxGenerationInvocation problem(std::move(shape), std::move(generation), options);
-    validateInvocation(problem);
     (void)detail::validatedIndexOrder(
         problem.shape.rank(),
         detail::axesOf(problem.data.recipe().indexOrder(problem.shape.rank())));
-    const size_t columns = problem.shape.dimensions()[1];
-    const size_t leadingDimension = problem.physicalLeadingDimension();
-    const size_t physicalElementCount =
-        detail::checkedMultiply(leadingDimension, columns, "MX physical element count overflow.");
-    if (leadingDimension > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
-        throw std::runtime_error("MX leading dimension exceeds ptrdiff_t.");
-
-    const ScaleBlocking blocking(problem.shape, problem.blockAxis, problem.blockSize);
+    const auto& blocking = storage.blocking;
+    const size_t physicalElementCount = storage.physicalElements;
     std::vector<uint8_t> dataRawValues(physicalElementCount, 0);
     std::vector<std::byte> scaleRawValues(blocking.scaleCount);
     const int threadCount = detail::operationThreadCount(physicalElementCount, 4096);
@@ -429,8 +430,7 @@ MxTensor generateMx(Shape shape, MxDataGeneration generation, const MxGeneration
     std::vector<std::byte> dataStorage = detail::packRawValues(
         dataRawValues, scalarTypeInfo(problem.dataType).storageBits, threadCount);
     Tensor data = Tensor::takeOwnershipOfEncodedBackingStorage(
-        problem.dataType, Layout(problem.shape, {1, static_cast<ptrdiff_t>(leadingDimension)}, 0),
-        std::move(dataStorage));
+        problem.dataType, std::move(storage.dataLayout), std::move(dataStorage));
     Tensor scales = Tensor::takeOwnershipOfEncodedBackingStorage(
         problem.scaleType, Layout::contiguousLastDimensionFastest(blocking.naturalScaleShape()),
         std::move(scaleRawValues));

@@ -491,6 +491,23 @@ TEST(MxGeneration, Behavior) {
     EXPECT_THROW((void)refreshed.dequantize(), std::runtime_error);
 }
 
+// Tutorial: fill packed codes and natural scales independently, then decode them.
+TEST(MxTutorial, SuppliesEncodedValuesAndScales) {
+    auto mx = MxTensor::allocate(Shape{3, 2}, ScalarType::Float4E2M1, ScalarType::E8M0, 5, 0, 2);
+    // Two columns of five nibbles, including the padding at the end of the second.
+    ASSERT_EQ(mx.data.rawEncodedBackingStorage().size(), 5u);
+    ASSERT_EQ(mx.scales.shape(), (Shape{2, 2}));
+    EXPECT_TRUE(std::ranges::all_of(mx.data.rawEncodedBackingStorage(),
+                                    [](std::byte value) { return value == std::byte{}; }));
+    EXPECT_TRUE(std::ranges::all_of(mx.scales.rawEncodedBackingStorage(),
+                                    [](std::byte value) { return value == std::byte{}; }));
+    mx.data.storeFrom({2, 1}, 3.0f, truncateAndWrap);
+    mx.scales.storeFrom({1, 1}, 0.5f, truncateAndWrap);
+    auto decoded = mx.dequantize();
+    EXPECT_EQ(decoded.loadAs<float>({2, 1}, truncateAndWrap), 1.5f);
+    EXPECT_EQ(decoded.rawEncodedBackingStorage().size(), 6 * sizeof(float));
+}
+
 TEST(MxGeneration, LeadingDimensionDefaultsToContiguousColumns) {
     MxCase contiguous = defaultMxCase(Shape{5, 3});
     contiguous.blockSize = 4;

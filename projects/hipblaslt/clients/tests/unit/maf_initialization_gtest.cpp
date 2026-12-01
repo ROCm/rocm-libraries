@@ -142,23 +142,16 @@ TEST(HostUnitMafInitialization, EveryMxFormatHasIndependentScales)
                 continue;
             for(size_t axis : {0u, 1u})
             {
-                hn::MxGenerationOptions options{
-                    .dataType         = data,
-                    .scaleType        = scale,
-                    .leadingDimension = std::nullopt,
-                    .blockAxis        = axis,
-                    .blockSize        = scale == hn::ScalarType::E8M0 ? size_t{32} : size_t{16},
-                    .scale            = hn::MxScaleGenerationMode::One,
-                };
-                auto mx = client::maf::generateMx(
-                    hn::Shape{40, 48}, options, client::maf::Mode::Maf2, 1, 2);
+                const size_t blockSize = scale == hn::ScalarType::E8M0 ? 32 : 16;
+                auto         mx        = hn::MxTensor::allocate(
+                    hn::Shape{40, 48}, data, scale, std::nullopt, axis, blockSize);
+                client::maf::fill(mx, client::maf::Mode::Maf2, 1, 2);
                 const auto decoded = mx.dequantize();
                 for(size_t j = 0; j < 48; ++j)
                     for(size_t i = 0; i < 40; ++i)
                     {
-                        const auto scaleIndex = axis == 0
-                                                    ? std::vector<size_t>{j, i / options.blockSize}
-                                                    : std::vector<size_t>{j / options.blockSize, i};
+                        const auto scaleIndex = axis == 0 ? std::vector<size_t>{j, i / blockSize}
+                                                          : std::vector<size_t>{j / blockSize, i};
                         EXPECT_EQ(decoded.loadAs<double>({i, j}, truncateAndWrap),
                                   mx.data.loadAs<double>({i, j}, truncateAndWrap)
                                       * mx.scales.loadAs<double>(scaleIndex, truncateAndWrap));
