@@ -180,12 +180,16 @@ def _when(cond, body):
         body()
 
 
-def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, split_kv=False):
+def build_fmha_bwd_dkdv_gfx11_module_primary(
+    meta, knobs, runtime_axes=(), *, split_kv=False, native_k32=False, split_count=2
+):
     """Build the concrete gfx1250 dK/dV kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
         raise ValueError("this dK/dV kernel requires the concrete gfx1250 target")
     if not knobs.legal:
         raise ValueError(f"the dK/dV knob record is not legal: {knobs.illegal_reason}")
+    if split_count != 2 and not (split_kv and split_count in (3, 4)):
+        raise ValueError("dK/dV partial producer supports only 2, 3, or 4 splits")
     if split_kv and not (
         meta.dtype == "bf16" and meta.cls == "causal" and meta.tile == 128
         and not meta.padded and not meta.dropout and not knobs.u2 and not knobs.dump
@@ -212,8 +216,15 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, sp
         raise ValueError(
             f"hdim ({meta.hdim_qk}, {meta.hdim_vo}) exceeds the tile {meta.tile}"
         )
-    if knobs.block_dmodel != meta.tile or knobs.block_dmodel_v != meta.tile:
+    mixed_width = (
+        (meta.tile, meta.hdim_qk, meta.hdim_vo, knobs.block_dmodel_v) == (192, 192, 128, 128)
+        and meta.padded and not knobs.split_head_dim and dtype_str == "bf16"
+        and meta.cls in ("plain", "causal") and not meta.dropout and not knobs.u2 and not knobs.dump
+    )
+    if knobs.block_dmodel != meta.tile or (knobs.block_dmodel_v != meta.tile and not mixed_width):
         raise ValueError("the knob record was resolved for another tile")
+    if native_k32 and not mixed_width:
+        raise ValueError("native K32 dK/dV requires the BF16 192/128 unsplit-role geometry")
 
     BLOCK_DMODEL = knobs.block_dmodel
     BLOCK_DMODEL_V = knobs.block_dmodel_v
@@ -446,8 +457,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, sp
         # ---- Varlen prologue (the forward's, through the shared decoders) ----
         z_i32 = fx.Int32(gpu.block_idx.z)
         if const_expr(split_kv):
-            split_id = z_i32 % fx.Int32(2)
-            z_i32 = z_i32 // fx.Int32(2)
+            split_id = z_i32 % fx.Int32(split_count)
+            z_i32 = z_i32 // fx.Int32(split_count)
         seqlen_q_i32, _, _ = fmha.decode_addressing(
             varlen_bits, 0, max_seqlen_q, seqinfo_q0, seqinfo_q1, z_i32
         )
@@ -945,8 +956,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, sp
         loop_results = init_args
         task_begin, task_end = fx.Int32(0), _total_i32
         if const_expr(split_kv):
-            task_begin = split_id * _total_i32 // fx.Int32(2)
-            task_end = (split_id + fx.Int32(1)) * _total_i32 // fx.Int32(2)
+            task_begin = split_id * _total_i32 // fx.Int32(split_count)
+            task_end = (split_id + fx.Int32(1)) * _total_i32 // fx.Int32(split_count)
         for _it, _iter_args in range(
             fx.Index(task_begin), fx.Index(task_end), 1, init=init_args
         ):
@@ -1258,41 +1269,32 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, sp
                             _s_vals.append(_s_sum)
                             _dp_vals.append(_dp_sum)
                 else:
-                    s_acc = fx.as_ir_value(c_zero_v8f32)
-                    for ks in range_constexpr(D_STEPS):
-                        _qa = _lds_vec(
+                    def score_fragment(base, stride, step):
+                        return _lds_vec(
                             lay.lds_rowmajor_operand(
-                                QRM_BASE,
-                                QRM_STRIDE,
-                                fx.Index(_qs) + lane16,
-                                fx.Index(ks * WMMA_K),
-                                klane,
-                                ABI,
+                                base, stride, fx.Index(_qs) + lane16,
+                                fx.Index(step * WMMA_K), klane, ABI,
                             ),
                             OPW,
                         )
-                        s_acc = wmma_acc(_qa, k_packs[ks], s_acc)
-                    _s_vals = [
-                        fx.Float32(Vec(s_acc)[_si]) for _si in range_constexpr(ACC)
-                    ]
+
+                    def score(base, stride, resident, steps):
+                        acc = fx.as_ir_value(c_zero_v8f32)
+                        if const_expr(native_k32):
+                            for pair in range_constexpr(steps // 2):
+                                lo = pair * 2
+                                acc = Vec(wmma_k16(
+                                    elem_dtype, score_fragment(base, stride, lo), resident[lo], acc,
+                                    a_hi=score_fragment(base, stride, lo + 1), b_hi=resident[lo + 1],
+                                ))
+                        else:
+                            for step in range_constexpr(steps):
+                                acc = wmma_acc(score_fragment(base, stride, step), resident[step], acc)
+                        return [fx.Float32(Vec(acc)[i]) for i in range_constexpr(ACC)]
+
+                    _s_vals = score(QRM_BASE, QRM_STRIDE, k_packs, D_STEPS)
                     if const_expr(not NO_DK):
-                        dp_acc = fx.as_ir_value(c_zero_v8f32)
-                        for ks in range_constexpr(DV_STEPS):
-                            _da = _lds_vec(
-                                lay.lds_rowmajor_operand(
-                                    DORM_BASE,
-                                    DORM_STRIDE,
-                                    fx.Index(_qs) + lane16,
-                                    fx.Index(ks * WMMA_K),
-                                    klane,
-                                    ABI,
-                                ),
-                                OPW,
-                            )
-                            dp_acc = wmma_acc(_da, v_packs[ks], dp_acc)
-                        _dp_vals = [
-                            fx.Float32(Vec(dp_acc)[_si]) for _si in range_constexpr(ACC)
-                        ]
+                        _dp_vals = score(DORM_BASE, DORM_STRIDE, v_packs, DV_STEPS)
 
                 # ==== P and dS: element r of a lane is q row `acc_row(r)` of this sub-tile at kv column `lane16` ====
                 _kv_dead = kv_row_abs_i32 >= seqlen_k_i32
@@ -1626,7 +1628,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, sp
 
         if _row_live:
             if const_expr(split_kv):
-                plane = (fx.Int64(z_i32) * fx.Int64(num_head_k) + fx.Int64(head_k)) * fx.Int64(2)
+                plane = (fx.Int64(z_i32) * fx.Int64(num_head_k) + fx.Int64(head_k)) * fx.Int64(split_count)
                 base = ((plane + fx.Int64(split_id)) * fx.Int64(max_seqlen_k)
                         + fx.Int64(kv_row_abs_i32)) * fx.Int64(128)
                 for dc in range_constexpr(D_STEPS_SHARD):
@@ -2101,7 +2103,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=(), *, sp
                 value_attrs=_value_attrs,
             )
             _run(kernel, stream, (fx.Index(max_seqlen_k) + BLOCK_N - 1) // BLOCK_N,
-                 fx.Index(num_head_k), fx.Index(2))
+                 fx.Index(num_head_k), fx.Index(split_count))
 
         return launch_c2
 

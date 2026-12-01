@@ -7436,6 +7436,22 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 long_row, priority=long_row.priority + 2,
                 knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 2},
             ))
+        if kind == "dq":
+            instances.append(replace(
+                long_row, priority=long_row.priority + 2,
+                knobs=long_row.knobs | dict(num_waves=4, block_threads=128, gfx1250_long_causal_bshd=4),
+            ))
+        else:
+            for causal in (0, 1):
+                mixed = next(row for row in instances if row.dtype == "bf16"
+                             and row.knobs["head_dim"] == 192 and row.knobs["causal"] == causal
+                             and row.knobs["floor"] == "g1" and not row.knobs["has_bias"]
+                             and not row.knobs["has_dropout"])
+                instances.append(replace(
+                    mixed, priority=max(row.priority for row in instances) + 1,
+                    knobs=mixed.knobs | dict(head_dim_v=128, num_waves=4, block_threads=128,
+                                           block_q=32, block_kv=64, gfx1250_long_causal_bshd=5),
+                ))
     return instances
 
 

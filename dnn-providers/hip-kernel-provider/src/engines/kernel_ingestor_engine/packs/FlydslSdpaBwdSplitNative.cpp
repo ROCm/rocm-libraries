@@ -1110,6 +1110,70 @@ bool matchesLongCausalBshd(const MatchContext& context, const GraphFacts& facts,
            && strides.Get(1) == sq && strides.Get(2) == 1;
 }
 
+bool matchesNativeMixedWidth(const MatchContext& context, const GraphFacts& facts)
+{
+    const auto heads = facts.numHeads;
+    const auto seq = facts.seqLenQ;
+    const bool causal = facts.graphClass == CLASS_CAUSAL;
+    const bool measured = (heads == 64 && (seq == 8192 || seq == 16384 || (!causal && seq == 32768)))
+                          || (heads == 128 && causal && (seq == 16384 || seq == 32768));
+    if(!measured || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || facts.dtype != "bf16" || (!causal && facts.graphClass != CLASS_PLAIN) || facts.batch != 2
+       || facts.numKvHeads != heads || facts.numVHeads != heads || facts.seqLenKv != seq
+       || facts.headDimQk != 192 || facts.headDimV != 128 || facts.dropout || facts.dbias
+       || context.graph.nodeCount() != 1)
+    {
+        return false;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
+    {
+        return false;
+    }
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
+    if(a.padding_mask() || a.scale_tensor_uid().has_value() || a.causal_mask_bottom_right()
+       || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+       || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+       || a.right_bound().value_or(0) != 0
+       || a.attn_scale_value().value_or(1.0F) != 0.07216878364870323F)
+    {
+        return false;
+    }
+    const auto matches = [&](int64_t uid, int64_t width, bool stats = false) {
+        const auto* tensor = flydsl_sdpa::findTensor(context, uid);
+        if(tensor == nullptr || tensor->ragged_offset_tensor_uid().has_value()
+           || tensor->dims() == nullptr || tensor->strides() == nullptr
+           || tensor->dims()->size() != 4 || tensor->strides()->size() != 4
+           || tensor->data_type() != (stats ? data_objects::DataType::FLOAT
+                                            : data_objects::DataType::BFLOAT16))
+        {
+            return false;
+        }
+        const auto& dims = *tensor->dims();
+        const auto& strides = *tensor->strides();
+        return dims.Get(0) == 2 && dims.Get(1) == heads && dims.Get(2) == seq
+               && dims.Get(3) == width && strides.Get(0) == seq * heads * width
+               && strides.Get(1) == (stats ? seq : width)
+               && strides.Get(2) == (stats ? 1 : heads * width)
+               && (stats || strides.Get(3) == 1);
+    };
+    for(const auto uid : {a.q_tensor_uid(), a.k_tensor_uid(), a.dq_tensor_uid(), a.dk_tensor_uid()})
+    {
+        if(!matches(uid, 192))
+        {
+            return false;
+        }
+    }
+    for(const auto uid : {a.o_tensor_uid(), a.do_tensor_uid(), a.v_tensor_uid(), a.dv_tensor_uid()})
+    {
+        if(!matches(uid, 128))
+        {
+            return false;
+        }
+    }
+    return matches(a.stats_tensor_uid(), 1, true);
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -1155,14 +1219,43 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
     if(const auto it = kernel.metadata.find(s_longCausalField); it != kernel.metadata.end())
     {
         const auto* policy = std::get_if<int64_t>(&it->second);
-        if(policy == nullptr
-           || (*policy != 0
-               && (SLOT == Slot::PREP
-                   || (*policy == 1 ? !matchesLongCausalBshd(context, *facts)
-                       : (!((*policy == 2 && SLOT == Slot::DKDV) || *policy == 3)
-                          || !matchesLongCausalBshd(context, *facts, true))))))
+        if(policy == nullptr)
         {
             return false;
+        }
+        switch(*policy)
+        {
+        case 0: break;
+        case 1:
+            if(SLOT == Slot::PREP || !matchesLongCausalBshd(context, *facts))
+            {
+                return false;
+            }
+            break;
+        case 2:
+        case 3:
+            if(SLOT == Slot::PREP || (*policy == 2 && SLOT != Slot::DKDV)
+               || !matchesLongCausalBshd(context, *facts, true))
+            {
+                return false;
+            }
+            break;
+        case 4:
+            if(SLOT != Slot::DQ || facts->seqLenQ != 32768 || facts->numHeads == 48
+               || !matchesLongCausalBshd(context, *facts))
+            {
+                return false;
+            }
+            break;
+        case 5:
+            if(SLOT != Slot::DKDV || row->tile != 192 || row->padded != 1
+               || flydsl_sdpa::integerMetadata(kernel, "head_dim_v").value_or(0) != 128
+               || !matchesNativeMixedWidth(context, *facts))
+            {
+                return false;
+            }
+            break;
+        default: return false;
         }
     }
     if(const auto* shape = flydsl_sdpa_local_schedule::shapeOf(kernel);

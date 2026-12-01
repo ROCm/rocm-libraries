@@ -711,7 +711,18 @@ keep their existing schedule for policy `gfx1250_long_causal_bshd=1`.
 Policy 2 is the two-launch C2 row, restricted to B1, Hkv=Hv=4,
 Hq=24–40 in multiples of four, and square S2048–4096, subject to the
 33 MiB total cap. Policy 3 emits the scoped unsplit fallback and dQ.
-The three policies are matcher-only. The merge is compiled for wave32
+
+Policy 4 selects the four-wave M64/N32 dQ with native K32 score contractions
+and two TDM staging slots. It serves the policy-1 contract only at S32768
+and excludes Hq=48; policy 1 remains the fallback. Masked tiles and
+misaligned transport operands use synchronous staging. Policy 5 selects
+four-wave Q32/BK64 dK/dV with D192 Q/K and D128 V/O, native K32 score
+contractions, packed BSHD operands and FP32 Stats. The matcher limits it
+to measured batch-two BF16 MHA cases: H64 at S8192 or S16384, plain H64
+at S32768, and causal H128 at S16384 or S32768. Neighboring shapes and
+layouts retain the padded incumbent.
+
+These policies are matcher-only. The merge is compiled for wave32
 from `c2_merge.hip` using the `ROCM_PATH` SDK, with fast math and
 contraction disabled. The cap and exact/missing-row fallback are part of
 the generated bundle's qualification; the shared schema default is zero.

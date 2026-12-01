@@ -265,7 +265,7 @@ const SplitContent GFX942_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX1250_CONTENT{
-    {{{"prep", 36, 12, 12, 12}, {"dkdv", 207, 71, 68, 68}, {"dq", 206, 70, 68, 68}}},
+    {{{"prep", 36, 12, 12, 12}, {"dkdv", 209, 73, 68, 68}, {"dq", 207, 71, 68, 68}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
@@ -387,6 +387,18 @@ size_t kernelCount(const SlotDescriptorSet& slot)
     return kernels;
 }
 
+int64_t guardedSchedule(const KernelDescriptor& kernel)
+{
+    constexpr auto field = "gfx1250_long_causal_bshd";
+    if(kernel.metadata.count(field) == 0)
+    {
+        return 0; // The KMD default is not materialized on the incumbent rows.
+    }
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, field);
+    EXPECT_NE(value, nullptr) << kernel.name;
+    return value == nullptr ? 0 : *value;
+}
+
 TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAKernelMatcherPerSlot)
 {
     const auto& set = loadedSet(ENGINE_NAME);
@@ -497,7 +509,6 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         const std::string slotName = expected.slot;
         const auto& slot = slotOf(set, expected.slot);
         std::map<std::string, size_t> perDtype;
-        // One padded row per functional cell, plus the guarded exact BF16 D128 row.
         std::set<std::tuple<std::string, int64_t, int64_t, int64_t, int64_t, int64_t>>
             concreteCells;
         size_t guardedRows = 0;
@@ -558,18 +569,25 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                 {
                     SCOPED_TRACE(kernel.name);
                     EXPECT_EQ(kernel.arch, (std::vector<std::string>{"gfx1250"}));
-                    EXPECT_EQ(integer("head_dim_v"), headDim);
-                    const auto guarded
-                        = slotName == "prep" ? int64_t{0} : integer("gfx1250_long_causal_bshd");
-                    ASSERT_TRUE(guarded >= 0 && guarded <= 3 && (guarded != 2 || slotName == "dkdv"));
-                    EXPECT_EQ(integer("padded"), guarded != 0 ? 0 : 1);
+                    const auto guarded = guardedSchedule(kernel);
+                    ASSERT_TRUE(guarded >= 0 && guarded <= 5);
+                    EXPECT_EQ(integer("head_dim_v"), guarded == 5 ? 128 : headDim);
+                    EXPECT_EQ(integer("padded"), guarded == 0 || guarded == 5 ? 1 : 0);
                     EXPECT_EQ(integer("hints"), 1);
                     if(guarded != 0)
                     {
                         ++guardedRows;
                         EXPECT_EQ(dtype, "bf16");
-                        EXPECT_EQ(headDim, 128);
-                        EXPECT_EQ(integer("causal"), 1);
+                        EXPECT_EQ(headDim, guarded == 5 ? 192 : 128);
+                        if(guarded != 5)
+                        {
+                            EXPECT_EQ(integer("causal"), 1);
+                        }
+                        if(guarded >= 4)
+                        {
+                            EXPECT_EQ(slotName, guarded == 4 ? "dq" : "dkdv");
+                            EXPECT_EQ(integer("block_threads"), 128);
+                        }
                         EXPECT_FALSE(hasBias);
                         EXPECT_EQ(integer("has_dropout"), 0);
                         if(slotName == "dkdv")
@@ -604,7 +622,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     else
                     {
-                        EXPECT_EQ(floorLabel, guarded != 0 ? "tail" : headDim == 512 ? "384" : "g1");
+                        EXPECT_EQ(floorLabel, guarded != 0 && guarded != 5 ? "tail"
+                                             : headDim == 512 ? "384" : "g1");
                         const auto waves = integer("num_waves");
                         EXPECT_TRUE(waves == 4 || waves == 8 || waves == 16);
                         EXPECT_EQ(integer("block_threads"), 32 * waves);
@@ -649,7 +668,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     if(slotName == "dkdv")
                     {
-                        if(concrete && integer("gfx1250_long_causal_bshd") == 2)
+                        if(concrete && guardedSchedule(kernel) == 2)
                         {
                             EXPECT_EQ(packDispatch, "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
                             EXPECT_EQ(kernel.sources.size(), 2U);
@@ -849,7 +868,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         }
         if(concrete)
         {
-            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 3U : 2U);
+            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 5U : 3U);
         }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);
@@ -958,6 +977,9 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTail));
     const auto dq = expand(
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTail));
+    auto c2Producer = dkdv;
+    c2Producer.insert(c2Producer.end(), 2, {"global_buffer", 8});
+    const auto c2Merge = expand({{"global_buffer", 8, 4}, {"by_value", 8, 6}, {"by_value", 4, 2}});
     // `_PARAMS["dkdv_u2"]` and `_PARAMS["dq_u2"]`: the same lists with `num_head_v`, one more
     // i32, after `num_head_k`.
     const auto attentionTailU2 = std::vector<Run>{{"by_value", 4, 6},
@@ -1045,6 +1067,14 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 }
                 if(slotName == "dkdv")
                 {
+                    if(guardedSchedule(kernel) == 2)
+                    {
+                        ASSERT_EQ(kernel.sources.count("producer"), 1U) << kernel.name;
+                        ASSERT_EQ(kernel.sources.count("merge"), 1U) << kernel.name;
+                        expectSignature(kernel.name + " producer", kernel.sources.at("producer"), c2Producer);
+                        expectSignature(kernel.name + " merge", kernel.sources.at("merge"), c2Merge);
+                        continue;
+                    }
                     // A dkdv row of V heads of its own: the dK-only and dV-only launches take
                     // one list.
                     expectSignature(kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);

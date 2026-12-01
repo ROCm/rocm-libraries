@@ -85,7 +85,8 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     }
     rows = []
     for instance in instances_for(op, env.TARGET):
-        guarded = bool(instance.knobs.get("gfx1250_long_causal_bshd", 0))
+        policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
+        guarded = policy in (1, 2, 3, 4)
         lookup = replace(instance, knobs=instance.knobs | {"padded": 1}) if guarded else instance
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
@@ -93,7 +94,11 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
             if kind == "dkdv":
                 spec = replace(spec, block_q=32)
             else:
-                spec = replace(spec, block_m=64, block_n=32, num_waves=8, contraction_shards=2)
+                spec = replace(spec, block_m=64, block_n=32,
+                               num_waves=4 if policy == 4 else 8,
+                               contraction_shards=1 if policy == 4 else 2)
+        elif policy == 5:
+            spec = replace(spec, num_waves=4, block_q=32)
         rows.append((instance, spec))
     return rows
 
@@ -215,7 +220,7 @@ def verify_record(
 
 
 def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
-              tile=None, transpose_load=False, split_kv=False):
+              tile=None, transpose_load=False, split_kv=False, policy=0):
     if kind == "tailzero":
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
 
@@ -269,7 +274,8 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
     )
 
     meta = donor.Meta(
-        dtype, spec.tile, spec.cls, spec.dropout, spec.padded, spec.tile, spec.tile
+        dtype, spec.tile, spec.cls, spec.dropout, spec.padded, spec.tile,
+        128 if policy == 5 else spec.tile,
     )
     if kind == "dkdv":
         mod, resolve = fmha_bwd_dkdv_gfx11, tuning.bwd_dkdv_knobs
@@ -287,7 +293,7 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
         meta.hdim_qk,
         meta.hdim_vo,
         transpose_load=transpose_load,
-        **spec.knobs,
+        **(spec.knobs | ({"split_head_dim": False} if policy == 5 else {})),
     )
     if not knobs.legal or knobs.arch != env.TARGET:
         raise GeneratorError(f"illegal concrete tuning for {spec.key()}: {knobs}")
@@ -327,8 +333,14 @@ def _launcher(kind: str, dtype: str, spec: donor.Spec | None = None, *,
             )
         if knobs.lds_bytes > LDS_LIMIT:
             raise GeneratorError(f"{kind}: widened tile exceeds the concrete LDS limit")
-    launch = (builder(meta, knobs, runtime_axes=(), split_kv=True)
-              if split_kv else builder(meta, knobs, runtime_axes=()))
+    if policy == 4:
+        launch = builder(meta, knobs, runtime_axes=(), native_k32=True, transport="tdm")
+    elif policy == 5:
+        launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
+    elif split_kv:
+        launch = builder(meta, knobs, runtime_axes=(), split_kv=True)
+    else:
+        launch = builder(meta, knobs, runtime_axes=())
     return launch, abi._hints_of(mod, spec), knobs
 
 
@@ -363,14 +375,15 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     kind, dtype, instance, spec = task
     if kind == "c2_merge":
         return _compile_c2_merge()
-    split_kv = bool(instance and instance.knobs.get("gfx1250_long_causal_bshd") == 2)
+    policy = instance.knobs.get("gfx1250_long_causal_bshd", 0) if instance else 0
+    split_kv = policy == 2
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
         launch, hints, tuning = _launcher(
             kind, dtype, spec, tile=tile,
-            transpose_load=bool(instance and instance.knobs.get("gfx1250_long_causal_bshd", 0)),
-            split_kv=split_kv,
+            transpose_load=policy in (1, 2, 3, 4),
+            split_kv=split_kv, policy=policy,
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
         if tuning is not None:

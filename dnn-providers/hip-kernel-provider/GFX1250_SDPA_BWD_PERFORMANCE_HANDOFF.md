@@ -4,9 +4,55 @@
 
 **Current baseline: `9fc2403ee5e`.** The qualified square causal D128 rule is committed locally; the matched 518-graph default is **1.09572×** stock. **Publication is on hold.** The update below supersedes the original work orders where they overlap. Sections 1–4 retain the earlier `346fe569a2b` investigation, including historical corpus numbers and controls; do not report them as measurements of the new default. Goal: **2.24×** stock BWD geomean, not equal FWD/BWD latency. See the [32-experiment status](GFX1250_SDPA_BWD_OPTIMIZATION_STATUS.md) and [artifact recovery guide](GFX1250_SDPA_HANDOFF.md).
 
+## Multi-query BWD implementation tracker
+
+Use the frozen `paired-bringup-1796014834` receipts on `9fc2403ee5e` for backlog ranking: 518 comparable BWD, 406 multi-query at 0.890× stock, 277 multi-query losses. The fixed 518 baseline is 1.094× in that run; 1.09572× above denotes the earlier run. Keep the independently tested C2 install and every forced/private arm separate.
+
+| ID | Implementation and first witnesses | Completion gate | State |
+|---|---|---|---|
+| BWD-1 | Resolve and extract the exact AOTriton 0.15b prep/dK-dV/dQ triplet. Attest loaded bytes and launch metadata; replay the same bytes via HIP on `98fc0a1b59f6dd43`, `2eeac4681b803f35`, `84a23b37f923c185`, then `2b9eab33d4cfce94`. | Same inputs, argument ABI, workgroup geometry, dynamic LDS, output and scratch semantics. Stock API/direct stock A/B precedes comparisons with a different kernel. | D64 direct/API control passed; runtime stock load-byte and dynamic-LDS attestation and remaining witnesses are open. |
+| BWD-2 | Preserve the qualified narrow C2 producer/merge path. | Generate C2 with the production FlyDSL slots; verify exact cap and fallback. | Source-built provider and emitted C2 objects passed the installed GPU3 cap/fallback panel on both seeds. |
+| BWD-3 | Exact B1/H9 packed BF16 D128 at Q985 or Q1024 and KV62208. | Distinct shape-gated rows and unchanged MHA/padded fallback. | Source-built combined opt-in pack passed unforced selection on both seeds. |
+| BWD-4 | Short D128 GQA and BF16 D64: `b769d3d46af10daf`, `88e71b20906a607b`, `98fc0a1b59f6dd43`. Compare stock, tuned unsplit and deterministic split with actual workspace limits and fixed dQ. | Whole-BWD win after initialization/merge; no CTA-count-only selector. Verify dirty replay, empty work and exact cap fallback. | D64 and short D128 development panels measured; no family route qualified. |
+| BWD-5 | Plain packed D128 MHA: B1/H32/Hkv32, square S13376–17556. | Require the exact specialized row, stable gain against the FlyDSL incumbent, and stock parity on the tested positives. Preserve missing-row, layout, and length fallback. | Narrow source preference promoted with the opt-in payload; exact row and missing-row fallback verified on GPU3. |
+| BWD-6 | Wide D256 GQA `838f7b5b19ec94fe` and separate FP16 D128 causal GQA cohort. Select the losing stage using exact stock HSACO and device traces; ablate one tile or load schedule. | Independent saved-buffer oracle and all gradients; preserve residual compensation and FP16 range and masked-nonfinite behavior. | Two-seed stage swaps measured; D256 targets dK/dV, FP16 not qualified. |
+| REL-1 | Fix descriptor schema/census, clean payload availability and standalone RDNA decode validator; close masked-overflow and residual/cancellation correctness defects independently of performance. | Clean source/package validation on every affected catalog, then pinned and unforced device coverage. No publication on a populated-prefix-only pass. | RDNA decode fix passes the standalone validator on the reconstructed gfx1250 install. Clean payload and numerical gates remain; publication held. |
+| REL-2 | Training pairs: 16-bit independent K/V heads and FP32 bias, paged FWD without BWD, other named declines. | Accepted graph/runtime pairs with independent correctness or explicit documented decline. Track separately from performance. | Outside the measured 518. |
+| PERF-1 | Freeze the rule, run two-seed holdouts, then rerun unforced installed dispatch. | Stable paired controls, stage IDs, workspace and negatives; keep corpus campaigns separate. | Combined source-built C2, rectangles and BWD-5: 518/518, 1.10816× stock. |
+| ISA-1 | Use a line index into `~/amd-instinct-cdna5-instruction-set-architecture.md`; transfer concepts only after checking gfx1250. First test direct global transpose against the existing LDS transpose; then consider async/TDM wait scheduling and WMMA operand reuse. | Prove the wave32 lane map, alignment and visibility before timing. Change one stage; preserve tails, math and output ownership. | GPU3 lane-map probe passed; stage and whole-BWD timing are open. |
+
+**Transfer directly, not by copying architecture tile constants.** Following AOTriton's [gfx950 retune](https://github.com/ROCm/aotriton/pull/267), include actual batch/head occupancy regimes and force stage candidates before changing a selector. Following the [gfx12 bring-up](https://github.com/ROCm/rocm-libraries/pull/16774), segment by the stock backend actually selected, test exact versus padded and missing-row tiers, and audit that scheduler flags reached LLVM. Use [gfx950 merged BWD](flydsl/kernels_src/kernels/attention_bwd_cdna/fmha_bwd_merged_gfx950.py) as the launch-only control; it keeps separate workgroup roles, so it does not establish arithmetic fusion. Preserve one output owner or fixed-order FP32 partial merges in deterministic paths. Never infer occupancy or dynamic throughput from a static opcode census.
+
+### Implementation evidence and decisions
+
+- **BWD-1:** `stock_release_replay.py` extracts/audits the pinned stock triplet and binds the tagged stock ABI for `98fc0a1b59f6dd43`. `bwd1-exact-stock-d64-cpu-20261130/replay-seed{2,3}.json` records API/direct-stock at 660.1/661.6 and 662.3/666.1 µs. All three outputs and Delta match bitwise, independent saved-buffer samples pass, and poisoned replay is bitwise. No API-level device-time advantage on this witness; the archived FlyDSL loss needs a different kernel or selection. Runtime stock load-byte and dynamic-LDS attestation is still open; ELF/LUT hashes and matching geometry do not substitute for it.
+- **BWD-2:** `bwd2-c2-isolated-package-final/manifest.json` freezes the already-qualified C2 install and a surgical missing-C2-row install, without changing default production selection. The separate `gfx1250-bwd-sched-1796019294/race/` CPU/GPU comparison uses a byte-identical November Q32 control. Explicit memory-clause and iterative-minreg options reduced allocated VGPRs (217→204/192) and both lost whole-BWD performance on S2048, S4096 and the excluded H64/8 S32768. Reject both scheduler variants; do not infer occupancy gains or widen H64/8. Use `hsaco-audit/audit.json` under that experiment for five selected provider archive/stock LUT witnesses.
+- **BWD-2:** `bwd2-c2-isolated-package-final/relocated-gpu3-cap-smoke/` verifies the relocated private package. Unforced S2048 reached 1.4006× / 1.3884× stock. At S3073, 25,960,960 B selected C2 and one byte less selected the 786,944 B fallback. The intrinsic-ceiling and missing-row cases also passed on both seeds. Capped arms force the split engine so `create_execution_plan_ext` actually applies the knob; unforced arms separately check default selection. Normal source generation remains open.
+- The normal FlyDSL generator now emits C2, the scoped unsplit fallback and dQ. `bwd2-c2-generated/relocated-gpu3-cap-smoke/` verifies the source-built provider: S2048 at 1.2791× / 1.2743× stock; unforced S3073 at 1.1060× / 1.1035×. Exact-cap, one-byte-short, intrinsic-ceiling and missing-row controls passed. These timings do not inherit the private package's higher speedups.
+- `bwd2-c2-product-518/summary.json`: all 518 gradient comparisons passed, 1.10816× stock (216 faster, 40 within 5%, 262 slower). This is the combined source-built install, not the earlier private C2 package.
+- **BWD-3:** `bwd3-rect-source-{985,1024}/gpu3-seed-{2,3}.json` records the matched-grid GPU3 tests. The forced provider reached 1.173× / 1.173× stock at Q985 and 1.126× / 1.124× at Q1024, close to the direct source anchor. All correctness checks passed. Padded zero-tail checks and default routing qualification remain separate.
+- The padded control `dcddb53edb7e5c32` passed on both seeds in both private installs (`bwd3-rect-source-985/padded-negative-gpu3/`): unchanged FlyDSL stage IDs and 524,288 B workspace, exact dQ/dK/dV zero tails, and bitwise dirty replay. Both rectangular packages replace the existing `e1b55464-382b-5137-a2f9-a999dd1e1d90` row with different gradient objects. Production integration needs distinct variant identities and exact shape-aware matching, leaving that MHA row intact; the padded control is no longer pending.
+- The combined source-built bundle (`bwd3-rect-product-generated/gpu3-product/`) selects distinct q985/q1024 UUIDs, with byte-identical prep/dK-dV/dQ relative to their qualified private objects. Unforced Q985 reached 1.1752× / 1.1763× stock; Q1024 reached 1.1279× / 1.1265×. Removing only the rectangles restored FlyDSL. Both seeds retained the padded fallback and BWD-5 MHA row.
+- `bwd3-rect-product-518/summary.json`: 518/518 comparable, 1.10029× stock on the source-built rectangle + BWD-5 install (without source-built C2).
+- **BWD-4:** `bwd46-d64-original-actual-cap-cp312/` directly exercises both original plain D64 shapes at actual C2 cap and one byte below, not a shared maximum arena. Below cap C2 is absent and C1 remains available. At the exact cap C2 recovers time over unsplit but still loses to stock (0.854–0.865× and 0.953–0.970×). Do not promote this route. The short-D128 GQA panel is separately pinned in `bwd46-fresh-cohort-plan/plan.json`.
+- **BWD-4 stage swaps:** `bwd4-short-d128-stage-swap/stage-swap-race/` completed four dense/padded fixtures on both seeds, with fixed prep and bracketed controls. dK/dV-only recovered 1.78–1.88× versus the incumbent, dQ-only 1.21–1.22×, and both 1.83–1.91×. Even both stages were only 0.783–0.832× stock. Use dK/dV as the main optimization target; these forced development arms do not establish an installed route. `7e49cd1f58ca6640` remains outside the panel.
+- In `bwd-d64-q64-attribution/race/`, keep prep/dQ fixed and replace only dK/dV. Stock-inspired Q64 lost to Q32 on both original D64 graphs and both seeds (0.478–0.480× vs 0.511–0.519× stock at S512; 0.781–0.782× vs 0.823–0.837× at S2048). Do not lift the stock Q tile verbatim.
+- **BWD-5:** `bwd5-mha-source-root/qualification.json` verifies four packed positives and four negatives on two seeds with the source-built private default. The exact row is 1.030–1.036× stock and 1.823–2.053× incumbent. Missing and mismatched rows, stride near-misses, and out-of-interval lengths preserve FlyDSL split. The BWD-5 routing decision uses stock parity and incumbent recovery, not the >1.05× stock gate for new kernel families.
+- The rebuilt provider selected hosted BWD for both originals unforced: `6457193c622bbcbd` 27.98 ms / 1.037× stock and `69b94278823609a9` 50.22 ms / 1.034× stock. The earlier FlyDSL run measured 56.17 and 94.76 ms respectively; use the bracketed private result for the routing speedup claim. Resumed `bwd5-promoted-518/summary.json` has 518/518 comparable results with all gradient checks passing: 1.09873× stock versus 1.09229× on the same graph IDs from the earlier baseline. These are separate campaigns, not a paired attribution of the corpus delta to BWD-5. This install does not include the private C2 route.
+- `bwd5-promoted-exact/` confirms the freshly built provider selected UUID `e1b55464-382b-5137-a2f9-a999dd1e1d90` unforced on `6457193c622bbcbd`: 27.76 ms, 1.042× stock. Removing only that row restored FlyDSL split at 56.30 ms. Both runs passed all gradient comparisons and bitwise dirty replay.
+- **BWD-6:** `bwd46-fresh-cohort-plan/stage-swap-race/` completed both seeds with stable bracket controls. D256 dK/dV-only recovered 1.57–1.60× incumbent but reached 0.785–0.800× stock; dQ-only gained just ~1%. FP16 D128 with both swaps reached 1.085× and 0.903× stock on seeds 2/3; neither individual swap won on both seeds. Do not promote either family from these two witnesses.
+- **Residual HSACO attribution:** `bwd-residual-stage-attribution-gpu3/object-attribution.json` binds selected provider KPACK objects by hash and stock release LUT objects by archive key; profiler rows verify observed names and workgroup geometry, not runtime stock load bytes. For the best tested paired swaps, FlyDSL minus stock dK/dV device time is +151.9 µs on D64, +132.5 µs on short D128, and +4.23 ms on D256. The corresponding grad/prepare stage sums are +160.8 µs, +125.9 µs and +5.09 ms: the gap is on-device for these witnesses. D256 stock uses 1,024 workgroups of 128 versus 256 of 512 in FlyDSL, and short D128 uses 64 of 128 versus 32 of 256. Test KV ownership and group fill first, not a global scheduler flag. D64 workgroup geometry already matches: isolate Q-loop/operand residency. FP16 seed 2 has faster dK/dV (−14.56 µs), slower dQ (+6.01 µs), and a 3.81-µs tail launch; do not generalize from one seed.
+- **REL-1:** the narrow FlyDSL `--refresh-default-contracts` path migrated five KDPs per restored legacy arch in an isolated BWD tree; subsequent `--check` passed on gfx11-generic, gfx950, gfx942 and gfx90a. Decoder KMD agreement and ELF checks pass with 20 dense-only and 27 mixed rows from retained payloads. These checks do not update distributed DVC pointers.
+- **REL-1 validator:** the retained gfx1250 install failed standalone validation on the RDNA decode L1 `tflops` UHD, an uncalibrated declaration with no registered scorer. The generator and shipped UED now omit the placeholder without changing the L2 ranker, installed-model rebinding or scorer validation. With only those descriptors changed in a private copy, the same validator exits 0 (10 engines, 9 model checks, no errors). The focused FlyDSL/model-binding suite passed 73 tests; the full L1 training test was skipped because LightGBM was unavailable. Revalidate a fresh multi-arch package and device dispatch before release.
+- The source-built gfx1250 provider catalog and all three installed MHA row variants (present, absent, metadata non-match) also passed standalone descriptor validation. This does not clear the unrelated numerical release gates.
+- Decode-only regeneration and `--check` passed for `gfx11-generic`, `gfx12-generic` and `gfx1250` using restored source inputs. All 234 HSACOs and the three KDPs remained byte-identical, and the regenerated shared JSON matches the checkout. This does not validate a whole multi-arch provider install.
+- **ISA-1:** bounded reads covered global transpose (lines 5924–5951), its LDS counterpart (6627–6636), and wait instruction entries (11414–11419). An offline `gfx1250` HIP compile and disassembly emitted `global_load_tr16_b128` and its load wait in an ELF with wave32 metadata. First compare a full-wave, aligned interior tile against the existing LDS fragment layout, keeping masked/tail tiles on the incumbent. If bitwise lane mapping passes, try one dK/dV operand on `2eeac4681b803f35` with prep/dQ fixed; check changes in global traffic as well as LDS, since bypassing LDS can lose cross-wave reuse. For async/TDM, use the existing gfx1250 FWD transport as the control and preserve data-readiness barriers. Treat WMMA operand reuse as unverified for this BF16 form and toolchain.
+- On the S2048 witness, the pinned provider and stock-LUT dK/dV objects contain 16 and 28 static LDS transpose instructions respectively and no global transpose instruction. This establishes that the proposed transport is distinct from both controls, not how often a loop executes or where wall time goes.
+- The GPU3 wave32 lane probe (`isa1-transpose-lanes.hip`) matched the LDS fragment on all 32 lanes and loaded 256 distinct expected 16-bit elements at D128 pitch. This establishes bitwise transport parity for the aligned interior tile only; no backward instruction substitution or timing was measured.
+
 ## Square residuals: preserve forced Q32 relay; reject no-relay
 
-The clean Q32 C2 install already measured **1.10571× stock on 518/518 graphs**, versus 1.09572× on the previous installed baseline. The four selected originals saved 9.040 ms per replay. See `gpu3-q32-c2-clean-install-source/{corpus-reconciliation.json,smoke/,positive-smoke/,negative-smoke/}` under the results root. Do not widen that rule or rerun its tuning. Publication is still blocked on the standalone descriptor validator.
+The clean Q32 C2 install already measured **1.10571× stock on 518/518 graphs**, versus 1.09572× on the previous installed baseline. The four selected originals saved 9.040 ms per replay. See `gpu3-q32-c2-clean-install-source/{corpus-reconciliation.json,smoke/,positive-smoke/,negative-smoke/}` under the results root. Do not widen that rule or rerun its tuning. This is the historical private install, not a new source-generated product run.
 
 1. Use `gpu3-square-residual-ranking.json`: ranks by `log(T_provider/T_stock)` and `T_provider−T_stock`, both from the clean GPU3 rerun. The 24 squares account for 12.021 recoverable log units and 213.01 ms per replay if all reached stock parity; neither metric predicts a candidate's gain. Bucket by the complete set of rejected gates, since they overlap. Keep the 19 rectangular IDs separate.
 2. Preserve the forced unsplit Q32/BK64 relay control from `gpu3-q32-norelay-square/race/run.json`: `default_a` and `default_b` bind the exact private prefix and prep/dK-dV/dQ stage IDs. The November-built dK/dV and regenerated dQ are not interchangeable with the same nominal geometry from another build. Keep these artifacts and the forced selection recipe; do not select them by default.
@@ -23,7 +69,7 @@ The clean Q32 C2 install already measured **1.10571× stock on 518/518 graphs**,
 2. Enforce the intrinsic 34,603,008 B ceiling independently of the caller limit. Compute `8192*S + 2*align256(4*Hq*S)` from the same layout used to prepare and enqueue. Check odd H32/S3073 at 25,960,960 B and at 25,960,959 B; the latter must retain unsplit Q32 at 786,944 B. Check H40/S4096 with a caller cap of at least 34,865,152 B: its required 33.25 MiB exceeds the intrinsic ceiling, so it must retain the incumbent without allocating partials. Record stage IDs, reported workspace, and allocation evidence; keep gradient and dirty-replay checks.
 3. Rerun the exact matched 518 graphs through clean default dispatch on reserved GPU3. Compare per-graph changes and report missing or invalid receipts explicitly. The four selected originals project **1.09572× → about 1.1042×** and **about 9.05 ms saved per corpus replay**, assuming every other graph is unchanged. Keep this projection, the six private holdouts, and the measured installed result separate. Only the clean default rerun can replace the headline.
 
-Keep the 43 below-stock originals outside this rule (**24 square, 19 rectangular**) as a separate assignment. Publication remains blocked on the standalone descriptor validator failure.
+Keep the 43 below-stock originals outside this rule (**24 square, 19 rectangular**) as a separate assignment. Publication remains on hold pending fresh package and device qualification.
 
 ## Frozen D128 family rule: do not promote
 
@@ -68,10 +114,121 @@ All four runs passed stock gradient comparison, the saved-buffer oracle and bitw
 | Secondary decision | Evidence and disposition |
 |---|---|
 | **D64 GQA — no CTA threshold** | At 8/16/32/64/96 MiB, 6/11/16/16/16 of 20 shapes had a two-seed >1.05× arm when filtered from a shared arena. This is not actual-cap qualification for every shape. Actual-cap trials: B2/S1024, 8 MiB cap, two-way 4.25 MiB and 0.815–0.822×; B8/S1536, 32 MiB cap, two-way 25.5 MiB and 1.069–1.073× at 384 initial CTAs. Smaller-grid losses rule out a monotonic cutoff. Retain fallback; require actual allocation and dirty replay for any proposed cap-aware rule. `gpu3-nov29-d64-crossover-race-v3/`, `gpu3-nov29-d64-actual-cap-{8,32}/`. |
-| **Packed plain MHA — policy decision, not another tuning run** | The private unforced default selected the specialized long row on packed positives (1.030–1.039× stock, 1.83–2.05× incumbent). Stride, length, missing-row and nonmatching-row negatives retained split; no generic hosted fallback in 80 runs. Technically qualified for parity-plus-incumbent recovery, not for a >1.05× stock policy. No production change. `gpu3-nov29-mha-actual-default/qualification.json`. |
-| **Release owner — diagnose standalone validation independently** | Fresh-install binding covers 82 catalog files and 1,232 referenced archive entries; tuned and fallback BWD smoke passed. The standalone validator still exits 1 on the existing RDNA decode `predict_engine` L1 estimate. Use a minimal bundle and the validator diagnostic to distinguish descriptor error, unsupported validator behavior, and configuration/dependency mismatch. Identical descriptor and validator bytes establish that those files did not change, not that the estimate is valid. Keep publication blocked until resolved. Evidence: `gpu3-nov29-release-binding/release-check.json`. |
+| **Packed plain MHA — promote the qualified route** | The source preference adds only B1/H32/Hkv32 packed unmasked BF16 D128 squares at S13376–17556 with the matching installed long row. All existing workspace, layout, and kernel checks stay in force. This is not an engine-wide preference or a publication decision. |
+| **Release owner — validate the fresh package** | `gpu3-nov29-release-binding/release-check.json` is the historical failing receipt. The RDNA decode placeholder fix passes standalone validation in a reconstructed gfx1250 install; validate the actual release build, regenerate clean payloads, and rerun device numerical gates before publication. |
 
 **Do not add projections together:** the earlier four-graph counterfactual (`gpu3-nov29-ordered-projections.json`, 1.10262×) overlaps the new family accounting. Keep measured default, per-graph best observed, parity-only recovery, and frozen-rule performance separate.
+
+## Native K32 backward experiments
+
+These are GPU3 development results on seeds 2 and 3. The transport and
+mixed-width gains below are whole-BWD speedups over the faster bracketed
+incumbent, with prep and the complementary gradient stage unchanged.
+
+| Experiment | Result | Dispatch decision |
+|---|---|---|
+| D128 causal dQ, synchronous K32 | 1.059–1.072× on the two training graphs; same-source K16 reached 1.036–1.045×. | Keep as an ablation, not a separate route. |
+| D128 causal dQ, four-wave K32 | Synchronous 1.180–1.195×, async 1.214–1.255×, TDM 1.252–1.291×. TDM uses 34,816 B LDS; it avoids the eight-wave cross-shard exchange. | Generate TDM for the narrow 32K policy, with synchronous masked and misaligned staging. |
+| Mixed D192 Q/K and D128 V/O dK/dV | The width change alone was 0.996–1.005×; native K32 on the same geometry was 1.423–1.472×. | Generate only the measured packed batch-two MHA cases. |
+| Deterministic query splitting | At S2048, C2/C3/C4 were 1.275–1.277× / 1.492–1.496× / 1.788–1.789× stock at 16.5/24.5/32.5 MiB. C3 won at S2560 (1.830–1.853×); C3 and C4 exceeded the 33 MiB cap at S3329 and fell back. | Keep C3/C4 experimental until capped fallback between split counts and fresh holdouts are verified. |
+| D64 tile-local score/gradient sharing | 2.1–3.4× vs installed split in four short square MHA cases, but only about 0.96–1.06× vs a matched two-role kernel with the same launch and merge policy. Partial workspace reached 24 MiB at S256/H8. | No shared-intermediate default; the launch/reduction redesign has more evidence than arithmetic reuse. |
+
+See `bwd-native-k32-{sync,pipeline-serial,pipeline-w4,v128,combined}/`,
+`bwd-native-gradient-splits/`, and
+`bwd-native-shared-tiles-single-merge-fixed/` under the results root.
+The three native rows reproduced byte-for-byte in the complete 452-row
+November-clang regeneration. The external-MLIR path failed before reaching
+any changed row (LLVM `load` alignment attribute syntax). The pinned FlyDSL
+wheel's bundled path regenerated all 452 rows, but all three native code
+objects differ from the timed November objects. Do not transfer the timings
+to the bundled package without a device comparison.
+
+The canonical installed GPU3 panel
+(`bwd-native-k32-source-qualified/dispatch/summary.json`) selected the
+expected stages on 14/14 graphs: ten native rows and four unchanged
+controls, with unchanged workspace and matching gradients. The three D128
+dQ selections reached 1.334–1.365× stock; the seven mixed-width dK/dV
+selections reached 5.254–7.109× stock on these specific fixtures.
+The earlier overlay selected incumbents because it copied `bias_f32=-1`
+from the manifest rather than the canonical KDP's `0`. It remains a
+control, not a measurement of K32.
+
+The unforced installed seed-4 sweep
+(`bwd-native-k32-source-qualified/final-518/summary.json`) matched all
+518 frozen graph hashes and passed all gradient comparisons. Geomean
+rose from 1.51563× to 1.52568× stock. There were 471 graphs more than 5%
+faster, 47 within 5%, and none more than 5% slower. The strict `>=1×`
+gate was 513/518: the five misses (0.979–0.997×) all selected their
+incumbent stage IDs. Three previous strict misses were recovered by the
+earlier focused retune; the padded BF16 D111 graph `cc43967c303ac55e`
+still measured 0.988× on seed 4. Do not claim strict corpus parity.
+
+The bundled-compiler comparison on three held-out graphs and two seeds
+passed dispatch, workspace, gradients, and bitwise dirty replay. Its
+D128 dQ was within 0.4% of November-clang; the mixed-width dK/dV made
+whole backward 26–29% slower than November-clang, but still 4.63–5.05×
+stock. See `bwd-native-k32-source-bundled/compiler-race/`. The 518 result
+above is from the November-object package, not the bundled package.
+
+With 31 samples on seeds 4–6, two of the five misses cleared parity on
+every retest. The others had minimum ratios of 0.9532× (padded causal
+D128 decode `9a35236c860b6b11`), 0.9963× (padded causal D59
+`82761cac6cac9fe3`), and 0.9989× (padded plain D111 `cc43967c303ac55e`).
+For the D128 decode case, a one-launch, zero-workspace private prototype
+at 16 keys per CTA reached 2.08–2.14× stock and passed the independent
+oracle, dirty-output replay, and exact zero-tail checks; a 32-key variant
+also passed the empty-length probe. This does not replace the installed
+split route. For D111, the seed-4 trace put the provider dQ at 738 µs vs
+560 µs stock, offset by dK/dV at 410 µs vs 569 µs stock. The subsequent
+same-prep, same-dK/dV dQ swaps did not improve the complete backward
+call. See `bwd-residual-one-visible/`,
+`bwd-native-k32-source-qualified/d111-stage-attribution-fixed/`, and
+`bwd-residual-d111-stage-swap/`.
+
+## Hardware-specific backward performance checklist
+
+Use installed whole-backward timings to rank work, not just the worst
+stock ratio. The prior sweep attributed roughly 1.78 seconds saved per
+corpus replay to the long-square cohort; the remaining decode and odd-width
+misses matter for strict parity but have much less aggregate leverage.
+
+- [ ] **P0 — Integrate padded causal D128 decode.** Start with the measured
+  packed B4/H9 MHA, Sq1/Sk147, BF16 D128, top-left contract. Use supplied O,
+  natural-log Stats, and both device lengths; one launch, no scratch, exact
+  zero stores for all inactive outputs. Verify the default engine, zero-cap
+  execution, and rejection of rectangular mask changes, altered strides,
+  ragged inputs, and unmatched shapes. Race against both incumbent and stock.
+- [ ] **P1 — Recover the compiler gap on mixed-width dK/dV.** Compare the
+  exact bundled/November code objects with prep/dQ fixed. First measure
+  register allocation, spills, static and issued WMMA/LDS instructions,
+  and exposed waits where profiling supports them. Isolate one lowering or
+  scheduling change at a time; require the faster reproducible bundled
+  object to retain its gain on plain and causal held-out graphs.
+- [ ] **P1 — Make C2/C3/C4 selection honor both caps and latency crossover.**
+  Keep the 33 MiB intrinsic ceiling and charge all partials/reduction.
+  Verify exact-byte and one-byte-below transitions, odd lengths, at least
+  two held-out head groups, and stable fallback to the best qualified
+  smaller split or unsplit. Do not pick the largest fitting count blindly.
+- [ ] **P1 — Broaden four-wave dQ/TDM by contract, not by head width alone.**
+  Start with aligned interior transfers, leave masked tiles synchronous,
+  and hold dK/dV fixed. Compare full tiles, odd tails, rectangles, and
+  head-group/layout neighbors. Prove the load/wait schedule and residency
+  before adding another staging slot.
+- [ ] **P2 — Fix padded D111 dQ and reclassify D59.** D111's installed
+  dQ trailed stock by 178 µs in the seed-4 trace, while dK/dV was faster.
+  Existing dQ tile swaps failed; test active-length-aware ownership or an
+  isolated load/fragment change, with unchanged fast dK/dV and exact
+  zero-tail output. Repeat D59 with bracketed controls before tuning a
+  sub-percent miss. Do not exchange precision for a parity pass.
+- [ ] **P2 — Separate short-MHA launch savings from score reuse.** Test
+  a no-partials path when one tile owns all gradients, then a unified
+  launch with separate roles. Add score sharing only if a matched control
+  shows net gain after LDS exchange and all partial write/read/merge costs.
+- [ ] **Release gate — Test the exact installed compiler payload.** Pin
+  objects, graph hashes, dispatch, device and caps. Use two-seed held-outs,
+  saved-buffer math, dirty replay and near-miss fallbacks before the same
+  518-graph unforced run. Report strict `<1×` misses and total milliseconds
+  saved separately from the 5% timing band.
 
 ## 1. Where the gap actually is
 
