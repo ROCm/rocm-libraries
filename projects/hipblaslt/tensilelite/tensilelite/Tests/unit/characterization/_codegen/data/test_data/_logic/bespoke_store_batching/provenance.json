@@ -1,18 +1,27 @@
 {
-  "base": "c4a209253210049628ffa99085da4e8f44a1e67b",
   "recipes": {
     "bf16_mt192x160.yaml": {
-      "source": "one-solution general logic of a traced gfx950 call (stock recipe with the call's exact sizes)",
+      "source": "one Stream-K solution (SolutionIndex 99, MT192x160x64) of the stock gfx950 Logic/asm_full library logic for Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs, unchanged",
       "sha256": "9b89caa7ad1d03ff2e895c585ba946bde0aa6e894433a7083f8c26cd52b08e5d",
       "bespoke_source": "bespoke logic generated for the same call (geko --specialize --keep-beta)",
       "bespoke_sha256": "bfe66c3e09148976923481b08a7019c05f53363a6b72997ec61313f44be6a279",
       "solutions": 1
     },
     "bf16_mt256x128.yaml": {
-      "source": "one-solution general logic of a traced gfx950 call (stock recipe with the call's exact sizes)",
+      "source": "one Stream-K solution (SolutionIndex 84, MT256x128x64) of the stock gfx950 Logic/asm_full library logic for Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs, unchanged",
       "sha256": "ce1847db6768c821054833333b60485a1a50516c3e8b823b94716194dd0aeb2b",
       "bespoke_source": "bespoke logic generated for the same call (geko --specialize --keep-beta)",
       "bespoke_sha256": "703f064d7d495ac5b889ed283da8395a319078e507d98c0f1424cfdf131a74df",
+      "solutions": 1
+    },
+    "bf16_streamk_dtl.yaml": {
+      "source": "one bf16 CMS Stream-K DirectToLds solution (MT256x256x64) of the stock gfx950 Logic/asm_full library logic, as an Equality entry for one GEMM size",
+      "sha256": "2f964ed14a9546a0bd3c23899883290b07286dafe5ac4fceea61384c77f714e2",
+      "solutions": 1
+    },
+    "f32_streamk_fixup.yaml": {
+      "source": "one Stream-K solution (SolutionIndex 108, MT160x128x32, fixup path) of the stock gfx950 Logic/asm_full library logic for Cijk_Alik_Bljk_SB_BiasS_HAS_SAV_UserArgs, unchanged",
+      "sha256": "1504cd0725ba272019a1c177a93ad400af05c099637331ca67f0649668d92e44",
       "solutions": 1
     }
   }
