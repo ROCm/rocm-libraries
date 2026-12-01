@@ -129,7 +129,7 @@ rocThrust performance testing is getting reworked to use `Primbench` instead of 
 * A flaky test is not an accepted final state. rocThrust does not currently maintain a tagged flaky list — establishing one is a gap.
 
 ## Coverage
-* **Tooling:** `CODE_COVERAGE=ON` (clang only) compiles with `-O0 -fprofile-instr-generate -fcoverage-mapping`. Codecov configuration lives at the `rocm-libraries` monorepo level (`codecov.yml`), not per-component. No `gcovr`/`lcov` report target is wired into rocThrust today.
+* **Tooling:** `ROCTHRUST_ENABLE_COVERAGE=ON` (clang only) compiles with `-O0 -fprofile-instr-generate -fcoverage-mapping`. Codecov configuration lives at the `rocm-libraries` monorepo level (`codecov.yml`), not per-component. No `gcovr`/`lcov` report target is wired into rocThrust today.
 * **Target:** long-term > 95% (phased, aspirational);
 * **Scope / limitations:** instrumentation is host-side and clang-only; device-code coverage is not measured. Windows coverage is not tracked separately.
 
@@ -164,6 +164,7 @@ GPU targets come from the top-level `CMakeLists.txt` default target list (`GPU_T
 | gfx908 / gfx906 | Full | Nightly / Release | |
 | gfx103x / gfx11xx (incl. gfx1151) | Full | PR / Nightly | |
 | gfx120x / gfx1250 | Partial | Nightly | Newer targets in default list |
+| gfx1251 | Build default only | None | In the default target list; no CI target builds or runs it |
 
 **Explicitly not guaranteed:** multi-GPU validation is opportunistic (depends on host GPU count via CTest resource allocation) and not a formal gate; non-listed gfx targets are not validated; Windows coverage is thinner than Linux (no upstream suite).
 

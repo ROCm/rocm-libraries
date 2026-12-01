@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import LibraryIO
-from .Common.SolutionIdGen import encode_solution_uid, regenerate_solution_uid
+from .SolutionIdGen import encode_solution_uid, regenerate_solution_uid
 
 
 def find_solution_by_index(
@@ -75,10 +75,9 @@ def regenerate_uid_for_solution(
 
     solution = find_solution_by_index(data, solution_index)
     new_uid = regenerate_solution_uid(solution)
-    LibraryIO.reorderSolutionsParams(data)
 
     if inplace:
-        LibraryIO.writeYAML(str(yaml_path), data)
+        LibraryIO.writeLogicYAML(str(yaml_path), data)
 
     return new_uid
 

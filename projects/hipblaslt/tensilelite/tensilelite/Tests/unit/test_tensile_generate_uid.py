@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from tensilelite import LibraryIO
-from tensilelite.Common.SolutionIdGen import (
+from tensilelite.SolutionIdGen import (
     RANDOM_MASK,
     RANDOM_SHIFT,
     decode_solution_id,
@@ -122,6 +122,101 @@ def test_regenerate_uid_for_solution_replaces_uid(tmp_path: Path) -> None:
     updated = LibraryIO.readYAML(str(yaml_path))
     assert updated["Solutions"][0]["SolutionUID"] == "0u1c"
     assert updated["Solutions"][1]["SolutionUID"] == encode_solution_uid(new_uid)
+
+
+def test_regenerate_uid_for_solution_inplace_writes_library_logic_layout(tmp_path: Path) -> None:
+    """``--inplace`` writes the file in the LibraryLogic layout.
+
+    The input root keys and solution are deliberately out of order. After
+    rewrite, root keys follow ``LOGIC_ROOT_KEY_ORDER``; ``SolutionIndex``,
+    ``SolutionUID``, ``KernelNameMin``, and ``SolutionNameMin`` lead the
+    solution, and its other keys are sorted. The file has no document markers.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the file is not in the LibraryLogic layout.
+    """
+    yaml_path = tmp_path / "logic.yaml"
+    data = {
+        "ProblemType": {"OperationType": "GEMM"},
+        "ScheduleName": "test",
+        "MinimumRequiredVersion": "0.0.0",
+        "Solutions": [
+            {
+                "NumThreads": 256,
+                "SolutionNameMin": "sol0",
+                "MacroTile0": 32,
+                "KernelNameMin": "kern0",
+                "SolutionUID": "0u1c",
+                "SolutionIndex": 0,
+            }
+        ],
+    }
+    LibraryIO.writeYAML(str(yaml_path), data, sort_keys=False)
+
+    new_uid = regenerate_uid_for_solution(yaml_path, 0, inplace=True)
+
+    assert yaml_path.read_text().startswith("MinimumRequiredVersion:")
+    updated = LibraryIO.readYAML(str(yaml_path))
+    assert list(updated) == ["MinimumRequiredVersion", "ScheduleName", "ProblemType", "Solutions"]
+    solution = updated["Solutions"][0]
+    assert list(solution) == [
+        "SolutionIndex",
+        "SolutionUID",
+        "KernelNameMin",
+        "SolutionNameMin",
+        "MacroTile0",
+        "NumThreads",
+    ]
+    assert solution["SolutionUID"] == encode_solution_uid(new_uid)
+
+
+def test_regenerate_uid_for_solution_inplace_changes_only_the_uid_line(
+    tmp_path: Path,
+) -> None:
+    """``--inplace`` on a file already in the LibraryLogic layout changes one line.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If document markers are added or another line changes.
+    """
+    yaml_path = tmp_path / "logic.yaml"
+    data = {
+        "MinimumRequiredVersion": "0.0.0",
+        "ProblemType": {"OperationType": "GEMM"},
+        "Solutions": [
+            {
+                "SolutionIndex": index,
+                "SolutionUID": uid,
+                "KernelNameMin": f"kern{index}",
+                "SolutionNameMin": f"sol{index}",
+                "InternalSupportParams": {"SupportUserGSU": True},
+                "NumThreads": 256,
+            }
+            for index, uid in enumerate(["0u1c", "0u3E"])
+        ],
+    }
+    LibraryIO.writeLogicYAML(str(yaml_path), data)
+    before = yaml_path.read_text(encoding="utf-8").splitlines()
+
+    new_uid = regenerate_uid_for_solution(yaml_path, 1, inplace=True)
+
+    after = yaml_path.read_text(encoding="utf-8").splitlines()
+    assert "---" not in after
+    assert "..." not in after
+    assert len(after) == len(before)
+    changed = [(old, new) for old, new in zip(before, after) if old != new]
+    assert changed == [("  SolutionUID: 0u3E", f"  SolutionUID: {encode_solution_uid(new_uid)}")]
 
 
 def test_regenerate_uid_for_solution_without_inplace_does_not_write(
