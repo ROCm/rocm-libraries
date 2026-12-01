@@ -20,6 +20,9 @@
   "predict_engine": {
     "gfx1100": [
       "eaf6ff4c-d2cb-4b29-80c2-d612e7b3580b"
+    ],
+    "gfx1201": [
+      "b86745fd-82e6-4d71-bbde-375bd0b0e511"
     ]
   }
 }
