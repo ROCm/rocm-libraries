@@ -716,6 +716,32 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "gfx950, so its census is not registered.")
     endif()
 
+    # Census for the rocKE-kind engine, hipkernel:RockeLayernormFwdInference.
+    hkp_rocke_layernorm_fwd_inference_available(_hkp_rocke_layernorm_fwd_inference)
+    if(_hkp_rocke_layernorm_fwd_inference)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES gfx950
+            SUITES TestRockeLayernormFwdInferencePacks
+            EXPECTED_CASES
+                LoadsExactlyOnePack
+                LoadsExactlyTheAuthoredKernels
+                LoadsExactly120Kernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheKpackRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                RanksThroughItsRegisteredScoreSymbol
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:RockeLayernormFwdInference "
+            "for gfx950, so its census is not registered.")
+    endif()
+
     # Census for hipkernel:Gfx950ConvFwdAotSeed, the test-only seed catalog the
     # integration root carries. It reads that root's own shard, which this binary
     # otherwise never loads, so it also needs that pack built.
