@@ -200,8 +200,8 @@ What changes when a call is forwarded
   ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
   other than 1, ``alpha2`` other than 0, and any activation other than ReLU.
 
-  A grouped convolution on tensors that aren't tightly packed also fails. The call reaches hipDNN,
-  and the MIOpen provider declines it.
+  A plain grouped convolution (forward, backward data or backward weights) on tensors that aren't
+  tightly packed also fails. The call reaches hipDNN, and the MIOpen provider declines it.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
 * **Workspace.** If the workspace you pass is too small for hipDNN, MIOpen allocates its own with
   ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator

@@ -89,7 +89,7 @@ size_t TypeSize(miopenDataType_t type)
 // miopenGetTensorDescriptor fills caller-provided int arrays, so the size query
 // has to come first. A dim or stride above INT_MAX comes back cut down, and the call is declined
 // when the cut value changes the tensor's size. This is a current limit: lifting it needs a
-// public 64-bit getter and solvers behind the providers that handle such sizes.
+// public 64-bit getter and solvers behind hipDNN that handle such sizes.
 miopenStatus_t ReadTensor(miopenTensorDescriptor_t desc, TensorInfo& out)
 {
     int size = 0;
