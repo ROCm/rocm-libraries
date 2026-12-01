@@ -117,7 +117,7 @@ protected:
 
     static GraphDescriptor createAndFinalizeGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
     {
-        auto bundle = test_utilities::createDefaultConvOp(computeType);
+        const auto bundle = test_utilities::createDefaultConvOp(computeType);
         return createAndFinalizeGraph(bundle.convOp.get());
     }
 
@@ -274,7 +274,7 @@ TEST_F(TestGraphLogger, FinalizeSucceedsWithoutLoggingNonFinitePointwiseValue)
     hipdnn_data_sdk::utilities::setEnv("HIPDNN_LOG_GRAPH_DIR", _tempDirStr.c_str());
     hipdnn_backend::logging::loggerShutdown();
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const test_utilities::ScopedBackendWarningCapture capture;
 

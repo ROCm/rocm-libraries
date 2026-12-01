@@ -582,11 +582,11 @@ TEST(IntegrationGraphSerialization, PreservesCountedMetadataInBinaryAndJson)
         .set_io_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
-    auto input = Graph::tensor(TensorAttributes()
-                                   .set_name(tensorName)
-                                   .set_dim({4, 8})
-                                   .set_stride({8, 1})
-                                   .set_data_type(DataType::FLOAT));
+    const auto input = Graph::tensor(TensorAttributes()
+                                         .set_name(tensorName)
+                                         .set_dim({4, 8})
+                                         .set_stride({8, 1})
+                                         .set_data_type(DataType::FLOAT));
     CustomOpAttributes attributes;
     attributes.set_name(nodeName).set_custom_op_id(customOpId);
     auto outputs = graph.custom_op({input}, 1, attributes);
@@ -641,12 +641,14 @@ TEST(IntegrationGraphSerialization, PreservesRmsNormBackwardDbiasInBinaryAndJson
                                      .set_stride(toVec(strides))
                                      .set_data_type(DataType::FLOAT));
         };
-        auto dy = makeInput(K_RMSNORMBACKWARD_TENSOR_DY_DIMS, K_RMSNORMBACKWARD_TENSOR_DY_STRIDES);
-        auto x = makeInput(K_RMSNORMBACKWARD_TENSOR_X_DIMS, K_RMSNORMBACKWARD_TENSOR_X_STRIDES);
-        auto scale = makeInput(K_RMSNORMBACKWARD_TENSOR_SCALE_DIMS,
-                               K_RMSNORMBACKWARD_TENSOR_SCALE_STRIDES);
-        auto invRms = makeInput(K_RMSNORMBACKWARD_TENSOR_INV_RMS_DIMS,
-                                K_RMSNORMBACKWARD_TENSOR_INV_RMS_STRIDES);
+        const auto dy
+            = makeInput(K_RMSNORMBACKWARD_TENSOR_DY_DIMS, K_RMSNORMBACKWARD_TENSOR_DY_STRIDES);
+        const auto x
+            = makeInput(K_RMSNORMBACKWARD_TENSOR_X_DIMS, K_RMSNORMBACKWARD_TENSOR_X_STRIDES);
+        const auto scale = makeInput(K_RMSNORMBACKWARD_TENSOR_SCALE_DIMS,
+                                     K_RMSNORMBACKWARD_TENSOR_SCALE_STRIDES);
+        const auto invRms = makeInput(K_RMSNORMBACKWARD_TENSOR_INV_RMS_DIMS,
+                                      K_RMSNORMBACKWARD_TENSOR_INV_RMS_STRIDES);
         RMSNormBackwardAttributes attributes;
         attributes.set_compute_dbias(computeDbias);
         auto [dx, dscale, dbias] = graph.rmsnorm_backward(dy, x, scale, invRms, attributes);
@@ -703,7 +705,7 @@ TEST(IntegrationGraphSerialization, RejectsNonFinitePointwiseValuesInJsonButPres
         graph.set_io_data_type(DataType::FLOAT)
             .set_compute_data_type(DataType::FLOAT)
             .set_intermediate_data_type(DataType::FLOAT);
-        auto input = Graph::tensor(
+        const auto input = Graph::tensor(
             TensorAttributes().set_dim({4, 8}).set_stride({8, 1}).set_data_type(DataType::FLOAT));
         PointwiseAttributes attributes;
         attributes.set_mode(PointwiseMode::RELU_FWD).set_relu_lower_clip(clip);
