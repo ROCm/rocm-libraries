@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <string>
 #include <tuple>
 
 #include "origami/attention.hpp"
@@ -15,6 +16,9 @@
 #include "origami/logger.hpp"
 #include "origami/math.hpp"
 #include "origami/nn/detail/recommender.hpp"
+#if ORIGAMI_ENABLE_NN
+#include "origami/nn/nn.hpp"
+#endif
 #include "origami/origami.hpp"
 #include "origami/heuristics.hpp"
 #include "origami/streamk.hpp"
@@ -921,10 +925,20 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
         return *results;
       }
       if (options.inference == inference_mode_t::nn) {
-        throw std::runtime_error("NN inference failed");
+        std::string message = "NN inference (tilewright, hardware arch " +
+                              std::string(hardware_t::arch_enum_to_name(hardware.arch)) +
+                              ") produced no ranking";
+        if (const auto info = nn::model_info(handle)) {
+          message += ": model " + std::to_string(handle) + " is for arch " + info->arch +
+                     ", and it either does not match the hardware or scored none of the candidates";
+        }
+        throw std::runtime_error(message);
       }
     } else if (options.inference == inference_mode_t::nn) {
-      throw std::runtime_error("No NN model loaded for selected backend");
+      throw std::runtime_error(
+          "NN inference requested but no tilewright model is loaded for hardware arch " +
+          std::string(hardware_t::arch_enum_to_name(hardware.arch)) +
+          " (no weights found for this library, or the weights failed to load)");
     }
   }
 #else

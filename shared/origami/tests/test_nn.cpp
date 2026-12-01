@@ -5,6 +5,7 @@
 #include <atomic>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -355,7 +356,10 @@ TEST_CASE("NN: rank_configs inference=nn throws without model", "[nn]") {
 
   origami::rank_options_t options;
   options.inference = origami::inference_mode_t::nn;
-  REQUIRE_THROWS_AS(origami::rank_configs(problem, hardware, configs, options), std::runtime_error);
+  // The message names what was missing and for which architecture.
+  REQUIRE_THROWS_WITH(origami::rank_configs(problem, hardware, configs, options),
+                      Catch::Matchers::ContainsSubstring("no tilewright model") &&
+                          Catch::Matchers::ContainsSubstring("gfx950"));
 }
 
 TEST_CASE("NN: rank_configs inference=nn_fallback uses analytical", "[nn]") {
@@ -564,9 +568,11 @@ TEST_CASE("NN: a model for another architecture is not used", "[nn][tilewright]"
     REQUIRE(std::isnan(fallback[i].score));
   }
 
-  // nn has no fallback, so the mismatch is an error.
+  // nn has no fallback, so the mismatch is an error, and the message names both architectures.
   options.inference = origami::inference_mode_t::nn;
-  REQUIRE_THROWS_AS(origami::rank_configs(problem, hardware, configs, options), std::runtime_error);
+  REQUIRE_THROWS_WITH(origami::rank_configs(problem, hardware, configs, options),
+                      Catch::Matchers::ContainsSubstring("hardware arch gfx942") &&
+                          Catch::Matchers::ContainsSubstring("is for arch gfx950"));
 }
 
 TEST_CASE("NN: rank_configs inference=nn ranks with loaded tilewright model", "[nn][tilewright]") {
