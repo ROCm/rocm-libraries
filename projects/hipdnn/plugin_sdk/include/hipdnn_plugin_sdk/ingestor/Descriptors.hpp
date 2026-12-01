@@ -605,6 +605,9 @@ enum class KernelSourceKind
     KPACK, ///< Prebuilt kpack archive plus toc key and symbol.
     HSACO_FILE, ///< Standalone `.hsaco` code-object file. No adapter yet.
     ROCKE_BUILDER, ///< rocke builder name plus build values. No adapter yet.
+    /// jitkc kernel: a jitkc descriptor (params, knobs, launch), compiled for the plan's
+    /// device at plan-build time with the UKD's metadata as its knob values.
+    JITKC,
 };
 
 /// The descriptor spelling of @p kind, which `kernelSourceKindFromString` parses. A value
@@ -621,6 +624,8 @@ inline std::string toString(KernelSourceKind kind)
         return "hsaco_file";
     case KernelSourceKind::ROCKE_BUILDER:
         return "rocke_builder";
+    case KernelSourceKind::JITKC:
+        return "jitkc";
     default:
         break;
     }
@@ -682,12 +687,12 @@ inline std::string describeKernelSignature(const std::vector<KernelArgument>& si
     return text;
 }
 
-/// UKD's source. `EMBEDDED_SOURCE` and `KPACK` are implemented; a kind fills only its own
-/// fields and leaves the rest empty.
+/// UKD's source. `EMBEDDED_SOURCE`, `KPACK` and `JITKC` are implemented; a kind fills only
+/// its own fields and leaves the rest empty.
 struct KernelSource
 {
     KernelSourceKind kind = KernelSourceKind::EMBEDDED_SOURCE;
-    std::string sourceFile; ///< EMBEDDED_SOURCE.
+    std::string sourceFile; ///< EMBEDDED_SOURCE; JITKC: the .jitkcd.json, relative to the KDP.
     std::string entryPoint; ///< EMBEDDED_SOURCE.
     /// KPACK: archive path, relative to the directory of the descriptor that declared it.
     /// Relative because the installed tree is relocatable and an absolute build-machine

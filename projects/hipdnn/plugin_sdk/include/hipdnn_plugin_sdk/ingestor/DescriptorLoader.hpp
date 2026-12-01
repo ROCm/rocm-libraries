@@ -598,6 +598,10 @@ inline KernelSourceKind kernelSourceKindFromString(const std::string& text,
     {
         return KernelSourceKind::ROCKE_BUILDER;
     }
+    if(text == "jitkc")
+    {
+        return KernelSourceKind::JITKC;
+    }
     fail("unknown kernel source kind '" + text + "' in " + where);
 }
 
@@ -1351,6 +1355,7 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "symbol",
                       "sha256",
                       "signature",
+                      "descriptor",
                       "identity"},
                      where);
 
@@ -1390,10 +1395,16 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
             requireSha256Shape(source.identity, "identity", where);
         }
     }
+    else if(source.kind == KernelSourceKind::JITKC)
+    {
+        // The knob values are the UKD's own metadata; the source names only the descriptor.
+        source.sourceFile = requireString(root, "descriptor", where);
+    }
     else
     {
         fail("kernel source kind '" + kindText + "' in " + where
-             + " has no implementation yet; only 'embedded_source' and 'kpack' can be dispatched");
+             + " has no implementation yet; only 'embedded_source', 'kpack' and 'jitkc' can "
+               "be dispatched");
     }
     return source;
 }
@@ -1412,7 +1423,8 @@ inline bool isLaunchName(std::string_view name)
 }
 
 /// The `sources` map of a multi-launch UKD: at least two entries, each a launch name
-/// mapped to a complete `kpack` kernel source. One entry says what `kernel_source` says, so
+/// mapped to a complete `kpack` kernel source, or to a `jitkc` one (a descriptor compiled
+/// at plan build). One entry says what `kernel_source` says, so
 /// it is refused rather than accepted as a second spelling of one fact. Entries may share a
 /// library and toc_key (one module, several kernels) and may even name the same symbol: a
 /// kernel run twice with different arguments is one entry per launch.
@@ -1447,11 +1459,11 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         entryWhere += name;
         entryWhere += '\'';
         auto source = parseKernelSource(item.value(), entryWhere);
-        if(source.kind != KernelSourceKind::KPACK)
+        if(source.kind != KernelSourceKind::KPACK && source.kind != KernelSourceKind::JITKC)
         {
             fail(entryWhere
-                 + " must be a 'kpack' kernel source: the launches of one kernel are "
-                   "exported by a packed code object");
+                 + " must be a 'kpack' or 'jitkc' kernel source: the launches of one kernel "
+                   "are packed code objects or compiled at plan build");
         }
         sources.emplace(name, std::move(source));
     }

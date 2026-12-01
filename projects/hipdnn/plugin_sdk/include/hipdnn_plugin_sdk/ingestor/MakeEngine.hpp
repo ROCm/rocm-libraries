@@ -71,6 +71,8 @@ inline int selectorCode(KernelSourceKind kind)
         return 2;
     case KernelSourceKind::ROCKE_BUILDER:
         return 3;
+    case KernelSourceKind::JITKC:
+        return 4;
     // Required by -Wswitch-default; reached only by a source kind missing from this table.
     default:
         throw std::logic_error("kernel source kind has no selector code");

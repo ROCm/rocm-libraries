@@ -519,7 +519,8 @@ private:
             {
                 const auto isAdaptable = [](const KernelSource& source) {
                     return source.kind == KernelSourceKind::EMBEDDED_SOURCE
-                           || source.kind == KernelSourceKind::KPACK;
+                           || source.kind == KernelSourceKind::KPACK
+                           || source.kind == KernelSourceKind::JITKC;
                 };
                 // A multi-launch kernel keeps no `source`: every launch entry answers for
                 // itself, and one this build cannot adapt costs the whole kernel.
@@ -530,7 +531,7 @@ private:
                     HIPDNN_PLUGIN_LOG_ERROR(
                         "ingestor: " << describeDescriptor("kernel", kernel.name, kernel.id)
                                      << " declares a source kind this build has no adapter for;"
-                                        " only EMBEDDED_SOURCE and KPACK are implemented,"
+                                        " only EMBEDDED_SOURCE, KPACK and JITKC are implemented,"
                                         " dropping it");
                     continue;
                 }
