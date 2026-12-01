@@ -78,14 +78,14 @@ struct ProblemDescription : ProblemDescriptionBase
     {
         if(direction == Direction::Forward)
             MIOPEN_THROW(miopenStatusInternalError, "Invalid operation.");
-        return xDesc;
+        return dxDesc;
     }
 
     const TensorDescriptor& GetDYDesc() const
     {
         if(direction == Direction::Forward)
             MIOPEN_THROW(miopenStatusInternalError, "Invalid operation.");
-        return yDesc;
+        return dyDesc;
     }
 
     NetworkConfig MakeNetworkConfig() const override;
