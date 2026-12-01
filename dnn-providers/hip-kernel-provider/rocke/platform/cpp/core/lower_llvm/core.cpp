@@ -6,7 +6,7 @@
  *
  * This file owns the lowerer state plumbing that every other bucket calls:
  *   - the public entry points (rocke_lower_kernel_to_llvm[_ex]),
- *   - the rocke_ll_dispatch table + rocke_ll_set_handler,
+ *   - the ll_dispatch table + rocke_ll_set_handler,
  *   - the op / region walkers (rocke_ll_lower_op / rocke_ll_lower_region),
  *   - the _Block / CFG model (current/new_block/block_at/emit/...),
  *   - the smem pre-pass + smem-global lookup,
@@ -1758,13 +1758,15 @@ const char*
 /* Op dispatch table                                                      */
 /* ====================================================================== */
 
-rocke_ll_op_fn rocke_ll_dispatch[ROCKE_OP__COUNT];
+/* Opcode-indexed handlers, filled once per process by ll_register_all and only
+ * read afterwards. Indexed by rocke_opcode_t. */
+static rocke_ll_op_fn ll_dispatch[ROCKE_OP__COUNT];
 
 void rocke_ll_set_handler(rocke_opcode_t opcode, rocke_ll_op_fn fn)
 {
     if(opcode > ROCKE_OP_INVALID && opcode < ROCKE_OP__COUNT)
     {
-        rocke_ll_dispatch[(int)opcode] = fn;
+        ll_dispatch[(int)opcode] = fn;
     }
 }
 
@@ -1786,7 +1788,7 @@ void rocke_ll_lower_op(rocke_lower_t* L, const rocke_op_t* op)
     rocke_ll_op_fn fn = NULL;
     if(oc > ROCKE_OP_INVALID && oc < ROCKE_OP__COUNT)
     {
-        fn = rocke_ll_dispatch[(int)oc];
+        fn = ll_dispatch[(int)oc];
     }
     if(fn == NULL)
     {
@@ -1858,7 +1860,7 @@ static void ll_register_all(void)
 {
     static std::once_flag built;
     std::call_once(built, [] {
-        memset(rocke_ll_dispatch, 0, sizeof rocke_ll_dispatch);
+        memset(ll_dispatch, 0, sizeof ll_dispatch);
         rocke_ll_register_arith();
         rocke_ll_register_convert();
         rocke_ll_register_mem();

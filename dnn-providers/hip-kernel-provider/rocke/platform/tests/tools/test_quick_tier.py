@@ -75,9 +75,12 @@ _STAGING_MERGE_UNTIMED = frozenset(
         "rocke_native_golden_ll",
     }
 )
+# Entries added after the last recording, which no CI job of this branch has
+# timed on either system yet. Record and remove them as above.
+_ADDED_UNTIMED = frozenset({"rocke_concurrent_lowering"})
 _KNOWN_GAPS = {
-    "linux": frozenset(),
-    "windows": _STAGING_MERGE_UNTIMED,
+    "linux": _ADDED_UNTIMED,
+    "windows": _STAGING_MERGE_UNTIMED | _ADDED_UNTIMED,
 }
 
 
