@@ -336,11 +336,12 @@ with labels and a timeout. At configure time the monorepo's
 `rocsolver-test_<tier>_suite`, with that tier's `--gtest_filter` baked in. This
 is what CI selects by label, and what `ctest -L` selects locally.
 
-The YAML is the contract and changes to meet CI needs; the tier table in
-[PR Test Classification](#pr-test-classification) is a snapshot. `standard`,
+The YAML is the contract and changes to meet CI needs. `standard`,
 `comprehensive` and `full` are prefix matches (`checkin_*`, `daily_*`,
 `weekly_*`), so a correctly named test joins them automatically; `quick` and
-`ffm-*` are hand-curated allowlists and need an explicit entry.
+`ffm-*` are hand-curated allowlists and need an explicit entry. Each tier also
+answers to alias labels -- `standard` to `pr` and `precheckin`, `comprehensive`
+to `nightly` and `extended`, `full` to `weekly` and `all`.
 
 ### Running tests
 
@@ -483,25 +484,10 @@ tested by `test-rocsolver-bench`.
 
 ## Pre-submit / CI Gates
 
-rocSOLVER is validated by two systems: the GitHub checks driven by TheRock, and
-the Math CI jobs defined under `.jenkins/`. They run different filters on
-different hardware.
-
-### Validation Gates and Ownership
-
-| Validation | Blocking on GitHub? | Where it runs | Owner |
-| --- | --- | --- | --- |
-| Build (Linux, Windows) | Yes | TheRock Multi-Arch CI | TheRock |
-| `checkin` test subset | Yes | TheRock Multi-Arch CI | rocSOLVER |
-| ASAN build and test | Yes | TheRock Multi-Arch CI ASAN | TheRock / rocSOLVER |
-| PR description policy | Yes | Libraries PR Bot | ROCm repo policy |
-| `pre-commit` | Yes (but a no-op for rocSOLVER paths) | GitHub Actions | ROCm repo policy |
-| Precheckin (`checkin*`) | No -- internal | Math CI | rocSOLVER |
-| Extended (`daily*`) | No -- internal, nightly | Math CI | rocSOLVER |
-| Static build + format check | No -- internal | Math CI | rocSOLVER |
-| Static analysis | No -- internal, weekly | Math CI | rocSOLVER |
-| Code coverage | No -- reported, not blocking | Codecov | rocSOLVER |
-| Performance | No -- not automated | local only | rocSOLVER |
+rocSOLVER is validated by two systems, TheRock and Math CI, which run different
+filters on different hardware and post their checks on the same pull request.
+Which checks are required to merge is set by branch protection, not by this
+document; a failing check shows up on the pull request itself.
 
 **TheRock (GitHub).** rocSOLVER has no workflow of its own; the monorepo's
 TheRock Multi-Arch CI picks it up from the changed paths, builds it, and runs
@@ -525,32 +511,6 @@ description of at least 30 characters with a tracking reference. Warnings: a
 code change with no test change, and forbidden file types. Documentation-only
 changes (`*.md`, `*.rst`, `docs/`) do not trigger a build.
 
-### PR Test Classification
-
-Tests are assigned to cadence tiers by name prefix (see
-[Google Test glue](#google-test-glue)):
-
-| Prefix | Meaning |
-| --- | --- |
-| `checkin_lapack` | Small sizes; gates a pull request. |
-| `daily_lapack` | Larger sizes; nightly. |
-| `weekly_lapack` | Very large matrices and batch counts. |
-| `known_bug` | Reproducers for accepted, open defects; excluded from gating runs. |
-
-`test_categories.yaml` maps the prefixes onto the CTest tiers that CI selects:
-
-| Tier | Selects | Labels |
-| --- | --- | --- |
-| `quick` | A hand-curated subset of `checkin*` | `quick`, `pre-commit`, `smoke` |
-| `standard` | `checkin_*` | `standard`, `pr`, `precheckin` |
-| `comprehensive` | `daily_*` | `comprehensive`, `nightly`, `extended` |
-| `full` | `checkin_*`, `daily_*`, `weekly_*` | `full`, `weekly`, `all` |
-| `ffm-quick`, `ffm-full` | A few named cases for FFM simulation | `ffm-quick`, `ffm-full` |
-
-This table is a snapshot; `test_categories.yaml` is the contract and changes to
-meet CI needs. Prefix-matched tiers pick up a correctly named test
-automatically; `quick` and `ffm-*` need an explicit entry.
-
 ### Flaky Tests and Known Bugs
 
 The `known_bug` prefix is the quarantine mechanism: the reproducer stays in the
@@ -570,29 +530,6 @@ report under `coverage-report/` (needs `llvm-profdata` and `llvm-cov`). Two
 ROCm-wide limits apply to any figure: coverage from multiple GPU runs cannot yet
 be merged, and host-side tooling does not capture device code.
 
-### Nightly and Extended Validation
-
-| Cadence | What runs | Where |
-| --- | --- | --- |
-| Per pull request | `standard` tier, ASAN build and test | GitHub |
-| Per pull request | `checkin*` on the Math CI nodes | Math CI |
-| Nightly | `daily*` | Math CI |
-| Nightly | Multi-arch and ASAN nightly workflows | GitHub |
-| Weekly | Format check and static analysis | Math CI |
-| Ad hoc | `weekly_lapack` tier, performance sweeps | Manual |
-
-### Supported Configurations
-
-| Where | Architectures | Tested or build-only |
-| --- | --- | --- |
-| GitHub, Linux | `gfx94X`, `gfx950` | Built and tested |
-| GitHub, Linux | `gfx125X` | Build only |
-| GitHub, Windows | `gfx110X` | Built and tested |
-| Math CI | gfx900, gfx906, gfx908, gfx90a | Built and tested |
-
-The managed-memory tests need an HMM-capable device and `HSA_XNACK=1`; Math CI
-runs them on gfx90a only and tolerates their failure.
-
 ## Sanitizer Coverage
 
 AddressSanitizer is supported and gated: TheRock's ASAN workflow runs on every
@@ -604,16 +541,6 @@ smaller block sizes and thread counts through `ROCSOLVER_ASAN_VALUE`
 `asan_helpers_gtest.cpp`.
 
 ThreadSanitizer, UBSan and MemorySanitizer are not configured.
-
-## Static Analysis
-
-| Tool | Status |
-| --- | --- |
-| `clang-format` | Enforced by Math CI with clang-format 13; `scripts/get-clang-format` fetches the same version locally. Not enforced on GitHub. |
-| Static analysis | Weekly Math CI job; the analyzer lives in the rocJenkins shared library. |
-| `pre-commit` | The monorepo configuration excludes `projects/rocsolver/`, so the GitHub check inspects nothing here and reports success. |
-| `clang-tidy` | Not configured for rocSOLVER. |
-| CodeQL | Covers Python and GitHub Actions only, not rocSOLVER C++. |
 
 ## For New Contributors
 
