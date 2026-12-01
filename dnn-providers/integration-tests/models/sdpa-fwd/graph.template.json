@@ -1,5 +1,5 @@
 {
-  "compute_data_type": "float",
+  "compute_data_type": "${case.compute_data_type}",
   "intermediate_data_type": "float",
   "io_data_type": "${case.io_data_type}",
   "is_override_shape_enabled": false,
@@ -13,7 +13,7 @@
     {
       "type": "SdpaAttributes",
       "name": "sdpa_fwd",
-      "compute_data_type": "float",
+      "compute_data_type": "${case.compute_data_type}",
       "attributes": {
         "alibi_mask": "${case.alibi_mask}",
         "attn_scale_value": "${case.attn_scale_value}",

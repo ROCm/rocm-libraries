@@ -45,7 +45,8 @@ std::unique_ptr<CaseGenerator>
 // row so far gets the shape tiers H, M and L of the tier that it lacks, all H cases first. After
 // the full tier, a list follows of the rows that change 1 to `maxChanges` settings. Rows with
 // fewer changes come first, in a fixed scrambled order. Each listed row comes out at every shape
-// tier. The list skips the rows of the earlier steps.
+// tier. The list skips the rows of the earlier steps. A group that applies only in some tiers
+// makes its axes one setting in those tiers and separate settings in the other tiers.
 std::unique_ptr<CaseGenerator>
     makePocGenerator(const Model& model, const Case& base, int maxChanges = 3);
 

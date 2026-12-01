@@ -51,11 +51,13 @@ struct ForbidRule
     Condition terms;
 };
 
-// Axes that count as one setting.
+// Axes that count as one setting. Bit t of `tiers` selects tier t of TIER_NAMES. A group with no
+// bits set applies in every tier.
 struct AxisGroup
 {
     std::string id;
     std::vector<int> axes;
+    unsigned tiers = 0;
 };
 
 // One value index per axis. INACTIVE marks an axis that the case does not hold.
@@ -184,6 +186,9 @@ void addRequiresRule(Model& model,
 
 // Fills the derived fields. Throws std::runtime_error on a parent cycle or an invalid base.
 void finalizeModel(Model& model);
+
+// A copy of the model whose settings also join the axes of the groups that apply in `tier`.
+Model modelForTier(const Model& model, std::size_t tier);
 
 bool ruleMatches(const ForbidRule& rule, const Case& c);
 

@@ -133,6 +133,54 @@ void addRequiresRule(Model& model,
     model.rules.push_back({id, std::move(when)});
 }
 
+namespace
+{
+
+// Joins the axes of each group that applies in `tier` into one setting. Tier -1 takes only the
+// groups that apply in every tier.
+void assignSettings(Model& model, int tier)
+{
+    const std::size_t n = model.axes.size();
+    model.settingOfAxis.assign(n, -1);
+    model.settingAxes.clear();
+    std::vector<int> groupSetting(model.groups.size(), -1);
+    for(std::size_t a = 0; a < n; ++a)
+    {
+        int group = -1;
+        for(std::size_t g = 0; g < model.groups.size(); ++g)
+        {
+            const unsigned tiers = model.groups[g].tiers;
+            if(tiers != 0 && (tier < 0 || (tiers & (1U << static_cast<unsigned>(tier))) == 0))
+            {
+                continue;
+            }
+            for(const int member : model.groups[g].axes)
+            {
+                if(member == static_cast<int>(a))
+                {
+                    group = static_cast<int>(g);
+                }
+            }
+        }
+        if(group >= 0 && groupSetting[static_cast<std::size_t>(group)] >= 0)
+        {
+            const int setting = groupSetting[static_cast<std::size_t>(group)];
+            model.settingOfAxis[a] = setting;
+            model.settingAxes[static_cast<std::size_t>(setting)].push_back(static_cast<int>(a));
+            continue;
+        }
+        const int setting = static_cast<int>(model.settingAxes.size());
+        model.settingAxes.push_back({static_cast<int>(a)});
+        model.settingOfAxis[a] = setting;
+        if(group >= 0)
+        {
+            groupSetting[static_cast<std::size_t>(group)] = setting;
+        }
+    }
+}
+
+} // namespace
+
 void finalizeModel(Model& model)
 {
     const std::size_t n = model.axes.size();
@@ -201,37 +249,7 @@ void finalizeModel(Model& model)
             = true;
     }
 
-    model.settingOfAxis.assign(n, -1);
-    model.settingAxes.clear();
-    std::vector<int> groupSetting(model.groups.size(), -1);
-    for(std::size_t a = 0; a < n; ++a)
-    {
-        int group = -1;
-        for(std::size_t g = 0; g < model.groups.size(); ++g)
-        {
-            for(const int member : model.groups[g].axes)
-            {
-                if(member == static_cast<int>(a))
-                {
-                    group = static_cast<int>(g);
-                }
-            }
-        }
-        if(group >= 0 && groupSetting[static_cast<std::size_t>(group)] >= 0)
-        {
-            const int setting = groupSetting[static_cast<std::size_t>(group)];
-            model.settingOfAxis[a] = setting;
-            model.settingAxes[static_cast<std::size_t>(setting)].push_back(static_cast<int>(a));
-            continue;
-        }
-        const int setting = static_cast<int>(model.settingAxes.size());
-        model.settingAxes.push_back({static_cast<int>(a)});
-        model.settingOfAxis[a] = setting;
-        if(group >= 0)
-        {
-            groupSetting[static_cast<std::size_t>(group)] = setting;
-        }
-    }
+    assignSettings(model, -1);
 
     for(const Axis& axis : model.axes)
     {
@@ -243,6 +261,13 @@ void finalizeModel(Model& model)
         }
     }
     model.baseCase();
+}
+
+Model modelForTier(const Model& model, std::size_t tier)
+{
+    Model copy = model;
+    assignSettings(copy, static_cast<int>(tier));
+    return copy;
 }
 
 bool ruleMatches(const ForbidRule& rule, const Case& c)

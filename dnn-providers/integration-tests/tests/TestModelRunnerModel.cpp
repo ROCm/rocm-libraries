@@ -674,6 +674,103 @@ TEST(TestModelRunnerPoc, FirstRowStartsFromTheValueWithTheMostOpenPairs)
     EXPECT_EQ(c[static_cast<std::size_t>(model.sizeClassAxis)], 0) << mr::caseValues(model, c);
 }
 
+TEST(TestModelRunnerPoc, QuickOnlyGroupIsOneSettingInQuickAndSeparateSettingsLater)
+{
+    std::string text = modelText();
+    const std::string group = "{id: dtypes, axes: [dtype, dtype_out]}";
+    text.replace(
+        text.find(group), group.size(), "{id: dtypes, tiers: [quick], axes: [dtype, dtype_out]}");
+    const mr::Model model = mr::parseModel(text, "unit");
+    const auto dtype = static_cast<std::size_t>(model.axisIndex("dtype"));
+    const auto dtypeOut = static_cast<std::size_t>(model.axisIndex("dtype_out"));
+    EXPECT_NE(model.settingOfAxis[dtype], model.settingOfAxis[dtypeOut]);
+    for(std::size_t t = 0; t < mr::TIER_NAMES.size(); ++t)
+    {
+        const mr::Model tierModel = mr::modelForTier(model, t);
+        EXPECT_EQ(tierModel.settingOfAxis[dtype] == tierModel.settingOfAxis[dtypeOut], t == 0)
+            << mr::TIER_NAMES[t];
+    }
+
+    // As one setting, each common data-type pair meets each common value of every other setting
+    // in the quick tier. As two settings, pairwise rows need not hold every such triple.
+    const auto quickTriples = [](const mr::Model& m) {
+        std::set<std::vector<int>> seen;
+        for(const PocItem& item : pocStream(m, 3))
+        {
+            if(tierOfPhase(item.phase) != 0)
+            {
+                break;
+            }
+            for(std::size_t a = 0; a < m.axes.size(); ++a)
+            {
+                seen.insert({item.values[0], item.values[5], static_cast<int>(a), item.values[a]});
+            }
+        }
+        return seen;
+    };
+    std::set<std::vector<int>> needed;
+    mr::Case c(model.axes.size(), 0);
+    allCombinations(model, 0, c, [&](const mr::Case& k) {
+        for(std::size_t a = 0; a < model.axes.size(); ++a)
+        {
+            const mr::Axis& axis = model.axes[a];
+            const bool held = axis.parent < 0
+                              || (k[static_cast<std::size_t>(axis.parent)] != mr::INACTIVE
+                                  && axis.activatingParentValues[static_cast<std::size_t>(
+                                      k[static_cast<std::size_t>(axis.parent)])]);
+            if(held != (k[a] != mr::INACTIVE)
+               || (held && axis.values[static_cast<std::size_t>(k[a])].usage != mr::Usage::Common))
+            {
+                return;
+            }
+        }
+        if(mr::firstViolatedRule(model, k) >= 0)
+        {
+            return;
+        }
+        for(std::size_t a = 0; a < model.axes.size(); ++a)
+        {
+            needed.insert({k[dtype], k[dtypeOut], static_cast<int>(a), k[a]});
+        }
+    });
+    ASSERT_EQ(dtype, 0u);
+    ASSERT_EQ(dtypeOut, 5u);
+    const std::set<std::vector<int>> grouped = quickTriples(model);
+    for(const std::vector<int>& triple : needed)
+    {
+        EXPECT_EQ(grouped.count(triple), 1u)
+            << "dtype=" << triple[0] << " dtype_out=" << triple[1] << " axis "
+            << model.axes[static_cast<std::size_t>(triple[2])].id << "=" << triple[3];
+    }
+    std::string separate = modelText();
+    separate.replace(separate.find(group),
+                     group.size(),
+                     "{id: dtypes, tiers: [full], axes: [dtype, dtype_out]}");
+    const std::set<std::vector<int>> paired = quickTriples(mr::parseModel(separate, "unit"));
+    std::size_t missing = 0;
+    for(const std::vector<int>& triple : needed)
+    {
+        missing += paired.count(triple) == 0 ? 1 : 0;
+    }
+    EXPECT_GT(missing, 0u);
+
+    const std::vector<PocItem> first = pocStream(model, 3);
+    const std::vector<PocItem> second = pocStream(model, 3);
+    ASSERT_EQ(first.size(), second.size());
+    std::set<std::uint64_t> unique;
+    std::size_t last = 0;
+    for(std::size_t i = 0; i < first.size(); ++i)
+    {
+        EXPECT_EQ(first[i].key, second[i].key);
+        EXPECT_EQ(first[i].phase, second[i].phase);
+        EXPECT_GE(tierOfPhase(first[i].phase), last) << first[i].phase;
+        last = tierOfPhase(first[i].phase);
+        EXPECT_TRUE(unique.insert(first[i].key).second) << i;
+        EXPECT_LT(mr::firstViolatedRule(model, first[i].values), 0);
+    }
+    EXPECT_EQ(first.back().phase, "listing");
+}
+
 TEST(TestModelRunnerInstalledModels, PocNaturalTierSizesFitTheTierCounts)
 {
     for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})

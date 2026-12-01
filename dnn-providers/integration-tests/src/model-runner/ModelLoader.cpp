@@ -712,6 +712,24 @@ Model parseModel(const std::string& text, const std::string& where)
                 group.axes.push_back(
                     requireAxis(model, member.asScalar(where + ": groups"), where + ": groups"));
             }
+            if(const YamlNode* tiers = entry.find("tiers"); tiers != nullptr)
+            {
+                for(const YamlNode& tierNode : tiers->seq)
+                {
+                    const std::string tier = tierNode.asScalar(where + ": groups.tiers");
+                    std::size_t t = 0;
+                    while(t < TIER_NAMES.size() && TIER_NAMES[t] != tier)
+                    {
+                        ++t;
+                    }
+                    if(t == TIER_NAMES.size())
+                    {
+                        throw std::runtime_error(where + ": group " + group.id + ": unknown tier '"
+                                                 + tier + "'");
+                    }
+                    group.tiers |= 1U << t;
+                }
+            }
             model.groups.push_back(std::move(group));
         }
     }

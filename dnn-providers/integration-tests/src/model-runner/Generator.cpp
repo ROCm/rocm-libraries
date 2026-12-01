@@ -416,11 +416,18 @@ constexpr std::uint8_t ONE_AT_A_TIME_SHAPES = 0x9;
 class PocGenerator final : public CaseGenerator
 {
 public:
-    PocGenerator(const Model& model, const Case& base, int maxChanges)
+    // Makes the tiers firstTier to lastTier. A generator with firstTier above 0 starts in
+    // continueFrom().
+    PocGenerator(const Model& model,
+                 const Case& base,
+                 int maxChanges,
+                 std::size_t firstTier = 0,
+                 std::size_t lastTier = TIER_NAMES.size() - 1)
         : _m(model)
         , _base(base)
         , _builder(model, _base)
         , _noLocks(model.axes.size(), false)
+        , _lastTier(lastTier)
     {
         if(maxChanges < 1)
         {
@@ -461,7 +468,21 @@ public:
         _phaseNames.emplace_back("done");
         _listShape = _shapeCount;
         setUpListing(static_cast<std::size_t>(maxChanges));
-        startTier(0);
+        if(firstTier == 0)
+        {
+            startTier(0);
+        }
+    }
+
+    // Takes the rows of `earlier`, which stopped after its last tier, and starts the next tier.
+    void continueFrom(const PocGenerator& earlier)
+    {
+        for(const PocRow& r : earlier._rows)
+        {
+            record(r.values);
+        }
+        _rows = earlier._rows;
+        startTier(earlier._tier + 1);
     }
 
     bool next(Case& out) override
@@ -504,13 +525,13 @@ public:
                 {
                     return true;
                 }
-                if(_tier + 1 < TIER_NAMES.size())
+                if(_tier < _lastTier)
                 {
                     startTier(_tier + 1);
                 }
                 else
                 {
-                    _step = Step::Listing;
+                    _step = _lastTier + 1 < TIER_NAMES.size() ? Step::Done : Step::Listing;
                 }
                 break;
             case Step::Listing:
@@ -1186,6 +1207,7 @@ private:
     std::unordered_set<std::uint64_t> _seen;
     std::vector<PocRow> _rows;
     std::size_t _tier = 0;
+    std::size_t _lastTier;
     Step _step = Step::LowChange;
     std::size_t _block = 0;
     std::uint64_t _local = 0;
@@ -1200,6 +1222,51 @@ private:
     std::vector<detail::SettingChange> _changes;
     Case _listRow;
     std::size_t _listShape = 0;
+};
+
+// Runs each span of tiers that has the same settings on its own G-POC. Each G-POC takes the rows
+// of the one before it.
+class TieredPocGenerator final : public CaseGenerator
+{
+public:
+    TieredPocGenerator(std::vector<std::unique_ptr<Model>> models,
+                       const std::vector<std::size_t>& lastTiers,
+                       const Case& base,
+                       int maxChanges)
+        : _models(std::move(models))
+    {
+        std::size_t first = 0;
+        for(std::size_t i = 0; i < _models.size(); ++i)
+        {
+            _parts.push_back(
+                std::make_unique<PocGenerator>(*_models[i], base, maxChanges, first, lastTiers[i]));
+            first = lastTiers[i] + 1;
+        }
+    }
+
+    bool next(Case& out) override
+    {
+        while(!_parts[_part]->next(out))
+        {
+            if(_part + 1 == _parts.size())
+            {
+                return false;
+            }
+            _parts[_part + 1]->continueFrom(*_parts[_part]);
+            ++_part;
+        }
+        return true;
+    }
+
+    const char* phase() const override
+    {
+        return _parts[_part]->phase();
+    }
+
+private:
+    std::vector<std::unique_ptr<Model>> _models;
+    std::vector<std::unique_ptr<PocGenerator>> _parts;
+    std::size_t _part = 0;
 };
 
 class RandomGenerator final : public CaseGenerator
@@ -1234,7 +1301,26 @@ std::unique_ptr<CaseGenerator>
 std::unique_ptr<CaseGenerator>
     makePocGenerator(const Model& model, const Case& base, int maxChanges)
 {
-    return std::make_unique<PocGenerator>(model, base, maxChanges);
+    std::vector<std::unique_ptr<Model>> models;
+    std::vector<std::size_t> lastTiers;
+    bool tiered = false;
+    for(std::size_t t = 0; t < TIER_NAMES.size(); ++t)
+    {
+        auto tierModel = std::make_unique<Model>(modelForTier(model, t));
+        tiered = tiered || tierModel->settingAxes != model.settingAxes;
+        if(!models.empty() && tierModel->settingAxes == models.back()->settingAxes)
+        {
+            lastTiers.back() = t;
+            continue;
+        }
+        models.push_back(std::move(tierModel));
+        lastTiers.push_back(t);
+    }
+    if(!tiered)
+    {
+        return std::make_unique<PocGenerator>(model, base, maxChanges);
+    }
+    return std::make_unique<TieredPocGenerator>(std::move(models), lastTiers, base, maxChanges);
 }
 
 std::unique_ptr<CaseGenerator> makeRandomGenerator(const Model& model, std::uint64_t seed)
