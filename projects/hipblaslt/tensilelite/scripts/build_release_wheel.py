@@ -50,8 +50,7 @@ def build_wheel(
         ):
             return expected_wheel
     environment = dict(os.environ)
-    for key in ("TENSILELITE_SOURCE_REVISION", "TENSILELITE_ROCM_VERSION"):
-        environment.pop(key, None)
+    environment.pop("TENSILELITE_SOURCE_REVISION", None)
     if revision != "none":
         environment["TENSILELITE_SOURCE_REVISION"] = revision
         if "SOURCE_DATE_EPOCH" not in environment and shutil.which("git"):
@@ -61,8 +60,6 @@ def build_wheel(
             )
             if timestamp.returncode == 0 and timestamp.stdout.strip().isdigit():
                 environment["SOURCE_DATE_EPOCH"] = timestamp.stdout.strip()
-    if metadata.get("rocm_identity"):
-        environment["TENSILELITE_ROCM_VERSION"] = metadata["rocm_identity"]
     if stage.exists():
         shutil.rmtree(stage)
     staged_source = stage / "source"

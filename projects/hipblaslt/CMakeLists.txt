@@ -926,7 +926,7 @@ if(_tensilelite_needs_canonical_wheel)
     add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
 endif()
 
-# Install ROCm-versioned wheels and installed tests for artifact-based testing.
+# Install the release wheel and installed tests for artifact-based testing.
 if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
     set(_tensilelite_install_dest "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite")
     # TheRock runs pytest with this artifact root on PYTHONPATH. Extract the
