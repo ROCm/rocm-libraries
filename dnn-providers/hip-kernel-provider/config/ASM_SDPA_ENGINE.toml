@@ -151,6 +151,6 @@ when = { dtype_io = "bf16", scale_source = "unset" }
 ticket = "greenfield-spike-findings.md#F11"
 op = "sdpa_bwd"
 cause = "engine"
-reason = "on gfx950 the head-dim 96 backward gives a dK that fails the comparison for most padded-stride cases and some others"
+reason = "on gfx950 the head-dim 96 backward leaves NaN in some dK results. The kernel is not named, so the skip is provisional"
 archs = ["gfx950"]
 when = { head_dim_qk = "d96" }

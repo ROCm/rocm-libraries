@@ -66,8 +66,8 @@ rules:
       - {strides_o: non_contiguous_view, batch_size: many}
   - id: ENV-DENSE-LAYOUT
     reason: >-
-      graphMatches: another dim order is dense BSHD only when the axes it moves have unit extent
-      (one head, or one batch with the sequence outermost)
+      graphMatches: another dim order is dense BSHD only when the axes it moves have unit extent.
+      That is one head, or one batch with the sequence outermost
     forbid:
       - {dim_order_q: [bhsd, bsdh], q_heads: many}
       - {dim_order_o: [bhsd, bsdh], q_heads: many}
@@ -83,9 +83,8 @@ rules:
       - {dim_order_o: other_permutation, strides_o: non_contiguous_view}
   - id: ENV-DENSE-SIZE
     reason: >-
-      kernelMatches: tileDivides fails for the odd medium and H sizes and for an S_q or S_kv of 32
-      with every catalog tile of gfx942_attention_dense.kdp.json; the sample holds no accepted
-      large case
+      kernelMatches: tileDivides fails for the odd medium and H sizes. It also fails for an S_q or
+      S_kv of 32 with every catalog tile. The sample holds no accepted large case
     forbid:
       - {size_class: [medium, large, H]}
       - {size_class: [S, small], seq_q_vs_seq_kv: [longer, shorter]}
