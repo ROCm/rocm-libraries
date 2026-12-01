@@ -4084,7 +4084,7 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason,
                  "TDMFuse=%d with MX scales on both tensors is not implemented with HalfPLR=%d at a "
                  "divergent decoupled pair (PGRA=%d, PGRB=%d -> %d and %d LDS blocks). Use HalfPLR=0, an "
-                 "equal pair, or TDMFuse=0 or 1"
+                 "equal pair, or TDMFuse=1: a divergent pair needs TDMFuse 1-3"
                  % (tdmFuse, state["HalfPLR"], state["PrefetchGlobalReadA"], state["PrefetchGlobalReadB"],
                     blkA, blkB))
           return
