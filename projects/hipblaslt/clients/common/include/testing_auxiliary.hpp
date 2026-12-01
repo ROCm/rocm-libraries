@@ -762,6 +762,28 @@ void testing_aux_matmul_set_get_attr(const Arguments& arg)
 
     ASSERT_TRUE(scale_mode_b_r == scale_mode_b); // validate
 
+    // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT reads back on A and B, through the
+    // descriptor and through the extension API's GemmEpilogue.
+    const hipblasLtMatmulMatrixScale_t scale_mode_vec128
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+    for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+    {
+        hipblasLtMatmulMatrixScale_t scale_mode_r = HIPBLASLT_MATMUL_MATRIX_SCALE_END;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulDescSetAttribute(matmul, attr, &scale_mode_vec128, sizeof(uint32_t)),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatmulDescGetAttribute(
+                                  matmul, attr, &scale_mode_r, sizeof(uint32_t), &sizeWritten),
+                              HIPBLAS_STATUS_SUCCESS);
+        ASSERT_TRUE(scale_mode_r == scale_mode_vec128); // validate
+    }
+
+    hipblaslt_ext::GemmEpilogue epilogue_vec128;
+    epilogue_vec128.setScalingAType(scale_mode_vec128);
+    epilogue_vec128.setScalingBType(scale_mode_vec128);
+    ASSERT_TRUE(epilogue_vec128.getScalingAType() == scale_mode_vec128); // validate
+    ASSERT_TRUE(epilogue_vec128.getScalingBType() == scale_mode_vec128); // validate
+
     scale_mode_a = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
     scale_mode_b = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
 
@@ -2587,6 +2609,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_FAST_16BF) == "f32_bf16_r");
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_PEDANTIC)
                 == "non-supported compute type");
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+                == std::string("f64_emulated_fixedpoint_r"));
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT)
+                == std::string("f32_emulated_fixedpoint_r"));
+#endif
 
     // Test string_to_hip_datatype
     ASSERT_TRUE(string_to_hip_datatype("f8_fnuz_r") == HIP_R_8F_E4M3_FNUZ);
@@ -2614,6 +2642,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(string_to_hipblas_computetype("i32_r") == HIPBLAS_COMPUTE_32I);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_f16_r") == HIPBLAS_COMPUTE_32F_FAST_16F);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_bf16_r") == HIPBLAS_COMPUTE_32F_FAST_16BF);
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(string_to_hipblas_computetype("f64_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+    ASSERT_TRUE(string_to_hipblas_computetype("f32_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
+#endif
     ASSERT_TRUE(string_to_hipblas_computetype("") == HIPBLASLT_COMPUTE_TYPE_INVALID);
 
     // Test string_to_hipblas_computetype_assert
