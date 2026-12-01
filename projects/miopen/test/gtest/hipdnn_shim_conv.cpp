@@ -267,6 +267,22 @@ private:
     std::atomic<bool> opened_{false};
 };
 
+class CurrentDeviceRestorer
+{
+public:
+    explicit CurrentDeviceRestorer(int device) : device_(device) {}
+    CurrentDeviceRestorer(const CurrentDeviceRestorer&)            = delete;
+    CurrentDeviceRestorer& operator=(const CurrentDeviceRestorer&) = delete;
+
+    // So a failed assertion does not leave the tests after it on another device.
+    ~CurrentDeviceRestorer() { static_cast<void>(hipSetDevice(device_)); }
+
+private:
+    int device_;
+};
+
+using OwnedDeviceBuffer = Owned<void*, hipFree>;
+
 } // namespace
 
 // The Find/Run pair: the older of the two public convolution paths, and the one most callers
@@ -367,6 +383,99 @@ TEST(GPU_HipdnnShimConvBwdWeightsApi_FP32, BackwardWeightsMatchesCpuReference)
     const auto result = FindAndRun(Direction::BackwardWeights, conv.handle, x, dw, dy);
     ASSERT_NO_FATAL_FAILURE(AssertServed(result));
     CheckMatchesCpuBackwardWeights(x, dw, dy);
+}
+
+// A handle made without a stream runs its work on the device that was current when it was
+// created, whichever device the caller has current by the time of the call. MIOpen switches back
+// to that device before each launch, so the forwarded path must too: otherwise the kernel
+// launches on the caller's device and faults on buffers that live on the handle's.
+TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
+{
+    int device_count = 0;
+    ASSERT_EQ(hipGetDeviceCount(&device_count), hipSuccess);
+    if(device_count < 2)
+        GTEST_SKIP() << "needs two devices";
+    int creation_device = 0;
+    ASSERT_EQ(hipGetDevice(&creation_device), hipSuccess);
+    const int other_device = (creation_device + 1) % device_count;
+
+    auto x = MakeInput();
+    auto w = MakeWeights();
+    OwnedConvDescriptor conv;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(conv));
+    std::vector<std::size_t> out_lengths;
+    ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, out_lengths));
+    tensor<float> y{out_lengths};
+
+    const auto upload = [](OwnedDeviceBuffer& buffer, const tensor<float>& source) {
+        const auto bytes = source.data.size() * sizeof(float);
+        ASSERT_EQ(hipMalloc(&buffer.handle, bytes), hipSuccess);
+        ASSERT_EQ(hipMemcpy(buffer.handle, source.data.data(), bytes, hipMemcpyHostToDevice),
+                  hipSuccess);
+    };
+    OwnedDeviceBuffer x_dev;
+    OwnedDeviceBuffer w_dev;
+    OwnedDeviceBuffer y_dev;
+    ASSERT_NO_FATAL_FAILURE(upload(x_dev, x));
+    ASSERT_NO_FATAL_FAILURE(upload(w_dev, w));
+    ASSERT_NO_FATAL_FAILURE(upload(y_dev, y));
+
+    Owned<miopenHandle_t, miopenDestroy> owned_handle;
+    ASSERT_EQ(miopenCreate(&owned_handle.handle), miopenStatusSuccess);
+    miopenHandle_t handle = owned_handle.handle;
+
+    std::size_t workspace_size = 0;
+    ASSERT_EQ(miopenConvolutionForwardGetWorkSpaceSize(
+                  handle, &w.desc, &x.desc, conv.handle, &y.desc, &workspace_size),
+              miopenStatusSuccess);
+    Workspace workspace{workspace_size};
+
+    // Find is never forwarded, and it writes y, so y is cleared before the call under test.
+    int returned_algo_count = 0;
+    miopenConvAlgoPerf_t perf{};
+    ASSERT_EQ(miopenFindConvolutionForwardAlgorithm(handle,
+                                                    &x.desc,
+                                                    x_dev.handle,
+                                                    &w.desc,
+                                                    w_dev.handle,
+                                                    conv.handle,
+                                                    &y.desc,
+                                                    y_dev.handle,
+                                                    1,
+                                                    &returned_algo_count,
+                                                    &perf,
+                                                    workspace.ptr(),
+                                                    workspace.size(),
+                                                    false),
+              miopenStatusSuccess);
+    ASSERT_GT(returned_algo_count, 0);
+    ASSERT_EQ(hipMemset(y_dev.handle, 0, y.data.size() * sizeof(float)), hipSuccess);
+
+    // Declared after everything that must be destroyed on the creation device, so it runs first.
+    const CurrentDeviceRestorer restore{creation_device};
+    ASSERT_EQ(hipSetDevice(other_device), hipSuccess);
+    const miopenStatus_t status = miopenConvolutionForward(handle,
+                                                           &kOne,
+                                                           &x.desc,
+                                                           x_dev.handle,
+                                                           &w.desc,
+                                                           w_dev.handle,
+                                                           conv.handle,
+                                                           perf.fwd_algo,
+                                                           &kZero,
+                                                           &y.desc,
+                                                           y_dev.handle,
+                                                           workspace.ptr(),
+                                                           workspace.size());
+    ASSERT_EQ(status, miopenStatusSuccess) << miopenGetErrorString(status);
+    ASSERT_EQ(hipSetDevice(creation_device), hipSuccess);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+    ASSERT_EQ(
+        hipMemcpy(
+            y.data.data(), y_dev.handle, y.data.size() * sizeof(float), hipMemcpyDeviceToHost),
+        hipSuccess);
+    CheckMatchesCpuReference(x, w, y);
 }
 
 // Forwarded calls on one handle that pass no workspace share the handle's buffer. The gate holds
