@@ -331,7 +331,7 @@ _CONFIGS = {
         use_conflict_free_v_store=True,
         use_i64_kv_addr=True,
     ),
-    # idx51-58: additive bias. idx51: on the narrow 16x16 path with sinks and a
+    # idx51, 56-62: additive bias. idx51: on the narrow 16x16 path with sinks and a
     # sliding window (MHA).
     51: dict(
         head_size=64,
@@ -344,8 +344,38 @@ _CONFIGS = {
         has_softcap=False,
         use_additive_bias=True,
     ),
-    # idx52: the narrow 16x16 path (GQA, mw16).
+    # Fast paged-KV descriptor (bounded V tail per call).
     52: dict(
+        head_size=64,
+        block_size=32,
+        num_query_heads=64,
+        num_kv_heads=8,
+        dtype="bf16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        num_warps=4,
+        tile_size=64,
+        use_fast_paged_kv_desc=True,
+    ),
+    # Page copies whose copy spans pages (one 8-warp copy is two 16-token pages
+    # of head size 32): each copy's page comes from the wave, and each lane sits
+    # at the same row of its page in every copy.
+    53: dict(
+        head_size=32,
+        block_size=16,
+        num_query_heads=32,
+        num_kv_heads=8,
+        dtype="bf16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        num_seqs=2,
+        num_warps=8,
+        tile_size=64,
+    ),
+    # idx56: the narrow 16x16 path (GQA, mw16).
+    56: dict(
         head_size=128,
         block_size=16,
         num_query_heads=16,
@@ -359,8 +389,8 @@ _CONFIGS = {
         num_warps=2,
         tile_size=32,
     ),
-    # idx53: the narrow path with two M atoms per warp (mw32).
-    53: dict(
+    # idx57: the narrow path with two M atoms per warp (mw32).
+    57: dict(
         head_size=64,
         block_size=32,
         num_query_heads=32,
@@ -374,9 +404,9 @@ _CONFIGS = {
         block_m_per_warp=32,
         tile_size=64,
     ),
-    # idx54: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
+    # idx58: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
     # slope replaces the hoisted query head).
-    54: dict(
+    58: dict(
         head_size=64,
         block_size=32,
         num_query_heads=32,
@@ -389,8 +419,8 @@ _CONFIGS = {
         use_qq_bias=True,
         use_additive_bias=True,
     ),
-    # idx55: D256 on the narrow path.
-    55: dict(
+    # idx59: D256 on the narrow path.
+    59: dict(
         head_size=256,
         block_size=16,
         num_query_heads=8,
@@ -401,9 +431,9 @@ _CONFIGS = {
         has_softcap=False,
         use_additive_bias=True,
     ),
-    # idx56, 57: additive bias with paths that do not emit it (32x32x8, register-PV); both
+    # idx60, 61: additive bias with paths that do not emit it (32x32x8, register-PV); both
     # engines reject these (BOTH_REJECTED).
-    56: dict(
+    60: dict(
         head_size=128,
         block_size=32,
         num_query_heads=8,
@@ -419,7 +449,7 @@ _CONFIGS = {
         use_mfma_32x32x8=True,
         use_transposed_qk_32x32=True,
     ),
-    57: dict(
+    61: dict(
         head_size=64,
         block_size=32,
         num_query_heads=32,
@@ -431,9 +461,9 @@ _CONFIGS = {
         use_additive_bias=True,
         use_register_pv=True,
     ),
-    # idx58: the narrow path with the LSE output (the bias params come before
+    # idx62: the narrow path with the LSE output (the bias params come before
     # lse_ptr).
-    58: dict(
+    62: dict(
         head_size=128,
         block_size=16,
         num_query_heads=16,
@@ -453,9 +483,13 @@ _CONFIGS = {
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
-    56: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
-    57: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
+    60: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
+    61: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
 }
+# cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
+# that end mid-row on a per-page resource.
+_CONFIGS[54] = {**_CONFIGS[53], "use_i64_kv_addr": True}
+_CONFIGS[55] = {**_CONFIGS[11], "use_i64_kv_addr": True}
 
 # D64 fp16 flash prefill with the transposed VALU stack (scalar state,
 # invariant hoist, mask-once, mask-limit), non-ring.

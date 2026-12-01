@@ -49,6 +49,8 @@ from rocke.numeric.sdpa_reference import sdpa_reference
 
 from kernels import UnifiedAttentionProblem, run_unified_attention_torch
 
+from _gpu_gate import gpu_arch, requires_gpu
+
 try:
     import torch
 
@@ -60,22 +62,9 @@ except ImportError:
 requires_torch = pytest.mark.skipif(not _HAS_TORCH, reason="ROCm torch required")
 
 
-def _gpu_arch():
-    """``gfx942`` / ``gfx950`` on such a box with ROCm torch, else ``None``
-    (gate on ``gcnArchName``)."""
-    if not _HAS_TORCH or not torch.cuda.is_available():
-        return None
-    name = torch.cuda.get_device_properties(0).gcnArchName.lower()
-    return next((arch for arch in ("gfx942", "gfx950") if arch in name), None)
-
-
-_GPU_ARCH = _gpu_arch()
-requires_bias_gpu = pytest.mark.skipif(
-    _GPU_ARCH is None, reason="needs a gfx942 or gfx950 GPU with ROCm torch"
-)
-requires_gfx950_gpu = pytest.mark.skipif(
-    _GPU_ARCH != "gfx950", reason="needs a gfx950 GPU with ROCm torch"
-)
+_GPU_ARCH = gpu_arch()
+requires_bias_gpu = requires_gpu("gfx942", "gfx950")
+requires_gfx950_gpu = requires_gpu("gfx950")
 
 _TORCH_DT = {"fp16": "float16", "bf16": "bfloat16"}
 _TOL = {"fp16": 2e-2, "bf16": 4e-2}

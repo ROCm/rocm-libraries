@@ -39,30 +39,6 @@ namespace ck_tile {
 
 namespace detail {
 
-template <typename Pipeline, typename = void>
-struct uses_qr_tdm_lds_arena : std::false_type
-{
-};
-
-template <typename Pipeline>
-struct uses_qr_tdm_lds_arena<Pipeline, std::void_t<decltype(Pipeline::kUsesLdsArena)>>
-    : std::bool_constant<Pipeline::kUsesLdsArena>
-{
-};
-
-template <typename Pipeline>
-inline constexpr bool uses_qr_tdm_lds_arena_v = uses_qr_tdm_lds_arena<Pipeline>::value;
-
-// Whether the K/V views take the NT_HT cache hint on gfx1250 (see
-// FmhaFwdKernel::kKVCoherence): TDM pipelines that stage K/V in their LDS arena,
-// fp16/bf16, head dims below 256, tiles of at most 64 rows.
-template <typename Pipeline>
-inline constexpr bool uses_kv_nt_ht_hint_v =
-    uses_qr_tdm_lds_arena_v<Pipeline> && Pipeline::kM0 <= 64 &&
-    Pipeline::BlockFmhaShape::kQKHeaddim < 256 &&
-    (std::is_same_v<typename Pipeline::KDataType, half_t> ||
-     std::is_same_v<typename Pipeline::KDataType, bf16_t>);
-
 // A helper struct for detecting n0loop
 template <typename T, typename = void>
 struct has_n0loop_flag : std::false_type
@@ -3865,8 +3841,15 @@ struct FmhaFwdKernel
                     // Keep vector stores for aligned heads, and predicate individual
                     // elements for arbitrary tails and row strides.
                     constexpr index_t alignment = FmhaPipeline::kAlignmentOacc;
-                    if(kargs.hdim_v % alignment == 0 && kargs.stride_o % alignment == 0 &&
-                       reinterpret_cast<uintptr_t>(o_ptr) % (alignment * sizeof(ODataType)) == 0)
+                    auto aligned                = static_cast<index_t>(
+                        kargs.hdim_v % alignment == 0 && kargs.stride_o % alignment == 0 &&
+                        reinterpret_cast<uintptr_t>(o_ptr) % (alignment * sizeof(ODataType)) == 0);
+                    // hdim_v, stride_o and o_ptr are workgroup-uniform.
+                    // Measured: other masks and softcap regress prefill with scalarization.
+                    if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>> &&
+                                 !kHasLogitsSoftCap)
+                        aligned = amd_wave_read_first_lane(aligned);
+                    if(aligned)
                         store_output(number<alignment>{});
                     else
                         store_output(number<1>{});

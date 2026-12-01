@@ -1008,7 +1008,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_q_major_grid = true;
         break;
 
-    /* idx51-58: additive bias. idx51: on the narrow 16x16 path with sinks and a
+    /* idx51, 56-62: additive bias. idx51: on the narrow 16x16 path with sinks and a
      * sliding window (MHA). */
     case 51:
         s->head_size = 64;
@@ -1021,8 +1021,44 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_softcap = false;
         s->use_additive_bias = true;
         break;
-    /* idx52: the narrow 16x16 path (GQA, mw16). */
-    case 52:
+    case 52: /* Fast paged-KV descriptor (bounded V tail per call). */
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 64;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_warps = 4;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->use_fast_paged_kv_desc = true;
+        break;
+    case 53: /* Page copies whose copy spans pages (blocks from the wave). */
+        s->head_size = 32;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_seqs = 2;
+        s->num_warps = 8;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        break;
+    case 54: /* cfg53 with i64 K/V. */
+        make_spec(53, s);
+        s->use_i64_kv_addr = true;
+        break;
+    case 55: /* cfg11 with i64 K/V (mid-row copies, per-page resource). */
+        make_spec(11, s);
+        s->use_i64_kv_addr = true;
+        break;
+    /* idx56: the narrow 16x16 path (GQA, mw16). */
+    case 56:
         s->head_size = 128;
         s->block_size = 16;
         s->num_query_heads = 16;
@@ -1037,8 +1073,8 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_tile_size = true;
         s->tile_size = 32;
         break;
-    /* idx53: the narrow path with two M atoms per warp (mw32). */
-    case 53:
+    /* idx57: the narrow path with two M atoms per warp (mw32). */
+    case 57:
         s->head_size = 64;
         s->block_size = 32;
         s->num_query_heads = 32;
@@ -1053,9 +1089,9 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_tile_size = true;
         s->tile_size = 64;
         break;
-    /* idx54: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
+    /* idx58: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
      * slope replaces the hoisted query head). */
-    case 54:
+    case 58:
         s->head_size = 64;
         s->block_size = 32;
         s->num_query_heads = 32;
@@ -1068,8 +1104,8 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_qq_bias = true;
         s->use_additive_bias = true;
         break;
-    /* idx55: D256 on the narrow path. */
-    case 55:
+    /* idx59: D256 on the narrow path. */
+    case 59:
         s->head_size = 256;
         s->block_size = 16;
         s->num_query_heads = 8;
@@ -1080,9 +1116,9 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->has_softcap = false;
         s->use_additive_bias = true;
         break;
-    /* idx56, 57: additive bias with paths that do not emit it (32x32x8, register-PV); both
+    /* idx60, 61: additive bias with paths that do not emit it (32x32x8, register-PV); both
      * engines reject these (BOTH_REJECTED). */
-    case 56:
+    case 60:
         s->head_size = 128;
         s->block_size = 32;
         s->num_query_heads = 8;
@@ -1099,7 +1135,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_mfma_32x32x8 = true;
         s->use_transposed_qk_32x32 = true;
         break;
-    case 57:
+    case 61:
         s->head_size = 64;
         s->block_size = 32;
         s->num_query_heads = 32;
@@ -1111,9 +1147,9 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_additive_bias = true;
         s->use_register_pv = true;
         break;
-    /* idx58: the narrow path with the LSE output (the bias params come before
+    /* idx62: the narrow path with the LSE output (the bias params come before
      * lse_ptr). */
-    case 58:
+    case 62:
         s->head_size = 128;
         s->block_size = 16;
         s->num_query_heads = 16;
