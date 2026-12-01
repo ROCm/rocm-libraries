@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,10 @@ import tempfile
 
 from check_release_wheel_contents import validate
 from stage_release_source import stage_source
+
+_source_revision = runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "tensilelite" / "_source_revision.py")
+)
 
 
 def build_wheel(
@@ -51,19 +56,8 @@ def build_wheel(
         environment["TENSILELITE_SOURCE_REVISION"] = revision
         if "SOURCE_DATE_EPOCH" not in environment and shutil.which("git"):
             # Ask for this resolved commit's timestamp, even if HEAD has moved.
-            timestamp = subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "safe.directory=*",
-                    "show",
-                    "-s",
-                    "--format=%ct",
-                    revision[:40],
-                ],
-                cwd=source,
-                capture_output=True,
-                text=True,
+            timestamp = _source_revision["_git"](
+                source, "show", "-s", "--format=%ct", revision[:40]
             )
             if timestamp.returncode == 0 and timestamp.stdout.strip().isdigit():
                 environment["SOURCE_DATE_EPOCH"] = timestamp.stdout.strip()

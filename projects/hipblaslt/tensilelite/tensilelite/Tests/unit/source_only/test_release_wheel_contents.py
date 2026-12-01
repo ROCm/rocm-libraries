@@ -154,6 +154,64 @@ def test_failed_missing_wheel_repair_recovers_on_retry(tmp_path, monkeypatch):
     assert not list(destination.glob(".*.tmp"))
 
 
+def test_wheel_build_is_dated_by_the_recorded_commit(tmp_path, monkeypatch):
+    """Without SOURCE_DATE_EPOCH, date the wheel by its commit, even after HEAD moves."""
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    monkeypatch.syspath_prepend(str(_SOURCE_ROOT / "scripts"))
+    build_wheel = runpy.run_path(
+        str(_SOURCE_ROOT / "scripts/build_release_wheel.py")
+    )["build_wheel"]
+    project = tmp_path / "project"
+    project.mkdir()
+
+    def git(*args, date=None):
+        environment = dict(os.environ)
+        if date is not None:
+            environment.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        return subprocess.run(
+            ["git", "-c", "user.name=Wheel Test", "-c", "user.email=wheel@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=project, env=environment, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "recorded", date="@1600000000 +0000")
+    recorded = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "later", date="@1700000000 +0000")
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(
+        json.dumps(
+            {
+                "source_revision": f"{recorded}.dirty.0123456789ab",
+                "distribution_version": f"5.0.0+g{recorded}.dirty.0123456789ab",
+            }
+        )
+    )
+
+    class PipInvoked(Exception):
+        pass
+
+    pip_environments = []
+    original_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        if command[1:3] == ["-m", "pip"]:
+            pip_environments.append(kwargs["env"])
+            raise PipInvoked
+        return original_run(command, *args, **kwargs)
+
+    monkeypatch.setitem(
+        build_wheel.__globals__, "stage_source", lambda source, target: target.mkdir(parents=True)
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(PipInvoked):
+        build_wheel(project, metadata, tmp_path / "stage", tmp_path / "published")
+
+    assert [environment.get("SOURCE_DATE_EPOCH") for environment in pip_environments] == [
+        "1600000000"
+    ]
+
+
 def test_release_wheel_records_the_given_revision_and_validates(tmp_path):
     """Build the wheel as hipBLASLt's CMake does: staged source, explicit commit."""
     source_root = _isolated_source(tmp_path)
