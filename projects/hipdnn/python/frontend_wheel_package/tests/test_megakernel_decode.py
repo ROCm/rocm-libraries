@@ -39,6 +39,17 @@ def _attributes():
     return attributes
 
 
+_specialized_ops_available = hasattr(hipdnn.Graph(), "megakernel_decode")
+
+
+def test_megakernel_decode_attributes_round_trip():
+    _attributes()
+
+
+@pytest.mark.skipif(
+    not _specialized_ops_available,
+    reason="HIPDNN_ENABLE_SPECIALIZED_OPS not compiled in",
+)
 def test_megakernel_decode_serializes_custom_op():
     graph = create_float_graph()
     tab = hipdnn.Tensor.create([16], hipdnn.DataType.INT64).set_uid(1)
@@ -54,6 +65,10 @@ def test_megakernel_decode_serializes_custom_op():
     assert json.loads(bytes(node["data"])) == {"schema": 1, **_PAYLOAD}
 
 
+@pytest.mark.skipif(
+    not _specialized_ops_available,
+    reason="HIPDNN_ENABLE_SPECIALIZED_OPS not compiled in",
+)
 def test_megakernel_decode_rejects_invalid_arguments():
     graph = create_float_graph()
     tab = hipdnn.Tensor.create([16], hipdnn.DataType.INT64)

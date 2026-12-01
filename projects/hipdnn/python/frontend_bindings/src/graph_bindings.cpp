@@ -933,7 +933,7 @@ void graphBindings(nb::module_& m)
              nb::arg("inputs"),
              nb::arg("num_outputs"),
              nb::arg("attributes"))
-#ifndef HIPDNN_FRONTEND_SKIP_JSON_LIB
+#if defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
         .def(
             "megakernel_decode",
             [](graph::Graph& g,
@@ -950,7 +950,7 @@ void graphBindings(nb::module_& m)
             nb::arg("glob").none(),
             nb::arg("attributes"),
             "Add a megakernel decode with two INT64 device tensors and no outputs.")
-#endif
+#endif // defined(HIPDNN_ENABLE_SPECIALIZED_OPS) && !defined(HIPDNN_FRONTEND_SKIP_JSON_LIB)
 #ifdef HIPDNN_ENABLE_SDPA
         .def(
             "sdpa",
