@@ -581,6 +581,32 @@ def launch_arrays(inputs, *, upload, zeros, view):
     return out
 
 
+def to_torch(inputs, device="cuda"):
+    """:func:`launch_arrays` as torch tensors on ``device`` (strided views of
+    device buffers), the array kind the production torch callers pass. Imports
+    torch lazily; only the torch-caller cases call it."""
+    import torch
+    from rocke.runtime.torch_interop import torch_dtype_of
+
+    def upload(host, dtype):
+        tensor = torch.from_numpy(host)
+        return tensor.to(
+            device=device,
+            dtype=tensor.dtype if dtype is None else torch_dtype_of(dtype),
+        )
+
+    return launch_arrays(
+        inputs,
+        upload=upload,
+        zeros=lambda shape, dtype: torch.zeros(
+            shape, dtype=torch_dtype_of(dtype), device=device
+        ),
+        view=lambda buffer, desc: torch.as_strided(
+            buffer, desc.dims, desc.strides, desc.offset
+        ),
+    )
+
+
 def to_device_arrays(inputs):
     """:func:`launch_arrays` as :class:`rocke.runtime.device_array.DeviceArray`
     views of device buffers, on HIP's current device."""

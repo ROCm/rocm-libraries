@@ -48,6 +48,8 @@ def _defs(instr: Dict[str, Any]) -> List[str]:
         return [instr.get("bind", instr["name"])]
     if op == "scf_for":
         return list(instr.get("results", []))
+    if op == "scf_if_else":
+        return [result["bind"] for result in instr.get("results", [])]
     return []
 
 
@@ -117,6 +119,8 @@ def _sig(instr: Dict[str, Any]) -> Tuple:
         )
     if op == "scf_for":
         return (op, len(instr.get("iter", [])), len(instr.get("results", [])))
+    if op == "scf_if_else":
+        return (op, len(instr.get("results", [])))
     return (op,)
 
 
@@ -501,6 +505,27 @@ def _merge_type(ta: Any, tb: Any, axis: str, a0: int, a1: int) -> Any:
     return None
 
 
+def _merge_result_types(
+    out: Dict[str, Any],
+    key: str,
+    a: Dict[str, Any],
+    b: Dict[str, Any],
+    axis: str,
+    a0: int,
+    a1: int,
+) -> bool:
+    """Reconcile the types of the ``{bind, type}`` results under ``key`` of
+    ``a`` and ``b`` into ``out`` (a scaling vector or smem shape becomes a
+    linear intexpr); False when a pair cannot be merged."""
+    for i, (ra, rb) in enumerate(zip(a.get(key, []), b.get(key, []))):
+        if ra.get("type") != rb.get("type"):
+            mt = _merge_type(ra["type"], rb["type"], axis, a0, a1)
+            if mt is None:
+                return False
+            out[key][i]["type"] = mt
+    return True
+
+
 def _merge_instr(
     a: Dict[str, Any], b: Dict[str, Any], axis: str, a0: int, a1: int, align
 ):
@@ -539,13 +564,8 @@ def _merge_instr(
                 if mt is None:
                     return None
                 out[okey]["type"] = mt
-        if "outs" in a:
-            for i, (oa, ob) in enumerate(zip(a["outs"], b["outs"])):
-                if oa.get("type") != ob.get("type"):
-                    mt = _merge_type(oa["type"], ob["type"], axis, a0, a1)
-                    if mt is None:
-                        return None
-                    out["outs"][i]["type"] = mt
+        if "outs" in a and not _merge_result_types(out, "outs", a, b, axis, a0, a1):
+            return None
         return out
     if op == "scf_for":
         merged_body = align(a["body"], b["body"])
@@ -565,6 +585,9 @@ def _merge_instr(
             if merged is None:
                 return None
             out[key] = merged
+        # Reconcile result TYPES as an emit's "outs" are.
+        if not _merge_result_types(out, "results", a, b, axis, a0, a1):
+            return None
         return out
     # param / ret / thread_id_x / const_* : must already be identical-by-sig
     return out

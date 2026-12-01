@@ -39,7 +39,7 @@ from __future__ import annotations
 import datetime
 import functools
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import pytest
@@ -49,8 +49,8 @@ from .gpu import probe_device_arch
 from .pending_lanes import (
     QUARANTINE_SKIP_PREFIX,
     QUARANTINE_TREES,
-    QUARANTINED,
     QuarantinedTest,
+    quarantine_entries,
     quarantined_test,
     utc_today,
 )
@@ -110,12 +110,16 @@ def register_quarantine(config: pytest.Config, tree_root: Path, tree_path: str) 
 
 
 def skip_quarantined_items(
-    items: Iterable[pytest.Item], tree_root: Path, tree_path: str
+    items: Iterable[pytest.Item],
+    tree_root: Path,
+    tree_path: str,
+    *,
+    quarantined: Sequence[QuarantinedTest] | None = None,
 ) -> None:
-    """Mark each of ``items`` under ``tree_root`` that a quarantine entry covers
-    to be skipped; ``tree_path`` is ``tree_root`` relative to the rocke
-    directory. The primitive under :func:`register_quarantine`, whose plugin
-    calls it on each collection."""
+    """Mark each of ``items`` under ``tree_root`` that a quarantine entry of
+    ``quarantined`` (None: the registry) covers to be skipped; ``tree_path``
+    is ``tree_root`` relative to the rocke directory. The primitive under
+    :func:`register_quarantine`, whose plugin calls it on each collection."""
     _require_quarantine_tree("skip_quarantined_items", tree_path)
     mode = os.environ.get(QUARANTINE_ENV, "")
     if mode not in ("", "ignore"):
@@ -128,7 +132,7 @@ def skip_quarantined_items(
     # The quarantined test files of this tree, by their resolved path here.
     files = {
         (tree_root / entry.path.removeprefix(f"{tree_path}/")).resolve(): entry.path
-        for entry in QUARANTINED
+        for entry in quarantine_entries(quarantined)
         if entry.path.startswith(f"{tree_path}/")
     }
     if not files:
@@ -142,7 +146,9 @@ def skip_quarantined_items(
         path = files.get(resolved[item_path])
         if path is None:
             continue
-        entry = quarantined_test(path, item.nodeid.partition("::")[2])
+        entry = quarantined_test(
+            path, item.nodeid.partition("::")[2], quarantined=quarantined
+        )
         if entry is None:
             continue
         reason = quarantine_skip_reason(
