@@ -7,15 +7,26 @@ Emission sites declare which LDS tile an instruction touches and at which buffer
 offset, while the memory token they already carry is still current. Action ids are
 assigned by finalizeGirContract once the kernel is assembled: codegen deep-copies
 modules, and a copy keeps the record of the instruction it was copied from.
+
+A token is the buffer an access names on the path that runs the loop body once, so
+the frame phase is how far the real path is from that one. An edge changes it by the
+difference between the reads it leaves and the reads it reaches: a branch that skips
+reads one rotation further on arrives one behind, and the loop back edge, leaving
+toward the exit's reads, arrives one ahead.
 """
 
+import bisect
+
 import rocisa
-from rocisa.instruction import GirActionKind, TensorLoadToLds
+from rocisa.code import Label
+from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
 
 from .Common.GlobalParameters import globalParameters
 
 _LDS_OPERAND = {"A": 0, "B": 1}
 _LDS_GENERATION = 0
+# Edge sources carry their edge's index in the anchor field until finalizeGirContract.
+_EDGE_KEY_BASE = 1 << 40
 
 
 def girFrameApplies(kernel, version, numLdsBlk, dcpTokenGate) -> bool:
@@ -73,20 +84,72 @@ def girTagLdsRead(writer, inst, tc, token) -> None:
   inst.setGirActionData(0, 0, GirActionKind.Ds, [_access(writer, tc, False, token)])
 
 
-def finalizeGirContract(module, ring):
+def girTagBranch(writer, inst, targetLabelName) -> None:
+  """Declare `inst` the source of an edge into `targetLabelName` that may change the phase."""
+  if not _girActive(writer):
+    return
+  writer.girEdgeTargets.append(targetLabelName)
+  inst.setGirActionData(0, _EDGE_KEY_BASE + len(writer.girEdgeTargets) - 1, GirActionKind.Other, [])
+
+
+def finalizeGirContract(module, ring, edgeTargets):
   """Number every declared action in program order and return the frame contract.
 
-  Returns None when nothing was declared: StinkyTofu refuses a contract with no actions.
+  Every action is its own anchor. An incoming record applies only where its anchor
+  lies in the block the edge enters, so an edge's target label is anchored on the
+  first declared action of its block, or failing that on the branch that ends it:
+  StinkyTofu may drop other instructions, such as the expert-scheduling setreg,
+  before the frame analysis runs. Each edge source is a branch, the last instruction
+  of its block. Returns None when nothing was declared: StinkyTofu refuses a contract
+  with no actions.
   """
+  targets = set(edgeTargets)
   nextId = 1
-  for item in module.flatitems():
-    data = item.getGirActionData() if hasattr(item, "getGirActionData") else None
-    if data is None:
+  readTokens = []
+  edgeSources = []
+  labelPositions = {}
+  labelAnchors = {}
+  pendingLabel = None
+  for position, item in enumerate(module.flatitems()):
+    if not isinstance(item, Instruction):
+      if isinstance(item, Label):
+        # A label starts a new block, so an anchor not found by now cannot be placed.
+        pendingLabel = item.getLabelName() if item.getLabelName() in targets else None
+        if pendingLabel is not None:
+          labelPositions[pendingLabel] = position
       continue
-    item.setGirActionData(nextId, nextId, GirActionKind(data["kind"]), data["accesses"])
+    data = item.getGirActionData()
+    anchorsLabel = pendingLabel is not None and (data is not None or isinstance(item, BranchInstruction))
+    if data is None and not anchorsLabel:
+      continue
+    kind = GirActionKind(data["kind"]) if data else GirActionKind.Other
+    accesses = data["accesses"] if data else []
+    item.setGirActionData(nextId, nextId, kind, accesses)
+    if kind == GirActionKind.Ds and not accesses[0]["is_write"]:
+      readTokens.append((position, accesses[0]["gdelta"]))
+    if data and data["anchor_action"] >= _EDGE_KEY_BASE:
+      edgeSources.append((nextId, position, edgeTargets[data["anchor_action"] - _EDGE_KEY_BASE]))
+    if anchorsLabel:
+      labelAnchors[pendingLabel] = nextId
+      pendingLabel = None
     nextId += 1
   if nextId == 1:
     return None
+
+  readPositions = [position for position, _ in readTokens]
+  def nextReadToken(position):
+    following = bisect.bisect_right(readPositions, position)
+    return readTokens[following][1] if following < len(readTokens) else None
+
   contract = rocisa.GirFrameContract()
   contract.addGeneration(_LDS_GENERATION, ring, 0)
+  for source, position, target in edgeSources:
+    if target not in labelAnchors:
+      continue
+    left, reached = nextReadToken(position), nextReadToken(labelPositions[target])
+    if left is None or reached is None:
+      continue
+    value = (left - reached) % ring
+    if value:
+      contract.addIncoming(labelAnchors[target], source, _LDS_GENERATION, value, True)
   return contract
