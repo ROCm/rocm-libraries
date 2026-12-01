@@ -125,15 +125,17 @@ ConvSolution ActivBwdSolver0::GetSolution(const ExecutionContext&,
 
     const auto& dx_lens = dxDesc.GetLengths();
 
-    const auto dx_width2D = dx_lens[dx_lens.size() - 1];
-    const auto dx_height  = dx_lens[dx_lens.size() - 2];
-
     const auto packed =
         xDesc.IsPacked() && yDesc.IsPacked() && dxDesc.IsPacked() && dyDesc.IsPacked();
 
+    // The packed kernel walks every element. The 2D kernel walks rows of the innermost
+    // dimension, and IsApplicable admits it only at rank >= 2, so only it reads the width
+    // and height.
+    const auto dx_height = (packed) ? std::size_t{1} : dx_lens[dx_lens.size() - 2];
+
     const auto dx_elem_sz = dxDesc.GetElementSize();
 
-    const auto read_len = (packed) ? dx_elem_sz : dx_width2D;
+    const auto read_len = (packed) ? dx_elem_sz : dx_lens.back();
 
     const auto element_size = (problem.GetXDesc().GetType() == miopenHalf) ? 2 : 4;
     const auto read_unit    = (read_len % 8 == 0 && element_size == 2) ? 8

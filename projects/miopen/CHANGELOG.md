@@ -10,7 +10,8 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   and `miopenActivationBackward` on tensors that are not packed NCHW: channels-last, padded, packed
   in different layouts, or with dx and dy laid out differently from x and y. Cached activation
   invokers are now keyed on the lengths and strides of every tensor, so a problem no longer runs a
-  kernel built for another problem with the same height and width.
+  kernel built for another problem, packed or not, with a different shape. Rank-1 tensors no longer
+  read past their lengths.
 * [Conv] Fixed an out-of-bounds shared-memory read in the CK depthwise forward and backward-data
   solvers (`ConvDepthwiseFwd2D`, `ConvDepthwiseBwdData2D`); LDS grows by up to 640 B for some instances.
 * [MultiMarginLoss] Fixed incorrect results and HIP kernel launch failures on Windows caused by

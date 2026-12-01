@@ -2,10 +2,11 @@
 // SPDX-License-Identifier:  MIT
 
 // Activation forward and backward on tensors that are not packed NCHW: channels-last, padded,
-// packed in different layouts, transposed 2D and rank 3. Every case runs on a fresh handle, so no
-// invoker cached by another test can mask or cause a failure. Output buffers carry a guard region
-// past their element space, and every slot the output does not address must keep its sentinel, so a
-// write outside the output fails the test.
+// packed in different layouts, transposed 2D, rank 3 and rank 1. Sequences of problems on one
+// handle check that each problem gets its own cached invoker. Every case runs on a fresh handle, so
+// no invoker cached by another test can mask or cause a failure. Output buffers carry a guard
+// region past their element space, and every slot the output does not address must keep its
+// sentinel, so a write outside the output fails the test.
 
 #include <miopen/activ.hpp>
 #include <miopen/handle.hpp>
@@ -244,6 +245,9 @@ std::vector<StridedCase> Cases()
          {{3, 4, 5}, {20, 5, 1}},
          {{3, 4, 5}, {1, 15, 3}},
          {{3, 4, 5}, {20, 5, 1}}},
+        // Rank 1 has no row stride or height for the solvers to read.
+        {"Rank1Packed", {{37}, {1}}, {{37}, {1}}, {{37}, {1}}, {{37}, {1}}},
+        {"Rank1Strided", {{37}, {2}}, {{37}, {1}}, {{37}, {3}}, {{37}, {1}}},
     };
 }
 
@@ -278,41 +282,85 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                                     std::get<1>(info.param).name;
                          });
 
-// Two non-packed problems with the same height and width on one handle. They used to share a
-// cached invoker, so the second ran a kernel built for the first problem's lengths and strides
-// and read and wrote past its own tensors.
-struct GPU_ActivationStridedSequence_FP32 : public ::testing::TestWithParam<miopenActivationMode_t>
-{
-};
-
 namespace {
 
-const StridedCase kFirst{"First", kNchwPaddedRows2344, kNchw2344, kNchwPaddedRows2344, kNchw2344};
-const StridedCase kSecond{"Second",
-                          {{1, 2, 4, 4}, {64, 1, 16, 4}},
-                          {{1, 2, 4, 4}, {32, 16, 4, 1}},
-                          {{1, 2, 4, 4}, {64, 1, 16, 4}},
-                          {{1, 2, 4, 4}, {32, 16, 4, 1}}};
+// Problems run in order on one handle, each needing its own invoker.
+struct StridedSequence
+{
+    std::string name;
+    std::vector<StridedCase> problems;
+};
+
+std::ostream& operator<<(std::ostream& os, const StridedSequence& s) { return os << s.name; }
+
+StridedCase Packed(const std::string& name, const std::vector<std::size_t>& lens)
+{
+    std::vector<std::size_t> strides(lens.size(), 1);
+    for(std::size_t d = lens.size() - 1; d-- > 0;)
+    {
+        strides[d] = strides[d + 1] * lens[d + 1];
+    }
+    const Layout layout{lens, strides};
+    return {name, layout, layout, layout, layout};
+}
+
+std::vector<StridedSequence> Sequences()
+{
+    const StridedCase paddedRows{
+        "PaddedRows", kNchwPaddedRows2344, kNchw2344, kNchwPaddedRows2344, kNchw2344};
+    const StridedCase channelsLast{"ChannelsLast",
+                                   {{1, 2, 4, 4}, {64, 1, 16, 4}},
+                                   {{1, 2, 4, 4}, {32, 16, 4, 1}},
+                                   {{1, 2, 4, 4}, {64, 1, 16, 4}},
+                                   {{1, 2, 4, 4}, {32, 16, 4, 1}}};
+    const auto wide   = Packed("Packed8x768", {8, 768});
+    const auto narrow = Packed("Packed68x9", {68, 9});
+    const auto image  = Packed("Packed4x3x8x3", {4, 3, 8, 3});
+    const auto column = Packed("Packed1x1x28x1", {1, 1, 28, 1});
+    return {
+        // Non-packed with the same height and width: the second used to run a kernel built
+        // for the first problem's lengths and strides.
+        {"NonPackedSameRows", {paddedRows, channelsLast, paddedRows}},
+        // Packed problems whose unseparated key fields used to concatenate to the same
+        // network config, so the second ran with the first problem's element count.
+        {"PackedSameKeyDigits", {wide, narrow, wide}},
+        {"PackedSameKeyDigitsRank4", {image, column, image}},
+    };
+}
 
 } // namespace
 
+struct GPU_ActivationStridedSequence_FP32
+    : public ::testing::TestWithParam<std::tuple<miopenActivationMode_t, StridedSequence>>
+{
+};
+
 TEST_P(GPU_ActivationStridedSequence_FP32, Forward)
 {
-    const auto handle = miopen::Handle{};
-    RunForward(handle, GetParam(), kFirst);
-    RunForward(handle, GetParam(), kSecond);
-    RunForward(handle, GetParam(), kFirst);
+    const auto& [mode, sequence] = GetParam();
+    const auto handle            = miopen::Handle{};
+    for(const auto& problem : sequence.problems)
+    {
+        RunForward(handle, mode, problem);
+    }
 }
 
 TEST_P(GPU_ActivationStridedSequence_FP32, Backward)
 {
-    const auto handle = miopen::Handle{};
-    RunBackward(handle, GetParam(), kFirst);
-    RunBackward(handle, GetParam(), kSecond);
-    RunBackward(handle, GetParam(), kFirst);
+    const auto& [mode, sequence] = GetParam();
+    const auto handle            = miopen::Handle{};
+    for(const auto& problem : sequence.problems)
+    {
+        RunBackward(handle, mode, problem);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_ActivationStridedSequence_FP32,
-                         ::testing::Values(miopenActivationLOGISTIC, miopenActivationLEAKYRELU),
-                         [](const auto& info) { return ModeName(info.param); });
+                         ::testing::Combine(::testing::Values(miopenActivationLOGISTIC,
+                                                              miopenActivationLEAKYRELU),
+                                            ::testing::ValuesIn(Sequences())),
+                         [](const auto& info) {
+                             return ModeName(std::get<0>(info.param)) + "_" +
+                                    std::get<1>(info.param).name;
+                         });
