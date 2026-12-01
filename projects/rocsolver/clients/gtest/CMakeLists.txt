@@ -247,9 +247,6 @@ target_compile_definitions(rocsolver-test PRIVATE
 )
 
 # Mirror feature flags to test behaviour
-if(ROCSOLVER_ENABLE_HESSENBERG)
-  target_compile_definitions(rocsolver-test PRIVATE ROCSOLVER_ENABLE_HESSENBERG)
-endif()
 if(ROCSOLVER_ENABLE_LARFG_TAU2)
   target_compile_definitions(rocsolver-test PRIVATE ROCSOLVER_ENABLE_LARFG_TAU2)
 endif()
