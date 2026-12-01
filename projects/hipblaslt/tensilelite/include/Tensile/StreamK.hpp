@@ -260,8 +260,7 @@ namespace TensileLite
                 // (CUs x occupancy). staticGrid: the grid static StreamK selects for
                 // this problem with tree reduction, after the fallbacks that keep its
                 // tiles whole. parallelGrid: the grid it selects with parallel
-                // reduction, 0 unless parallel is allowed and selected, and when the
-                // static grid is skipped (tiles at or above the CU budget). flagSlots:
+                // reduction, 0 unless parallel is allowed and selected. flagSlots:
                 // flag-region entries left after the per-XCD queue counters.
                 size_t maxGrid          = 0;
                 size_t staticGrid       = 0;
