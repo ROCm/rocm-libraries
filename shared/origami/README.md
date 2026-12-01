@@ -333,7 +333,6 @@ When `ORIGAMI_ENABLE_NN=OFF`, all NN code is compiled out and `rank_configs` alw
 | Backend | `nn_backend_t` | Status | Weights format |
 |---------|----------------|--------|----------------|
 | **tilewright** | `tilewright` | Implemented (TWREC loader + in-tree inference) | TWREC YAML manifest (`.tilewright.yaml`) + int4 sidecar (`.tilewright.wts.yaml`) |
-| **embedding_similarity** | `embedding_similarity` | API stub only (not yet loadable) | — |
 
 **tilewright** is a split-tree, per-cell two-tower MLP recommender. Models are keyed by Tensile logic-library stem (dtype + transpose) and discovered from `origami_nn_index` colocated with the kernel library.
 
@@ -406,7 +405,7 @@ shared/origami/data/nn/tilewright/<arch>/
   *.tilewright.wts.yaml     # int4_b64 weight sidecar
 ```
 
-Index format (tab-separated; lines starting with `#` are comments, and the backend is `tilewright` or `embedding_similarity`):
+Index format (tab-separated; lines starting with `#` are comments, and the backend is `tilewright`):
 
 ```
 <logic_stem>  tilewright  <manifest.yaml>
@@ -459,7 +458,6 @@ An entry the NN model did not score has both fields NaN and is listed after the 
 |----------------------|----------|
 | *(unset)* or `auto` | Prefer tilewright handle from `library_models`, then session default |
 | `tilewright` | Force tilewright backend |
-| `embedding_similarity` | Force embedding-similarity backend (not yet implemented) |
 
 #### Weights directory
 

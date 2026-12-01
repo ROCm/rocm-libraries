@@ -264,18 +264,15 @@ TEST_CASE("NN: library_models_t::get and has map each backend to its handle", "[
 
   origami::nn::library_models_t models;
   REQUIRE(models.get(backend_id_t::tilewright_v1) == invalid_handle);
-  REQUIRE(models.get(backend_id_t::embedding_similarity_v1) == invalid_handle);
   REQUIRE_FALSE(models.has(backend_id_t::tilewright_v1));
-  REQUIRE_FALSE(models.has(backend_id_t::embedding_similarity_v1));
 
   models.tilewright = 3;
   REQUIRE(models.get(backend_id_t::tilewright_v1) == 3);
   REQUIRE(models.has(backend_id_t::tilewright_v1));
-  REQUIRE_FALSE(models.has(backend_id_t::embedding_similarity_v1));
 
-  models.embedding_similarity = 0;  // handle 0 is valid
-  REQUIRE(models.get(backend_id_t::embedding_similarity_v1) == 0);
-  REQUIRE(models.has(backend_id_t::embedding_similarity_v1));
+  models.tilewright = 0;  // handle 0 is valid
+  REQUIRE(models.get(backend_id_t::tilewright_v1) == 0);
+  REQUIRE(models.has(backend_id_t::tilewright_v1));
 }
 
 TEST_CASE("NN: ORIGAMI_INFERENCE_MODE applies only to a call that did not choose a mode",
@@ -926,6 +923,27 @@ TEST_CASE("NN fixture: smart-K whitelist tiers the candidates", "[nn][tilewright
       REQUIRE(r.score == Catch::Approx(expected_score(kCellC, r.config)));
     }
   }
+}
+
+TEST_CASE("NN fixture: a library without a model uses the session default model",
+          "[nn][tilewright]") {
+  const FixtureModel fixture;
+  origami::nn::set_default_model(fixture.handle());  // cleared again when the fixture unloads
+
+  const auto hardware = make_hardware(950);
+  const auto problem  = make_problem(1024, 3072, 2048);
+  const std::vector<origami::config_t> configs = {fixture_config(128, 128, 64),
+                                                  fixture_config(256, 256, 32)};
+
+  // The library has no tilewright handle of its own, so resolution must not stop there.
+  const origami::nn::library_models_t no_models;
+  origami::rank_options_t options;
+  options.inference      = origami::inference_mode_t::nn;
+  options.library_models = &no_models;
+
+  const auto results = origami::rank_configs(problem, hardware, configs, options);
+  REQUIRE_FALSE(results.empty());
+  REQUIRE(std::isfinite(results.front().score));
 }
 
 TEST_CASE("NN fixture: rank_options force_cell overrides routing", "[nn][tilewright]") {

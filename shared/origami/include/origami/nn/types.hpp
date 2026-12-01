@@ -38,7 +38,6 @@ constexpr model_handle_t invalid_handle = -1;
 
 enum class backend_id_t : std::uint8_t {
   tilewright_v1,
-  embedding_similarity_v1,
 };
 
 struct feature_layout_t {
@@ -64,10 +63,9 @@ struct inference_options_t {
   bool        use_smart_k_whitelist = true;
 };
 
-/// Per-library handles for both ML backends (either may be invalid_handle).
+/// Per-library handles for the ML backends (each may be invalid_handle).
 struct library_models_t {
-  model_handle_t tilewright           = invalid_handle;
-  model_handle_t embedding_similarity = invalid_handle;
+  model_handle_t tilewright = invalid_handle;
 
   /// Handle for `backend`, or invalid_handle. Inline so callers need neither the NN sources
   /// nor an exported symbol.
@@ -75,8 +73,6 @@ struct library_models_t {
     switch (backend) {
       case backend_id_t::tilewright_v1:
         return tilewright;
-      case backend_id_t::embedding_similarity_v1:
-        return embedding_similarity;
     }
     return invalid_handle;
   }

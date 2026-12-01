@@ -33,7 +33,6 @@ std::unordered_map<std::string, model_handle_t> g_index_lookup;
 std::unordered_set<std::string> g_failed_manifests;
 std::unordered_map<model_handle_t, model_info_t> g_infos;
 model_handle_t g_default_tilewright = invalid_handle;
-model_handle_t g_default_es         = invalid_handle;
 
 constexpr const char* kOrigamiNnIndex = "origami_nn_index";
 
@@ -48,8 +47,6 @@ const char* backend_name(backend_id_t backend) {
   switch (backend) {
     case backend_id_t::tilewright_v1:
       return "tilewright";
-    case backend_id_t::embedding_similarity_v1:
-      return "embedding_similarity";
   }
   return nullptr;
 }
@@ -223,7 +220,6 @@ void unload_model(model_handle_t handle) {
 
   g_infos.erase(handle);
   if (g_default_tilewright == handle) g_default_tilewright = invalid_handle;
-  if (g_default_es == handle) g_default_es = invalid_handle;
 }
 
 std::optional<model_info_t> model_info(model_handle_t handle) {
@@ -241,8 +237,6 @@ void set_default_model(model_handle_t handle) {
   if (it == g_infos.end()) return;
   if (it->second.backend == backend_id_t::tilewright_v1) {
     g_default_tilewright = handle;
-  } else if (it->second.backend == backend_id_t::embedding_similarity_v1) {
-    g_default_es = handle;
   }
 }
 
@@ -251,8 +245,6 @@ model_handle_t default_model(backend_id_t backend) {
   switch (backend) {
     case backend_id_t::tilewright_v1:
       return g_default_tilewright;
-    case backend_id_t::embedding_similarity_v1:
-      return g_default_es;
   }
   return invalid_handle;
 }

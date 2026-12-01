@@ -842,11 +842,13 @@ enum class inference_mode_t : std::uint8_t {
 
 /**
  * @brief Which ML backend rank_configs uses when inference != analytical.
+ *
+ * This is the caller's choice for one call. nn::backend_id_t is the other side: which
+ * backend a loaded model belongs to. A new backend adds an entry to both.
  */
 enum class nn_backend_t : std::uint8_t {
-  auto_select,          ///< Resolve from handle, library_models, session default, env
-  tilewright,           ///< Force tilewright_v1
-  embedding_similarity, ///< Force embedding_similarity_v1
+  auto_select,  ///< Resolve from handle, library_models, session default, env
+  tilewright,   ///< Force tilewright_v1
 };
 
 /**
@@ -860,13 +862,13 @@ struct rank_options_t {
   /// ORIGAMI_INFERENCE_MODE and is analytical when that is unset.
   inference_mode_t inference = inference_mode_t::from_env;
 
-  /// ML backend selection (tilewright vs ES). Ignored when inference == analytical.
+  /// ML backend selection. Ignored when inference == analytical.
   nn_backend_t nn_backend = nn_backend_t::auto_select;
 
   /// Per-call NN model override. invalid_handle → resolve via library_models / default.
   nn::model_handle_t nn_model = nn::invalid_handle;
 
-  /// Per-library dual-model binding for nn_backend resolution.
+  /// Per-library model handles for nn_backend resolution.
   const nn::library_models_t* library_models = nullptr;
 
   /// Backend-specific knobs (tilewright min_scored, force_cell, etc.).

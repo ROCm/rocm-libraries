@@ -1,6 +1,6 @@
 # Origami NN weight data
 
-TWREC (tilewright) and ESREC (embedding similarity) model weights live under this tree.
+TWREC (tilewright) model weights live under this tree.
 Manifest YAML and weight sidecars are **not tracked in git**; an external fetch script will
 be added after the initial NN backend PRs land.
 
@@ -12,10 +12,6 @@ data/nn/
     origami_nn_index              # tracked: logic_stem → manifest mapping
     *.tilewright.yaml             # fetched: TWREC manifest
     *.tilewright.wts.yaml         # fetched: learned weights sidecar
-  embedding_similarity/<arch>/    # PR 2
-    origami_nn_index
-    *.embedding.yaml
-    *.embedding.wts.yaml
 ```
 
 ## Local development

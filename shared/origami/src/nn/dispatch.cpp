@@ -111,27 +111,16 @@ std::optional<std::vector<prediction_result_t>> try_rank_with_model(
 }
 
 model_handle_t resolve_model_handle(const rank_options_t& options) {
-  const auto from_library = [&](backend_id_t backend) {
-    return options.library_models ? options.library_models->get(backend) : invalid_handle;
-  };
+  // auto_select and tilewright resolve the same way while tilewright is the only backend: the
+  // per-call handle, then the library's, then the session default.
   switch (options.nn_backend) {
+    case nn_backend_t::auto_select:
     case nn_backend_t::tilewright:
       return first_valid(options.nn_model,
-                         from_library(backend_id_t::tilewright_v1),
+                         options.library_models
+                             ? options.library_models->get(backend_id_t::tilewright_v1)
+                             : invalid_handle,
                          nn::default_model(backend_id_t::tilewright_v1));
-    case nn_backend_t::embedding_similarity:
-      return first_valid(options.nn_model,
-                         from_library(backend_id_t::embedding_similarity_v1),
-                         nn::default_model(backend_id_t::embedding_similarity_v1));
-    case nn_backend_t::auto_select:
-      if (options.nn_model >= 0) return options.nn_model;
-      if (options.library_models) {
-        if (options.library_models->has(backend_id_t::tilewright_v1)) {
-          return options.library_models->get(backend_id_t::tilewright_v1);
-        }
-        return options.library_models->get(backend_id_t::embedding_similarity_v1);
-      }
-      return nn::default_model(backend_id_t::tilewright_v1);
   }
   return invalid_handle;
 }
@@ -156,8 +145,6 @@ rank_options_t resolve_rank_options(rank_options_t options) {
       const std::string value(backend);
       if (value == "tilewright") {
         options.nn_backend = nn_backend_t::tilewright;
-      } else if (value == "embedding_similarity") {
-        options.nn_backend = nn_backend_t::embedding_similarity;
       }
     }
   }
