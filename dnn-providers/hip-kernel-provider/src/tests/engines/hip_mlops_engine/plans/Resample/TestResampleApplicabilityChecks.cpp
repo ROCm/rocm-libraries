@@ -628,8 +628,9 @@ TEST(TestResampleValidator, BwdFlattenedInputSpatialExtentAtTheInt32IndexLimit)
     {
         SCOPED_TRACE(inExtent);
         ResampleBwdGraphConfig config;
-        config.dyDims = {1, 1, 23170, 23170};
-        config.dyStrides = {23170 * 23170, 23170 * 23170, 23170, 1};
+        constexpr int64_t OUT_EXTENT = 23170;
+        config.dyDims = {1, 1, OUT_EXTENT, OUT_EXTENT};
+        config.dyStrides = {OUT_EXTENT * OUT_EXTENT, OUT_EXTENT * OUT_EXTENT, OUT_EXTENT, 1};
         config.dxDims = {1, 1, inExtent, inExtent};
         config.dxStrides = {inExtent * inExtent, inExtent * inExtent, inExtent, 1};
         config.indexDims = config.dyDims;
