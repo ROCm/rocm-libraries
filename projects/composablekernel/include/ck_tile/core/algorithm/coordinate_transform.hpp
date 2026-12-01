@@ -895,8 +895,7 @@ struct unmerge : public base_transform<1, UpLengths::size()>
 
             static_for<0, NDimUp - 1, 1>{}([&](auto i) {
                 idx_low(number<0>{}) =
-                    (0x00ffffff & idx_low[number<0>{}]) +
-                    (0x00ffffff & idx_up[i]) * (0x00ffffff & up_lengths_scan_[i]);
+                    idx_low[number<0>{}] + idx_up[i] * up_lengths_scan_[i];
             });
         }
     }
