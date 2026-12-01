@@ -93,21 +93,20 @@ namespace hipblaslt_jit
     // A query opens one solution slice only.
     // Library files are MessagePack, including cache-key.msgpack. Publishing
     // writes only <root>/v<schema>/<git revision>/, and allocator.dat stays in
-    // that directory. A git revision may name that directory. Lookup and
-    // resolve also open older v<schema> revision directories, current revision
-    // first, and do not delete them. The directory name is not what makes an
+    // that directory. The git revision names that directory. Lookup and
+    // resolve open only that revision, so a build never loads a kernel
+    // published for another one. The directory name is not what makes an
     // entry reusable. KernelsFromAnywhere keeps argument semantics on the
     // CustomKernel record, and KernelArguments finds each one by name, so
-    // argument order does not invalidate an older entry. The entry is reused
-    // only when those semantics still resolve, the stored content hash of
-    // that semantic-name set agrees, the code object's target agrees with the
-    // stored key, and the backend id, backend version and code-object version
-    // agree. A missing field or a mismatch rejects the entry, or the directory
-    // when the stored key itself disagrees. The same index in the current
-    // revision wins only after both entries passed those checks, and the older
-    // code object is not returned. This does not make a library safe to copy
-    // onto another machine. A build without a git revision cannot tell its own
-    // directory apart from other builds and disables the library.
+    // argument order does not invalidate an entry inside this revision. The
+    // entry is reused only when those semantics still resolve, the stored
+    // content hash of that semantic-name set agrees, the code object's target
+    // agrees with the stored key, and the backend id, backend version and
+    // code-object version agree. A missing field or a mismatch rejects the
+    // entry, or the directory when the stored key itself disagrees. This does
+    // not make a library safe to copy onto another machine. A build without a
+    // git revision cannot tell its own directory apart from other builds and
+    // disables the library.
     // Publishing holds the build directory's file lock and replaces files atomically, in an
     // order that never lets a reader see a reference to a missing file, so
     // readers take no lock. Thread-safe.

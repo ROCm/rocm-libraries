@@ -141,7 +141,6 @@ set_tests_properties(jit-loader PROPERTIES FIXTURES_REQUIRED jit-publish)
 # file lock.
 add_executable(hipblaslt-jit-launch-test
     launch_test.cpp
-    revision_reuse_test.cpp
     "${hipblaslt_jit_source}/hipblaslt-jit-builder.cpp"
     ${hipblaslt_jit_library_sources})
 hipblaslt_jit_compiles_sources(hipblaslt-jit-launch-test)

@@ -87,22 +87,18 @@ libraries and a build without a git revision disable the library, and each use
 then fails with `JIT solution library disabled: <reason>`.
 
 **Layout.** Each hipBLASLt build publishes only into its own directory, named
-by the git revision `hipblasLtGetGitRevision` reports. `allocator.dat` stays
-in that directory and is not merged with another revision. Lookup and resolve
-also open older `v1` revision directories, current revision first, and do not
-delete them. The revision directory may be named by the git revision, and
-that name is not the safety check. An entry from another revision is reused
-only when its KernelsFromAnywhere semantic names still resolve.
-`KernelArguments` finds each argument by name on the `CustomKernel` record,
-so argument order and the solution index are not that identity, and the
-publishing revision does not have to equal this build. The stored content
-hash of that semantic-name set must agree, the code object's target must
-agree with the stored key, and the backend id, backend version and
-code-object version must agree. A missing field or a mismatch rejects the
-entry, or the directory when its stored key disagrees. A copied directory
-whose folder name matches but whose hash or target does not is rejected.
-When the current revision and an older one both passed those checks for an
-index, the current revision's code object is the one returned.
+by the git revision `hipblasLtGetGitRevision` reports, and lookup and resolve
+open only that directory. A kernel published under another revision is not
+loaded. `allocator.dat` stays in that directory. The directory name is not
+the safety check. Inside this revision, an entry is reused only when its
+KernelsFromAnywhere semantic names still resolve. `KernelArguments` finds
+each argument by name on the `CustomKernel` record, so argument order and
+the solution index are not that identity. The stored content hash of that
+semantic-name set must agree, the code object's target must agree with the
+stored key, and the backend id, backend version and code-object version must
+agree. A missing field or a mismatch rejects the entry, or the directory
+when its stored key disagrees. A copied directory whose folder name matches
+but whose hash or target does not is rejected.
 The library is not safe to copy onto another machine. Within a revision,
 each device and backend has a directory named by a filesystem-safe literal
 of the target ID, wavefront size, backend id and backend version. The
@@ -120,7 +116,7 @@ map.
 ```text
 <root>/
 └── v1/
-    └── <git revision>/                    this build publishes here; older revisions stay
+    └── <git revision>/                    this build reads and writes only this directory
         ├── allocator.dat                  next free solution index
         ├── lock                           publication lock for this build
         └── gfx950_..._<backend>_<version>/ one directory per device and backend
@@ -142,8 +138,8 @@ has its own master row, `And(SizeEqual(M), SizeEqual(N), SizeEqual(batch),
 SizeEqual(K), <the solution's problem predicate>)`, so a lookup matches only
 the exact sizes, and the solution's own predicates still run on every match.
 An entry in this build's revision that cannot be read fails the lookup. An
-older revision's entry that cannot be read, or whose content hash, target
-or code-object version does not agree, is skipped.
+entry whose content hash, target or code-object version does not agree is
+rejected.
 
 **Indices.** JIT solutions use the indices TensileLite reserves for them in
 `LocalKernelIndex.hpp`, from `JitKernelIndexBase` (2^30) up to, but not

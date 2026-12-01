@@ -179,8 +179,7 @@ TEST_CASE("a published JIT solution launches", "[jit-gpu]")
                     + " elements of D differ from the host reference; first " + first,
                 wrong == 0);
 
-    // An older revision is reused when its KernelsFromAnywhere semantic names
-    // still resolve and the stored content hash agrees.
+    // Another git revision is a different build. This build does not read it.
     JIT_REQUIRE("The library is not under <root>/v1/<git revision>",
                 !hj::JitLibrary::buildRevision().empty()
                     && library.buildDirectory().parent_path() == libraryRoot / "v1"
@@ -191,8 +190,8 @@ TEST_CASE("a published JIT solution launches", "[jit-gpu]")
     fresh.beginQuery(target, backend, workspace, {});
     const auto reused = fresh.findTopSolutions(problem, *target.hardware, 1);
     fresh.endQuery();
-    JIT_REQUIRE("A library published under another revision was not reused",
-                reused.size() == 1 && reused.front() && reused.front()->index == published.front());
+    JIT_REQUIRE("A fresh library found a solution published under another revision",
+                reused.empty());
 }
 
 TEST_CASE("a stored helper relocatable is reused and linked", "[jit-cpu]")

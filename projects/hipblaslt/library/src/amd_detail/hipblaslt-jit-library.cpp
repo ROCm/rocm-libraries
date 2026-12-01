@@ -512,24 +512,6 @@ namespace hipblaslt_jit
             return {};
 #endif
         }
-
-        std::vector<std::string> olderRevisionNames(const fs::path&    schema,
-                                                    const std::string& current)
-        {
-            std::vector<std::string> older;
-            std::error_code          error;
-            for(fs::directory_iterator next(schema, error), end; !error && next != end;
-                next.increment(error))
-            {
-                if(!next->is_directory())
-                    continue;
-                const auto name = next->path().filename().string();
-                if(name != current)
-                    older.push_back(name);
-            }
-            std::sort(older.begin(), older.end());
-            return older;
-        }
     }
 
     CacheKey CacheKey::make(const DeviceTarget& target, const BackendInfo& backend, int codeObjectVersion)
@@ -813,7 +795,6 @@ namespace hipblaslt_jit
         fs::path    path;
         CacheKey    identity;
         std::string revision;
-        bool        current = false; // this build's revision, searched before older ones
         Status      failure; // a cache-key.msgpack this directory cannot use
 
         std::mutex                                  sliceMutex;
@@ -915,7 +896,7 @@ namespace hipblaslt_jit
 
         // Creates cache-key.msgpack once when create is set. A missing or
         // different target, backend or code-object version makes the directory
-        // unusable. An older revision is only read: a missing record is not written.
+        // unusable. A directory opened without create is left unchanged.
         Status checkKey(bool create) const
         {
             const auto           file = keyPath();
@@ -1016,7 +997,6 @@ namespace hipblaslt_jit
         {
             auto opened      = std::make_unique<Directory>();
             opened->revision = revision;
-            opened->current  = revision == buildDirectory().filename().string();
             opened->path     = buildDirectory().parent_path() / revision / name;
             opened->identity = key;
             std::error_code error;
@@ -1132,171 +1112,74 @@ namespace hipblaslt_jit
                 return {Status::Code::NotSupported, Stage::Lookup, reason};
             if(!count)
                 return {};
-            const auto              revisionNow = buildDirectory().filename().string();
-            const auto              schema      = buildDirectory().parent_path();
-            std::vector<Directory*> directories;
-            std::vector<Directory*> owners;
+            const auto revisionNow = buildDirectory().filename().string();
+            Directory* directory   = nullptr;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 if(auto status = checkRoot(); !status.ok())
                     return status;
                 Status why;
-                auto*  current = open(revisionNow, key.directoryName(), key, true, why);
-                if(!current)
+                directory = open(revisionNow, key.directoryName(), key, true, why);
+                if(!directory)
                     return why.ok() ? failed(Stage::Lookup, "Cannot open the JIT solution library")
                                     : why;
-                addOnce(m_routes[device], current);
-                directories.push_back(current);
-                owners.push_back(current);
-                // Other device directories of this revision can hold the same
-                // index. Their folder names are not enough: each is opened only
-                // when its stored key agrees. An index is owned only after that
-                // entry's content checks pass, below.
-                const auto prefix = filesystemLiteral(key.target.targetId()) + "_wf"
-                                    + std::to_string(key.wavefrontSize) + "_";
-                std::error_code error;
-                for(fs::directory_iterator next(buildDirectory(), error), end;
-                    !error && next != end;
-                    next.increment(error))
-                {
-                    if(!next->is_directory())
-                        continue;
-                    const auto name = next->path().filename().string();
-                    if(name == key.directoryName() || name.rfind(prefix, 0) != 0)
-                        continue;
-                    std::vector<uint8_t> bytes;
-                    if(!files::readFile(next->path() / "cache-key.msgpack", fileLimit, bytes).ok())
-                        continue;
-                    msgpack_io::CacheKeyDocument stored;
-                    if(!msgpack_io::readCacheKey(bytes, stored).ok() || !stored.hasBackendId
-                       || !stored.hasBackendVersion)
-                        continue;
-                    auto sibling           = key;
-                    sibling.backendId      = stored.backendId;
-                    sibling.backendVersion = static_cast<uint32_t>(stored.backendVersion);
-                    if(sibling.directoryName() != name || !directoryAgrees(stored, sibling))
-                        continue;
-                    Status siblingWhy;
-                    if(auto* opened = open(revisionNow, name, sibling, false, siblingWhy))
-                        owners.push_back(opened);
-                }
-                for(const auto& revision : olderRevisionNames(schema, revisionNow))
-                {
-                    if(!fs::is_directory(schema / revision / key.directoryName(), error))
-                        continue;
-                    Status olderWhy;
-                    auto*  opened = open(revision, key.directoryName(), key, false, olderWhy);
-                    if(!opened)
-                        continue;
-                    addOnce(m_routes[device], opened);
-                    directories.push_back(opened);
-                }
+                addOnce(m_routes[device], directory);
             }
-            // Indices the current revision may return. A sibling directory
-            // contributes one only after its stored key and that entry's
-            // content checks pass, so a copied folder does not win by name.
-            std::set<int32_t>                    owned;
+            // This build reads only its own revision. Another revision directory
+            // under v<schema> is not opened.
             std::map<std::string, CodeObjectFit> codeObjects;
-            for(auto* directory : owners)
+            const auto                           sliceOfProblem = sliceKey(problem);
+            std::vector<int32_t>                 found;
+            auto*                                slice = directory->existingSlice(sliceOfProblem);
+            if(slice)
             {
-                std::map<int, std::string> mapping;
-                if(!readMapping(Stage::Lookup, directory->indexMapPath(), mapping).ok())
-                    continue;
-                for(const auto& item : mapping)
-                {
-                    auto* slice = directory->existingSlice(item.second);
-                    if(!slice)
-                        continue;
-                    std::lock_guard<std::mutex> guard(slice->mutex);
-                    if(!slice->refresh(directory->identity.target).ok() || !slice->master
-                       || !slice->master->libraryMapping.count(item.first))
-                        continue;
-                    const auto prefix = slice->master->libraryMapping.at(item.first);
-                    try
-                    {
-                        const auto loaded = std::dynamic_pointer_cast<GemmMaster>(
-                            TensileLite::LoadLibraryFile<TensileLite::ContractionProblemGemm>(
-                                (slice->path / (prefix + ".dat")).string()));
-                        if(!loaded)
-                            continue;
-                        const auto found = loaded->solutions.find(item.first);
-                        if(found != loaded->solutions.end() && found->second
-                           && entryReusable(slice->path,
-                                            prefix,
-                                            *found->second,
-                                            directory->identity,
-                                            codeObjects))
-                            owned.insert(item.first);
-                    }
-                    catch(const std::exception&)
-                    {
-                    }
-                }
-            }
-            const auto           sliceOfProblem = sliceKey(problem);
-            std::vector<int32_t> found;
-            for(auto* directory : directories)
-            {
-                if(found.size() >= count)
-                    break;
-                auto* slice = directory->existingSlice(sliceOfProblem);
-                if(!slice)
-                    continue;
                 std::lock_guard<std::mutex> lock(slice->mutex);
                 if(auto status = slice->refresh(directory->identity.target); !status.ok())
-                {
-                    if(directory->current)
-                        return status;
-                    continue;
-                }
+                    return status;
                 auto master = slice->master;
-                if(!master)
-                    continue;
-                // The stock search cannot list every hit: single solution libraries lack
-                // findTopSolutions, and findAllSolutions skips the row predicates. A
-                // matching row's entry lists each of its solutions whose own
-                // predicates hold.
-                for(const auto& row : rowsOf(*master)->rows)
+                if(master)
                 {
-                    if(found.size() >= count)
-                        break;
-                    if(!row.first(problem, hardware))
-                        continue;
-                    TensileLite::SolutionSet<TensileLite::ContractionSolution> solutions;
-                    try
+                    // The stock search cannot list every hit: single solution libraries lack
+                    // findTopSolutions, and findAllSolutions skips the row predicates. A
+                    // matching row's entry lists each of its solutions whose own
+                    // predicates hold.
+                    for(const auto& row : rowsOf(*master)->rows)
                     {
-                        solutions = row.second->findAllSolutions(problem, hardware);
-                    }
-                    catch(const std::exception& error)
-                    {
-                        if(!directory->current)
-                            continue;
-                        // This build wrote the entry, so a failure is a damaged library.
-                        return failed(Stage::Lookup,
-                                      "Cannot read a JIT solution library entry in "
-                                          + files::utf8String(slice->path) + ": " + error.what());
-                    }
-                    for(const auto& solution : solutions)
-                    {
-                        // Only a hand-edited file can hold an index the mapping cannot resolve.
-                        if(!solution || !TensileLite::isJitKernelIndex(solution->index)
-                           || !master->libraryMapping.count(solution->index)
-                           || excludedKernel(excludeKernels, solution->kernelName))
-                            continue;
-                        const auto prefix = master->libraryMapping.at(solution->index);
-                        // Current and older entries use the same checks. Current
-                        // wins an index only when its own entry passed above.
-                        // An unreadable code object in this revision is still
-                        // returned, so resolve names the file it cannot load.
-                        const auto fit = entryFit(
-                            slice->path, prefix, *solution, directory->identity, codeObjects);
-                        if(fit == CodeObjectFit::Rejects
-                           || (fit == CodeObjectFit::Unreadable && !directory->current)
-                           || (!directory->current && owned.count(solution->index)))
-                            continue;
-                        found.push_back(solution->index);
                         if(found.size() >= count)
                             break;
+                        if(!row.first(problem, hardware))
+                            continue;
+                        TensileLite::SolutionSet<TensileLite::ContractionSolution> solutions;
+                        try
+                        {
+                            solutions = row.second->findAllSolutions(problem, hardware);
+                        }
+                        catch(const std::exception& error)
+                        {
+                            // This build wrote the entry, so a failure is a damaged library.
+                            return failed(Stage::Lookup,
+                                          "Cannot read a JIT solution library entry in "
+                                              + files::utf8String(slice->path) + ": "
+                                              + error.what());
+                        }
+                        for(const auto& solution : solutions)
+                        {
+                            // Only a hand-edited file can hold an index the mapping cannot resolve.
+                            if(!solution || !TensileLite::isJitKernelIndex(solution->index)
+                               || !master->libraryMapping.count(solution->index)
+                               || excludedKernel(excludeKernels, solution->kernelName))
+                                continue;
+                            const auto prefix = master->libraryMapping.at(solution->index);
+                            // An unreadable code object is still returned, so resolve
+                            // names the file it cannot load.
+                            const auto fit = entryFit(
+                                slice->path, prefix, *solution, directory->identity, codeObjects);
+                            if(fit == CodeObjectFit::Rejects)
+                                continue;
+                            found.push_back(solution->index);
+                            if(found.size() >= count)
+                                break;
+                        }
                     }
                 }
             }
@@ -1590,29 +1473,10 @@ namespace hipblaslt_jit
                     if(!m_disabled.empty())
                         return failed(Stage::Lookup,
                                       "JIT solution library disabled: " + m_disabled);
-                    const auto revisionNow = buildDirectory().filename().string();
-                    const auto schema      = buildDirectory().parent_path();
-                    auto       attached    = m_routes[device];
-                    for(auto* directory : attached)
-                    {
-                        if(!directory->current)
-                            continue;
-                        for(const auto& revision : olderRevisionNames(schema, revisionNow))
-                        {
-                            Status ignored;
-                            if(auto* opened = open(revision,
-                                                   directory->path.filename().string(),
-                                                   directory->identity,
-                                                   false,
-                                                   ignored))
-                                addOnce(m_routes[device], opened);
-                        }
-                    }
+                    // Routes are directories this build opened. Another revision
+                    // is not attached.
                     routes = m_routes[device];
                 }
-                std::stable_partition(routes.begin(), routes.end(), [](const Directory* directory) {
-                    return directory->current;
-                });
                 std::map<std::string, CodeObjectFit> codeObjects;
                 auto                                 passes = [&](Directory*         directory,
                                   Directory::Slice*  slice,
@@ -1635,32 +1499,9 @@ namespace hipblaslt_jit
                         return CodeObjectFit::Rejects;
                     }
                 };
-                bool currentOwns = false;
-                for(auto* directory : routes)
-                {
-                    if(!directory->current)
-                        break;
-                    std::string sliceOf;
-                    if(!directory->sliceName(index, sliceOf).ok() || sliceOf.empty())
-                        continue;
-                    auto* slice = directory->existingSlice(sliceOf);
-                    if(!slice)
-                        continue;
-                    std::lock_guard<std::mutex> guard(slice->mutex);
-                    if(!slice->refresh(directory->identity.target).ok() || !slice->master
-                       || !slice->master->libraryMapping.count(index))
-                        continue;
-                    if(passes(directory, slice, slice->master->libraryMapping.at(index))
-                       == CodeObjectFit::Matches)
-                        currentOwns = true;
-                }
                 Status unreadable;
                 for(auto* directory : routes)
                 {
-                    // Current wins only after its entry passed the content
-                    // checks. An older code object is not returned for that index.
-                    if(!directory->current && currentOwns)
-                        continue;
                     std::string sliceOf;
                     if(auto status = directory->sliceName(index, sliceOf); !status.ok())
                     {
@@ -1684,10 +1525,8 @@ namespace hipblaslt_jit
                         auto*      adapter = slice->adapter(device);
                         const auto prefix  = slice->master->libraryMapping.at(index);
                         const auto fit     = passes(directory, slice, prefix);
-                        // A damaged code object in this revision is loaded so the
-                        // failure names its file. An older damaged object is skipped.
-                        if(fit == CodeObjectFit::Rejects
-                           || (fit == CodeObjectFit::Unreadable && !directory->current))
+                        // A damaged code object is loaded so the failure names its file.
+                        if(fit == CodeObjectFit::Rejects)
                             continue;
                         auto& loaded = slice->loadedCodeObjects[device];
                         if(!loaded.count(prefix))
