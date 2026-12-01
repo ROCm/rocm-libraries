@@ -953,7 +953,8 @@ static int make_cfg_ukd(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
  *  121: config 54 with 2-wide loads, A and B: the one-word unpack
  *  122: config 55 (TF32 32x32x16, compv4/default) with the register-prefetch
  *       loop, B only: the default-epilogue twin of the wide tiles
- *  123: config 122 with the uniform reduction decode */
+ *  123: config 122 with the uniform reduction decode
+ *  124: config 123 with unroll_k: the overlapped loop on the default epilogue */
 static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
 {
     int rc = (idx == 113)   ? make_cfg_tf32(55, spec, arch)
@@ -964,7 +965,7 @@ static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
              : (idx == 118) ? make_cfg_tf32_split_k(82, spec, arch)
              : (idx == 119) ? make_cfg_tf32_presplit(94, spec, arch)
              : (idx == 120) ? make_cfg_fp32_k_pack(86, spec, arch)
-             : (idx == 122 || idx == 123) ? make_cfg_tf32(55, spec, arch)
+             : (idx >= 122 && idx <= 124) ? make_cfg_tf32(55, spec, arch)
                             : make_cfg_tf32(54, spec, arch);
     if(rc != 0)
         return -1;
@@ -975,12 +976,13 @@ static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
         spec->has_vector_size_b = true;
         spec->vector_size_b = 2;
     }
-    if(idx == 122 || idx == 123)
+    if(idx >= 122 && idx <= 124)
         spec->prefetch_global_regs = true;
-    if(idx == 123)
+    if(idx == 123 || idx == 124)
         spec->uniform_k_decode = true;
-    spec->tf32_global_presplit_a
-        = idx != 115 && idx != 118 && idx != 120 && idx != 122 && idx != 123;
+    if(idx == 124)
+        spec->unroll_k = true;
+    spec->tf32_global_presplit_a = idx != 115 && idx != 118 && idx != 120 && idx < 122;
     spec->tf32_global_presplit_b = idx != 116 && idx != 119;
     return 0;
 }
@@ -1052,7 +1054,7 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
         if(make_cfg_ukd(idx, spec, arch) != 0)
             return -1;
     }
-    else if(idx >= 113 && idx <= 123)
+    else if(idx >= 113 && idx <= 124)
     {
         if(make_cfg_gps(idx, spec, arch) != 0)
             return -1;

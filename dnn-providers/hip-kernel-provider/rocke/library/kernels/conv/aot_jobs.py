@@ -1289,13 +1289,14 @@ def _fwd_wide_default(
     dtype_a: str,
     epilogue: str,
     vec_ab: int,
-    unroll_k: bool,
     tile: Tuple[int, int, int],
     arch: str,
 ) -> bool:
-    """Whether a forward kernel is a plain-loop TF32 256 x 256 default-epilogue
-    kernel that gets the filter pre-split twins (plain, register-prefetch
-    loop, and that loop with the uniform reduction decode).
+    """Whether a forward kernel is a TF32 256 x 256 default-epilogue kernel
+    that gets the filter pre-split twins: of the plain loop (plain, with the
+    register-prefetch loop, and with that loop and the uniform reduction
+    decode) and of the ``unroll_k`` loop (the overlapped register-prefetch
+    loop, with and without the uniform decode).
 
     The 256 x 256 tiles have no cshuffle form (its C tile does not fit the
     LDS), so :func:`_fwd_store_variants` built no twins for them; on the
@@ -1307,7 +1308,6 @@ def _fwd_wide_default(
         and _fwd_gps(arch, dtype_a)
         and epilogue == "default"
         and vec_ab == 4
-        and not unroll_k
         and tile_m * tile_n == 256 * 256
     )
 
@@ -1333,17 +1333,17 @@ def _fwd_store_variants(
     of the wide 32-deep tiles (``_fwd_pgr_unroll``): the overlapped loop that
     splits the next tile under the current tile's MFMAs. The TF32 256 x 256
     default-epilogue kernels get only the filter pre-split twins of the plain
-    and the register-prefetch loop, with and without the uniform reduction
+    and the register-prefetch loops, with and without the uniform reduction
     decode (:func:`_fwd_wide_default`).
     """
     if async_dma:
         return []
-    if _fwd_wide_default(mma_family, dtype_a, epilogue, vec_ab, unroll_k, tile, arch):
+    if _fwd_wide_default(mma_family, dtype_a, epilogue, vec_ab, tile, arch):
         pgr = [
             dict(prefetch_global_regs=True),
             dict(prefetch_global_regs=True, uniform_k_decode=True),
         ]
-        return _fwd_gps_twins([{}] + pgr)
+        return _fwd_gps_twins(pgr if unroll_k else [{}] + pgr)
     if not _fwd_pgr(mma_family, dtype_a, epilogue, vec_ab):
         return []
     out = []

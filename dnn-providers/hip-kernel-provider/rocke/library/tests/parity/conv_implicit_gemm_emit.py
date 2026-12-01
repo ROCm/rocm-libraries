@@ -624,7 +624,7 @@ def _spec_raw(idx: int):
         return _pgr_spec(idx)
     if 106 <= idx <= 112:
         return _ukd_spec(idx)
-    if 113 <= idx <= 123:
+    if 113 <= idx <= 124:
         return _gps_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1101,6 +1101,7 @@ def _ukd_spec(idx: int):
 #  122: config 55 (TF32 32x32x16, compv4/default) with the register-prefetch
 #       loop, B only: the default-epilogue twin of the wide tiles
 #  123: config 122 with the uniform reduction decode
+#  124: config 123 with unroll_k: the overlapped loop on the default epilogue
 
 
 def _gps_spec(idx: int):
@@ -1116,18 +1117,21 @@ def _gps_spec(idx: int):
         121: (_tf32_spec, 54),
         122: (_tf32_spec, 55),
         123: (_tf32_spec, 55),
+        124: (_tf32_spec, 55),
     }[idx]
     spec, arch = make(base)
     if idx == 121:
         spec = replace(spec, vector_size_a=2, vector_size_b=2)
-    if idx in (122, 123):
+    if idx in (122, 123, 124):
         spec = replace(spec, prefetch_global_regs=True)
-    if idx == 123:
+    if idx in (123, 124):
         spec = replace(spec, uniform_k_decode=True)
+    if idx == 124:
+        spec = replace(spec, unroll_k=True)
     return (
         replace(
             spec,
-            tf32_global_presplit_a=idx not in (115, 118, 120, 122, 123),
+            tf32_global_presplit_a=idx not in (115, 118, 120, 122, 123, 124),
             tf32_global_presplit_b=idx not in (116, 119),
         ),
         arch,

@@ -593,39 +593,38 @@ class TestConvFwdTf32GlobalPresplit(unittest.TestCase):
         )
         geo = [(256, 256, 32, 4, 4, 32, "mem", "default", atom)]
         jobs = list(aj._fwd_jobs("gfx950", "tf32", 64, "mma", target, geometries=geo))
-        plain = [
+        base = [
             j.identity
             for j in jobs
             if not j.identity.tf32_global_presplit_b
             and not j.identity.prefetch_global_regs
             and not j.identity.async_dma
-            and not j.identity.unroll_k
             and j.identity.vector_size_a == 4
         ]
-        self.assertTrue(plain)
+        self.assertTrue(any(i.unroll_k for i in base))
+        self.assertTrue(any(not i.unroll_k for i in base))
+        pgr = (
+            {"prefetch_global_regs": True},
+            {"prefetch_global_regs": True, "uniform_k_decode": True},
+        )
         want = {
             replace(i, tf32_global_presplit_b=True, **extra)
-            for i in plain
-            for extra in (
-                {},
-                {"prefetch_global_regs": True},
-                {"prefetch_global_regs": True, "uniform_k_decode": True},
-            )
+            for i in base
+            for extra in (pgr if i.unroll_k else ({},) + pgr)
         }
-        # The 256 x 256 tiles have no cshuffle form: the default-epilogue
-        # plain-loop kernels get the filter pre-split twins of the plain loop
-        # and of the register-prefetch loop (with and without the uniform
-        # reduction decode), and no other variant.
-        twins = {j.identity for j in jobs if j.identity not in set(plain)}
-        twins -= {
+        # The 256 x 256 tiles have no cshuffle form: their default-epilogue
+        # kernels get the filter pre-split twins of the plain loop and of the
+        # register-prefetch loops (with and without the uniform reduction
+        # decode), and no other variant.
+        variants = {
             j.identity
             for j in jobs
-            if j.identity.async_dma
-            or j.identity.unroll_k
-            or j.identity.vector_size_a != 4
+            if j.identity not in set(base)
+            and not j.identity.async_dma
+            and j.identity.vector_size_a == 4
         }
-        self.assertEqual(twins, want)
-        for job in [j for j in jobs if j.identity in want][:4]:
+        self.assertEqual(variants, want)
+        for job in [j for j in jobs if j.identity in want][:6]:
             self.assertIn("-gpsb-", job.identity.label())
             self.assertEqual(KernelIdentity.from_label(job.identity.label()), job.identity)
             self.assertEqual(aj.job_for_identity(job.identity), job)
