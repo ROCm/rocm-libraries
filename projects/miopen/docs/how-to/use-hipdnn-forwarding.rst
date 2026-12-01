@@ -185,7 +185,10 @@ What changes when a call is forwarded
   errors.
 * **Some calls are declined.** MIOpen doesn't pass these calls to hipDNN, so they fail:
 
-  * grouped or transposed convolution
+  * transposed convolution
+  * grouped convolution whose channel counts don't match the group count: the input channels must
+    be the group count times the weight channels, and the output channels must divide by the
+    group count
   * vectorized tensor layouts
   * tensors with a cast type set by ``miopenSetTensorCastType``. ``miopenGetTensorCastType`` reads
     it back.

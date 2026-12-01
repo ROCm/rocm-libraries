@@ -941,12 +941,38 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
-        OwnedConvDescriptor grouped;
-        ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(grouped));
-        ASSERT_EQ(miopenSetConvolutionGroupCount(grouped.handle, 2), miopenStatusSuccess);
-        tensor<float> grouped_w{4, 2, 3, 3};
-        expect_declined_because(forward(&kOne, &kZero, x, grouped_w, grouped.handle, y),
-                                "grouped convolution is not forwarded");
+        // The group count disagrees with the channel counts: 4 input channels need weights with
+        // 2 channels for 2 groups, and these have 4. The check must hold in every layout, since
+        // MIOpen itself skips it for NHWC and the 3-D layouts.
+        struct MismatchCase
+        {
+            miopenTensorLayout_t layout;
+            std::vector<std::size_t> x_lengths;
+            std::vector<std::size_t> w_lengths;
+            ConvGeometry geometry;
+        };
+        const ConvGeometry geometry_2d{{1, 1}, {1, 1}, {1, 1}, 2};
+        const ConvGeometry geometry_3d{{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, 2};
+        for(const MismatchCase& mismatch :
+            {MismatchCase{miopenTensorNCHW, {2, 4, 8, 8}, {4, 4, 3, 3}, geometry_2d},
+             MismatchCase{miopenTensorNHWC, {2, 4, 8, 8}, {4, 4, 3, 3}, geometry_2d},
+             MismatchCase{miopenTensorNCDHW, {2, 4, 5, 5, 5}, {4, 4, 3, 3, 3}, geometry_3d},
+             MismatchCase{miopenTensorNDHWC, {2, 4, 5, 5, 5}, {4, 4, 3, 3, 3}, geometry_3d},
+             // The channels fit, but 3 output channels do not divide into 2 groups.
+             MismatchCase{miopenTensorNCHW, {2, 4, 8, 8}, {3, 2, 3, 3}, geometry_2d}})
+        {
+            OwnedConvDescriptor grouped;
+            ASSERT_NO_FATAL_FAILURE(
+                InitConvDescriptor(grouped, miopenConvolution, mismatch.geometry));
+            tensor<float> mismatch_x{mismatch.layout, mismatch.x_lengths};
+            tensor<float> mismatch_w{mismatch.layout, mismatch.w_lengths};
+            // The decline comes before any shape is used, so the result only needs to be a
+            // readable tensor.
+            tensor<float> mismatch_y{mismatch.layout, mismatch.x_lengths};
+            expect_declined_because(
+                forward(&kOne, &kZero, mismatch_x, mismatch_w, grouped.handle, mismatch_y),
+                "channel counts do not match the group count");
+        }
     }
 
     {

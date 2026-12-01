@@ -201,9 +201,46 @@ bool ScalarEquals(const void* value, miopenDataType_t type, double expected)
 constexpr size_t kMinSpatialDims = 2;
 constexpr size_t kMaxSpatialDims = 3;
 
-// Returns why hipDNN cannot take this problem, or null when it can.
-const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInfo& conv)
+// hipDNN works the group count out as x channels / weight channels, so a call whose group count
+// disagrees with its channel counts would run with a different count than the caller set.
+// MIOpen checks this itself only for the NCHW-family layouts. The channel is dimension 1 in every
+// layout, because layouts only change the strides. `x` and `w` are the convolution's input and
+// weight whatever the direction: the forward result is y and the backward-data result is dx.
+const char* CheckGroupCount(const ConvProblem& problem)
 {
+    const TensorInfo* x = nullptr;
+    const TensorInfo* w = nullptr;
+    switch(problem.kind)
+    {
+    case GraphKind::ConvFprop:
+    case GraphKind::ConvBiasActivation:
+        x = &problem.tensors[0];
+        w = &problem.tensors[1];
+        break;
+    case GraphKind::ConvDgrad:
+        x = &problem.tensors[2];
+        w = &problem.tensors[1];
+        break;
+    case GraphKind::ConvWgrad:
+        x = &problem.tensors[1];
+        w = &problem.tensors[2];
+        break;
+    }
+    if(x == nullptr || x->dims.size() < 2 || w->dims.size() < 2)
+        return "tensors need at least a batch and a channel dimension";
+    const int64_t groups = problem.conv.groupCount;
+    if(groups < 1 || x->dims[1] != groups * w->dims[1] || w->dims[0] % groups != 0)
+        return "the channel counts do not match the group count: the input channels must be the "
+               "group count times the weight channels, and the output channels must divide by "
+               "the group count";
+    return nullptr;
+}
+
+// Returns why hipDNN cannot take this problem, or null when it can.
+const char* CheckSupported(const ConvProblem& problem)
+{
+    const std::vector<TensorInfo>& tensors = problem.tensors;
+    const ConvInfo& conv                   = problem.conv;
     fe::DataType unused{};
     if(!ComputeTypeFor(tensors.front().dataType, unused))
         return "this data type has no hipDNN convolution";
@@ -224,10 +261,10 @@ const char* CheckSupported(const std::vector<TensorInfo>& tensors, const ConvInf
             return "vectorized tensor layouts (NCHWc4, NCHWc8, CHWNc4, CHWNc8) are not "
                    "forwarded to hipDNN";
     }
-    if(conv.groupCount != 1)
-        return "grouped convolution is not forwarded to hipDNN";
     if(conv.pads.size() < kMinSpatialDims || conv.pads.size() > kMaxSpatialDims)
         return "only 2-D and 3-D convolutions are forwarded to hipDNN";
+    if(const char* reason = CheckGroupCount(problem))
+        return reason;
     // A transposed convolution is not a forward-convolution op: it maps to the
     // backward-data node and is a different graph.
     if(conv.mode == miopenTranspose)
@@ -433,7 +470,7 @@ miopenStatus_t ForwardConvolution(miopenHandle_t handle,
         return RecordFailure(miopenStatusNotImplemented,
                              "hipDNN convolution supports only alpha=1, beta=0");
 
-    if(const char* reason = CheckSupported(problem.tensors, problem.conv))
+    if(const char* reason = CheckSupported(problem))
         return RecordFailure(miopenStatusUnsupportedOp, reason);
 
     VariantPack variantPack{
@@ -579,7 +616,7 @@ miopenStatus_t ConvolutionBiasActivationForward(miopenHandle_t handle,
         return RecordFailure(miopenStatusUnsupportedOp,
                              "hipDNN fused convolution supports only alpha2=0");
 
-    if(const char* reason = CheckSupported(problem.tensors, problem.conv))
+    if(const char* reason = CheckSupported(problem))
         return RecordFailure(miopenStatusUnsupportedOp, reason);
 
     // RELU, the only mode accepted, ignores these. The getter just needs

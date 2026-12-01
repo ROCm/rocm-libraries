@@ -139,6 +139,8 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   type set with `miopenSetTensorCastType` and which one. With hipDNN forwarding on, a convolution
   on a tensor that has a cast type now fails with `miopenStatusUnsupportedOp`. It used to run in
   the tensor's data type and return `miopenStatusSuccess`.
+* [hipDNN] hipDNN forwarding now runs grouped and depthwise convolutions. A call whose channel
+  counts don't match its group count still fails with `miopenStatusUnsupportedOp`.
 * [Conv] Added `ConvDirectDepthwiseFwd2D`, a direct 2D depthwise forward convolution solver for
   RDNA3, RDNA3.5 and RDNA4 (`gfx110X`, `gfx115X`, `gfx120X`). It covers fp16, bf16 and fp32 NCHW
   filters up to 7x7 and is selected through Find mode.
