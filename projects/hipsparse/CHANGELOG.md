@@ -4,6 +4,12 @@ Documentation for hipSPARSE is available at
 [https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/](https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/).
 
 
+## (Unreleased) hipSPARSE 4.10.0
+
+### Resolved issues
+* Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
+* Fixed `hipsparse.h` not compiling as C99, C11, or C17 with `-pedantic-errors`, or as C++11 or C++14 with Clang and `-pedantic-errors`. Using a deprecated function or enumerator still warns with its message. The documentation now marks `HIPSPARSE_ORDER_COLUMN` and `hipsparseSpSM_solve` as deprecated, and the `HIPSPARSE_ORDER_COLUMN` message now says it will be removed in a future release.
+
 ## (Unreleased) hipSPARSE 4.9.0
 
 ### Changed
@@ -17,12 +23,10 @@ Documentation for hipSPARSE is available at
 * Removed the no-op `deps` CMake project and the unused `deps/external-gtest.cmake`.
 
 ### Resolved issues
-* Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
 * Fixed `hipsparseGetVersion`, which crashed when `version` was a null pointer. It now returns `HIPSPARSE_STATUS_INVALID_VALUE`.
 * Fixed missing documentation in IDEs, clangd and libclang-based binding generators. Every S/D/C/Z variant of a routine family now carries the family's documentation instead of only the first variant. Documentation for generic API functions and the `hipsparseStatus_t` and `hipsparseCsr2CscAlg_t` types is now attached to their declarations. Corrected the documentation of `hipsparseXgtsv2_bufferSizeExt`, `hipsparseXgebsr2gebsc_bufferSize`, `hipsparseXgebsr2gebsc`, `hipsparseXpruneDense2csr_bufferSizeExt`, `hipsparseXcsric02`, `hipsparseXbsric02`, `hipsparseXcsrsv2_solve`, and `hipsparseXgpsvInterleavedBatch`.
 * Fixed an integer overflow in `hipsparseXcsr2hyb` when processing matrices whose padded ELL part exceeds `INT32_MAX` (~2.1 billion) elements. The overflow caused the ELL element count to wrap to an incorrect value, resulting in undersized ELL device allocations and out-of-bounds device writes during CSR-to-HYB conversion.
 * Fixed `hipsparseSpGEMM_workEstimation`, `hipsparseSpGEMM_compute`, and the `hipsparseSpGEMMreuse` routines, which returned the untransposed product when `opA` or `opB` was not `HIPSPARSE_OPERATION_NON_TRANSPOSE`. They now return `HIPSPARSE_STATUS_NOT_SUPPORTED`, which matches the documentation.
-* Fixed `hipsparse.h` not compiling as C99, C11, or C17 with `-pedantic-errors`, or as C++11 or C++14 with Clang and `-pedantic-errors`. Using a deprecated function or enumerator still warns with its message. The documentation now marks `HIPSPARSE_ORDER_COLUMN` and `hipsparseSpSM_solve` as deprecated, and the `HIPSPARSE_ORDER_COLUMN` message now says it will be removed in a future release.
 
 ## hipSPARSE 4.8.0 for ROCm 10.1
 
