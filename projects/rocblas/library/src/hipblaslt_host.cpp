@@ -44,9 +44,9 @@
         || (HIPBLASLT_VERSION_MAJOR == 1                                 \
             && (HIPBLASLT_VERSION_MINOR > 4                              \
                 || (HIPBLASLT_VERSION_MINOR == 4 && HIPBLASLT_VERSION_PATCH >= 1))))
-#define HIPBLASLT_BATCHED_ENABLED 1
+#define ROCBLAS_HIPBLASLT_BATCHED_ENABLED 1
 #else
-#define HIPBLASLT_BATCHED_ENABLED 0
+#define ROCBLAS_HIPBLASLT_BATCHED_ENABLED 0
 #endif
 
 namespace
@@ -597,7 +597,7 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
     bool solution_query = algo == rocblas_gemm_algo_solution_index
                           && prob.flags & rocblas_gemm_flags_check_solution_index;
 
-#if HIPBLASLT_BATCHED_ENABLED
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
     hipblasLtHandle_t&          handle     = *(prob.handle->getHipblasLtHandle());
     int                         batchMode  = prob.strided_batch ? 0 : 1;
     int                         batchCount = prob.batch_count > 0 ? prob.batch_count
@@ -1018,7 +1018,7 @@ rocblas_status getAllSolutionsHipBlasLT(const RocblasContractionProblem<Ti, To, 
         std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
         std::vector<hipblasOperation_t> ops = {HIPBLAS_OP_N, HIPBLAS_OP_T, HIPBLAS_OP_C};
         hipblaslt_ext::GemmType         gemmType;
-#if HIPBLASLT_BATCHED_ENABLED
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
         gemmType = hipblaslt_ext::GemmType::HIPBLASLT_GEMM;
 #else
         gemmType = prob.strided_batch ? hipblaslt_ext::GemmType::HIPBLASLT_GEMM
@@ -1083,7 +1083,7 @@ rocblas_status getAllSolutionsHipBlasLT(const RocblasContractionProblem<Ti, To, 
     else if(option == CAN_SOLVE)
     {
         hipblaslt_ext::GemmType gemmType;
-#if HIPBLASLT_BATCHED_ENABLED
+#if ROCBLAS_HIPBLASLT_BATCHED_ENABLED
         gemmType = hipblaslt_ext::GemmType::HIPBLASLT_GEMM;
 #else
         gemmType = prob.strided_batch ? hipblaslt_ext::GemmType::HIPBLASLT_GEMM
