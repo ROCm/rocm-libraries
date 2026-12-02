@@ -590,6 +590,19 @@ baseline, the FlyDSL SDPA engines among them.
 The reference branch's four BSHD ragged bundles pass end to end on these engines against
 their golden tensors.
 
+A bias's slice limit follows its byte size: 2³⁰ − 1 elements for a 16-bit bias, 2²⁹ − 1 for an
+f32 one, so the 32-bit byte count of its buffer view never wraps (`biasSliceElementLimit`,
+`TestFlydslSdpaRdnaF32BiasLimit`). The decode engine's own graph match
+(`flydslSdpaRdnaDecodeGraphMatches`) holds the GQA group's span, the group's heads plus a
+slice's rows and keys, to the same limit and logs `flydsl_sdpa_rdna declined the graph [bias]`
+with the span, once per graph
+(`TestFlydslSdpaRdnaDecodeBiasDeclineLog`). A bias over packed sequences declines on every RDNA
+engine with the same head and "packed sequences do not support an additive bias"
+(`TestFlydslSdpaRdnaPackedBiasDeclineLog`). A graph whose output uids (`o`, the LSE, the RNG
+dump) share one with an input, a ragged table or one another declines on every forward engine
+(`hasAliasedOutputUid`, `TestFlydslSdpaRdnaOutputUids`); K and V may share one, as both are
+only read.
+
 ### 5.3 Against common SDPA feature requirements
 
 | # | Requirement | Status |
@@ -983,13 +996,18 @@ table, the sequence extent still the longest sequence.
   Q and O ragged through one INT32 `[B + 1, 1, 1, 1]` device table, K and V through one (the
   same one for self-attention, or another), each tensor's `ragged_offset_multiplier` its own
   sequence stride, so the stored offsets count tokens (AOTriton's and AITER's `cu_seqlens`),
-  and each token's heads within one sequence stride (token-major; a head-major packing
-  declines). The kernel reads sequence b's rows from `offset[b]` to `offset[b + 1]` and
-  ignores the batch stride. The offsets are the caller's to keep non-decreasing from 0 with no
+  and each token's heads within one sequence stride (token-major; a head-major packing of
+  Q/K/V/O declines). The kernel reads sequence b's rows from `offset[b]` to `offset[b + 1]` and
+  ignores the batch stride, which no matcher reads on a packed operand: a zero, negative or
+  unaligned one is served, and its batch extent is still checked against the graph's. The
+  offsets are the caller's to keep non-decreasing from 0 with no
   sequence past the extent, as the reference requires; the kernel does not check them.
-- **The LSE under packing** must be packed through Q's table too (`[T, H]`, any token and
-  head stride): a dense `[B, H, S, 1]` LSE needs each sequence's batch base, which the stacked
-  launch does not have, so it declines. No LSE is fine.
+- **The LSE under packing** must be packed through Q's table too, token-major `[T, H]` or
+  head-major `(H, T)` (a head's tokens one run apart, the sequence stride 1, any positive
+  sequence stride accepted, one query row included; `isPackedStatsThrough`). Heads whose runs
+  overlap decline (`LseHeadSeqOverlap`), and so does a separate table for the LSE
+  (`LseThroughTheKeyTable`). A dense `[B, H, S, 1]` LSE needs each sequence's batch base,
+  which the stacked launch does not have, so it declines. No LSE is fine.
 - **Not served packed:** a mask (laid out by batch), on every family. Dropout is served packed
   wherever the family drops (§5.10, "Packed"). On aiw, a
   bottom-right mask other than plain causal (resolved per sequence only for causal, as under
@@ -1071,8 +1089,9 @@ table, the sequence extent still the longest sequence.
   offset[b]`, fail these cases. What stays declined, each with a decline case
   (`Packed/...FieldDeclines`): INT64 tables (`Int64Offsets`), a table or length batch stride
   other than 1 (`OffsetsAtAStrideOfTwo`, `LengthsAtAStrideOfTwo`), offsets that count
-  elements rather than tokens (`*CountingElements`), and head-major packing of Q/K/V/O or the
-  LSE (`HeadMajorPacking`, `HeadMajorLse`): the kernels read int32 token offsets at
+  elements rather than tokens (`*CountingElements`), head-major packing of Q/K/V/O
+  (`HeadMajorPacking`), an LSE through another table than Q's or whose heads overlap
+  (`LseThroughTheKeyTable`, `LseHeadSeqOverlap`): the kernels read int32 token offsets at
   consecutive entries and token-major rows. All of this holds for a valid table: the caller
   must keep each origin plus its length inside the allocation, with no two sequences
   overlapping. The engines never read the table values on the host, so this is not checked.
@@ -1631,7 +1650,11 @@ matchers, and the unique ids, bindings and objects do not change. Tested: the
 `TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`), each with
 `EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per arch; their
 census entries run in the standard tier, the other census entries in quick), and
-`flydsl/tests/test_sdpa_fwd_enumeration.py`.
+`flydsl/tests/test_sdpa_fwd_enumeration.py`, which also sweeps a grid of graphs over the shipped
+instance tables of all six forward ops (the aiw schedule from `fmha_tuning_gfx1201.plan`; no DVC
+content) and asserts that no graph enumerates two kernels with one enrolled tuple and that every
+instance serves some graph. The CDNA census covers head dims up to 1024, so the 768/512 objects
+(gfx90a, gfx942) and the 1024/512 ones (gfx950) are in it.
 
 Each tensor is passed as FlyDSL's
 `fx.Tensor`: an 8-byte pointer followed by a 40-byte by-value layout (four i32
@@ -1661,6 +1684,7 @@ One SDPA-forward node, and:
 | A bias view past 32-bit byte offsets: one (batch, head) slice over 2147483647 bytes (an f32 bias over 2 GiB) | Declined, with the reason logged: `flydsl_sdpa declined the graph [bias]`, naming the view's bytes against the 32-bit limit when this check failed, and the bias operand when another bias check did. Serving such a bias takes 64-bit offsets and is deferred. Pinned by `TestFlydslSdpaCdnaBiasDeclineLog.NamesTheViewBytesWhereThe32BitSizeCheckFailed`, `GivesAGenericReasonForABiasThatFailsAnotherCheck` and `LogsNoBiasDeclineForAViewWithinThe32BitLimit`. |
 | Declined outright: the dropout mask-and-scale form (the RNG dump of a dropping graph is served, §7.9), paged KV, block masks, FP8 descales, ALiBi, the split max / sum-exp stats, a non-`AUTO` implementation | The objects are built without them. |
 | Batch pitch and grid within int32; under 2³² work-items on each launch axis (workgroups times workgroup size) | 32-bit addressing; HIP rejects a launch whose work-items on an axis pass the dispatch packet's 32-bit grid size. |
+| A bias over packed sequences; output uids that alias an input, a ragged table or one another | Declined, the bias with the reason logged (`flydsl_sdpa declined the graph [bias]`: packed sequences do not support an additive bias; `TestFlydslSdpaCdnaPackedBiasDeclineLog`); the uids by `hasAliasedOutputUid`, shared with the RDNA engines (`TestFlydslSdpaCdnaOutputUids`). K and V may share a uid. |
 
 ### 7.3 What comes next, and the rule it follows
 
@@ -2214,9 +2238,10 @@ count tokens. The layout is token-major.
   count, clamped in the kernel to `[0, S]`. Nothing is read or written past the sequence's last
   token, because the next sequence's tokens begin there. A bottom-right diagonal sits at each
   sequence's own `Skv_b − Sq_b`, as under padding.
-- **The LSE** must be packed through Q's own table, `[T, H]` in any stride. A dense LSE would need
-  each sequence's batch base, which a packed launch does not index, so it declines. So does a
-  ragged LSE beside dense operands.
+- **The LSE** must be packed through Q's own table, `[T, H]` or head-major `(H, T)` (a positive
+  sequence stride, the heads' runs not overlapping), in any stride. A separate table for the LSE
+  declines. A dense LSE would need each sequence's batch base, which a packed launch does not
+  index, so it declines. So does a ragged LSE beside dense operands.
 - **Declined, as on the aiw objects:** an operand left dense beside ragged ones; Q and O, or K and
   V, through different tables; offsets that do not count tokens; head-major packing; INT64,
   virtual, by-value or misaligned tables; `seq_len_q` alone, or `padding_mask` alone, with
@@ -2344,8 +2369,9 @@ changed.
   token-major scratch, ragged through Q's compact table, and a copy writes it back through the
   graph's own Q table. Only a sequence's own tokens are read or written; a tensor bound as both
   a query-side and a key-side operand with different lengths declines. A packed graph whose
-  head-major strides fail the engines' token-span rule is declined at a head dim off 8, as it is
-  at multiples of 8, because the length binding is read from the graph's own operands.
+  head-major Q/K/V/O strides fail the engines' token-span rule is declined at a head dim off 8, as
+  it is at multiples of 8, because the length binding is read from the graph's own operands; a
+  head-major `(H, T)` LSE is copied out through Q's table as a token-major one is.
   Tested: `TestFlydslSdpaHeadPad.RebasesExactlyTheSidesWhoseLengthsTheGraphGives`,
   `GivesQAndKSharingATableTablesOfTheirOwnWhenTheirSequencesDiffer`,
   `TheRebasedFormTwoGraphStillMatchesTheEngines` (LSE at 1, 2 and 4 heads),
@@ -2365,11 +2391,11 @@ changed.
   served as at the padded width; the LSE does too, held as a scratch tensor where Q is rebased and
   the LSE is copyable (otherwise the engines decline the graph). So every feature the padded width has on a family is served at
   the odd width, and CDNA's pitch rule (§7.2) holds for the copies, not the graph's operands.
-  The operands must be copyable: device tensors, head-dim stride 1, other strides positive, O's
-  elements distinct, a packed operand's offsets counting tokens, and at most 65535 (batch, head)
-  planes in each copy (one grid row per plane; gfx1201 does not launch rows past 65535, so a
-  larger graph is declined with the reason logged). A shard without the copy's
-  object serves no such graph.
+  The operands must be copyable: device tensors, head-dim stride 1, other strides positive (a
+  packed operand's batch stride is never read), O's elements distinct, a packed operand's offsets
+  counting tokens, and at most 65535 batches and 65535 heads, each its own axis of the copy's
+  grid (`(x, heads, batch)`; gfx1201 does not launch rows past 65535, so a larger graph is
+  declined with the reason logged). A shard without the copy's object serves no such graph.
 - **Workspace.** The four copies, each 256-byte aligned, then the LSE scratch and the compact
   tables where a side is rebased, then the engine's own workspace, last, where it is alone (its
   zero bias stays at the end) (`TestFlydslSdpaHeadPad.LaysOutTheWorkspaceWithTheLseScratchAndTheCompactTables`).

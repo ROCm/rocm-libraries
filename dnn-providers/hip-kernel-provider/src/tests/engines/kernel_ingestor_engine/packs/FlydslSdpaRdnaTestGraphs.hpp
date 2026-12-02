@@ -228,12 +228,26 @@ struct SdpaGraphSpec
     std::optional<int64_t> keySequenceStride;
     /// V's sequence stride, when it should not be the layout's (e.g. a padded row pitch).
     std::optional<int64_t> valueSequenceStride;
+    /// Q's, K's and V's batch strides, when they should not be the layout's (graph only: a
+    /// packed operand's batch stride is never read, so any value, zero and negative included,
+    /// leaves its sequences where the table puts them).
+    std::optional<int64_t> queryBatchStride;
+    std::optional<int64_t> keyBatchStride;
+    std::optional<int64_t> valueBatchStride;
     /// O's batch stride, when it should not be the layout's (e.g. a slice of a larger buffer).
     std::optional<int64_t> outputBatchStride;
     /// O's sequence stride, when it should not be the layout's (e.g. a padded row pitch).
     std::optional<int64_t> outputSequenceStride;
     /// The LSE's batch stride, when it should not be the layout's.
     std::optional<int64_t> statsBatchStride;
+    /// Packed, with the LSE in the head-major (H, T) layout (statsSequenceMajor false): the
+    /// element stride between heads, a token count past the one the sequences span when unset
+    /// (the harnesses allocate and unpack the LSE at the same stride, headStride * heads
+    /// elements).
+    std::optional<int64_t> statsHeadStride;
+    /// The LSE's sequence stride, when it should not be the layout's (graph only: a packed
+    /// LSE steps tokens at it, so it must be positive even at one query row).
+    std::optional<int64_t> statsSequenceStride;
 
     /// Overrides of the bounds the mask kind sets, for bands and other windows.
     std::optional<int64_t> leftBound;
@@ -323,6 +337,14 @@ struct SdpaGraphSpec
     /// harness's own per-batch reference, whatever else the graph has (a dense, undropped,
     /// NaN-free graph, or one padded or packed into slots the reference densifies).
     bool crossCheckWithCpuReference = false;
+    /// Device harnesses: the launch's workspace holds 0xFF bytes (NaN in f32, f16 and bf16) when
+    /// it starts, written by a memset on the launch's stream, so a kernel or copy that reads a
+    /// workspace byte it did not write fails.
+    bool nanWorkspace = false;
+    /// The uids the node names for V and O, when they should be another tensor's (graph only: an
+    /// output sharing a uid with an input is one buffer the kernels write and read at once).
+    std::optional<int64_t> valueTensorUid;
+    std::optional<int64_t> outputTensorUid;
     /// Marks Q as ragged (THD), which the kernel would read as dense.
     bool raggedQuery = false;
     /// Packed (THD), compact (setPacked): each sequence's query and key token counts. Q and O
@@ -1226,6 +1248,10 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     auto qStrides = spec.packedQkv
                         ? sdpaPackedQkvStrides(spec)
                         : sdpaStrides(spec.layout, spec.heads, spec.seqLenQ, spec.headDim);
+    if(spec.queryBatchStride.has_value())
+    {
+        qStrides[0] = *spec.queryBatchStride;
+    }
     if(spec.queryHeadDimStride.has_value())
     {
         qStrides[3] = *spec.queryHeadDimStride;
@@ -1241,6 +1267,10 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     {
         kStrides[2] = *spec.keySequenceStride;
     }
+    if(spec.keyBatchStride.has_value())
+    {
+        kStrides[0] = *spec.keyBatchStride;
+    }
     auto vStrides = spec.packedQkv ? sdpaPackedQkvStrides(spec)
                                    : sdpaStrides(spec.valueLayout.value_or(spec.layout),
                                                  valueHeads,
@@ -1249,6 +1279,10 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     if(spec.valueSequenceStride.has_value())
     {
         vStrides[2] = *spec.valueSequenceStride;
+    }
+    if(spec.valueBatchStride.has_value())
+    {
+        vStrides[0] = *spec.valueBatchStride;
     }
     auto oStrides = sdpaStrides(spec.layout, spec.heads, spec.seqLenQ, valueHeadDim);
     if(spec.outputBatchStride.has_value())
@@ -1474,9 +1508,24 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
               ? std::vector<int64_t>{spec.heads * spec.seqLenQ, 1, spec.heads, 1}
               : std::vector<int64_t>{
                     spec.heads * spec.seqLenQ * statsLast, spec.seqLenQ * statsLast, statsLast, 1};
+    if(!spec.statsSequenceMajor && spec.packed() && spec.packedStats)
+    {
+        // (H, T): a head's tokens are one run of the head stride, the harnesses' shared
+        // rawTokensQ unless the spec says otherwise.
+        const int64_t rawTokensQ = std::max<int64_t>(
+            sdpaPackedTokens(sdpaPackedTable(spec.packedOriginsQ, spec.packedSeqLensQ),
+                             spec.packedSeqLensQ),
+            1);
+        statsStrides[1] = spec.statsHeadStride.value_or(rawTokensQ);
+        statsStrides[0] = spec.heads * statsStrides[1];
+    }
     if(spec.statsBatchStride.has_value())
     {
         statsStrides[0] = *spec.statsBatchStride;
+    }
+    if(spec.statsSequenceStride.has_value())
+    {
+        statsStrides[2] = *spec.statsSequenceStride;
     }
     const bool withStatsTensor = spec.stats == SdpaStats::LSE || spec.stats == SdpaStats::LSE_BF16
                                  || spec.stats == SdpaStats::LSE_WRONG_SHAPE;
@@ -1496,8 +1545,8 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     data_objects::SdpaAttributesBuilder attributesBuilder(builder);
     attributesBuilder.add_q_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID);
     attributesBuilder.add_k_tensor_uid(FLYDSL_SDPA_RDNA_K_UID);
-    attributesBuilder.add_v_tensor_uid(FLYDSL_SDPA_RDNA_V_UID);
-    attributesBuilder.add_o_tensor_uid(FLYDSL_SDPA_RDNA_O_UID);
+    attributesBuilder.add_v_tensor_uid(spec.valueTensorUid.value_or(FLYDSL_SDPA_RDNA_V_UID));
+    attributesBuilder.add_o_tensor_uid(spec.outputTensorUid.value_or(FLYDSL_SDPA_RDNA_O_UID));
 
     // Resolved first and written once: a flatbuffer field added twice is two fields.
     std::optional<int64_t> left;
@@ -2007,7 +2056,12 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         [](SdpaGraphSpec& s) { s.raggedOffsetOf[FLYDSL_SDPA_RDNA_STATS_UID] = KV_TABLE; });
     add("LseCountingElements",
         [](SdpaGraphSpec& s) { s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_STATS_UID] = 1; });
-    add("HeadMajorLse", [](SdpaGraphSpec& s) { s.statsSequenceMajor = false; });
+    // The LSE head-major (H, T) with a head stride under the sequence extent: a head's run
+    // overlaps the next head's.
+    add("LseHeadSeqOverlap", [](SdpaGraphSpec& s) {
+        s.statsSequenceMajor = false;
+        s.statsHeadStride = 1;
+    });
     // The tables.
     add("Int64Offsets", [](SdpaGraphSpec& s) { s.raggedOffsetDataType = DataType::INT64; });
     add("OffsetsForAnotherBatch",
@@ -2062,9 +2116,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         padThePackedSlots(s);
         s.layout = SdpaLayout::BHSD;
     });
-    add("HeadMajorLseWithLengths", [](SdpaGraphSpec& s) {
+    add("LseHeadSeqOverlapWithLengths", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);
         s.statsSequenceMajor = false;
+        s.statsHeadStride = 1;
     });
     // Each length tensor is checked on its own.
     for(const auto& [uid, name] : {std::pair{FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID, "Query"},
