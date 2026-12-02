@@ -26,9 +26,6 @@
 
 using namespace ck;
 
-constexpr index_t kIndexMax = std::numeric_limits<index_t>::max();
-constexpr index_t kIndexMin = std::numeric_limits<index_t>::lowest();
-
 // =============================================================================
 // Custom implicit-GEMM transforms of the convolutions
 //
@@ -61,7 +58,8 @@ constexpr index_t kIndexMin = std::numeric_limits<index_t>::lowest();
 
 namespace {
 
-constexpr int64_t kMaxIndex = kIndexMax;
+constexpr int64_t kMaxIndex = std::numeric_limits<index_t>::max();
+constexpr int64_t kMinIndex = std::numeric_limits<index_t>::lowest();
 
 // The convolution problems are ConvParam: G, N, K, C and the spatial lengths of the input, filter,
 // strides, dilations and pads (the output lengths are computed by ConvParam). A ConvParam has a
@@ -345,11 +343,11 @@ const std::vector<ConvParam>& ExtremeForwardCases()
         // very large positive lower indices; only hi == 0 / wi == 0 is valid
         {2, 1, 1, 8, 1, {1, 1}, {4, 4}, {1 << 28, 1 << 28}, {1, 1}, {0, 0}, {1 << 30, 1 << 30}},
         {2, 1, 1, 8, 1, {1, 1}, {4, 4}, {1 << 28, 1 << 28}, {1, 1}, {0, 0}, {7 << 28, 7 << 28}},
-        // large extents: Hi = 2^29, Wi = kIndexMax, filter taps reaching Hi - 1 and Hi
-        {2, 1, 1, 8, 1, {2, 2}, {1 << 29, kIndexMax}, {(1 << 29) - 1, kIndexMax - 1}, {1, 1}, {0, 0}, {0, 0}},
-        {2, 1, 1, 8, 1, {2, 2}, {1 << 29, kIndexMax}, {1 << 29, kIndexMax}, {1, 1}, {0, 0}, {1, 1}},
-        // Wo = kIndexMax (largest magic-division divisor) with M = kIndexMax
-        {2, 1, 1, 8, 1, {1, 1}, {1, kIndexMax}, {1, 1}, {1, 1}, {0, 0}, {0, 0}},
+        // large extents: Hi = 2^29, Wi = kMaxIndex, filter taps reaching Hi - 1 and Hi
+        {2, 1, 1, 8, 1, {2, 2}, {1 << 29, kMaxIndex}, {(1 << 29) - 1, kMaxIndex - 1}, {1, 1}, {0, 0}, {0, 0}},
+        {2, 1, 1, 8, 1, {2, 2}, {1 << 29, kMaxIndex}, {1 << 29, kMaxIndex}, {1, 1}, {0, 0}, {1, 1}},
+        // Wo = kMaxIndex (largest magic-division divisor) with M = kMaxIndex
+        {2, 1, 1, 8, 1, {1, 1}, {1, kMaxIndex}, {1, 1}, {1, 1}, {0, 0}, {0, 0}},
         // K = Y * X * C just below 2^31, with X = 1 (divisor 1) and a huge C divisor
         {2, 1, 1, 8, 715827882, {3, 1}, {3, 1}, {1, 1}, {1, 1}, {0, 0}, {0, 0}},
         // ---- 3D
@@ -368,8 +366,8 @@ const std::vector<ConvParam>& ExtremeForwardCases()
         // its descriptor.
         {3, 1, 1, 8, 1, {1, 1, 1}, {4, 4, 4}, {1 << 19, 1 << 19, 1 << 19}, {1, 1, 1}, {1 << 20, 1 << 20, 1 << 20}, {0, 0, 0}},
         {3, 1, 1, 8, 1, {1, 1, 1}, {4, 4, 4}, {1 << 19, 1 << 19, 1 << 19}, {1, 1, 1}, {0, 0, 0}, {1 << 20, 1 << 20, 1 << 20}},
-        // Wo = kIndexMax with the other output dimensions 1
-        {3, 1, 1, 8, 1, {1, 1, 1}, {1, 1, kIndexMax}, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}, {0, 0, 0}},
+        // Wo = kMaxIndex with the other output dimensions 1
+        {3, 1, 1, 8, 1, {1, 1, 1}, {1, 1, kMaxIndex}, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}, {0, 0, 0}},
         // K just below 2^31 with filter 3 x 1 x 1 and a huge C divisor
         {3, 1, 1, 8, 715827882, {3, 1, 1}, {3, 1, 1}, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}, {0, 0, 0}},
         // clang-format on
@@ -1098,7 +1096,7 @@ void CheckForwardConvInputTransformLowerIndices(const ConvParam& cfg)
                 // supported range.
                 bool fits_int32 = true;
                 static_for<1, NDim + 3, 1>{}([&](auto i) {
-                    fits_int32 &= hidden[i] >= kIndexMin && hidden[i] <= kMaxIndex;
+                    fits_int32 &= hidden[i] >= kMinIndex && hidden[i] <= kMaxIndex;
                 });
                 if(!fits_int32)
                 {

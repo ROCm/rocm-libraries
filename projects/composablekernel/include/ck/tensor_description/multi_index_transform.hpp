@@ -2079,10 +2079,10 @@ struct ConvFwdDataImplicitGemmInTransform
     SpatialDims conv_strides_;
     SpatialDims conv_dilations_;
     SpatialDims left_pads_;
-    // negated lengths so that remainder = dividend + quotient * negated_length
+    // negated lengths (and channel count) so that remainder = dividend + quotient * negated_length
     SpatialDims neg_out_lengths_;
     SpatialDims neg_filter_lengths_;
-    index_t nC_;
+    index_t neg_c_;
     UpLengths up_lengths_;
     // M side: divisors O_{D-1}, ..., O_0 (the last quotient is n)
     // K side: divisors C, F_{D-1}, ..., F_1 (the last quotient is f_0)
@@ -2124,7 +2124,7 @@ struct ConvFwdDataImplicitGemmInTransform
           left_pads_{left_pads},
           neg_out_lengths_{},
           neg_filter_lengths_{},
-          nC_{-C},
+          neg_c_{-C},
           up_lengths_{},
           m_magic_multiplier_{},
           m_magic_shift_{},
@@ -2194,7 +2194,7 @@ struct ConvFwdDataImplicitGemmInTransform
         quotient     = idx_up[Number<1>{}];
         index_t next = MagicDivision::DoMagicDivision(
             quotient, k_magic_multiplier_[Number<0>{}], k_magic_shift_[Number<0>{}]);
-        idx_low(Number<NDimSpatial + 1>{}) = quotient + next * nC_;
+        idx_low(Number<NDimSpatial + 1>{}) = quotient + next * neg_c_;
         quotient                           = next;
         SpatialDims filter_idx;
         static_for<1, NDimSpatial, 1>{}([&](auto j) {
