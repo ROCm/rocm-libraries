@@ -113,23 +113,18 @@ jobs:
         id: ci-env
         uses: ./.github/actions/ci-env
 
-  # Project scoping used to happen here, through TheRock's
-  # configure_external_repo_ci.py. That script is gone: setup_multi_arch.yml
-  # derives changed_projects from this repo's diff and .github/repos-config.json
-  # itself, and exposes it as an output alongside test_type. The prebuilt_stages
-  # RPP special case went with it -- configure_multi_arch_ci.py now drops any
-  # prebuilt stage a changed project compiles into.
-  #
-  # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove once
-  # TheRock#8985 lands the formal mechanism for per-family presubmit test
-  # selection, which takes this last job with it. It cannot read setup's
-  # changed_projects output because it feeds setup's external_repo input.
   family_override:
     name: Resolve gfx950 Family Override
     runs-on: ubuntu-24.04
     outputs:
+      # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove once
+      # TheRock#8985 lands the formal mechanism for per-family presubmit test
+      # selection.
       family_overrides: ${{ steps.family-override.outputs.family_overrides }}
     steps:
+      # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove once
+      # TheRock#8985 lands the formal mechanism for per-family presubmit test
+      # selection.
       # Keyed on the changed paths rather than changed_projects: the latter is
       # a derived classification that can widen to every configured project or
       # collapse to empty, neither of which means "this PR touched hipBLASLt"
@@ -188,9 +183,6 @@ jobs:
       # Copy all stages except math-libs and ml-libs from TheRock baseline
       # rocm-libraries only affects math-libs and ml-libs source sets
       # Note: compiler-runtime excluded due to hardcoded CMake paths (fftw3, etc.)
-      # This list stays static. A project that compiles into one of these stages
-      # (RPP into cv-libs, rocDecode into media-libs) is handled by TheRock,
-      # which drops the owning stage once it has resolved changed_projects.
       # Copy prebuilt stages only when the resolved reuse policy provides a
       # baseline run ID. Otherwise, leave this empty for a full stage build.
       prebuilt_stages: ${{ needs.ci-env.outputs.baseline-run-id != '' && (inputs.prebuilt_stages || 'runtime-tests,comm-libs,cv-libs,storage-libs,debug-tools,dctools-core,profiler-apps,media-libs,wsl-rocdxg') || '' }}
@@ -215,16 +207,6 @@ jobs:
       repository: ROCm/TheRock
       ref: 77ef8c99902740583f862825801736be3d80d933 # 2026-12-02
       # Pass external repo info for stage-impact analysis.
-      #
-      # setup derives the project scope from base_sha/head_sha below plus the
-      # .github/repos-config.json it sparse-checks out at `ref`, so the
-      # changed_projects input is deliberately left unset here.
-      #
-      # family_overrides interpolates unquoted, as a JSON object rather than a
-      # string, so its `|| '{}'` fallback is load-bearing: a skipped upstream
-      # job yields "" and emits `"family_overrides": ,`, which fails JSON
-      # parsing in TheRock's configure_multi_arch_ci.py. Note comments cannot
-      # go inside the block scalar below -- they would become literal JSON text.
       external_repo: >-
         {
           "repository": "${{ github.repository }}",
@@ -253,15 +235,14 @@ jobs:
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
-      # Breadth and depth both come from setup now, derived from the same diff.
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       # TheRock's determine_rocm_test_dependencies.py natively resolves
       # shared/* monorepo subtrees (shared/stinkytofu, shared/tensile,
       # shared/origami, shared/mxdatagenerator, shared/rocroller) into the
-      # right consumer set, so this passes straight through with no
-      # rocm-libraries-side translation step. See ROCm/rocm-libraries#11784
-      # for the retired stopgap this replaces.
+      # right consumer set, so changed_projects is passed straight through
+      # without a rocm-libraries-side translation step.
+      # See ROCm/rocm-libraries#11784 for the retired stopgap this replaces.
       # Empty string triggers a full test run in the downstream workflow.
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
@@ -286,7 +267,6 @@ jobs:
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
       rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
-      # Breadth and depth both come from setup now, derived from the same diff.
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       # Empty string triggers a full test run in the downstream workflow.
