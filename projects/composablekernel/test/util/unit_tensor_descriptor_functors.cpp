@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <numeric>
 #include <random>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -405,7 +406,10 @@ TEST(TensorDescriptorFunctorsIntegration, BatchConvertMatchesSingle)
 // The reference is always the generic chain: with 32-bit indices on small problems, and with 64-bit
 // indices (long_index_t, as the device ops use it for tensors above 2GB: 64-bit offsets and no
 // magic division) where a 32-bit offset would overflow. Equality checks are exhaustive on small
-// problems; on huge problems only boundary values and random samples are compared (NOT exhaustive).
+// problems. On big problems a sample of rows is compared, each with every column (the first rows,
+// the rows around the real end and the end of the padding, the batch boundaries and random rows),
+// and on the extreme problems only boundary values and random samples are compared (NOT
+// exhaustive).
 // =============================================================================
 
 // =============================================================================
@@ -926,9 +930,11 @@ struct LimitCase
 // N = 3), a filter of 2, a stride of 2 and a pad of 1. Each group of rows is the same problem with
 // the dilations just below and above the limit of each host check (the limits are in the comment of
 // the group). The accepted problems are compared exactly with the generic chain with 64-bit
-// indices, in particular the positions where both the row and the column are padding; the groups
-// with N = 3 and an input of 2^20 also have a batch stride and a big stride, to catch a wrongly
-// read value of the problem.
+// indices (every position if the padded GEMM is small, else a sample of rows), in particular the
+// positions where both the row and the column are padding; the groups with N = 3 and a big input
+// also have a batch stride and a big stride, to catch a wrongly read value of the problem. The
+// input is 2^20, but 2^19 in 2D and 2^17 in 3D for C = 64, so that the padded GEMM stays below
+// 2^31 elements (the element count of a descriptor is an int).
 // {{ndim, G, N, K, C, filter, input, stride, dilation, left pad, right pad}, forward, backward}
 const std::vector<LimitCase>& LimitCases()
 {
@@ -1002,9 +1008,9 @@ const std::vector<LimitCase>& LimitCases()
         {{2, 1, 1, 8, 8, {2, 2}, {3, 8}, {2, 1}, {1, 268434985}, {1, 0}, {1, 268434985}}, false, true},
         {{2, 1, 1, 8, 8, {2, 2}, {3, 8}, {2, 1}, {1, 268435392}, {1, 0}, {1, 268435392}}, false, true},
         {{2, 1, 1, 8, 8, {2, 2}, {3, 8}, {2, 1}, {1, 268435393}, {1, 0}, {1, 268435393}}, false, false},
-        // dim 1, F=3, C=64, N=3, in=1048576, left pad 0: limits fwd 11010048, wrw 11010048
-        {{2, 1, 3, 8, 64, {2, 3}, {2, 1048576}, {2, 1}, {1, 11010048}, {1, 0}, {1, 22020096}}, true, true},
-        {{2, 1, 3, 8, 64, {2, 3}, {2, 1048576}, {2, 1}, {1, 11010049}, {1, 0}, {1, 22020098}}, false, false},
+        // dim 1, F=3, C=64, N=3, in=524288, left pad 0: limits fwd 13893632, wrw 13893632 (m*k fwd 1207959552)
+        {{2, 1, 3, 8, 64, {2, 3}, {2, 524288}, {2, 1}, {1, 13893632}, {1, 0}, {1, 27787264}}, true, true},
+        {{2, 1, 3, 8, 64, {2, 3}, {2, 524288}, {2, 1}, {1, 13893633}, {1, 0}, {1, 27787266}}, false, false},
         // dim 1, F=16, C=8, N=1, in=8, left pad 0: limits fwd 17895666, wrw 17895692
         {{2, 1, 1, 8, 8, {2, 16}, {3, 8}, {2, 1}, {1, 17895666}, {1, 0}, {1, 268434990}}, true, true},
         {{2, 1, 1, 8, 8, {2, 16}, {3, 8}, {2, 1}, {1, 17895667}, {1, 0}, {1, 268435005}}, false, true},
@@ -1047,9 +1053,9 @@ const std::vector<LimitCase>& LimitCases()
         {{3, 1, 1, 8, 8, {2, 2, 2}, {3, 3, 8}, {2, 2, 1}, {1, 1, 268434657}, {1, 1, 0}, {1, 1, 268434657}}, false, true},
         {{3, 1, 1, 8, 8, {2, 2, 2}, {3, 3, 8}, {2, 2, 1}, {1, 1, 268435256}, {1, 1, 0}, {1, 1, 268435256}}, false, true},
         {{3, 1, 1, 8, 8, {2, 2, 2}, {3, 3, 8}, {2, 2, 1}, {1, 1, 268435257}, {1, 1, 0}, {1, 1, 268435257}}, false, false},
-        // dim 2, F=3, C=64, N=3, in=1048576, left pad 0: limits fwd 4194304, wrw 4194304
-        {{3, 1, 3, 8, 64, {2, 2, 3}, {2, 2, 1048576}, {2, 2, 1}, {1, 1, 4194304}, {1, 1, 0}, {1, 1, 8388608}}, true, true},
-        {{3, 1, 3, 8, 64, {2, 2, 3}, {2, 2, 1048576}, {2, 2, 1}, {1, 1, 4194305}, {1, 1, 0}, {1, 1, 8388610}}, false, false},
+        // dim 2, F=3, C=64, N=3, in=131072, left pad 0: limits fwd 15204352, wrw 15204352 (m*k fwd 1207959552)
+        {{3, 1, 3, 8, 64, {2, 2, 3}, {2, 2, 131072}, {2, 2, 1}, {1, 1, 15204352}, {1, 1, 0}, {1, 1, 30408704}}, true, true},
+        {{3, 1, 3, 8, 64, {2, 2, 3}, {2, 2, 131072}, {2, 2, 1}, {1, 1, 15204353}, {1, 1, 0}, {1, 1, 30408706}}, false, false},
         // dim 2, F=16, C=8, N=1, in=8, left pad 0: limits fwd 17895643, wrw 17895683
         {{3, 1, 1, 8, 8, {2, 2, 16}, {3, 3, 8}, {2, 2, 1}, {1, 1, 17895643}, {1, 1, 0}, {1, 1, 268434645}}, true, true},
         {{3, 1, 1, 8, 8, {2, 2, 16}, {3, 3, 8}, {2, 2, 1}, {1, 1, 17895644}, {1, 1, 0}, {1, 1, 268434660}}, false, true},
@@ -1100,17 +1106,25 @@ std::array<IndexType, NDim + 3> OutputStrides(const ConvParam& c)
             .GetStrides());
 }
 
+// Block sizes of the GEMM padding of the forward A matrix in the tests. The padding changes the
+// limits (the padded columns continue the filter index), so these are arbitrary but fixed; the
+// device ops take the padded sizes from their descriptors.
+constexpr int64_t kFwdMPerBlock = 256;
+constexpr int64_t kFwdKPerBlock = 64;
+
 // The forward transformer of the device ops (the production code that builds the A descriptor)
 // for a problem. `Custom` enables the custom transform; IndexType = long_index_t selects the 64-bit
-// chain the device ops use for tensors above 2GB. The input and output tensors are packed NHWGC /
-// NHWGK (G interleaved groups); the weight tensor only provides lengths.
-template <index_t NDim, typename IndexType = index_t, bool Custom = false>
+// chain the device ops use for tensors above 2GB. `SplitN` splits the batch so that each
+// workgroup's tensors stay below 2GB (the transformer's N_ is then the split batch). The input and
+// output tensors are packed NHWGC / NHWGK (G interleaved groups); the weight tensor only provides
+// lengths.
+template <index_t NDim, typename IndexType = index_t, bool Custom = false, bool SplitN = false>
 auto MakeFwdTransformer(const ConvParam& c)
 {
     using Transformer = ck::tensor_operation::TransformConvFwdToGemm<
         NDim,
         ck::tensor_operation::device::ConvolutionForwardSpecialization::Default,
-        false, // SplitN
+        SplitN,
         float,
         float,
         1, // NumGroupsToMerge
@@ -1203,9 +1217,63 @@ int CountOffsetOverflows(const std::array<index_t, NDim + 3>& strides,
     return overflows;
 }
 
+// A padded GEMM with more positions than this (rows x columns) is compared on a sample of rows
+// instead of every position
+constexpr int64_t kMaxEnumeratedPositions = int64_t{1} << 22;
+
+// The rows of a GEMM with "length" rows to compare with the generic chain, each against every
+// column: all the rows if the GEMM has at most kMaxEnumeratedPositions positions, else a sample.
+// The first "real" rows are real and the rest is GEMM padding, which the custom transform must
+// report as invalid itself. The sample has the first rows, the rows around the real end and at the
+// end of the padding, the rows around every batch boundary (multiples of "period", the rows of a
+// batch) and random rows (which also cover the padding).
+std::vector<index_t> RowsToCompare(int64_t length, int64_t real, int64_t period, int64_t columns)
+{
+    std::set<index_t> rows;
+    if(length * columns <= kMaxEnumeratedPositions)
+    {
+        for(int64_t row = 0; row < length; ++row)
+        {
+            rows.insert(static_cast<index_t>(row));
+        }
+        return {rows.begin(), rows.end()};
+    }
+    for(int64_t row = 0; row < 4; ++row)
+    {
+        rows.insert(static_cast<index_t>(row));
+    }
+    // the rows around the real end and at the very end: the first and the last padding rows
+    for(int64_t row = math::max(real - 8, int64_t{0}); row < math::min(real + 8, length); ++row)
+    {
+        rows.insert(static_cast<index_t>(row));
+    }
+    for(int64_t row = math::max(length - 8, int64_t{0}); row < length; ++row)
+    {
+        rows.insert(static_cast<index_t>(row));
+    }
+    for(int64_t batch = 1; batch * period <= real && batch <= 64; ++batch)
+    {
+        for(const int64_t delta : {-1, 0, 1})
+        {
+            const int64_t row = batch * period + delta;
+            if(row >= 0 && row < length)
+            {
+                rows.insert(static_cast<index_t>(row));
+            }
+        }
+    }
+    std::mt19937_64 rng(11);
+    for(int i = 0; i < 200; ++i)
+    {
+        rows.insert(static_cast<index_t>(rng() % length));
+    }
+    return {rows.begin(), rows.end()};
+}
+
 // Compares the custom A descriptor, padded to multiples of m_per_block x k_per_block as the device
-// op pads it, with the generic chain (which has no GEMM padding) at every position, also in the
-// padding, which the custom transform must report as invalid itself: validity and offset. The
+// op pads it, with the generic chain (which has no GEMM padding) at every position (a sample of
+// rows if the problem is big, see RowsToCompare), also in the padding, which the custom transform
+// must report as invalid itself: validity and offset. The
 // reference is the generic chain with 64-bit indices (the chain the device ops use for tensors
 // above 2GB, independent of the 32-bit limits that the big problems exercise), and the 32-bit
 // chain (the chain used for small tensors; only for problems where it is valid). The generic chains
@@ -1220,12 +1288,14 @@ void CompareCustomAWithGeneric(const ConvParam& cfg, index_t m_per_block, index_
     const index_t k_padded = custom.GetLength(Number<1>{});
     EXPECT_EQ(m_padded, math::integer_least_multiple(ImplicitGemmM(cfg), m_per_block));
     EXPECT_EQ(k_padded, math::integer_least_multiple(ImplicitGemmK(cfg), k_per_block));
+    const auto rows =
+        RowsToCompare(m_padded, ImplicitGemmM(cfg), ImplicitGemmM(cfg) / cfg.N_, k_padded);
 
     const auto compare = [&](auto generic_index) {
         using Index        = decltype(generic_index);
         const auto generic = MakeGenericA<NDim, Index>(cfg);
         int64_t mismatches = 0;
-        for(index_t m = 0; m < m_padded; ++m)
+        for(const index_t m : rows)
         {
             for(index_t k = 0; k < k_padded; ++k)
             {
@@ -1250,7 +1320,7 @@ void CompareCustomAWithGeneric(const ConvParam& cfg, index_t m_per_block, index_
     const auto transform = MakeCustomTransform<NDim>(cfg, m_padded, k_padded);
     const auto strides   = InputStrides<NDim>(cfg);
     int64_t overflows    = 0;
-    for(index_t m = 0; m < m_padded; ++m)
+    for(const index_t m : rows)
     {
         for(index_t k = 0; k < k_padded; ++k)
         {
@@ -1313,7 +1383,8 @@ void CheckForwardConvInputTransformMatchesGeneric(ConvParam cfg)
 // 32-bit indices cannot be the reference; the 64-bit one uses 64-bit offsets and no magic division,
 // so it is independent of the limits this check exercises. NOTE: this check is NOT exhaustive. The
 // (m, k) space is up to 2^31 x 2^31, so only boundary values (around every divisor, the real M and
-// K, and the largest supported index) and a fixed-seed random sample are tested.
+// K, and the largest supported index) and a fixed-seed random sample are tested: the boundary
+// values are crossed with each other and with random values, and the random values are paired.
 void CheckForwardConvInputTransformLowerIndices(const ConvParam& cfg)
 {
     static_for<1, 4, 1>{}([&](auto ndim) {
@@ -1351,54 +1422,85 @@ void CheckForwardConvInputTransformLowerIndices(const ConvParam& cfg)
             }
         }
         std::mt19937_64 rng(7);
-        for(int i = 0; i < 2000; ++i)
-        {
-            ms.push_back(rng() % (kMaxIndex + 1));
-            ks.push_back(rng() % (K + cfg.C_));
-        }
+        const auto random_m = [&]() -> int64_t {
+            // half over the whole range, half over the real rows
+            return rng() % 2 ? static_cast<int64_t>(rng() % (kMaxIndex + 1))
+                             : static_cast<int64_t>(rng() % (M + 1));
+        };
+        const auto random_k = [&]() -> int64_t { return rng() % (K + cfg.C_); };
 
         int64_t mismatches = 0;
+        const auto check   = [&](int64_t m, int64_t k) {
+            if(m < 0 || m > kMaxIndex || k < 0 || k > kMaxIndex)
+            {
+                return;
+            }
+            const auto up = make_tuple(static_cast<index_t>(m), static_cast<index_t>(k));
+
+            // The generic chain has no GEMM padding: the rows / columns beyond the real M x K
+            // are GEMM padding, always invalid, and their lower index is meaningless
+            const bool real = m < M && k < K;
+            bool valid      = false;
+            if(real)
+            {
+                // the lower index (n, i_0.., c) is the hidden index of the input tensor
+                // dimensions (hidden dimension 0 is the offset), before the pad: it is not
+                // clamped
+                const auto coordinate = make_tensor_coordinate<long_index_t>(generic, up);
+                const auto& hidden    = coordinate.GetHiddenIndex();
+                valid                 = coordinate_has_valid_offset(generic, coordinate);
+
+                // The transform computes lower indices in 32-bit arithmetic; a lower index
+                // outside the int32 range is not representable and therefore outside the
+                // supported range.
+                bool fits_int32 = true;
+                static_for<1, NDim + 3, 1>{}([&](auto i) {
+                    fits_int32 &= hidden[i] >= kIndexMin && hidden[i] <= kMaxIndex;
+                });
+                if(!fits_int32)
+                {
+                    return;
+                }
+                MultiIndex<NDim + 2> low;
+                transform.CalculateLowerIndex(low, up);
+                static_for<0, NDim + 2, 1>{}(
+                    [&](auto i) { mismatches += low[i] != hidden[i + Number<1>{}]; });
+            }
+            mismatches += transform.IsValidUpperIndexMappedToValidLowerIndex(up) != valid;
+        };
+
+        // The lower index is the sum of an m part and a k part, each with its own merge and carry
+        // logic, so every pair is not needed: the boundary values are crossed with each other and
+        // with random values of the other index, and the random values are paired
+        constexpr int random_per_boundary = 200;
+        constexpr int random_pairs        = 20000;
+        std::vector<int64_t> random_ms, random_ks;
+        for(int i = 0; i < random_per_boundary; ++i)
+        {
+            random_ms.push_back(random_m());
+            random_ks.push_back(random_k());
+        }
         for(const int64_t m : ms)
         {
             for(const int64_t k : ks)
             {
-                if(m < 0 || m > kMaxIndex || k < 0 || k > kMaxIndex)
-                {
-                    continue;
-                }
-                const auto up = make_tuple(static_cast<index_t>(m), static_cast<index_t>(k));
-
-                // The generic chain has no GEMM padding: the rows / columns beyond the real M x K
-                // are GEMM padding, always invalid, and their lower index is meaningless
-                const bool real = m < M && k < K;
-                bool valid      = false;
-                if(real)
-                {
-                    // the lower index (n, i_0.., c) is the hidden index of the input tensor
-                    // dimensions (hidden dimension 0 is the offset), before the pad: it is not
-                    // clamped
-                    const auto coordinate = make_tensor_coordinate<long_index_t>(generic, up);
-                    const auto& hidden    = coordinate.GetHiddenIndex();
-                    valid                 = coordinate_has_valid_offset(generic, coordinate);
-
-                    // The transform computes lower indices in 32-bit arithmetic; a lower index
-                    // outside the int32 range is not representable and therefore outside the
-                    // supported range.
-                    bool fits_int32 = true;
-                    static_for<1, NDim + 3, 1>{}([&](auto i) {
-                        fits_int32 &= hidden[i] >= kIndexMin && hidden[i] <= kMaxIndex;
-                    });
-                    if(!fits_int32)
-                    {
-                        continue;
-                    }
-                    MultiIndex<NDim + 2> low;
-                    transform.CalculateLowerIndex(low, up);
-                    static_for<0, NDim + 2, 1>{}(
-                        [&](auto i) { mismatches += low[i] != hidden[i + Number<1>{}]; });
-                }
-                mismatches += transform.IsValidUpperIndexMappedToValidLowerIndex(up) != valid;
+                check(m, k);
             }
+            for(const int64_t k : random_ks)
+            {
+                check(m, k);
+            }
+        }
+        for(const int64_t m : random_ms)
+        {
+            for(const int64_t k : ks)
+            {
+                check(m, k);
+            }
+        }
+        for(int i = 0; i < random_pairs; ++i)
+        {
+            check(random_m(), random_k());
         }
         EXPECT_EQ(mismatches, 0);
     });
@@ -1427,6 +1529,116 @@ TEST(TensorDescriptorFunctorsIntegration, ForwardConvInputTransformWithFilters)
     for(const auto& [problem, split_k] : FilterSweepCases())
     {
         CheckForwardConvInputTransformMatchesGeneric(problem);
+    }
+}
+
+TEST(TensorDescriptorFunctorsIntegration, ForwardConvInputTransformSplitN)
+{
+    struct SplitCase
+    {
+        index_t n, hi, expected_n;
+    };
+    // 1x1 filter, stride 1, 8 channels, float tensors (4 bytes), as in the backward data test:
+    //  N = 4, 4200 x 4200 : 2.3 GB, split in 2 workgroups of 2 batches
+    //  N = 6, 3500 x 3500 : 2.3 GB, split in 2 workgroups of 3 batches
+    //  N = 5, 4096 x 4096 : 2.7 GB, no divisor of 5 found, 1 batch per workgroup
+    //  N = 4, 2048 x 2048 : 0.5 GB, no split
+    const SplitCase cases[] = {{4, 4200, 2}, {6, 3500, 3}, {5, 4096, 1}, {4, 2048, 4}};
+    // K = C = 8 is padded to 16 columns: padded columns, but the padded descriptor (35M rows for
+    // the biggest case) stays below 2^31 elements
+    constexpr index_t k_per_block = 16;
+    for(const auto& sc : cases)
+    {
+        ConvParam c(2, 1, sc.n, 8, 8, {1, 1}, {sc.hi, sc.hi}, {1, 1}, {1, 1}, {0, 0}, {0, 0});
+
+        for(const index_t groups : {1, 3})
+        {
+            c.G_                           = groups;
+            const auto custom_transformer  = MakeFwdTransformer<2, index_t, true, true>(c);
+            const auto generic_transformer = MakeFwdTransformer<2, index_t, false, true>(c);
+
+            // with G groups the tensor has G times more elements, so more batches are split
+            const index_t split_n = custom_transformer.N_;
+            EXPECT_EQ(split_n, generic_transformer.N_);
+            if(c.G_ == 1)
+            {
+                EXPECT_EQ(split_n, sc.expected_n);
+            }
+            else
+            {
+                EXPECT_LE(split_n, sc.expected_n);
+                EXPECT_EQ(sc.n % split_n, 0);
+            }
+
+            const auto custom = custom_transformer.MakeADescriptorWithCustomTransform_M_K(
+                kFwdMPerBlock, k_per_block);
+            const auto generic = generic_transformer.template MakeADescriptor_M_K<InputLayout<2>>();
+
+            // the GEMM has the rows of the split batch only
+            const int64_t out_size = int64_t{sc.hi} * sc.hi;
+            const int64_t m        = split_n * out_size;
+            const int64_t k        = c.C_;
+            const index_t m_padded =
+                static_cast<index_t>(math::integer_least_multiple(m, kFwdMPerBlock));
+            const index_t k_padded =
+                static_cast<index_t>(math::integer_least_multiple(k, k_per_block));
+            EXPECT_EQ(custom.GetLength(Number<0>{}), m_padded);
+            EXPECT_EQ(custom.GetLength(Number<1>{}), k_padded);
+            EXPECT_EQ(generic.GetLength(Number<0>{}), m);
+            EXPECT_EQ(generic.GetLength(Number<1>{}), k);
+            EXPECT_TRUE(
+                custom_transformer.IsCustomTransformPaddingRangeSupported(m_padded, k_padded));
+
+            // The GEMM is too big to compare every position: the first rows, the rows around the
+            // batch boundaries and the real end, the padding rows at the end and random rows, with
+            // every column (the padded ones included)
+            std::mt19937 rng(17);
+            std::vector<index_t> rows{0, 1, 2, 3};
+            for(int64_t batch = 1; batch <= split_n; ++batch)
+            {
+                for(const int64_t delta : {-1, 0, 1})
+                {
+                    const int64_t row = batch * out_size + delta;
+                    if(row < m_padded)
+                    {
+                        rows.push_back(static_cast<index_t>(row));
+                    }
+                }
+            }
+            for(index_t i = 0; i < 160 && i < m_padded; ++i)
+            {
+                rows.push_back(m_padded - 1 - i);
+            }
+            for(int i = 0; i < 200; ++i)
+            {
+                rows.push_back(static_cast<index_t>(rng() % m_padded));
+            }
+
+            int64_t mismatches = 0;
+            int64_t valid      = 0;
+            for(const index_t row : rows)
+            {
+                for(index_t col = 0; col < k_padded; ++col)
+                {
+                    const auto index = make_tuple(row, col);
+                    const auto cc    = make_tensor_coordinate(custom, index);
+                    const auto gc    = make_tensor_coordinate(generic, index);
+                    const bool cv    = coordinate_has_valid_offset(custom, cc);
+                    const bool gv    = coordinate_has_valid_offset(generic, gc);
+                    valid += gv;
+                    if((cv != gv || (gv && cc.GetOffset() != gc.GetOffset())) && mismatches++ < 3)
+                    {
+                        ADD_FAILURE()
+                            << "N=" << sc.n << " Hi=" << sc.hi << " G=" << c.G_ << " (" << row
+                            << "," << col << ") custom valid=" << cv << " offset=" << cc.GetOffset()
+                            << ", generic valid=" << gv << " offset=" << gc.GetOffset();
+                    }
+                }
+            }
+            EXPECT_EQ(mismatches, 0);
+            EXPECT_GT(valid, 0);
+            EXPECT_EQ(CountCoordinateMoveMismatches(custom, 3000, 26), 0);
+        }
     }
 }
 
@@ -1806,7 +2018,9 @@ auto MakeBwdWeightBDescriptor(const ConvParam& c, index_t batch_k)
 // Compares the custom B descriptor with the generic chains of the index types `GenericIndex` on
 // every position (long_index_t is the chain the device ops use for tensors above 2GB, index_t the
 // one for small tensors, only valid for problems where 32-bit offsets fit), and checks the moves.
-// `require_valid` asserts that the problem has valid elements (small problems may not have any).
+// If the problem is big, a sample of the rows (k0, k1) is compared, each with every GemmN column
+// (see RowsToCompare). `require_valid` asserts that the problem has valid elements (small problems
+// may not have any).
 template <index_t NDim, typename... GenericIndex>
 void CompareBwdWeightB(const ConvParam& c, index_t batch_k, bool require_valid)
 {
@@ -1815,8 +2029,15 @@ void CompareBwdWeightB(const ConvParam& c, index_t batch_k, bool require_valid)
     const index_t k0 = custom.GetLength(Number<0>{});
     const index_t n  = custom.GetLength(Number<1>{});
     const index_t k1 = custom.GetLength(Number<2>{});
-    std::vector<index_t> positions0(k0), positions1(n), positions2(k1);
-    std::iota(positions0.begin(), positions0.end(), 0);
+    // the GemmK row is (k0, k1); the K0 positions of the sampled rows with every K1
+    std::set<index_t> k0_of_rows;
+    for(const index_t row :
+        RowsToCompare(int64_t{k0} * k1, ImplicitGemmM(c), ImplicitGemmM(c) / c.N_, n))
+    {
+        k0_of_rows.insert(row / k1);
+    }
+    const std::vector<index_t> positions0(k0_of_rows.begin(), k0_of_rows.end());
+    std::vector<index_t> positions1(n), positions2(k1);
     std::iota(positions1.begin(), positions1.end(), 0);
     std::iota(positions2.begin(), positions2.end(), 0);
 
@@ -2033,8 +2254,10 @@ TEST(TensorDescriptorFunctorsIntegration, BackwardWeightSplitKHackWithCustomB)
 //     wrapper in TransformConvFwdToGemm / TransformConvBwdWeightToGemmV2 that reads the problem
 //     from the members of the transform,
 //   * IsMergedOutPaddingRangeSupported (the backward data A matrix, merged padding).
-// An accepted problem must be exact: the tests find the limits and compare every padding position
-// of the accepted problems closest to them with the generic chain with 64-bit indices.
+// An accepted problem must be exact: the tests compare the accepted problems closest to the limits
+// with the generic chain with 64-bit indices, at every position if the padded GEMM is small, else
+// at a sample of rows (the first ones, the padding rows around the real end and at the end, the
+// batch boundaries, random ones) with every column.
 // =============================================================================
 
 namespace {
@@ -2203,12 +2426,6 @@ TEST(TensorDescriptorFunctorsIntegration, ConvPaddingStaysInvalidAtHugeSizes)
 
 namespace {
 
-// Block sizes of the GEMM padding in the tests of the host checks. The padding changes the limits
-// (the padded columns continue the filter index), so these are arbitrary but fixed; the device ops
-// take the padded sizes from their descriptors.
-constexpr int64_t kFwdMPerBlock = 256;
-constexpr int64_t kFwdKPerBlock = 64;
-
 // Sizes {m, k} of the padded im2col matrix (the GEMM padding of the custom transforms). The
 // forward A matrix has the rows (n, o_0..) padded to MPerBlock and the columns (f_0.., c) padded to
 // KPerBlock.
@@ -2245,15 +2462,9 @@ bool IsUsableForHostCheck(const ConvParam& c)
     return true;
 }
 
-// The host check tests compare an accepted problem with the generic chain at every position of its
-// padded GEMM only up to this size (m_padded * k_padded); bigger problems only check the answer of
-// the host check
-constexpr int64_t kMaxComparedPositions = int64_t{1} << 22;
-
 // Checks that the host check of the forward A matrix (the check of the transform, which reads the
-// problem from its members) gives `expected_supported`. If the problem is accepted (and small
-// enough), every position of the padded GEMM is compared with the generic chain with 64-bit
-// indices.
+// problem from its members) gives expected_supported. If the problem is accepted, the padded GEMM
+// is compared with the generic chain with 64-bit indices (on a sample of rows if it is big).
 void CheckConvInputRangeLimit(const ConvParam& cfg, bool expected_supported)
 {
     static_for<1, 4, 1>{}([&](auto ndim) {
@@ -2271,7 +2482,7 @@ void CheckConvInputRangeLimit(const ConvParam& cfg, bool expected_supported)
         const bool supported            = transformer.IsCustomTransformPaddingRangeSupported(
             static_cast<index_t>(m_padded), static_cast<index_t>(k_padded));
         EXPECT_EQ(supported, expected_supported);
-        if(!supported || m_padded * k_padded > kMaxComparedPositions)
+        if(!supported)
         {
             return;
         }
@@ -2308,7 +2519,7 @@ void CheckBwdWeightBRangeLimit(const ConvParam& c, bool expected_supported)
             static_cast<index_t>(m_padded),
             static_cast<index_t>(k_padded));
         EXPECT_EQ(supported, expected_supported);
-        if(!supported || m_padded * k_padded > kMaxComparedPositions)
+        if(!supported)
         {
             return;
         }
