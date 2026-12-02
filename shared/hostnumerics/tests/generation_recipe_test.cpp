@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstdint>
 #include <iostream>
@@ -373,6 +374,37 @@ TEST(GenerationRecipe, UnsignedFloatingPointRecipes) {
 
 TEST(GenerationRecipe, SeedAndComplexPolicies) {
     testSeedAndComplexPolicies();
+}
+
+TEST(GenerationRecipe, PointwiseCartesianSampleUsesTheRecipeOffsetAndViewStrides) {
+    using namespace roc::hostnumerics;
+    Tensor storage(ScalarType::ComplexFloat64, Shape{5});
+    const auto view = storage.shareStorageWithLayout(Layout(Shape{2, 2}, {-3, 1}, 3));
+    const auto recipe =
+        GenerationRecipe::cartesian(GenerationRecipe::sine(), GenerationRecipe::cosine(), 0,
+                                    LastDimensionFastest{})
+            .withIndexOffset(3);
+    generateAt(view, 2, recipe);
+
+    EXPECT_EQ(storage.loadAs<std::complex<double>>({0}, truncateAndWrap),
+              std::complex<double>(std::sin(5.0), std::cos(5.0)));
+    for (size_t i = 1; i < storage.elementCount(); ++i)
+        EXPECT_EQ(storage.loadAs<std::complex<double>>({i}, truncateAndWrap),
+                  std::complex<double>{});
+}
+
+TEST(GenerationRecipe, PointwiseRawUInt64PreservesAllBitsAndAdjacentStorage) {
+    using namespace roc::hostnumerics;
+    Tensor storage(ScalarType::UInt64, Shape{3});
+    const auto view = storage.shareStorageWithLayout(Layout(Shape{2}, {-2}, 2));
+    constexpr uint64_t bits = 0xfedcba9876543210ULL;
+    generateAt(view, 0,
+               GenerationRecipe::realOnly(GenerationRecipe::rawConstant({.bits = bits}), 0,
+                                          LastDimensionFastest{}));
+
+    EXPECT_EQ(storage.loadAs<uint64_t>({0}, truncateAndWrap), 0u);
+    EXPECT_EQ(storage.loadAs<uint64_t>({1}, truncateAndWrap), 0u);
+    EXPECT_EQ(storage.loadAs<uint64_t>({2}, truncateAndWrap), bits);
 }
 
 TEST(GenerationRecipe, ValidationFailures) {
