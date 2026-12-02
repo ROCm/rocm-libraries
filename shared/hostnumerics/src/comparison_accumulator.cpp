@@ -30,21 +30,16 @@ void ComparisonAccumulator::observeReal(size_t logicalIndex, ptrdiff_t observedO
     // distance only for the exceptional values.
     if (!m_options.allClose && !m_options.computeElementwiseStatistics &&
         !m_options.computeFrobenius && m_options.computeUlp && !m_options.reportMatchingElements) {
-        const ScalarCategory ulpCategory = scalarTypeInfo(*m_options.ulpType).category;
-        if (exactEvidence != nullptr && (ulpCategory == ScalarCategory::Boolean ||
-                                         ulpCategory == ScalarCategory::SignedInteger ||
-                                         ulpCategory == ScalarCategory::UnsignedInteger)) {
-            accumulateUlpDistance(static_cast<double>(exactEvidence->difference));
-        } else if (observed == expected ||
-                   (m_options.equalNaNs && std::isnan(observed) && std::isnan(expected))) {
+        if ((exactEvidence ? exactEvidence->difference == 0.0L : observed == expected) ||
+            (m_options.equalNaNs && std::isnan(observed) && std::isnan(expected)))
             ++m_result.ulpCompared;
-        } else {
-            accumulateUlp(expected, observed);
-        }
+        else
+            accumulateUlp(expected, observed, exactEvidence);
         return;
     }
     m_sawNonFinite = m_sawNonFinite || !std::isfinite(observed) || !std::isfinite(expected);
-    if ((!allCloseDecision || *allCloseDecision) && observed == expected &&
+    if ((!allCloseDecision || *allCloseDecision) &&
+        (exactEvidence ? exactEvidence->difference == 0.0L : observed == expected) &&
         !m_options.computeFrobenius && !m_options.computeUlp && !m_options.reportMatchingElements) {
         if (m_options.computeElementwiseStatistics)
             m_result.matchedInfinities += static_cast<size_t>(std::isinf(observed));
@@ -68,10 +63,18 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
                      (expected.complex && !std::isfinite(expected.imaginary));
 
     const bool complexValue = observed.complex || expected.complex;
-    const bool exactReal = observed.real == expected.real;
+    const bool exactReal =
+        exactEvidence ? exactEvidence->difference == 0.0L : observed.real == expected.real;
     const bool exactImaginary = !complexValue || observed.imaginary == expected.imaginary;
     if ((!allCloseDecision || *allCloseDecision) && exactReal && exactImaginary &&
-        !m_options.computeFrobenius && !m_options.computeUlp && !m_options.reportMatchingElements) {
+        !m_options.reportMatchingElements) {
+        if (m_options.computeFrobenius && std::isfinite(observed.real) &&
+            (!complexValue || std::isfinite(observed.imaginary))) {
+            const long double magnitude =
+                exactEvidence ? exactEvidence->expectedMagnitude : valueMagnitude(expected);
+            accumulateFrobenius(magnitude, magnitude, 0.0L);
+        }
+        if (m_options.computeUlp) m_result.ulpCompared += complexValue ? 2 : 1;
         if (m_options.computeElementwiseStatistics) {
             if (complexValue &&
                 m_options.complexComparisonMode == ComplexComparisonMode::Magnitude) {
@@ -91,13 +94,19 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
                                      ? exactEvidence->component
                                      : compareComponent(observed.real, expected.real, m_options);
     const ComponentResult imaginary =
-        complexValue ? compareComponent(observed.imaginary, expected.imaginary, m_options)
-                     : ComponentResult{.close = true};
+        complexValue
+            ? compareComponent(
+                  observed.imaginary, expected.imaginary, m_options,
+                  exactEvidence ? std::optional(std::abs(observed.imaginary - expected.imaginary))
+                                : std::nullopt)
+            : ComponentResult{.close = true};
     const bool magnitudeMode =
         complexValue && m_options.complexComparisonMode == ComplexComparisonMode::Magnitude;
-    const ComponentResult magnitude = magnitudeMode
-                                          ? compareComplexMagnitude(observed, expected, m_options)
-                                          : ComponentResult{.close = true};
+    const ComponentResult magnitude =
+        magnitudeMode
+            ? compareComplexMagnitude(observed, expected, m_options,
+                                      exactEvidence ? std::optional(real.difference) : std::nullopt)
+            : ComponentResult{.close = true};
 
     const bool close =
         allCloseDecision.value_or(magnitudeMode ? magnitude.close : real.close && imaginary.close);
@@ -149,7 +158,7 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
                                                       ? exactEvidence->expectedMagnitude
                                                       : valueMagnitude(expected);
             const long double differenceMagnitude =
-                exactEvidence != nullptr ? exactEvidence->difference : difference;
+                exactEvidence != nullptr && !complexValue ? exactEvidence->difference : difference;
             accumulateFrobenius(observedMagnitude, expectedMagnitude, differenceMagnitude);
         } else if (nonFiniteMismatch) {
             m_differenceSquares = std::numeric_limits<long double>::infinity();
@@ -159,13 +168,8 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
     if (m_options.computeUlp) {
         if (real.matchedNaN || real.matchedInfinity)
             ++m_result.ulpCompared;
-        else if (exactEvidence != nullptr &&
-                 (scalarTypeInfo(*m_options.ulpType).category == ScalarCategory::Boolean ||
-                  scalarTypeInfo(*m_options.ulpType).category == ScalarCategory::SignedInteger ||
-                  scalarTypeInfo(*m_options.ulpType).category == ScalarCategory::UnsignedInteger))
-            accumulateUlpDistance(static_cast<double>(exactEvidence->difference));
         else
-            accumulateUlp(expected.real, observed.real);
+            accumulateUlp(expected.real, observed.real, exactEvidence);
         if (complexValue) {
             if (imaginary.matchedNaN || imaginary.matchedInfinity)
                 ++m_result.ulpCompared;
@@ -279,9 +283,11 @@ void ComparisonAccumulator::accumulateUlpDistance(double distance) {
     ++m_result.ulpCompared;
 }
 
-void ComparisonAccumulator::accumulateUlp(double exact, double approximation) {
+void ComparisonAccumulator::accumulateUlp(double exact, double approximation,
+                                          const ExactRealEvidence* evidence) {
     const double distance =
-        ulpDistanceForType(exact, approximation, *m_options.ulpType, m_options.ulpMode);
+        evidence ? evidence->ulpDistance
+                 : ulpDistanceForType(exact, approximation, *m_options.ulpType, m_options.ulpMode);
     accumulateUlpDistance(distance);
 }
 }  // namespace roc::hostnumerics::detail

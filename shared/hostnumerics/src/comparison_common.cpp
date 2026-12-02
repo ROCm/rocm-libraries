@@ -28,8 +28,8 @@ bool allCloseOnlyComparison(const ComparisonOptions& options) {
            !options.maximumUlpTolerance;
 }
 
-ComponentResult compareComponent(double observed, double expected,
-                                 const ComparisonOptions& options) {
+ComponentResult compareComponent(double observed, double expected, const ComparisonOptions& options,
+                                 std::optional<double> realDifference) {
     ComponentResult result;
 
     if (std::isnan(observed) || std::isnan(expected)) {
@@ -50,7 +50,7 @@ ComponentResult compareComponent(double observed, double expected,
         return result;
     }
 
-    result.difference = std::abs(observed - expected);
+    result.difference = realDifference.value_or(std::abs(observed - expected));
     // Norm and ULP evidence do not use finite elementwise tolerances or relative differences.
     // Reporting still needs both, even when the all-close criterion is disabled.
     if (!options.allClose && !options.computeElementwiseStatistics &&
@@ -64,13 +64,25 @@ ComponentResult compareComponent(double observed, double expected,
     result.relativeDifference =
         expected == 0.0 ? (result.difference == 0.0 ? 0.0 : std::numeric_limits<double>::infinity())
                         : result.difference / std::abs(expected);
-    result.close = valuesCloseFast(observed, expected, options);
+    if (!realDifference && options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32) {
+        result.close = valuesCloseFast(observed, expected, options);
+    } else {
+        const double comparedDifference =
+            options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32
+                ? static_cast<float>(result.difference)
+                : result.difference;
+        result.close = result.difference == 0.0 || ((!realDifference || result.tolerance != 0.0) &&
+                                                    (options.strictElementwiseTolerance
+                                                         ? comparedDifference < result.tolerance
+                                                         : comparedDifference <= result.tolerance));
+    }
     return result;
 }
 
 ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
                                         const ComparisonValue& expected,
-                                        const ComparisonOptions& options) {
+                                        const ComparisonOptions& options,
+                                        std::optional<double> realDifference) {
     ComponentResult result;
     const bool observedNaN = std::isnan(observed.real) || std::isnan(observed.imaginary);
     const bool expectedNaN = std::isnan(expected.real) || std::isnan(expected.imaginary);
@@ -84,7 +96,8 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
     }
 
     const bool exactlyEqual =
-        observed.real == expected.real && observed.imaginary == expected.imaginary;
+        (realDifference ? *realDifference == 0.0 : observed.real == expected.real) &&
+        observed.imaginary == expected.imaginary;
     if (exactlyEqual) {
         result.close = true;
         result.matchedInfinity = std::isinf(observed.real) || std::isinf(observed.imaginary);
@@ -100,8 +113,8 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
         return result;
     }
 
-    result.difference =
-        std::hypot(observed.real - expected.real, observed.imaginary - expected.imaginary);
+    result.difference = std::hypot(realDifference.value_or(observed.real - expected.real),
+                                   observed.imaginary - expected.imaginary);
     if (!options.allClose && !options.computeElementwiseStatistics &&
         !options.reportMatchingElements)
         return result;
@@ -119,13 +132,15 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
             options.elementwiseToleranceModel == ElementwiseToleranceModel::SymmetricUnitScaled
                 ? std::hypot(observedReal, observedImaginary)
                 : 0.0f;
-        const float comparedDifference =
-            std::hypot(observedReal - expectedReal, observedImaginary - expectedImaginary);
+        const float comparedDifference = std::hypot(
+            realDifference ? static_cast<float>(*realDifference) : observedReal - expectedReal,
+            observedImaginary - expectedImaginary);
         const float tolerance = elementwiseTolerance(
             observedMagnitude, std::hypot(expectedReal, expectedImaginary), options);
         result.tolerance = tolerance;
-        result.close = options.strictElementwiseTolerance ? comparedDifference < tolerance
-                                                          : comparedDifference <= tolerance;
+        result.close = (!realDifference || tolerance != 0.0f) &&
+                       (options.strictElementwiseTolerance ? comparedDifference < tolerance
+                                                           : comparedDifference <= tolerance);
     } else {
         const double observedMagnitude =
             options.elementwiseToleranceModel == ElementwiseToleranceModel::SymmetricUnitScaled

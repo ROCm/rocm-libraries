@@ -68,6 +68,9 @@ class ComparisonAccumulator {
             observedMagnitude,
             expectedMagnitude,
             difference,
+            m_options.computeUlp
+                ? integerUlpDistance(expected, observed, component.difference, m_options)
+                : 0.0,
         };
         observeReal(logicalIndex, observedOffset, expectedOffset, static_cast<double>(observed),
                     static_cast<double>(expected),
@@ -98,7 +101,8 @@ class ComparisonAccumulator {
         m_differenceSquares += differenceMagnitude * differenceMagnitude;
     }
     void accumulateUlpDistance(double distance);
-    void accumulateUlp(double exact, double approximation);
+    void accumulateUlp(double exact, double approximation,
+                       const ExactRealEvidence* evidence = nullptr);
 
     ComparisonOptions m_options;
     const Shape* m_shape = nullptr;

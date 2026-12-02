@@ -74,6 +74,58 @@ ComparisonReport accumulateComparison(const Tensor& observed, const Tensor& expe
     for (auto& partial : partials) accumulator.merge(std::move(partial));
     return accumulator.finish();
 }
+template <typename IntegerTag>
+ComparisonReport compareIntegerAndFloating(const Tensor& observed, const Tensor& expected,
+                                           const detail::ComparisonInvocation& options,
+                                           bool integerObserved) {
+    const Tensor& integer = integerObserved ? observed : expected;
+    const Tensor& floating = integerObserved ? expected : observed;
+    const auto integers = integer.rawEncodedBackingStorage();
+    const auto floats = floating.rawEncodedBackingStorage();
+    const auto readFloat = visitScalarType(
+        floating.type(), []<typename Tag>() { return &detail::loadComparisonValueKnown<Tag>; });
+    return accumulateComparison(
+        observed, expected, options,
+        [&](detail::ComparisonAccumulator& accumulator, size_t index, ptrdiff_t aOffset,
+            ptrdiff_t bOffset) {
+            const auto native = detail::loadComparisonScalar<IntegerTag>(
+                integers, integerObserved ? aOffset : bOffset);
+            const ComparisonValue intValue = detail::typedComparisonValue(native);
+            const ComparisonValue floatValue =
+                readFloat(floats, integerObserved ? bOffset : aOffset);
+            const auto& a = integerObserved ? intValue : floatValue;
+            const auto& b = integerObserved ? floatValue : intValue;
+            double remainder = 0.0;
+            if constexpr (IntegerTag::type == ScalarType::Int64 ||
+                          IntegerTag::type == ScalarType::UInt64) {
+                // Both 32-bit parts are exact in double, even when UInt64 maximum rounds to 2^64.
+                constexpr int64_t radix = int64_t{1} << 32;
+                const double high = static_cast<double>(native / radix) * radix;
+                remainder = (high - intValue.real) + static_cast<double>(native % radix);
+            }
+            if (remainder == 0.0 &&
+                options.arithmeticPrecision == ComparisonArithmeticPrecision::Float64) {
+                accumulator.observe(index, aOffset, bOffset, a, b);
+                return;
+            }
+            const double difference =
+                intValue.real == floatValue.real
+                    ? std::abs(remainder)
+                    : detail::mixedRealDifference(intValue.real, floatValue.real, remainder);
+            const auto real = detail::compareComponent(a.real, b.real, options, difference);
+            const long double intMagnitude = detail::integralMagnitude(native);
+            const long double floatMagnitude = detail::valueMagnitude(floatValue);
+            const double ulp =
+                !options.computeUlp ? 0.0
+                : integerObserved
+                    ? detail::integerUlpDistance(floatValue.real, native, real.difference, options)
+                    : detail::integerUlpDistance(native, floatValue.real, real.difference, options);
+            const detail::ExactRealEvidence evidence{
+                real, integerObserved ? intMagnitude : floatMagnitude,
+                integerObserved ? floatMagnitude : intMagnitude, real.difference, ulp};
+            accumulator.observe(index, aOffset, bOffset, a, b, std::nullopt, &evidence);
+        });
+}
 }  // namespace
 
 ComparisonOptions nearComparisonOptions(double absoluteTolerance) {
@@ -95,10 +147,7 @@ ComparisonOptions allCloseComparisonOptions(double absoluteTolerance, double rel
 
 int ulpMantissaBits(ScalarType type) {
     const auto& info = scalarTypeInfo(type);
-    if (info.category == ScalarCategory::SignedInteger ||
-        info.category == ScalarCategory::UnsignedInteger ||
-        info.category == ScalarCategory::Boolean)
-        return 0;
+    if (detail::isIntegralCategory(info.category)) return 0;
     return info.mantissaBits;
 }
 
@@ -106,14 +155,8 @@ double ulpDistance(double exact, double approximation, int mantissaBits) {
     if (exact == approximation) return 0.0;
     if (!std::isfinite(exact) || !std::isfinite(approximation))
         return std::numeric_limits<double>::infinity();
-
-    int exponent = 0;
-    const double mantissa = std::frexp(exact, &exponent);
-    if (std::abs(mantissa) == 0.5) --exponent;
-
-    const double ulpSize = std::ldexp(1.0, exponent - mantissaBits);
-    if (ulpSize == 0.0) return std::numeric_limits<double>::infinity();
-    return std::abs(exact - approximation) / ulpSize;
+    return detail::relativeSpacingDistance(std::abs(exact - approximation),
+                                           detail::spacingExponent(exact), mantissaBits);
 }
 
 double encodedUlpDistance(double exact, double approximation, ScalarType type) {
@@ -153,12 +196,8 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
         return compareBound(observed, expected, detailed);
     }
 
-    const auto integerCategory = [](ScalarCategory category) {
-        return category == ScalarCategory::Boolean || category == ScalarCategory::SignedInteger ||
-               category == ScalarCategory::UnsignedInteger;
-    };
-    if (integerCategory(scalarTypeInfo(observed.type()).category) &&
-        integerCategory(scalarTypeInfo(expected.type()).category)) {
+    if (detail::isIntegralCategory(scalarTypeInfo(observed.type()).category) &&
+        detail::isIntegralCategory(scalarTypeInfo(expected.type()).category)) {
         return visitScalarType(observed.type(), [&]<typename ObservedTag>() -> ComparisonReport {
             return visitScalarType(
                 expected.type(), [&]<typename ExpectedTag>() -> ComparisonReport {
@@ -166,12 +205,8 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
                         scalarTypeInfo(ObservedTag::type).category;
                     constexpr ScalarCategory expectedCategory =
                         scalarTypeInfo(ExpectedTag::type).category;
-                    if constexpr ((observedCategory == ScalarCategory::Boolean ||
-                                   observedCategory == ScalarCategory::SignedInteger ||
-                                   observedCategory == ScalarCategory::UnsignedInteger) &&
-                                  (expectedCategory == ScalarCategory::Boolean ||
-                                   expectedCategory == ScalarCategory::SignedInteger ||
-                                   expectedCategory == ScalarCategory::UnsignedInteger)) {
+                    if constexpr (detail::isIntegralCategory(observedCategory) &&
+                                  detail::isIntegralCategory(expectedCategory)) {
                         return accumulateComparison(
                             observed, expected, options,
                             [&](detail::ComparisonAccumulator& accumulator, size_t logicalIndex,
@@ -240,6 +275,19 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
                 });
         });
     } else {
+        const bool integerObserved =
+            detail::isIntegralCategory(scalarTypeInfo(observed.type()).category);
+        const ScalarType integerType = integerObserved ? observed.type() : expected.type();
+        if (integerType == ScalarType::Int64 || integerType == ScalarType::UInt64 ||
+            (options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32 &&
+             detail::isIntegralCategory(scalarTypeInfo(integerType).category))) {
+            return visitScalarType(integerType, [&]<typename Tag>() -> ComparisonReport {
+                if constexpr (detail::isIntegralCategory(scalarTypeInfo(Tag::type).category))
+                    return compareIntegerAndFloating<Tag>(observed, expected, options,
+                                                          integerObserved);
+                throw std::runtime_error("Unreachable non-integral comparison dispatch.");
+            });
+        }
         using Reader = ComparisonValue (*)(std::span<const std::byte>, ptrdiff_t);
         const Reader readObserved = visitScalarType(observed.type(), []<typename Tag>() -> Reader {
             return &detail::loadComparisonValueKnown<Tag>;

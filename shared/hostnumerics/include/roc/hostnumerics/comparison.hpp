@@ -60,6 +60,12 @@ enum class ComparisonArithmeticPrecision {
 /// `absoluteTolerance + relativeTolerance * (|observed| + |expected| + 1)`; callers can select
 /// strict inequality and float arithmetic to reproduce comparison rules evaluated in float.
 ///
+/// A mixed integer/floating comparison forms the double-precision difference from the stored
+/// operands. Float32 tolerance arithmetic rounds that difference to float. With zero tolerances,
+/// UInt64(2^53 + 1) differs from Float64(2^53) by one. The same difference contributes to norms,
+/// discrepancy reports and integer ULP distances. Floating encoded ULP distances use the selected
+/// encoding.
+///
 /// In `ComplexComparisonMode::Magnitude`, difference and the values used by the selected tolerance
 /// model are complex magnitudes. The default model is NumPy's finite complex `isclose` formula.
 /// Magnitude mode decodes components to double for reporting and evaluates pass/fail in the
@@ -123,8 +129,8 @@ struct ComparisonValue {
 /// One reported logical tensor element. `index` is the selected element's linear logical index in
 /// the supplied traversal order; `coordinates` are tensor coordinates; offsets
 /// are element offsets from the start of each tensor's storage, not byte offsets. Reported values
-/// are normalized to double and can round wide integers, while integer `absoluteDifference` is
-/// computed exactly before conversion to double. For a complex value, `absoluteDifference` is the
+/// are normalized to double and can round wide integers, while comparison retains integer precision
+/// when computing `absoluteDifference`. For a complex value, `absoluteDifference` is the
 /// complex-difference magnitude. `tolerance` is the larger component tolerance in componentwise
 /// mode and the complex-value tolerance in magnitude mode.
 struct Mismatch {

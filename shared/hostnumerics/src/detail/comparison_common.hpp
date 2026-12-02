@@ -21,6 +21,11 @@
 
 namespace roc::hostnumerics {
 namespace detail {
+constexpr bool isIntegralCategory(ScalarCategory category) {
+    return category == ScalarCategory::Boolean || category == ScalarCategory::SignedInteger ||
+           category == ScalarCategory::UnsignedInteger;
+}
+
 struct ComparisonInvocation : ComparisonOptions {
     template <typename Indices>
     ComparisonInvocation(const ComparisonOptions& options, const Shape& shape,
@@ -216,11 +221,12 @@ struct ComponentResult {
     double relativeDifference = 0.0;
 };
 
-ComponentResult compareComponent(double observed, double expected,
-                                 const ComparisonOptions& options);
+ComponentResult compareComponent(double observed, double expected, const ComparisonOptions& options,
+                                 std::optional<double> realDifference = std::nullopt);
 ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
                                         const ComparisonValue& expected,
-                                        const ComparisonOptions& options);
+                                        const ComparisonOptions& options,
+                                        std::optional<double> realDifference = std::nullopt);
 bool elementwiseStatisticsOnlyComparison(const ComparisonOptions& options);
 
 template <typename Function>

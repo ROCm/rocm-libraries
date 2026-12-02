@@ -1,6 +1,9 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
+from fractions import Fraction
+from itertools import product
+
 from _hostnumerics_test_support import *  # noqa: F403
 
 
@@ -43,3 +46,62 @@ class ComparisonIntegerTests(unittest.TestCase):  # noqa: F405
             int(np.count_nonzero(observed_signed != expected_signed)),
         )
         self.assertFalse(signed_report.passed)
+
+    def test_mixed_integer_differences_survive_floating_point_rounding(self):
+        cases = (
+            (2**53 + 1, float(2**53), np.uint64),
+            (2**64 - 1, float(2**64), np.uint64),
+            (-(2**63) + 1, -float(2**63), np.int64),
+            (2**53 + 1, complex(2**53, 1), np.int64),
+            (7, 7.25, np.int64),
+            (2**53 + 1, -1.0, np.uint64),
+            (2**53 + 1, -math.ulp(0.0), np.uint64),
+        )
+        for integer, floating, dtype in cases:
+            real_difference = abs(Fraction(integer) - Fraction(floating.real))
+            difference = math.hypot(float(real_difference), floating.imag)
+            integer_tensor = hv.from_numpy(np.asarray([integer], dtype=dtype))
+            floating_tensor = hv.from_numpy(np.asarray([floating]))
+            for observed, expected in (
+                (integer_tensor, floating_tensor),
+                (floating_tensor, integer_tensor),
+            ):
+                for tolerance in (0.0, difference):
+                    options = hv.allclose_comparison_options(tolerance, 0.0, False)
+                    options.compute_ulp = True
+                    options.ulp_type = hv.ScalarType.UInt64
+                    report = hv.compare(observed, expected, options)
+                    with self.subTest(
+                        integer=integer, floating=floating, tolerance=tolerance
+                    ):
+                        self.assertEqual(report.passed, difference <= tolerance)
+                        self.assertEqual(report.max_absolute_difference, difference)
+                        self.assertEqual(report.frobenius_difference, difference)
+                        self.assertEqual(
+                            report.maximum_ulp,
+                            max(float(real_difference), abs(floating.imag)),
+                        )
+
+    def test_encoded_ulp_rounds_the_stored_value_directly(self):
+        formats = ((hv.ScalarType.Float32, 23), (hv.ScalarType.BFloat16, 7))
+        for (target, mantissa_bits), exponent in product(formats, (27, 60)):
+            midpoint = 2**exponent + 2 ** (exponent - 1 - mantissa_bits)
+            options = hv.ComparisonOptions()
+            options.compute_ulp = True
+            options.ulp_type = target
+            options.ulp_mode = hv.UlpComparisonMode.EncodedDistance
+            above = hv.from_numpy(np.array([midpoint + 1], dtype=np.uint64))
+            for dtype in (np.float64, np.uint64):
+                tie = hv.from_numpy(np.array([midpoint], dtype=dtype))
+                with self.subTest(target=target, dtype=dtype, exponent=exponent):
+                    self.assertEqual(hv.compare(above, tie, options).maximum_ulp, 1.0)
+                    self.assertEqual(hv.compare(tie, above, options).maximum_ulp, 1.0)
+
+    def test_tolerated_adjacent_integers_still_report_their_difference(self):
+        options = hv.allclose_comparison_options(1.0, 0.0, False)
+        options.compute_frobenius = False
+        a = hv.from_numpy(np.array([2**53], dtype=np.uint64))
+        b = hv.from_numpy(np.array([2**53 + 1], dtype=np.uint64))
+        report = hv.compare(a, b, options)
+        self.assertTrue(report.passed)
+        self.assertEqual(report.max_absolute_difference, 1.0)

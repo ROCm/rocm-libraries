@@ -84,6 +84,15 @@ void testComparisonMetrics() {
     require(encodedUlpDistance(0.0, static_cast<double>(std::numeric_limits<float>::denorm_min()),
                                ScalarType::Float32) == 1.0,
             "Encoded ULP distance mishandled the F32 zero/subnormal boundary.");
+    // E8M0 uses relative spacing for both ULP modes. Its mantissa has zero stored bits.
+    require(
+        encodedUlpDistance(2.0, 3.0, ScalarType::E8M0) == 0.5 && ulpDistance(2.0, 3.0, 0) == 0.5,
+        "Exponent-only comparison must use the spacing at the expected value.");
+    for (ScalarType type : {ScalarType::Float16, ScalarType::BFloat16, ScalarType::Float4E2M1}) {
+        const double midpoint = 1.0 + std::ldexp(0.5, -ulpMantissaBits(type));
+        require(encodedUlpDistance(midpoint, std::nextafter(midpoint, 2.0), type) == 1.0,
+                "Encoded ULP distance rounded away the side of a format midpoint.");
+    }
     require(encodedUlpDistance(1.0, 1.5, ScalarType::Float4E2M1) == 1.0,
             "Encoded ULP distance mishandled a packed scalar sign width.");
     require(encodedUlpDistance(1.0, 2.0, ScalarType::E5M3) == 8.0,

@@ -16,6 +16,32 @@
 
 using roc::hostnumerics::test::truncateAndWrap;
 
+TEST(Comparison, MixedIntegerFloatingDifferenceAndUlpSpacing) {
+    using namespace roc::hostnumerics;
+    const Tensor integer((uint64_t{1} << 53) + 1);
+    const Tensor floating(0x1p53);
+    ComparisonOptions options;
+    options.computeUlp = true;
+    options.ulpType = ScalarType::Float64;
+    options.ulpMode = UlpComparisonMode::RelativeSpacing;
+    auto report = compare(integer, floating, options);
+    EXPECT_FALSE(report.passed());
+    ASSERT_EQ(report.reportedMismatches.size(), 1u);
+    EXPECT_EQ(report.reportedMismatches.front().absoluteDifference, 1.0);
+    EXPECT_EQ(report.frobeniusDifference, 1.0);
+    EXPECT_EQ(report.maximumUlp, 0.5);
+
+    // Relative spacing doubles just above this power of two. Both encode as the same Float64.
+    EXPECT_EQ(compare(floating, integer, options).maximumUlp, 0.25);
+    options.ulpMode = UlpComparisonMode::EncodedDistance;
+    options.absoluteTolerance = 0.5;
+    report = compare(integer, floating, options);
+    EXPECT_FALSE(report.passed());
+    EXPECT_EQ(report.maximumUlp, 0.0);
+    options.absoluteTolerance = 1.0;
+    EXPECT_TRUE(compare(integer, floating, options).passed());
+}
+
 TEST(Comparison, WideIntegerSentinelsRejectAnAdjacentStoredValue) {
     using namespace roc::hostnumerics;
     const auto check = []<typename T>(T sentinel, T overwritten) {
