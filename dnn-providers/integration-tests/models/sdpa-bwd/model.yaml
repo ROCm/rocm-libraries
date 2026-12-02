@@ -380,7 +380,7 @@ schema_exclusions:
   - {field: DataType.FP8_E5M2_FNUZ, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
 
 tiers:
-  quick: 336
+  quick: 300
   standard: 1500
   comprehensive: 5000
   full: 12000

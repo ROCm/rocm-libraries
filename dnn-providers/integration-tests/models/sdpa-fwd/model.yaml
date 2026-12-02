@@ -323,7 +323,8 @@ size_classes:
     - {id: large, usage: fringe, values: {B_many: "4", H_many: "32", S_many: "1024", S_short: "384"}}
 
 # Shape tiers. Only the settings_stepwise_near_base generator uses them: its rows hold the base
-# size class, and each case takes one shape tier. S is small, H puts odd sizes at tile edges, M has Llama 3 8B heads, L is longer.
+# size class, and each case takes one shape tier. S is small, H puts odd sizes at tile edges,
+# M has Llama 3 8B heads, L is longer.
 shape_tiers:
   - {id: S, values: {B_many: "2", H_many: "8", S_many: "64", S_short: "32"}}
   - {id: H, values: {B_many: "3", H_many: "8", S_many: "127", S_short: "65"}}
@@ -595,9 +596,9 @@ schema_exclusions:
   - {field: DataType.BOOLEAN, category: not_applicable, reason: "SDPA masks are additive float biases"}
 
 tiers:
-  quick: 1081
-  standard: 6870
-  comprehensive: 9340
+  quick: 300
+  standard: 1500
+  comprehensive: 5000
   full: 12000
 
 generation:

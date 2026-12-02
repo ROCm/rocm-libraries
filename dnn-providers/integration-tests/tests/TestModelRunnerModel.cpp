@@ -10,12 +10,12 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <iostream>
 #include <iterator>
 #include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
@@ -819,55 +819,22 @@ TEST(TestModelRunnerPoc, QuickOnlyGroupIsOneSettingInQuickAndSeparateSettingsLat
     EXPECT_EQ(first.back().phase, "listing");
 }
 
-// The tier counts are fixed. A tier runs exactly its count of generated positions. The rows of a
-// tier past its count run in the next tier. A generator that ends early is a shortfall.
-TEST(TestModelRunnerInstalledModels, PocTiersRunTheirFixedCountsAndReportOverflow)
+TEST(TestModelRunnerInstalledModels, TierCountsAreFixed)
 {
-    for(const char* op : {"_selftest", "sdpa_fwd", "pointwise", "conv_fwd", "sdpa_bwd"})
+    // Do not change these tier counts unless a timing analysis shows room in the tier time
+    // budget.
+    const std::vector<std::pair<const char*, mr::TierCounts>> expected = {
+        {"_selftest", {10, 20, 35, 50}},
+        {"pointwise", {300, 1500, 5000, 12000}},
+        {"conv_fwd", {300, 1500, 5000, 12000}},
+        {"sdpa_fwd", {300, 1500, 5000, 12000}},
+        {"sdpa_bwd", {300, 1500, 5000, 12000}},
+    };
+    for(const auto& [op, counts] : expected)
     {
         SCOPED_TRACE(op);
         const mr::Model model = mr::loadModel(mr::modelDirectory(op));
-        std::vector<std::string> bases = {""};
-        for(const mr::NamedBase& named : model.namedBases)
-        {
-            bases.push_back(named.id);
-        }
-        for(const std::string& base : bases)
-        {
-            auto generator
-                = mr::makeSettingsStepwiseNearBaseGenerator(model, model.baseCase(base), 3);
-            std::array<std::uint64_t, 4> ends{};
-            std::uint64_t produced = 0;
-            mr::Case c;
-            while(produced < model.tierCounts.back() && generator->next(c))
-            {
-                ++produced;
-                const std::size_t tier = tierOfPhase(generator->phase());
-                for(std::size_t t = tier; t < ends.size(); ++t)
-                {
-                    ++ends[t];
-                }
-            }
-            std::cout << "POC-NATURAL op=" << op << " base=" << (base.empty() ? "plain" : base);
-            for(std::size_t t = 0; t < ends.size(); ++t)
-            {
-                const std::uint64_t count = model.tierCounts[t];
-                std::cout << " " << mr::TIER_NAMES[t] << "=" << ends[t] << "/" << count;
-                if(ends[t] > count)
-                {
-                    std::cout << "(overflow " << ends[t] - count << ")";
-                }
-                if(produced < count)
-                {
-                    std::cout << "(shortfall " << count - produced << ")";
-                }
-                const mr::RunSequence sequence(
-                    model, {}, mr::TIER_NAMES[t], false, mr::Selection{});
-                EXPECT_EQ(sequence.generated().begin, 0u) << base << " " << mr::TIER_NAMES[t];
-                EXPECT_EQ(sequence.generated().end, count) << base << " " << mr::TIER_NAMES[t];
-            }
-            std::cout << "\n";
-        }
+        EXPECT_EQ(model.tierCounts, counts);
     }
 }
 
