@@ -13,21 +13,26 @@
 # meaningful for the first capture that loads each kernel code object in the process; the
 # ThreadLocal and Relaxed captures verify capturability and replay.
 #
-# The patterns name a few quick bundle suites that each claiming engine serves: the
-# HIP_MLOPS_ENGINE batchnorm, layernorm and RMSNorm suites, the FlyDSL RMSNorm forward
-# and backward suites, and the SDPA forward and backward suites of the attention
-# engines. A pinned engine declines the suites it does not serve, and an unclaimed
-# decline skips, so one list serves every lane.
+# The patterns name a few quick bundle suites that each claiming engine serves, the same
+# suites the graph-capture replay lane runs: the resample, batchnorm, layernorm and RMSNorm
+# suites of the HIP MLOps engines, the FlyDSL RMSNorm forward and backward suites, and the
+# SDPA forward and backward suites of the attention engines. A pinned engine declines the
+# suites it does not serve, and an unclaimed decline skips, so one list serves every lane.
 #
 # The standard, comprehensive and full tiers run the same short list. The lane stays out of
 # quick and ffm-quick: pull requests run standard, nightly runs comprehensive. Keep the
-# patterns in step with HKP_GRAPH_CAPTURE_GTEST_FILTER, which src/CMakeLists.txt defines
-# next to the lane registration and the legacy-label build passes instead of this file.
+# patterns and excludes in step with GRAPH_CAPTURE_test_categories_integration.yaml and with
+# HKP_GRAPH_CAPTURE_GTEST_FILTER, which src/CMakeLists.txt defines next to the lane
+# registration and the legacy-label build passes instead of this file.
 
 _graph_capture_first_execute_patterns: &graph_capture_first_execute_patterns
   - "quick_Batchnorm_Default.*"
   - "quick_BatchnormBackward_Default.*"
+  - "quick_BatchnormInference_Default.*"
   - "quick_Layernorm_Default.*"
+  - "quick_LayernormBackward_Default.*"
+  - "quick_ResampleFwd_Default.*"
+  - "quick_ResampleBwd_Default.*"
   - "quick_RMSNorm_Default.*"
   - "quick_RMSNorm_Variant2.*"
   - "quick_RMSNorm_Variant3.*"
