@@ -38,7 +38,7 @@ set(_rocfft_built_dir "@ROCFFT_FORTRAN_COMPILER_DIR@")
 set(_rocfft_libdir "@PACKAGE_ROCFFT_FORTRAN_LIBDIR@")
 set(_rocfft_incdir "@PACKAGE_ROCFFT_FORTRAN_INCLUDEDIR@")
 
-set(rocfft_FORTRAN_FOUND FALSE)
+set(rocfft_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(rocfft-fortran_FOUND FALSE)
@@ -154,9 +154,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(rocfft_FORTRAN_LIBRARIES roc::rocfft_fortran)
-set(rocfft_FORTRAN_INCLUDE_DIRS "${_rocfft_incdir}/${_rocfft_dir}")
+set(rocfft_Fortran_LIBRARIES roc::rocfft_fortran)
+set(rocfft_Fortran_INCLUDE_DIRS "${_rocfft_incdir}/${_rocfft_dir}")
 
-set(rocfft_FORTRAN_FOUND TRUE)
+set(rocfft_Fortran_FOUND TRUE)
 
 check_required_components(rocfft-fortran)
