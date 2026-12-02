@@ -699,22 +699,25 @@ and the FlyDSL SDPA engines still call the function directly.
 
 ### Add a graph-capture lane
 
-An engine that reports `SUPPORTS_GRAPH_CAPTURE` also needs two graph-capture
-lanes, each pinned to the same engine as its own lane and each with a tier YAML
-that names a few quick bundle suites the engine serves:
+An engine that reports `SUPPORTS_GRAPH_CAPTURE` also needs a graph-capture lane
+pinned to the same engine as its own lane, with a tier YAML that names a few
+quick bundle suites the engine serves:
 
 - the replay lane, with `EXTRA_ARGS --graph-capture`, captures one more
   execution of the verified plan and replays it;
 - the first-execute lane, with `EXTRA_ARGS --graph-capture-first-execute`,
   captures the first execute of a freshly built plan in the `Global`,
   `ThreadLocal` and `Relaxed` stream capture modes. Its Global-mode capture is
-  the verified run.
+  the verified run. Only hip-kernel-provider engines have it.
 
-Both flags fail the test when free device memory changes across the captured
-`execute()`. The three modes of the first-execute lane run in one process, so
-that check is meaningful for the first capture that loads each kernel code
-object in the process; the `ThreadLocal` and `Relaxed` captures verify
-capturability and replay.
+Only the first-execute lane fails the test when free device memory changes
+across the captured `execute()`; `--graph-capture` does not measure it. The
+three modes of the first-execute lane run in one process, so that check is
+meaningful for the first capture that loads each kernel code object in the
+process; the `ThreadLocal` and `Relaxed` captures verify capturability and
+replay. An engine that loads a kernel code object on its first `execute()`
+fails that check, so it gets the replay lane only. `HIPBLASLT_ENGINE` is the
+known case.
 
 Each lane's `standard`, `comprehensive` and `full` tiers run the same short
 list, and it has no `quick` or `ffm-quick` tier. Without the lanes, nothing in
@@ -731,11 +734,10 @@ capture fails no test.
   for the first-execute lane. If the engine serves none of them, add a suite it
   serves to both files and to `HKP_GRAPH_CAPTURE_GTEST_FILTER`, which both lanes
   share.
-- In hipblaslt-provider, the lanes are next to the engine's own lane in
-  `CMakeLists.txt`. The suites are `test_categories_graph_capture.yaml` for the
-  replay lane and `test_categories_graph_capture_first_execute.yaml` for the
-  first-execute lane. Each lane has its own `GTEST_FILTER` there, so keep the
-  filters and the YAML patterns in step.
+- In hipblaslt-provider, the replay lane is next to the engine's own lane in
+  `CMakeLists.txt`. Its suites are `test_categories_graph_capture.yaml`. The
+  lane has its own `GTEST_FILTER` there, so keep the filter and the YAML
+  patterns in step. The provider has no first-execute lane.
 
 ## C++ tests: the CMake rule
 

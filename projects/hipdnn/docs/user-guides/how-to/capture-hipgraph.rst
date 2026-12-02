@@ -133,7 +133,10 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950 and gfx1101).
 - ``HIP_MLOPS_ENGINE``.
 - ``ASM_SDPA_ENGINE``. The forward pass was verified on gfx950 and the backward pass on gfx942.
-- ``HIPBLASLT_ENGINE``.
+- ``HIPBLASLT_ENGINE``. Its first ``execute()`` loads the kernel code object, which allocates
+  device memory. Capturing that first ``execute()`` succeeds, but it is not allocation-free. A fix
+  is pending a hipBLASLt API that loads the code object of the selected GEMM when the plan is
+  built.
 - ``HIP_FLASH2_ENGINE`` (optional, off by default), verified on gfx942.
 
 The ingestor engines declare the note with the ``supports_graph_capture`` tag in the
@@ -184,13 +187,6 @@ applicability queries and plan destroy on another thread can therefore invalidat
 capture, for engines that allocate or synchronize at build. Create the handles and build the
 plans before any thread starts a capture, and destroy them after the capture ends.
 
-The ``HIPBLASLT_ENGINE`` loads its kernel code object when the plan is built. The plan build
-issues one warm-up GEMM on scratch device buffers: it allocates the buffers, runs the GEMM, frees
-the buffers and synchronizes the stream. A plan build therefore allocates device memory and
-synchronizes, and a build on another thread can invalidate a Global-mode capture. The warm-up is
-best effort: if it cannot run, the plan build still succeeds and the code object loads on the
-first ``execute()`` instead. ``execute()`` itself does not allocate.
-
 After a failed capture
 ----------------------
 
@@ -240,7 +236,11 @@ The provider integration tests have two opt-in flags. ``--graph-capture`` makes 
 test capture one more execution of the plan into a hipGraph, replay it, and compare the result
 with the reference. ``--graph-capture-first-execute`` captures the first execute of a freshly
 built plan in each stream capture mode (Global, ThreadLocal, Relaxed) and fails the test if free
-device memory changes. Each engine in the list above that has a provider test lane also has a lane
-for each flag, which run a few quick test cases in the standard, comprehensive and full test
-tiers. Both flags need a GPU. For the full description and the other options, see
+device memory changes across the captured ``execute()``. Only this flag measures free device
+memory; the query covers the whole device, so another process on the same GPU can change it.
+Each engine in the list above that has a provider test lane also has a graph-capture lane, which
+runs a few quick test cases with ``--graph-capture`` in the standard, comprehensive and full test
+tiers. The hip-kernel-provider engines in the list above also have a first-execute lane. The
+``HIPBLASLT_ENGINE`` has none, because its first ``execute()`` loads its code object. Each flag
+needs a GPU. For the full description and the other options, see
 ``dnn-providers/integration-tests/docs/running-tests.md`` in the repository.

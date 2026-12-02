@@ -131,9 +131,9 @@ struct CaptureResult
     /// Set when the replayed outputs differed from the oracle. The mismatches are
     /// already on the record, so this carries no message.
     bool outputsMismatched = false;
-    /// Set when the free device memory differed before and after execute() under
-    /// capture: the engine allocated or freed inside execute(). `message` carries
-    /// the byte delta.
+    /// Set when, under --graph-capture-first-execute, the free device memory differed
+    /// before and after execute() under capture: the engine allocated or freed inside
+    /// execute(). `message` carries the byte delta. --graph-capture never sets it.
     bool allocatedDuringCapture = false;
 
     static CaptureResult replayed()

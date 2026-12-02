@@ -220,9 +220,7 @@ int main(int argc, char** argv) noexcept
             .help("After a bundle test verifies the engine's outputs, capture the same "
                   "execution into a HIP graph on the handle's stream, replay it a few "
                   "times into reset outputs and verify the replayed outputs against the "
-                  "same oracle. The captured plan has already executed once. A change in "
-                  "free device memory across execute() fails the test; the check reads "
-                  "the whole device, so another process on the same GPU can fail it. "
+                  "same oracle. The captured plan has already executed once. "
                   "Engines that do not report the SUPPORTS_GRAPH_CAPTURE behavior note "
                   "are skipped. Needs a GPU; cannot be combined with --benchmark or "
                   "--graph-capture-first-execute.");

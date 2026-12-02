@@ -181,7 +181,8 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     bool memoryAfterKnown = false;
     try
     {
-        memoryBeforeKnown = hipMemGetInfo(&freeBefore, &totalMemory) == hipSuccess;
+        memoryBeforeKnown
+            = settings.firstExecute && hipMemGetInfo(&freeBefore, &totalMemory) == hipSuccess;
         if(const auto status = graph.execute(handle, variantPack, workspace->get());
            !status.is_good())
         {
@@ -189,7 +190,8 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
         }
         else
         {
-            memoryAfterKnown = hipMemGetInfo(&freeAfter, &totalMemory) == hipSuccess;
+            memoryAfterKnown
+                = settings.firstExecute && hipMemGetInfo(&freeAfter, &totalMemory) == hipSuccess;
         }
     }
     catch(const std::exception& e)
@@ -215,12 +217,13 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
         return CaptureResult::failed(detail::hipFailure("hipGraphInstantiateWithFlags", status));
     }
 
-    // A change in free device memory across execute() means the engine allocated or
-    // freed during capture. hipMemGetInfo reports the whole device, so another process
-    // on the same GPU can change it too and fail a capture that allocated nothing.
-    // A kernel code object loads in the first execute that needs it and stays loaded,
-    // so the check is meaningful for the first capture that loads each code object in
-    // the process. Skipped when either hipMemGetInfo call failed.
+    // In the first-execute lane only: a change in free device memory across execute()
+    // means the engine allocated or freed during capture. The --graph-capture lane does
+    // not measure it. hipMemGetInfo reports the whole device, so another process on the
+    // same GPU can change it too and fail a capture that allocated nothing. A kernel code
+    // object loads in the first execute that needs it and stays loaded, so the check is
+    // meaningful for the first capture that loads each code object in the process.
+    // Skipped when either hipMemGetInfo call failed.
     const bool allocated = memoryBeforeKnown && memoryAfterKnown && freeBefore != freeAfter;
     const auto annotate = [&](CaptureResult& result) {
         if(allocated)
