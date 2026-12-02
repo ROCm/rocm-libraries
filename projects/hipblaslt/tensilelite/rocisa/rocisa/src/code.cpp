@@ -196,6 +196,15 @@ void init_code(nb::module_ m)
         // those passes move onto the logical IR and the rocisa classes retire.
         .def_prop_ro("rocisaInst",
                      [](const rocisa::LogicalLeaf& self) { return self.rocisaInst; })
+        // Scheduler source-register seam (logical-IR migration, §2.3). A matrix
+        // leaf (MFMA/SMFMA/MXMFMA) carries no rocisaInst, so the scheduler cannot
+        // reach its source operands through sched_rocisa_view. This exposes the
+        // operands the pre-flip rocisa exposed via .a/.b(/.metadata|/.mxsa/.mxsb)
+        // as a list of RegisterContainer, so hasDependency (via ir.sched_src_regs)
+        // tests read/write overlap byte-identically without a rocisa bridge. Empty
+        // for non-matrix leaves (their operands come from rocisaInst instead).
+        .def_prop_ro("schedSrcRegs",
+                     [](const rocisa::LogicalLeaf& self) { return self.schedSrcRegs; })
         // LDS mem-token forwarding (Phase 3 §10.2 A): same signature as rocisa
         // Instruction so a leaf is a drop-in for inst.setMemToken(...).
         .def("setMemToken", &rocisa::LogicalLeaf::setMemToken, nb::arg("token").none())

@@ -51,7 +51,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32
 from .ir import sched_is_mfma, sched_is_smfma, sched_is_mxmfma, sched_is_tensor_load_to_lds
 from .ir import sched_is_ds_load, sched_is_ds_load_b128, sched_is_ds_store, sched_is_waitcnt, sched_is_barrier
 from .ir import sched_is_nop, sched_is_instruction, sched_is_module, sched_is_register_container
-from .ir import sched_rocisa_view
+from .ir import sched_rocisa_view, sched_src_regs
 from .ir import logical_region, maybe_logical_leaf
 from .ir import SSchedulingFence
 from .ir import set_active_version as _set_active_ir_version
@@ -2222,25 +2222,23 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       insertedPackM = 0
 
       def hasDependency(lr: DSLoadInstruction, inst: Instruction) -> bool:
-        # Either operand may be a LogicalLeaf inside a flipped region (ds_load /
-        # mfma are migrated); read the rocisa view so .dst / .a / .b / .srcs resolve
-        # byte-identically to the pre-flip tree instead of AttributeError-ing or
-        # silently reporting no operands (sched_rocisa_view).
+        # The LDS load may be a LogicalLeaf inside a flipped region (ds_load is
+        # migrated); read its rocisa view so .dst resolves byte-identically to the
+        # pre-flip tree (ds_load leaves keep rocisaInst -> sched_rocisa_view).
         lr = sched_rocisa_view(lr)
-        inst = sched_rocisa_view(inst)
         lrDataReg = lr.dst
 
-        if sched_is_mfma(inst):
-          srcRegs = [inst.a, inst.b,]
-        elif sched_is_smfma(inst):
-          srcRegs = [inst.a, inst.b, inst.metadata]
-        elif sched_is_mxmfma(inst):
-          srcRegs = [inst.a, inst.b, inst.mxsa, inst.mxsb,]
+        # The matrix-mul family (mfma / smfma / mxmfma) is NOT read via
+        # sched_rocisa_view: a flipped matrix instruction is a pure-logical leaf
+        # with no rocisaInst, so sched_rocisa_view returns it unchanged and .a/.b
+        # would AttributeError. Read its source operands through the sched_src_regs
+        # seam instead (the leaf's schedSrcRegs, or the rocisa .a/.b list trial-off
+        # / on the lazy path) -- byte-identical either way.
+        if sched_is_mfma(inst) or sched_is_smfma(inst) or sched_is_mxmfma(inst):
+          srcRegs = sched_src_regs(inst)
         else:
-          if hasattr(inst, 'srcs'):
-            srcRegs = inst.srcs
-          else:
-            srcRegs = []
+          inst = sched_rocisa_view(inst)
+          srcRegs = inst.srcs if hasattr(inst, 'srcs') else []
 
         return any((lrDataReg & r) for r in srcRegs if sched_is_register_container(r))
 

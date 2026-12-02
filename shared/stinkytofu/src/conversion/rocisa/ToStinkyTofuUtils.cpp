@@ -1954,9 +1954,26 @@ using namespace stinkytofu;
 // lowers byte-identically to the original.
 static LogicalLeaf* cloneLeafDeep(const LogicalLeaf& self) {
     if (!self.rocisaInst) {
-        // No rocisa origin to rebuild from: keep the prior shallow behaviour
-        // (shared logical form). Leaves built this way are not replicated on the
-        // flipped gfx1250 path, so the sharing hazard does not arise for them.
+        // No rocisa origin to rebuild from (logical-IR migration W1 S3+S4: a leaf
+        // built directly as logical IR carries no transitional rocisaInst). Give
+        // the copy its OWN independent logical node via a native deep copy, so a
+        // replicated body (unrolled loop) does not share this node and trip the
+        // single-list-position hazard -- the same hazard the rocisa rebuild below
+        // avoids, but without needing a rocisa instruction or the converter. A leaf
+        // with no logicalInst either has nothing to rebuild -> shallow copy.
+        if (self.logicalInst) {
+            auto* leaf = new LogicalLeaf(
+                stinkytofu::makeLogicalInstructionShared(self.logicalInst->cloneLogical()),
+                self.name);
+            leaf->leafArch = self.leafArch;
+            leaf->leafArchName = self.leafArchName;
+            // Carry the scheduler source-register seam across the clone (matrix
+            // leaves have no rocisaInst to re-derive it from). The containers are
+            // read-only for dependency analysis, so sharing the shared_ptrs with
+            // the original is safe; a replicated loop body still gets its own leaf.
+            leaf->schedSrcRegs = self.schedSrcRegs;
+            return leaf;
+        }
         return new LogicalLeaf(self);
     }
     const auto asmCaps = rocisa::rocIsa::getInstance().getAsmCaps();
@@ -2979,7 +2996,61 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             // can treat the leaf as that instruction and stay byte-identical to
             // the lazy path (see rocisa::LogicalLeaf::rocisaInst). The Python caller
             // drops its reference once this returns, so own a clone.
-            leaf->rocisaInst = std::dynamic_pointer_cast<rocisa::Instruction>(inst.clone());
+            //
+            // W1 S3+S4 (+ SMFMA/MXMFMA follow-up): the whole matrix-mul family
+            // (MFMA / SMFMA / MXMFMA) carries NO rocisaInst. Their scheduler
+            // classification is fully opcode-based (LogicalLeaf::schedCategory /
+            // schedExactKind / schedWeight read logical->getOpcode(); all three
+            // share the MatrixMul entry in schedCategoryForOpcode, no rocisa
+            // needed), and their clone is logical-native (LogicalInstruction::
+            // cloneLogical + cloneSpecialData, which already deep-copy MFMAData/
+            // SMFMAData/MXMFMAData, via cloneLeafDeep's no-rocisaInst branch).
+            // Lowering is self-contained in ToStinkyAsmPass (generate{MFMA,SMFMA,
+            // MXMFMA}Mnemonic + per-opcode getArgStr), so the leaf is a pure
+            // logical node with no rocisa EMISSION bridge -- retiring rocisa
+            // {MFMA,SMFMA,MXMFMA}Instruction::toString/preStr/getCode on the
+            // gfx1250+non-subtile+StinkyTofu path (the rocisa classes themselves
+            // stay, still used on non-gfx1250 / subtile / trial-off). The one
+            // scheduler site that DOES need the raw operands -- hasDependency's
+            // read/write overlap test -- is served NOT by sched_rocisa_view but
+            // by the schedSrcRegs seam captured just below, so no rocisaInst is
+            // needed for it. Other opcodes keep the bridge until their in-tree
+            // passes likewise move onto the logical IR.
+            const auto opcode = logicalInst->getOpcode();
+            const bool isMatrixMul = opcode == stinkytofu::logical::MFMA ||
+                                     opcode == stinkytofu::logical::SMFMA ||
+                                     opcode == stinkytofu::logical::MXMFMA;
+            if (!isMatrixMul) {
+                leaf->rocisaInst = std::dynamic_pointer_cast<rocisa::Instruction>(inst.clone());
+            } else {
+                // Matrix leaf keeps NO rocisaInst (pure logical emission, see the
+                // W1 S3+S4 note above). But the Python scheduler's hasDependency
+                // (KernelWriter) still needs this instruction's SOURCE registers to
+                // test read/write overlap against an LDS load. Capture them here
+                // onto the leaf's schedSrcRegs seam -- the register-operand part of
+                // the §2.3 introspection seam -- in the exact order and set the
+                // scheduler read off the rocisa instruction before the flip
+                // (.a, .b [, .metadata | , .mxsa, .mxsb]). Own independent clones:
+                // the Python caller drops its reference to `inst` on return. These
+                // are operand containers only (never the retired MFMAInstruction),
+                // used solely for dependency analysis, never emission.
+                auto capture = [&](const std::shared_ptr<rocisa::RegisterContainer>& r) {
+                    if (r) leaf->schedSrcRegs.push_back(r->clone2());
+                };
+                if (const auto* m = dynamic_cast<const rocisa::MFMAInstruction*>(&inst)) {
+                    capture(m->a);
+                    capture(m->b);
+                } else if (const auto* s = dynamic_cast<const rocisa::SMFMAInstruction*>(&inst)) {
+                    capture(s->a);
+                    capture(s->b);
+                    capture(s->metadata);
+                } else if (const auto* x = dynamic_cast<const rocisa::MXMFMAInstruction*>(&inst)) {
+                    capture(x->a);
+                    capture(x->b);
+                    capture(x->mxsa);
+                    capture(x->mxsb);
+                }
+            }
             // Oracle (logical-IR migration): the leaf classifies itself from its
             // own logical opcode (schedCategoryForOpcode et al.). While the rocisa
             // classes still exist, cross-check that self-classification against the

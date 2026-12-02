@@ -203,6 +203,22 @@ namespace rocisa
         // and the rocisa instruction classes retire.
         std::shared_ptr<Instruction> rocisaInst;
 
+        // Scheduler source-register seam (logical-IR migration, §2.3 -- the
+        // register-operand part of the introspection seam). A matrix-mul leaf
+        // (MFMA / SMFMA / MXMFMA) keeps NO rocisaInst: emission is a pure logical
+        // node and sched_rocisa_view returns the leaf unchanged. But the Python
+        // scheduler's hasDependency (KernelWriter) still needs the instruction's
+        // SOURCE registers to test read/write overlap against an LDS load. This
+        // vector carries exactly the operands that pre-flip rocisa exposed via
+        // .a / .b (+ .metadata for SMFMA, + .mxsa / .mxsb for MXMFMA), in that
+        // order, captured from the rocisa instruction the leaf replaced -- the
+        // SAME RegisterContainers, so overlap stays byte-identical. These are
+        // operand containers only (NOT the retired rocisa MFMAInstruction), used
+        // solely for dependency analysis, never emission. Populated by
+        // makeLogicalLeaf for matrix leaves; empty for every other leaf (whose
+        // source operands are read via rocisaInst / sched_rocisa_view instead).
+        std::vector<std::shared_ptr<RegisterContainer>> schedSrcRegs;
+
         // Arch the leaf was built for (logical-IR migration). Needed so a deep
         // copy (clone()) can rebuild an INDEPENDENT logical form from rocisaInst
         // via the same makeLogicalLeaf path -- see clone() below and cloneLeafDeep

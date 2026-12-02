@@ -337,6 +337,31 @@ def sched_rocisa_view(item):
   return item
 
 
+def sched_src_regs(item):
+  """Source-register operands of a matrix instruction, for the scheduler's
+  read/write dependency overlap test (KernelWriter.hasDependency).
+
+  The matrix-mul family is the one place where an operand attribute cannot go
+  through ``sched_rocisa_view``: a flipped MFMA/SMFMA/MXMFMA is a ``LogicalLeaf``
+  with NO ``rocisaInst`` (pure logical node), so ``sched_rocisa_view`` returns the
+  leaf unchanged and ``.a`` / ``.b`` would ``AttributeError``. For such a leaf this
+  returns the leaf's ``schedSrcRegs`` seam -- the SAME RegisterContainers captured
+  from the rocisa instruction the leaf replaced, so overlap stays byte-identical
+  without a rocisa bridge. For a real rocisa matrix instruction (trial-off / the
+  lazy LowerViaLogicalIR path, where the instruction is still rocisa at schedule
+  time) it returns the exact ``[a, b (, metadata | , mxsa, mxsb)]`` list the
+  scheduler read directly. The order matches the pre-flip rocisa reads."""
+  if isinstance(item, _LogicalLeaf):
+    return list(item.schedSrcRegs)
+  if sched_is_smfma(item):
+    return [item.a, item.b, item.metadata]
+  if sched_is_mxmfma(item):
+    return [item.a, item.b, item.mxsa, item.mxsb]
+  if sched_is_mfma(item):
+    return [item.a, item.b]
+  return []
+
+
 class _LogicalBackend:
   """Construction backend that builds StinkyTofu logical IR instead of rocisa.
 
