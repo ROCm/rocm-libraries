@@ -5136,6 +5136,9 @@ namespace TensileLite
         if(problemType.fusedA2A != problem.fusedA2A())
             throw std::runtime_error("[fused-a2a] solution is " + ToString(problemType.fusedA2A)
                                      + ", problem is " + ToString(problem.fusedA2A()));
+        for(size_t i = 0; i < problem.batchIndices().size(); ++i)
+            if(problem.batchSize(i) == 0)
+                throw std::invalid_argument("A GEMM kernel launch requires a positive batch count");
         calculateAutoGSU(problem, &hardware);
         if(Debug::Instance().printWinningKernelName())
             std::cout << "Running kernel: " << this->KernelName()
