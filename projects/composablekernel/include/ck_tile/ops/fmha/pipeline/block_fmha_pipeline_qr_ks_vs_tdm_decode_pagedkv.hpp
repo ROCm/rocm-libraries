@@ -612,7 +612,16 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             // The tile kStages - 1 ahead goes into the buffers the last trip read. This
             // trip's K is the first of the transfers in flight.
             if(i_trip + kStages - 1 < num_trips)
+            {
+                // from the second trip on those buffers hold a tile transferred earlier: its
+                // writes must be in the LDS banks ahead of the next transfer (see lds_flush)
+                if(0 < i_trip)
+                {
+                    s_wait_tensorcnt<0>();
+                    lds_flush(block);
+                }
                 issue_tile(page_id_ahead, stage_ahead);
+            }
             wait_transfers(2 * tiles_in_flight - 1);
             // the page of the tile the next trip stages, read under the gemm
             page_id_ahead = page_nav.page_id(i_page_start + i_tile + kStages * kNumWarps);

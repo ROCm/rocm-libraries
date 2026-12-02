@@ -971,6 +971,15 @@ struct FmhaFwdSplitKVKernel
         // this is the only __shared__ here and lands at offset 0 anyway.
         alignas(256) __shared__ char smem_ptr[GetSmemSize()];
 
+        RunTile<kSeveralClusters, kPreloaded>(kargs, smem_ptr);
+        // every exit: the next workgroup takes this LDS (see lds_flush)
+        lds_flush(smem_ptr);
+    }
+
+    template <bool kSeveralClusters, bool kPreloaded>
+    CK_TILE_DEVICE void RunTile(Kargs kargs, char* smem_ptr) const
+    {
+
         // The decode instances are short enough for the argument round trips to show. An
         // entry with preloaded arguments reads the others where it uses them.
         if constexpr(kClusterCombine && !kPreloaded)
