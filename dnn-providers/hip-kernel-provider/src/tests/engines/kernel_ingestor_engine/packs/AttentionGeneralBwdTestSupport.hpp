@@ -295,6 +295,21 @@ inline std::string_view dtypeSpelling(generated::Dtype dtype)
     return dtype == generated::Dtype::FP16 ? "FP16" : "BF16";
 }
 
+/// "" is the layout a general kernel states: it pins none.
+inline std::string_view layoutSpelling(generated::Layout layout)
+{
+    switch(layout)
+    {
+    case generated::Layout::BSHD:
+        return "bshd";
+    case generated::Layout::BHSD:
+        return "bhsd";
+    case generated::Layout::NONE:
+    default:
+        return "";
+    }
+}
+
 inline std::string tuningKeyText(const generated::CatalogRow& row)
 {
     if(row.tuningKeyId == 0)
@@ -332,6 +347,14 @@ inline KernelDefinition mainKernelOf(const generated::CatalogRow& row)
         {"main_worklist", row.mainWorklist},
         {"main_static_scale",
          std::string(generated::STATIC_SCALES.at(static_cast<std::size_t>(row.mainStaticScale)))},
+        // The family and, on a dense row, the shape its kernel was compiled for. A general
+        // row states the wildcard (0 / "").
+        {"family", std::string(row.family == generated::Family::DENSE ? "dense" : "general")},
+        {"seqlen_q", row.seqlenQ},
+        {"seqlen_kv", row.seqlenKv},
+        {"num_query_heads", row.numQueryHeads},
+        {"num_kv_heads", row.numKvHeads},
+        {"layout", std::string(layoutSpelling(row.layout))},
         // The int knob fields of the main KMD (general_bwd_catalog.py KNOB_FIELDS).
         {"tuning_key_id", row.tuningKeyId},
         {"head_pack_on", static_cast<int64_t>(row.headPack)},
@@ -339,6 +362,7 @@ inline KernelDefinition mainKernelOf(const generated::CatalogRow& row)
         {"lb_interleave_on", static_cast<int64_t>(row.lbInterleave)},
         {"worklist_on", static_cast<int64_t>(row.mainWorklist)},
         {"static_scale_id", row.mainStaticScale},
+        {"family_id", static_cast<int64_t>(row.family)},
     };
     return kernel;
 }

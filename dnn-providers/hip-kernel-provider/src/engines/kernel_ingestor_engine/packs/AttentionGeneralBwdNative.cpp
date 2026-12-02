@@ -85,6 +85,17 @@ constexpr std::string_view MAIN_GFX942_SYMBOL = "hipkernel.attention_general_bwd
 constexpr std::string_view MAIN_GFX950_SYMBOL = "hipkernel.attention_general_bwd.main_gfx950_match";
 constexpr std::string_view MAIN_SPLITDQ_GFX950_SYMBOL
     = "hipkernel.attention_general_bwd.main_splitdq_gfx950_match";
+// The dense packs. They exist only once a tuned dense key is admitted, but the symbols are
+// registered either way: the loader resolves a pack's criterion by name, so a symbol that
+// appears with the pack and not before would be a second thing to keep in step.
+constexpr std::string_view DENSE_GFX942_SYMBOL
+    = "hipkernel.attention_general_bwd.dense_gfx942_match";
+constexpr std::string_view DENSE_GFX950_SYMBOL
+    = "hipkernel.attention_general_bwd.dense_gfx950_match";
+constexpr std::string_view DENSE_SPLITDQ_GFX942_SYMBOL
+    = "hipkernel.attention_general_bwd.dense_splitdq_gfx942_match";
+constexpr std::string_view DENSE_SPLITDQ_GFX950_SYMBOL
+    = "hipkernel.attention_general_bwd.dense_splitdq_gfx950_match";
 
 /// The launch names of every main kernel's `sources`.
 constexpr std::array<std::string_view, 4> MAIN_LAUNCHES
@@ -455,6 +466,12 @@ bool attentionGeneralBwdKernelMatches(const MatchContext& context,
 
 constexpr SlotField TUNING_KEY_FIELD{"tuning_key", FieldKind::TUNING_KEY};
 constexpr SlotField HEAD_PACK_FIELD{"head_pack", FieldKind::BOOL};
+constexpr SlotField FAMILY_FIELD{"family", FieldKind::FAMILY};
+constexpr SlotField SEQLEN_Q_FIELD{"seqlen_q", FieldKind::INT};
+constexpr SlotField SEQLEN_KV_FIELD{"seqlen_kv", FieldKind::INT};
+constexpr SlotField NUM_QUERY_HEADS_FIELD{"num_query_heads", FieldKind::INT};
+constexpr SlotField NUM_KV_HEADS_FIELD{"num_kv_heads", FieldKind::INT};
+constexpr SlotField LAYOUT_FIELD{"layout", FieldKind::LAYOUT};
 
 /// The catalog row @p kernel names by its tuning key and head pack, or nullopt when either
 /// is not a value this engine encodes.
@@ -477,6 +494,25 @@ std::optional<general_bwd::Selection> selectionOf(const KernelDefinition& kernel
             return std::nullopt;
         }
     }
+    // The family and, for a dense kernel, the shape its code object was built for. A general
+    // kernel states the wildcard, which is what its catalog row carries.
+    const auto family = encodeField(kernel, FAMILY_FIELD, arch);
+    const auto sQ = encodeField(kernel, SEQLEN_Q_FIELD, arch);
+    const auto sKv = encodeField(kernel, SEQLEN_KV_FIELD, arch);
+    const auto hQ = encodeField(kernel, NUM_QUERY_HEADS_FIELD, arch);
+    const auto hK = encodeField(kernel, NUM_KV_HEADS_FIELD, arch);
+    const auto layout = encodeField(kernel, LAYOUT_FIELD, arch);
+    if(!family.has_value() || !sQ.has_value() || !sKv.has_value() || !hQ.has_value()
+       || !hK.has_value() || !layout.has_value())
+    {
+        return std::nullopt;
+    }
+    selection.family = static_cast<generated::Family>(*family);
+    selection.seqlenQ = *sQ;
+    selection.seqlenKv = *sKv;
+    selection.numQueryHeads = *hQ;
+    selection.numKvHeads = *hK;
+    selection.layout = static_cast<generated::Layout>(*layout);
     return selection;
 }
 
@@ -1209,6 +1245,10 @@ void registerAttentionGeneralBwdSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(MAIN_GFX942_SYMBOL), &packArchMatches<ArchId::GFX942>);
     scope.add(std::string(MAIN_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
     scope.add(std::string(MAIN_SPLITDQ_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
+    scope.add(std::string(DENSE_GFX942_SYMBOL), &packArchMatches<ArchId::GFX942>);
+    scope.add(std::string(DENSE_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
+    scope.add(std::string(DENSE_SPLITDQ_GFX942_SYMBOL), &packArchMatches<ArchId::GFX942>);
+    scope.add(std::string(DENSE_SPLITDQ_GFX950_SYMBOL), &packArchMatches<ArchId::GFX950>);
     scope.add(std::string(PREP_DISPATCH_SYMBOL), &attentionGeneralBwdDispatchHandler<Role::PREP>());
     scope.add(std::string(MAIN_DISPATCH_SYMBOL), &attentionGeneralBwdDispatchHandler<Role::MAIN>());
 }
