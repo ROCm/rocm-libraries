@@ -9,7 +9,7 @@ import types
 import pytest
 from rocisa.code import Module, TextBlock
 from rocisa.container import DSModifiers, MemTokenData, vgpr
-from rocisa.instruction import DSLoadB64, DSStoreB32, SBarrier, SNop
+from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SBarrier, SNop
 
 from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Components.GirFrame import Families, Recorder
@@ -301,6 +301,20 @@ def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_ope
         == [(0, 0, True), (1, 0, True)]
     assert recorder.actions.records == {0: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
                                         1: Recorder.ActionRecord(Recorder.ACCESS, "write", False)}
+
+
+def test_an_access_naming_no_tokens_keeps_none_and_a_permute_describes_no_access():
+    states, recorder = recorded()
+    read, permute = _ds_read(), DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2))
+    unnamed = Module("unnamed")
+    unnamed.add(read)
+    unnamed.add(permute)
+    recorder.ldsAccess(unnamed, Recorder.EPILOGUE_LDS, Recorder.READ, ())
+    assert read.getMemToken() is None and read.getGirActionData()["accesses"] == []
+    assert permute.getMemToken() is None and permute.getGirActionData() is None
+    permute = DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2))
+    recorder.ldsAccess(permute, Recorder.EPILOGUE_LDS, Recorder.READ)
+    assert list(permute.getMemToken().tokens) == [0] and permute.getGirActionData() is None
 
 
 def test_the_tdm_components_put_the_action_data_on_what_they_issue():
