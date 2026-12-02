@@ -1183,10 +1183,17 @@ class ORIGAMI_EXPORT hardware_t {
   bool is_cdna5() const { return arch == architecture_t::gfx1250; }
 
   /// DRAM channel interleave: consecutive `dram_interleave_bytes()` of the address space go to
-  /// consecutive channels, `dram_channels()` of them.  {0, 0} where unknown (no channel
-  /// model).  gfx1150: 4 channels, 256 B, no address hashing (read from the data fabric).
-  size_t dram_channels() const { return arch == architecture_t::gfx1150 ? 4 : 0; }
-  size_t dram_interleave_bytes() const { return arch == architecture_t::gfx1150 ? 256 : 0; }
+  /// consecutive channels, `dram_channels()` of them, without address hashing.  {0, 0} where
+  /// unknown (no channel model): gfx1150 4 x 256 B (wraps at 1 KiB), gfx1151 16 x 256 B (wraps
+  /// at 4 KiB), both read from the data fabric and confirmed by bandwidth per address bit.
+  size_t dram_channels() const {
+    switch (arch) {
+      case architecture_t::gfx1150: return 4;
+      case architecture_t::gfx1151: return 16;
+      default: return 0;
+    }
+  }
+  size_t dram_interleave_bytes() const { return dram_channels() > 0 ? 256 : 0; }
 
   /// Number of L2 domains: on gfx1250 one per AID of up to 4 XCDs, assuming a part with fewer
   /// XCDs spreads them evenly over as few AIDs as hold them; one per XCD on every other
