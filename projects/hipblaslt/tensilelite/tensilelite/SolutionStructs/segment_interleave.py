@@ -113,12 +113,33 @@ the operand being separated, omitting the other operand and any spacing gaps.
 For [1,4], use the last two diagrams with A replaced by B, VWA by VWB, and
 WaveTileA by WaveTileB; portSplitA becomes portSplitB. W0-W3 are the four waves.
 With TDMSplit, only the full and half WaveTile widths above are supported.
+
+LocalSplitU
+-----------
+LocalSplitU waves read their own K slice of the same [MT x DepthU] tile, and TDM
+still loads one component per wave pair, so the layouts above apply unchanged to
+4-wave kernels. The wave id is (M/N position) + lsu_id * MIWaveGroup[0]*[1]:
+
+  MIWaveGroup  LSU  Read port = wave & 1     Component order
+  [2,1]        2    A component              [A0][B whole][A1]   (as [4,1])
+  [1,2]        2    B component              [B0][A whole][B1]   (as [1,4])
+  [1,1]        4    LSU id parity            [A0][B0][A1][B1]
+
+With [1,1] every wave reads all of A and B, so neither operand has a per-wave
+component; vIdx group v reads component v * nV // 2 through the read immediate
+(MIWaveTile/VectorWidth must be even). TDMSplit, swizzled TDM, MX scales and
+persistent kernels are not supported with LocalSplitU>1.
 """
 
 from ..Components.TDMFuse import tdmWaveComponents
+from ..ExecutionPolicy import isPersistent
 
 # gfx1250 LDS segment size (5 x 64 KiB segments).
 SEG = 65536
+
+def num_components(state):
+    """Interleaved LDS components per operand: TDM loads one per wave pair."""
+    return state["NumWaves"] // 2
 
 def _bpe(state, tc):
     # Float, not int -- fp4 is 0.5 B/elem; callers int() the byte counts.
@@ -131,7 +152,7 @@ def _pad(x, blk, padElems, bpe):
     return int((x // blk) * padElems * bpe)
 
 def _data_bytes(state, tc):
-    numComp = state["NumWaves"] // 2
+    numComp = num_components(state)
     mt = state["MacroTile0"] if tc == "A" else state["MacroTile1"]
     return int((mt // numComp) * state["DepthU"] * _bpe(state, tc))
 
@@ -275,12 +296,43 @@ def _b_readable(state):
     # True if B can be split across segments and still read correctly: either B covers a full
     # component (coarse), or its per-vIdx column span (vIdxColsB) divides compColsB evenly so no
     # single ds_load straddles the component boundary. WaveTileB=7 -> 112 % 32 != 0 -> False.
-    numComp = state["NumWaves"] // 2
+    numComp = num_components(state)
     if wave_tile_span(state, "B") >= state["MacroTile1"] // numComp:
         return True
     compColsB = state["MacroTile1"] // numComp
     vIdxColsB = state["MatrixInstN"] * state.get("MatrixInstBN", 1) * state["MIWaveGroup"][1] * state["VectorWidthB"]
     return vIdxColsB > 0 and compColsB % vIdxColsB == 0
+
+def _vidx_cols(state, tc):
+    # Columns between consecutive vIdx groups (LocalRead's MIWaveGroupShape).
+    return wave_tile_span(state, tc) * _wactive(state, tc)
+
+def _vidx_groups_fit_components(state, tc):
+    # One wave along tc's dim reads every column: each vIdx group must sit inside one component.
+    compCols = (state["MacroTile0"] if tc == "A" else state["MacroTile1"]) // num_components(state)
+    vIdxCols = _vidx_cols(state, tc)
+    return vIdxCols > 0 and compCols % vIdxCols == 0
+
+def read_immediate_component_reach(state, tc):
+    """Last component a wave of split operand `tc` reaches through ds_load immediates.
+
+    LocalRead adds (vCols // compCols) * readStride to each vIdx group (vCols = vIdx *
+    MIWaveGroupShape). 0 when the component jump rides the address register instead.
+    """
+    o = state.get("LDSSegInterleaveOffsets") or {}
+    if state.get("LDSSegmentInterleave") != 1 or not o.get("footprintPacked"):
+        return 0
+    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("WaveTileContiguousA")):
+        return 0
+    if o.get("portSplit" + tc) or (o.get("componentSplit") and o.get("activeTC") == tc):
+        return 0
+    idx = 0 if tc == "A" else 1
+    vw = state["VectorWidth" + tc]
+    numVectors = state["MIWaveTile"][idx] // vw if vw > 0 else 0
+    compCols = (state["MacroTile0"] if tc == "A" else state["MacroTile1"]) // num_components(state)
+    if numVectors <= 1 or compCols <= 0:
+        return 0
+    return ((numVectors - 1) * _vidx_cols(state, tc)) // compCols
 
 def _no(reason):
     return {"applicable": False, "aligned": False, "offsets": None,
@@ -398,6 +450,26 @@ def _evaluate_asymmetric(state):
             "blockSpan": blockSpan, "reason": "bcontig-asym-aligned"}
 
 
+def _evaluate_whole_wave(state):
+    # [1,1] (LSU=4): each wave reads every A and B column, so both tensors split into
+    # [A0][B0][A1][B1] and every read takes the component jump from its vIdx group.
+    if state.get("TDMSplit"):
+        return _no("MIWaveGroup [1,1]: TDMSplit not supported")
+    for tc in ("A", "B"):
+        if not _vidx_groups_fit_components(state, tc):
+            return _no("MIWaveGroup [1,1]: a %s vIdx group straddles an LDS component "
+                       "(MIWaveTile/VectorWidth%s must be even)" % (tc, tc))
+    offsets, end, aligned = _component_offsets(state, bWhole=False, portSplit=False)
+    if aligned:
+        if state.get("PrefetchGlobalRead") not in (1, 2):
+            return _no("whole-wave aligned: needs PGR=1 or 2")
+        if state.get("LDSSegmentInterleave", -1) == -1:
+            return _no("auto: skip aligned (LDS growth)")
+    return {"applicable": True, "aligned": aligned, "offsets": offsets,
+            "blockSpan": end if aligned else 0,
+            "reason": "whole-wave-aligned" if aligned else "whole-wave"}
+
+
 def evaluate(state):
     pt = state["ProblemType"]
     # Tri-state knob: -1 = auto (default), 0 = force baseline, 1 = force on where applicable.
@@ -412,17 +484,27 @@ def evaluate(state):
     if tuple(state.get("ISA", ()))[:2] != (12, 5):             return _no("not gfx1250")
     if not (state.get("enableTDMA") and state.get("enableTDMB") and state["NumWaves"] > 1):
         return _no("not wave-separated TDM")
-    if state.get("LocalSplitU", 1) > 1:
-        return _no("LocalSplitU>1")
+    lsu = state.get("LocalSplitU", 1)
+    if lsu > 1:
+        if state["MIWaveGroup"][0] * state["MIWaveGroup"][1] * lsu != 4:
+            return _no("LocalSplitU>1: needs 4 waves (MIWaveGroup [1,1] with LSU=4, or [2,1]/[1,2] with LSU=2)")
+        if state.get("TDMSplit"):                              return _no("LocalSplitU>1 with TDMSplit")
+        if pt.get("SwizzleTensorA") or pt.get("SwizzleTensorB"):
+            return _no("LocalSplitU>1 with swizzled TDM")
+        if pt.get("MXBlockA") or pt.get("MXBlockB"):           return _no("LocalSplitU>1 with MX scales")
+        if isPersistent(state):                                return _no("LocalSplitU>1 with a persistent kernel")
+    if state.get("NumWaveSplitK", 1) > 1:
+        return _no("NumWaveSplitK>1")
     if not state.get("UnrollMajorLDSA") or not state.get("UnrollMajorLDSB"):
         return _no("not unrollMajor")
     # DirectToVgpr operands are not in LDS, so segment placement does not apply.
     if state.get("DirectToVgprA") or state.get("DirectToVgprB"):
         return _no("DirectToVgpr operand not LDS-resident")
-    # numComp==2 (NumWaves==4) restricts MIWaveGroup to {[2,2],[4,1],[1,4]}, all with even waves
-    # per active dim. [2,2] interleaves both tensors; [4,1]/[1,4] have one active + one shared
-    # tensor and are handled by _evaluate_asymmetric below.
-    if state["NumWaves"] // 2 != 2:                             return _no("numComp!=2")
+    # numComp==2 (NumWaves==4) restricts MIWaveGroup to {[2,2],[4,1],[1,4]} with LSU=1, plus
+    # {[2,1],[1,2]} with LSU=2 and [1,1] with LSU=4. [2,2] interleaves both tensors; [4,1]/[1,4]
+    # and [2,1]/[1,2] have one active + one shared tensor and are handled by _evaluate_asymmetric;
+    # [1,1] splits both tensors and reads across components (_evaluate_whole_wave).
+    if num_components(state) != 2:                              return _no("numComp!=2")
     if pt.get("Sparse"):
         return _no("sparse")
     # Subtile uses a separate codegen body; the emit path these offsets target runs only for
@@ -441,6 +523,9 @@ def evaluate(state):
     if (wgM == 1) ^ (wgN == 1):
         if _swzB:                                             return _no("swizzle-B LSI: only MIWaveGroup=[2,2] symmetric supported")
         return _evaluate_asymmetric(state)
+    if [wgM, wgN] == [1, 1]:
+        if _swzB:                                             return _no("swizzle-B LSI: only MIWaveGroup=[2,2] symmetric supported")
+        return _evaluate_whole_wave(state)
     if [wgM, wgN] != [2, 2]:
         return _no("MIWaveGroup unsupported")
 
@@ -452,7 +537,7 @@ def evaluate(state):
     # adds the component jump per vIdx, like the normal reader). portSplit needs TDMSplit; defer.
     if _swzB:
         if _portSplit:                                        return _no("swizzle-B LSI: portSplit (TDMSplit) path unsupported")
-        _compColsB = state["MacroTile1"] // (state["NumWaves"] // 2)
+        _compColsB = state["MacroTile1"] // num_components(state)
         if wave_tile_span(state, "B") < _compColsB:   # B's whole tile (a stacked 32-row one included)
             _compNO = _compColsB // state["MatrixInstN"]
             if _compNO % (state["VectorWidthB"] * state["MIWaveGroup"][1]) != 0:
@@ -568,7 +653,9 @@ def paired_buffer_reason(state):
         v = state.get(key)
         if v is True or (isinstance(v, int) and v > 0):
             return "%s is not supported" % key
-    if state.get("LocalSplitU", 1) != 1 or state.get("NumWaveSplitK", 1) > 1:
+    # LocalSplitU only offsets each wave's read address by its K slice, which the paired
+    # swap carries unchanged; evaluate() admits it for 4-wave kernels only.
+    if state.get("NumWaveSplitK", 1) > 1:
         return "split-K LDS layout is not supported"
     return None
 

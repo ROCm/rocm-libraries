@@ -33,6 +33,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
 
 from ..Component import LocalRead
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxReadVectorWidth, mxsbRotateSplit
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -1938,7 +1939,7 @@ class LocalReadMFMA(LocalRead):
                                           or (tc == "B" and not kernel["LDSSegInterleaveOffsets"].get("bBaseline", False))))
                                     if (_segActiveLR
                                             and kernel["LDSSegInterleaveOffsets"].get("footprintPacked")):
-                                        numComp  = kernel["NumWaves"] // 2
+                                        numComp  = segNumComponents(kernel)
                                         compCols = kernel["MacroTile%u" % tile01] // numComp
                                         if compCols > 0 and MIWaveGroupShape[tile01] > 0:
                                             readStride = _segOff.get("readStrideBytes" + tc, _segOff["writeStrideBytes"])
@@ -2037,6 +2038,11 @@ class LocalReadMFMA(LocalRead):
                                     "LDSSegmentBRotate: B read vIdx=%u uses LocalReadAddrB+%u" % (vIdx, addrIdx)
                             addressWindows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
                             registerIndex = addressWindows.index(addrIdx) if addressWindows is not None else addrIdx
+                            if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") == 1:
+                                numLra = (writer.states.a if tc == "A" else writer.states.b).numVgprLocalReadAddr
+                                assert registerIndex < numLra, \
+                                    "LDSSegmentInterleave: %s read at LDS offset %d needs LocalReadAddr%s+%u, but only %u exist" \
+                                    % (tc, paramList[0], tc, registerIndex, numLra)
                             srcAddr=vgpr("LocalReadAddr%s+%u"%(tc, registerIndex))
                             tdmFullLdsOffset = paramList[0]
                             paramList[0] -= addrIdx * 65536

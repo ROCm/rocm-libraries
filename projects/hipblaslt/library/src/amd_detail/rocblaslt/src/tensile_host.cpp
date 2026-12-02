@@ -117,10 +117,6 @@
 
 #define HIPBLASLT_LIB_PATH "/opt/rocm/lib"
 
-#ifdef ENABLE_ROCTX
-#include <roctracer/roctx.h>
-#endif
-
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
@@ -690,7 +686,10 @@ namespace
         case rocblaslt_compute_f32_fast_bf8f8:
             return rocisa::DataType::Float;
         case rocblaslt_compute_f64:
+        case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
             return rocisa::DataType::Double;
+        case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
+            return rocisa::DataType::Float;
         case rocblaslt_compute_i32:
             return rocisa::DataType::Int32;
         default:
@@ -2952,7 +2951,11 @@ namespace
             return rocisa::DataType::XFloat32;
 
         case rocblaslt_compute_f64:
+        case rocblaslt_compute_f64_emulated_fixedpoint: // native fallback path
             return rocisa::DataType::Double;
+
+        case rocblaslt_compute_f32_emulated_fixedpoint: // native fallback path
+            return rocisa::DataType::Float;
 
         case rocblaslt_compute_i32:
             return rocisa::DataType::Int32;
@@ -7009,7 +7012,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                 static_cast<void>(adapter->initKernels(kernelNames));
                             }
                             else
-                                static_cast<void>(adapter->initKernel(kernels[i].kernelName));
+                                static_cast<void>(adapter->initKernel(kernels[i].kernelName,
+                                                                      kernels[i].codeObjectFile,
+                                                                      kernels[i].isHelperKernel));
                         }
                     }
                 }
