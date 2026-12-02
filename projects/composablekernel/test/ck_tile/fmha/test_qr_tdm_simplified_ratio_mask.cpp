@@ -4,7 +4,7 @@
 // Host-only regression for SimplifiedRatioAttentionMask::GetTileRangeAlongX.
 // No GPU device code -- runs on every architecture under the SMOKE_TEST label.
 
-#include "ck_tile/ops/fmha/block/variants.hpp"
+#include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "gtest/gtest.h"
 
 namespace {
