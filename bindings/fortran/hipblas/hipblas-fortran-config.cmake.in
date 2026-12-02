@@ -38,7 +38,7 @@ set(_hipblas_built_dir "@HIPBLAS_FORTRAN_COMPILER_DIR@")
 set(_hipblas_libdir "@PACKAGE_HIPBLAS_FORTRAN_LIBDIR@")
 set(_hipblas_incdir "@PACKAGE_HIPBLAS_FORTRAN_INCLUDEDIR@")
 
-set(hipblas_FORTRAN_FOUND FALSE)
+set(hipblas_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(hipblas-fortran_FOUND FALSE)
@@ -154,9 +154,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(hipblas_FORTRAN_LIBRARIES roc::hipblas_fortran)
-set(hipblas_FORTRAN_INCLUDE_DIRS "${_hipblas_incdir}/${_hipblas_dir}")
+set(hipblas_Fortran_LIBRARIES roc::hipblas_fortran)
+set(hipblas_Fortran_INCLUDE_DIRS "${_hipblas_incdir}/${_hipblas_dir}")
 
-set(hipblas_FORTRAN_FOUND TRUE)
+set(hipblas_Fortran_FOUND TRUE)
 
 check_required_components(hipblas-fortran)
