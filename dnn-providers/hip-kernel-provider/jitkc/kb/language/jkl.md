@@ -72,6 +72,12 @@ There is no syntax or semantic mapping between Lua and jkl: a construct jkl has 
 
 ## What jkl leaves out
 
+This table is the definition: a Lua 5.4 feature not described above is not part of jkl. Only the syntax errors
+below name the feature. A call to a left-out library function fails when it runs, with the ordinary error for a
+nil value (for example `attempt to call a nil value (global 'pcall')`), so a call on a path the knobs do not take
+compiles without an error. Setting `__gc`, `__close` or `__mode` has no effect. A specific message for each
+left-out feature is not planned.
+
 | Left out | Why | What a kernel gets instead |
 |---|---|---|
 | `goto` and labels | unused; unstructured jumps make generator code harder to read | a syntax error: `'goto' is not part of jkl`, `labels ('::name::') are not part of jkl` |
