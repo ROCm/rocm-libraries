@@ -55,6 +55,16 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesStandaloneEluForward)
     EXPECT_FALSE(isSupported(builder));
 }
 
+TEST(TestMiopenUnaryActivationChecks, DeclinesStandaloneSoftplusForward)
+{
+    for(const std::optional<float> beta : {std::optional<float>{}, std::optional<float>{1.0f}})
+    {
+        auto spec = PointwiseGraphSpec::unary(PointwiseMode::SOFTPLUS_FWD);
+        spec.softplusBeta = beta;
+        EXPECT_FALSE(isSupported(createPointwiseGraph(spec))) << (beta ? "beta 1" : "beta unset");
+    }
+}
+
 TEST(TestMiopenUnaryActivationChecks, DeclinesInputAndOutputWithDifferentLayouts)
 {
     // Same element count and both packed, but channel-first input against channel-last output:
