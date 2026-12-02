@@ -21,8 +21,6 @@ import rocisa
 from rocisa.code import Label
 from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
 
-from .Common.GlobalParameters import globalParameters
-
 _LDS_OPERAND = {"A": 0, "B": 1}
 _LDS_GENERATION = 0
 # Records which prologue path ran, so branches that test the same condition again are
@@ -33,24 +31,35 @@ _GUARD_RING = 2
 _EDGE_KEY_BASE = 1 << 40
 
 
-def girFrameApplies(kernel, version, numLdsBlk, dcpTokenGate) -> bool:
-  """Whether this kernel's main-loop LDS ordering comes from the frame contract.
+def girFrameSupports(state, decoupled) -> bool:
+  """Whether the frame contract can order this kernel's 3-LDS-buffer main loop.
 
-  Only the rotating 3-buffer TDM path qualifies: there each memory token is the index
-  of the buffer it names, so a token is also its offset in the rotation. Split halves,
-  decoupled per-side tokens and the PAP bank bit number their tokens differently, and
-  MX scales and sparse metadata are not tagged yet.
+  Memory tokens name a fixed buffer and cannot follow a 3-buffer rotation, so a kernel
+  keeps 3 buffers only when this holds. The contract needs StinkyTofu's O3 pipeline,
+  which derives the waits, and the token barrier planner, which strips the barriers
+  StinkyTofu fences instead. Tokens equal buffer indices only on the plain rotation, so
+  split halves, decoupled sides, the PAP bank bit, MX scales and sparse metadata are
+  out; and the ring advances once per trip only with one emitted loop body.
   """
-  problemType = kernel["ProblemType"]
-  return bool(globalParameters["GirFrameContract"]) \
-    and tuple(version) == (12, 5, 0) \
-    and kernel.get("_StinkyTofuOptLevel") is not None \
-    and kernel["TDMPlusLdsBuf"] == 1 and numLdsBlk == 3 \
-    and kernel["enableTDMA"] and kernel["enableTDMB"] \
-    and not kernel["TDMSplit"] and not dcpTokenGate \
-    and not kernel.get("PrefetchAcrossPersistent") and not kernel["1LDSBuffer"] \
+  problemType = state["ProblemType"]
+  return tuple(state["ISA"]) == (12, 5, 0) \
+    and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
+    and state["PrefetchGlobalRead"] == 2 \
+    and state["enableTDMA"] and state["enableTDMB"] \
+    and state["NumThreads"] > state["WavefrontSize"] \
+    and not decoupled and not state["TDMSplit"] \
+    and not state["PrefetchAcrossPersistent"] and state["1LDSBuffer"] != 1 \
     and not problemType["MXBlockA"] and not problemType["MXBlockB"] \
-    and not problemType["Sparse"]
+    and not problemType["Sparse"] \
+    and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
+    and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
+    and not state["DirectToVgprA"] and not state["DirectToVgprB"]
+
+
+def girFrameApplies(kernel, numLdsBlk, dcpTokenGate) -> bool:
+  """Whether this kernel's main-loop LDS ordering comes from the frame contract."""
+  return kernel["TDMPlusLdsBuf"] == 1 and numLdsBlk == 3 \
+    and girFrameSupports(kernel, dcpTokenGate)
 
 
 def _girActive(writer) -> bool:
