@@ -88,7 +88,7 @@ from .checks import FIX_LABEL
 from .plan import gap_label
 from .queue import FAIL, PASS, USER_PRIORITY, active_holds, gate_review
 from .snapshot import ci_verdict
-from .store import minutes_since, now
+from .store import SAVED_AT, minutes_since, now
 from .queue import fixes_develop
 from . import paths
 
@@ -263,6 +263,14 @@ PAGE_MODES = {LOCAL: 0o600, PUBLISHED: 0o644}  # each variant's file permissions
 # web host beside the page (a relative URL: same origin). The reload waits while a request is in flight or a field is
 # being typed in. Every message from a service is set through textContent. An answer that is not JSON says its HTTP
 # status (a plain `python3 -m http.server` answers a POST with an HTML 501).
+# A decision done on the local page (an Approve or a Decline, of any kind) stays shown there, its row green with its
+# answer and without its buttons, across reloads and in a new tab, until a page drawn from the state that holds it, or
+# a later one, arrives: the page carries the time of the state it is drawn from (data-state-time, state_time), the
+# service's answer the time of the state the decision was saved in ("at", webserve), and only these server times are
+# compared. The browser keeps (localStorage, DECIDED_KEY) each decision's route, PR number or ticket id, answer and
+# time, the newest DECIDED_KEPT of them, and drops each one that a page covers; a refused decision is not kept.
+DECIDED_KEY = "rkmon-decided"
+DECIDED_KEPT = 50
 _PRIO_COMMON = """
 (()=>{const f=document.getElementById('prio');if(!f)return;const $=id=>document.getElementById(id);
 const inp=$('prio-n'),who=$('prio-who'),why=$('prio-why'),btn=$('prio-go'),out=$('prio-status');
@@ -297,20 +305,36 @@ f.addEventListener('submit',e=>{e.preventDefault();if(busy||how!=='local')return
 busy=true;btn.disabled=true;say('wait','Requesting priority for #'+n+' (if a tick is running, this waits for it to end)');
 post(base+'/priority',{pr:n}).then(j=>{say(j.ok?'ok':'bad',text(j,'No message.'));if(j.ok)inp.value='';})
 .catch(()=>say('bad',DOWN)).finally(()=>{busy=false;btn.disabled=false;});});
+const MEM='"""
+    + DECIDED_KEY
+    + "',KEPT="
+    + str(DECIDED_KEPT)
+    + """,drawn=Date.parse(document.querySelector('.viz-root').dataset.stateTime||''),
+acts=[...document.querySelectorAll('button.prio-act,button.tk-act')];
+function which(b){return [b.dataset.route||'ticket',b.dataset.pr||b.dataset.id];}
+function settle(route,id,answer){acts.forEach(b=>{if(!b.isConnected)return;const [r,i]=which(b);if(r!==route||i!==id)
+return;mark(b.closest('tr,li').querySelector('.prio-st,.tk-st'),'ok',answer);b.parentNode.replaceChildren();});}
+function recalled(){try{const v=JSON.parse(localStorage.getItem(MEM)||'[]');return Array.isArray(v)?v:[];}
+catch(e){return [];}}
+function keep(list){try{localStorage.setItem(MEM,JSON.stringify(list.slice(-KEPT)));}catch(e){}}
+function decided(b,answer,at){const [route,id]=which(b);settle(route,id,answer);if(typeof at!=='string')return;
+keep(recalled().filter(d=>d.route!==route||d.id!==id).concat([{route,id,text:answer,at}]));}
+const held=recalled().filter(d=>!(Date.parse(d.at)<=drawn));keep(held);held.forEach(d=>settle(d.route,d.id,d.text));
 document.querySelectorAll('button.prio-act').forEach(b=>b.addEventListener('click',()=>{if(how!=='local'||busy)return;
 const row=b.closest('tr,li'),st=row.querySelector('.prio-st'),line=row.tagName==='LI';
 const tell=line?((k,m)=>mark(st,k,m)):say;busy=true;b.disabled=true;
 post(base+'/'+b.dataset.route+'-'+b.dataset.act,{pr:+b.dataset.pr}).then(j=>{
 tell(j.ok?'ok':'bad',text(j,'No message.'));if(!j.ok)return;
-if(!line)st.textContent=b.dataset.act==='approve'?'approved':'declined';
-b.parentNode.replaceChildren();}).catch(()=>tell('bad',DOWN)).finally(()=>{busy=false;b.disabled=false;});}));
+decided(b,line?text(j,'No message.'):b.dataset.act==='approve'?'approved':'declined',j.at);})
+.catch(()=>tell('bad',DOWN)).finally(()=>{busy=false;b.disabled=false;});}));
 const tko=document.getElementById('tk-status');function tsay(k,text){if(tko)mark(tko,k,text);}
 document.querySelectorAll('button.tk-act').forEach(b=>b.addEventListener('click',()=>{if(how!=='local'||busy)return;
 busy=true;b.disabled=true;const st=b.closest('tr').querySelector('.tk-st');
 tsay('wait',b.dataset.act==='approve'?'Filing it in JIRA (this waits for a running tick)':'Declining it');
 post(base+'/ticket-'+b.dataset.act,{id:b.dataset.id}).then(j=>{tsay(j.ok?'ok':'bad',text(j,'No message.'));
-if(j.row)st.textContent=j.row;if(!j.ok)return;if(b.dataset.act==='decline')st.textContent='declined';
-b.parentNode.replaceChildren();}).catch(()=>tsay('bad',DOWN)).finally(()=>{busy=false;b.disabled=false;});}));})();
+if(!j.ok){if(j.row)st.textContent=j.row;return;}
+decided(b,b.dataset.act==='decline'?'declined':j.row||'approved',j.at);})
+.catch(()=>tsay('bad',DOWN)).finally(()=>{busy=false;b.disabled=false;});}));})();
 """
 )
 _PRIO_PUBLISHED = """
@@ -1236,6 +1260,13 @@ def decide_buttons(route: str, n: int) -> str:
     )
 
 
+def state_time(st: dict) -> str:
+    """The admin dashboard's mark of the state it is drawn from: the time that state was saved (store.SAVED_AT), which
+    the page's kept decisions are compared with (PRIO_JS); empty for a state never saved, whose page keeps them all.
+    """
+    return f" data-state-time='{E(st.get(SAVED_AT) or '')}'"
+
+
 def priority_box(cfg: dict, st: dict, variant: str = PUBLISHED) -> str:
     """The "Request PR priority" box at the top of the merge plan (a PR number and a button: the PR joins the priority
     list, for its reviews and its merge, unless it is there already), and the priority requests other teams made (their
@@ -1837,7 +1868,8 @@ def render(
         f"<noscript><meta http-equiv='refresh' content='{REFRESH_S}'></noscript>",
         "<meta name='viewport' content='width=device-width,initial-scale=1'><title>rocKE monitor</title>",
         host_guard.page_tag(mark) if mark and not admin else "",
-        f"<style>{CSS}</style></head><body><div class='viz-root'><div id='tip' role='status'></div>",
+        f"<style>{CSS}</style></head><body><div class='viz-root'{state_time(st) if admin else ''}>"
+        "<div id='tip' role='status'></div>",
     ]
 
     # 1. header

@@ -740,7 +740,7 @@ CALLS = (
     (
         (READ,),
         "graphql followups._THREADS",
-        "a merged PR's review threads, for its follow-ups",
+        "a PR's review threads: a merged PR's, for its follow-ups; a PR's under review, for the items premise",
         (("Pull requests", "read"),),
     ),
     (
@@ -787,7 +787,12 @@ CALLS = (
         (("Issues", "read"),),
     ),
     # the code, its checks and CI
-    ((READ,), "GET repos/{repo}/commits", "develop's commits", (("Contents", "read"),)),
+    (
+        (READ,),
+        "GET repos/{repo}/commits",
+        "a branch's commits (develop's, a PR's base branch's)",
+        (("Contents", "read"),),
+    ),
     (
         (READ,),
         "GET repos/{repo}/commits/develop",

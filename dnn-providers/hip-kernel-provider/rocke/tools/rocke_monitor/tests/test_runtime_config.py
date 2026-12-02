@@ -171,9 +171,21 @@ STATE_KEYS = (
     "provisioned.older_install",
     "provisioned.adopted_at",
 )
-# The package key the registry adds: the variables each GPU job sets first, which the repository defaults set. A file
-# without it runs with config.defaults.json's: no variables (its gpu.env keeps the variables it sets).
-NEW_PACKAGE_KEYS = ("gpu.base_env",)
+# The package keys the registry adds that the repository defaults set: the variables each GPU job sets first, the
+# registries of tests no CI lane runs that the test registration check reads, with the keyword of their whole-file
+# records and the labels of the scheduled tiers, and the data of the other tree checks. A file without them runs with
+# the repository defaults' values, or config.defaults.json's where none apply.
+NEW_PACKAGE_KEYS = (
+    "gpu.base_env",
+    "tree_checks.pending_registries",
+    "tree_checks.pending_whole_file",
+    "tree_checks.scheduled_labels",
+    "tree_checks.project_roots",
+    "tree_checks.golden_files",
+    "tree_checks.numeric_tests",
+    "tree_checks.golden_family",
+    "tree_checks.sibling_groups",
+)
 # The names the home repository's defaults give its develop issues: no configuration file holds them, and the running
 # configuration of a file that names the home repository has the repository defaults' values.
 REPOSITORY_NAMES = (
@@ -242,6 +254,12 @@ def leaves(data, prefix: str = "") -> dict:
         else:
             out[f"{prefix}{k}"] = v
     return out
+
+
+# The peer checks' repository values (the section peer_checks), package keys the repository defaults set: no file an
+# earlier setup wrote holds them, and the running configuration of a file that names another repository has the
+# package's blanks.
+PEER_CHECK_KEYS = tuple(leaves(config.load_defaults()["peer_checks"], "peer_checks."))
 
 
 def registry_key(leaf: str) -> str:
@@ -774,7 +792,7 @@ class TestLoad(Base):
             (
                 "production's",
                 data_file("production_config.json"),
-                (*PRODUCTION, *FROM_THE_READER, *HOST_KEYS),
+                (*PRODUCTION, *PEER_CHECK_KEYS, *FROM_THE_READER, *HOST_KEYS),
             ),
             (
                 "an older setup's",
@@ -782,6 +800,7 @@ class TestLoad(Base):
                 (
                     *STATE_KEYS,
                     *NEW_PACKAGE_KEYS,
+                    *PEER_CHECK_KEYS,
                     *REPOSITORY_NAMES,
                     *SIZING_AND_SETTLE,
                     *GPU_JOB_OPTIONS,

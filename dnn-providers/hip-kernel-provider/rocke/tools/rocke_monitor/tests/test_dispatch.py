@@ -212,6 +212,18 @@ class TestPack(unittest.TestCase):
             "own commits since our review (git log --no-merges, develop's left out): 1; merges: 1",
             lines,
         )
+        self.assertFalse(any("the base the push brings" in x for x in lines))
+        # The PR's files the base it brings changes outside the PR's own lines, after its own changed files.
+        lines = dispatch.delta_lines(
+            self.cfg, {}, dict(c, base_changed=["a.py", "b.py"], n_base_changed=2)
+        )
+        at = lines.index(
+            "the base the push brings changes 2 more of the PR's files outside its own lines (its code meets new "
+            "base code there):"
+        )
+        self.assertEqual(
+            lines[at - 1 : at + 3], ["   c.txt", lines[at], "   a.py", "   b.py"]
+        )
         self.assertEqual(
             dispatch.delta_lines(self.cfg, {}, {"kind": "never reviewed"}),
             ["delta: never reviewed"],
@@ -246,6 +258,18 @@ class TestPack(unittest.TestCase):
         self.assertTrue(
             dispatch.checks_lines(self.cfg, 7)[0].startswith(
                 f"checks at {self.new[:10]}: flags: threads; not run: build; leads: clash ("
+            )
+        )
+        # A section with lead items names them in the leads too, passing or failing on its flags.
+        (self.chk / "status").write_text(
+            "merge pass clean\nsurface pass clean (+1 lead)\n"
+            "registration fail 2 registration problems (+2 leads): f.py:1, f.py:2\n"
+            "threads fail 2 live threads\n"
+        )
+        self.assertTrue(
+            dispatch.checks_lines(self.cfg, 7)[0].startswith(
+                f"checks at {self.new[:10]}: flags: registration, threads; not run: none; "
+                "leads: surface, registration ("
             )
         )
         decided = {

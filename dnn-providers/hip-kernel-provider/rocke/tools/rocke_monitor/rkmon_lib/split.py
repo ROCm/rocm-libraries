@@ -38,6 +38,7 @@ import shlex
 
 from . import config, gitops, paths, prep, registry, verifier_file
 from .hybrid import size
+from .pr_lines import CXX_INCLUDE
 from .queue import DEVELOP, base_of
 
 # The part limit in changed lines. A part's diff is about 11 tokens a changed line, and its verifier reads around it
@@ -206,7 +207,6 @@ KIND_TITLE = {
 }
 
 PY_IMPORT = re.compile(r"^\s*(?:from\s+(\.*[\w.]*)\s+import\b|import\s+([\w.]+))")
-CXX_INCLUDE = re.compile(r"^\s*#\s*include\s*[\"<]([^\">]+)[\">]")
 GEN_BY = re.compile(r"generated\s+(?:by|with|from)\s+[`'\"]?([\w./-]+)", re.I)
 ARCH = re.compile(r"gfx\d{3,4}[a-z]?")
 RECORDS_EXT = (".jsonl",)  # machine-written records: always summarized

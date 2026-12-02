@@ -1,9 +1,9 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """rkmon_lib/peer_checks.py (tools/peer_checks.py): the checks from what peer reviewers catch and our reviews did not
-raise first (peer_reviewer_gap.md). Each true positive below is a real line or title from the PR named beside it; each
-true negative is a case the check must leave alone. tests/test_peer_checks_pinned.py runs the same checks on the mirror
-at the real commits."""
+raise first (peer_reviewer_gap.md). Each true positive below is a line or title of the kind the PR named beside it
+had; each true negative is a case the check must leave alone. The check families' own cases are in their modules'
+tests (tests/test_lint_checks.py)."""
 
 import contextlib
 import importlib.util
@@ -19,10 +19,21 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from rkmon_lib import peer_checks as pc, registry, review  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from rkmon_lib import peer_checks as pc, pr_lines, registry, review  # noqa: E402
+import home_repository  # noqa: E402
 
 K = "prov/rk"
+# The home repository's values (its repository defaults), which the true positives below are cases of.
+HOME = pc.values(home_repository.config(), "all")
+# The keys the home repository leaves blank: its base branch has no registry of pending test files.
+BLANK_AT_HOME = {"pending_registries", "pending_whole_file"}
 TOOL = pathlib.Path(__file__).resolve().parents[1] / "tools" / "peer_checks.py"
+
+
+def lines(*rows: str) -> str:
+    """A file's text, one row a line."""
+    return "\n".join(rows) + "\n"
 
 
 def g(repo, *args) -> str:
@@ -63,6 +74,40 @@ class TestParseDiff(unittest.TestCase):
             {
                 "x.py": {"new": True, "lines": [(1, "a"), (2, "b")]},
                 "y.py": {"new": False, "lines": [(7, "c")]},
+            },
+        )
+
+    def test_hunk_by_hunk(self):
+        """Where each hunk starts on either side and what it removes and adds; a removed or added line that reads like
+        a file header is a line of its hunk."""
+        text = (
+            "diff --git a/y.py b/y.py\nindex 1..2 100644\n--- a/y.py\n+++ b/y.py\n"
+            "@@ -2 +2,2 @@\n-x = 1\n+x = 2\n+y = 3\n@@ -5,2 +6,0 @@\n--- a comment\n-z = 4\n@@ -9,0 +9 @@\n+++ n\n"
+            "diff --git a/w.py b/w.py\nnew file mode 100644\n--- /dev/null\n+++ b/w.py\n@@ -0,0 +1 @@\n+w = 1\n"
+        )
+        H = pr_lines.Hunk
+        self.assertEqual(
+            pr_lines.patch_hunks(text),
+            {
+                "y.py": {
+                    "new": False,
+                    "old": "y.py",
+                    "hunks": [
+                        H(2, 2, ["x = 1"], ["x = 2", "y = 3"]),
+                        H(5, 6, ["-- a comment", "z = 4"], []),
+                        H(9, 9, [], ["++ n"]),
+                    ],
+                },
+                "w.py": {"new": True, "old": None, "hunks": [H(0, 1, [], ["w = 1"])]},
+            },
+        )
+        self.assertEqual(
+            pc.parse_diff(text, removed=True)["y.py"],
+            {
+                "new": False,
+                "lines": [(2, "x = 2"), (3, "y = 3"), (9, "++ n")],
+                "old": "y.py",
+                "removed": [(2, "x = 1"), (5, "-- a comment"), (6, "z = 4")],
             },
         )
 
@@ -181,7 +226,7 @@ class TestEnvDocs(unittest.TestCase):
             }
         )
         self.assertEqual(
-            [r["name"] for r in pc.env_reads(d, K)],
+            [r["name"] for r in pc.env_reads(d, K, HOME["env_prefix"])],
             [
                 "ROCKE_CPP_READ",
                 "ROCKE_EXP_AGPR_ALLOC",
@@ -192,14 +237,15 @@ class TestEnvDocs(unittest.TestCase):
 
     def test_documented_names_and_families(self):
         names, fams = pc.documented(
-            "| `ROCKE_BACKEND` | x |\n| `ROCKE_EXP_*` | experiments |\n"
+            "| `ROCKE_BACKEND` | x |\n| `ROCKE_EXP_*` | experiments |\n",
+            HOME["env_prefix"],
         )
         self.assertEqual((names, fams), ({"ROCKE_BACKEND"}, ["ROCKE_EXP_"]))
 
     def test_new_undocumented_reads_against_the_head_and_merge_base(self):
         with tempfile.TemporaryDirectory() as d:
             r = pathlib.Path(d)
-            doc = r / K / pc.ENV_FLAGS
+            doc = r / K / HOME["env_doc"]
             doc.parent.mkdir(parents=True)
             doc.write_text("| `ROCKE_BACKEND` | x |\n| `ROCKE_EXP_*` | experiments |\n")
             src = r / K / "platform/python/rocke/run.py"
@@ -225,6 +271,7 @@ class TestEnvDocs(unittest.TestCase):
                 base="develop",
                 rocke_path=K,
                 allow=pc.tracker_allow({}),
+                values=HOME,
             )
             res = pc.run("envdocs", a)
             self.assertIsNone(res["error"])
@@ -234,7 +281,7 @@ class TestEnvDocs(unittest.TestCase):
             )
             self.assertEqual(
                 pc.render(res)[-1],
-                f"ENVDOCS fail 1 ROCKE_* variable read and not in {pc.ENV_FLAGS}: "
+                f"ENVDOCS fail 1 ROCKE_* variable read and not in {HOME['env_doc']}: "
                 "ROCKE_ROLL_ARCH",
             )
 
@@ -260,7 +307,10 @@ class TestTestLists(unittest.TestCase):
             "library/tests/dispatch/test_new_dispatch.py",
         ]  # dispatch/ only prefixes another listed file
         self.assertEqual(
-            [x["test"] for x in pc.unlisted(tests, self.CMAKE)],
+            [
+                x["test"]
+                for x in pc.unlisted(tests, self.CMAKE, HOME["listed_test_folders"])
+            ],
             [
                 "library/tests/test_attention_combo_sweep_fp8.py",
                 "library/tests/dispatch/test_new_dispatch.py",
@@ -277,9 +327,12 @@ class TestTestLists(unittest.TestCase):
                 f"{K}/library/kernels/test_like_name.py": "x",
             }
         )
-        self.assertEqual(pc.new_library_tests(d, K), ["library/tests/test_new.py"])
+        folders = HOME["listed_test_folders"]
+        self.assertEqual(
+            pc.new_listed_tests(d, K, folders), ["library/tests/test_new.py"]
+        )
         changed = diff_of({f"{K}/library/tests/test_old.py": "x"}, new=False)
-        self.assertEqual(pc.new_library_tests(changed, K), [])
+        self.assertEqual(pc.new_listed_tests(changed, K, folders), [])
 
     def test_against_a_tree(self):
         with tempfile.TemporaryDirectory() as d:
@@ -301,7 +354,11 @@ class TestTestLists(unittest.TestCase):
             g(r, "add", "-A")
             g(r, "commit", "-qm", "pr")
             a = types.SimpleNamespace(
-                repo=d, head=g(r, "rev-parse", "HEAD"), base="develop", rocke_path=K
+                repo=d,
+                head=g(r, "rev-parse", "HEAD"),
+                base="develop",
+                rocke_path=K,
+                values=HOME,
             )
             res = pc.run("testlists", a)
             self.assertEqual(
@@ -310,7 +367,7 @@ class TestTestLists(unittest.TestCase):
             )
             self.assertEqual(
                 pc.render(res)[-1],
-                "TESTLISTS fail 1 new library test in no CMake or CTest list (no CI "
+                "TESTLISTS fail 1 new test in no CMake or CTest list (no CI "
                 "lane runs it): test_attention_combo_sweep_fp8.py",
             )
             # Listed by the PR itself: clean.
@@ -526,7 +583,9 @@ class TestLeads(unittest.TestCase):
             }
         )
         self.assertEqual(
-            sorted((x["kind"], x["at"]) for x in pc.peerleads(d, K)),
+            sorted(
+                (x["kind"], x["at"]) for x in pc.peerleads(d, K, HOME["library_code"])
+            ),
             [
                 ("coercion", "library/dispatch/attention/bindings.py:1"),
                 (
@@ -540,7 +599,11 @@ class TestLeads(unittest.TestCase):
                 ("torch device query", "library/dispatch/attention/bindings.py:3"),
             ],
         )
-        res = {"check": "peerleads", "error": None, "items": pc.peerleads(d, K)}
+        res = {
+            "check": "peerleads",
+            "error": None,
+            "items": pc.peerleads(d, K, HOME["library_code"]),
+        }
         self.assertEqual(
             pc.render(res)[-1],
             "PEERLEADS fail 4 leads: file(GLOB) without CONFIGURE_DEPENDS 2, "
@@ -578,12 +641,25 @@ def pr_repo(
     return g(r, "rev-parse", "HEAD")
 
 
-def run_on(check: str, base: dict, head: dict, moves: dict | None = None) -> dict:
-    """pc.run(check) on a PR repo built by pr_repo."""
+def run_on(
+    check: str,
+    base: dict,
+    head: dict,
+    moves: dict | None = None,
+    values: dict | None = None,
+) -> dict:
+    """pc.run(check) on a PR repo built by pr_repo, with VALUES (HOME by default)."""
     with tempfile.TemporaryDirectory() as d:
         sha = pr_repo(d, base, head, moves)
         return pc.run(
-            check, types.SimpleNamespace(repo=d, head=sha, base="develop", rocke_path=K)
+            check,
+            types.SimpleNamespace(
+                repo=d,
+                head=sha,
+                base="develop",
+                rocke_path=K,
+                values=HOME if values is None else values,
+            ),
         )
 
 
@@ -717,7 +793,10 @@ class TestPrNumbers(unittest.TestCase):
                 f"{K}/platform/cpp/x.cpp": "#include <array>\n#define N 12345",
             }
         )
-        got = [(x["at"], x["what"].split("`")[1]) for x in pc.prnumbers(d, K)]
+        got = [
+            (x["at"], x["what"].split("`")[1])
+            for x in pc.prnumbers(d, K, home_repository.REPOSITORY)
+        ]
         self.assertEqual(
             got,
             [
@@ -759,6 +838,9 @@ class TestPerfNotes(unittest.TestCase):
             "The cost is that each shard re-reads the kernel cache: ~18 s for a 447k-entry",  # #8888 (Copilot)
             "At a few hundred microseconds each that is the single largest fixed cost",  # #8888 (Copilot)
             "alone. Costs about 0.1s per call.",
+            "# 25% fewer conversions than the per-element path",
+            "#   timed 3-5x slowdowns against the shuffle path at 256 rows.",
+            "cut the loop's loads from 32 to 8 and saved 20+ µs",
         ):  # #87654 (a peer reviewer)
             with self.subTest(text=text):
                 self.assertIsNotNone(pc.perf_claim(text))
@@ -773,9 +855,36 @@ class TestPerfNotes(unittest.TestCase):
             "# BEWARE: sustained runs power-throttle this part hard within a few seconds",  # hardware, vague
             "# tiled arch, so each sweep case runs for tens of seconds: it gets its own label",  # a test's runtime
             "# a 2x unroll of the K loop; 16 GB of HBM",
+            "# the split loop runs 2x fewer iterations",  # a design fact, not a measurement
+            "# the packed form measured faster than the per-element one",  # a verdict in words: perfverdicts
         ):
             with self.subTest(text=text):
                 self.assertIsNone(pc.perf_claim(text))
+
+    def test_verdicts_in_words(self):
+        for text, verdict in (
+            (
+                "# the packed form measured faster than the per-element one",
+                "measured faster",
+            ),
+            (
+                "the copy is slower than the reference library on every measured shape.",
+                "slower … measured",
+            ),
+            (
+                "Timed without the prefetch, the tiled family passes the speed bar only through its floor.",
+                "Timed … passes the speed bar",
+            ),
+            ("# measured 3.5% faster than the copy loop", None),  # a figure: perfnotes
+            (
+                "# measured in bytes; the faster path reads half of them",
+                None,
+            ),  # two sentences
+            ("# a job that timed out is retried on a faster runner", None),
+            ("# the faster path is chosen when the kernel fits", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(pc.perf_word_verdict(text), verdict)
 
     def test_comments_and_docstrings_only(self):
         res = run_on(
@@ -802,6 +911,166 @@ class TestPerfNotes(unittest.TestCase):
                 "library/benchmarks/common/run_conv_shards.py:4",
                 "platform/tools/gen_compiler_options.py:1",
             ],
+        )
+
+    def test_a_figure_kept_in_a_comment_the_pr_edits(self):
+        py = f"{K}/library/kernels/common/swizzle.py"
+        base = lines(
+            "def swizzle(b):",
+            '    """One LDS instruction instead of two.',
+            "",
+            "    Measured on a long run: the loop's loads went from 32 to 8, and 20+ µs",
+            "    per call went (see the results notes).",
+            '    """',
+            "    return b",
+            "",
+            "",
+            "# Reference numbers (not in the tree):",
+            "#   tiles=4:  ~35% faster",
+            "def other():",
+            "    return 1",
+        )
+        cpp = f"{K}/library/cpp/conv/tile_study.cpp"
+        cbase = lines(
+            "// Reference numbers from the tile study",
+            "// (in the tree):",
+            "//   tiles=4:  ~35% faster",
+            "int f() { return 0; }",
+        )
+        res = run_on(
+            "perfnotes",
+            {py: base, cpp: cbase},
+            {
+                py: base.replace("(see the results notes)", "(the results notes)"),
+                cpp: cbase.replace("(in the tree)", "(not in the tree)"),
+            },
+        )
+        self.assertEqual(
+            [(x["at"], x["what"].split(":")[0]) for x in res["items"]],
+            [
+                (
+                    "library/cpp/conv/tile_study.cpp:3",
+                    "`35% faster`, kept in a comment the PR edits",
+                ),
+                (
+                    "library/kernels/common/swizzle.py:4",
+                    "`20+ µs`, kept in a comment the PR edits",
+                ),
+            ],
+        )
+
+    def test_a_verdict_in_words_wrapped_over_lines(self):
+        py = f"{K}/library/dispatch/tables.py"
+        res = run_on(
+            "perfverdicts",
+            {},
+            {
+                py: lines(
+                    '"""Tuned entries.',
+                    "",
+                    "The copy is slower than the reference library on",
+                    "every measured shape, so no entry wins its stage here. The",
+                    "scalar form was not timed. Timed without the prefetch, the",
+                    "tiled family passes the speed bar only through its floor and",
+                    "the measured noise decides it.",
+                    '"""',
+                )
+            },
+        )
+        self.assertEqual(
+            [(x["at"], x["what"].split(":")[0]) for x in res["items"]],
+            [
+                ("library/dispatch/tables.py:4", "`slower … measured`"),
+                ("library/dispatch/tables.py:6", "`Timed … passes the speed bar`"),
+            ],
+        )
+        self.assertTrue(pc.CHECKS["perfverdicts"][3])
+
+
+class TestPerfRecords(unittest.TestCase):
+    def test_a_deleted_measured_result_beside_changed_code(self):
+        path = f"{K}/platform/python/rocke/instances/common/reduce.py"
+        base = lines(
+            "def reduce(b, bs):",
+            "    # Multi-wave rows keep the LDS reduce: a wave-shuffle version",
+            "    # timed 3-5x slowdowns against the shuffle path at 256 rows.",
+            "    if bs > 64:",
+            "        return lds_reduce(b)",
+            "    return shuffle_reduce(b)",
+            "",
+            "",
+            "def scale(b):",
+            "    return b * 2",
+            "",
+            "",
+            "def tidy(b):",
+            "    # Measured ~3.5% faster than the copy loop.",
+            "    return b",
+        )
+        # A comment the PR deletes with no code change near it, and one it moves, are no leads.
+        moved = f"{K}/platform/python/rocke/instances/common/pack.py"
+        res = run_on(
+            "perfrecords",
+            {
+                path: base,
+                moved: lines(
+                    "def pack(b):",
+                    "    # The packed path takes ~18 s for a full sweep.",
+                    "    return pack_rows(b)",
+                ),
+            },
+            {
+                path: lines(
+                    "def reduce(b, bs):",
+                    "    return shuffle_reduce(b)",
+                    "",
+                    "",
+                    "def scale(b):",
+                    "    return b * 2",
+                    "",
+                    "",
+                    "def tidy(b):",
+                    "    return b",
+                ),
+                moved: lines(
+                    "def pack(b):",
+                    "    return pack_all(b)",
+                    "",
+                    "",
+                    "def pack_rows(b):",
+                    "    # The packed path takes ~18 s for a full sweep.",
+                    "    return b",
+                ),
+            },
+        )
+        self.assertEqual(
+            [(x["at"], x["what"]) for x in res["items"]],
+            [
+                (
+                    "platform/python/rocke/instances/common/reduce.py:3 (merge base)",
+                    "deleted `3-5x slowdowns`, a measured result, beside changed code: # timed 3-5x slowdowns "
+                    "against the shuffle path at 256 rows.",
+                )
+            ],
+        )
+        self.assertTrue(pc.CHECKS["perfrecords"][3])
+
+    def test_a_deleted_verdict_in_words(self):
+        path = f"{K}/library/kernels/common/gather.py"
+        res = run_on(
+            "perfrecords",
+            {
+                path: lines(
+                    "def gather(b):",
+                    "    # The row-wise copy measured slower than the tiled one.",
+                    "    return tiled_copy(b)",
+                )
+            },
+            {path: lines("def gather(b):", "    return row_copy(b)")},
+        )
+        self.assertEqual(
+            [x["at"] for x in res["items"]],
+            ["library/kernels/common/gather.py:2 (merge base)"],
         )
 
 
@@ -844,6 +1113,100 @@ class TestBackEdges(unittest.TestCase):
                 ("platform/tests/cmake/Old.cmake:3", "reaches library/kernels"),
             ],
         )
+
+    def test_comment_docstring_and_string_text_is_no_edge(self):
+        path = f"{K}/platform/tools/sweep.py"
+        head = lines(
+            '"""Sweep driver.',
+            "",
+            "It must never import kernels.common, nor do from builders import x.",
+            '"""',
+            "import os",
+            'HELP = """usage: sweep',
+            "    from dispatch.routes import table",
+            '"""',
+            'NOTE = "import kernels.gemm was the old way"',
+            "x = 1  # from kernels.common import y",
+            "from kernels.common.gemm import make_gemm",
+        )
+        res = run_on("backedges", {path: "import os\n"}, {path: head})
+        self.assertEqual(
+            [(x["at"], x["what"].split(":")[0]) for x in res["items"]],
+            [
+                (
+                    "platform/tools/sweep.py:11",
+                    "reaches kernels (`from kernels.common.gemm import`)",
+                )
+            ],
+        )
+
+    def test_a_bare_import_counts_only_for_the_rule_s_bare_names(self):
+        # A bare `import dispatch` may be a module beside the importing file; the dotted and from forms name the
+        # package, and the rule's bare names (rocke_library*) count bare too.
+        path = f"{K}/platform/tools/route.py"
+        head = lines(
+            "import dispatch",
+            "import kernels, library",
+            "import rocke_library_engine as eng",
+            "import dispatch.routes",
+            "from builders import make",
+        )
+        res = run_on("backedges", {path: "import os\n"}, {path: head})
+        self.assertEqual(
+            [(x["at"], x["what"].split(" (")[0]) for x in res["items"]],
+            [
+                ("platform/tools/route.py:3", "reaches rocke_library_engine"),
+                ("platform/tools/route.py:4", "reaches dispatch"),
+                ("platform/tools/route.py:5", "reaches builders"),
+            ],
+        )
+        # Another repository's rule names its own bare names.
+        lay = pc.layer(
+            {
+                "from": "api",
+                "to": "store",
+                "packages": ["store", "shared_*"],
+                "bare": ["store"],
+            }
+        )
+        self.assertEqual(
+            [
+                sorted(pc.reach("api/x.py", line, lay))
+                for line in (
+                    "import store",
+                    "import shared_io",
+                    "import shared_io.disk",
+                    "if fast: import store as s",
+                )
+            ],
+            [["store"], [], ["shared_io"], ["store"]],
+        )
+
+
+class TestLineParts(unittest.TestCase):
+    def test_string_text_code_and_imports(self):
+        src = lines(
+            "def f():",
+            '    """Doc.',
+            "    import a.b",
+            '    """',
+            '    s = """one',
+            "    import c.d",
+            '    """',
+            '    return f"x{1}"',
+        )
+        self.assertEqual(pr_lines.string_lines(src), {2, 3, 4, 6, 7})
+        self.assertEqual(pr_lines.string_lines("def ("), set())
+        self.assertEqual(
+            pr_lines.code_part("x.py", 'a = "# no" + b  # yes'), 'a = "    " + b  '
+        )
+        self.assertEqual(pr_lines.code_part("x.cpp", "// all"), "")
+        self.assertEqual(pr_lines.code_part("x.md", "a # b"), "a # b")
+        self.assertEqual(
+            pr_lines.py_imports("import a.b as c, d; from .e import f"),
+            [("a.b", False), ("d", False), (".e", True)],
+        )
+        self.assertEqual(pr_lines.py_imports('x = "import a"'), [])
 
 
 class TestAbiVersion(unittest.TestCase):
@@ -925,6 +1288,124 @@ class TestArrayWrites(unittest.TestCase):
         self.assertEqual(res["items"], [])
 
 
+class TestArrayLoops(unittest.TestCase):
+    HEADER = lines(
+        "#pragma once",
+        "#include <array>",
+        "constexpr int kMaxTiles = 8;",
+        "using Acc = std::array<float, 4>;",
+        "Acc make_acc();",
+        "struct State {",
+        "    std::array<float, kMaxTiles> tile_sum;",
+        "    Acc acc;",
+        "    float lanes[16];",
+        "    int tiles, steps, lanes_used;",
+        "    void init(const Spec& spec);",
+        "    Acc build();",
+        "};",
+    )
+    BASE = lines(
+        '#include "tile_state.hpp"',
+        "void State::init(const Spec& spec) {",
+        "    tiles = spec.n_tiles;",
+        "    for (int t = 0; t < tiles; ++t)",
+        "        tile_sum[t] = 0.f;",
+        "}",
+    )
+
+    def test_loops_to_a_bound_the_spec_sets(self):
+        head = self.BASE.replace(
+            "}\n",
+            lines(
+                "    steps = tiles / 2;",
+                "    lanes_used = std::min(spec.lanes, 16);",
+                "    for (int s = 0; s < steps; ++s) {",
+                "        acc[s] = 1.f;",
+                "    }",
+                "    for (int l = 0; l < lanes_used; ++l)",
+                "        lanes[l] = 0.f;",
+                "    for (int k = 0; k < spec.depth; ++k)",
+                "        lanes[k] += 1.f;",
+                "    if (spec.width > 16)",
+                '        throw "too wide";',
+                "    for (int w = 0; w < spec.width; ++w)",
+                "        lanes[w] = 2.f;",
+                "}",
+                "Acc State::build() {",
+                "    auto out = make_acc();",
+                "    for (int s = 0; s < steps; ++s)",
+                "        out[s] = 0.f;",
+                "    return out;",
+                "}",
+            ),
+        )
+        more = lines(
+            "void State::mix(Ctx* ctx, const Spec& spec) {",
+            "    ctx->vec = spec.k / 4;",
+            "    for (int j = 0; j < ctx->vec; ++j)",
+            "        lanes[j] = 0.f;",
+            "    if (spec.unroll != 1 && spec.unroll != 2 && spec.unroll != 4)",
+            "        return;",
+            "    for (int u = 0; u < spec.unroll; ++u)",
+            "        lanes[u] = 3.f;",
+            "    std::vector<float> vals(steps);",
+            "    for (int s = 0; s < steps; ++s)",
+            "        vals[s] = 0.f;",
+            "}",
+            "void State::fold() {",
+            "    float vals[8];",
+            "    for (int i = 0; i < 8; ++i)",
+            "        vals[i] = 0.f;",
+            "}",
+        )
+        header, src = (
+            f"{K}/library/cpp/tile/tile_state.hpp",
+            f"{K}/library/cpp/tile/tile_state.cpp",
+        )
+        res = run_on(
+            "arraywrites",
+            {header: self.HEADER, src: self.BASE},
+            {header: self.HEADER, src: head + more},
+        )
+        self.assertEqual(
+            [(x["at"], x["what"]) for x in res["items"]],
+            [
+                (
+                    "library/cpp/tile/tile_state.cpp:8",
+                    "`acc[s]` (4 slots) in a loop to `steps`, which the spec sets (steps = tiles / 2), with no check "
+                    "against 4",
+                ),
+                (
+                    "library/cpp/tile/tile_state.cpp:13",
+                    "`lanes[k]` (16 slots) in a loop to `spec.depth`, which the spec sets, with no check against 16",
+                ),
+                (
+                    "library/cpp/tile/tile_state.cpp:22",
+                    "`out[s]` (4 slots) in a loop to `steps`, which the spec sets (steps = tiles / 2), with no check "
+                    "against 4",
+                ),
+                (
+                    "library/cpp/tile/tile_state.cpp:28",
+                    "`lanes[j]` (16 slots) in a loop to `ctx->vec`, which the spec sets (vec = spec.k / 4), with no "
+                    "check against 16",
+                ),
+            ],
+        )
+        # A check of what the bound is made from against the array's size spares every loop to it.
+        res = run_on(
+            "arraywrites",
+            {header: self.HEADER, src: self.BASE},
+            {
+                header: self.HEADER,
+                src: head.replace(
+                    "    steps = tiles / 2;\n",
+                    "    steps = tiles / 2;\n    assert(tiles <= kMaxTiles);\n",
+                ).replace("spec.depth", "spec.width"),
+            },
+        )
+        self.assertEqual(res["items"], [])
+
+
 class TestNanBlind(unittest.TestCase):
     def test_comparisons_nan_passes(self):
         res = run_on(
@@ -941,6 +1422,93 @@ class TestNanBlind(unittest.TestCase):
         self.assertEqual(
             [x["at"] for x in res["items"]],
             ["library/tests/test_direct_conv_correctness.py:3"],
+        )
+
+    def test_zero_filled_outputs_handed_to_a_launch(self):
+        test = f"{K}/library/tests/test_scale_numeric.py"
+        base = (
+            "def test_kept(art):\n"
+            "    out = np.zeros(8)\n"
+            "    launch_kernel(art, out)\n"
+        )
+        head = base + (
+            "\n\ndef test_device(art, x_dev):\n"
+            '    out_dev = DeviceArray.zeros((8,), "fp16")\n'
+            "    launch_kernel(art, (x_dev, out_dev), grid=(1, 1, 1))\n"
+            "    assert_within(out_dev.host(), ref)\n"
+            "\n\ndef test_host_copy(kernel):\n"
+            "    out = np.zeros(8)\n"
+            "    out_dev = to_device(out)\n"
+            "    kernel.launch(out_dev)\n"
+            "    check(out_dev)\n"
+            "\n\ndef test_spared(kernel, ref):\n"
+            "    # The kernel adds its partial sums into acc (zeroed: atomics).\n"
+            "    acc = torch.zeros(8)\n"
+            "    poisoned = torch.zeros_like(acc)\n"
+            '    poisoned.fill_(float("nan"))\n'
+            "    expected = np.zeros(8)\n"
+            "    workspace = np.zeros(64)\n"
+            "    mask = np.zeros(8)\n"
+            "    kernel.launch(acc, poisoned, workspace, mask)\n"
+            "    assert (expected == ref).all()\n"
+            "    assert acc.sum() == workspace.sum()\n"
+        )
+        res = run_on("nanblind", {test: base}, {test: head})
+        self.assertEqual(
+            [(x["at"], x["what"]) for x in res["items"]],
+            [
+                (
+                    "library/tests/test_scale_numeric.py:7",
+                    '`out_dev = DeviceArray.zeros((8,), "fp16")`: a zero-filled output goes to launch_kernel(), so an '
+                    "element the kernel never writes matches a zero reference (fill it with NaN)",
+                ),
+                (
+                    "library/tests/test_scale_numeric.py:13",
+                    "`out = np.zeros(8)`: a zero-filled output goes to kernel.launch(), so an element the kernel never "
+                    "writes matches a zero reference (fill it with NaN)",
+                ),
+            ],
+        )
+
+    def test_a_zero_filled_output_handed_to_any_call_that_writes_into_it(self):
+        """An out-argument: a kernel by its name, a call made for its effect, a launch by subscript; not a call that
+        checks or shows what it gets, a class built from it, nor a call whose result is kept.
+        """
+        test = f"{K}/library/tests/test_box_blur.py"
+        head = (
+            "def test_blur_kernel(src, ref):\n"
+            "    dst = np.zeros_like(src)\n"
+            "    run_blur_kernel(src, dst)\n"
+            "    assert (dst == ref).all()\n"
+            "\n\ndef test_blur_op(src, ref):\n"
+            "    out = torch.zeros_like(src)\n"
+            "    ops.box_blur(src, out=out)\n"
+            "    torch.testing.assert_close(out, ref)\n"
+            "\n\ndef test_blur_rows(src, ref):\n"
+            "    rows = torch.zeros_like(src)\n"
+            "    blur_rows[(4,)](src, rows, 64)\n"
+            "    torch.testing.assert_close(rows, ref)\n"
+            "\n\ndef test_seen_only(src, ref):\n"
+            "    seen = np.zeros_like(src)\n"
+            "    print(seen)\n"
+            "    status = validate(src, seen)\n"
+            "    np.testing.assert_array_equal(seen, ref)\n"
+            "\n\ndef test_table_takes_two_planes(ref):\n"
+            "    planes = np.zeros((2, 3))\n"
+            "    LookupTable(planes, planes)\n"
+            "    np.testing.assert_array_equal(planes.T, ref)\n"
+        )
+        res = run_on("nanblind", {test: ""}, {test: head})
+        self.assertEqual(
+            [
+                (x["at"], x["what"].split(" goes to ")[1].split("(")[0])
+                for x in res["items"]
+            ],
+            [
+                ("library/tests/test_box_blur.py:2", "run_blur_kernel"),
+                ("library/tests/test_box_blur.py:8", "ops.box_blur"),
+                ("library/tests/test_box_blur.py:14", "blur_rows"),
+            ],
         )
 
 
@@ -994,12 +1562,13 @@ class TestNewLeads(unittest.TestCase):
             f"{K}/platform/cpp/core/lower_hip/lower_hip_mma.cpp": "x",
             f"{K}/platform/python/rocke/core/lower_hip.py": "x",
         }
+        pairs = HOME["paired_changes"]
         self.assertEqual(
-            [x["at"] for x in pc.paritypair(diff_of(low, new=False), K)],
+            [x["at"] for x in pc.paritypair(diff_of(low, new=False), K, pairs)],
             ["platform/cpp/core/lower_hip/lower_hip_mma.cpp"],
         )
         low[f"{K}/library/tests/parity/barrier_fence_emit.py"] = "x"
-        self.assertEqual(pc.paritypair(diff_of(low, new=False), K), [])
+        self.assertEqual(pc.paritypair(diff_of(low, new=False), K, pairs), [])
 
     def test_unused_unpack_targets(self):
         # #43210 at 3dcf594e (the peer-review rules §E.6).
@@ -1014,6 +1583,207 @@ class TestNewLeads(unittest.TestCase):
             [x["what"] for x in res["items"]], ["a, b never read in _op()"]
         )
         self.assertEqual(pc.verdict(res)[0], "fail")
+
+
+class TestRepositoryValues(unittest.TestCase):
+    """The repository's own values are the package keys of the section peer_checks: the package's are blank, the
+    home repository's defaults set them, the review's checks pass each check's to the tool, and a check that is its
+    values alone has nothing to check while one is blank."""
+
+    def test_the_package_s_are_blank_and_the_home_repository_sets_each(self):
+        for check, keys in pc.KEYS.items():
+            with self.subTest(check=check):
+                package = pc.values({}, check)
+                self.assertEqual(sorted(package), sorted(keys))
+                for k in keys:
+                    self.assertIn(package[k], registry.FALSY)
+                    if k not in BLANK_AT_HOME:
+                        self.assertNotIn(HOME[k], registry.FALSY)
+        for k in BLANK_AT_HOME:
+            self.assertIn(HOME[k], registry.FALSY)
+        # A key two checks read (one fact, one key) counts once.
+        self.assertEqual(
+            sorted(HOME), sorted({k for keys in pc.KEYS.values() for k in keys})
+        )
+
+    def test_a_check_with_blank_values_has_nothing_to_check(self):
+        for check in pc.VALUES_ONLY:
+            with self.subTest(check=check):
+                # No repository is read: there is none.
+                res = pc.run(
+                    check,
+                    types.SimpleNamespace(
+                        repo="/nonexistent", head="h", base="develop", rocke_path=K
+                    ),
+                )
+                tag = pc.CHECKS[check][0]
+                self.assertEqual(
+                    pc.render(res),
+                    [
+                        f"{tag} pass nothing to check: this repository sets no "
+                        + ", ".join(f"peer_checks.{k}" for k in pc.KEYS[check])
+                    ],
+                )
+
+    def test_the_review_passes_each_check_its_values(self):
+        cfg = home_repository.config({"repo": "o/r"})
+        for check in pc.KEYS:
+            with self.subTest(check=check):
+                arg = review.peer_args(cfg, check)
+                self.assertTrue(arg.startswith(" --values "), arg)
+                self.assertEqual(json.loads(shlex.split(arg)[1]), pc.values(cfg, check))
+        self.assertIn(" --slug o/r ", review.peer_args(cfg, "prnumbers"))
+
+    def test_the_tool_takes_them_as_a_json_object(self):
+        spec = importlib.util.spec_from_file_location("peer_checks_tool", TOOL)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        seen = []
+
+        def run(check, a):
+            seen.append(a.values)
+            return {"check": check, "error": None, "items": []}
+
+        args = ["envdocs", "--repo", "r", "--head", "h", "--rocke-path", "rk"]
+        with mock.patch.object(tool, "run", run), mock.patch.object(
+            tool, "render", lambda res: []
+        ), contextlib.redirect_stdout(io.StringIO()):
+            tool.main(args + ["--values", '{"env_prefix": "X_"}'])
+            tool.main(args)
+        self.assertEqual(seen, [{"env_prefix": "X_"}, {}])
+        for bad in ("[1]", "{"):
+            with self.subTest(bad=bad), contextlib.redirect_stderr(
+                io.StringIO()
+            ), self.assertRaises(SystemExit):
+                tool.main(args + ["--values", bad])
+
+    def test_a_layer_rule_of_another_repository(self):
+        # An invented repository whose core/ must not reach into app/.
+        res = run_on(
+            "backedges",
+            {},
+            {
+                f"{K}/core/views.py": "from app.views import page\nimport os\n",
+                f"{K}/app/x.py": "from app import y\n",
+            },
+            values={"layers": [{"from": "core", "to": "app", "packages": ["app"]}]},
+        )
+        self.assertEqual(
+            [(x["at"], x["what"].split(" (")[0]) for x in res["items"]],
+            [("core/views.py:1", "reaches app")],
+        )
+
+    def test_a_quoted_path_is_an_edge_into_the_folders_the_rule_names(self):
+        rule = {"from": "core", "to": "app", "packages": ["app"]}
+        line = 'ROOT = "app/views/"'
+        self.assertTrue(pc.layer(rule).paths.search(line))
+        self.assertTrue(pc.layer({**rule, "paths": ["views"]}).paths.search(line))
+        self.assertFalse(pc.layer({**rule, "paths": ["models"]}).paths.search(line))
+
+    def test_the_repository_s_own_references_by_its_name(self):
+        d = diff_of({f"{K}/notes.md": "see r#123, other#45 and r#9"})
+        self.assertEqual(
+            [x["what"].split("`")[1] for x in pc.prnumbers(d, K, "o/r")], ["r#123"]
+        )
+        self.assertEqual(pc.prnumbers(d, K), [])
+
+    def test_a_folder_whose_name_ends_in_doc_holds_documents(self):
+        for path in (
+            "a/docs/x.py",
+            "a/dsl_docs/x.py",
+            "a/doc/x.py",
+            "t/tuning_docs/x.yaml",
+        ):
+            self.assertTrue(pr_lines.is_doc(path), path)
+        for path in ("a/dockers/x.py", "a/docstrings/x.py", "a/x.py"):
+            self.assertFalse(pr_lines.is_doc(path), path)
+
+
+class TestWhatACheckReads(unittest.TestCase):
+    """A check that reads more than the PR's tree and diff names it (NEEDS): the review passes it what it names, and a
+    line check reads the PR's title and description (meta) and its threads (threads) from its run's context.
+    """
+
+    META = "# PR #12: fix(x): a title\n- Author: @x\n\n## Description\nThe change, as told.\n"
+
+    def family(self, fn, needs):
+        """A family of one line check, FN of the run's context, that reads NEEDS, registered until the test ends."""
+        fam = types.SimpleNamespace(
+            CHECKS={"probe": ("PROBE", "probe", "A probe of the context", False)},
+            KEYS={},
+            VALUES_ONLY=(),
+            LINE_CHECKS={"probe": (fn, "item", "items", "nothing")},
+            NEEDS={"probe": needs},
+        )
+        for table in (pc.CHECKS, pc.KEYS, pc.LINE_CHECKS, pc.NEEDS):
+            patch = mock.patch.dict(table)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(pc, "VALUES_ONLY", pc.VALUES_ONLY)
+        patch.start()
+        self.addCleanup(patch.stop)
+        pc.register(fam)
+
+    def run_probe(self, **given) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            sha = pr_repo(d, {}, {f"{K}/a.py": "x = 1\n"})
+            for name in ("meta", "threads_json"):
+                if name in given:
+                    path = pathlib.Path(d) / f"{name}.txt"
+                    path.write_text(given[name])
+                    given[name] = str(path)
+            return pc.run(
+                "probe",
+                types.SimpleNamespace(
+                    repo=d, head=sha, base="develop", rocke_path=K, values={}, **given
+                ),
+            )
+
+    def test_the_review_passes_what_a_family_s_check_names(self):
+        self.family(lambda c: [], ("meta", "slug", "pr"))
+        self.assertEqual(
+            review.peer_args({"repo": "o/r"}, "probe"),
+            ' --meta $WK/pr$N/pr/meta.md --slug o/r --pr $N --items-json "$OUT/peer_probe.json"',
+        )
+        self.family(lambda c: [], ())
+        self.assertEqual(
+            review.peer_args({"repo": "o/r"}, "probe"),
+            ' --items-json "$OUT/peer_probe.json"',
+        )
+
+    def test_a_line_check_reads_the_title_and_the_description(self):
+        self.family(
+            lambda c: [{"at": "PR", "what": " | ".join(x.strip() for x in c.meta())}],
+            ("meta",),
+        )
+        res = self.run_probe(meta=self.META)
+        self.assertEqual(
+            res["items"],
+            [{"at": "PR", "what": "fix(x): a title | The change, as told."}],
+        )
+        res = self.run_probe(meta="# PR #12: a title with no description\n")
+        self.assertEqual(
+            res["items"], [{"at": "PR", "what": "a title with no description | "}]
+        )
+        self.assertEqual(
+            pc.verdict(self.run_probe()),
+            ("skip", "NOT RUN: no PR metadata given (--meta)"),
+        )
+        self.assertEqual(pc.verdict(self.run_probe(meta="notes\n"))[0], "skip")
+
+    def test_a_line_check_reads_the_threads(self):
+        self.family(
+            lambda c: [
+                {"at": t["path"], "what": "a thread"} for t in c.threads()["threads"]
+            ],
+            ("slug", "pr"),
+        )
+        res = self.run_probe(threads_json=json.dumps({"threads": [{"path": "a.py"}]}))
+        self.assertEqual(res["items"], [{"at": "a.py", "what": "a thread"}])
+        self.assertEqual(
+            pc.verdict(self.run_probe()),
+            ("skip", "NOT RUN: no thread data (--slug and --pr, or --threads-json)"),
+        )
 
 
 class TestWiring(unittest.TestCase):
@@ -1074,7 +1844,21 @@ class TestWiring(unittest.TestCase):
         self.assertNotIn("peer_checks.py", gate)
 
     def test_flags_and_leads(self):
-        for key in ("peerleads", "paritypair", "unpack"):
+        for key in (
+            "peerleads",
+            "paritypair",
+            "unpack",
+            "lintleads",
+            "fallbacks",
+            "removedguards",
+            "undonefixes",
+            "evidenceleads",
+            "resultcounts",
+            "perfverdicts",
+            "perfrecords",
+            "ciskips",
+            "citimes",
+        ):
             self.assertIn(key, review.LEAD_SECTIONS)
         for key in (
             "threads",
@@ -1095,6 +1879,17 @@ class TestWiring(unittest.TestCase):
             "nanblind",
             "optimports",
             "mdheadings",
+            "rules",
+            "localpaths",
+            "pylint",
+            "cpplint",
+            "subprocs",
+            "refusaltests",
+            "hiddenskips",
+            "ciworkflow",
+            "toolbaselines",
+            "evidence",
+            "prsize",
         ):
             self.assertNotIn(key, review.LEAD_SECTIONS)
 

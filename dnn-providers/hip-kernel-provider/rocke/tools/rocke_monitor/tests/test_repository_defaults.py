@@ -48,6 +48,31 @@ HOME_KEYS = {
     "incident_issue.umbrella_test_names",
     "gpu.skip_pattern",
     "gpu.base_env",
+    "tree_checks.pending_registries",
+    "tree_checks.pending_whole_file",
+    "tree_checks.scheduled_labels",
+    "tree_checks.project_roots",
+    "tree_checks.golden_files",
+    "tree_checks.numeric_tests",
+    "tree_checks.golden_family",
+    "tree_checks.sibling_groups",
+    "peer_checks.env_prefix",
+    "peer_checks.env_doc",
+    "peer_checks.listed_test_folders",
+    "peer_checks.library_code",
+    "peer_checks.layers",
+    "peer_checks.abi",
+    "peer_checks.optional_modules",
+    "peer_checks.paired_changes",
+    "peer_checks.project_rules",
+    "peer_checks.enumerated_values",
+    "peer_checks.strict_gates",
+    "peer_checks.ci_reuse",
+    "peer_checks.evidence_rules",
+    "peer_checks.evidence_lead_rules",
+    "peer_checks.split_owners",
+    "peer_checks.ci_tests",
+    "peer_checks.entry_times",
 }
 
 
@@ -201,11 +226,11 @@ class TestThePackagesOwn(unittest.TestCase):
         self.assertEqual(set(RD.keys()), HOME_KEYS)
 
     def test_config_defaults_holds_the_generic_values_of_their_keys(self):
-        """Blank, but the GPU tests' skip pattern, whose generic value names a GPU or a device."""
+        """Blank (0 for a number), but the GPU tests' skip pattern, whose generic value names a GPU or a device."""
         generic = config.load_defaults()
         for name in sorted(HOME_KEYS - {"gpu.skip_pattern"}):
             with self.subTest(key=name):
-                self.assertIn(registry.get(generic, name), ("", [], {}))
+                self.assertIn(registry.get(generic, name), ("", [], {}, 0))
         pattern = registry.get(generic, "gpu.skip_pattern")
         self.assertRegex("needs a GPU", pattern)
         self.assertNotRegex("needs gfx942", pattern)

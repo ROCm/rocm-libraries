@@ -6,6 +6,7 @@ known-infrastructure label, re-runs marked (agent_script_overlap.md, fix 1)."""
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 TOOLS = pathlib.Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
@@ -184,6 +185,19 @@ class TestCiHead(unittest.TestCase):
         self.assertIn(
             "ci_attempts.py", sec
         )  # earlier attempts' failures behind a re-run stay listed
+
+
+class TestReader(unittest.TestCase):
+    def test_a_job_s_log_is_read_through_ci_runs(self):
+        reader = ci_head.Reader(CFG)
+        with mock.patch.object(
+            ci_head.ci_runs, "job_text", return_value="the log"
+        ) as text, mock.patch.object(
+            ci_head.gh, "raw", side_effect=gh.GhError("read another way")
+        ):
+            self.assertEqual(reader.log(run("unit", "failure", 5)), "the log")
+        text.assert_called_once_with(CFG, 5)
+        self.assertEqual(reader.failed, 0)
 
 
 if __name__ == "__main__":

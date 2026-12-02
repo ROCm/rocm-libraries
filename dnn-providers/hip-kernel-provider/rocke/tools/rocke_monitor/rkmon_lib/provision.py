@@ -87,8 +87,8 @@ adopt's: only `rkmon adopt`, which copies an earlier monitor's config.json, sets
   state cannot be read. It only reads.
 - `words(rec) -> str`: the record REC in a line.
 - `codeowner_teams(cfg) -> dict`: the repository's code-owner areas under the configuration's folder and their teams,
-  from the clone's CODEOWNERS on develop: {area: [team, ...]}, the teams of the code-owner organization only; {}
-  without a clone or a folder.
+  from the clone's CODEOWNERS on develop (gitops.codeowners: where GitHub reads it): {area: [team, ...]}, the teams of
+  the code-owner organization only; {} without a clone or a folder.
 - `run(cfg, home, out=print) -> bool`: the steps on the configuration CFG for the home HOME, each row through OUT as it
   is done, then the record; whether the record is written (no step failed).
 - `main(check=False, out=print) -> int`: `rk provision [--check]`, for the monitor's home (config.home()), the record
@@ -261,16 +261,12 @@ def codeowner_teams(cfg: dict) -> dict:
     repo = paths.resolve(cfg)["repo"]
     if not k or not repo:
         return {}
-    p = subprocess.run(
-        ["git", "-C", repo, "show", "refs/remotes/origin/develop:.github/CODEOWNERS"],
-        capture_output=True,
-        text=True,
-    )
-    if p.returncode:
+    text = gitops.codeowners(repo, "refs/remotes/origin/develop")
+    if text is None:
         return {}
     org = (cfg.get("codeowner_org") or (cfg.get("repo") or "").split("/")[0]).lower()
     out = {}
-    for line in p.stdout.splitlines():
+    for line in text.splitlines():
         parts = line.split("#", 1)[0].split()
         if len(parts) < 2 or not parts[0].strip("/").startswith(k):
             continue

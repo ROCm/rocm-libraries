@@ -3,7 +3,8 @@
 """Configuration, on-disk state, journal and the outward-action ledger.
 
 State is one JSON document written whole (state_store.write_file) under an exclusive lock, so an interrupted
-tick never leaves a half-written state, and two ticks never run at once.
+tick never leaves a half-written state, and two ticks never run at once. Each save stamps the state with its time
+(SAVED_AT, `next_stamp`), later than the last save's.
 """
 
 from __future__ import annotations
@@ -19,6 +20,11 @@ from . import config, registry, state_store
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent  # the toolkit's code (read-only)
 SCHEMA = 1
+# st[SAVED_AT]: when Store.save wrote the state, UTC to the millisecond. The admin dashboard draws its page from a state
+# and carries its stamp; a decision saved from the page answers with the stamp of the state that holds it (webdash,
+# webserve).
+SAVED_AT = "saved_at"
+STAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"  # SAVED_AT's, as strptime reads it: 2026-11-03T17:20:00.123Z
 
 
 def now() -> str:
@@ -27,6 +33,23 @@ def now() -> str:
 
 def parse_ts(s: str) -> dt.datetime:
     return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+
+
+def next_stamp(last: str | None) -> str:
+    """The SAVED_AT of a save that follows one stamped LAST: the current time, to the millisecond, or one millisecond
+    after LAST when the clock has not passed it (two saves in one millisecond, or a clock set back), so every save's
+    stamp is later than the last one's. A LAST that is missing or does not read is no bound.
+    """
+    t = dt.datetime.now(dt.timezone.utc)
+    t = t.replace(microsecond=t.microsecond // 1000 * 1000)
+    try:
+        bound = dt.datetime.strptime(last, STAMP_FORMAT).replace(
+            tzinfo=dt.timezone.utc
+        ) + dt.timedelta(milliseconds=1)
+    except (TypeError, ValueError):
+        bound = t
+    t = max(t, bound)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
 
 def minutes_since(s: str, ref: str | None = None) -> float:
@@ -297,7 +320,8 @@ class Store:
     def save(self, st: dict) -> None:
         """The state ST as state.json, written whole and durable (state_store.write_file: at the mode of the files the
         monitor and the writer share), so a crash or a power loss leaves the old state or the new one, never an empty
-        file."""
+        file. ST[SAVED_AT] becomes this save's time (`next_stamp`), in ST too."""
+        st[SAVED_AT] = next_stamp(st.get(SAVED_AT))
         state_store.write_file(self.state_path, st)
 
     def journal(self, kind: str, text: str) -> None:

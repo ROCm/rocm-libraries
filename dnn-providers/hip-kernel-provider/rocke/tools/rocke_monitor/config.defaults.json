@@ -1,5 +1,15 @@
 {
   "test_sparse": [],
+  "tree_checks": {
+    "pending_registries": [],
+    "pending_whole_file": "",
+    "scheduled_labels": [],
+    "project_roots": [],
+    "golden_files": [],
+    "numeric_tests": [],
+    "golden_family": "",
+    "sibling_groups": []
+  },
   "worker": {
     "context": 262144,
     "temperature": 0.3,
@@ -230,6 +240,25 @@
     "TOP",
     "RC"
   ],
+  "peer_checks": {
+    "env_prefix": "",
+    "env_doc": "",
+    "listed_test_folders": [],
+    "library_code": [],
+    "layers": [],
+    "abi": {},
+    "optional_modules": [],
+    "paired_changes": [],
+    "project_rules": [],
+    "enumerated_values": "",
+    "strict_gates": [],
+    "ci_reuse": [],
+    "evidence_rules": [],
+    "evidence_lead_rules": [],
+    "split_owners": 0,
+    "ci_tests": {},
+    "entry_times": {}
+  },
   "incident_issue": {
     "time_limit_labels": [],
     "title_pattern": "",

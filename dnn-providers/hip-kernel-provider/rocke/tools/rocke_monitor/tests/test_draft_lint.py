@@ -75,7 +75,7 @@ GOOD = f"""{LINE1}
 | Prior item | Status |
 |---|---|
 | Copilot (11-02) ×1: None dereference | 🟢 FIXED `bbbb2222`<br>• guard added (read) |
-| dev-b (11-04) ×1: empty-case test | 🟠 OPEN<br>• no test yet (read) |
+| dev-b (11-04) ×1: empty-case test | 🟠 OPEN<br>• no reply or commit since (read) |
 | Bots / CI | 🟡 running<br>• 2 ✓ · 1 running · 0 ✗ |
 | Our checks | 🟢 Pass<br>• merge: clean (ran)<br>• own test run: 4 ✓ / 1 skip (ran) |
 
@@ -187,7 +187,7 @@ class TestDraftLint(unittest.TestCase):
             ("L-004", '"CI clean" while checks.txt has 0 failed and 1 not completed'),
             ("L-006", 'prior row "Ours (11-03) N1: a leak": our own items'),
             ("L-010", "FIXED at `deadbeef`, which is not in commits.md"),
-            ("L-017", "×3, but threads.md has 1 thread(s) by Copilot"),
+            ("L-017", "×3, but pr/ has 1 item(s) by Copilot"),
             (
                 "L-019",
                 'prior row "dev-b (11-04) ×1: empty-case test": DEFERRED with no reply and no later commit',
@@ -206,6 +206,51 @@ class TestDraftLint(unittest.TestCase):
             )
         # No flag for the clean merge itself: merge_conflicts was never called, which L-003 names once.
         self.assertFalse(any(a == "L-005" for a, _ in flags), text)
+
+    def test_an_item_of_another_reviewer_with_no_prior_row_is_flagged(self):
+        """item_rows.lint: the open thread of dev-b has no row once its row is gone."""
+        row = "| dev-b (11-04) ×1: empty-case test | 🟠 OPEN<br>• no reply or commit since (read) |\n"
+        ws = make(self.d, GOOD.replace(row, ""), LOG_GOOD)
+        self.assertEqual(
+            draft_lint.lint(ws),
+            [
+                (
+                    "L-017",
+                    "dev-b (11-04): 1 of 1 item(s) that need a row have none: thread `rk/b.py:20` (open)",
+                )
+            ],
+        )
+
+    def test_a_claim_with_no_run_is_a_flag_and_a_closing_with_none_a_lead(self):
+        """rkmon_lib/claims.py: a claim of an absence with no run in its row is a flag (L-003); a FIXED status with no
+        run is a lead (L-111), shown after the flags and never counted."""
+        finding = (
+            "| # | Sev | file:line | Finding |\n|---|---|---|---|\n"
+            "| N1 | 🟡 | `rk/b.py:20` | **The empty case has no test** |\n"
+        )
+        ws = make(
+            self.d,
+            GOOD.replace("Net-new: none.\n", f"Net-new: none.\n\n{finding}"),
+            LOG_GOOD,
+        )
+        self.assertEqual(
+            draft_lint.lint(ws),
+            [
+                (
+                    "L-003",
+                    'N1 "The empty case has no test": an absence ("no test") with no run in the row',
+                )
+            ],
+        )
+        lines, code, k = draft_lint.run(7, ws)
+        self.assertEqual((code, k), (1, 1))
+        report = (ws / "checks" / "lint.md").read_text(encoding="utf-8")
+        self.assertIn("1 flag(s): L-003 ×1", report)
+        self.assertIn(
+            "1 lead(s): often fine as written, so not flags; check each\n\n"
+            '- L-111: prior row "Copilot (11-02) ×1: None dereference": FIXED with no run',
+            report,
+        )
 
     def test_the_draft_is_never_edited_and_the_report_lands_in_checks(self):
         ws = make(self.d, BAD, LOG_BAD)

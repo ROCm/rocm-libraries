@@ -98,6 +98,48 @@ def git(
     return p.stdout
 
 
+def grep_lines(
+    repo: str,
+    rev: str | None,
+    needles,
+    under: list[str],
+    words: bool = False,
+    timeout: int = 300,
+    lazy: bool = True,
+) -> dict[str, dict[int, str]]:
+    """path -> {1-based line number: the line's text} of each line that holds one of NEEDLES (fixed text; WORDS: as
+    whole words), for each text file under UNDER (folders or git pathspecs; the whole tree when empty) at REV, or in
+    REPO's working tree when REV is None, that has such a line: one `git grep`, binary files left out. LAZY: a blob
+    the clone lacks is fetched on demand (`git`)."""
+    needles = sorted({n for n in needles if n})
+    if not needles:
+        return {}
+    args = ["-c", "core.quotepath=false", "grep", "-I", "-n", "-F", "--no-color"]
+    args += ["-w"] if words else []
+    for n in needles:
+        args += ["-e", n]
+    out = git(
+        repo,
+        *args,
+        *([rev] if rev else []),
+        "--",
+        *(under or ["."]),
+        check=False,
+        timeout=timeout,
+        lazy=lazy,
+    )
+    found: dict[str, dict[int, str]] = {}
+    for line in out.splitlines():
+        if rev:
+            if not line.startswith(rev + ":"):
+                continue
+            line = line[len(rev) + 1 :]
+        path, at, text = (line.split(":", 2) + ["", ""])[:3]
+        if at.isdigit():
+            found.setdefault(path, {})[int(at)] = text
+    return found
+
+
 def fetch_develop(repo: str) -> str:
     git(
         repo,
@@ -283,6 +325,16 @@ def cat_blobs(repo: str, specs: list[str], timeout: int = 300) -> dict[str, str 
         )
         i += size + 1  # the content, then a newline
     return out
+
+
+# Where GitHub reads a repository's CODEOWNERS file, in its order.
+CODEOWNERS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+
+
+def codeowners(repo: str, rev: str) -> str | None:
+    """The CODEOWNERS file at REV, from the first place GitHub reads it; None when there is none."""
+    got = cat_blobs(repo, [f"{rev}:{name}" for name in CODEOWNERS])
+    return next((got[f"{rev}:{n}"] for n in CODEOWNERS if got.get(f"{rev}:{n}")), None)
 
 
 def is_ancestor(repo: str, a: str, b: str, lazy: bool = True) -> bool:

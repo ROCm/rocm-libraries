@@ -1811,5 +1811,24 @@ class TestWorkerServer(Base):
         self.assertTrue(callable(provision._probes_again))
 
 
+class TestCodeownerTeams(unittest.TestCase):
+    def test_the_codeowners_file_is_read_where_github_reads_it(self):
+        """A CODEOWNERS file at the repository's root, with none in .github, names the areas' teams too."""
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            fakerepo.git(repo, "init", "-q")
+            (repo / "CODEOWNERS").write_text(
+                "/a/b/rocke/ @acme/team-root\n/a/b/rocke/tools/ @acme/team-tools @dev-a\n"
+            )
+            fakerepo.git(repo, "add", "-A")
+            fakerepo.git(repo, "commit", "-q", "-m", "owners")
+            fakerepo.git(repo, "update-ref", "refs/remotes/origin/develop", "HEAD")
+            with mock.patch.object(
+                provision.paths, "repository_folder", return_value="a/b/rocke"
+            ), mock.patch.object(provision.paths, "resolve", return_value={"repo": d}):
+                got = provision.codeowner_teams({"repo": "acme/r"})
+        self.assertEqual(got, {"root": ["team-root"], "tools": ["team-tools"]})
+
+
 if __name__ == "__main__":
     unittest.main()

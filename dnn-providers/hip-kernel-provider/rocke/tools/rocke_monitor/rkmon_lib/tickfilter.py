@@ -356,6 +356,13 @@ KINDS = (
         "a merge-only head recorded as covered: its only flag was CI failures that are known infrastructure",
     ),
     (
+        r"CI_AFTER_POST #",
+        ROUTINE,
+        "ci_watch.after_post",
+        "the CI that finished after our review fails where the base does not, or does not cover the PR under a green "
+        "review: the review is queued again",
+    ),
+    (
         r"DRAFT_(START|WAIT) ",
         ROUTINE,
         "draft_stage.pool_advance",

@@ -73,10 +73,9 @@ def hot_paths(cfg: dict, key: str) -> list[str]:
     p = (cfg.get("hot_spots") or {}).get(key)
     if not p:
         return []
-    return [
-        x.replace("<ROCKE_PATH>", paths.repository_folder(cfg))
-        for x in (p if isinstance(p, list) else [p])
-    ]
+    return paths.with_folder(
+        p if isinstance(p, list) else [p], paths.repository_folder(cfg)
+    )
 
 
 def path_hits(paths: list[str], f: str) -> bool:

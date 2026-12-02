@@ -25,7 +25,17 @@ import pathlib
 import re
 import time
 
-from . import ci_runs, gitops, overlaps, paths, prep, premises, review, slots
+from . import (
+    ci_runs,
+    gitops,
+    overlaps,
+    paths,
+    peer_checks,
+    prep,
+    premises,
+    review,
+    slots,
+)
 from . import spec as spec_mod
 from . import config
 
@@ -104,7 +114,8 @@ def fact_sections(text: str, me: str) -> list[str]:
 
 
 def delta_lines(cfg: dict, rec: dict | None, c: dict | None) -> list[str]:
-    """Our reviewed head to the head: the kind, the PR's own changed files, its own non-merge commits and the merges."""
+    """Our reviewed head to the head: the kind, the PR's own changed files, its files the base the push brings changes,
+    its own non-merge commits and the merges."""
     if not c or "old" not in c:
         return [f"delta: {(c or {}).get('kind', 'unknown')}"]
     out = [
@@ -112,6 +123,12 @@ def delta_lines(cfg: dict, rec: dict | None, c: dict | None) -> list[str]:
         "changed"
     ]
     out += [f"   {f}" for f in (c.get("changed_files") or [])[:15]]
+    if c.get("base_changed"):
+        out.append(
+            f"the base the push brings changes {c.get('n_base_changed') or len(c['base_changed'])} more of the "
+            "PR's files outside its own lines (its code meets new base code there):"
+        )
+        out += [f"   {f}" for f in c["base_changed"][:15]]
     try:
         merges = gitops.git(
             cfg["paths"]["repo"],
@@ -152,7 +169,9 @@ def shared_build(cfg: dict, n: int) -> str:
 
 
 def checks_lines(cfg: dict, n: int) -> list[str]:
-    """The checks' head, then their failing and unrun check flags and their leads, by section key."""
+    """The checks' head, then their failing and unrun check flags and every section with leads, by section key: a lead
+    section that fails, and any section whose status line counts lead items (peer_checks.LEAD_COUNT).
+    """
     out_dir = pathlib.Path(cfg["paths"]["workers"]) / f"pr{n}" / "checks"
     status, _, head = review.read_checks_status(str(out_dir))
     if not status:
@@ -170,7 +189,10 @@ def checks_lines(cfg: dict, n: int) -> list[str]:
         and not review.NOTHING_TO_CHECK.search(d)
     ]
     leads = [
-        k for k, (v, _d) in status.items() if v == "fail" and k in review.LEAD_SECTIONS
+        k
+        for k, (v, d) in status.items()
+        if (v == "fail" and k in review.LEAD_SECTIONS)
+        or (v in ("pass", "fail") and peer_checks.LEAD_COUNT.search(d))
     ]
     return [
         f"checks at {(head or '?')[:10]}: flags: {', '.join(fails) or 'none'}; not run: {', '.join(skips) or 'none'}; "

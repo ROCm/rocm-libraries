@@ -26,6 +26,8 @@ from rkmon_lib import (  # noqa: E402
     config,
     features,
     gh,
+    item_rows,
+    known_infra,
     outward,
     post,
     premises,
@@ -161,6 +163,8 @@ class TestPostPremises(unittest.TestCase):
                 "lessons": str(d),
             },
             "orchestrator": {"model": "claude-opus-5-5"},
+            # the watched folder's test jobs (the CI premise): the test shards, not the Windows stage
+            "develop_rocke_job_pattern": "test",
         }
         # the logins' places, as the load derives them (config.normalize): rk post names the write login's
         self.cfg["gh"] = config.normalize(self.cfg)["gh"]
@@ -240,6 +244,12 @@ class TestPostPremises(unittest.TestCase):
             "fail": None,
         }
         self.comments_posted = []
+        # the feedback, our last review's rows and its time the items premise reads: none
+        self.items = (
+            {"owners": {"dev"}, "me": "me", "threads": [], "posts": []},
+            "",
+            None,
+        )
         for target, name, value in (
             (rkmon, "load_config", lambda: self.cfg),
             (rkmon, "Store", lambda: self.store),
@@ -247,6 +257,7 @@ class TestPostPremises(unittest.TestCase):
             (gh, "graphql", self.graphql),
             (subprocess, "run", self.subprocess_run),
             (premises, "now", lambda: "2026-11-05T16:00:00Z"),
+            (item_rows, "read", lambda cfg, st, store, n: self.items),
         ):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -375,6 +386,7 @@ class TestPostPremises(unittest.TestCase):
             "   RUNOK sanity",
             "threads total, resolved: 3 2",
             "new reviews 0; review comments 0; human comments 0",
+            "ci scope: the checks wrote no CI scope facts for this head: coverage not checked",
         ]
 
     # --- the post ------------------------------------------------------------------------------------------------
@@ -599,6 +611,53 @@ class TestPostPremises(unittest.TestCase):
             self.post("--dry-run", RUNOK=None, RUNANY=True)[0], 0
         )  # CI still running broadly
 
+    def test_a_test_job_failing_at_the_head_holds_the_header_at_red(self):
+        # A test shard fails at the head, as the verifier listed it; known_infra finds no known infrastructure in it,
+        # and the base does not fail it the same: a header above red does not post.
+        self.world["runs"].append(run("test (shard 2/2)", "completed", "failure", T1))
+        failok = ["Windows stage", "test (shard 2/2)"]
+        with mock.patch.object(
+            known_infra, "explain", return_value={"test (shard 2/2)": ""}
+        ) as explain:
+            lines = self.stopped(
+                "premise: 1 watched CI job fails at the head (above), not the same on develop and no known "
+                "infrastructure: a header above 🔴 needs it passing (a re-run), or a notes line `ci: <job> WHY` for "
+                "each that keeps the light with its reason (the tick reads it again after the post), else the header "
+                "is 🔴: stop",
+                FAILOK=failok,
+            )
+            # the verifier's reason keeps the light: it posts, and says so
+            notes = pathlib.Path(self.spec["NOTES"])
+            notes.write_text(
+                notes.read_text(encoding="utf-8")
+                + "ci: test (shard 2/2): a flaky allocator test, unrelated to the change\n",
+                encoding="utf-8",
+            )
+            code, kept = self.post("--dry-run", FAILOK=failok)
+            self.assertEqual(code, 0, kept)
+            self.assertIn(
+                "ci jobs: the light stays above 🔴 over test (shard 2/2): a flaky allocator test, unrelated to the "
+                "change",
+                kept,
+            )
+            notes.write_text("premises: head x\n", encoding="utf-8")
+        self.assertEqual(lines[-2], "   test (shard 2/2)")
+        self.assertEqual(
+            explain.call_args.args[2:], (7, self.head, ["test (shard 2/2)"])
+        )
+        self.assertEqual(explain.call_args.kwargs["base"][0], self.dev)
+        # known infrastructure (or the same failure on develop): it posts
+        with mock.patch.object(
+            known_infra,
+            "explain",
+            return_value={"test (shard 2/2)": "known infrastructure: runner lost"},
+        ):
+            code, lines = self.post("--dry-run", FAILOK=failok)
+        self.assertEqual(code, 0, lines)
+        self.assertIn(
+            "watched CI jobs failing at the head: 1, 1 known infrastructure", lines
+        )
+
     def test_threads_reviews_comments_and_the_tag(self):
         self.world["resolved"] = [True, True, True]
         self.stopped(
@@ -702,6 +761,43 @@ class TestPostPremises(unittest.TestCase):
             f"already posted at this head {self.head[:10]}: a re-review posts with --again and a new ROUND: "
             "stop"
         )
+
+    def test_each_item_of_another_reviewer_takes_a_row(self):
+        """The items premise (item_rows.py) on the filled post: an open thread of another reviewer with no row of its
+        own stops the post; a row for it lets the post through."""
+        thread = {
+            "who": "alice",
+            "bot": False,
+            "at": "2026-11-05T09:00:00Z",
+            "resolved": False,
+            "where": "rk/a.py:3",
+            "text": "A race.",
+        }
+        self.items = (
+            {"owners": {"dev"}, "me": "me", "threads": [thread], "posts": []},
+            "",
+            None,
+        )
+        line = "== items (rkmon_lib/item_rows.py): 1 item(s) of others need a row, the open ones (no review of ours)"
+        lines = self.stopped(
+            "premise: 1 of the above have no row with a status: give each item a row of its own, or a gist of its "
+            'own in a grouped row ("<login> (<MM-DD>) ×N: a; b; c"), and carry each row and finding our last '
+            "review left open: stop"
+        )
+        self.assertEqual(
+            lines[-3:-1],
+            [
+                line,
+                "   alice (11-05): 1 of 1 item(s) that need a row have none: thread `rk/a.py:3` (open)",
+            ],
+        )
+        row = "| alice (11-05): a race in `a.py` | 🟠 OPEN<br>• not fixed yet |\n"
+        self.src.write_text(
+            POST.replace("| Bots / CI |", row + "| Bots / CI |"), encoding="utf-8"
+        )
+        code, lines = self.post("--dry-run")
+        self.assertEqual(code, 0, lines)
+        self.assertIn(line, lines)
 
     def test_a_review_staged_before_a_change_of_its_pass_keeps_its_line_1(self):
         """The first pass changed after the review was staged (the local worker's model here): line 1 is the one

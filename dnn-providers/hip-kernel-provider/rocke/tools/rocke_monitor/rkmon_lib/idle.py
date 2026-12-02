@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import deploy_tree, registry
-from .store import minutes_since, now, parse_ts
+from .store import SAVED_AT, minutes_since, now, parse_ts
 
 KEY = "idle"  # st[KEY]: the last full tick's fingerprint, deadlines, time and reasons
 STATS = "tick_stats"  # st[STATS]: every tick of the last day, [time, "idle" | "full", seconds]
@@ -56,6 +56,7 @@ STAMP_KEYS = (
     "last_tick",
     KEY,
     STATS,
+    SAVED_AT,
 )  # what an idle tick writes; the state part leaves them out
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # The tick and loop settings (config keys), each with its default in the registry (rkmon_lib/registry.py)

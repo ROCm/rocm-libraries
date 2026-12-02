@@ -253,6 +253,42 @@ class TestKnownInfra(unittest.TestCase):
             self.classify()
         )  # the job is not failing at the head any more
 
+    def test_explain_answers_each_job_against_the_base_it_is_given(self):
+        """explain: an answer for every job ("" for one that is not known); the base is a list of commits, newest
+        first, whose newest completed run of the job decides (one still running is passed over), named as given.
+        """
+        other = "Linux::release / Test hipkernelprovider (shard 2/2)"
+        cache = "##[error]The runner could not reach its cache."
+        self.runs["h" * 40] = [run(101), dict(run(102), name=other)]
+        self.logs[101], self.logs[102] = log(cache), log("FAILED test_x.py::test_a")
+        self.runs["b" * 40] = [dict(run(301), status="in_progress", completed="")]
+        self.runs["c" * 40], self.logs[302] = [run(302)], log(cache)
+
+        def explain(names, **kw):
+            return known_infra.explain(
+                CFG, self.st, 7, "h" * 40, names, today=TODAY, **kw
+            )
+
+        base = dict(base=["b" * 40, "c" * 40], base_name="the base feature")
+        self.assertEqual(
+            explain([JOB, other], **base),
+            {
+                JOB: f"the base feature {'c' * 10} fails the same: "
+                "`The runner could not reach its cache.`",
+                other: "",
+            },
+        )
+        self.runs["b" * 40] = [run(303, conclusion="success")]  # the newest passes
+        self.assertEqual(explain([JOB], **base), {JOB: ""})
+        self.assertEqual(explain([JOB]), {JOB: ""})  # develop's latest SHA runs no job
+        self.assertEqual(  # first_unknown: the jobs after the first one not known are left out
+            explain([other, JOB], first_unknown=True), {other: ""}
+        )
+        with mock.patch.object(
+            known_infra.ci_runs, "check_runs", side_effect=gh.GhError("HTTP 502")
+        ):
+            self.assertIsNone(explain([JOB]))
+
     def test_the_line_names_the_pr_each_job_and_why(self):
         self.assertEqual(
             known_infra.line(7, "h" * 40, {JOB: "signature `pwsh: command not found`"}),

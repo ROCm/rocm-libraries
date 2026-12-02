@@ -81,6 +81,7 @@ import time
 
 from . import abi, gitops, overlaps, paths, prcode, prtree, registry, slots, whole_file
 from .conflicts import short
+from .pr_lines import CMAKE_FILE, IDENT
 
 SECTION = "Clashes with other open PRs"
 RECORD = "clash.json"  # the checks' scan record, in the checks' folder
@@ -495,8 +496,6 @@ def py_logic(text: str) -> dict[str, tuple[str, int, str]]:
     return out
 
 
-IDENT = re.compile(r"[A-Za-z_]\w*")
-
 # C/C++ parameter lists, from a regex pass over the masked text (no compiler): a name followed by `(`. A declaration or
 # definition has a type before its name (a word, `*`, `&` or `>`) and, after its `)`, a body, a `;`, a qualifier or a
 # constructor's initialiser list; a call has neither. Arity: (required, most) parameters; defaults lower the first, a
@@ -670,7 +669,6 @@ PATCH_CALLS = {
     "hasattr",
     "delattr",
 }  # (obj, "name") calls: an attribute by name
-CMAKE_FILE = re.compile(r"(?:^|/)CMakeLists\.txt$|\.cmake$")
 CMAKE_WORDS = {
     "COMMAND",
     "WORKING_DIRECTORY",

@@ -74,15 +74,16 @@ before (`commands.md`, The drafter).
   …` with the items: brief the verifier on those items alone (On REVIEW_READY, step 2). Reviews, review comments and
   comments others (not bots) left since our last review make a micro round too, on a head that would be carried
   otherwise: a head with something to answer is never carried silently.
-  The `tests`, `installed` and `prnumbers` flags count the same way for the items they name: the failing test node
-  ids (`checks/tests/tests_pr_failed.txt` and `checks/tests/tests_develop_unrun.txt`; the installed tests'
-  `checks/installed/results.json`) and the pull-request references (`checks/peer_prnumbers.json`, matched by file and
-  text, so a reference on a moved line still matches). Such a flag is settled when every item it names was flagged at
+  The `tests` and `installed` flags and the flags of the peer checks of the PR's lines (`prnumbers`, `backedges`,
+  `pylint` and every other check of the lines that is not a lead) count the same way for the items they name: the
+  failing test node ids (`checks/tests/tests_pr_failed.txt` and `checks/tests/tests_develop_unrun.txt`; the installed
+  tests' `checks/installed/results.json`) and the line items (`checks/peer_<name>.json`, matched by file and text, so
+  an item on a moved line still matches). Such a flag is settled when every item it names was flagged at
   a head our review covers or appears in our last review's open rows (its findings table, 🔴, 🟠 and 🟡, and the
   status rows still OPEN), read from `pr/ours.md` when staged at that head, else from GitHub. A merge-only head whose
   only flags are settled is carried
   (`REVIEW_SKIP … its tests, installed and prnumbers flags repeat what our review saw …`). A new failing test or a new
-  reference makes no micro round: its flag stays a full one, and the head goes to verification as above.
+  line item makes no micro round: its flag stays a full one, and the head goes to verification as above.
   Checks that wrote no item list leave the flag a full one, as are the item flags beside any other flag (a probe that
   changed state, a CI failure that is not known infrastructure).
   A carried head keeps our verdict; only a post changes it. The clash scan, the mutation sweep, the CTest tier check,
@@ -229,9 +230,10 @@ before (`commands.md`, The drafter).
     facts, never a ledger. platform/AGENTS.md allows external GitHub links; this rule does not. Each one the PR adds
     is a 🟡 Needed-to-merge row, as is a dated narrative of a particular run (which the verifier finds by reading);
     the PR body may name related PRs;
-  - a measured timing or speedup in an added source comment or docstring, tests aside (`~18 s for …`, `3.5% faster`,
-    `N GB/s`, `well under a second`, `a few hundred microseconds`; platform/AGENTS.md: source comments stay
-    qualitative). A parameter (a timeout, a default, a gap, a bound) is not one;
+  - a measured timing or speedup in a source comment or docstring line the PR adds, or keeps within a few lines of one
+    it adds to the same comment, tests aside (`~18 s for …`, `3.5% faster`, `N GB/s`, `well under a second`, `a few
+    hundred microseconds`; platform/AGENTS.md: source comments stay qualitative). A parameter (a timeout, a default, a
+    gap, a bound) is not one;
   - a platform file newly reaching into `library/`: an import of a library package or module, a `sys.path` edit, a
     `../library/…` path (`os.path.join(…, "..", "library", …)` too) at a target the file did not reach at the
     merge base; CMake's install-layout lists (`tests/library/tests/…`) are not edges;
@@ -240,17 +242,82 @@ before (`commands.md`, The drafter).
     redefines;
   - a fixed C array written through a running index (`names[n++] = …`) at more sites than it has slots, more so than
     at the merge base (a moved file is compared with its old path), with no bound check of the index in its block;
-  - a NaN-blind failure test: `if err >= tol:` or `(err > tol).sum()` with no `isnan`/`isfinite`/`allclose` nearby;
+    and a loop the PR adds that indexes a fixed array up to a bound the spec sets (a request's field, or a name made
+    from one) with no comparison that bounds it;
+  - numeric tests a wrong output passes: a NaN-blind failure test (`if err >= tol:` or `(err > tol).sum()` with no
+    `isnan`/`isfinite`/`allclose` nearby), and an output a test fills with zeros on an added line, hands to a kernel
+    launch and reads back, so an element the kernel never writes matches a zero reference (fill it with NaN), unless
+    its name or a comment above it says the kernel adds into it;
   - a test module that imports an optional package (`ml_dtypes`, `scipy`, `triton`, …) at module level with no
     `pytest.importorskip` of it: collection fails in the CTest lanes that do not install it;
   - a numbered Markdown heading the PR adds whose number repeats at its level (fenced code aside);
+  - the repository's own rules on added code lines (`peer_checks.project_rules`; each item says what its rule bans
+    and what to use instead), one item per rule and file; a rule may hold only while a file it names is at the head
+    (the helper it sends to), and a rule on a list counts a file only when the list grows;
+  - an absolute path of one machine (a home folder, `/root`, `/scratch`, a drive's `Users`; in data files `/tmp` and
+    `/opt`, `/opt/rocm` aside) in an added line of a file that is not code;
+  - Python lines that go wrong quietly (`rkmon_lib/lint_checks.py` names each rule): `os.cpu_count()` sizing a pool,
+    one entry of an unsorted `glob`/`listdir`, `getattr(x, "is_…", True)`, a crash told by a negative return code
+    alone, a query of device 0 outside tests, a standard-library name newer than `requires-python`, a test fixture
+    that no `conftest.py`, plugin, parametrize or mark kept under a name defines (a test with any other decorator is
+    left alone), a test below the `__main__` block, two options with one default compared, a `bool` field without the
+    type check its siblings get, `max(1, x)` then divided by, a device address kept without its buffer;
+  - C/C++ lines that go wrong quietly: a local declared `const` that its function then `const_cast`s, a
+    `catch (...)` that swallows (no log, no rethrow), a query of device 0 outside tests;
+  - a process that arms `PR_SET_PDEATHSIG` with no `PR_SET_CHILD_SUBREAPER` (what it starts outlives it), and a child
+    started with an `env=` built from nothing (no `os.environ`: no `PATH`, no `SYSTEMROOT` on Windows);
+  - a test that accepts any error (`pytest.raises(Exception)` with no `match=`, `assertRaises(Exception)`, an
+    `except` that only passes), and a gtest `Declines*`/`Refuses*`/`Rejects*` case that checks neither the logged
+    cause nor a control, in a file whose header promises one;
+  - skips that hide checks, in the Python test code the PR adds or changes (helpers it calls followed a few hops): an
+    import-or-skip before a check that has a skip of its own (where the module does not import, that check never
+    runs), a test that can skip at the head and could not at the merge base (a skip in it, in a helper or fixture, or
+    a skip mark; one whose module or class skips as a whole, or that had a resource mark such as a GPU's, is spared; a
+    skip through a strict gate or inside a loop over what the environment offers does not count), a skip beside one
+    of the repository's strict gates (`peer_checks.strict_gates`), and a test loop that continues or skips past a
+    case whose own collection is empty, with no allowlist;
+  - CI changes that let a failure pass unseen: retries until a pass (`--repeat until-pass`, `--reruns`, a retry
+    action around a test command) in a file that reports no first-attempt failure, a build flag changed while CI
+    reuses the results of a pinned run whose pin the PR leaves as it is (`peer_checks.ci_reuse`), and a report, log
+    or lint step that runs only when every step before it succeeds, where the PR adds it or a step before it that can
+    fail;
+  - a removed exit or skip under a condition on the compiler's identity (its version, build, flavor or provenance,
+    or an identity against a recorded one) in a file that compares with committed output, and a removed test of
+    such a skip;
+  - a change of a kind the repository names without the evidence its rule asks of it (`peer_checks.evidence_rules`);
+    each item names the kind of change and every piece missing: a statement the description must make, or must not,
+    or a file the PR or its head must hold;
+  - a PR whose files have more owners than one review asks (`peer_checks.split_owners`; the head's CODEOWNERS, as
+    GitHub reads it): the first round asks for a split;
 
   and leads, which never flag: a request field forced to `bool(...)` in non-test library code (Rule 4: refuse, never
   normalize; read whether the field was validated first), torch device queries (`torch.cuda.*`, `torch.version.hip`)
   in non-test library code, and a CMake `file(GLOB …)` without CONFIGURE_DEPENDS (one evaluated at install time may
   mean it); a shared lowerer (`core/lower_*.py`, `cpp/core/lower_*/`) changed with no parity `*_emit.{py,c}` pair in the
   PR (peers ask for a pair on a few of these: whether the change needs one is the verifier's call); a tuple-unpack
-  target in an added line that its function never reads (minor);
+  target in an added line that its function never reads (minor); lines that often go wrong quietly and as often are
+  meant: a type told by identity or name (`type(x) is T`, `type(x).__name__ ==`; `isinstance` unless the exact type
+  is meant), a map keyed by `id()`, a byte count as plain `long` in a public header, and `%` of a value a subtraction
+  made (C++ truncates where Python floors); an enumerated value (`peer_checks.enumerated_values`:
+  data types, architectures) as the fallback of an else, a ternary, a get, a getattr, an `or` or a switch default (a
+  value no branch names becomes it silently), and a C++ `match*` function that compares tensor types only with each
+  other; a removed guard (an `if` whose body raises, returns or refuses) whose condition the head guards nowhere (an
+  `if` on it whose body does not exit is no guard), a
+  removed entry of a guard table (`*_ONLY_*`, `KNOWN_*`, `*ALLOW*`, `*SUPPORTED*`, …) whose other entries stay, and a
+  removed memory skip of a test (a refactor may have moved the guard: confirm where it went); a result a test the PR
+  adds or changes asserts on whose count fields (`invalid_count`, `n_*`, `num_*`) it never asserts (the NaN or
+  out-of-range outputs they count pass unseen); a measurement's verdict in words with no figure in a source comment
+  (`measured … faster`, `benchmarked … passes the speed bar`), on the lines the timing flag reads, and a deleted comment
+  that recorded a measured result beside code the PR changes (does the result hold for the changed code?); a change
+  that may lack the evidence the repository asks of its kind (`peer_checks.evidence_lead_rules`: evidence that takes
+  a reader's judgement, such as whether the description's correctness statement covers the run it reports); a fix
+  a resolved review thread's reply names whose code lines a later commit of the PR changed (the agreed fix may be
+  undone); and, from the reports of the head's CI test jobs (`peer_checks.ci_tests`), a test the PR adds or changes
+  that every CI test job running its file skips, a CTest entry the PR adds whose runs skip more tests than they run
+  (skips the repository's CI makes by design aside), and entry-time data the PR changes that CI disagrees with
+  (`peer_checks.entry_times`: an entry CI runs well over its recorded time, a recorded entry no CI job ran, an entry CI
+  ran with no recorded time). These two read NOT RUN while a CI test job at the head has not finished: once all have,
+  `rk peer-checks N --check ciskips` (or `citimes`) reads them;
 - `rule_scan` on the diff and the PR body, and an armed auto-merge's stored message vs the live one.
 
 ## On REVIEW_READY: verify, check, post
@@ -467,6 +534,16 @@ after the post).
      not changed the PR's own files since `DEVBASE` (the files from `files.txt` too); the conflict set; CI at the
      latest attempt of each check (failures exactly `FAILOK`, cancels at most `MAXCANCEL`, nothing running beyond
      `RUNOK`); threads; no review, review comment or human comment after `STOP`; the <JIRA_PROJECT> tag in the body;
+   - the fix-line and ABI premises, then items (every item another reviewer raised, and every row our last review
+     left open, has a row with a status in the prior-items table), claims (a claim of an absence, a dismissal, a
+     tool's verdict or a refusal or skip called a defect needs a run in its row; under a 🟢 header, a follow-up on a
+     line the PR changes is an N row unless a notes line `followup: F<k> WHY` keeps it) and CI: no 🟢 header or
+     Bots / CI row while CI at the head does not cover the PR, and no header above 🔴 while a watched CI job fails at
+     the head and the base branch does not fail the same, unless it is known infrastructure or a notes line keeps the
+     light for that job with its reason (`ci: gpu-tests 2 the runner lost its GPU, the re-run is queued`). The tick
+     reads such a job again after the post, and queues the review once if a later run fails for the PR
+     (`CI_AFTER_POST`). A review the premise held at 🔴 for failing jobs alone is queued again once they pass. When
+     the check runs cannot be read, run the same `rk post` again in a few minutes;
    - the post: no CRLF; its copy in `paths.posts` (`pr101_fu2.md`), not written yet; the ✓ count filled in; no PR
      number written `#101` outside line 3; no hygiene hit (links, internal names, GPU product names, `/home/` paths,
      "the user", "stale", the words matched whole; `@` before a letter: write decorators without it,

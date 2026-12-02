@@ -5,7 +5,8 @@ latest-attempt picture `rk post --premises` checks (premises.py).
 
 The latest attempt of a check run is the one of its name that started last; a re-run that has not started yet does not
 replace a started attempt. The post scripts counted that way, and the verifier writes the spec's FAILOK and RUNOK from
-`rk ci-fails`, so both read one picture (lessons L-224). GETs only.
+`rk ci-fails`, so both read one picture (lessons L-224). `job_text` reads a CI job's whole log for its readers. GETs
+only.
 """
 
 from __future__ import annotations
@@ -138,6 +139,11 @@ def log_errors(text: str, files: list[str] | None = None) -> list[str]:
     return head + out
 
 
+def job_text(cfg: dict, job: int) -> str:
+    """A CI job's whole log, as GitHub gives it; gh.GhError when it is not read."""
+    return gh.raw(f"repos/{cfg['repo']}/actions/jobs/{job}/logs")
+
+
 def job_log(
     cfg: dict, job: int, errors: bool = False, files=None
 ) -> tuple[list[str], bool]:
@@ -147,7 +153,7 @@ def job_log(
     sources in `files` the log never compiled).
     """
     try:
-        text = gh.raw(f"repos/{cfg['repo']}/actions/jobs/{job}/logs")
+        text = job_text(cfg, job)
     except gh.GhError as exc:
         return [f"(log not read: {exc})"], False
     kept = job_log_path(job)

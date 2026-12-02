@@ -18,13 +18,15 @@ covers. It does what the code quality pass's hand-made sweeps do, with no model.
 `if __name__ == "__main__":` runs a script and checks nothing. C/C++ checks (`throw`, `assert(`, and under an `if` an
 error `return` or a refusal macro such as `ROCKE_SPEC_FAIL(…)`) are listed, not mutated: this version builds nothing.
 
-**Which checks**: a first round takes every check of the PR. A follow-up (`--since`, our last reviewed head) takes only
-the checks whose own lines (a guard's through its error exit) the push since then adds or changes; when there is none,
+**Which checks**: a first round takes every check of the PR. A follow-up (`--since`, our last reviewed head) takes the
+checks whose own lines (a guard's through its error exit) the push since then adds or changes, then again each check
+whose file the base it brings changes (the base's commits between the two merge bases: the code the check runs with
+moved) or whose module a test file the base changes imports (a test that caught it may be gone); when there is none,
 the section reads "no new checks since <head>" and nothing runs, or, when the push adds or changes C/C++ checks only,
-"no new Python checks since <head>" with those listed (a merge-only round does not run the sweep at all). One
-mutant per check, at most `--cap`: the PR's new checks first (a line the merge base's file lacks), then those it
-changes or moves; within each, guards, raises and refusals before asserts (an assert in a test helper is often the
-test itself), the files taken in turn.
+"no new Python checks since <head>" with those listed. One mutant per check, at most `--cap`: the checks of the push's own lines first; within them and then within
+the base's, the PR's new checks first (a line the merge base's file lacks), then those it changes or moves; within
+each, guards, raises and refusals before asserts (an assert in a test helper is often the test itself), the files
+taken in turn.
 
 **The tests**, per mutated module: the PR's changed and added test files that name the module, plus the test files
 that import it (grep; at most IMPORTERS, the smallest first); when none does, every PR test file (at most PR_TESTS).
@@ -54,12 +56,14 @@ step is given, and each mutant only with HISTORY_FIELDS of their types and a kno
 left out). It writes the history never through a link. The report then lists the earlier rounds' survivors, timeouts and
 NOT RUN items still present at this head (the check's text is still in its file there), each with the head of the sweep
 that found it, unless this sweep mutated the same check again; a later round's state of a check replaces an earlier
-one's. They are carried, not re-run: a test added since may catch one. `--carry-only` (a merge-only round) runs no sweep
-and lists them alone.
+one's. They are carried, not re-run: a test added since may catch one. A survivor whose check the latest earlier sweep
+of it saw killed is a lost catch: a test that caught the check no longer does (the push or the base it brings changed
+it). Each is marked, and the line "MUTANTS_LOST fail <detail>" before the last names them: the survivors are leads for
+the reviewers, a lost catch is a regression of the push.
 
 Usage: python3 -I mutation_sweep.py --repo R --head SHA --out DIR [--since SHA] [--tree DIR] [--base REV]
        [--rocke-path K] [--python PY] [--cap 25] [--per-mutant 120] [--budget 600] [--history DIR --pr N]
-       [--carry-only] [--torch-python PY] [--engine DIR] [--rerun-budget 300]
+       [--torch-python PY] [--engine DIR] [--rerun-budget 300]
 Prints the section, then one last line: "MUTANTS pass|fail|skip <detail>".
        python3 -I mutation_sweep.py --repo R --head SHA [--since SHA] [--base REV] [--rocke-path K] --fetch
 Fetches the blobs of the clone the sweep reads, and runs nothing else (rkmon_lib/prtree.py, fetch_main).
@@ -705,8 +709,9 @@ def find_checks(
 def needs(
     repo: str, head: str, K: str, base: str = DEVELOP, since: str | None = None
 ) -> list[str]:
-    """The blobs of the clone the sweep reads (`--fetch`): both sides of the PR's changes under the rocKE tree, and of
-    the push since `since`, and the head's provider tree (its scratch copy; the earlier rounds' checks at the head).
+    """The blobs of the clone the sweep reads (`--fetch`): both sides of the PR's changes under the rocKE tree, of the
+    push since `since` and of the test files the base it brings changes (base_moves), and the head's provider tree (its
+    scratch copy; the earlier rounds' checks at the head).
     """
     mb = git(repo, "merge-base", base, head).strip()
     ids = prtree.diff_blobs(repo, mb, head, [K]) + prtree.blobs(
@@ -714,6 +719,10 @@ def needs(
     )
     if since and gitops.has_commit(repo, since):
         ids += prtree.diff_blobs(repo, since, head, [K])
+        was = git(repo, "merge-base", base, since).strip()
+        tests = [p for p in _moved(repo, was, mb, K) if TEST_FILE.search(p)]
+        if tests:
+            ids += prtree.diff_blobs(repo, was, mb, tests)
     return ids
 
 
@@ -748,6 +757,54 @@ def interdiff(repo: str, since: str, head: str, K: str) -> dict[str, list] | Non
         for p, h in clashes.hunks(diff).items()
         if h["new"] and h["plus"]
     }
+
+
+def _moved(repo: str, a: str, b: str, K: str) -> list[str]:
+    """The files under the rocKE tree that differ between commits a and b (their paths in the repo; trees only)."""
+    if a == b:
+        return []
+    names = git(
+        repo,
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--name-only",
+        "--no-renames",
+        a,
+        b,
+        "--",
+        K,
+        lazy=True,
+    )
+    return [p for p in names.splitlines() if p]
+
+
+def base_moves(
+    repo: str, since: str, head: str, K: str, base: str = DEVELOP
+) -> tuple[set[str], dict[str, str]]:
+    """What the base brings into the PR since `since` (our last reviewed head): the files under the rocKE tree that its
+    commits between the two merge bases change, and the texts of the test files among them (at the head; for one the
+    base deletes, as it was), each relative to the tree."""
+    was, now = (git(repo, "merge-base", base, h).strip() for h in (since, head))
+    moved = _moved(repo, was, now, K)
+    tests = [p for p in moved if TEST_FILE.search(p)]
+    texts = gitops.cat_blobs(
+        repo, [f"{rev}:{p}" for p in tests for rev in (head, was)], timeout=600
+    )
+
+    def rel(p: str) -> str:
+        return p[len(K) + 1 :] if p.startswith(K + "/") else p
+
+    return {rel(p) for p in moved}, {
+        rel(p): text
+        for p in tests
+        if (text := texts.get(f"{head}:{p}") or texts.get(f"{was}:{p}")) is not None
+    }
+
+
+def reaches(path: str, test_text: str) -> bool:
+    """Whether a test file's text imports the module at `path` (the importers' rule of tests_for)."""
+    return bool(import_rx(clashes.module_stem(path)).search(test_text))
 
 
 def clean_run(
@@ -977,8 +1034,9 @@ def sweep(
     rerun_budget: float = RERUN_BUDGET_S,
 ) -> dict:
     """The whole sweep (module docstring); the result as mutants.json holds it. `since`: our last reviewed head, for a
-    follow-up: only the checks the push since then adds or changes. The survivors are then re-run wider
-    (rerun_survivors), within `rerun_budget` seconds of their own."""
+    follow-up: the checks the push since then adds or changes, then those whose file or tests the base it brings
+    changes. The survivors are then re-run wider (rerun_survivors), within `rerun_budget` seconds of their own.
+    """
     start = time.monotonic()
 
     def left() -> float:
@@ -998,6 +1056,7 @@ def sweep(
     res["mb"] = mb
     checks, pr_tests, res["cpp"] = find_checks(repo, mb, head, K)
     res["checks"], res["new_checks"] = len(checks), sum(1 for c in checks if c["new"])
+    again: list[dict] = []
     if since:
         touched = interdiff(repo, since, head, K)
         if touched is None:
@@ -1005,16 +1064,41 @@ def sweep(
                 f"every check of the PR: our reviewed head {since[:10]} is not in the mirror"
             )
         else:
-            checks = [c for c in checks if _in(touched.get(c["path"], []), *c["lines"])]
-            res["scope"] = f"the checks the push since {since[:10]} adds or changes"
+            own = [c for c in checks if _in(touched.get(c["path"], []), *c["lines"])]
+            try:
+                moved, tests = base_moves(repo, since, head, K, base)
+            except RuntimeError as exc:  # no merge base: the push's own lines alone
+                moved, tests = set(), {}
+                res["base_error"] = str(exc)[:200]
+            again = [
+                c
+                for c in checks
+                if c not in own
+                and (
+                    c["path"] in moved
+                    or any(reaches(c["path"], t) for t in tests.values())
+                )
+            ]
+            checks = own
+            res["scope"] = (
+                f"the checks the push since {since[:10]} adds or changes"
+                + (
+                    f", and {len(again)} whose file or tests the base it brings changes"
+                    if again
+                    else ""
+                )
+                + (" (the base's changes not read)" if res.get("base_error") else "")
+            )
             res["cpp"] = [
                 c for c in res["cpp"] if _in(touched.get(c["path"], []), c["line"])
             ]
     else:
         res["scope"] = "every check of the PR"
-    res["in_scope"] = len(checks)
+    res["in_scope"] = len(checks) + len(again)
+    chosen = pick(checks, cap)
     res["mutants"] = [
-        dict(c, state="NOT RUN", why="not reached") for c in pick(checks, cap)
+        dict(c, state="NOT RUN", why="not reached")
+        for c in chosen + pick(again, cap - len(chosen))
     ]
     if not res["mutants"]:
         res["secs"] = round(time.monotonic() - start, 1)
@@ -1247,20 +1331,38 @@ def append_history(out: str, history: str, pr: int, head: str) -> int:
     return 0 if not left else 1 if kept else 2
 
 
+def _key(m: dict) -> tuple:
+    """A mutant's identity across sweeps: its file, its check's text and its replacement (lines move)."""
+    return m.get("path"), _norm(m.get("what") or ""), m.get("repl")
+
+
+def _latest(history: list[dict]) -> dict:
+    """Each check's latest item in the history, with the head of the sweep that wrote it."""
+    latest: dict = {}
+    for rec in history:
+        for it in rec.get("items") or []:
+            latest[_key(it)] = (it, rec.get("head") or "?")
+    return latest
+
+
+def lost(history: list[dict], now: list[dict]) -> list[tuple[dict, str]]:
+    """This sweep's survivors whose check the latest earlier sweep of it saw killed, each with that sweep's head: a
+    test that caught the check no longer does."""
+    latest = _latest(history)
+    return [
+        (m, latest[_key(m)][1])
+        for m in now
+        if m.get("state") == "survived"
+        and latest.get(_key(m), ({},))[0].get("state") == "killed"
+    ]
+
+
 def carried(repo: str, head: str, K: str, history: list[dict], now: list[dict]) -> dict:
     """The earlier rounds' survivors, timeouts and NOT RUN items whose check is still at `head` and that this sweep did
     not mutate again (`now`): {"items": [(item, the sweep's head, its line at head)], "gone": n}.
     """
-    key = lambda m: (
-        m.get("path"),
-        _norm(m.get("what") or ""),
-        m.get("repl"),
-    )  # noqa: E731
-    latest: dict = {}
-    for rec in history:
-        for it in rec.get("items") or []:
-            latest[key(it)] = (it, rec.get("head") or "?")
-    redone = {key(m) for m in now}
+    latest = _latest(history)
+    redone = {_key(m) for m in now}
     texts: dict[str, str | None] = {}
     items, gone = [], 0
     for k, (it, h) in latest.items():
@@ -1370,12 +1472,6 @@ def _cpp_lines(res: dict) -> list[str]:
 
 def render(res: dict, K: str, cap: int) -> list[str]:
     ms = res["mutants"]
-    if res.get("merge_only"):
-        return [
-            f"no new checks since {res['since'][:10]} (merge-only since our review: the sweep does not run)",
-            *carried_lines(res.get("carried")),
-            " ".join(("MUTANTS",) + verdict(res)),
-        ]
     if nothing_since(res) and res["cpp"]:
         return [
             f"no new Python checks since {res['since'][:10]}; the push since our last review adds or changes "
@@ -1387,7 +1483,8 @@ def render(res: dict, K: str, cap: int) -> list[str]:
     if nothing_since(res):
         return [
             f"no new checks since {res['since'][:10]} (the push since our last review adds or changes none of the "
-            f"PR's {res['checks']} Python checks and no C/C++ check; {res.get('secs', 0)} s)",
+            f"PR's {res['checks']} Python checks and no C/C++ check, and the base it brings changes none of their "
+            f"files or tests; {res.get('secs', 0)} s)",
             *carried_lines(res.get("carried")),
             " ".join(("MUTANTS",) + verdict(res)),
         ]
@@ -1433,6 +1530,8 @@ def render(res: dict, K: str, cap: int) -> list[str]:
         ]
         if m["state"] == "survived" and m.get("rerun"):
             tag = m["rerun"]  # the wider re-run's verdict (rerun_survivors)
+        if m.get("lost_since"):
+            tag += f", LOST: killed by the sweep at {m['lost_since'][:10]}"
         why = f" ({m['why']})" if m.get("why") else ""
         out.append(
             f"  {tag}: {where} {_what(m)}{' [' + m['set'] + ']' if m.get('set') else ''}"
@@ -1476,6 +1575,14 @@ def render(res: dict, K: str, cap: int) -> list[str]:
             "!! a mutated file in the scratch copy did not read back as the head's: the copy is removed"
         )
     out += carried_lines(res.get("carried"))
+    gone = [m for m in ms if m.get("lost_since")]
+    if gone:
+        out.append(
+            f"MUTANTS_LOST fail {len(gone)} check{'s' if len(gone) != 1 else ''} an earlier sweep saw a test catch "
+            "survive now: "
+            + ", ".join(f"{m['path'].rsplit('/', 1)[-1]}:{m['line']}" for m in gone[:6])
+            + (f" +{len(gone) - 6} more" if len(gone) > 6 else "")
+        )
     out.append(" ".join(("MUTANTS",) + verdict(res)))
     return out
 
@@ -1487,8 +1594,6 @@ def verdict(res: dict) -> tuple[str, str]:
 
 def _verdict(res: dict) -> tuple[str, str]:
     ms = res["mutants"]
-    if res.get("merge_only"):
-        return "skip", f"no new checks since {res['since'][:10]} (merge-only)"
     ran = [m for m in ms if m["state"] != "NOT RUN"]
     surv = [m for m in ms if m["state"] == "survived"]
     if res.get("error") and not ran:
@@ -1586,11 +1691,6 @@ def main(argv: list[str] | None = None) -> int:
         default=RERUN_BUDGET_S,
         help="seconds for the survivors' re-run (0: none)",
     )
-    ap.add_argument(
-        "--carry-only",
-        action="store_true",
-        help="no sweep (a merge-only round): the earlier rounds' items",
-    )
     ap.add_argument("--fetch", action="store_true", help=prtree.FETCH_HELP)
     a = ap.parse_args(argv)
     if a.fetch:
@@ -1601,46 +1701,38 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("the following arguments are required: --out")
     out = pathlib.Path(a.out)
     hist = pathlib.Path(a.history) / f"pr{a.pr}.jsonl" if a.history and a.pr else None
-    if a.carry_only:
+    try:
+        res = sweep(
+            a.repo,
+            a.head,
+            out,
+            a.rocke_path,
+            a.base,
+            a.tree,
+            a.python,
+            a.cap,
+            a.per_mutant,
+            a.budget,
+            a.since,
+            a.torch_python,
+            a.engine,
+            a.rerun_budget,
+        )
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         res = {
             "head": a.head,
-            "since": a.since or a.head,
             "checks": 0,
             "cpp": [],
             "mutants": [],
-            "error": None,
-            "merge_only": True,
+            "error": str(exc)[:300],
         }
-    else:
-        try:
-            res = sweep(
-                a.repo,
-                a.head,
-                out,
-                a.rocke_path,
-                a.base,
-                a.tree,
-                a.python,
-                a.cap,
-                a.per_mutant,
-                a.budget,
-                a.since,
-                a.torch_python,
-                a.engine,
-                a.rerun_budget,
-            )
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            res = {
-                "head": a.head,
-                "checks": 0,
-                "cpp": [],
-                "mutants": [],
-                "error": str(exc)[:300],
-            }
     if hist:
+        history = load_history(hist)
+        for m, h in lost(history, res["mutants"]):
+            m["lost_since"] = h
         try:
             res["carried"] = carried(
-                a.repo, a.head, a.rocke_path, load_history(hist), res["mutants"]
+                a.repo, a.head, a.rocke_path, history, res["mutants"]
             )
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             res["carried"] = None

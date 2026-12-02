@@ -42,7 +42,7 @@ from rkmon_lib import (  # noqa: E402
     webdash,
     webserve,
 )
-from rkmon_lib.store import Store, empty_state, now  # noqa: E402
+from rkmon_lib.store import SAVED_AT, Store, empty_state, now  # noqa: E402
 
 PUB = "http://web-host.example:8080"
 PORT = 18613
@@ -1198,6 +1198,44 @@ class TestPageVariants(unittest.TestCase):
         self.assertIn("'No answer from the web host: try again later.'", page)
         self.assertNotIn("did not go through", page)
 
+    def test_the_admin_page_keeps_a_decision_until_a_page_drawn_after_it_arrives(self):
+        """A decision done on the admin page stays shown across reloads, its row green with its answer and without its
+        buttons, until a page drawn from the state that holds it, or a later one, arrives: the admin page carries the
+        time of the state it is drawn from (store.SAVED_AT), the script keeps each done decision with the time its
+        answer gives ("at", webserve) and compares those two server times alone; a refusal is not kept. The published
+        copy has none of it."""
+        self.st[SAVED_AT] = "2026-11-03T17:20:00.123Z"
+        local, published = self.render(webdash.LOCAL), self.render()
+        self.assertIn(
+            "<body><div class='viz-root' data-state-time='2026-11-03T17:20:00.123Z'><div id='tip' role='status'>",
+            local,
+        )
+        self.assertIn(
+            "<body><div class='viz-root'><div id='tip' role='status'>", published
+        )
+        for part in (
+            f"const MEM='{webdash.DECIDED_KEY}',KEPT={webdash.DECIDED_KEPT},"
+            "drawn=Date.parse(document.querySelector('.viz-root').dataset.stateTime||''),",
+            "localStorage.setItem(MEM,JSON.stringify(list.slice(-KEPT)))",
+            # Kept while the page is older than the decision, its row settled; dropped once a page covers it.
+            "const held=recalled().filter(d=>!(Date.parse(d.at)<=drawn));keep(held);"
+            "held.forEach(d=>settle(d.route,d.id,d.text));",
+            "if(typeof at!=='string')return;",
+            # Every Approve and Decline: a Needs-you line's, a priority request's, a proposed ticket's; a refusal
+            # returns before it is kept.
+            "tell(j.ok?'ok':'bad',text(j,'No message.'));if(!j.ok)return;\n"
+            "decided(b,line?text(j,'No message.'):b.dataset.act==='approve'?'approved':'declined',j.at);",
+            "if(!j.ok){if(j.row)st.textContent=j.row;return;}\n"
+            "decided(b,b.dataset.act==='decline'?'declined':j.row||'approved',j.at);",
+        ):
+            self.assertIn(part, local)
+        for absent in ("data-state-time", webdash.DECIDED_KEY, "decided("):
+            self.assertNotIn(absent, published)
+        del self.st[SAVED_AT]  # a state never saved: its page keeps every decision
+        self.assertIn(
+            "<div class='viz-root' data-state-time=''>", self.render(webdash.LOCAL)
+        )
+
     def test_an_in_depth_review_is_decided_on_its_needs_you_line(self):
         """On the admin dashboard, the line of an in-depth review waiting for approval has its cost, its Approve and
         Decline, shown once the page reaches the service, and a place for the service's answer; the published copy has
@@ -1544,6 +1582,24 @@ class TestRequestQueue(Base):
             403,
         )
 
+    def test_a_done_decision_answers_with_the_time_of_the_state_that_holds_it(self):
+        """The page keeps a decision until a page drawn from the state that holds it arrives (webdash, PRIO_JS): a done
+        approve or decline answers with that state's time (store.SAVED_AT), a refused one without it.
+        """
+        self.pull(req("dddddd01", 7), req("dddddd03", 9))
+        before = self.store.load()[SAVED_AT]
+        for route, n in (("/priority-approve", 7), ("/priority-decline", 9)):
+            with self.subTest(route=route):
+                status, _, out = self.ask(
+                    "POST", route, hdrs(), json.dumps({"pr": n}).encode()
+                )
+                saved = self.store.load()[SAVED_AT]
+                self.assertEqual((status, out["at"]), (200, saved))
+                self.assertGreater(saved, before)
+                before = saved
+        status, _, out = self.ask("POST", "/priority-approve", hdrs(), b'{"pr": 7}')
+        self.assertEqual((status, "at" in out), (409, False))
+
     def test_the_state_overtakes_a_pending_request(self):
         st = self.store.load()
         st["prs"]["13"] = pr_rec(13)
@@ -1668,6 +1724,23 @@ class TestInDepthReview(Base):
         self.assertRegex(
             j, rf"web +POST /review-decline #7 from {re.escape(OWN)}: refused: #7 is"
         )
+
+    def test_a_done_decision_answers_with_the_time_of_the_state_that_holds_it(self):
+        """As a priority request's (TestRequestQueue): a done approve or decline answers with the time of the state
+        that holds it (store.SAVED_AT), a refused one without it."""
+        st = self.store.load()
+        st["prs"]["12"] = pr_rec(12, size=80000)
+        self.store.save(st)
+        before = st[SAVED_AT]
+        for act in ("approve", "decline"):
+            with self.subTest(act=act):
+                status, _, out = self.decide(act, 12)
+                saved = self.store.load()[SAVED_AT]
+                self.assertEqual((status, out["at"]), (200, saved))
+                self.assertGreater(saved, before)
+                before = saved
+        status, _, out = self.decide("approve", 7)
+        self.assertEqual((status, "at" in out), (409, False))
 
 
 class TestServedPage(Base):

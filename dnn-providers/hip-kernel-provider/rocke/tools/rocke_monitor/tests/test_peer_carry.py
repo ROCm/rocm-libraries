@@ -1,21 +1,25 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""A merge-only head's `threads` and `title` flags against what our review saw (rkmon_lib/peer_carry.py): the items
-the checks write, the baseline at a head our review covers, the carry when every flagged item repeats, and the micro
-round (the verifier alone on the new items) when one does not."""
+"""A merge-only head's item flags against what our review saw (rkmon_lib/peer_carry.py): the items the checks write,
+the baseline at a head our review covers, the carry when every flagged item repeats, the micro round (the verifier
+alone on the new items) when a thread or the title does not, and full verification when a failing test or a line
+flag's item (the tree checks' among them) does not; a check newer than the record is seeded.
+"""
 
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import test_followup_gap as fg  # noqa: E402  (its merge-only harness; its own tests run in their module)
-from rkmon_lib import peer_carry, review  # noqa: E402
+from rkmon_lib import peer_carry, peer_checks, review, tree_checks  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 T1 = {
@@ -34,7 +38,10 @@ T2 = {
 }
 
 
-NO_ITEMS = {"tests": None, "installed": None, "prnumbers": None}
+NO_ITEMS = dict.fromkeys(
+    peer_carry.carried()
+)  # the tests' and every line flag's, unknown
+OWN = ("tests", "installed", "prnumbers")
 # A failing test and a pull-request reference, as the checks name them, and our last review's open rows on them
 # (the reference on another line of the same file: the review cites the line it was at then).
 TEST = "lib/tests/test_pack.py::test_every_kind_packs"
@@ -78,7 +85,7 @@ def write_tested(d: pathlib.Path, tests=None, installed=None, refs=None):
             )
         )
     if refs is not None:
-        (d / peer_carry.ITEMS["prnumbers"]).write_text(
+        (d / peer_carry.items_file("prnumbers")).write_text(
             json.dumps(
                 {"prnumbers": {"check": "prnumbers", "items": refs, "error": None}}
             )
@@ -94,7 +101,7 @@ def write_items(
 ):
     """The checks' item files, as tools/peer_checks.py --items-json writes them; None leaves a file out."""
     if threads is not None:
-        (d / peer_carry.ITEMS["threads"]).write_text(
+        (d / peer_carry.items_file("threads")).write_text(
             json.dumps(
                 {
                     "threads": {
@@ -107,7 +114,7 @@ def write_items(
             )
         )
     if title is not None:
-        (d / peer_carry.ITEMS["title"]).write_text(
+        (d / peer_carry.items_file("title")).write_text(
             json.dumps(
                 {
                     "title": {
@@ -129,8 +136,7 @@ class TestItems(unittest.TestCase):
 
     def test_read_and_flagged(self):
         self.assertEqual(
-            peer_carry.read(self.d),
-            dict.fromkeys(("threads", "title", "prnumbers", "tests", "installed")),
+            peer_carry.read(self.d), dict.fromkeys(peer_carry.keys())
         )  # no lists: unknown
         write_items(self.d, threads=[T2, T1], title="Add a thing")
         items = peer_carry.read(self.d)
@@ -152,7 +158,7 @@ class TestItems(unittest.TestCase):
             {
                 k: v
                 for k, v in peer_carry.flagged(peer_carry.read(self.d)).items()
-                if k in NO_ITEMS
+                if k in OWN
             },
             {
                 "tests": [TEST],
@@ -194,10 +200,8 @@ class TestItems(unittest.TestCase):
             "head": "e" * 40,
             "threads": [],
             "title": "",
-        }  # a record from before the item lists
-        self.assertEqual(
-            peer_carry.baseline(rec, self.d), {"threads": [], "title": "", **NO_ITEMS}
-        )
+        }  # a record from before the item lists: no key for those checks (judge seeds them)
+        self.assertEqual(peer_carry.baseline(rec, self.d), {"threads": [], "title": ""})
         peer_carry.record(rec, self.d, "f" * 40)
         self.assertIsNone(peer_carry.baseline(rec, self.d))
 
@@ -284,7 +288,12 @@ class TestItems(unittest.TestCase):
     def test_a_new_failing_test_does_not_carry(self):
         now = {"tests": [TEST, TEST_NEW], "installed": [TEST_NEW], "prnumbers": [REF]}
         self.assertEqual(
-            peer_carry.judge(self.FAIL3, now, {"tests": [TEST]}, lambda: OURS_BODY),
+            peer_carry.judge(
+                self.FAIL3,
+                now,
+                {"tests": [TEST], "installed": None, "prnumbers": None},
+                lambda: OURS_BODY,
+            ),
             (["prnumbers"], []),
         )
 
@@ -308,6 +317,191 @@ class TestItems(unittest.TestCase):
         self.assertEqual(
             peer_carry.judge(self.FAIL3, now, None, lambda: OURS_BODY), ([], [])
         )
+
+    def test_a_line_flag_registered_later_carries_by_file_and_text(self):
+        """A family registered after this module was written: its line flag writes and is judged on its items with
+        no code of its own; its lead's items are not compared."""
+        fam = types.SimpleNamespace(
+            CHECKS={
+                "stalelinks": (
+                    "STALELINKS",
+                    "stalelinks",
+                    "Links to removed pages",
+                    False,
+                ),
+                "stalehints": ("STALEHINTS", "stalehints", "Links worth a look", True),
+            },
+            KEYS={},
+            VALUES_ONLY=(),
+            LINE_CHECKS={
+                "stalelinks": (lambda c: [], "stale link", "stale links", "none"),
+                "stalehints": (lambda c: [], "hint", "hints", "none"),
+            },
+        )
+        with mock.patch.dict(peer_checks.CHECKS), mock.patch.dict(
+            peer_checks.KEYS
+        ), mock.patch.dict(peer_checks.LINE_CHECKS), mock.patch.dict(
+            peer_checks.NEEDS
+        ), mock.patch.object(
+            peer_checks, "VALUES_ONLY", peer_checks.VALUES_ONLY
+        ):
+            peer_checks.register(fam)
+            self.assertEqual(
+                peer_carry.items_file("stalelinks"), "peer_stalelinks.json"
+            )
+            self.assertIsNone(peer_carry.items_file("stalehints"))
+            item = {"at": "docs/guide.md:12", "what": "`/wiki/Old` was removed"}
+            (self.d / "peer_stalelinks.json").write_text(
+                json.dumps(
+                    {
+                        "stalelinks": {
+                            "check": "stalelinks",
+                            "items": [item],
+                            "error": None,
+                        }
+                    }
+                )
+            )
+            seen = peer_carry.flagged(peer_carry.read(self.d))
+            self.assertEqual(seen["stalelinks"], [["docs/guide.md", item["what"]]])
+            status = {"stalelinks": ("fail", "1 stale link")}
+            moved = dict(item, at="docs/guide.md:40")  # a develop merge moved its line
+            self.assertEqual(
+                peer_carry.judge(status, {"stalelinks": [moved]}, seen),
+                (["stalelinks"], []),
+            )
+            new = {"at": "docs/guide.md:41", "what": "`/wiki/Gone` was removed"}
+            self.assertEqual(
+                peer_carry.judge(status, {"stalelinks": [moved, new]}, seen), ([], [])
+            )
+        self.assertNotIn("stalelinks", peer_carry.keys())
+
+    NOTE = {
+        "at": "docs/notes.md:12",
+        "what": "the note says `pack_all` is removed, but the product code still has it (lib/plan.py:4)",
+    }
+
+    def write_references(self, items):
+        (self.d / "peer_references.json").write_text(
+            json.dumps(
+                {"references": {"check": "references", "items": items, "error": None}}
+            )
+        )
+
+    def test_a_tree_flag_carries_by_file_and_text_its_leads_aside(self):
+        """Each tree flag is a line flag of the peer checks: it writes its items to peer_<check>.json and is judged on
+        them; a develop merge that moves the item's line, and the line of the place its text names, leaves it the same
+        item; a lead's items are not compared."""
+        for name, (_tag, key, _title, lead) in tree_checks.CHECKS.items():
+            with self.subTest(check=name):
+                self.assertEqual(key, name)  # the status line's key is the check's
+                self.assertEqual(
+                    peer_carry.items_file(name), None if lead else f"peer_{name}.json"
+                )
+        self.assertIn("references", peer_carry.line_flags())
+        lead = {
+            "at": "docs/notes.md:30",
+            "what": "cites `docs/gone.md`, which the tree does not have, nor did its base",
+            "lead": True,
+        }
+        self.write_references([self.NOTE, lead])
+        seen = peer_carry.flagged(peer_carry.read(self.d))
+        self.assertEqual(seen["references"], [["docs/notes.md", self.NOTE["what"]]])
+        status = {"references": ("fail", "1 unresolved reference: docs/notes.md:12")}
+        moved = {
+            "at": "docs/notes.md:14",
+            "what": self.NOTE["what"].replace("plan.py:4", "plan.py:9"),
+        }
+        self.assertEqual(
+            peer_carry.judge(status, {"references": [moved]}, seen),
+            (["references"], []),
+        )
+        new = dict(self.NOTE, what=self.NOTE["what"].replace("pack_all", "pack_one"))
+        self.assertEqual(
+            peer_carry.judge(status, {"references": [moved, new]}, seen), ([], [])
+        )
+        # With no baseline, our last review's open row that quotes the item (at its line then) carries it.
+        row = f"| N3 | 🟡 | `docs/notes.md:12` | **A stale note**<br>• {self.NOTE['what']} |\n"
+        self.assertEqual(
+            peer_carry.judge(status, {"references": [moved]}, None, lambda: row),
+            (["references"], []),
+        )
+
+    def test_the_places_lines_are_left_out_on_both_sides(self):
+        """A kept item is compared with the line numbers of the places its text names left out, whichever way it was
+        kept: a change of the kept form alone makes no item new."""
+        status = {"references": ("fail", "1 unresolved reference: docs/notes.md:12")}
+        moved = dict(
+            self.NOTE, what=self.NOTE["what"].replace("plan.py:4", "plan.py:9")
+        )
+        for kept in (
+            self.NOTE["what"],
+            self.NOTE["what"].replace("plan.py:4", "plan.py"),
+        ):
+            with self.subTest(kept=kept):
+                base = {"references": [["docs/notes.md", kept]]}
+                self.assertEqual(
+                    peer_carry.judge(status, {"references": [moved]}, base),
+                    (["references"], []),
+                )
+        self.assertEqual(
+            peer_carry.same_ref(["docs/notes.md", self.NOTE["what"]]),
+            (
+                "docs/notes.md",
+                "the note says `pack_all` is removed, but the product code still has it (lib/plan.py)",
+            ),
+        )
+
+    def test_a_text_flagged_again_in_the_same_file_is_new(self):
+        """Each time a text was flagged in a file accounts for one item now: a second item of the same text in that
+        file is new."""
+        status = {"references": ("fail", "2 unresolved references")}
+        base = {"references": [["docs/notes.md", self.NOTE["what"]]]}
+        twice = [self.NOTE, dict(self.NOTE, at="docs/notes.md:40")]
+        self.assertEqual(
+            peer_carry.judge(status, {"references": twice}, base), ([], [])
+        )
+        base["references"] *= 2
+        self.assertEqual(
+            peer_carry.judge(status, {"references": twice}, base),
+            (["references"], []),
+        )
+
+    def test_a_check_newer_than_the_record_is_seeded(self):
+        """A record from before a check existed has no list for it: the first round counts the check's items as seen,
+        none of them new, and records them; a later new item is new again."""
+        old = {
+            "head": "e" * 40,
+            "threads": [],
+            "title": "",
+            "tests": [],
+            "installed": [],
+            "prnumbers": [],
+        }  # made up: written before the references check
+        rec = {"head": "n" * 40, "ours": {"head": "e" * 40}, "peer_seen": old}
+        self.write_references([self.NOTE])
+        base = peer_carry.baseline(rec, self.d)
+        self.assertNotIn("references", base)
+        status = {"references": ("fail", "1 unresolved reference: docs/notes.md:12")}
+        now = peer_carry.read(self.d)
+        self.assertEqual(peer_carry.judge(status, now, base), (["references"], []))
+        # Seeded: the record now holds the check's items, and an item past them is new.
+        rec["ours"]["equivalent_heads"] = ["n" * 40]
+        peer_carry.record(rec, self.d, "n" * 40)
+        self.assertEqual(
+            rec["peer_seen"]["references"], [["docs/notes.md", self.NOTE["what"]]]
+        )
+        new = dict(self.NOTE, what=self.NOTE["what"].replace("pack_all", "pack_one"))
+        self.assertEqual(
+            peer_carry.judge(
+                status,
+                {"references": [self.NOTE, new]},
+                peer_carry.baseline(rec, self.d),
+            ),
+            ([], []),
+        )
+        # Unknown now (the list was not written): no seeding, the flag stays a full flag.
+        self.assertEqual(peer_carry.judge(status, {"references": None}, base), ([], []))
 
 
 class TestTheChecksWriteTheItems(unittest.TestCase):
@@ -363,6 +557,10 @@ class TestTheChecksWriteTheItems(unittest.TestCase):
         )
         self.assertIn("prnumbers --repo", script)
         self.assertIn('--items-json "$OUT/peer_prnumbers.json"', script)
+        # Every line flag writes its items, another family's too; a lead's are not compared.
+        self.assertIn('--items-json "$OUT/peer_backedges.json"', script)
+        self.assertIn('--items-json "$OUT/peer_pylint.json"', script)
+        self.assertNotIn("peer_lintleads.json", script)
 
 
 class TestMergeOnlyPeerFlags(unittest.TestCase):
@@ -506,7 +704,7 @@ class TestMergeOnlyPeerFlags(unittest.TestCase):
         )
         rec = self.st["prs"]["7"]
         self.assertEqual(
-            {k: rec["peer_seen"][k] for k in NO_ITEMS},
+            {k: rec["peer_seen"][k] for k in OWN},
             {
                 "tests": [TEST],
                 "installed": [TEST],
@@ -518,18 +716,15 @@ class TestMergeOnlyPeerFlags(unittest.TestCase):
     def test_a_new_failing_test_or_reference_goes_to_verification(self):
         self.stage_ours()
         write_tested(self.chk, tests=[TEST_NEW], installed=[TEST], refs=[REF])
-        lines = self.run_review(
-            status=self.flagged_status(TEST_NEW), peer={"threads": [], "title": ""}
-        )
+        peer = {"threads": [], "title": "", **NO_ITEMS}
+        lines = self.run_review(status=self.flagged_status(TEST_NEW), peer=peer)
         self.assertIn(
             f"the checks flag: tests fails (1 failing (on the merge only): {TEST_NEW})",
             lines[0],
         )
         self.assertNotIn("micro", lines[0])
         write_tested(self.chk, tests=[TEST], refs=[REF, REF_NEW])
-        lines = self.run_review(
-            status=self.flagged_status(TEST), peer={"threads": [], "title": ""}
-        )
+        lines = self.run_review(status=self.flagged_status(TEST), peer=peer)
         self.assertIn("Merge-only since our review, but the checks flag: ", lines[0])
         self.assertIn("prnumbers fails (1 pull-request reference", lines[0])
         self.assertNotIn("micro", lines[0])
@@ -541,6 +736,124 @@ class TestMergeOnlyPeerFlags(unittest.TestCase):
         )
         for flag in ("tests fails", "installed fails", "prnumbers fails"):
             self.assertIn(flag, lines[0])
+
+    BACKEDGES = "backedges fail 2 new back-edges into a layer\n"
+    EDGES = [
+        {
+            "at": "platform/tools/scan.py:6",
+            "what": "reaches benchmarks (`import benchmarks.harness`): import benchmarks.harness as bh",
+        },
+        {
+            "at": "platform/tools/route.py:4",
+            "what": "reaches dispatch (`import dispatch.routes`): import dispatch.routes",
+        },
+    ]
+
+    def write_edges(self, items):
+        (self.chk / "peer_backedges.json").write_text(
+            json.dumps(
+                {"backedges": {"check": "backedges", "items": items, "error": None}}
+            )
+        )
+
+    def test_a_line_flag_s_items_our_review_saw_carry_the_head(self):
+        """A merge-only round: the back-edges our review saw, on lines the develop merge moved, carry the head; one
+        new back-edge sends it to verification."""
+        seen = sorted(peer_carry._ref(x) for x in self.EDGES)
+        self.write_edges([dict(x, at=x["at"][:-1] + "9") for x in self.EDGES])
+        peer = {"threads": [], "title": "", "backedges": seen}
+        lines = self.run_review(status=self.STATUS + self.BACKEDGES, peer=peer)
+        self.assertEqual(
+            lines,
+            [
+                f"REVIEW_SKIP #7: merge-only since our review (1 merge; its checks are clean; its "
+                f"backedges flag repeats what our review saw, so nothing is posted); recorded "
+                f"{self.NEW[:10]} as equivalent"
+            ],
+        )
+        self.assertEqual(self.st["prs"]["7"]["peer_seen"]["backedges"], seen)
+        self.write_edges(
+            self.EDGES
+            + [
+                {
+                    "at": "platform/tools/scan.py:7",
+                    "what": "reaches kernels (`from kernels.common import`): from kernels.common import x",
+                }
+            ]
+        )
+        lines = self.run_review(status=self.STATUS + self.BACKEDGES, peer=peer)
+        self.assertIn(
+            "the checks flag: backedges fails (2 new back-edges into a layer)", lines[0]
+        )
+        self.assertNotIn("micro", lines[0])
+
+    def write_notes(self, items):
+        (self.chk / "peer_references.json").write_text(
+            json.dumps(
+                {"references": {"check": "references", "items": items, "error": None}}
+            )
+        )
+
+    def test_a_tree_flag_s_items_our_review_saw_carry_the_head(self):
+        """A merge-only round: the stale note our review saw, on a line the develop merge moved and naming a place it
+        moved too, carries the head; one new item sends it to verification."""
+        note = TestItems.NOTE
+        seen = [peer_carry._ref(note)]
+        self.write_notes(
+            [
+                {
+                    "at": "docs/notes.md:14",
+                    "what": note["what"].replace("plan.py:4", "plan.py:9"),
+                }
+            ]
+        )
+        peer = {"threads": [], "title": "", "references": seen}
+        status = (
+            self.STATUS + "references fail 1 unresolved reference: docs/notes.md:14\n"
+        )
+        lines = self.run_review(status=status, peer=peer)
+        self.assertEqual(
+            lines,
+            [
+                f"REVIEW_SKIP #7: merge-only since our review (1 merge; its checks are clean; its "
+                f"references flag repeats what our review saw, so nothing is posted); recorded "
+                f"{self.NEW[:10]} as equivalent"
+            ],
+        )
+        self.assertEqual(
+            [
+                peer_carry.same_ref(r)
+                for r in self.st["prs"]["7"]["peer_seen"]["references"]
+            ],
+            [peer_carry.same_ref(r) for r in seen],
+        )
+        self.write_notes(
+            [note, dict(note, what=note["what"].replace("pack_all", "pack_one"))]
+        )
+        status = self.STATUS + (
+            "references fail 2 unresolved references: docs/notes.md:12, docs/notes.md:12\n"
+        )
+        lines = self.run_review(status=status, peer=peer)
+        self.assertIn(
+            "the checks flag: references fails (2 unresolved references", lines[0]
+        )
+        self.assertNotIn("micro", lines[0])
+
+    def test_a_check_newer_than_our_record_starts_no_verification(self):
+        """A merge-only round over a record from before the references check (made up): its items are seeded, the
+        head is carried, and the record keeps them for the next round."""
+        note = TestItems.NOTE
+        self.write_notes([note])
+        old = {"threads": [], "title": "", **NO_ITEMS}
+        del old["references"]
+        status = (
+            self.STATUS + "references fail 1 unresolved reference: docs/notes.md:12\n"
+        )
+        lines = self.run_review(status=status, peer=old)
+        self.assertTrue(lines[0].startswith("REVIEW_SKIP #7: merge-only"), lines)
+        self.assertEqual(
+            self.st["prs"]["7"]["peer_seen"]["references"], [peer_carry._ref(note)]
+        )
 
     def test_a_micro_round_beside_known_ci_infrastructure(self):
         write_items(self.chk, threads=[T1, T2])

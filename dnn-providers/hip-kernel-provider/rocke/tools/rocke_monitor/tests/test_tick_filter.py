@@ -125,6 +125,8 @@ SAMPLES = {  # one line of each kind the tick prints, and its class
     "#5 is merge-only since our review (1 merge): nothing is posted if its checks come back clean": ROUTINE,
     "#5: the draft awaiting verification at abcdef0123 is closed without a post (merge-only)": ROUTINE,
     "MERGE_ONLY_REOPENED #5: abcdef0123 was recorded as covered before its checks ran; they run now": ROUTINE,
+    "CI_AFTER_POST #5 at abcdef0123: Test x failed after our review (2026-01-05T10:00:00Z), and develop does not fail "
+    "the same (not known infrastructure): the review is queued again": ROUTINE,
     "DRAFT_START #5 (follow-up): pool draft at abcdef0123": ROUTINE,
     "DRAFT_WAIT #5: the last 5 min used 85% of the budget (under 80% starts another)": ROUTINE,
     "DRAFT_DROP #5: its head moved": ROUTINE,

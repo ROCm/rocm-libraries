@@ -37,7 +37,10 @@ reviews. The local file opened from disk only links to the served page.
                           while it does not send, in prototype or standby, the ticket kept as an unsent item)
   POST /ticket-decline    {"id": X}: drop the proposed ticket X (tickets.decline: journaled)
 Each POST runs under the store lock, so it waits for a running tick and never loses an update (a ticket's filing runs
-between two such steps, under the write lock).
+between two such steps, under the write lock). A POST that is done answers with "at" too: the time of the saved state
+that holds it (store.SAVED_AT; for a filed ticket, of the state read once the filing is done, which may be a later
+one), by which the page keeps the decision until a page drawn from that state or a later one arrives (webdash,
+_PRIO_LOCAL). A refused one answers without it.
 
 Security. Every request but a preflight and the icon carries the access token, from this machine too: a configured
 secret (`admin_access_token`: never made here, never in a page), as HTTP Basic, any user name and the token as the
@@ -97,7 +100,7 @@ import urllib.parse
 from . import priority, tickets
 from . import config, container_layout, paths, private_files, registry, wrapping
 from .checks import FIX_LABEL, Described, Edit, Status, Steps
-from .store import now
+from .store import SAVED_AT, now
 
 # The default address it listens on (admin_dashboard.bind): this machine only.
 HOST = container_layout.LOOPBACK
@@ -715,16 +718,22 @@ def answer(
             route == "/ticket-approve"
         ):  # its own locks: the filing runs between two state changes, under the write lock
             ok, msg, extra = tickets.approve(cfg, store, tid, by=me, own=True)
+            at = _saved_at(store) if ok else None
         else:
             with store.locked(wait=True):
                 st = store.load()
                 ok, msg = tickets.decline(cfg, st, store, tid, by=me)
                 store.save(st)
+            at = st[SAVED_AT]
         store.journal(
             "web",
             f"POST {route} {tid} from {_clean(origin)}: {'done' if ok else 'refused'}: {msg}",
         )
-        return (200 if ok else 409), cors, dict({"ok": ok, "message": msg}, **extra)
+        return (
+            (200 if ok else 409),
+            cors,
+            _done_at(dict({"ok": ok, "message": msg}, **extra), at),
+        )
     if n is None:
         return refuse(400, 'send a PR number: {"pr": N}', cors)
     with store.locked(
@@ -749,7 +758,26 @@ def answer(
         "web",
         f"POST {route} #{n} from {_clean(origin)}: {'done' if ok else 'refused'}: {msg}",
     )
-    return (200 if ok else 409), cors, {"ok": ok, "message": msg}
+    return (
+        (200 if ok else 409),
+        cors,
+        _done_at({"ok": ok, "message": msg}, st[SAVED_AT]),
+    )
+
+
+def _saved_at(store) -> str | None:
+    """The stamp of the state on disk (store.SAVED_AT), or None when it does not read: the answer then goes out
+    without it."""
+    try:
+        return store.load().get(SAVED_AT)
+    except (OSError, ValueError):
+        return None
+
+
+def _done_at(payload: dict, at: str | None) -> dict:
+    """PAYLOAD, with "at": AT, the time of the saved state that holds the decision, when the POST was done and AT is
+    known; a refusal's payload as it is."""
+    return dict(payload, at=at) if payload["ok"] and isinstance(at, str) else payload
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

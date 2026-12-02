@@ -439,7 +439,20 @@ the starting setting.
    premise (`rkmon_lib/fixline.py`: a skip guard on a module CI lacks; a "CI still runs it" that `rk lane-of` denies at
    the head; a skip guard, tier change or test move without a `fixcheck: N<k> ran|read <how>` notes line), or the
    ABI premise fails (`rkmon_lib/abipremise.py`: a "no bump" while the checks' ABI section lists a change without a
-   bump, or an ABI number neither develop's nor develop + 1, without an `abi:` notes line naming abi.h's rule).
+   bump, or an ABI number neither develop's nor develop + 1, without an `abi:` notes line naming abi.h's rule). Three
+   more premises follow:
+   - items (`rkmon_lib/item_rows.py`): each item another reviewer raised, and each row our last review left open, has
+     a row with a status in the post's table of prior items;
+   - claims (`rkmon_lib/claims.py`): a claim of an absence ("no test", "nobody calls it", "lacks a test"), a
+     dismissal, a tool's verdict in capitals, or a point that calls a refusal or a skip a defect needs a run in its
+     row. Under a 🟢 header only, a follow-up row on a line the PR changes is the PR's own item, unless a notes line
+     `followup: F<k> WHY` keeps it;
+   - CI (`premises.ci_premise`): no 🟢 header or Bots / CI row while CI at the head does not cover the PR
+     (`rkmon_lib/ci_scope.py`), and no header above 🔴 while a watched CI job fails at the head. A failure the base
+     branch has too, or known infrastructure, passes. To keep the light over another failing job, the notes need a
+     line for it with the reason, for example `ci: gpu-tests 2 the runner lost its GPU, the re-run is queued`; the
+     tick reads that job again after the post. When the check runs cannot be read, the premise stops: run the same
+     `rk post` again in a few minutes.
    Otherwise `rk post` checks its own guards again, posts (with review automation live; otherwise it keeps the review
    unposted) and writes the ledger; any overlap owner the post proposed is recorded (`rk overlap-decide`, an `AFTER`
    line of the spec).
@@ -796,11 +809,13 @@ commands pass (a flag it lacks reads NOT RUN, and G5 waits):
 | CI at head | `tools/ci_head.py` (config `ci_infra_signatures`, and the ones learned on this site, `site.ci_infra_signatures`) | per failing job: its first error, the failing tests, develop's latest run of the job and a known-infrastructure tag (the signature and its note, within its job scope and before its ending develop commit); failures hidden in earlier attempts, a job that passed only on a re-run tagged FLAKE (`tools/ci_attempts.py`) |
 | ABI | `tools/abi_scan.py` | abi.h's counters, struct layouts and exported functions in public and generated headers, and abi.h against abi.py; on the merge, each counter's homes across all files (abi.h define and newest history line, abi.py's mirror, the highest layout canary): `HALF RENUMBER` when they disagree; a note or a half renumber is a check flag, and a note is what G9 waits on |
 | Peer checks | `tools/peer_checks.py` (`rk peer-checks N`; `rkmon_lib/peer_checks.py`, config `tracker_allow`), one section each | what peer reviewers catch. Flags: unanswered review threads, tracker IDs in added lines, `ROCKE_*` env reads the env docs lack, new library tests in no CMake or CTest list, C/C++ `getenv` in added lines, a title that is not `type(scope): subject`; split tautologies, bare sibling test imports, workload sizes in kernel names, pull-request references in added lines, measured timings in source comments, new platform-to-library back-edges, kernarg or signature changes with the ABI string kept, fixed arrays written past their slots, NaN-blind tolerance tests, optional imports with no importorskip, repeated numbered headings. Leads: request fields forced to `bool`, torch device queries and unconfigured `file(GLOB)` in library code; a shared lowerer changed with no parity pair; an unpacked name never read |
+| Tree checks | `tools/peer_checks.py` (a family of the peer checks: `rkmon_lib/tree_checks.py`, keys `tree_checks.*`), one section each, at low priority, 300 seconds each | rules that read the PR's whole trees, on the merge: CTest registration, behaviour no test names, references that resolve to nothing, copies the PR leaves behind, parallel sets that differ, surface changes the title and body do not name, command-line contracts. A check can mark one item a lead, which fails nothing; the status line counts them (`registration pass … (+2 leads)`) |
 | Rules, the PR body, auto-merge | `rule_scan.py`, `tools/automerge_msg.py` | tracker IDs, absolute performance numbers and environment reads in added lines; measured figures under a named key or column in `.json`, `.jsonl` and `.md` files (`experiments/` included); PR references (`#NNNN` in Markdown, `PR NNNN`, `/pull/N`) and dated narratives in any committed file; performance numbers in the PR body (a squash merge commits it); an armed auto-merge's stored message against the live one |
 
 The clash, mutation, since, labels, moved-file, docs, import-probe, importer, develop-tests, CI-condition, tidy and
 peer-lead sections are leads for the verifier, never a merge-only head's flag; dropping a lead takes a run that
-disproves it. The ABI scan and the peer flags are check flags like the others. The checks' native build of the merged
+disproves it. The verifier's brief names every section with leads on its `leads:` line: the lead sections that fail,
+and any section whose status line counts lead items. The ABI scan and the peer flags are check flags like the others. The checks' native build of the merged
 tree is the review's shared build (`checks/shared_build`), which the verification pass and the code quality pass reuse
 read-only. The test runs get cmake and PyYAML when `paths.cmake` and `paths.pyyaml` name them; a skip for a tool CI's
 lanes have and this run lacks reads `NOT RUN: <tool> missing`, never a pass (`tools/pytest_plugins/rkmon_skips.py`),
@@ -822,10 +837,27 @@ CI lacks; `--collect` also collects it as CI would (`tools/pytest_plugins/rkmon_
 
 A merge-only head (§6.2) is carried with nothing posted when its checks are clean, or when its only flag is CI failures
 that are all known infrastructure (a configured log signature, or the same first error on develop or on other open PRs
-today: `rkmon_lib/known_infra.py`, a CI_INFRA line). Its threads and title flags count only for items our review did not
-see (`rkmon_lib/peer_carry.py`): items our review saw carry the head; new ones make a micro round, the verification
-pass alone on them with no code quality pass, carrying every other row of our last review. A carried head keeps our
-verdict; only a post changes it.
+today: `rkmon_lib/known_infra.py`, a CI_INFRA line). Its item flags (the threads, the title, the failing tests and each
+peer check of the PR's lines or trees) count only for items our review did not see (`rkmon_lib/peer_carry.py`): items
+our review saw carry the head; new threads or a new title problem make a micro round, the verification pass alone on
+them with no code quality pass, carrying every other row of our last review; any other new item sends the head to
+verification. A carried head keeps our verdict; only a post changes it.
+
+Items are compared by file and text. Line numbers are left out, the item's own and those its text names, so a line a
+develop merge moved is the same item. A text that appears twice in a file where our review saw it once is one new
+item. What an item shows after its text (where the base's tree has a file, how many other files share a problem) is
+not compared, since a develop merge can change it while the PR does not. A check that our review's record has no list
+for, because the check is newer than the record, is seeded: its items count as seen, so adding a check starts no
+verification, and the PR's next review shows them.
+
+**CI after the post.** A review posted while CI at its head still ran is read again by the tick
+(`rkmon_lib/ci_watch.py`), and queued again with a `CI_AFTER_POST` line when:
+- a watched CI job fails after the post and the base branch does not fail the same (a job a `ci:` notes line kept
+  the light over included). While the rollup is failing, the tick reads the check runs every 30 minutes for 24 hours
+  after the post;
+- for a 🟢 review, once the jobs it reads have finished, CI does not cover the PR (`rkmon_lib/ci_scope.py`);
+- for a review the CI premise held at 🔴 for failing jobs alone, every one of those jobs passes.
+Each cause queues the review once for its head and post.
 
 ### 3.12 The orchestrator's steps, large reviews, drift and review spend
 

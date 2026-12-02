@@ -106,6 +106,14 @@ class TestFolder(unittest.TestCase):
         self.assertEqual(sorted(set(takers) - set(asks)), sorted(self.NO_FOLDER))
 
 
+class TestProjectRoots(unittest.TestCase):
+    def test_the_data_s_roots_else_the_watched_folder(self):
+        self.assertEqual(prtree.project_roots("lib/k", {}), ["lib/k"])
+        self.assertEqual(
+            prtree.project_roots("lib/k", {"project_roots": ["lib/", "", "/"]}), ["lib"]
+        )
+
+
 class TestModuleName(unittest.TestCase):
     def test_the_import_roots_and_packages(self):
         self.assertEqual(

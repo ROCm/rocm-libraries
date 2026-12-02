@@ -16,7 +16,16 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from rkmon_lib import config, plan, post, queue, report, review, webdash  # noqa: E402
+from rkmon_lib import (
+    config,
+    peer_carry,
+    plan,
+    post,
+    queue,
+    report,
+    review,
+    webdash,
+)  # noqa: E402
 from rkmon_lib.store import Store, empty_state, parse_ts  # noqa: E402
 
 CFG = {
@@ -192,6 +201,69 @@ class TestMergeOnly(GitCase):
             self.assertIsNone(self.mo(self.m3))
         finally:
             g(self.repo, "update-ref", "refs/remotes/origin/develop", self.d3)
+
+
+class TestBaseChanged(GitCase):
+    """A push that brings base commits changing one of the PR's files outside its own lines: the PR's patch reads the
+    same, and the classifier names the file as changed by the base, beside the PR's own changed files.
+
+        develop: base - d1 (rk/a.py: line 8; rk/c.py, a file the PR does not change)
+        PR:      base - old (rk/a.py: line 2; rk/b.py)
+          merged  = old + merge d1                       a merge-only push
+          own     = merged + rk/b.py changed             a merge plus a commit of the PR's own
+          rebased = d1 + old's change                    a rebase"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        r = cls.repo = pathlib.Path(cls.tmp.name) / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "develop", str(r)], check=True)
+        text = "".join(f"{i}\n" for i in range(1, 10))
+        dev, pr = text.replace("8\n", "8-dev\n"), text.replace("2\n", "2-pr\n", 1)
+        cls.base = commit(
+            r, {"rk/a.py": text, "rk/b.py": "1\n", "rk/c.py": "1\n"}, "base"
+        )
+        cls.d1 = commit(r, {"rk/a.py": dev, "rk/c.py": "2\n"}, "develop: a and c")
+        g(r, "checkout", "-q", "--detach", cls.base)
+        cls.old = commit(r, {"rk/a.py": pr, "rk/b.py": "2\n"}, "pr: a and b")
+        g(r, "merge", "-q", "--no-edit", cls.d1)
+        cls.merged = g(r, "rev-parse", "HEAD")
+        cls.own = commit(r, {"rk/b.py": "3\n"}, "pr: b again")
+        g(r, "checkout", "-q", "--detach", cls.d1)
+        cls.rebased = commit(
+            r,
+            {"rk/a.py": dev.replace("2\n", "2-pr\n", 1), "rk/b.py": "2\n"},
+            "pr, rebased",
+        )
+        g(r, "update-ref", "refs/remotes/origin/develop", cls.d1)
+        cls.cfg = dict(CFG, paths={"repo": str(r), "root": cls.tmp.name})
+
+    def test_the_prs_files_the_base_changes_outside_its_lines_are_named(self):
+        for head, kind, changed in (
+            (self.merged, "merge-only", []),
+            (self.own, "substantive", ["b.py"]),
+            (self.rebased, "rebase-only", []),
+        ):
+            with self.subTest(kind=kind):
+                self.at(7, head)
+                c = review.classify(self.cfg, {"n": 7, "head": head}, self.old)
+                self.assertEqual(
+                    (
+                        c["kind"],
+                        c["changed_files"],
+                        c["base_changed"],
+                        c["n_base_changed"],
+                    ),
+                    (kind, changed, ["a.py"], 1),
+                )
+
+    def test_a_push_on_the_same_base_names_none(self):
+        self.at(7, self.own)
+        c = review.classify(self.cfg, {"n": 7, "head": self.own}, self.merged)
+        self.assertEqual(
+            (c["kind"], c["changed_files"], c["base_changed"]),
+            ("substantive", ["b.py"], []),
+        )
 
 
 class TestMarkMerges(GitCase):
@@ -381,13 +453,7 @@ class TestMarkMerges(GitCase):
                 "old": self.old,
                 "merges": 2,
                 "probes": {"N1_x": "REPRODUCES", "N2_y": "FIXED"},
-                "peer": {
-                    "threads": None,
-                    "title": None,
-                    "tests": None,
-                    "installed": None,
-                    "prnumbers": None,
-                },
+                "peer": dict.fromkeys(peer_carry.keys()),
             },
         )  # the checks there wrote no item lists
         self.assertNotIn("equivalent_heads", self.st["prs"]["9"]["ours"])

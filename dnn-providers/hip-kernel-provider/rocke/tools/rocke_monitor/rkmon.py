@@ -441,16 +441,11 @@ container those run as the write user, through the broker (docker/rk_write.py).
                        the merge base with only rocke_engine built (a stand-in), its cheapest backend="python" entry
                        point called; leads: what needs an unbuilt engine at the head and not at the base. Scratch
                        copies, removed after; logs in DIR (default <tmp>/import_probe_prN)
-  peer-checks N [--check NAME] [--head SHA]   the checks' peer-review sections (rkmon_lib/peer_checks.py), every one or
-                       NAME's: live review threads no owner answered, tracker IDs of any prefix, ROCKE_* env reads
-                       env_flags.md lacks, new library tests in no CMake or CTest list, C/C++ getenv, a title that is
-                       not Conventional Commits, split tautologies, bare sibling test imports, workload sizes in kernel
-                       names, pull-request references, timings in source comments, new platform -> library back-edges,
-                       kernarg changes with the ABI string kept, over-written fixed C arrays, NaN-blind failure tests,
-                       unguarded optional test imports, repeated numbered headings (flags), and the leads (bool() of
-                       request fields, torch device queries, file(GLOB) without CONFIGURE_DEPENDS; a lowerer change
-                       with no parity pair; unused unpack targets). Git, the staged title (else GitHub's) and GitHub
-                       thread reads; read-only
+  peer-checks N [--check NAME] [--head SHA]   the checks' peer-review sections (rkmon_lib/peer_checks.py and the check
+                       families it registers), every one or NAME's, flags and leads as review_procedure.md (What the
+                       check script covers) lists them, with the repository's values (peer_checks.*). Git, the staged
+                       title (else GitHub's), and GitHub reads of the PR's threads and of its head's CI check runs and
+                       test-job logs; read-only
   overlap-decide KEY OWNER [--members N,N] [--note TEXT] [--by LOGIN] [--same-as KEY]   record which PR owns a
                        group's shared code, as a review proposed it (local: no GitHub write); --same-as files an
                        earlier decision again under this key, and its notices count here
@@ -723,6 +718,7 @@ from rkmon_lib import (
     abi,
     ci_runs,
     ci_times,
+    ci_watch,
     conflicts,
     drift,
     facts,
@@ -1611,6 +1607,15 @@ def full_tick(cfg: dict, store: Store, st: dict) -> int:
         Exception
     ) as exc:  # noqa: BLE001 - a marking problem never fails the tick: the follow-up just stays due
         merge_lines = [f"(merge-only marking not run: {str(exc)[:160]})"]
+    # The CI that finished after our review, through the post gate's CI premise: where it would now refuse the
+    # review's light, the review is queued again before the queue plans (ci_watch.py).
+    if features.on(cfg, "review-drafts"):
+        try:
+            merge_lines += timed("ciwatch", ci_watch.after_post, cfg, st, store)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - a CI read never fails the tick: a later tick reads again
+            merge_lines.append(f"(CI after our reviews not read: {str(exc)[:160]})")
     q = timed("queue", do_queue, cfg, st)
     # A top priority ready now behind waves that wait on others, whatever the mode: the user's call.
     ready_lines = mergeplan.ready_lines(st) if features.on(cfg, "merge-plan") else []
@@ -4699,9 +4704,10 @@ def _run_command(args, cfg: dict, store) -> int:
                 "--pr",
                 str(args.n),
             ]
-            from rkmon_lib.peer_checks import tracker_allow
+            from rkmon_lib.peer_checks import tracker_allow, values
 
             cmd += ["--allow", ",".join(tracker_allow(cfg))]
+            cmd += ["--values", json.dumps(values(cfg, args.check))]
             if meta.exists():
                 cmd += ["--meta", str(meta)]
             else:

@@ -1903,8 +1903,8 @@ class TestChecksPlan(unittest.TestCase):
                 review.advance(cfg, st, store, plan),
                 [
                     "REVIEW_MANUAL #1 (follow-up, 38039 lines > 30000): too large for the autopilot; start it by hand now "
-                    "with `rk review-start 1`, and at its REVIEW_READY brief one light verifier on our open findings and "
-                    "the delta (no split, no code quality pass) "
+                    "with `rk review-start 1`, and at its REVIEW_READY brief one light verifier on our open findings, "
+                    "the checks' flags and leads, and the delta (no split, no code quality pass) "
                     "(then #3)"
                 ],
             )
@@ -1969,8 +1969,8 @@ class TestChecksPlan(unittest.TestCase):
                 review.advance(cfg, st, store, plan),
                 [
                     "REVIEW_MANUAL #1 (follow-up, 91000 lines > 30000): too large for the autopilot; start it by hand now "
-                    "with `rk review-start 1`, and at its REVIEW_READY brief one light verifier on our open findings and "
-                    "the delta (no split, no code quality pass)"
+                    "with `rk review-start 1`, and at its REVIEW_READY brief one light verifier on our open findings, "
+                    "the checks' flags and leads, and the delta (no split, no code quality pass)"
                 ],
             )
             # Not yet startable (a fresh push): it holds nothing back.
@@ -2581,16 +2581,6 @@ class TestChecksPlan(unittest.TestCase):
                     None,
                     reviewed=reviewed,
                     base="users/x/y",
-                ),
-                "merge only": review.checks_script(
-                    cfg,
-                    7,
-                    head,
-                    "follow-up",
-                    plan,
-                    None,
-                    reviewed=reviewed,
-                    merge_only=True,
                 ),
                 "gate": review.checks_script(
                     cfg, 7, head, "first-round", plan, None, mode="gate"

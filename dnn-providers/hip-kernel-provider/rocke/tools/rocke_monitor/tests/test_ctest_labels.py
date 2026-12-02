@@ -524,14 +524,13 @@ class TestChecksWiring(unittest.TestCase):
             self.PLAN,
             None,
             reviewed="b" * 40,
-            merge_only=True,
         )
         sec = script.split(f"sec '{review.LABELS_SECTION}'", 1)[1].split("\nsec ", 1)[0]
         self.assertIn(
             f"nice -n 10 timeout {review.LABELS_BUDGET_S + 120} python -I -B $M/tools/ctest_labels.py --repo "
             f"$R0 --head {'a' * 40} --out $SO/labels --rocke-path $K --base $BREF --budget {review.LABELS_BUDGET_S}",
             sec,
-        )  # a merge-only round too: a conflict resolution can drop an entry
+        )  # a follow-up, a merge-only round too: a conflict resolution can drop an entry
         self.assertIn(
             '\nprr labels "$OUT/labels"\n', sec
         )  # the results copied back, as data

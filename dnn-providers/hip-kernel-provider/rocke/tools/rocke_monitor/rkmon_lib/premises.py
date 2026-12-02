@@ -35,15 +35,23 @@ L-224, L-229, L-509). Spec files written by hand in the same format are taken as
 
 `check` runs the premises, then the post's own checks, in the post script's order, then the fix-line premise
 (rkmon_lib/fixline.py: the 🔴/🟠 rows' fix lines against where CI runs the test, `rk lane-of`), then the ABI premise
-(rkmon_lib/abipremise.py: a "no bump" against the checks' ABI section, the ABI numbers it names against develop's);
-the first that fails stops the
-post, and its last line says why in one line: what was expected, what is there now, and what to do. The caller then runs `rk post` (its guards, the comment, the ledger) and `finish`: `rk save N
-verify SAVE`, the AFTER lines, the notes archive, the drafters' assessment and the cost record. `dry_run` stops
-after `rk post`'s guards instead. With review posting off the review is kept unposted (post.save_draft: no comment, no
-ledger entry), and `finish` runs only its AFTER lists that run $RK while review automation sends nothing (prototype,
-standby), where what they would send stops at the one outward gate, and no AFTER line while review posting is not set
-up. A post that the gate holds since the checks (standby began) is kept by `rk post` so too, and `finish` runs as after
-a keep. A post and a keep each leave the round's copy in paths.posts (_write_copy), so a ROUND is used once.
+(rkmon_lib/abipremise.py: a "no bump" against the checks' ABI section, the ABI numbers it names against develop's),
+then the items premise (rkmon_lib/item_rows.py: each item another reviewer raised, and each row and finding our last
+review left open, has a row with a status in the post's table of prior items), then the claims premise
+(rkmon_lib/claims.py: each claim of an absence, a dismissal, a tool's verdict or a refusal called a defect has a run
+in its row, and no follow-up under a green header is on lines the PR changes unless the notes keep it), then the CI
+premise (`ci_premise`: no green header or Bots / CI row while the CI at the head leaves the PR uncovered,
+rkmon_lib/ci_scope.py; no header above
+red while a watched CI job fails at the head and the base does not fail the same, known_infra.explain, unless a notes
+line `ci: <job> WHY` keeps the light, which the tick reads again after the post, ci_watch);
+the first that fails stops the post, and its last line says why in one line: what was expected, what is there now, and
+what to do. The caller then runs `rk post` (its guards, the comment, the ledger) and `finish`: `rk save N verify SAVE`,
+the AFTER lines, the notes archive, the drafters' assessment and the cost record. `dry_run` stops after `rk post`'s
+guards instead. With review posting off the review is kept unposted (post.save_draft: no comment, no ledger entry), and
+`finish` runs only its AFTER lists that run $RK while review automation sends nothing (prototype, standby), where what
+they would send stops at the one outward gate, and no AFTER line while review posting is not set up. A post that the
+gate holds since the checks (standby began) is kept by `rk post` so too, and `finish` runs as after a keep. A post and
+a keep each leave the round's copy in paths.posts (_write_copy), so a ROUND is used once.
 
 With `again` (`--again`: a re-review at a head we posted on or, while review posting is off, at the head of our last
 review), neither a post of ours at the live head nor our last review there stops it; the state's head must be the live
@@ -67,6 +75,8 @@ from . import (
     abipremise,
     bindings,
     ci_runs,
+    ci_scope,
+    claims,
     clashes,
     config,
     daylog,
@@ -74,15 +84,21 @@ from . import (
     fixline,
     gh,
     gitops,
+    item_rows,
+    known_infra,
     outward,
     paths,
     post,
     prep,
     procs,
     review_cost,
+    snapshot,
     writer,
 )
 from .store import now
+
+RED, GREEN = "\U0001f534", "\U0001f7e2"
+ABOVE_RED = ("\U0001f7e0", "\U0001f7e1", GREEN)  # the header lights above red
 
 REQUIRED = (
     "N",
@@ -279,6 +295,9 @@ def check(
         ready = _post_checks(cfg, store, n, spec, ctx, again)
         out += fix_lines(cfg, spec, ready)
         out += abi_premise(cfg, n, spec, ready)
+        out += items_premise(cfg, store, n, ready)
+        out += claims_premise(cfg, store, n, spec, ready)
+        out += ci_premise(cfg, store, n, ready, _notes(spec))
         out += clash_line(cfg, store, n)
         return out, ready
     except Stop as stop:
@@ -289,15 +308,19 @@ def check(
         return out + [f"the post is not UTF-8 ({exc}): stop"], None
 
 
+def _notes(spec: dict) -> str:
+    """The verifier's notes (the spec's NOTES file); "" when they cannot be read."""
+    try:
+        return pathlib.Path(spec["NOTES"]).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, KeyError):
+        return ""
+
+
 def fix_lines(cfg: dict, spec: dict, ready: dict) -> list[str]:
     """The fix-line premise (rkmon_lib/fixline.py) over the filled post, with the verifier's notes: its lines; Stop
     when a fix line fails it."""
     try:
-        notes = pathlib.Path(spec["NOTES"]).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        notes = ""
-    try:
-        return fixline.check(cfg, ready["text"], notes, ready["sha"])
+        return fixline.check(cfg, ready["text"], _notes(spec), ready["sha"])
     except fixline.FixStop as stop:
         raise Stop(*stop.args) from None
 
@@ -306,13 +329,199 @@ def abi_premise(cfg: dict, n: int, spec: dict, ready: dict) -> list[str]:
     """The ABI premise (rkmon_lib/abipremise.py) over the filled post, with the verifier's notes: its lines; Stop
     when the post fails it."""
     try:
-        notes = pathlib.Path(spec["NOTES"]).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError, KeyError):
-        notes = ""
-    try:
-        return abipremise.check(cfg, n, ready["text"], notes, ready.get("dev"))
+        return abipremise.check(cfg, n, ready["text"], _notes(spec), ready.get("dev"))
     except abipremise.AbiStop as stop:
         raise Stop(*stop.args) from None
+
+
+def items_premise(cfg: dict, store, n: int, ready: dict) -> list[str]:
+    """The items premise (rkmon_lib/item_rows.py) over the filled post: its line; Stop, naming each item that has no
+    row with a status, when the post fails it. Nothing without a store."""
+    if store is None:
+        return []
+    try:
+        return item_rows.check(cfg, store.load(), store, n, ready["text"])
+    except item_rows.ItemsStop as stop:
+        raise Stop(*stop.args) from None
+
+
+def claims_premise(cfg: dict, store, n: int, spec: dict, ready: dict) -> list[str]:
+    """The claims premise (rkmon_lib/claims.py) over the filled post, with our last review (post.our_last_review), the
+    lines the PR changes since its merge base with its base (ready["dev"]; read only for a green post with follow-ups,
+    claims.green_follow_ups) and the verifier's notes: its lines; Stop with the flags when the post has any. Nothing
+    without a store."""
+    if store is None:
+        return []
+    rec = (store.load().get("prs") or {}).get(str(n)) or {}
+    previous = post.our_last_review(cfg, n, rec.get("ours"))[0]
+    text, dev, changed = ready["text"], ready.get("dev"), None
+    if dev and claims.green_follow_ups(text):
+        changed = claims.changed_at(paths.get(cfg, "repo"), dev, ready["sha"])
+    try:
+        return claims.check(text, previous, changed, _notes(spec))
+    except claims.ClaimsStop as stop:
+        raise Stop(*stop.args) from None
+
+
+def row_light(text: str, row: str) -> str:
+    """The first light on the post's table row that starts with ROW; "" when there is none."""
+    for line in text.split("\n"):
+        if line.startswith(row):
+            m = snapshot.VERDICT.search(line)
+            return m.group(0) if m else ""
+    return ""
+
+
+# A notes line that keeps a header light above red over a watched CI job that fails at the head: `ci: <job> <why>`, the
+# job's full name (in backticks or not), then the verifier's reason.
+CI_NOTE = re.compile(r"^\s*(?:[-*]\s+)?ci:\s*(.+?)\s*$", re.M)
+CI_NOTE_SEP = " \t:-\u2014"  # what may stand between the job's name and the reason
+
+
+def ci_reasons(notes: str, jobs: list[str]) -> dict[str, str]:
+    """The verifier's reason for each of JOBS a notes line `ci: <job> <why>` (CI_NOTE) gives: the job's full name, in
+    backticks or not, then a reason that is not blank, after a space, a colon or a dash. A line names the longest job
+    it starts with."""
+    out: dict[str, str] = {}
+    for m in CI_NOTE.finditer(notes or ""):
+        rest = m.group(1)
+        for k in sorted(jobs, key=len, reverse=True):
+            form = next((f for f in (f"`{k}`", k) if rest.startswith(f)), None)
+            if form is None or rest[len(form) : len(form) + 1] not in tuple(
+                CI_NOTE_SEP
+            ):
+                continue
+            why = rest[len(form) :].strip(CI_NOTE_SEP)
+            if why:
+                out.setdefault(k, why)
+            break
+    return out
+
+
+def red_rows(text: str) -> bool:
+    """Whether the post has a red row of its own: a finding, or a prior item still OPEN (daylog.FINDING,
+    daylog.STILL_OPEN)."""
+    return any(f[1] == RED for f in daylog.FINDING.findall(text)) or any(
+        o[1] == RED for o in daylog.STILL_OPEN.findall(text)
+    )
+
+
+def ci_premise(cfg: dict, store, n: int, ready: dict, notes: str = "") -> list[str]:
+    """The CI premise over the filled post, with the CI at the live head (ready["last"], the latest attempts the
+    premises read) and the verifier's NOTES: its lines; Stop when
+    - an item of a gating rule stands (ci_scope.items_at, on the checks' facts for this head, ci_scope.read_facts,
+      with the live CI; ci_scope.GATING) and the header or the Bots / CI row is green; or
+    - a watched CI job (ci_scope.test_pattern: the jobs of the watched folder, its builds and tests alike) fails at the
+      head, known_infra.explain finds no known infrastructure in it (against the base: ready["dev"] and its first
+      parents, known_infra.BASE_COMMITS newest first), so the base does not have the failure, the header is above red,
+      and no notes line `ci: <job> <why>` (ci_reasons) keeps the light over it; or
+    - the check runs cannot be read again for that (a GitHub read failed): the same `rk post` passes a few minutes
+      later.
+    Nothing without the live CI. A line says when the coverage is not checked: the checks wrote no facts for this head,
+    or the CI jobs it reads still run (the tick checks a green review once they have finished, ci_watch).
+    ready["ci_jobs"] keeps what the tick reads again after the post (finish, ci_watch.mark_jobs): "kept", the jobs a
+    notes line keeps the light over, and "forced", the failing jobs that alone hold a red header (no row of the post is
+    red, red_rows).
+    """
+    last = ready.get("last")
+    if last is None:
+        return []
+    from . import spec as spec_mod  # spec imports this module
+
+    text, out = ready["text"], []
+    header, row = snapshot.parse_verdict(text), row_light(text, spec_mod.BOTS_ROW)
+    facts = ci_scope.read_facts(cfg, n, ready["sha"])
+    if facts is None:
+        out.append(
+            "ci scope: the checks wrote no CI scope facts for this head: coverage not checked"
+        )
+    else:
+        items, seen = ci_scope.items_at(cfg, last, facts)
+        gating = [i for i in items if i["rule"] in ci_scope.GATING]
+        if seen.get("note"):
+            out.append(f"ci scope: {seen['note']}")
+        elif seen.get("running"):
+            out.append(
+                f"ci scope: the CI jobs it reads at the head still run ({len(seen['running'])}): coverage not "
+                "checked (the tick checks a green review once they have finished)"
+            )
+        else:
+            out.append(
+                f"ci scope: {len(gating)} coverage item{'s' if len(gating) != 1 else ''}"
+                + (f": {', '.join(i['key'] for i in gating)}" if gating else "")
+            )
+        if gating and GREEN in (header, row):
+            raise Stop(
+                *[f"   {i['what']}" for i in gating],
+                "premise: the CI at the head does not cover the PR (above): the header and the Bots / CI row stay "
+                f"below {GREEN} while it stands: stop",
+            )
+    pat = ci_scope.test_pattern(cfg)
+    failing = sorted(k for k, r in last.items() if pat.search(k) and ci_runs.failed(r))
+    forcing = header == RED and not red_rows(text)
+    if not failing or not (header in ABOVE_RED or forcing):
+        return out
+    try:
+        base = gitops.git(
+            paths.get(cfg, "repo"),
+            "rev-list",
+            "-n",
+            str(known_infra.BASE_COMMITS),
+            "--first-parent",
+            ready["dev"],
+        ).split()
+    except gitops.GitError:
+        base = [ready["dev"]]
+    branch = ready.get("base")
+    name = "develop" if gitops.is_develop(branch) else f"the base {branch}"
+    why = known_infra.explain(
+        cfg,
+        store.load() if store is not None else {},
+        n,
+        ready["sha"],
+        failing,
+        base=base,
+        base_name=name,
+    )
+    if why is None:
+        if forcing:
+            return out
+        raise Stop(
+            "premise: the check runs at the head were not read again (a GitHub read failed): run the same `rk post` "
+            "again in a few minutes: stop"
+        )
+    unknown = [k for k in failing if not why.get(k)]
+    if forcing:
+        if unknown:
+            one = len(unknown) == 1
+            ready["ci_jobs"] = {"kept": [], "forced": unknown}
+            out.append(
+                f"ci jobs: the header is {RED} for {len(unknown)} failing watched CI job{'' if one else 's'} alone: "
+                f"the tick queues the review again once {'it passes' if one else 'they pass'}"
+            )
+        return out
+    out.append(
+        f"watched CI jobs failing at the head: {len(failing)}, {len(failing) - len(unknown)} known infrastructure"
+    )
+    reasons = ci_reasons(notes, unknown)
+    left = [k for k in unknown if k not in reasons]
+    if left:
+        one = len(left) == 1
+        raise Stop(
+            *[f"   {k}" for k in left],
+            f"premise: {len(left)} watched CI job{'' if one else 's'} {'fails' if one else 'fail'} at the head "
+            f"(above), not the same on {name} and no known infrastructure: a header above {RED} needs "
+            f"{'it' if one else 'them'} passing (a re-run), or a notes line `ci: <job> WHY` for each that keeps the "
+            f"light with its reason (the tick reads {'it' if one else 'them'} again after the post), else the header "
+            f"is {RED}: stop",
+        )
+    if reasons:
+        ready["ci_jobs"] = {"kept": sorted(reasons), "forced": []}
+        out += [
+            f"ci jobs: the light stays above {RED} over {k}: {reasons[k]}"
+            for k in sorted(reasons)
+        ]
+    return out
 
 
 def clash_line(cfg: dict, store, n: int) -> list[str]:
@@ -504,7 +713,7 @@ def _premises(cfg: dict, n: int, spec: dict, out: list[str]) -> dict:
             raise Stop(
                 f"premise: the PR body names {named}, the spec names no TAG: add TAG {named}: stop"
             )
-    return {"sha": sha, "dev": dev, "ok": ok, "src": src}
+    return {"sha": sha, "dev": dev, "ok": ok, "src": src, "last": last, "base": branch}
 
 
 def _line(lines: list[str], i: int) -> str:
@@ -794,6 +1003,24 @@ def _command_text(line) -> str:
     return re.sub(r"\$\{?RK\}?(?!\w)", "rk", text)
 
 
+def ci_jobs_mark(store, n: int, ready: dict) -> list[str]:
+    """After the post or the keep: the watched CI jobs the CI premise let it stand over (ready["ci_jobs"]: kept by a
+    notes line, or holding the header red alone), on PR n's record for the tick to read again (ci_watch.mark_jobs); a
+    line naming them, none when there are none."""
+    jobs = ready.get("ci_jobs") or {}
+    if not (jobs.get("kept") or jobs.get("forced")):
+        return []
+    from . import ci_watch  # ci_watch reads the review module, which reads this one
+
+    with store.locked(wait=True):
+        st = store.load()
+        rec = (st.get("prs") or {}).get(str(n))
+        if not rec or not ci_watch.mark_jobs(rec, ready["sha"], **jobs):
+            return []
+        store.save(st)
+    return [ci_watch.marked_line(jobs)]
+
+
 def _run_after(
     argv: list[str], env: dict
 ) -> tuple[subprocess.CompletedProcess | None, list[int]]:
@@ -847,6 +1074,7 @@ def finish(
     with store.locked(wait=True):
         rec = daylog.save(store, cfg, n, "verify", spec["SAVE"])
     out, ok = [daylog.logged_line(rec, str(n))], True
+    out += ci_jobs_mark(store, n, ready)
     env = dict(
         os.environ,
         RK=rk_path(),

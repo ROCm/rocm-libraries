@@ -1,13 +1,16 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Known CI infrastructure failures, for a merge-only follow-up (review.advance).
+"""Known CI infrastructure failures: for a merge-only follow-up (review.advance, `classify`), for the post gate's CI
+premise (premises.ci_premise) and for the tick's read of CI that finished after our post (ci_watch), `explain`.
 
 A merge-only head whose only flag is CI failing at the head and not at our reviewed head is recorded as covered, like
-a clean merge-only head, when every one of those failing jobs is known infrastructure:
+a clean merge-only head, when every one of those failing jobs is known infrastructure (`classify`):
 - its log holds a known signature (`signatures`, below) whose job scope takes the job and that has not ended for this
   head; or
-- its first error line is also the first error line of the same job (by name) failing at develop's latest SHA; or
+- its first error line is also the first error line of the same job (by name) failing at develop's latest SHA (the
+  base's newest commit with a completed run of the job, for `explain` given the PR's base); or
 - of the same job failing at the heads of at least OTHER_PRS other open PRs, its run completed today (UTC).
+A failing job that is none of these is a failure the base does not have.
 
 The signatures are data: config `ci_infra_signatures` (a repository's own, from its repository defaults), then the
 state's `site.ci_infra_signatures` (the configuration's `ci_infra_site_signatures`: the failures this site's own
@@ -37,10 +40,12 @@ import re
 from . import ci_runs, gh
 
 OTHER_PRS = 2  # other open PRs failing the same job the same way today
+BASE_COMMITS = (
+    6  # the base branch's newest commits `explain`'s callers compare a failing job with
+)
 OTHER_PRS_READ = (
     25  # at most this many other open PRs' check runs are read, newest heads first
 )
-TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
 ERROR = re.compile(r"##\[error\]")
 GENERIC = re.compile(r"Process completed with exit code \d+")
 JOB = re.compile(r"/job/(\d+)")
@@ -125,7 +130,7 @@ class Ancestry:
 
 def first_error(text: str) -> str:
     """The log's first error line, timestamp and `##[error]` cut, white space collapsed; "" when it has none."""
-    lines = [TIMESTAMP.sub("", ln).rstrip("\r") for ln in text.split("\n")]
+    lines = [ci_runs.LOG_TIMESTAMP.sub("", ln).rstrip("\r") for ln in text.split("\n")]
     for pick in (
         lambda ln: ERROR.search(ln),
         lambda ln: ci_runs.LOG_HITS.search(ln) and "error: 0" not in ln,
@@ -174,60 +179,121 @@ def classify(
 ) -> dict | None:
     """{job name: why it is known infrastructure} when every one of `names` (jobs failing at PR n's `head`) is; None
     when one is not, or cannot be told."""
+    got = explain(cfg, st, n, head, names, today, first_unknown=True)
+    if got is None or len(got) < len(set(names)) or not all(got.values()):
+        return None
+    return got
+
+
+def explain(
+    cfg: dict,
+    st: dict,
+    n: int,
+    head: str,
+    names: list[str],
+    today: str | None = None,
+    base: list[str] | None = None,
+    base_name: str = "develop",
+    first_unknown: bool = False,
+) -> dict[str, str] | None:
+    """{job name: why it is known infrastructure, "" when it is not} for each of `names` (jobs failing at PR n's
+    `head`): a known signature in its log; the same first error line in the base's latest completed run of the job
+    (`base`: the base branch's commits, newest first, the newest with a completed run of the job deciding, named
+    `base_name`; by default develop's latest SHA, st["develop"]["sha"]); or the same first error at the heads of at
+    least OTHER_PRS other open PRs, completed today (UTC). A job whose log is not read, or that has no first error
+    line, is not known. None when the check runs at the head are not read. `first_unknown`: stop at the first job that
+    is not known (the jobs after it are left out)."""
     today = today or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     logs = _Logs(cfg)
     try:
         at_head = _failing(cfg, head)
     except gh.GhError:
         return None
+    if base is None:
+        dev = (st.get("develop") or {}).get("sha")
+        base = [dev] if dev else []
     sigs, ended = signatures(cfg), Ancestry(cfg, head)
-    known: dict[str, str] = {}
-    develop, others = None, None
+    runs: dict[str, dict[str, dict]] = {}  # each commit's latest attempts, read once
+    others: list[tuple[int, str]] | None = None
+    out: dict[str, str] = {}
     for name in names:
         run = at_head.get(name)
         text = logs.get(run) if run else None
-        if text is None:
-            return None
-        sig = match(sigs, name, text, ended)
-        if sig:
-            known[name] = f"signature `{sig['pattern']}`"
+        why = ""
+        if text is not None:
+            sig = match(sigs, name, text, ended)
+            first = "" if sig else first_error(text)
+            if sig:
+                why = f"signature `{sig['pattern']}`"
+            elif first:
+                why = _same_at_base(cfg, logs, runs, base, base_name, name, first)
+                if not why:
+                    if others is None:
+                        others = _other_heads(st, n)
+                    why = _same_on_others(cfg, logs, runs, others, name, first, today)
+        out[name] = why
+        if not why and first_unknown:
+            break
+    return out
+
+
+def _latest(cfg: dict, runs: dict, sha: str) -> dict[str, dict]:
+    """The latest attempts at `sha`, read once into `runs`; {} when they are not read."""
+    if sha not in runs:
+        try:
+            runs[sha] = ci_runs.latest(ci_runs.check_runs(cfg, sha))
+        except gh.GhError:
+            runs[sha] = {}
+    return runs[sha]
+
+
+def _same_at_base(
+    cfg: dict,
+    logs: _Logs,
+    runs: dict,
+    base: list[str],
+    base_name: str,
+    name: str,
+    first: str,
+) -> str:
+    """Why job `name` is known by the base (its newest completed run of the job failing with the same first error
+    line), or ""."""
+    for sha in base:
+        r = _latest(cfg, runs, sha).get(name)
+        if not r or ci_runs.running(r):
             continue
-        first = first_error(text)
-        if not first:
-            return None
-        if develop is None:
-            dev_sha = (st.get("develop") or {}).get("sha")
-            try:
-                develop = (dev_sha, _failing(cfg, dev_sha)) if dev_sha else ("", {})
-            except gh.GhError:
-                develop = ("", {})
-        dev_sha, dev_failing = develop
+        if ci_runs.failed(r) and first_error(logs.get(r) or "") == first:
+            return f"{base_name} {sha[:10]} fails the same: `{first}`"
+        return ""
+    return ""
+
+
+def _same_on_others(
+    cfg: dict,
+    logs: _Logs,
+    runs: dict,
+    others: list[tuple[int, str]],
+    name: str,
+    first: str,
+    today: str,
+) -> str:
+    """Why job `name` is known by other open PRs (OTHER_PRS of them failing it today with the same first error line),
+    or ""."""
+    same = []
+    for k, sha in others:
+        r = _latest(cfg, runs, sha).get(name)
         if (
-            name in dev_failing
-            and first_error(logs.get(dev_failing[name]) or "") == first
+            r
+            and ci_runs.failed(r)
+            and (r.get("completed") or "")[:10] == today
+            and first_error(logs.get(r) or "") == first
         ):
-            known[name] = f"develop {dev_sha[:10]} fails the same: `{first}`"
-            continue
-        if others is None:
-            others = _other_heads(st, n)
-        same = []
-        for k, sha in others:
-            try:
-                r = _failing(cfg, sha).get(name)
-            except gh.GhError:
-                continue
-            if (
-                r
-                and (r.get("completed") or "")[:10] == today
-                and first_error(logs.get(r) or "") == first
-            ):
-                same.append(k)
-                if len(same) >= OTHER_PRS:
-                    break
-        if len(same) < OTHER_PRS:
-            return None
-        known[name] = f"the same on {', '.join(f'#{k}' for k in same)} today: `{first}`"
-    return known
+            same.append(k)
+            if len(same) >= OTHER_PRS:
+                return (
+                    f"the same on {', '.join(f'#{k}' for k in same)} today: `{first}`"
+                )
+    return ""
 
 
 def _other_heads(st: dict, n: int) -> list[tuple[int, str]]:

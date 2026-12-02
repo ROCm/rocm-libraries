@@ -60,7 +60,7 @@ def failing_tests(text: str) -> list[str]:
     """The failing tests a job log names, in order, once each: pytest ids, then CTest names."""
     out = []
     for raw in text.split("\n"):
-        ln = known_infra.TIMESTAMP.sub("", raw).rstrip("\r").strip()
+        ln = ci_runs.LOG_TIMESTAMP.sub("", raw).rstrip("\r").strip()
         for pat in (PYTEST_FAILED, CTEST_LIST, CTEST_STAR):
             m = pat.search(ln) if pat is CTEST_STAR else pat.match(ln)
             if m and m.group(1) not in out:
@@ -98,9 +98,7 @@ class Reader:
             return None
         if job not in self._logs:
             try:
-                self._logs[job] = gh.raw(
-                    f"repos/{self.cfg['repo']}/actions/jobs/{job}/logs"
-                )
+                self._logs[job] = ci_runs.job_text(self.cfg, job)
             except gh.GhError as exc:
                 self._not_read(exc)
                 self._logs[job] = None

@@ -57,6 +57,13 @@ def folder_argument(value: str) -> str:
     return folder
 
 
+def project_roots(K: str, values: dict) -> list[str]:
+    """The folders a tree check reads for the project's code and tests: VALUES' project_roots (the tree checks' data),
+    each with no slash at either end; the watched folder K when it names none."""
+    roots = [r.strip("/") for r in (values.get("project_roots") or []) if r.strip("/")]
+    return roots or [K]
+
+
 def merge_base(repo: str, base: str, head: str) -> str:
     """merge-base(base, head); NotRun when the head is not in the mirror or the merge base is beyond its history."""
     if not gitops.has_commit(repo, head):

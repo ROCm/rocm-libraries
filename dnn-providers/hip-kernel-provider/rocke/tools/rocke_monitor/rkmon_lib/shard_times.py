@@ -17,10 +17,12 @@ compared shards), else `pool (develop same pool m–n min)` (develop's job times
 a shard on its pool in the window). GETs only, under the read login.
 """
 
+from __future__ import annotations
+
 import datetime as dt
 import re
 
-from . import ci_runs, gh, known_infra
+from . import ci_runs, gh
 
 WINDOW_H = 24  # develop's runs this close to the PR's run, before or after
 DEVELOP_COMMITS = 15  # the base branch's newest commits read for runs
@@ -28,9 +30,10 @@ DEVELOP_RUNS = 3  # develop runs compared per shard, newest first
 NOISE_S, NOISE_SHARE = 5.0, 0.2  # a shared entry's slower time counts above both
 ADDED_MIN_S = 30.0  # a shard this much slower is the PR's
 SHARD = re.compile(r"\bshard\s+\d+\s*/\s*\d+", re.I)
-TIMESTAMP = known_infra.TIMESTAMP
+# A CTest entry's result line, `k/m Test #i: <name> .... <state> <s> sec`: its number, name, state and seconds.
 CTEST_DONE = re.compile(
-    r"\d+/\d+\s+Test\s+#\s*\d+:\s+(\S+)\s+\.*\s*(?:\*\*\*)?([A-Za-z][\w :]*?)\s+([\d.]+)\s+sec\b"
+    r"\d+/\d+\s+Test\s+#\s*(?P<number>\d+):\s+(?P<name>\S+)\s+\.*\s*(?:\*\*\*)?"
+    r"(?P<state>[A-Za-z][\w :]*?)\s+(?P<seconds>[\d.]+)\s+sec\b"
 )
 CTEST_START = re.compile(r"^\s*Start\s+\d+:\s+(\S+)\s*$")
 
@@ -40,10 +43,10 @@ def entry_times(text: str) -> tuple[dict[str, float], list[str]]:
     done: dict[str, float] = {}
     started: list[str] = []
     for raw in text.split("\n"):
-        ln = TIMESTAMP.sub("", raw).rstrip("\r")
+        ln = ci_runs.LOG_TIMESTAMP.sub("", raw).rstrip("\r")
         m = CTEST_DONE.search(ln)
         if m:
-            done[m.group(1)] = max(done.get(m.group(1), 0.0), float(m.group(3)))
+            done[m["name"]] = max(done.get(m["name"], 0.0), float(m["seconds"]))
             continue
         m = CTEST_START.match(ln)
         if m and m.group(1) not in started:
@@ -117,7 +120,7 @@ class Reader:
     def log(self, job: int) -> str | None:
         if job not in self._logs:
             try:
-                self._logs[job] = gh.raw(f"repos/{self.repo}/actions/jobs/{job}/logs")
+                self._logs[job] = ci_runs.job_text(self.cfg, job)
             except gh.GhError:
                 self._logs[job] = None
         return self._logs[job]

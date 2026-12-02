@@ -1161,7 +1161,7 @@ class TestApproval(QueueCase):
         self.st["prs"]["9"]["size"] = self.BIG
         self.assertIn(
             "checks done. 40,000 changed lines, too large for the autopilot: brief one light verifier on our open "
-            "findings and the delta (no split, no code quality pass). Inputs: ",
+            "findings, the checks' flags and leads, and the delta (no split, no code quality pass). Inputs: ",
             self.ready(9),
         )
         self.assertIn("checks done. Inputs: ", self.ready(10))

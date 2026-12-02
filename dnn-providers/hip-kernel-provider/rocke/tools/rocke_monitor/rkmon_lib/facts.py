@@ -27,7 +27,7 @@ import re
 
 from . import abi, breakage, gh, guard, reviewer_name, snapshot
 from . import config
-from .plan import last_review_posts, last_review_time
+from .plan import last_review
 from .snapshot import worker_meta_head
 from .store import now
 
@@ -406,15 +406,7 @@ def render(cfg: dict, st: dict, store, n: int) -> tuple[list[str], int]:
     """The facts for PR n, section by section, and how many sections could not be read."""
     from . import mirror
 
-    # In a mirror: the live monitor's ledger, up to the feed line, whose last post dates our last review.
-    live = mirror.live_posts(cfg, st, n)
-    if live is not None:
-        posts = live
-        last = max((r["ts"] for r in live if r["kind"] == "post"), default=None)
-    else:
-        posts = [r for r in store.ledger() if r.get("pr") == n]
-        ours = ((st.get("prs") or {}).get(str(n)) or {}).get("ours")
-        last = last_review_time(n, ours, last_review_posts(posts))
+    posts, last = last_review(cfg, st, store, n)
     ctx = {"posts": posts, "last_review": last, "until": mirror.posts_until(cfg, st, n)}
     out, failed = [f"# Facts for #{n}, read {now()}"], 0
     for title, section in SECTIONS:

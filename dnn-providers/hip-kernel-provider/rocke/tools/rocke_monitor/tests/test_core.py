@@ -21,7 +21,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import guard_labels  # noqa: E402
 
 from rkmon_lib import config, events, gh, gitops, plan, queue, snapshot  # noqa: E402
-from rkmon_lib.store import Store, empty_state  # noqa: E402
+from rkmon_lib.store import SAVED_AT, Store, empty_state, next_stamp  # noqa: E402
 
 GREEN, ORANGE, RED, YELLOW = "\U0001f7e2", "\U0001f7e0", "\U0001f534", "\U0001f7e1"
 CFG = {
@@ -564,6 +564,28 @@ class TestStoreAndGuards(unittest.TestCase):
             s.ledger_add("post", 1, "h", "url")
             self.assertTrue(s.ledger_has("post", 1, "h"))
             self.assertFalse(s.ledger_has("post", 1, "h2"))
+
+    def test_each_save_stamps_the_state_later_than_the_last(self):
+        """Store.save stamps the state with its time (SAVED_AT, UTC to the millisecond), in the dict and in the file,
+        and each save's stamp is later than the last one's, even two saves in one millisecond or a clock behind the
+        last stamp (the admin dashboard compares them: webdash, webserve)."""
+        stamp = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
+        with tempfile.TemporaryDirectory() as d:
+            s = Store(pathlib.Path(d))
+            st = empty_state()
+            s.save(st)
+            first = st[SAVED_AT]
+            self.assertTrue(stamp.fullmatch(first), first)
+            self.assertEqual(s.load()[SAVED_AT], first)
+            s.save(st)
+            self.assertGreater(st[SAVED_AT], first)
+            st[SAVED_AT] = (
+                "2999-12-31T23:59:59.999Z"  # the clock is behind the last stamp
+            )
+            s.save(st)
+            self.assertEqual(s.load()[SAVED_AT], "3000-01-01T00:00:00.000Z")
+        for last in (None, "not a time"):  # no bound
+            self.assertTrue(stamp.fullmatch(next_stamp(last)), last)
 
     def test_lock_is_exclusive(self):
         with tempfile.TemporaryDirectory() as d:

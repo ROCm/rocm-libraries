@@ -33,7 +33,7 @@ from rkmon_lib import (
     webdash,
     webserve,
 )  # noqa: E402
-from rkmon_lib.store import Store, boot_id, empty_state  # noqa: E402
+from rkmon_lib.store import SAVED_AT, Store, boot_id, empty_state  # noqa: E402
 
 FAKES = ROOT / "tests" / "fakes"
 PROJ = (
@@ -945,6 +945,33 @@ class TestRoutes(Base):
             j,
             rf"web +refused POST /ticket-approve {tid} from http://evil.example: origin not allowed",
         )
+
+    def test_a_done_decision_answers_with_the_time_of_the_state_that_holds_it(self):
+        """The card keeps a decision until a page drawn from the state that holds it arrives (webdash, PRIO_JS): a done
+        approve or decline answers with that state's time (store.SAVED_AT; a filing's, read once it is done), a
+        refused one without it."""
+        _ok, _msg, tid = self.add()
+        _ok, _msg, other = self.add(
+            tickets.parse("---\ntitle: Another\npriority: P3\nsummary: s\n---\nbody")
+        )
+        with mock.patch.object(
+            tickets,
+            "_cli",
+            lambda cfg, run: (["atlassian", "--site", "s", "--json"], FakeCli()),
+        ):
+            for route, item in (("/ticket-approve", tid), ("/ticket-decline", other)):
+                with self.subTest(route=route):
+                    before = self.store.load()[SAVED_AT]
+                    status, _h, out = self.ask(
+                        "POST", route, self.hdrs(), json.dumps({"id": item}).encode()
+                    )
+                    saved = self.store.load()[SAVED_AT]
+                    self.assertEqual((status, out["at"]), (200, saved))
+                    self.assertGreater(saved, before)
+                    status, _h, out = self.ask(
+                        "POST", route, self.hdrs(), json.dumps({"id": item}).encode()
+                    )
+                    self.assertEqual((status, "at" in out), (409, False))
 
     def test_in_prototype_the_cards_approve_keeps_the_ticket_as_an_unsent_item(self):
         self.cfg["features"]["ticket_creation"]["mode"] = "prototype"

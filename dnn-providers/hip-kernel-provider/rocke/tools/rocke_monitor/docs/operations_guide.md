@@ -280,10 +280,11 @@ The README's [Documentation](../README.md#documentation) lists every doc, who re
 | `peer_carry.py`, `known_infra.py` | A merge-only head's flags against what our review saw (carry, or a micro round); known CI infrastructure failures |
 | `split.py` | `rk review-split`: an in-depth review cut into parts and a cross pass |
 | `prep.py`, `dispatch.py`, `facts.py` | The review folder; `rk dispatch-pack` and `rk wait-quality`; `rk facts` |
-| `spec.py`, `premises.py`, `fixline.py`, `abipremise.py`, `post.py` | The post's spec; posting only while the premises hold; the fix-line and ABI premises; every write, guarded and ledgered, and the reviews kept unposted |
+| `spec.py`, `premises.py`, `fixline.py`, `abipremise.py`, `item_rows.py`, `claims.py`, `post.py` | The post's spec; posting only while the premises hold; the fix-line, ABI, items and claims premises; every write, guarded and ledgered, and the reviews kept unposted |
+| `ci_scope.py`, `ci_watch.py` | What CI at a PR's head covers of its change (the checks' CI scope section and the post's CI premise); CI that finishes after our post, read by the tick (`CI_AFTER_POST`) |
 | `verify_stale.py` | `!! VERIFY_STALE`: a review handed to verification with nothing posted or kept, naming `rk review-close N` for a head our account posted at already (a mirror's line names none); the stall, reviews waiting on verification for hours: `!! CRITICAL VERIFY_STALLED`, a Needs-you line and a line of `rk status` |
 | `drift.py`, `guard.py`, `breakage.py` | The drift check; develop sanity runs, incidents and bisects; develop issues and the fix sweep |
-| `overlaps.py`, `clashes.py`, `peer_checks.py` | Overlapping work across pull requests; clashes with other open pull requests; the peer-review checks |
+| `overlaps.py`, `clashes.py`, `peer_checks.py`, `tree_checks.py` | Overlapping work across pull requests; clashes with other open pull requests; the peer-review checks, and the tree checks, a family of them that reads the PR's whole trees |
 | `orchestrator.py`, `triage.py`, `tickfilter.py`, `workguard.py` | The container's Claude session and its Bash guard; the tick triage; the tick lines the session answers; the Bash guard's shared-state half |
 | `prcode.py`, `slots.py` | Pull request code in the container: as a PR runner, in a slot of its own; which job holds which slot, and the slot kept for a review |
 | `features.py`, `outward.py` | Every capability, its feature and what it lacks; the outward commands, who may run each, and the writer's |

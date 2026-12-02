@@ -30,6 +30,7 @@ import subprocess
 from . import (
     bindings,
     ci_runs,
+    ci_scope,
     config,
     draft_lint,
     draft_stage,
@@ -53,7 +54,12 @@ from . import (
 from .clashes import SECTION as CLASH_SECTION
 from .overlaps import SECTION as OVERLAP_SECTION
 from .peer_checks import CHECKS as PEER_CHECKS
+from .peer_checks import KEYS as PEER_KEYS
+from .peer_checks import NEEDS as PEER_NEEDS
+from .peer_checks import NICE as PEER_NICE
+from .peer_checks import TIME_LIMIT_S as PEER_LIMITS
 from .peer_checks import tracker_allow
+from .peer_checks import values as peer_values
 from .plan import gap_until, last_review_posts
 from .queue import DEVELOP, base_of, ensure_pr_ref, hot_paths, path_hits
 from .snapshot import covers, same_commit
@@ -186,7 +192,9 @@ def merge_only(
 
 def classify(cfg: dict, rec: dict, old_head: str) -> dict:
     """The push from our reviewed head `old_head` to PR rec's head, against its base branch (develop, or the feature
-    branch it targets)."""
+    branch it targets): `changed_files`, the PR's files whose own patch changed, and `base_changed`, the PR's other
+    files that the base the push brings changes (its commits between the two merge bases: the PR's code meets new
+    base code there though its patch reads the same)."""
     repo, K = cfg["paths"]["repo"], paths.repository_folder(cfg)
     new = ensure_pr_ref(cfg, rec)
     base = base_of(cfg, rec, fetch=True)
@@ -221,6 +229,16 @@ def classify(cfg: dict, rec: dict, old_head: str) -> dict:
         for f in files
         if _fingerprint(repo, mb_old, old_head, f) != _fingerprint(repo, mb_new, new, f)
     )
+    moved = (
+        set(
+            gitops.git(
+                repo, "diff", "--name-only", "--no-renames", mb_old, mb_new
+            ).splitlines()
+        )
+        if mb_old != mb_new
+        else set()
+    )
+    base_changed = sorted((files & moved) - set(changed))
     noise = list(
         cfg.get("rebase_noise_paths") or hot_paths(cfg, "RG") + hot_paths(cfg, "DG")
     )
@@ -246,13 +264,18 @@ def classify(cfg: dict, rec: dict, old_head: str) -> dict:
         kind = "rebase+re-record"
     else:
         kind = "substantive"
-    short = [f[len(K) + 1 :] if f.startswith(K + "/") else f for f in changed]
+
+    def short(fs: list[str]) -> list[str]:
+        return [f[len(K) + 1 :] if f.startswith(K + "/") else f for f in fs][:40]
+
     return {
         "kind": kind,
         "old": old_head,
         "new": new_sha,
-        "changed_files": short[:40],
+        "changed_files": short(changed),
         "n_changed": len(changed),
+        "base_changed": short(base_changed),
+        "n_base_changed": len(base_changed),
         "new_commits": commits[:20],
         **({"merges": mo["merges"]} if mo else {}),
     }
@@ -332,9 +355,11 @@ NOTHING_TO_CHECK = re.compile(
     r"no test to run|none is in an installed CTest entry|the PR deletes them all"
 )
 # Sections of leads for the reviewers, which flag no merge-only head (and feed no gate): the clash scan's findings are
-# the other PR's change as much as this one's (its review shows them too), and a merge-only push changes none of the
-# PR's own checks, so the mutation sweep's survivors stand as reviewed. The CTest tiers, moved-file references and
-# engine import probe compare the head with its merge base: leads for the verifier to confirm, not verdicts.
+# the other PR's change as much as this one's (its review shows them too), and the mutation sweep's survivors include
+# checks our review already saw uncaught (a check an earlier sweep saw caught that survives now is mutants_lost, a
+# flag). The CTest tiers, moved-file references and engine import probe compare the head with its merge base: leads
+# for the verifier to confirm, not verdicts. An arch the PR reaches that CI's GPU tests did not run on (ci_scope's ARCH)
+# stands for most changes to shared code.
 LEAD_SECTIONS = (
     "clash",
     "mutants",
@@ -348,6 +373,8 @@ LEAD_SECTIONS = (
     "cicond",
     "tidy",
     "winsim",
+    "ciarch",
+    "carried",
 ) + tuple(key for _tag, key, _title, lead in PEER_CHECKS.values() if lead)
 PROBE_LINE = re.compile(r"^(\S+): (REPRODUCES|FIXED|ERROR)\b", re.M)
 
@@ -435,8 +462,8 @@ def peer_split(
     cfg: dict, n: int, pipe: dict, flags: list[str], ours=None
 ) -> tuple[list[str], list[str], list[str]]:
     """A merge-only head's flags without the item flags its items account for (peer_carry.judge: their items, against
-    those at a head our review covers and, for the failing tests and pull-request references, our last review's open
-    rows; `ours`: () -> its body), the threads and title items new since, and the checks accounted for.
+    those at a head our review covers and, for the failing tests and the line flags' items, our last review's
+    open rows; `ours`: () -> its body), the threads and title items new since, and the checks accounted for.
     """
     out_dir = f"{paths.get(cfg, 'workers')}/pr{n}/checks"
     status, _, _ = read_checks_status(out_dir)
@@ -767,9 +794,19 @@ DOCREFS_SECTION, DOCREFS_BUDGET_S = "Docs against code", 120
 # The ABI scan (tools/abi_scan.py): abi.h's counters, struct layouts and exported functions in include/rocke/, and
 # abi.h against portable_ir/src/abi.py. Its notes are a check flag (status "abi") and what G9 waits on.
 ABI_SECTION = "ABI (abi.h counters and abi.py mirrors, C struct layouts and exported functions in include/rocke/)"
-# The checks from peer reviewers' catches (rkmon_lib/peer_checks.py, PEER_CHECKS): each its own section and status line,
-# a flag but for the leads (LEAD_SECTIONS); each time-boxed.
+# The checks from peer reviewers' catches and their families (rkmon_lib/peer_checks.py, PEER_CHECKS; the tree checks,
+# rkmon_lib/tree_checks.py, read the PR's whole trees, on the merge when there is one): each its own section and status
+# line, a flag but for the leads (LEAD_SECTIONS) and an item a check marks a lead; each time-boxed, PEER_BUDGET_S
+# seconds unless its family states its own (peer_checks.TIME_LIMIT_S), and run at lower priority when its family says
+# so (peer_checks.NICE).
 PEER_BUDGET_S = 180
+# What the CI at the head covers of what the PR changes (tools/ci_scope.py: the trees, the check runs and up to
+# ci_scope.LOGS_READ job logs), in the 'CI at head' section: time-boxed.
+CI_SCOPE_S = 300
+# The commits the PR carries that another open PR's own commits hold too (their files are in the PR's scope), and the
+# open PR whose head branch is its base (tools/carried.py, rkmon_lib/carried.py). Git reads only; time-boxed.
+CARRIED_SECTION = "Stacked and carried content (carried files are in scope here)"
+CARRIED_S = 120
 # A review's native build of the merged tree (build_native.py: core with the native tests, and the rocke_engine pybind
 # module) is the one head build of the review: the verifier and the code quality reviewer reuse it read-only and build
 # only a mutant or another tree they need (both agents built in many rounds). The checks name it in their native build
@@ -801,20 +838,35 @@ def shared_build_record(cfg: dict, n: int) -> list[str]:
     )
 
 
+# What a peer check reads besides the tree (peer_checks.NEEDS), as its arguments in the checks script: the staged PR
+# metadata, the repository and the PR's number.
+PEER_NEED_ARGS = {
+    "meta": " --meta $WK/pr$N/pr/meta.md",
+    "slug": " --slug {repo}",
+    "pr": " --pr $N",
+    "merged": " --merged $TM",
+}
+
+
 def peer_args(cfg: dict, check: str) -> str:
-    """A peer check's own arguments in the checks script: the staged title, the PR's threads (GitHub reads), and the
-    tracker-like prefixes that never flag (peer_checks.tracker_allow). The threads, the title and the
-    pull-request references also write their items (peer_carry.ITEMS), which a later merge-only head's flags are
-    compared with."""
-    if check == "title":
-        return f" --meta $WK/pr$N/pr/meta.md --items-json \"$OUT/{peer_carry.ITEMS['title']}\""
-    if check == "threads":
-        return f" --slug {cfg['repo']} --pr $N --items-json \"$OUT/{peer_carry.ITEMS['threads']}\""
-    if check == "prnumbers":
-        return f" --items-json \"$OUT/{peer_carry.ITEMS['prnumbers']}\""
+    """A peer check's own arguments in the checks script: the repository's values the check reads
+    (peer_checks.values), what else it reads (peer_checks.NEEDS: the staged title and description, the repository,
+    whose threads and pull-request references some checks read, and the PR's number) and the tracker-like prefixes that
+    never flag (peer_checks.tracker_allow). The threads, the title and each line flag also write their items
+    (peer_carry.items_file), which a later merge-only head's flags are compared with.
+    """
+    out = ""
+    if check in PEER_KEYS:
+        out += " --values " + shlex.quote(
+            json.dumps(peer_values(cfg, check), separators=(",", ":"))
+        )
+    for need in PEER_NEEDS.get(check, ()):
+        out += PEER_NEED_ARGS[need].format(repo=cfg["repo"])
+    if items := peer_carry.items_file(check):
+        out += f' --items-json "$OUT/{items}"'
     if check == "trackers":
-        return " --allow " + shlex.quote(",".join(tracker_allow(cfg)))
-    return ""
+        out += " --allow " + shlex.quote(",".join(tracker_allow(cfg)))
+    return out
 
 
 # Contract tests that guard a file, run whenever a PR changes that file (a CMake include added to
@@ -1042,25 +1094,38 @@ TIDY_BUDGET_S = 900
 
 
 def status_lines(
-    run: str, report: str, tag: str, key: str, shown: int, what: str, fetch: str = ""
+    run: str,
+    report: str,
+    tag: str,
+    key: str,
+    shown: int,
+    what: str,
+    fetch: str = "",
+    more: tuple[tuple[str, str], ...] = (),
 ) -> list[str]:
     """A section body for a tool that prints its report, then one last line "<TAG> pass|fail|skip <detail>": the run
     (its output in $OUT/<report>), the report without that line, then the line and its status entry. A tool that wrote
     no such line (it timed out or failed) reads skip, never clean. A run that fails on a network failure (the blobs the
     clone fetches from GitHub) runs once more (NET_FN). `fetch`: the tool's command when the run is PR code in a slot,
     where git fetches nothing: its `--fetch` runs first, as the monitor (prcode's `prf`), and what it prints opens the
-    report."""
+    report. `more`: further (TAG, key) pairs of a tool that ends with a line for each, in that order.
+    """
     first = f'net {run} > "$OUT/{report}" 2>&1'
     if fetch:
         first = (
             f'net prf {fetch} > "$OUT/{report}" 2>&1; net {run} >> "$OUT/{report}" 2>&1'
         )
+    tags = [(tag, key), *more]
+    drop = f"-vE '^({'|'.join(t for t, _ in tags)}) '" if more else f"-v '^{tag} '"
     return [
         first,
-        f"grep -v '^{tag} ' \"$OUT/{report}\" | head -{shown}",
-        f'x=$(grep \'^{tag} \' "$OUT/{report}" | tail -1); [ -n "$x" ] || x=\'{tag} skip no result (the {what} '
-        f'timed out or failed)\'; echo "$x"; st {key} $(echo "$x" | cut -d\' \' -f2) "$(echo "$x" | cut -d\' \' '
-        '-f3- | cutc 200)"',
+        f'grep {drop} "$OUT/{report}" | head -{shown}',
+        *[
+            f'x=$(grep \'^{t} \' "$OUT/{report}" | tail -1); [ -n "$x" ] || x=\'{t} skip no result (the {what} '
+            f'timed out or failed)\'; echo "$x"; st {k} $(echo "$x" | cut -d\' \' -f2) "$(echo "$x" | cut -d\' \' '
+            '-f3- | cutc 200)"'
+            for t, k in tags
+        ],
     ]
 
 
@@ -1076,15 +1141,14 @@ def checks_script(
     out: str | None = None,
     base_sha: str | None = None,
     reviewed: str | None = None,
-    merge_only: bool = False,
     base: str | None = None,
 ) -> str:
     """Bash for a checks job on the merge worktree wt<N>m.
 
     mode "review": the full report for the verifier, in workers/prN/checks/.
     mode "gate": a merge gate for the queue, without CI, threads or rule_scan, in workers/prN/gate/.
-    `reviewed`: a follow-up's last reviewed head (the mutation sweep takes only the checks the push since then adds or
-    changes); `merge_only`: a merge-only round (the sweep does not run); `base`: the PR's base branch (`base.ref`;
+    `reviewed`: a follow-up's last reviewed head (the mutation sweep takes the checks the push since then adds or
+    changes, and those whose file or tests the base it brings changes); `base`: the PR's base branch (`base.ref`;
     develop when none): mkwt.py merges it (RKMON_BASE), and the merge base, the tests at head and the scripted checks
     compare with it. The section names keep "develop", which the readers of checks.md look for.
 
@@ -1614,12 +1678,13 @@ def checks_script(
     if mode == "review":
         # Each check the PR adds or changes, disabled once, against the PR's tests (the sweep the code quality reviewer
         # would otherwise make by hand). At the head, in a scratch copy (never wt<N>), time-boxed; a survivor is a check
-        # no test catches (tools/mutation_sweep.py). A follow-up takes only the checks its push adds or changes; a
-        # merge-only round changes none of the PR's lines. Every round's mutants go to the PR's sweep history
-        # (MUTANTS_HISTORY), and a later round lists the earlier survivors and NOT RUN items still at its head (the code
-        # quality reviewer mutated every check by hand on follow-ups whose section read only "no new checks"). The sweep
-        # reads the history and writes none: the append step after it adds the mutants, read from the sweep's
-        # mutants.json as data, and what the step refuses opens the section.
+        # no test catches (tools/mutation_sweep.py). A follow-up takes the checks its push adds or changes, and those
+        # whose file or tests the base it brings changes: a merge-only round too. Every round's mutants go to the PR's
+        # sweep history (MUTANTS_HISTORY), and a later round lists the earlier survivors and NOT RUN items still at its
+        # head (the code quality reviewer mutated every check by hand on follow-ups whose section read only "no new
+        # checks"). The sweep reads the history and writes none: the append step after it adds the mutants, read from
+        # the sweep's mutants.json as data, and what the step refuses opens the section. A check an earlier sweep saw
+        # caught that survives now is a status of its own, mutants_lost: a flag, where the survivors are leads.
         if reviewed:
             # What the push since our review really changed, base-aware: each commit the same patch, changed, new or
             # dropped (range-diff), and the PR's own files whose patch differs (the agents ran both by hand).
@@ -1634,46 +1699,38 @@ def checks_script(
             )
         lines += [f'sec "{MUTANTS_SECTION}"']
         hist = f" --history {MUTANTS_HISTORY} --pr $N"
-        if merge_only and reviewed:
-            lines += status_lines(
-                f"timeout 120 python -I -B $M/tools/mutation_sweep.py --repo $R0 --head {head} "
-                f'--since {reviewed} --out "$OUT/mutants" --rocke-path $K --base $BREF{hist} '
-                "--carry-only",
-                "mutants_report.txt",
-                "MUTANTS",
-                "mutants",
-                60,
-                "sweep",
+        # PR code in the slot, after its `--fetch` (prf: the blobs of the clone it reads; git in the slot fetches
+        # nothing). The labels and the import probe below run so too.
+        sweep = (
+            f"python -I -B $M/tools/mutation_sweep.py --repo $R0 --head {head}"
+            f"{f' --since {reviewed}' if reviewed else ''} --out "
+            f'$SO/mutants --tree "$D/wt$N" --rocke-path $K --base $BREF --python '
+            f'"$(command -v python)" --budget {MUTANTS_BUDGET_S}{hist} --rerun-budget {MUTANTS_RERUN_S} '
+            "--engine $SB/${WTN}/pybind"
+            + (
+                f" --torch-python {shlex.quote(tp)}"
+                if (tp := paths.resolve(cfg).get("torch_python"))
+                else ""
             )
-        else:
-            # PR code in the slot, after its `--fetch` (prf: the blobs of the clone it reads; git in the slot fetches
-            # nothing). The labels and the import probe below run so too.
-            sweep = (
-                f"python -I -B $M/tools/mutation_sweep.py --repo $R0 --head {head}"
-                f"{f' --since {reviewed}' if reviewed else ''} --out "
-                f'$SO/mutants --tree "$D/wt$N" --rocke-path $K --base $BREF --python '
-                f'"$(command -v python)" --budget {MUTANTS_BUDGET_S}{hist} --rerun-budget {MUTANTS_RERUN_S} '
-                "--engine $SB/${WTN}/pybind"
-                + (
-                    f" --torch-python {shlex.quote(tp)}"
-                    if (tp := paths.resolve(cfg).get("torch_python"))
-                    else ""
-                )
-            )
-            sweep_run = status_lines(
-                f"prc nice -n 10 timeout {MUTANTS_BUDGET_S + MUTANTS_RERUN_S + 300} {sweep}",
-                "mutants_report.txt",
-                "MUTANTS",
-                "mutants",
-                60,
-                "sweep",
-                fetch=sweep,
-            )
-            append_step = (
-                f'prr mutants "$OUT/mutants"; timeout 60 python -I -B $M/tools/mutation_sweep.py append --out '
-                f'"$OUT/mutants"{hist} --head {head} 2>&1 | head -5'
-            )
-            lines += sweep_run[:1] + [append_step] + sweep_run[1:]
+        )
+        sweep_run = status_lines(
+            f"prc nice -n 10 timeout {MUTANTS_BUDGET_S + MUTANTS_RERUN_S + 300} {sweep}",
+            "mutants_report.txt",
+            "MUTANTS",
+            "mutants",
+            60,
+            "sweep",
+            fetch=sweep,
+        )
+        append_step = (
+            f'prr mutants "$OUT/mutants"; timeout 60 python -I -B $M/tools/mutation_sweep.py append --out '
+            f'"$OUT/mutants"{hist} --head {head} 2>&1 | head -5'
+        )
+        lost_step = (
+            'x=$(grep \'^MUTANTS_LOST \' "$OUT/mutants_report.txt" | tail -1); [ -z "$x" ] || st mutants_lost '
+            '$(echo "$x" | cut -d\' \' -f2) "$(echo "$x" | cut -d\' \' -f3- | cutc 200)"'
+        )
+        lines += sweep_run[:1] + [append_step] + sweep_run[1:] + [lost_step]
         # The head against its merge base, merge or no merge, in scratch copies (never wt<N>), git and parsers only:
         # CTest entries that lose a YAML tier in one tree (moved host tests), references left to the files the PR moves
         # or deletes (a README's link to the old path), and backend="python" entry points that need an engine module
@@ -1789,6 +1846,19 @@ def checks_script(
             # ***Timeout too: a test that times out on every shard is a failure.
             f"net python3 -I -B $M/tools/ci_sha.py {head} 'FAILED |\\*\\*\\*(Failed|Timeout|Exception|Not Run)|Error:' "
             "2>/dev/null | grep -vE '^[0-9]+\\s' | head -20",
+            # What the CI that ran covers of what the PR changes, and what still runs (tools/ci_scope.py): the post
+            # gate's CI premise reads its facts (premises.ci_premise).
+            *status_lines(
+                f"timeout {CI_SCOPE_S} python -I -B $M/tools/ci_scope.py --repo $R0 --head {head} --base $BREF "
+                f"--rocke-path $K{f' --reviewed {reviewed}' if reviewed else ''} --json \"$OUT/{ci_scope.FACTS}\" "
+                "--cache $CA/ci_scope",
+                "ci_scope.txt",
+                "CISCOPE",
+                "ciscope",
+                30,
+                "CI scope read",
+                more=(("CIARCH", "ciarch"),),
+            ),
             "sec 'Threads and reviews since our last review'",
             # Reviewers' bodies are quoted, so their headings never read as our sections (a reviewer's
             # "## 🔴 Blockers" heading would otherwise read as a checks blocker in a brief).
@@ -1798,6 +1868,17 @@ def checks_script(
             # every review's checks); read-only, from the tick's scan.
             f"sec '{OVERLAP_SECTION}'",
             "$M/rk overlaps $N --section 2>&1 | head -60",
+            # Another open PR's commits this PR carries land with it, whichever lands first: their files are this
+            # review's to read (a lead). A base that is another open PR's head branch is named.
+            f"sec '{CARRIED_SECTION}'",
+            *status_lines(
+                f"timeout {CARRIED_S} python -I -B $M/tools/carried.py $N --head {head} --base $BREF",
+                "carried.txt",
+                "CARRIED",
+                "carried",
+                100,
+                "read",
+            ),
             # Both land orders with every other open PR, and the silent clashes that merge clean: a name one
             # removes that the other's new lines use, a file one moves that the other includes
             # (the gold audit's land-order traps). Git only; facts cached per head.
@@ -1833,14 +1914,17 @@ def checks_script(
             "(echo '+++ b/PR_BODY.md'; sed -n '/^## Description/,$p' $WK/pr$N/pr/meta.md | sed 's/^/+/') "
             '> "$OUT/body.patch"; python3 -I $T/rule_scan.py "$OUT/body.patch" 2>&1 | sed -n \'/^== perf/,/^== env/p\' '
             "| grep -v '^== env'",
-            # What peer reviewers catch that a script can (peer_reviewer_gap.md): each its own section and status
-            # line, a flag but for the leads (LEAD_SECTIONS).
+            # What peer reviewers catch that a script can (peer_reviewer_gap.md), and the rules that read the PR's
+            # whole trees ($TM: the merge when there is one): each its own section and status line, a flag but for the
+            # leads (LEAD_SECTIONS).
+            f'TM={head}; [ "$MERGED" = 1 ] && TM=$(git -C $W rev-parse HEAD 2>/dev/null || echo {head})',
             *[
                 x
                 for check, (tag, key, title, _lead) in PEER_CHECKS.items()
                 for x in [f"sec '{title}'"]
                 + status_lines(
-                    f"timeout {PEER_BUDGET_S} python -I -B $M/tools/peer_checks.py {check} --repo $R0 "
+                    f"{'nice -n 10 ' if check in PEER_NICE else ''}timeout {PEER_LIMITS.get(check, PEER_BUDGET_S)} "
+                    f"python -I -B $M/tools/peer_checks.py {check} --repo $R0 "
                     f"--head {head} --base $BREF --rocke-path $K{peer_args(cfg, check)}",
                     f"peer_{check}.txt",
                     tag,
@@ -2799,7 +2883,7 @@ def oversized(cfg: dict, st: dict, plan: list[dict], store=None) -> list[dict]:
 def manual_lines(cfg: dict, st: dict, store, plan: list[dict]) -> list[str]:
     """REVIEW_MANUAL for the first oversized review, once nothing else can start; the driver exits on it. One verifier
     cannot read such a diff, so a first round's verification is split (`rk review-split N`: parts, then a cross-cutting
-    pass); a follow-up is a light check of our open findings and the delta.
+    pass); a follow-up is a light check of our open findings, the checks' flags and leads, and the delta.
     """
     big = oversized(cfg, st, plan, store)
     if not big:
@@ -2817,13 +2901,15 @@ def manual_lines(cfg: dict, st: dict, store, plan: list[dict]) -> list[str]:
 def in_depth_step(n: int, kind: str) -> str:
     """What the orchestrator does at the REVIEW_READY of PR n's review too large for the autopilot, a review of `kind`:
     REVIEW_MANUAL says it ahead, and REVIEW_READY again (a review the queue started had no REVIEW_MANUAL). A giant PR
-    gets one in-depth review, split; its later rounds are light: one verifier checks our open findings and the delta,
-    with no split and no code quality pass.
+    gets one in-depth review, split; its later rounds are light: one verifier checks our open findings, the checks'
+    flags and leads, and the delta, with no split and no code quality pass. Only the model stages shrink: a light
+    round's checks are every review's, every scripted section run (they cost no tokens).
     """
     return (
         f"split the verification with `rk review-split {n}`"
         if kind == "first-round"
-        else "brief one light verifier on our open findings and the delta (no split, no code quality pass)"
+        else "brief one light verifier on our open findings, the checks' flags and leads, and the delta (no split, "
+        "no code quality pass)"
     )
 
 
@@ -3497,7 +3583,6 @@ def _advance_pipe(cfg: dict, st: dict, store, pipe: dict) -> list[str]:
                 pc,
                 pipe["since"],
                 reviewed=reviewed,
-                merge_only=bool(pipe.get("merge_only")),
                 base=rec.get("base"),
             ),
             timeout_min=240,
@@ -3550,11 +3635,12 @@ def _advance_pipe(cfg: dict, st: dict, store, pipe: dict) -> list[str]:
     # pipe takes the next review. So is a head whose only flag is CI failures that are all known infrastructure (a
     # configured log signature, or the same first error on develop or on other open PRs today: known_infra), with a
     # CI_INFRA line naming each job and why. The item flags count only for what our review did not see (peer_carry):
-    # every flagged item seen at a head it covers carries the head too (a failing test or a pull-request reference also
-    # when our last review's open rows name it); new threads or a new title problem make a micro round, the verifier
-    # alone on them (REVIEW_READY's `micro:`). So do reviews and comments others left since our last review
-    # (activity_since_ours): a head with something to answer is never carried silently. Anything else flagged, a new
-    # failing test or reference among them, goes to verification as usual, saying why.
+    # every flagged item seen at a head it covers carries the head too (a failing test or a line flag's item,
+    # such as a pull-request reference, also when our last review's open rows name it); new threads or a new title
+    # problem make a micro round, the verifier alone on them (REVIEW_READY's `micro:`). So do reviews and comments
+    # others left since our last review (activity_since_ours): a head with something to answer is never carried
+    # silently. Anything else flagged, a new failing test or line or tree item among them, goes to verification as
+    # usual, saying why.
     flags, micro, pre = [], [], []
     if pipe.get("merge_only"):
         _record_checks_gates(cfg, rec, n)
@@ -4135,7 +4221,7 @@ def _fill(cfg: dict, st: dict, store, plan: list[dict]) -> list[str]:
 def _record_checks_gates(cfg: dict, rec: dict, n: int) -> None:
     """A review's finished checks: G5-G7 for their head, our probes' results there (rec["probes_seen"]: what the next
     merge-only head's probes are compared with, merge_only_flags), and the items of their threads, title, tests,
-    installed and prnumbers checks (rec["peer_seen"]: peer_carry)."""
+    installed and line-flag checks (rec["peer_seen"]: peer_carry)."""
     status, dev_sha, head_sha = read_checks_status(
         f"{paths.get(cfg, 'workers')}/pr{n}/checks"
     )

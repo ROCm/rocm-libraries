@@ -347,7 +347,10 @@ class TestChecksWiring(unittest.TestCase):
         )
         self.assertNotIn("mutation_sweep.py", gate)
 
-    def test_a_follow_up_sweeps_its_push_and_a_merge_only_round_none(self):
+    def test_a_follow_up_sweeps_its_push_and_a_lost_catch_is_a_status_of_its_own(self):
+        """Every follow-up sweeps, a merge-only round too (the base it brings can take a check's catch away); a check
+        an earlier sweep saw caught that survives now is the status `mutants_lost`, which no lead section holds.
+        """
         from rkmon_lib import review
 
         cfg = {
@@ -358,34 +361,45 @@ class TestChecksWiring(unittest.TestCase):
         fu = review.checks_script(
             cfg, 7, "a" * 40, "follow-up", self.PLAN, None, reviewed="b" * 40
         )
-        self.assertIn(f"--head {'a' * 40} --since {'b' * 40} --out $SO/mutants", fu)
-        mo = review.checks_script(
-            cfg,
-            7,
-            "a" * 40,
-            "follow-up",
-            self.PLAN,
-            None,
-            reviewed="b" * 40,
-            merge_only=True,
-        )
-        sec = mo.split(f'sec "{review.MUTANTS_SECTION}"', 1)[1].split("\nsec ", 1)[0]
-        # No sweep: the earlier rounds' items still at the head, from the PR's sweep history (git and the history
-        # only: the monitor runs it, no PR code).
-        self.assertIn(
-            f"timeout 120 python -I -B $M/tools/mutation_sweep.py --repo $R0 --head {'a' * 40} --since {'b' * 40} "
-            '--out "$OUT/mutants" --rocke-path $K --base $BREF --history $CA/mutants --pr $N --carry-only',
-            sec,
-        )
-        self.assertNotIn("prc ", sec)
-        self.assertNotIn("--budget", sec)
-        self.assertIn(" --history $CA/mutants --pr $N", fu)
+        sec = fu.split(f'sec "{review.MUTANTS_SECTION}"', 1)[1].split("\nsec ", 1)[0]
+        self.assertIn(f"--head {'a' * 40} --since {'b' * 40} --out $SO/mutants", sec)
+        self.assertIn("prc nice -n 10 timeout", sec)
+        self.assertIn(" --history $CA/mutants --pr $N", sec)
+        lost = sec.splitlines()[-1]
+        self.assertTrue(
+            lost.startswith(
+                'x=$(grep \'^MUTANTS_LOST \' "$OUT/mutants_report.txt" | tail -1); [ -z "$x" ] || st '
+                "mutants_lost "
+            ),
+            lost,
+        )  # after the sweep's own status line: no line, no status
+        self.assertLess(sec.index("st mutants "), sec.index("st mutants_lost "))
+        self.assertNotIn("mutants_lost", review.LEAD_SECTIONS)
         self.assertEqual(
             subprocess.run(
-                ["bash", "-n"], input=mo, capture_output=True, text=True
+                ["bash", "-n"], input=fu, capture_output=True, text=True
             ).returncode,
             0,
         )
+        # The status line the step reads it into, as the checks' `st` writes it.
+        with tempfile.TemporaryDirectory() as d:
+            report = pathlib.Path(d, "mutants_report.txt")
+            run = (
+                f'OUT={d}; st() {{ echo "$@" >> {d}/status; }}; cutc() {{ cut -c1-"$1"; }}; '
+                + lost
+            )
+            report.write_text("MUTANTS fail 1 of 3 mutants survive\n")
+            subprocess.run(["bash", "-c", run], check=True)
+            self.assertFalse(pathlib.Path(d, "status").exists())
+            report.write_text(
+                "MUTANTS_LOST fail 1 check an earlier sweep saw a test catch survive now: m.py:3\n"
+                "MUTANTS fail 1 of 3 mutants survive\n"
+            )
+            subprocess.run(["bash", "-c", run], check=True)
+            self.assertEqual(
+                pathlib.Path(d, "status").read_text(),
+                "mutants_lost fail 1 check an earlier sweep saw a test catch survive now: m.py:3\n",
+            )
 
     def test_the_append_step_after_a_sweep_adds_its_mutants_to_the_history(self):
         from rkmon_lib import review
@@ -414,19 +428,6 @@ class TestChecksWiring(unittest.TestCase):
                 self.assertLess(sec.index("mutation_sweep.py --repo"), sec.index(step))
                 self.assertLess(sec.index(step), sec.index("grep -v '^MUTANTS '"))
                 self.assertEqual(sec.count("mutation_sweep.py append"), 1)
-        mo = review.checks_script(
-            cfg,
-            7,
-            "a" * 40,
-            "follow-up",
-            self.PLAN,
-            None,
-            reviewed="b" * 40,
-            merge_only=True,
-        )
-        self.assertNotIn(
-            "mutation_sweep.py append", mo
-        )  # a merge-only round sweeps nothing
 
 
 class TestHistoryAppend(unittest.TestCase):
@@ -648,7 +649,7 @@ class TestSweep(unittest.TestCase):
         self.tmp = pathlib.Path(self.d.name) / "tmp"
         self.tmp.mkdir()
 
-    def sweep(self, tree=None, since=None) -> dict:
+    def sweep(self, tree=None, since=None, cap=ms.CAP) -> dict:
         out = pathlib.Path(self.d.name) / "out"
         with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp)}):
             res = ms.sweep(
@@ -659,6 +660,7 @@ class TestSweep(unittest.TestCase):
                 base="develop",
                 tree=tree,
                 python=sys.executable,
+                cap=cap,
                 per_mutant=120,
                 budget=600,
                 since=since,
@@ -904,18 +906,6 @@ class TestSweep(unittest.TestCase):
         self.assertEqual(
             len((hist / "pr7.jsonl").read_text().splitlines()), 1
         )  # nothing swept: nothing recorded
-        # A merge-only round runs no sweep and lists them too.
-        out = self.cli("--history", str(hist), "--pr", "7", "--carry-only", since=first)
-        self.assertEqual(
-            out[0],
-            f"no new checks since {first[:10]} (merge-only since our review: the sweep does not "
-            "run)",
-        )
-        self.assertEqual(
-            out[-1],
-            f"MUTANTS skip no new checks since {first[:10]} (merge-only); 1 earlier survivor still "
-            "at this head",
-        )
         # The push that drops the check: it is no longer carried.
         fu1 = self.head
         self.head = self.push(
@@ -927,6 +917,86 @@ class TestSweep(unittest.TestCase):
             "(1 earlier survivors or NOT RUN items are not at this head)", out
         )
         self.assertFalse(any(x.startswith("  SURVIVED (sweep at") for x in out), out)
+
+    def merge_base_in(self, files: dict, msg: str) -> str:
+        """The base moves (each file written, or deleted for None) and the PR merges it: the new head."""
+        g(self.repo, "checkout", "-q", "develop")
+        for path, text in files.items():
+            p = self.repo / path
+            if text is None:
+                p.unlink()
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+        g(self.repo, "add", "-A")
+        g(self.repo, "commit", "-qm", msg)
+        g(self.repo, "checkout", "-q", "pr")
+        g(self.repo, "merge", "-q", "--no-edit", "develop")
+        return g(self.repo, "rev-parse", "HEAD")
+
+    def test_a_base_merge_sweeps_again_the_checks_whose_file_or_tests_it_changes(self):
+        """A push that only merges the base changes none of the PR's lines, yet what its checks run with: the checks
+        of a module a test file the base changes imports, and of a file the base changes, are swept again; a check a
+        test caught at an earlier sweep that survives now is a lost catch."""
+        hist = pathlib.Path(self.d.name) / "history"
+        self.cli("--history", str(hist), "--pr", "7")
+        self.append(hist)  # killed, killed, survived
+        # The base adds a test of the module that catches the third part.
+        reviewed = self.head
+        self.head = self.merge_base_in(
+            {
+                "rk/platform/tests/test_limits.py": "import pytest\n\nfrom pkg.mod import f\n\n\n"
+                "def test_42():\n    with pytest.raises(ValueError):\n        f(42)\n"
+            },
+            "base: a test",
+        )
+        out = self.cli("--history", str(hist), "--pr", "7", since=reviewed)
+        self.assertIn(
+            f"mutated: the checks the push since {reviewed[:10]} adds or changes, and 3 whose file or tests "
+            "the base it brings changes (3)",
+            out[0],
+        )
+        self.assertEqual(out[-1], "MUTANTS pass all 3 mutants killed")
+        self.append(hist)
+        # The base drops that test again: the part it caught survives, a catch the push lost.
+        reviewed = self.head
+        self.head = self.merge_base_in(
+            {"rk/platform/tests/test_limits.py": None}, "base: no test"
+        )
+        out = self.cli("--history", str(hist), "--pr", "7", since=reviewed)
+        self.assertIn(
+            "MUTANTS_LOST fail 1 check an earlier sweep saw a test catch survive now: mod.py:2",
+            out,
+        )
+        self.assertTrue(
+            any(
+                x.startswith("  SURVIVED")
+                and f", LOST: killed by the sweep at {reviewed[:10]}: platform/python/pkg/mod.py:2 `x == 42`"
+                in x
+                for x in out
+            ),
+            out,
+        )
+        self.assertTrue(out[-1].startswith("MUTANTS fail 1 of 3 mutants survive"), out)
+        # The base changes the checks' own file, outside the PR's lines: they are swept again (cap 0: none runs).
+        reviewed = self.head
+        self.head = self.merge_base_in(
+            {
+                "rk/platform/python/pkg/mod.py": "def f(x):\n    return x\n\n\nLIMIT = 100\n"
+            },
+            "base: a constant",
+        )
+        res = self.sweep(since=reviewed, cap=0)
+        self.assertEqual((res["in_scope"], res["mutants"]), (3, []))
+        # A base change to neither their files nor their tests: nothing to sweep again.
+        reviewed = self.head
+        self.head = self.merge_base_in({"rk/other.txt": "x\n"}, "base: other")
+        res = self.sweep(since=reviewed)
+        self.assertTrue(ms.nothing_since(res))
+        self.assertEqual(
+            ms.render(res, "rk", ms.CAP)[-1],
+            f"MUTANTS skip no new checks since {reviewed[:10]}",
+        )
 
     def test_the_cli_writes_the_report_and_mutants_json(self):
         out = pathlib.Path(self.d.name) / "cli"

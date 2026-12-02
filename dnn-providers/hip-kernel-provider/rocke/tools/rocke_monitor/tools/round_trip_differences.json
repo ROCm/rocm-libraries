@@ -281,7 +281,16 @@
         "gpu.base_env",
         "incident_issue.title_pattern",
         "incident_issue.test_name_pattern",
-        "incident_issue.umbrella_test_names"
+        "incident_issue.umbrella_test_names",
+        "tree_checks.pending_registries",
+        "tree_checks.pending_whole_file",
+        "tree_checks.scheduled_labels",
+        "tree_checks.project_roots",
+        "tree_checks.golden_files",
+        "tree_checks.numeric_tests",
+        "tree_checks.golden_family",
+        "tree_checks.sibling_groups",
+        "peer_checks"
       ],
       "kind": "internal value",
       "blank": ["production"],

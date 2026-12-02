@@ -15,14 +15,20 @@ What it flags:
   L-011: "well-tested" and the like with no test run; L-012: a "Saved to" line; L-014: a ticket tag the PR does not
   carry (the configured tracker keys, else any Jira-style key);
 - L-003: a "(ran)" point no run_pytest, rule_scan or merge_conflicts call backs, and test counts no pytest summary
-  printed; L-005: merge words that disagree with merge_conflicts;
+  printed; a claim of an absence, a dismissal, a tool's verdict or a refusal called a defect with no run in its row
+  (rkmon_lib/claims.py); L-005: merge words that disagree with merge_conflicts;
 - L-004: CI words or counts that disagree with checks.txt ("green" while a check runs or fails, "unrelated", "infra");
 - L-006: a prior row for the operator's own items (meta.md's `Operator:`); L-009: an author other than meta.md's;
 - L-013, L-016: a finding that only echoes a rule_scan text-I/O or perf hint;
-- L-017: a reviewer's ×N above their thread count; L-019: a status other than OPEN with no reply and no later commit,
-  or FIXED for an item raised after the last commit;
+- L-017: a reviewer's ×N above their items; an item of another reviewer, or a row our last review left open, with no
+  row (rkmon_lib/item_rows.py); L-019: a status other than OPEN with no reply and no later commit, or FIXED for an item
+  raised after the last commit;
+- L-595: under a green header, a follow-up row on lines the PR changes (pr/diff.patch; rkmon_lib/claims.py);
 - L-101: a degenerate draft: repeated table rows, a forced finalize, the step cap, a very long think, one file read or
   one pattern grepped in most steps.
+
+Its leads, shown after the flags and never counted as one (`leads`): L-111, a FIXED or dismissed status with no run
+(rkmon_lib/claims.py).
 """
 
 from __future__ import annotations
@@ -32,7 +38,7 @@ import pathlib
 import re
 from collections import Counter
 
-from . import reviewer_name
+from . import claims, item_rows, reviewer_name
 
 LINT_FILE = "lint.md"  # in the review folder's checks/
 MAX_STEPS = 20  # the local worker's step cap (review_agent.py MAX_STEPS)
@@ -414,6 +420,7 @@ def lint(ws: pathlib.Path, keys=()) -> list[tuple[str, str]]:
     # Prior rows: L-006, L-010, L-017, L-019
     me = meta.get("Operator", "").lower()
     last_commit = max((d for _, d in cs), default="")
+    found = item_rows.items(item_rows.from_files(pr))
     for row in _table_rows(draft, "| Prior item"):
         cells = _cells(row)
         if len(cells) < 2:
@@ -447,13 +454,17 @@ def lint(ws: pathlib.Path, keys=()) -> list[tuple[str, str]]:
         mine = [
             t for t in th if any(_same_login(n, t["comments"][0][0]) for n in rnames)
         ]
+        theirs = max(
+            len(mine),
+            sum(1 for x in found if any(_same_login(nm, x.who) for nm in rnames)),
+        )
         listed = sum(int(x) for x in TIMES.findall(item))
-        if listed and listed > len(mine) and th:
+        if listed and listed > theirs and (th or found):
             flag(
                 (
                     "L-017",
-                    f'prior row "{short}": ×{listed}, but threads.md has {len(mine)} thread(s) by '
-                    f"{', '.join(rnames)}",
+                    f'prior row "{short}": ×{listed}, but pr/ has {theirs} item(s) by {", ".join(rnames)} '
+                    "(threads, numbered findings, comments at a code location)",
                 )
             )
         if word and word != "APPROVED":
@@ -492,6 +503,10 @@ def lint(ws: pathlib.Path, keys=()) -> list[tuple[str, str]]:
                         f'prior row "{short}": FIXED, but raised after the head\'s last commit',
                     )
                 )
+    # L-017: each item of others, and each row our last review left open, has a row
+    out += item_rows.lint(ws)
+    # L-003, L-595: claims with no run, follow-ups on the PR's lines
+    out += claims.lint(ws)[0]
 
     # L-013, L-016: findings that echo rule_scan hints
     for row in _table_rows(draft, "| # | Sev"):
@@ -601,7 +616,12 @@ def _backed(seg: str, calls: list[dict]) -> bool:
     return any(p in c["out"] or p in c["args"] for p in paths for c in runs)
 
 
-def render(n: int, flags: list[tuple[str, str]]) -> str:
+def leads(ws: pathlib.Path) -> list[tuple[str, str]]:
+    """The draft's leads, (lesson, what) each: shown after the flags, never counted as one."""
+    return claims.lint(ws)[1]
+
+
+def render(n: int, flags: list[tuple[str, str]], leads=()) -> str:
     head = [
         f"# Draft lint for #{n}",
         "",
@@ -609,27 +629,36 @@ def render(n: int, flags: list[tuple[str, str]]) -> str:
         "unchanged. Read it after your blind pass, and judge each flag yourself.",
         "",
     ]
-    if not flags:
-        return "\n".join(head + ["No flags.", ""])
-    by = Counter(lesson for lesson, _ in flags)
-    head.append(
-        f"{len(flags)} flag(s): "
-        + ", ".join(f"{k} ×{v}" for k, v in sorted(by.items()))
-    )
-    head.append("")
-    return "\n".join(head + [f"- {lesson}: {what}" for lesson, what in flags] + [""])
+    if flags:
+        by = Counter(lesson for lesson, _ in flags)
+        body = [
+            f"{len(flags)} flag(s): "
+            + ", ".join(f"{k} ×{v}" for k, v in sorted(by.items())),
+            "",
+            *(f"- {lesson}: {what}" for lesson, what in flags),
+        ]
+    else:
+        body = ["No flags."]
+    if leads:
+        body += [
+            "",
+            f"{len(leads)} lead(s): often fine as written, so not flags; check each",
+            "",
+            *(f"- {lesson}: {what}" for lesson, what in leads),
+        ]
+    return "\n".join(head + body + [""])
 
 
 def run(n: int, ws: pathlib.Path, keys=()) -> tuple[list[str], int, int]:
-    """Lint PR n's draft in `ws` and write checks/lint.md: (the report's lines, exit code, flag count). Exit 0 no flags,
-    1 flags, 2 no draft."""
+    """Lint PR n's draft in `ws` and write checks/lint.md with its flags and leads: (the report's lines, exit code,
+    flag count). Exit 0 no flags, 1 flags, 2 no draft."""
     if (
         not (ws / "review_agent.md").is_file()
         or not _read(ws / "review_agent.md").strip()
     ):
         return [f"draft-lint #{n}: no draft in {ws}"], 2, 0
     flags = lint(ws, keys)
-    text = render(n, flags)
+    text = render(n, flags, leads(ws))
     (ws / "checks").mkdir(parents=True, exist_ok=True)
     (ws / "checks" / LINT_FILE).write_text(text, encoding="utf-8")
     return text.rstrip("\n").splitlines(), (1 if flags else 0), len(flags)

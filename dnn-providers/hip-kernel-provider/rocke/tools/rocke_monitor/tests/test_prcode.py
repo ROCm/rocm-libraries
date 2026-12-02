@@ -83,12 +83,11 @@ PLAN = {
     "_dirs": {"gemm": "rk/platform/x"},
 }
 # The commands that build or run a PR's code, as the job scripts start them; the monitor's steps that read what such
-# code left as data (the golden report, the installed cache's update, the sweep's history and its carry-only round, git
-# and the history only) are not among them.
+# code left as data (the golden report, the installed cache's update, the sweep's history) are not among them.
 PR_CODE = re.compile(
     r"build_native\.py|check_byte_identity\.py|-m pytest|golden_vs_base\.py(?! report)|run_diff\.py"
     r"|pytest_vs_base\.py|installed_tests\.py(?! cache-add)|p_emit_compile\.py"
-    r"|mutation_sweep\.py(?! append)(?![^;]*--carry-only)|import_probe\.py|run_probes\.py"
+    r"|mutation_sweep\.py(?! append)|import_probe\.py|run_probes\.py"
     r"|ci_condition\.py|tidy_check\.py|winsim\.py run"
     r"|(?<![\w/.-])ctest\s"
 )
@@ -109,16 +108,6 @@ def scripts() -> dict[str, str]:
         "checks": review.checks_script(CFG, 7, "a" * 40, "first-round", PLAN, None),
         "checks follow-up": review.checks_script(
             CFG, 7, "a" * 40, "follow-up", PLAN, None, reviewed="b" * 40
-        ),
-        "checks merge-only": review.checks_script(
-            CFG,
-            7,
-            "a" * 40,
-            "follow-up",
-            PLAN,
-            None,
-            reviewed="b" * 40,
-            merge_only=True,
         ),
         "gate": review.checks_script(CFG, 7, "a" * 40, "gate", PLAN, None, mode="gate"),
         "sanity": guard.sanity_script(
@@ -217,7 +206,6 @@ class TestWiring(unittest.TestCase):
             "python3 -I -B $M/tools/golden_vs_base.py report $OUT/golden $P/tests self",
             'python3 -I -B $M/tools/installed_tests.py cache-add $DO "$IC"',
             "timeout 60 python -I -B $M/tools/mutation_sweep.py append --out $OUT/mutants",
-            "timeout 120 python -I -B $M/tools/mutation_sweep.py --repo $R0 --out $OUT/mutants --carry-only",
         ):
             self.assertEqual(unwrapped(monitors), [], monitors)
         self.assertEqual(

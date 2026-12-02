@@ -255,5 +255,27 @@ class TestShardTimes(unittest.TestCase):
         self.assertIn("VERDICT pool", out.getvalue())
 
 
+class TestOneHome(unittest.TestCase):
+    """The CTest result line and a job's log, which the CI checks read too, have one home each."""
+
+    def test_a_ctest_result_line_gives_its_entry_s_number_name_state_and_seconds(self):
+        m = shard_times.CTEST_DONE.search(
+            "  3/9 Test #17: codec_suite ......***Failed  2.50 sec"
+        )
+        self.assertEqual(
+            (m["number"], m["name"], m["state"], m["seconds"]),
+            ("17", "codec_suite", "Failed", "2.50"),
+        )
+
+    def test_a_job_s_log_is_read_through_ci_runs(self):
+        with mock.patch.object(
+            shard_times.ci_runs, "job_text", return_value="the log"
+        ) as text, mock.patch.object(
+            shard_times.gh, "raw", side_effect=gh.GhError("read another way")
+        ):
+            self.assertEqual(shard_times.Reader(CFG).log(5), "the log")
+        text.assert_called_once_with(CFG, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

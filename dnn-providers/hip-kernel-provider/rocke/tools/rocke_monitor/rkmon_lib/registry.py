@@ -110,6 +110,49 @@ PACKAGE_KEYS = {
         "Repository folders outside the watched folder's provider that every review's worktrees check out for the "
         "tests, such as a shared CTest category parser. Default: none."
     ),
+    "tree_checks.pending_registries": (
+        "Files that record the tests no CI lane runs yet (a pending-lanes registry, paths from the repository's root; "
+        "<ROCKE_PATH> stands for rocke_path): the test registration check flags a test file a PR enrols in a CTest "
+        "entry that one of them still records as run by no CI entry. Default: none."
+    ),
+    "tree_checks.pending_whole_file": (
+        "The keyword argument that marks a record of a pending-lanes registry (a Python one) as the whole file's: a "
+        "file no CI entry runs. A record without it covers only some of the file's cases, which may run in CI, so the "
+        "test registration check counts only records that set it to True. Blank means every record that names a file "
+        "counts."
+    ),
+    "tree_checks.scheduled_labels": (
+        "The CTest labels of the test tiers only scheduled CI runs, not pull requests (such as a comprehensive tier): "
+        "the test registration check counts an entry that carries one as no pull-request CI entry, so a pending-lanes "
+        "record of a file only such entries run stands. Default: none."
+    ),
+    "tree_checks.project_roots": (
+        "The folders whose code, tests and documents the tree checks read (paths from the repository's root, such as "
+        "the provider the watched folder belongs to): where they look for the tests, names and files a PR's change "
+        "involves; with none, they read the watched folder alone. Default: none."
+    ),
+    "tree_checks.golden_files": (
+        "Glob patterns of the files that record a family's expected results (JSON, paths from the repository's root; "
+        "<ROCKE_PATH> stands for rocke_path; `*` crosses folders): the tree checks read the entries a PR changes in "
+        "them; with none, the parts of the checks that read them are off. Default: none."
+    ),
+    "tree_checks.numeric_tests": (
+        "Glob patterns of the test files that run a family's code and compare its numbers (paths from the "
+        "repository's root; <ROCKE_PATH> stands for rocke_path; `*` crosses folders): a family whose recorded "
+        "expectations a PR changes is a lead for the reviewers when none of them names it; with none, that part of "
+        "the check is off. Default: none."
+    ),
+    "tree_checks.golden_family": (
+        "A regular expression whose first group is the family in the path of a changed entry of a golden_files file "
+        '(its JSON keys joined by "/"): the name a numeric test must hold. Blank means that part of the untested-'
+        "behaviour check is off."
+    ),
+    "tree_checks.sibling_groups": (
+        "Groups of names that stand for parallel targets of one kind, such as the GPU architectures a family records "
+        "results for (a list of lists of names): a case a PR records in a golden_files file for one member, which "
+        "another member with cases of the same kind has no counterpart of, is a lead of the parallel-sets check; with "
+        "none, that part of the check is off. Default: none."
+    ),
     "worker.context": (
         "The context length to ask for, in tokens (Ollama num_ctx; an OpenAI-compatible server keeps its own). "
         "Default: 262144."
@@ -336,7 +379,8 @@ PACKAGE_KEYS = {
     ),
     "ci_infra_signatures": (
         "Known CI infrastructure failures (rkmon_lib/known_infra.py): a merge-only head whose only flag is such a "
-        "failure is carried with a CI_INFRA line, and the checks' CI at head section tags the job. Each entry is a "
+        "failure is carried with a CI_INFRA line, the checks' CI at head section tags the job, and neither the post "
+        "gate's CI premise nor the tick's read of CI after our reviews counts it as the PR's own. Each entry is a "
         "plain log substring or {pattern, regex, jobs, unless, ends_at, note}: pattern the text to find in the log (a "
         "regular expression when regex is true); jobs a regular expression over the job's name, any job when it is "
         "blank or left out; unless a regular expression whose presence in the log leaves the job unknown; ends_at a "
@@ -353,8 +397,10 @@ PACKAGE_KEYS = {
         "Default: none."
     ),
     "develop_rocke_job_pattern": (
-        "A regular expression for the CI job names that test the watched folder. Blank means every job of the watched "
-        "workflows."
+        "A regular expression for the CI job names that test the watched folder, matched without regard to case: "
+        "develop's CI counts them, and at a PR's head the checks' CI scope, the post gate's CI premise and the tick's "
+        "read of CI after our reviews look at them (rkmon_lib/ci_scope.py). Blank means every job of the watched "
+        "workflows (at a PR's head, every job)."
     ),
     "hold_label_patterns": (
         "Regular expressions for labels that take a PR out of merge candidacy (do not merge, on hold, WIP). Default: "
@@ -422,6 +468,121 @@ PACKAGE_KEYS = {
         '"UTF", "ISO", "RFC", "CVE", "X86", "FP", "INT", "UINT", "BF", "TF", "GFX", "LLVM", "MI", "HIP", "CDNA", '
         '"RDNA", "CUDA", "SM", "PEP", "POSIX", "ANSI", "ECMA", "AVX", "SSE", "DDR", "HBM", "PCIE", "WG", "LDS", '
         '"GEMM", "MLA", "DSA", "GDN", "KDA", "TOP", "RC"].'
+    ),
+    "peer_checks.env_prefix": (
+        "The prefix of the repository's own environment variables, such as ROCKE_: the peer check of env reads flags "
+        "a variable of it that non-test code newly reads and the env doc (peer_checks.env_doc) does not name. Blank "
+        "means that check has nothing to check."
+    ),
+    "peer_checks.env_doc": (
+        "The doc that names the repository's environment variables, a path under the watched folder: each variable by "
+        "its name, a family as <PREFIX>X_*. Blank means the peer check of env reads has nothing to check."
+    ),
+    "peer_checks.listed_test_folders": (
+        "Folders under the watched folder whose test files (test_*.py) run only when a CMakeLists.txt, .cmake or YAML "
+        "file under the watched folder's parent names them, by file name or by a folder above them: the peer check of "
+        "new tests flags a new one that none names. While it is empty, that check has nothing to check. Default: none."
+    ),
+    "peer_checks.library_code": (
+        "Folders under the watched folder that hold library code, whose non-test Python the peer leads read for "
+        "request fields forced to bool and for torch device queries. While it is empty, those two leads are off. "
+        "Default: none."
+    ),
+    "peer_checks.layers": (
+        "The layering rules the peer check of back-edges keeps, each {from: a folder under the watched folder, to: a "
+        "folder its files must not reach into, packages: the Python packages of that folder (a name ending in * is a "
+        "prefix), bare: those of them whose bare import (import <name>) counts too, as a bare import of a common name "
+        "may be a module beside the importing file, paths: the folders under it whose quoted paths count (all of them "
+        "while it is empty), ignore: text that marks a line as no edge, such as an install layout's paths}. A line of a "
+        "file under from whose code newly imports one of the packages (from <package> import, import "
+        "<package>.<module>), edits sys.path to the folder or names a path into it flags; comment, docstring and other "
+        "string text does not count. While it is empty, that check has nothing to check. Default: none."
+    ),
+    "peer_checks.abi": (
+        "The ABI rule the peer check of kernarg changes keeps: version, a regular expression of the names that hold an "
+        "interface's ABI version string (abi_version, *_ABI*); layout, one of the code lines that make its layout "
+        "(kernargs, a signature). A file whose layout lines the PR changes while it leaves the string untouched "
+        "flags. While it is empty, that check has nothing to check. Default: none."
+    ),
+    "peer_checks.optional_modules": (
+        "Optional Python packages the CI lanes do not all install: a test module that imports one at module level with "
+        "no pytest.importorskip flags, as its collection fails where the package is missing. While it is empty, that "
+        "check has nothing to check. Default: none."
+    ),
+    "peer_checks.paired_changes": (
+        "Files that change together, each rule {changed: a regular expression matched at the start of a path under "
+        "the watched folder, changed_name: what those files are, pair: a regular expression searched in every path "
+        "of the PR, pair_name: what the pair is}: a PR that changes files of changed and none of pair gets a lead. "
+        "While it is empty, that lead is off. Default: none."
+    ),
+    "peer_checks.project_rules": (
+        "The repository's own rules on added lines, each {paths: a regular expression searched in each path from the "
+        "repository's root, added: one searched in each added code line of such a file (comments and docstrings "
+        "aside), near: regular expressions that must all match within 6 lines of that line (optional), unless: one "
+        "whose match anywhere in the file at the head spares the file (optional), needs: a file of the repository, "
+        "from its root, that the head must have for the rule to hold, such as the helper its advice names (optional), "
+        "growth: true when a file counts only with more such lines than at the merge base, for a list that must not "
+        "grow (optional), what: what the rule says}: the peer check of the repository's rules flags each file with a "
+        "line one of them bans. While it is empty, that check has nothing to check. Default: none."
+    ),
+    "peer_checks.enumerated_values": (
+        "A regular expression of the repository's enumerated values, such as its data types and architectures, matched "
+        "against a whole literal or the last part of a name: the peer lead of silent fallbacks reads an added line "
+        "whose fallback (an else, a ternary, a get or getattr default, the right side of an or, a switch's default) is "
+        "one of them. Blank means that lead is off."
+    ),
+    "peer_checks.strict_gates": (
+        "The names of the repository's strict test gates: functions a test calls to require its tools, which fail "
+        "rather than skip where the repository requires those tools. The peer check of hidden skips flags a skip in "
+        "a function that also calls one, as it passes the test unchecked there. While it is empty, that rule has "
+        "nothing to check. Default: none."
+    ),
+    "peer_checks.ci_reuse": (
+        "Earlier CI runs whose results CI reuses, each {file: the file that pins the run (a path from the repository's "
+        "root), pin: a regular expression of the line that names the pin there (its value is that line and the lines "
+        "below it indented deeper), flags: a regular expression of the build flags the reused results depend on}: "
+        "the peer check of CI changes flags a PR that changes one of those flags and leaves the pin as it is. While it "
+        "is empty, that rule has nothing to check. Default: none."
+    ),
+    "peer_checks.evidence_rules": (
+        "The evidence the repository asks of a kind of change, each rule {what: the kind of change, changed: a regular "
+        "expression searched in each changed path, a path under the watched folder relative to it and any other from "
+        "the repository's root (optional: a rule without it is about every PR), title and body: regular expressions "
+        "the PR's title and description must match for the rule to apply (optional), body_needs: {what: a regular "
+        "expression the description must match}, body_refuses: {what: one it must not match, such as a description "
+        "that says the change misses its bar}, pr_needs: {what: one that some changed path must match}, tree_needs: "
+        "{what: one that some path at the head must match, where @N stands for group N of changed's match, N from 1 "
+        "to 9}}: the peer check of evidence flags a PR a rule applies to that misses a piece of what it asks. While "
+        "it is empty, that check has nothing to check. Default: none."
+    ),
+    "peer_checks.evidence_lead_rules": (
+        "Rules of the form of peer_checks.evidence_rules whose evidence takes a reader's judgement, such as whether a "
+        "description's correctness statement covers the run it reports: the peer lead of evidence names a PR a rule "
+        "applies to that misses a piece of what it asks. While it is empty, that lead is off. Default: none."
+    ),
+    "peer_checks.split_owners": (
+        "The most owners a PR's files may have for one review (the CODEOWNERS file at the PR's head, whose last "
+        "matching pattern owns a file; each team or person it names is an owner): the peer check of PR size flags a PR "
+        "whose files have more, and the first round asks for a split. While it is 0, that check has nothing to check. "
+        "Default: 0."
+    ),
+    "peer_checks.ci_tests": (
+        "The CI test reports of the watched folder: {jobs: a regular expression over the names of the CI jobs whose "
+        "logs report its tests (pytest's results and CTest's); skips_by_design: a regular expression over the pytest "
+        "skip reasons the repository's CI gives on purpose, such as a test another CI job runs or one that needs "
+        "hardware CI lacks (optional)}. The peer checks of CI's skips and of the entry-time data read the logs of these "
+        "jobs at the PR's head, and the check of CI's skips leaves out the tests that skip by design. While it is "
+        "empty, those checks have nothing to check. Default: none."
+    ),
+    "peer_checks.entry_times": (
+        "The repository's entry-time data, the time each CTest entry takes in CI: {file: the data, a path under the "
+        "watched folder; changed: a regular expression over the paths under the watched folder of the tools that "
+        "write or read it; times: the field of each system's record that maps an entry to its seconds; systems: "
+        "{each system's key in the data: a regular expression over the names of that system's CI test jobs}; entries: "
+        "a regular expression over the CTest entries the data must time; split: a regular expression over an entry's "
+        "CTest command that marks an entry each job runs a share of}. The peer check of the entry-time data compares a "
+        "PR's data with the CI durations at its head when the PR changes the data or its tools. While it is empty, "
+        "that check has nothing to check. Default: none."
     ),
     "incident_issue.time_limit_labels": (
         "Develop issue labels that mean a CI time limit (a Test step or a per-test limit), not a code break: an open "
@@ -796,6 +957,10 @@ PARTS = {
         "The local checks: native builds and GPU tests (review checks, gates, develop sanity, bisects), the parallel "
         "builds."
     ),
+    "tree_checks": (
+        "The repository's data the tree checks read (rkmon_lib/tree_checks.py): rules for classes of bug a review's "
+        "checks apply to the PR's whole trees."
+    ),
     "offload": (
         "The review offload: the reviewer model does each review's substance (its draft with evidence, the code "
         "quality pass, the re-grade of prior items, the assembled post), a deterministic check re-runs or re-reads "
@@ -853,6 +1018,11 @@ PARTS = {
     "scoreboard": (
         "The admin dashboard's scoreboard (rk scoreboard): how far back each tick looks, how its rules attribute a "
         "conflict or an alert to a landing, and the git time a tick may spend."
+    ),
+    "peer_checks": (
+        "The repository's own values that the review's peer checks read (rkmon_lib/peer_checks.py): its folders, "
+        "prefixes, names and file patterns. The repository defaults set them for their repository; a check whose "
+        "values are blank has nothing to check."
     ),
     "incident_issue": "Develop breakages are GitHub issues in the repository.",
     "jira": (

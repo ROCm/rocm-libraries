@@ -78,7 +78,9 @@ after every compaction, and before an outward action you have not taken since th
   - The code quality pass follows the same split: duplication or layering the PR introduces is in scope; patterns it
     merely continues, and improvements beyond the change, go to follow-up.
 - **Posting:** `rk spec-post N --round R` writes the spec and posts with its premises, which re-read the head and the
-  rest right before the post (`review_procedure.md`, step 4). A helper script, when one is needed, is named uniquely
+  rest right before the post (`review_procedure.md`, step 4). A header above 🔴 over a failing watched CI job the base
+  does not share needs a notes line `ci: JOB WHY` (the job's name, then the reason); a follow-up kept under 🟢 on a line the PR changes needs
+  `followup: F<k> WHY`. A review held at 🔴 by failing CI alone is queued again once those jobs pass. A helper script, when one is needed, is named uniquely
   for its PR and round, never a renumbered copy of another PR's; never put a Write and the Bash that runs it in the
   same batch.
 - **Machine limits:**
@@ -190,8 +192,9 @@ after every compaction, and before an outward action you have not taken since th
     - **Flagged:** `REVIEW_READY #N … Merge-only since our review, but the checks flag: …`, with what they flag.
       Verify and post as usual; an armed auto-merge can land it soon.
     - **Also carried:** a head whose only flags are CI failures that are all known infrastructure (`CI_INFRA`), or
-      item flags that repeat what our review saw (threads, title; failing tests, installed tests and pull-request
-      references also when our last review's open rows name them).
+      item flags that repeat what our review saw (threads, title; failing tests, installed tests, pull-request
+      references and the other line and tree checks' items also when our last review's open rows name them). A check
+      newer than our review's record starts no verification: its items count as seen until the next review.
     - **Micro round:** new threads, a new title problem, or reviews and comments others left since our last review,
       on a head that would be carried otherwise: the verifier alone on those items, no code quality pass, every other
       row carried. A new failing test or reference stays a full flag (`review_procedure.md`, The follow-up rule).

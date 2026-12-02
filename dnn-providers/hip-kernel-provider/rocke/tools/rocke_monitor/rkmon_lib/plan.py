@@ -65,6 +65,20 @@ def last_review_time(n: int, ours: dict | None, last_posts: dict) -> str | None:
     return last_posts[n]
 
 
+def last_review(cfg: dict, st: dict, store, n: int) -> tuple[list[dict], str | None]:
+    """Our posts on PR n, as the ledger has them, and when our last review of it was made (last_review_time): one rule
+    for `rk facts` and the items premise (item_rows.py). In a mirror, the live monitor's ledger, up to the feed line
+    (mirror.live_posts), whose last post dates our last review."""
+    from . import mirror
+
+    live = mirror.live_posts(cfg, st, n)
+    if live is not None:
+        return live, max((r["ts"] for r in live if r["kind"] == "post"), default=None)
+    posts = [r for r in store.ledger() if r.get("pr") == n]
+    ours = ((st.get("prs") or {}).get(str(n)) or {}).get("ours")
+    return posts, last_review_time(n, ours, last_review_posts(posts))
+
+
 def gap_exempt(cfg: dict, st: dict, n: int) -> bool:
     """PR n's follow-ups never wait for the gap. Config `followup_gap_exempt` lists "develop_fix" (a PR that fixes a
     develop break), "priority" (a PR the user floated to the top) and PR numbers."""

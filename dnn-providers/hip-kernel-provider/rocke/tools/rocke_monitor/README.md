@@ -2044,16 +2044,11 @@ container those run as the write user, through the broker (docker/rk_write.py).
                        the merge base with only rocke_engine built (a stand-in), its cheapest backend="python" entry
                        point called; leads: what needs an unbuilt engine at the head and not at the base. Scratch
                        copies, removed after; logs in DIR (default <tmp>/import_probe_prN)
-  peer-checks N [--check NAME] [--head SHA]   the checks' peer-review sections (rkmon_lib/peer_checks.py), every one or
-                       NAME's: live review threads no owner answered, tracker IDs of any prefix, ROCKE_* env reads
-                       env_flags.md lacks, new library tests in no CMake or CTest list, C/C++ getenv, a title that is
-                       not Conventional Commits, split tautologies, bare sibling test imports, workload sizes in kernel
-                       names, pull-request references, timings in source comments, new platform -> library back-edges,
-                       kernarg changes with the ABI string kept, over-written fixed C arrays, NaN-blind failure tests,
-                       unguarded optional test imports, repeated numbered headings (flags), and the leads (bool() of
-                       request fields, torch device queries, file(GLOB) without CONFIGURE_DEPENDS; a lowerer change
-                       with no parity pair; unused unpack targets). Git, the staged title (else GitHub's) and GitHub
-                       thread reads; read-only
+  peer-checks N [--check NAME] [--head SHA]   the checks' peer-review sections (rkmon_lib/peer_checks.py and the check
+                       families it registers), every one or NAME's, flags and leads as review_procedure.md (What the
+                       check script covers) lists them, with the repository's values (peer_checks.*). Git, the staged
+                       title (else GitHub's), and GitHub reads of the PR's threads and of its head's CI check runs and
+                       test-job logs; read-only
   overlap-decide KEY OWNER [--members N,N] [--note TEXT] [--by LOGIN] [--same-as KEY]   record which PR owns a
                        group's shared code, as a review proposed it (local: no GitHub write); --same-as files an
                        earlier decision again under this key, and its notices count here
