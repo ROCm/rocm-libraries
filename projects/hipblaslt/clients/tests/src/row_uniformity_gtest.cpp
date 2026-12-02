@@ -4715,4 +4715,50 @@ namespace
                                  return std::string(info.param.name);
                              });
 
+    // TensileCreateLibrary writes the UID map and MasterSolutionLibrary reads
+    // it; only the file name, the directory and the meaning of an index tie
+    // them together. Every entry would load every lazy .dat, so an even sample
+    // of entries, including the first and the last, is checked.
+    TEST(SolutionUidMapping_pre_checkin, InstalledMapResolvesEachUidToItsSolution)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+        std::string reason;
+        auto        library = masterLibrary(reason);
+        if(!library)
+            GTEST_SKIP() << reason;
+        auto hardware = currentHardware();
+        ASSERT_NE(hardware, nullptr);
+
+        ASSERT_EQ(library->uidMappingStatus(), ContractionLibrary::UidMappingStatus::Loaded)
+            << library->uidMappingPath;
+        auto const& mapping = library->uidMapping();
+        ASSERT_FALSE(mapping.empty());
+
+        constexpr size_t samples  = 256;
+        size_t const     stride   = std::max<size_t>(1, (mapping.size() - 1) / (samples - 1));
+        size_t           checked  = 0;
+        size_t           position = 0;
+        for(auto const& [uid, index] : mapping)
+        {
+            if(position % stride == 0 || position + 1 == mapping.size())
+            {
+                auto solution = library->getSolutionByIndex(*hardware, index);
+                ASSERT_NE(solution, nullptr) << "index " << index;
+                EXPECT_EQ(solution->solutionUid, uid) << "index " << index;
+                auto byUid = library->getSolutionByUid(*hardware, uid);
+                ASSERT_NE(byUid, nullptr) << "uid " << uid;
+                EXPECT_EQ(byUid->index, solution->index) << "uid " << uid;
+                ++checked;
+            }
+            ++position;
+        }
+        EXPECT_GE(checked, std::min(samples, mapping.size()));
+
+        uint64_t unknown = 1;
+        while(mapping.count(unknown))
+            ++unknown;
+        EXPECT_EQ(library->getSolutionByUid(*hardware, unknown), nullptr);
+    }
+
 } // namespace

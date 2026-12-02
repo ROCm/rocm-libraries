@@ -46,6 +46,7 @@ from timeit import default_timer as timer
 from typing import Collection, Dict, List, NamedTuple, Optional, Union
 
 from .. import LibraryIO
+from ..SolutionIdGen import encode_solution_uid
 from ..Common import (
     CHeader,
     CPUThreadCount,
@@ -1844,17 +1845,23 @@ def main(argv=None):
     uidMappingPerArch = {}
     for archName, masterLibrary in masterLibraries.items():
         archUidMapping = {}
+        uidSources = {}
         for library in (masterLibrary, *masterLibrary.lazyLibraries.values()):
             for solution in library.solutions.values():
                 uid = solution.solutionUid
                 if uid == 0:
-                    raise ValueError(f"{archName}: zero SolutionUID at index {solution.index}")
+                    raise ValueError(
+                        f"{solution.srcName}: zero SolutionUID "
+                        f"({archName} library index {solution.index})"
+                    )
                 if uid in archUidMapping and archUidMapping[uid] != solution.index:
                     raise ValueError(
-                        f"{archName}: duplicate SolutionUID {uid} at indices "
-                        f"{archUidMapping[uid]} and {solution.index}"
+                        f"{archName}: duplicate SolutionUID {encode_solution_uid(uid)} in "
+                        f"{uidSources[uid]} and {solution.srcName} "
+                        f"(library indices {archUidMapping[uid]} and {solution.index})"
                     )
                 archUidMapping[uid] = solution.index
+                uidSources[uid] = solution.srcName
         if archUidMapping:
             uidMappingPerArch[archName] = archUidMapping
     stop_glds = timer()
