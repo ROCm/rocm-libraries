@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "hostnumerics_test_support.hpp"
@@ -50,6 +52,33 @@ TEST(Comparison, PackedSignedSentinelUsesTheFourBitMinimum) {
     ASSERT_EQ(report.mismatches, 1u);
     ASSERT_EQ(report.reportedMismatches.size(), 1u);
     EXPECT_EQ(report.reportedMismatches[0].index, 1u);
+}
+
+TEST(Comparison, UnusedStorageRequiresDistinctInRangeOffsetsForCompleteCoverage) {
+    using namespace roc::hostnumerics;
+    const std::array<float, 4> storage{};
+    const auto tensor = [&](Layout layout) {
+        return Tensor::copyNativeStorage(std::move(layout), std::span<const float>(storage));
+    };
+    constexpr auto region = SentinelRegion::Inside;
+    const auto reversed = tensor(Layout(Shape{2, 2}, {1, -2}, 2));
+    EXPECT_EQ(checkUnusedTensorStorage(reversed, 4, region, 2).checked, 0u);
+    EXPECT_THROW(checkUnusedTensorStorage(reversed, 4, region, 2, std::span<const std::byte>{}),
+                 std::runtime_error);
+
+    const auto broadcast = tensor(Layout(Shape{2, 2}, {1, 0}, 0));
+    const auto holes = checkUnusedTensorStorage(broadcast, 4, region, 2);
+    EXPECT_EQ(holes.checked, 2u);
+    ASSERT_EQ(holes.reportedMismatches.size(), 2u);
+    EXPECT_EQ(holes.reportedMismatches[0].index, 2u);
+    EXPECT_EQ(holes.reportedMismatches[1].index, 3u);
+
+    const auto middle = tensor(Layout(Shape{2}, {1}, 1));
+    EXPECT_THROW(checkUnusedTensorStorage(middle, 2, region, 2), std::runtime_error);
+    const auto ends = checkUnusedTensorStorage(middle, 4, region, 2);
+    ASSERT_EQ(ends.reportedMismatches.size(), 2u);
+    EXPECT_EQ(ends.reportedMismatches[0].index, 0u);
+    EXPECT_EQ(ends.reportedMismatches[1].index, 3u);
 }
 
 TEST(Comparison, Float32ToleranceUsesWiderDifference) {

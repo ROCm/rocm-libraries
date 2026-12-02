@@ -476,6 +476,10 @@ SentinelReport checkUnusedTensorStorage(
     const auto bounds = detail::elementBounds(layout);
     if (bounds && (bounds->lowest < 0 || static_cast<size_t>(bounds->highest) >= allocatedElements))
         throw std::runtime_error("Logical tensor addresses outside allocated storage.");
+    // Distinct, in-range offsets cover the allocation when their counts agree.
+    if (logicalTensor.elementCount() == allocatedElements &&
+        detail::hasProvablyDistinctElementOffsets(layout))
+        return {};
     std::vector<bool> used(allocatedElements, false);
     layout.shape().forEachCoordinateLastDimensionFastest(
         IndexRange::all(layout.shape().elementCount()),
