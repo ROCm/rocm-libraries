@@ -28,7 +28,7 @@ instance list is untouched.
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
 | rocm_version | `10.2.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `6fb60102c00bfc7a761b83892b08a07d1371c1a468dea9bd71a71d9582fecc00` |
+| inputs_sha256 | `8cfdd3a64ecd56c6d677964d9e90d4f5f63aa29e71f423c94524b1f41809d979` |
 
 ## Instances
 
@@ -37,4 +37,4 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `sdpa_head_pad_f16_bt256` | 100 | 30 | 0 | `ac13818719f5ed71` |
+| `sdpa_head_pad_f16_bt256` | 100 | 30 | 0 | `119345bee3dccce8` |
