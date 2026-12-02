@@ -21,6 +21,36 @@ from .. import TileMma, Tiling
 SLAB_K = 32  # one ds_read_b128 per lane per atom row covers the whole slab
 
 
+def _make_mma(warp_m: int, warp_n: int, arch: str, f8: bool):
+    """Return `(TileMma, op)`. The f8 atom is `mfma_f32_16x16x32_fp8` (8 bytes per lane)."""
+    if f8:
+        mma = TileMma(
+            (warp_m, warp_n, 32),
+            a="fp8",
+            b="fp8",
+            c="f32",
+            target=arch,
+            tiling=Tiling(atom_shape=(16, 16, 32)),
+        )
+    else:
+        mma = TileMma(
+            (warp_m, warp_n, 16),
+            a="f16",
+            b="f16",
+            c="f32",
+            target=arch,
+            tiling=Tiling(atom_shape=(16, 16, 16)),
+        )
+    return mma, mma.emit_op()
+
+
+def _atom_operand_type(f8: bool):
+    """Type of one 8-byte MFMA operand."""
+    from rocke.core.ir import F16, FP8E4M3, VectorType
+
+    return VectorType(FP8E4M3, 8) if f8 else VectorType(F16, 4)
+
+
 def build_gfx942_gemm(
     M_LEN: int,
     N_LEN: int,
@@ -38,6 +68,7 @@ def build_gfx942_gemm(
     ablate: str = "",
     schedule: str = "simple",
     depth: int = 1,
+    f8: bool = False,
 ):
     """Build the kernel. Returns `(kernel, mma)`. `tile_k` is fixed to 32."""
     from rocke.core.ir import F16, F32, I32, IRBuilder, PtrType, VectorType, I64
@@ -65,15 +96,7 @@ def build_gfx942_gemm(
         raise ValueError(f"LDS ring needs {lds_bytes} B (> 64 KiB)")
     m_sub, n_sub = warp_m // 16, warp_n // 16
 
-    mma = TileMma(
-        (warp_m, warp_n, 16),
-        a="f16",
-        b="f16",
-        c="f32",
-        target=arch,
-        tiling=Tiling(atom_shape=(16, 16, 16)),
-    )
-    op = mma.emit_op()
+    mma, op = _make_mma(warp_m, warp_n, arch, f8)
     b = IRBuilder(
         f"tiling_gemm_gfx942_{tile_m}x{tile_n}x{tile_k}_w{waves_m}x{waves_n}_{arch}"
     )
@@ -191,7 +214,7 @@ def build_gfx942_gemm(
         ]
         return fa, fb
 
-    v4 = VectorType(F16, 4)
+    v4 = _atom_operand_type(f8)
     v2x64 = VectorType(I64, 2)
 
     def halves(v):
@@ -424,6 +447,7 @@ def build_gfx942_gemm_k64(
     epilogue: str = "lds",
     depth: int = 1,
     tile_k: int = 64,
+    f8: bool = False,
 ):
     """Single-buffer `tile_k=64` kernel. A global row segment is 128 B, one cache line.
 
@@ -465,15 +489,7 @@ def build_gfx942_gemm_k64(
         raise ValueError("LDS slab exceeds 64 KiB")
     m_sub, n_sub = warp_m // 16, warp_n // 16
 
-    mma = TileMma(
-        (warp_m, warp_n, 16),
-        a="f16",
-        b="f16",
-        c="f32",
-        target=arch,
-        tiling=Tiling(atom_shape=(16, 16, 16)),
-    )
-    op = mma.emit_op()
+    mma, op = _make_mma(warp_m, warp_n, arch, f8)
     b = IRBuilder(
         f"tiling_gemm_gfx942_k64_{tile_m}x{tile_n}_w{waves_m}x{waves_n}_{arch}"
     )
@@ -614,7 +630,7 @@ def build_gfx942_gemm_k64(
             thunks.append(run)
         return thunks
 
-    v4 = VectorType(F16, 4)
+    v4 = _atom_operand_type(f8)
     v2x64 = VectorType(I64, 2)
 
     def halves(v):
@@ -944,3 +960,166 @@ def select_config_gfx942(M: int, N: int, K: int) -> dict:
         "depth": depth,
         "group_m": group_m,
     }
+
+
+def build_gfx942_gemm_f8(
+    M_LEN: int, N_LEN: int, K_LEN: int, *, k64: bool = True, tile_k: int = 128, **cfg
+):
+    """f8 GEMM for gfx942 (`v_mfma_f32_16x16x32_fp8_fp8`, E4M3 FNUZ data, f16 output).
+
+    `K_LEN` and `tile_k` count f8 elements. An f8 element is one byte, so the f16 kernels see
+    `K_LEN / 2` and `tile_k / 2` view elements. The byte layout, the XOR swizzle and the LDS
+    reads are the f16 ones. One `ds_read_b128` feeds two f8 MFMAs of K = 32, as in f16.
+    `tile_k = 64` is the f8 size of the 32-element f16 slab (`k64=False`).
+    """
+    if K_LEN % 2 or tile_k % 2:
+        raise ValueError("K and tile_k must be even")
+    if k64:
+        return build_gfx942_gemm_k64(
+            M_LEN, N_LEN, K_LEN // 2, tile_k=tile_k // 2, f8=True, **cfg
+        )
+    if tile_k != 2 * SLAB_K:
+        raise ValueError(f"tile_k must be {2 * SLAB_K} when k64=False -- {tile_k}")
+    return build_gfx942_gemm(M_LEN, N_LEN, K_LEN // 2, f8=True, **cfg)
+
+
+def e4m3fnuz_table():
+    """Value of each E4M3 FNUZ byte (bias 8, no infinity, 0x80 is NaN)."""
+    import numpy as np
+
+    t = np.zeros(256, dtype=np.float32)
+    for code in range(256):
+        sign, exp, man = code >> 7, (code >> 3) & 15, code & 7
+        if exp == 0:
+            val = man / 8.0 * 2.0**-7
+        else:
+            val = (1 + man / 8.0) * 2.0 ** (exp - 8)
+        t[code] = -val if sign else val
+    t[0x80] = np.nan
+    return t
+
+
+def encode_e4m3fnuz(values):
+    """Encode exactly representable float values as E4M3 FNUZ bytes (nearest code)."""
+    import numpy as np
+
+    t = e4m3fnuz_table()
+    ok = np.where(np.isnan(t), np.inf, t)
+    flat = values.reshape(-1).astype(np.float32)
+    idx = np.abs(flat[:, None] - ok[None, :]).argmin(axis=1)
+    return idx.astype(np.uint8).reshape(values.shape)
+
+
+def run_gfx942_f8(
+    M: int,
+    N: int,
+    K: int,
+    *,
+    verify: bool = True,
+    bench: bool = False,
+    seed: int = 0,
+    auto: bool = False,
+    **cfg,
+) -> dict:
+    """Row-major `C[M, N] = A[M, K] @ B[N, K]^T` (E4M3 FNUZ in, f16 out) through the swapped-operand kernel."""
+    import numpy as np
+    from rocke.helpers.compile import compile_kernel
+    from rocke.helpers.spec import SignatureBuilder
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
+    from rocke.runtime.launcher import (
+        DeviceMem,
+        KernelLauncher,
+        LaunchConfig,
+        StreamConfig,
+        launch_kernel,
+        make_kernel,
+        synchronize_and_release,
+        wait_stream_and_release,
+    )
+
+    if auto:
+        cfg = {**select_config_gfx942_f8(M, N, K), **cfg}
+    tile_m, tile_n = cfg.get("tile_m", 256), cfg.get("tile_n", 224)
+    waves_m, waves_n = cfg.get("waves_m", 2), cfg.get("waves_n", 2)
+    kernel, mma = build_gfx942_gemm_f8(N, M, K, **cfg)
+    art = compile_kernel(kernel, arch="gfx942")
+    sig = (
+        SignatureBuilder()
+        .ptr("A", "f16")
+        .ptr("B", "f16")
+        .ptr("C", "f16")
+        .scalar("M", "i32")
+        .scalar("N", "i32")
+        .scalar("K", "i32")
+        .build()
+    )
+    launcher = KernelLauncher(
+        hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
+    )
+    rng = np.random.default_rng(seed)
+    if verify == "random":
+        # Random finite codes: the f32 sum order differs from numpy, so the check has a tolerance.
+        t = e4m3fnuz_table()
+        good = np.array(
+            [i for i in range(256) if i != 0x80 and abs(t[i]) <= 1.0], dtype=np.uint8
+        )
+        a = rng.choice(good, size=(M, K))
+        bm = rng.choice(good, size=(N, K))
+    elif verify:
+        a = encode_e4m3fnuz(rng.integers(-3, 4, size=(M, K)).astype(np.float32))
+        bm = encode_e4m3fnuz(rng.integers(-3, 4, size=(N, K)).astype(np.float32))
+    else:
+        a = rng.integers(0, 120, size=(M, K)).astype(np.uint8)
+        bm = rng.integers(0, 120, size=(N, K)).astype(np.uint8)
+    c = np.zeros((M, N), dtype=np.float16)
+    rt = Runtime()
+    a_dev, b_dev, c_dev = (DeviceMem(x.nbytes) for x in (a, bm, c))
+    for dev, host in ((a_dev, a), (b_dev, bm), (c_dev, c)):
+        rt.memcpy_h2d(dev.ptr(), as_u8_buffer(host), host.nbytes)
+    values = {"A": b_dev, "B": a_dev, "C": c_dev, "M": N, "N": M, "K": K}
+    grid = (-(-M // tile_n), -(-N // tile_m), 1)
+    block = (mma.wave_size * waves_m * waves_n, 1, 1)
+    out: dict = {"shape": (M, N, K), "cfg": cfg}
+    if verify:
+        launcher(values, config=LaunchConfig(grid=grid, block=block))
+        synchronize_and_release()
+        rt.memcpy_d2h(as_u8_buffer(c), c_dev.ptr(), c.nbytes)
+        t = e4m3fnuz_table()
+        ref = t[a].astype(np.float64) @ t[bm].astype(np.float64).T
+        diff = np.abs(c.astype(np.float64) - ref)
+        out["max_abs_diff"] = float(diff.max())
+        out["max_rel_diff"] = float((diff / np.maximum(np.abs(ref), 1e-3)).max())
+    if bench:
+        est_ms = 2.0 * M * N * K / 1.0e15 * 1e3
+        cold = int(min(20000, max(10, 800 / est_ms)))
+        rep = int(min(5000, max(20, 300 / est_ms)))
+        closure = make_kernel(launcher, values, grid, block)
+        ms = launch_kernel(
+            StreamConfig(
+                time_kernel=True, cold_niters=cold, nrepeat=rep, is_gpu_timer=True
+            ),
+            closure,
+        )
+        wait_stream_and_release()
+        out["ms"] = ms
+        out["tflops"] = 2.0 * M * N * K / (ms * 1e-3) / 1e12
+    return out
+
+
+def select_config_gfx942_f8(M: int, N: int, K: int) -> dict:
+    """Builder options for a row-major f8 `C[M, N] = A[M, K] @ B[N, K]^T` on gfx942.
+
+    The f8 kernel is the f16 kernel on a byte view (`K / 2` view elements), so the f16 tile table
+    applies. `tile_k` doubles because it counts f8 elements. K must be a multiple of 128.
+    """
+    if M % 16 or N % 16 or K % 128 or K < 256:
+        raise ValueError(
+            f"f8 kernel needs M, N % 16 == 0 and K % 128 == 0, K >= 256 -- {(M, N, K)}"
+        )
+    cfg = select_config_gfx942(M, N, K // 2)
+    if not cfg.get("k64"):
+        raise ValueError(f"no f8 config for {(M, N, K)}")
+    cfg.pop("k64")
+    cfg["tile_k"] *= 2
+    return cfg
