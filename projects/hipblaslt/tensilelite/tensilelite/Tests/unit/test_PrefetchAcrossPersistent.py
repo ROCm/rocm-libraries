@@ -2347,8 +2347,8 @@ def test_persistent_handoff_scope(assignment, tdma, tdmb, threads, drains, barri
 
 @pytest.mark.parametrize("assignment,strategy", [
     (StaticGrid, "DataParallel"),  # persistent data-parallel
-    (StaticGrid, "StreamK"),       # StreamK=3
-    (Hybrid, "StreamK"),           # StreamK=5, static and dynamic closes
+    (StaticGrid, "StreamK"),
+    (Hybrid, "StreamK"),           # static and dynamic closes
 ])
 def test_every_multi_wave_persistent_back_edge_is_fenced(monkeypatch, assignment, strategy):
     """A wave must not branch back to the next tile while other waves still read LDS."""
