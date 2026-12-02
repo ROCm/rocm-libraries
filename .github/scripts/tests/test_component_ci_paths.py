@@ -191,6 +191,40 @@ class DiffBaseTest(unittest.TestCase):
     def test_manual_run_runs_everything(self):
         self.assert_runs_everything(self.run_event("workflow_dispatch"))
 
+    def list_changed_files(self, diff_base: str) -> tuple[Path, str]:
+        """Runs the logic-corpus lane's listing; returns its file and stdout."""
+        listing = self.checkout.parent / "changed_files.txt"
+        stdout = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_DIR / "component_ci.py"),
+                f"--diff-base={diff_base}",
+                "--changed-files",
+                str(listing),
+            ],
+            cwd=self.checkout,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return listing, stdout
+
+    def test_changed_files_lists_every_commit_since_base(self):
+        listing, _ = self.list_changed_files(self.before)
+        self.assertEqual(
+            listing.read_text().splitlines(),
+            ["projects/miopen/src/a.cpp", "shared/stinkytofu/a.cpp"],
+        )
+
+    def test_changed_files_unfetchable_base_writes_nothing(self):
+        # No list means the lane checks the whole corpus.
+        for diff_base in ("1" * 40, "--not-a-sha"):
+            with self.subTest(diff_base=diff_base):
+                listing, stdout = self.list_changed_files(diff_base)
+                self.assertFalse(listing.exists())
+                self.assertIn("::warning::", stdout)
+
     def test_lanes_do_not_diff_head_parent_themselves(self):
         # A lane that diffs HEAD^ itself sees only a push's last commit. Lanes
         # that scope their checks take Configure CI's diff_base instead.

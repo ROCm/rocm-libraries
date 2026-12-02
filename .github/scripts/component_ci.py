@@ -19,13 +19,18 @@ component only.
 
 Usage:
   python component_ci.py
+  python component_ci.py --diff-base <sha> --changed-files <path>
 """
 
+import argparse
 import os
 import re
 import subprocess
+from pathlib import Path
 
 from ci_utils import get_modified_paths, matches_paths, set_github_output
+
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 COMPONENTS = {
     "stinkytofu": [
@@ -154,25 +159,82 @@ def resolve_diff_base() -> str | None:
         print("Force push: running every component.")
         return None
     # A push that creates a branch reports an all-zero before.
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", before) or set(before) == {"0"}:
+    if not COMMIT_SHA.fullmatch(before) or set(before) == {"0"}:
         print(f"No previous tip ({before!r}): running every component.")
         return None
+    if not fetch_commit(before):
+        print(f"::warning::Could not fetch {before}; running every component.")
+        return None
+    return before
+
+
+def fetch_commit(sha: str) -> bool:
+    """Fetches one commit into the shallow checkout.
+
+    Returns False, after printing why, when sha is not a commit SHA or the
+    fetch fails.
+    """
+    if not COMMIT_SHA.fullmatch(sha):
+        print(f"Not a commit SHA: {sha!r}")
+        return False
     try:
         subprocess.run(
-            ["git", "fetch", "--no-tags", "--depth=1", "origin", before],
+            ["git", "fetch", "--no-tags", "--depth=1", "origin", sha],
             capture_output=True,
             text=True,
             check=True,
             timeout=300,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        print(f"::warning::Could not fetch {before}; running every component.")
         print(e.stderr)
-        return None
-    return before
+        return False
+    return True
+
+
+def write_changed_files(diff_base: str, path: Path) -> bool:
+    """Writes the files that differ between diff_base and HEAD, one per line.
+
+    Both sides of a rename are listed. Writes nothing and returns False when
+    diff_base cannot be fetched.
+    """
+    if not fetch_commit(diff_base):
+        return False
+    listing = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", diff_base, "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    path.write_text(listing)
+    return True
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Pick the Component CI lanes that a change triggers."
+    )
+    parser.add_argument(
+        "--diff-base",
+        help="With --changed-files: the commit to diff HEAD against, "
+        "as Configure CI's diff_base output gives it.",
+    )
+    parser.add_argument(
+        "--changed-files",
+        type=Path,
+        metavar="PATH",
+        help="Instead of picking lanes, write the files changed since "
+        "--diff-base to PATH. Writes nothing when --diff-base cannot be "
+        "fetched.",
+    )
+    args = parser.parse_args()
+    if args.changed_files:
+        if args.diff_base is None:
+            parser.error("--changed-files needs --diff-base")
+        if not write_changed_files(args.diff_base, args.changed_files):
+            print(f"::warning::Could not fetch {args.diff_base}; no file list.")
+        return
+
     diff_base = resolve_diff_base()
 
     if diff_base is None:

@@ -59,9 +59,11 @@ jobs:
           # The corpus under test, TensileLite itself, the check wrapper in
           # scripts/, and what the rocisa build reads outside tensilelite/ (the
           # root CMake modules, origami and stinkytofu). Parent-directory files
-          # such as tox.ini are included with them.
+          # such as tox.ini are included with them. .github/scripts lists the
+          # changed files.
           sparse-checkout: |
             .github/actions
+            .github/scripts
             cmake
             projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic
             projects/hipblaslt/scripts
@@ -97,13 +99,13 @@ jobs:
         if: inputs.diff_base != ''
         env:
           DIFF_BASE: ${{ inputs.diff_base }}
+        # component_ci.py writes no list when it cannot fetch the base.
         run: |
-          if ! git fetch --no-tags --depth=1 origin "${DIFF_BASE}"; then
-            echo "::warning::Could not fetch ${DIFF_BASE}; checking the whole corpus."
-            exit 0
+          python "${GITHUB_WORKSPACE}/.github/scripts/component_ci.py" \
+            --diff-base="${DIFF_BASE}" --changed-files="${RUNNER_TEMP}/changed_files.txt"
+          if [ -f "${RUNNER_TEMP}/changed_files.txt" ]; then
+            echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
           fi
-          git diff --name-only --no-renames "${DIFF_BASE}" HEAD > "${RUNNER_TEMP}/changed_files.txt"
-          echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
 
       # PATH must include the ROCm toolchain: TensileLogic and the rocisa
       # build both look up amdclang++ there.
