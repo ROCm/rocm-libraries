@@ -54,7 +54,15 @@ NO_CLUSTER = {"cluster_dim": (1, 1)}
 
 
 def _row(
-    name, tile, reason, a="fp4", b=None, out="fp8e4m3", tuning=None, mnk=(0, 0, 0)
+    name,
+    tile,
+    reason,
+    a="fp4",
+    b=None,
+    out="fp8e4m3",
+    tuning=None,
+    mnk=(0, 0, 0),
+    fit=True,
 ):
     return {
         "name": name,
@@ -65,11 +73,26 @@ def _row(
         "tuning": tuning or {},
         "mnk": mnk,
         "reason": reason,
+        "fit": fit,
     }
 
 
+#: The codes of GetUnsupportedReason's checks of the instance's shape traits, in its order:
+#: a problem needs a trait (edge, wide) or a tail_steps the instance does not have. The C++
+#: returns a message without a code; the host test maps it to these.
+TRAIT_REASONS = {
+    "edge_m": "needs_edge_m",
+    "edge_n": "needs_edge_n",
+    "wide_a": "needs_wide_a",
+    "wide_b": "needs_wide_b",
+    "wide_d": "needs_wide_d",
+    "tail_steps": "needs_tail_steps",
+}
+
+
 #: M, N, K of 0: an instance row (Policy::Validate / validate_instance). Otherwise a problem row
-#: on a valid instance (GetUnsupportedReason / MxTdmScheduledSpec.validate).
+#: on a valid instance (GetUnsupportedReason / MxTdmScheduledSpec.validate), built with the
+#: problem's shape traits (shape_tuning), or with the row's (fit=False).
 PARITY_CASES = [
     _row("t256x256x512", T256X256X512, "ok"),
     _row(
@@ -143,6 +166,26 @@ PARITY_CASES = [
         mnk=(1024, 1024, 2048 + 160),
     ),
     _row("grid_3x3_cluster_4x4", T256X256X512, "cluster_grid", mnk=(768, 768, 1024)),
+    # Instances whose shape traits (the defaults: none, no K tail) do not cover the problem.
+    *(
+        _row(name, T256X256X512, reason, tuning=NO_CLUSTER, mnk=mnk, fit=False)
+        for name, reason, mnk in (
+            ("no_edge_m", "needs_edge_m", (1000, 1024, 1024)),
+            ("no_edge_n", "needs_edge_n", (1024, 1000, 1024)),
+            ("no_wide_a", "needs_wide_a", (7680, 2304, 830336)),
+            ("no_wide_b", "needs_wide_b", (512, 8192, 615552)),
+            ("no_wide_d", "needs_wide_d", (45056, 56832, 1024)),
+            ("no_tail", "needs_tail_steps", (1024, 1024, 1024 + 128)),
+        )
+    ),
+    _row(
+        "tail_2_on_tail_1",
+        T256X256X512,
+        "needs_tail_steps",
+        tuning={**NO_CLUSTER, "tail_steps": 2},
+        mnk=(1024, 1024, 1024 + 128),
+        fit=False,
+    ),
 ]
 
 #: Reasons no row reaches, with why.
@@ -178,19 +221,35 @@ def row_spec(row):
     )
 
 
+def _trait_reason(spec, tuning):
+    """The TRAIT_REASONS code of the first shape trait the problem needs and the instance
+    lacks, "ok" if none."""
+    t = load_spec_module().normalize_tuning(tuning)
+    for key, code in TRAIT_REASONS.items():
+        if key == "tail_steps":
+            if spec.tail_steps != t[key]:
+                return code
+        elif getattr(spec, key) and not t[key]:
+            return code
+    return "ok"
+
+
 def python_reason(row):
     """The Python spec's reason for a row."""
     sched = load_spec_module()
     spec = row_spec(row)
     if row["mnk"] == (0, 0, 0):
         return sched.validate_instance(spec, row["tuning"])
-    return spec.validate(check_shape=True)
+    reason = spec.validate(check_shape=True)
+    if reason == "ok" and not row["fit"]:
+        return _trait_reason(spec, row["tuning"])
+    return reason
 
 
 def _cpp_row(row):
     sched = load_spec_module()
     t, tuning = row["tile"], row["tuning"]
-    if row["mnk"] != (0, 0, 0):
+    if row["mnk"] != (0, 0, 0) and row["fit"]:
         # The problem's instance: its shape traits (none if the tile is longer than K).
         tuning = sched.shape_tuning(row_spec(row), tuning) or tuning
     shape = (

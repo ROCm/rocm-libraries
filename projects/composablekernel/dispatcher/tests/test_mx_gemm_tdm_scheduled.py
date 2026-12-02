@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -69,6 +70,10 @@ class TestTuning(unittest.TestCase):
         # TdmEpilogue stores E with no vector width.
         with self.assertRaises(ValueError):
             sched.normalize_tuning({"store_width": 1})
+        # The old shape keys, split into edge_m/edge_n and wide_a/wide_b/wide_d.
+        for key in ("edge", "wide"):
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                sched.normalize_tuning({key: True})
 
     def test_instance_rules(self):
         def reason(t):
@@ -170,11 +175,6 @@ class TestTuning(unittest.TestCase):
             "_c2x2_lsi0_edgemn_tail1_wideb",
         )
 
-    def test_old_shape_keys_are_unknown(self):
-        for key in ("edge", "wide"):
-            with self.assertRaisesRegex(ValueError, "unknown"):
-                sched.normalize_tuning({key: True})
-
 
 class TestShapeTuning(unittest.TestCase):
     """shape_tuning and the dispatcher's per-problem specialization."""
@@ -204,15 +204,6 @@ class TestShapeTuning(unittest.TestCase):
         )
         self.assertEqual(
             self.traits(44416, 56832, 1280), self.on("edge_m", "wide_d", tail_steps=2)
-        )
-
-    def test_tile_longer_than_k_is_dropped(self):
-        self.assertIsNone(self.traits(1024, 1024, 256))
-
-    def test_long_k_tail_runs_without_a_tail(self):
-        fp8 = {**TILE, "tile_m": 128, "tile_n": 128, "tile_k": 256, "warp_tile_m": 16}
-        self.assertEqual(
-            self.traits(1024, 1024, 2048 + 160, fp8, a_dtype="fp8"), self.on()
         )
 
     def test_configured_traits(self):
@@ -271,6 +262,58 @@ class TestShapeTuning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "comp_async_eight_waves"):
             shape_fit.specialize_configs([base, other], problems)
 
+    def test_drops(self):
+        configs = [_kernel_config(), _kernel_config(tuning={"cluster_dim": [1, 1]})]
+        problems = [
+            {
+                "M": 7040,
+                "N": 6528,
+                "K": 5632,
+            },  # a 26 x 28 tile grid: c4x4 does not divide it
+            {"M": 1024, "N": 1024, "K": 256},  # tile_k 512 > K
+            {"M": 1024, "N": 1024, "K": 1040},  # K not a multiple of the scale block
+        ]
+        _, per_problem, dropped = shape_fit.specialize_configs(configs, problems)
+        self.assertEqual([len(i) for i in per_problem], [1, 0, 0])
+        self.assertEqual(dropped, [1, 2, 2])
+        # A tile spec_from_tile rejects is dropped.
+        self.assertIsNone(
+            shape_fit.fit_to_problem(
+                replace(_kernel_config(), warp_tile_n=32), 4096, 4096, 65536
+            )
+        )
+
+    def test_sweep_shape_keys(self):
+        config = json.loads(
+            (_MX / "configs" / "comp_tdm_scheduled_maf_gfx1250.json").read_text()
+        )
+        config["pipeline_tuning_config"]["comp_tdm_scheduled"].update(
+            {"edge_m": {"values": [True]}, "tail_steps": {"values": [0]}}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sweep.json"
+            path.write_text(json.dumps(config))
+            self.assertEqual(
+                shape_fit.sweep_shape_keys(path),
+                ["comp_tdm_scheduled.edge_m", "comp_tdm_scheduled.tail_steps"],
+            )
+            # The sweep driver rejects them before the build, unless fitting is off.
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    str(_GEMM / "mx_gemm_full_benchmark.py"),
+                    str(path),
+                    "--arch",
+                    "gfx1250",
+                    "--compile-only",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(run.returncode, 2, run.stderr)
+            self.assertIn("set per problem by fitting", run.stderr)
+
 
 class TestParity(unittest.TestCase):
     """The Python half of parity_cases.py; test_mx_gemm_tdm_scheduled_host.cpp checks the C++ half."""
@@ -290,10 +333,13 @@ class TestParity(unittest.TestCase):
 
     def test_every_reason_covered(self):
         rows = {row["reason"] for row in parity_cases.PARITY_CASES}
+        traits = set(parity_cases.TRAIT_REASONS.values())
         unreachable = set(parity_cases.HOST_UNREACHABLE)
         self.assertFalse(rows & unreachable)
-        self.assertEqual(rows | unreachable, set(sched.REASONS))
+        self.assertEqual((rows - traits) | unreachable, set(sched.REASONS))
+        self.assertLessEqual(traits, rows)
         self.assertFalse(parity_cases.PYTHON_ONLY & set(sched.REASONS))
+        self.assertFalse(traits & set(sched.REASONS))
 
     def test_enum_matches_reasons(self):
         text = _POLICY_HPP.read_text()
@@ -595,7 +641,10 @@ class TestDispatcher(unittest.TestCase):
         )
         sections = config.pop("pipeline_tuning_config")
         for bad, error in (
-            ({**config, "tuning_config": sections["comp_tdm_scheduled"]}, "now"),
+            (
+                {**config, "tuning_config": sections["comp_tdm_scheduled"]},
+                '"tuning_config" is now "pipeline_tuning_config"',
+            ),
             (
                 {
                     **config,
