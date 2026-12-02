@@ -123,7 +123,6 @@ template <class Tparams>
 inline void execute_gpu_fft(Tparams&              params,
                             std::vector<void*>&   pibuffer,
                             std::vector<void*>&   pobuffer,
-                            std::vector<gpubuf>&  obuffer,
                             std::vector<hostbuf>& gpu_output,
                             bool                  round_trip_inverse = false)
 {
@@ -164,7 +163,7 @@ inline void execute_gpu_fft(Tparams&              params,
 
     // if output is in multiple bricks, collect it into the
     // host buffer where the results need to go
-    params.multi_gpu_finalize(gpu_output, obuffer, pobuffer);
+    params.collect_output_brick_buffers(gpu_output, pobuffer);
 
     if(params.ofields.empty())
     {
@@ -337,10 +336,9 @@ void check_output_strides(const std::vector<hostbuf>& output, Tparams& params)
     }
 }
 
-// run rocFFT inverse transform
+// run the inverse transform on the forward transform's output, left in its device buffers
 template <class Tparams>
 inline void run_round_trip_inverse(Tparams&                           params,
-                                   std::vector<gpubuf>&               obuffer,
                                    std::vector<void*>&                pibuffer,
                                    std::vector<void*>&                pobuffer,
                                    std::vector<hostbuf>&              gpu_output,
@@ -386,27 +384,17 @@ inline void run_round_trip_inverse(Tparams&                           params,
         }
     }
 
-    if(!params.ifields.empty() || !params.ofields.empty())
-    {
-        if(verbose > 0)
-        {
-            std::cout << "scattering data for multi-GPU inverse" << std::endl;
-        }
-        std::vector<hostbuf> cpu_input;
-        params.multi_gpu_prepare(cpu_input, obuffer, pibuffer, pobuffer);
-    }
-
     // Arm the check here rather than at the call site: validate() above is what
     // computes this transform's isize, and pibuffer is only final now.
     input_check = input_preservation_check<Tparams>(params, pibuffer);
 
     // execute GPU transform
-    execute_gpu_fft(params, pibuffer, pobuffer, obuffer, gpu_output, true);
+    execute_gpu_fft(params, pibuffer, pobuffer, gpu_output, true);
 
     input_check.snapshot_after();
 }
 
-// compare rocFFT inverse transform with forward transform input
+// compare the round-trip inverse transform's output with the forward transform's input
 template <class Tparams>
 inline void compare_round_trip_inverse(Tparams&                    params,
                                        const fft_params&           contiguous_params,
@@ -513,8 +501,8 @@ inline void compare_round_trip_inverse(Tparams&                    params,
         << params.str();
 }
 
-// run CPU + rocFFT transform with the given params and compare
-template <class Tfloat, class Tparams>
+// run the CPU reference and GPU transforms with the given params and compare
+template <class Tparams>
 inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
 {
     // Call hipGetLastError to reset any errors
@@ -666,9 +654,19 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     {
         pobuffer[i] = obuffer->at(i).data();
     }
-    // scatter data out to multi-GPUs if this is a multi-GPU test
-    params.multi_gpu_prepare(
-        reference_results.get_buffers<fft_io::fft_io_in>(), ibuffer, pibuffer, pobuffer);
+    // a side with a field uses one device buffer per brick instead of the buffer above
+    if(params.uses_fields())
+    {
+        std::vector<void*> ibrick_ptrs;
+        std::vector<void*> obrick_ptrs;
+        params.alloc_brick_buffers(ibrick_ptrs, obrick_ptrs);
+        if(!params.ifields.empty())
+            pibuffer = ibrick_ptrs;
+        if(!params.ofields.empty())
+            pobuffer = obrick_ptrs;
+        params.init_input_brick_buffers(reference_results.get_buffers<fft_io::fft_io_in>(),
+                                        pibuffer);
+    }
 
     std::shared_future<VectorNorms> cpu_output_norm;
     if(fftw_compare)
@@ -684,7 +682,7 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
 
     input_preservation_check input_check(params, pibuffer);
 
-    execute_gpu_fft(params, pibuffer, pobuffer, *obuffer, gpu_output);
+    execute_gpu_fft(params, pibuffer, pobuffer, gpu_output);
 
     // Grab the input image before the round-trip inverse below, which writes
     // its output into pibuffer and so destroys this transform's input.
@@ -758,14 +756,12 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     {
         params_inverse.inverse_from_forward(params);
         params_inverse.compute_osize();
+        if(params.uses_fields())
+            params_inverse.cross_swap_brick_buffers(params);
         roundtrip_output_buffers = allocate_host_buffer(params_inverse.obuffer_sizes());
 
-        run_round_trip_inverse<Tparams>(params_inverse,
-                                        *obuffer,
-                                        pobuffer,
-                                        pibuffer,
-                                        roundtrip_output_buffers,
-                                        inverse_input_check);
+        run_round_trip_inverse<Tparams>(
+            params_inverse, pobuffer, pibuffer, roundtrip_output_buffers, inverse_input_check);
     }
 
     if(fftw_compare)
