@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <roc/hostnumerics/generation.hpp>
 #include <span>
 #include <stdexcept>
@@ -89,6 +90,41 @@ struct GenerationRecipeAccess {
                                        pattern.parameters.upper);
     }
 
+    template <bool Checked>
+    static int64_t affineIndexRemainder(const AffineIndexRemainderGenerationParameters& parameters,
+                                        std::span<const size_t> indices) {
+        if (Checked && parameters.dimensionCoefficients.size() != indices.size())
+            throw std::runtime_error("Affine-index coefficient count must match the tensor rank.");
+        if (Checked && parameters.positiveDivisor <= 0)
+            throw std::runtime_error("Affine-index remainder divisor must be positive.");
+
+        int64_t value = parameters.offset;
+        if constexpr (!Checked) {
+            for (size_t dimension = 0; dimension < indices.size(); ++dimension)
+                value += parameters.dimensionCoefficients[dimension] *
+                         static_cast<int64_t>(indices[dimension]);
+        } else {
+            for (size_t dimension = 0; dimension < indices.size(); ++dimension) {
+                const int64_t coefficient = parameters.dimensionCoefficients[dimension];
+                if (indices[dimension] > static_cast<size_t>(std::numeric_limits<int64_t>::max()))
+                    throw std::runtime_error("Affine-index coordinate exceeds Int64.");
+                const int64_t index = static_cast<int64_t>(indices[dimension]);
+                if ((coefficient > 0 &&
+                     index > std::numeric_limits<int64_t>::max() / coefficient) ||
+                    (coefficient < 0 && index > 0 &&
+                     coefficient < std::numeric_limits<int64_t>::min() / index))
+                    throw std::runtime_error("Affine-index multiplication overflow.");
+                const int64_t term = coefficient * index;
+
+                if ((term > 0 && value > std::numeric_limits<int64_t>::max() - term) ||
+                    (term < 0 && value < std::numeric_limits<int64_t>::min() - term))
+                    throw std::runtime_error("Affine-index addition overflow.");
+                value += term;
+            }
+        }
+        return value % parameters.positiveDivisor;
+    }
+
     template <bool Checked = true, typename Pattern>
     static double baseGenerationValueKnown(const Pattern& pattern, uint64_t seed, uint64_t domain,
                                            std::span<const size_t> indices, const Shape& shape,
@@ -140,39 +176,7 @@ struct GenerationRecipeAccess {
                 throw std::runtime_error("Generation dimension exceeds tensor rank.");
             return static_cast<double>(indices[pattern.parameters.dimension]);
         } else if constexpr (std::is_same_v<Pattern, Component::AffineIndexRemainderPattern>) {
-            const auto& parameters = pattern.parameters;
-            if (Checked && parameters.dimensionCoefficients.size() != shape.rank())
-                throw std::runtime_error(
-                    "Affine-index coefficient count must match the tensor rank.");
-            if (Checked && parameters.positiveDivisor <= 0)
-                throw std::runtime_error("Affine-index remainder divisor must be positive.");
-
-            int64_t value = parameters.offset;
-            if constexpr (!Checked) {
-                for (size_t dimension = 0; dimension < shape.rank(); ++dimension)
-                    value += parameters.dimensionCoefficients[dimension] *
-                             static_cast<int64_t>(indices[dimension]);
-            } else {
-                for (size_t dimension = 0; dimension < shape.rank(); ++dimension) {
-                    const int64_t coefficient = parameters.dimensionCoefficients[dimension];
-                    if (indices[dimension] >
-                        static_cast<size_t>(std::numeric_limits<int64_t>::max()))
-                        throw std::runtime_error("Affine-index coordinate exceeds Int64.");
-                    const int64_t index = static_cast<int64_t>(indices[dimension]);
-                    if ((coefficient > 0 &&
-                         index > std::numeric_limits<int64_t>::max() / coefficient) ||
-                        (coefficient < 0 && index > 0 &&
-                         coefficient < std::numeric_limits<int64_t>::min() / index))
-                        throw std::runtime_error("Affine-index multiplication overflow.");
-                    const int64_t term = coefficient * index;
-
-                    if ((term > 0 && value > std::numeric_limits<int64_t>::max() - term) ||
-                        (term < 0 && value < std::numeric_limits<int64_t>::min() - term))
-                        throw std::runtime_error("Affine-index addition overflow.");
-                    value += term;
-                }
-            }
-            return static_cast<double>(value % parameters.positiveDivisor);
+            return static_cast<double>(affineIndexRemainder<Checked>(pattern.parameters, indices));
         } else if constexpr (std::is_same_v<Pattern, Component::IdentityPattern>) {
             if (Checked && shape.rank() < 2)
                 throw std::runtime_error("Identity generation requires rank at least two.");
@@ -236,17 +240,6 @@ struct GenerationRecipeAccess {
         }
     }
 
-    static double baseGenerationValue(const Component& component, uint64_t seed, uint64_t domain,
-                                      std::span<const size_t> indices, const Shape& shape,
-                                      size_t logicalIndex, ScalarType destinationType) {
-        return std::visit(
-            [&](const auto& pattern) -> double {
-                return baseGenerationValueKnown(pattern, seed, domain, indices, shape, logicalIndex,
-                                                destinationType);
-            },
-            component.pattern_);
-    }
-
     template <bool Checked = true, typename Pattern>
     static double generationValueKnown(const Component& component, const Pattern& pattern,
                                        uint64_t seed, uint64_t domain,
@@ -278,7 +271,8 @@ struct GenerationRecipeAccess {
             default:
                 throw std::runtime_error("Invalid generation transform.");
         }
-        value = value * component.affineValue_.scale + component.affineValue_.offset;
+        if (component.affineValue_)
+            value = value * component.affineValue_->scale + component.affineValue_->offset;
 
         if (component.alternatingSign_.has_value()) {
             size_t parity = 0;
@@ -305,15 +299,13 @@ struct GenerationRecipeAccess {
     }
 
     static const GenerationRecipe::BoundComponent& realComponent(const GenerationRecipe& recipe) {
-        return *std::visit(
-            [](const auto& policy) -> const GenerationRecipe::BoundComponent* {
+        return std::visit(
+            [](const auto& policy) -> const GenerationRecipe::BoundComponent& {
                 using Policy = std::remove_cvref_t<decltype(policy)>;
-                if constexpr (std::is_same_v<Policy, GenerationRecipe::RealOnlyPolicy>)
-                    return &policy.real;
-                else if constexpr (std::is_same_v<Policy, GenerationRecipe::ReplicatedPolicy>)
-                    return &policy.value;
+                if constexpr (std::is_same_v<Policy, GenerationRecipe::ReplicatedPolicy>)
+                    return policy.value;
                 else
-                    return &policy.real;
+                    return policy.real;
             },
             recipe.complexPolicy_);
     }
@@ -322,121 +314,49 @@ struct GenerationRecipeAccess {
         return component.randomDomain;
     }
 
-    static double generatedNumericalValue(const GenerationRecipe& recipe,
-                                          std::span<const size_t> indices, const Shape& shape,
-                                          size_t logicalIndex, ScalarType destinationType) {
-        const GenerationRecipe::BoundComponent& component = realComponent(recipe);
-        if (component.component.isRaw())
-            throw std::runtime_error("Raw generation recipe does not produce a numerical value.");
-        return generationValue(component.component, recipe.seed_, randomDomain(component), indices,
-                               shape, logicalIndex + recipe.indexOffset_, destinationType);
-    }
-
-    static uint64_t generatedRawValue(const GenerationRecipe& recipe,
-                                      std::span<const size_t> indices, const Shape& shape,
-                                      size_t logicalIndex, ScalarType destinationType) {
-        const GenerationRecipe::BoundComponent& component = realComponent(recipe);
-        if (!component.component.isRaw())
-            throw std::runtime_error("Numerical generation recipe does not produce raw bits.");
-        return rawGenerationValue(component.component, recipe.seed_, randomDomain(component),
-                                  indices, shape, logicalIndex + recipe.indexOffset_,
-                                  destinationType);
-    }
-
-    static void writeRawGeneration(Tensor destination, const GenerationRecipe& recipe,
-                                   const GenerationRecipe::BoundComponent& bound,
-                                   std::span<const size_t> indices, size_t logicalIndex) {
-        const uint16_t bits = scalarTypeInfo(destination.type()).storageBits;
-        if (bits > 64)
-            throw std::runtime_error("Raw generation supports scalar encodings up to 64 bits.");
-
-        const ptrdiff_t elementOffset =
-            detail::preparedElementOffset(destination.layout(), indices);
-        const uint64_t raw = rawGenerationValue(
-            bound.component, recipe.seed_, randomDomain(bound), indices, destination.shape(),
-            logicalIndex + recipe.indexOffset_, destination.type());
-        const uint64_t offsetBits = preparedBitOffset(destination.type(), elementOffset);
-        if (bits <= 32) {
-            preparedWritePackedBits(destination.rawEncodedBackingStorage(), offsetBits, bits,
-                                    static_cast<uint32_t>(raw));
-        } else {
-            std::memcpy(
-                destination.rawEncodedBackingStorage().data() + static_cast<size_t>(offsetBits / 8),
-                &raw, sizeof(raw));
-        }
-    }
-
     static void generateElement(Tensor destination, const GenerationRecipe& recipe,
                                 std::span<const size_t> indices, size_t logicalIndex,
                                 const ScalarConversionOptions* selectedOptions = nullptr) {
         validateRecipe(recipe, destination.shape(), destination.type());
         const auto options =
             selectedOptions ? *selectedOptions : operationStoreOptions(destination.type());
-        const bool complexOutput =
-            scalarTypeInfo(destination.type()).category == ScalarCategory::Complex;
-        const GenerationRecipe::BoundComponent* real = &realComponent(recipe);
-
-        if (!complexOutput) {
-            if (real->component.isRaw()) {
-                writeRawGeneration(destination, recipe, *real, indices, logicalIndex);
-                return;
-            }
-            destination.storeFrom(indices,
-                                  generatedNumericalValue(recipe, indices, destination.shape(),
-                                                          logicalIndex, destination.type()),
+        if (scalarTypeInfo(destination.type()).category == ScalarCategory::Complex) {
+            const auto generator = prepareComplexGenerator(recipe, destination.type());
+            destination.storeFrom(indices, generator(indices, destination.shape(), logicalIndex),
                                   options);
             return;
         }
 
-        logicalIndex += recipe.indexOffset_;
-        std::visit(
-            [&](const auto& policy) {
-                using Policy = std::remove_cvref_t<decltype(policy)>;
-                if constexpr (std::is_same_v<Policy, GenerationRecipe::RealOnlyPolicy>) {
-                    if (policy.real.component.isRaw())
-                        throw std::runtime_error("Raw generation does not support complex output.");
-                    const double value = generationValue(
-                        policy.real.component, recipe.seed_, randomDomain(policy.real), indices,
-                        destination.shape(), logicalIndex, destination.type());
-                    destination.storeFrom(indices, std::complex<double>(value, 0.0), options);
-                } else if constexpr (std::is_same_v<Policy, GenerationRecipe::ReplicatedPolicy>) {
-                    if (policy.value.component.isRaw())
-                        throw std::runtime_error("Raw generation does not support complex output.");
-                    const double value = generationValue(
-                        policy.value.component, recipe.seed_, randomDomain(policy.value), indices,
-                        destination.shape(), logicalIndex, destination.type());
-                    destination.storeFrom(indices, std::complex<double>(value, value), options);
-                } else {
-                    if (policy.real.component.isRaw() || policy.imaginary.component.isRaw())
-                        throw std::runtime_error("Raw generation does not support complex output.");
-                    const double realValue = generationValue(
-                        policy.real.component, recipe.seed_, randomDomain(policy.real), indices,
-                        destination.shape(), logicalIndex, destination.type());
-                    const double imaginaryValue = generationValue(
-                        policy.imaginary.component, recipe.seed_, randomDomain(policy.imaginary),
-                        indices, destination.shape(), logicalIndex, destination.type());
-                    destination.storeFrom(indices, std::complex<double>(realValue, imaginaryValue),
-                                          options);
-                }
-            },
-            recipe.complexPolicy_);
+        const auto& bound = realComponent(recipe);
+        const size_t sampleIndex = logicalIndex + recipe.indexOffset();
+        if (bound.component.isRaw()) {
+            const uint64_t bits =
+                rawGenerationValue(bound.component, recipe.seed(), bound.randomDomain, indices,
+                                   destination.shape(), sampleIndex, destination.type());
+            rawWriter(destination.type())(
+                destination.rawEncodedBackingStorage(),
+                detail::preparedElementOffset(destination.layout(), indices), bits);
+            return;
+        }
+        if (withIntegralIndexGenerator(
+                bound.component, recipe.indexOffset(), [&](bool, const auto& generator) {
+                    destination.storeFrom(
+                        indices, generator(indices, destination.shape(), logicalIndex), options);
+                }))
+            return;
+        destination.storeFrom(
+            indices,
+            generationValue(bound.component, recipe.seed(), bound.randomDomain, indices,
+                            destination.shape(), sampleIndex, destination.type()),
+            options);
     }
 
     using NumericalWriter = void (*)(std::span<std::byte>, ptrdiff_t, double);
-    using ComplexWriter = void (*)(std::span<std::byte>, ptrdiff_t, std::complex<double>);
     using RawWriter = void (*)(std::span<std::byte>, ptrdiff_t, uint64_t);
 
     static NumericalWriter numericalWriter(ScalarType type) {
         return visitScalarType(type, []<typename Tag>() -> NumericalWriter {
             return [](std::span<std::byte> storage, ptrdiff_t offset, double value) {
-                preparedEncodeScalarKnown<Tag>(storage, offset, value);
-            };
-        });
-    }
-
-    static ComplexWriter complexWriter(ScalarType type) {
-        return visitScalarType(type, []<typename Tag>() -> ComplexWriter {
-            return [](std::span<std::byte> storage, ptrdiff_t offset, std::complex<double> value) {
                 preparedEncodeScalarKnown<Tag>(storage, offset, value);
             };
         });
@@ -487,11 +407,41 @@ struct GenerationRecipeAccess {
         std::is_same_v<Pattern, Component::TypeNegativeInfinityPattern> ||
         std::is_same_v<Pattern, Component::TypeNegativeZeroPattern>;
 
+    static bool hasValueMapping(const Component& component) {
+        return component.unaryTransform_ != Component::UnaryTransform::None ||
+               component.affineValue_.has_value();
+    }
+
     template <typename Pattern>
     static bool isUnmodifiedComponent(const Component& component) {
-        return !usesCoordinates<Pattern>(component) &&
-               component.unaryTransform_ == Component::UnaryTransform::None &&
-               component.affineValue_.scale == 1.0 && component.affineValue_.offset == 0.0;
+        return !usesCoordinates<Pattern>(component) && !hasValueMapping(component);
+    }
+
+    // These indices can exceed the exact range of double before destination conversion.
+    template <typename Consumer>
+    static bool withIntegralIndexGenerator(const Component& component, size_t sampleOffset,
+                                           Consumer&& consume) {
+        if (hasValueMapping(component) || component.alternatingSign_ ||
+            component.zeroOutsideMainDiagonal_)
+            return false;
+        if (std::holds_alternative<Component::SerialIndexPattern>(component.pattern_)) {
+            consume(false, [sampleOffset](std::span<const size_t>, const Shape&, size_t index) {
+                return index + sampleOffset;
+            });
+        } else if (const auto* serial =
+                       std::get_if<Component::SerialDimensionPattern>(&component.pattern_)) {
+            consume(true, [axis = serial->parameters.dimension](std::span<const size_t> indices,
+                                                                const Shape&,
+                                                                size_t) { return indices[axis]; });
+        } else if (const auto* affine =
+                       std::get_if<Component::AffineIndexRemainderPattern>(&component.pattern_)) {
+            consume(true, [&](std::span<const size_t> indices, const Shape&, size_t) {
+                return affineIndexRemainder<false>(affine->parameters, indices);
+            });
+        } else {
+            return false;
+        }
+        return true;
     }
 
     template <typename Pattern>
@@ -541,7 +491,8 @@ struct GenerationRecipeAccess {
     }
 
     static PreparedNumericalGenerator prepareNumericalComponent(
-        const GenerationRecipe::BoundComponent& bound, uint64_t seed, ScalarType destinationType) {
+        const GenerationRecipe::BoundComponent& bound, const GenerationRecipe& recipe,
+        ScalarType destinationType) {
         if (bound.component.isRaw())
             throw std::runtime_error("Raw generation does not support complex output.");
         return std::visit(
@@ -550,7 +501,7 @@ struct GenerationRecipeAccess {
                 return PreparedNumericalGenerator{
                     .component = &bound.component,
                     .pattern = &pattern,
-                    .seed = seed,
+                    .seed = recipe.seed(),
                     .domain = randomDomain(bound),
                     .destinationType = destinationType,
                     .value = isUnmodifiedComponent<Pattern>(bound.component)
@@ -560,13 +511,15 @@ struct GenerationRecipeAccess {
                     .usesCoordinates = usesCoordinates<Pattern>(bound.component),
                     .isConstant =
                         isConstantPattern<Pattern> && !usesCoordinates<Pattern>(bound.component),
+                    .indexOffset = recipe.indexOffset(),
                 };
             },
             bound.component.pattern_);
     }
 
     static PreparedRawGenerator prepareRawComponent(const GenerationRecipe::BoundComponent& bound,
-                                                    uint64_t seed, ScalarType destinationType) {
+                                                    const GenerationRecipe& recipe,
+                                                    ScalarType destinationType) {
         if (!bound.component.isRaw())
             throw std::runtime_error("Numerical generation recipe does not produce raw bits.");
         return std::visit(
@@ -574,29 +527,16 @@ struct GenerationRecipeAccess {
                 using Pattern = std::remove_cvref_t<decltype(pattern)>;
                 return PreparedRawGenerator{
                     .pattern = &pattern,
-                    .seed = seed,
+                    .seed = recipe.seed(),
                     .domain = randomDomain(bound),
                     .destinationType = destinationType,
                     .value = preparedRawValue<Pattern>,
                     .values = prepareValues(pattern, destinationType),
                     .usesCoordinates = usesCoordinates<Pattern>(bound.component),
+                    .indexOffset = recipe.indexOffset(),
                 };
             },
             bound.component.pattern_);
-    }
-
-    static void incrementCoordinates(std::vector<size_t>& indices, const Shape& shape,
-                                     std::span<const size_t> order) {
-        const auto incrementDimension = [&](size_t dimension) {
-            if (++indices[dimension] < shape.dimensions()[dimension]) return true;
-            indices[dimension] = 0;
-            return false;
-        };
-
-        for (size_t position = shape.rank(); position > 0; --position) {
-            const size_t axis = order[position - 1];
-            if (incrementDimension(axis)) return;
-        }
     }
 
     template <typename WriteFirst>
@@ -692,25 +632,6 @@ struct GenerationRecipeAccess {
         });
     }
 
-    template <typename Tag>
-    static auto encodeGeneratedInteger(auto value) {
-        constexpr ScalarCategory category = scalarTypeInfo(Tag::type).category;
-        static_assert(category == ScalarCategory::Boolean ||
-                      category == ScalarCategory::SignedInteger ||
-                      category == ScalarCategory::UnsignedInteger);
-        if constexpr (category == ScalarCategory::Boolean) {
-            return static_cast<uint8_t>(value != 0);
-        } else if constexpr (Tag::type == ScalarType::Int4) {
-            return static_cast<uint32_t>(value) & 0xfU;
-        } else if constexpr (category == ScalarCategory::SignedInteger) {
-            using Storage = typename Tag::Storage;
-            using Unsigned = std::make_unsigned_t<Storage>;
-            return std::bit_cast<Storage>(static_cast<Unsigned>(value));
-        } else {
-            return static_cast<typename Tag::Storage>(value);
-        }
-    }
-
     template <typename Tag, typename Pattern>
     static auto generatedEncodedValue(const Pattern& pattern, const GenerationRecipe& recipe,
                                       const GenerationRecipe::BoundComponent& bound,
@@ -723,12 +644,12 @@ struct GenerationRecipeAccess {
                                             category == ScalarCategory::UnsignedInteger;
         if constexpr (integerDestination &&
                       std::is_same_v<Pattern, Component::UniformIntegerPattern>) {
-            return encodeGeneratedInteger<Tag>(
+            return encodeCheckedScalarCode<Tag>(
                 indexedUniformInteger<false>(recipe.seed_, randomDomain(bound), logicalIndex,
-                                             pattern.parameters.lower, pattern.parameters.upper));
-        } else if constexpr (integerDestination &&
-                             std::is_same_v<Pattern, Component::SerialIndexPattern>) {
-            return encodeGeneratedInteger<Tag>(logicalIndex);
+                                             pattern.parameters.lower, pattern.parameters.upper),
+                operationStoreOptions(Tag::type));
+        } else if constexpr (std::is_same_v<Pattern, Component::SerialIndexPattern>) {
+            return encodeCheckedScalarCode<Tag>(logicalIndex, operationStoreOptions(Tag::type));
         } else {
             return encodeCheckedScalarCode<Tag>(
                 baseGenerationValueKnown<false>(pattern, recipe.seed_, randomDomain(bound), {},
@@ -856,9 +777,8 @@ struct GenerationRecipeAccess {
                                                           std::span<const size_t> order) {
         const auto& parameters = *component.alternatingSign_;
         std::vector<size_t> strides(shape.rank(), 1);
-        const auto axes = detail::validatedIndexOrder(shape.rank(), order);
         size_t stride = 1;
-        for (auto axis = axes.rbegin(); axis != axes.rend(); ++axis) {
+        for (auto axis = order.rbegin(); axis != order.rend(); ++axis) {
             strides[*axis] = stride;
             stride *= shape.dimensions()[*axis];
         }
@@ -954,8 +874,8 @@ struct GenerationRecipeAccess {
     template <typename Tag, typename Pattern>
     static bool generateContiguousNumericalType(Tensor destination, const GenerationRecipe& recipe,
                                                 const GenerationRecipe::BoundComponent& bound,
-                                                const Pattern& pattern) {
-        const auto indexOrder = detail::axesOf(recipe.indexOrder(destination.shape().rank()));
+                                                const Pattern& pattern,
+                                                std::span<const size_t> indexOrder) {
         if (!detail::isContiguous(destination.layout(), indexOrder)) return false;
 
         constexpr auto& info = scalarTypeInfo(Tag::type);
@@ -968,17 +888,15 @@ struct GenerationRecipeAccess {
             std::is_same_v<Pattern, Component::ChoicePattern> ||
             std::is_same_v<Pattern, Component::UniformIntegerPattern> ||
             std::is_same_v<Pattern, Component::AbsoluteUniformIntegerPattern>;
-        const bool onlyAlternatingSign =
-            bound.component.alternatingSign_.has_value() &&
-            !bound.component.zeroOutsideMainDiagonal_ &&
-            bound.component.unaryTransform_ == Component::UnaryTransform::None &&
-            bound.component.affineValue_.scale == 1.0 && bound.component.affineValue_.offset == 0.0;
+        const bool onlyAlternatingSign = bound.component.alternatingSign_.has_value() &&
+                                         !bound.component.zeroOutsideMainDiagonal_ &&
+                                         !hasValueMapping(bound.component);
         if (!isUnmodifiedComponent<Pattern>(bound.component) &&
             !(signedNumerical && discretePattern && onlyAlternatingSign))
             return false;
 
         if constexpr (signedNumerical && discretePattern) {
-            if (lowPrecisionFloatingPoint || onlyAlternatingSign) {
+            if (lowPrecisionFloatingPoint || Tag::type == ScalarType::Int4 || onlyAlternatingSign) {
                 const auto encodedValues = prepareEncodedDiscreteValues<Tag>(pattern, false);
                 if (encodedValues.size != 0) {
                     const uint64_t seed = recipe.seed_;
@@ -1041,20 +959,21 @@ struct GenerationRecipeAccess {
     template <typename Pattern>
     static bool generateCommonNumericalType(Tensor destination, const GenerationRecipe& recipe,
                                             const GenerationRecipe::BoundComponent& bound,
-                                            const Pattern& pattern) {
+                                            const Pattern& pattern,
+                                            std::span<const size_t> indexOrder) {
         return visitScalarType(destination.type(), [&]<typename Tag>() {
             if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex)
                 return false;
             else
-                return generateContiguousNumericalType<Tag>(destination, recipe, bound, pattern);
+                return generateContiguousNumericalType<Tag>(destination, recipe, bound, pattern,
+                                                            indexOrder);
         });
     }
 
     template <typename Pattern>
     static bool generateCommonRawType(Tensor destination, const GenerationRecipe& recipe,
                                       const GenerationRecipe::BoundComponent& bound,
-                                      const Pattern& pattern) {
-        const auto indexOrder = detail::axesOf(recipe.indexOrder(destination.shape().rank()));
+                                      const Pattern& pattern, std::span<const size_t> indexOrder) {
         if (usesCoordinates<Pattern>(bound.component) ||
             !detail::isContiguous(destination.layout(), indexOrder))
             return false;
@@ -1090,8 +1009,8 @@ struct GenerationRecipeAccess {
     }
 
     static void generateNonComplex(Tensor destination, const GenerationRecipe& recipe,
-                                   const GenerationRecipe::BoundComponent& bound) {
-        const auto indexOrder = detail::axesOf(recipe.indexOrder(destination.shape().rank()));
+                                   const GenerationRecipe::BoundComponent& bound,
+                                   std::span<const size_t> indexOrder) {
         const auto storage = destination.rawEncodedBackingStorage();
         std::visit(
             [&](const auto& pattern) {
@@ -1107,7 +1026,8 @@ struct GenerationRecipeAccess {
                                 }))
                             return;
                     }
-                    if (generateCommonRawType(destination, recipe, bound, pattern)) return;
+                    if (generateCommonRawType(destination, recipe, bound, pattern, indexOrder))
+                        return;
                     forEachGenerationElement(
                         destination, indexOrder, usesCoordinates<Pattern>(bound.component),
                         [&](std::span<const size_t> indices, size_t logicalIndex,
@@ -1133,7 +1053,16 @@ struct GenerationRecipeAccess {
                                 }))
                             return;
                     }
-                    if (generateCommonNumericalType(destination, recipe, bound, pattern)) return;
+                    if (generateCommonNumericalType(destination, recipe, bound, pattern,
+                                                    indexOrder))
+                        return;
+                    if constexpr (std::is_same_v<Pattern, Component::SerialIndexPattern> ||
+                                  std::is_same_v<Pattern, Component::SerialDimensionPattern> ||
+                                  std::is_same_v<Pattern, Component::AffineIndexRemainderPattern>) {
+                        if (generateIntegralIndices(destination, indexOrder, bound.component, 0,
+                                                    operationStoreOptions(destination.type())))
+                            return;
+                    }
                     forEachGenerationElement(
                         destination, indexOrder, usesCoordinates<Pattern>(bound.component),
                         [&](std::span<const size_t> indices, size_t logicalIndex,
@@ -1149,134 +1078,74 @@ struct GenerationRecipeAccess {
             bound.component.pattern_);
     }
 
-    enum class ComplexGenerationKind { RealOnly, Replicated, Cartesian };
+    struct PreparedComplexGenerator {
+        PreparedNumericalGenerator real;
+        std::optional<PreparedNumericalGenerator> imaginary;
+        bool replicated;
 
-    template <typename Storage>
-    static bool generateContiguousComplexValues(Tensor destination, const GenerationRecipe& recipe,
-                                                const PreparedNumericalGenerator& real,
-                                                const PreparedNumericalGenerator* imaginary,
-                                                ComplexGenerationKind kind) {
-        const auto indexOrder = detail::axesOf(recipe.indexOrder(destination.shape().rank()));
-        if (!detail::isContiguous(destination.layout(), indexOrder)) return false;
-        const auto storage = destination.rawEncodedBackingStorage();
-        const size_t byteOffset =
-            static_cast<size_t>(destination.layout().offset()) * sizeof(Storage);
-        if (reinterpret_cast<uintptr_t>(storage.data() + byteOffset) % alignof(Storage) != 0)
-            return false;
-        auto* output = reinterpret_cast<Storage*>(storage.data() + byteOffset);
-        const bool usesCoordinates =
-            real.usesCoordinates || (imaginary != nullptr && imaginary->usesCoordinates);
-        forEachGenerationElement(
-            destination, indexOrder, usesCoordinates,
-            [&](std::span<const size_t> indices, size_t logicalIndex, ptrdiff_t) {
-                const double realValue = real(indices, destination.shape(), logicalIndex);
-                const double imaginaryValue =
-                    kind == ComplexGenerationKind::RealOnly ? 0.0
-                    : kind == ComplexGenerationKind::Replicated
-                        ? realValue
-                        : (*imaginary)(indices, destination.shape(), logicalIndex);
-                output[logicalIndex] = Storage(realValue, imaginaryValue);
-            });
-        return true;
-    }
-
-    static bool generateCommonComplexType(Tensor destination, const GenerationRecipe& recipe,
-                                          const PreparedNumericalGenerator& real,
-                                          const PreparedNumericalGenerator* imaginary,
-                                          ComplexGenerationKind kind) {
-        switch (destination.type()) {
-            case ScalarType::ComplexFloat32:
-                return generateContiguousComplexValues<std::complex<float>>(destination, recipe,
-                                                                            real, imaginary, kind);
-            case ScalarType::ComplexFloat64:
-                return generateContiguousComplexValues<std::complex<double>>(destination, recipe,
-                                                                             real, imaginary, kind);
-            default:
-                return false;
+        std::complex<double> operator()(std::span<const size_t> indices, const Shape& shape,
+                                        size_t logicalIndex) const {
+            const double value = real(indices, shape, logicalIndex);
+            if (imaginary) return {value, (*imaginary)(indices, shape, logicalIndex)};
+            return {value, replicated ? value : 0.0};
         }
+    };
+
+    static PreparedComplexGenerator prepareComplexGenerator(const GenerationRecipe& recipe,
+                                                            ScalarType type) {
+        PreparedComplexGenerator result{
+            .real = prepareNumericalComponent(realComponent(recipe), recipe, type),
+            .imaginary = {},
+            .replicated =
+                std::holds_alternative<GenerationRecipe::ReplicatedPolicy>(recipe.complexPolicy_),
+        };
+        if (const auto* cartesian =
+                std::get_if<GenerationRecipe::CartesianPolicy>(&recipe.complexPolicy_))
+            result.imaginary = prepareNumericalComponent(cartesian->imaginary, recipe, type);
+        return result;
     }
 
-    static void generateComplex(Tensor destination, const GenerationRecipe& recipe) {
-        const auto indexOrder = detail::axesOf(recipe.indexOrder(destination.shape().rank()));
+    template <typename Generator>
+    static void generateConvertedValues(Tensor destination, std::span<const size_t> order,
+                                        const ScalarConversionOptions& options,
+                                        bool usesCoordinates, bool isConstant,
+                                        const Generator& generator) {
         const auto storage = destination.rawEncodedBackingStorage();
-        const ComplexWriter write = complexWriter(destination.type());
-        std::visit(
-            [&](const auto& policy) {
-                using Policy = std::remove_cvref_t<decltype(policy)>;
-                if constexpr (std::is_same_v<Policy, GenerationRecipe::RealOnlyPolicy>) {
-                    PreparedNumericalGenerator real =
-                        prepareNumericalComponent(policy.real, recipe.seed_, destination.type());
-                    real.indexOffset = recipe.indexOffset();
-                    if (real.isConstant &&
-                        fillContiguous(
-                            destination, indexOrder,
-                            [&](std::span<std::byte> destinationStorage, ptrdiff_t offset) {
-                                write(destinationStorage, offset,
-                                      {real({}, destination.shape(), 0), 0.0});
-                            }))
-                        return;
-                    if (generateCommonComplexType(destination, recipe, real, nullptr,
-                                                  ComplexGenerationKind::RealOnly))
-                        return;
-                    forEachGenerationElement(destination, indexOrder, real.usesCoordinates,
-                                             [&](std::span<const size_t> indices,
-                                                 size_t logicalIndex, ptrdiff_t offset) {
-                                                 const double value = real(
-                                                     indices, destination.shape(), logicalIndex);
-                                                 write(storage, offset, {value, 0.0});
-                                             });
-                } else if constexpr (std::is_same_v<Policy, GenerationRecipe::ReplicatedPolicy>) {
-                    PreparedNumericalGenerator value =
-                        prepareNumericalComponent(policy.value, recipe.seed_, destination.type());
-                    value.indexOffset = recipe.indexOffset();
-                    if (value.isConstant &&
-                        fillContiguous(
-                            destination, indexOrder,
-                            [&](std::span<std::byte> destinationStorage, ptrdiff_t offset) {
-                                const double component = value({}, destination.shape(), 0);
-                                write(destinationStorage, offset, {component, component});
-                            }))
-                        return;
-                    if (generateCommonComplexType(destination, recipe, value, nullptr,
-                                                  ComplexGenerationKind::Replicated))
-                        return;
-                    forEachGenerationElement(destination, indexOrder, value.usesCoordinates,
-                                             [&](std::span<const size_t> indices,
-                                                 size_t logicalIndex, ptrdiff_t offset) {
-                                                 const double component = value(
-                                                     indices, destination.shape(), logicalIndex);
-                                                 write(storage, offset, {component, component});
-                                             });
-                } else {
-                    PreparedNumericalGenerator real =
-                        prepareNumericalComponent(policy.real, recipe.seed_, destination.type());
-                    real.indexOffset = recipe.indexOffset();
-                    PreparedNumericalGenerator imaginary = prepareNumericalComponent(
-                        policy.imaginary, recipe.seed_, destination.type());
-                    imaginary.indexOffset = recipe.indexOffset();
-                    if (real.isConstant && imaginary.isConstant &&
-                        fillContiguous(
-                            destination, indexOrder,
-                            [&](std::span<std::byte> destinationStorage, ptrdiff_t offset) {
-                                write(destinationStorage, offset,
-                                      {real({}, destination.shape(), 0),
-                                       imaginary({}, destination.shape(), 0)});
-                            }))
-                        return;
-                    if (generateCommonComplexType(destination, recipe, real, &imaginary,
-                                                  ComplexGenerationKind::Cartesian))
-                        return;
-                    forEachGenerationElement(
-                        destination, indexOrder, real.usesCoordinates || imaginary.usesCoordinates,
-                        [&](std::span<const size_t> indices, size_t logicalIndex,
-                            ptrdiff_t offset) {
-                            write(storage, offset,
-                                  {real(indices, destination.shape(), logicalIndex),
-                                   imaginary(indices, destination.shape(), logicalIndex)});
-                        });
-                }
-            },
-            recipe.complexPolicy_);
+        const Shape& shape = destination.shape();
+        using Value = decltype(generator({}, shape, 0));
+        visitScalarType(destination.type(), [&]<typename Tag>() {
+            if constexpr (isComplexScalar<Value> ==
+                          (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex)) {
+                if (isConstant && fillContiguous(destination, order,
+                                                 [&](std::span<std::byte> bytes, ptrdiff_t offset) {
+                                                     preparedEncodeScalarKnown<Tag>(
+                                                         bytes, offset, generator({}, shape, 0),
+                                                         options);
+                                                 }))
+                    return;
+                if (!usesCoordinates && detail::isContiguous(destination.layout(), order) &&
+                    generateContiguousEncodedValues<Tag>(destination, order, [&](size_t index) {
+                        return encodeCheckedScalarCode<Tag>(generator({}, shape, index), options);
+                    }))
+                    return;
+                forEachGenerationElement(
+                    destination, order, usesCoordinates,
+                    [&](std::span<const size_t> indices, size_t index, ptrdiff_t offset) {
+                        preparedEncodeScalarKnown<Tag>(storage, offset,
+                                                       generator(indices, shape, index), options);
+                    });
+            }
+        });
+    }
+
+    static bool generateIntegralIndices(Tensor destination, std::span<const size_t> order,
+                                        const Component& component, size_t sampleOffset,
+                                        const ScalarConversionOptions& options) {
+        return withIntegralIndexGenerator(
+            component, sampleOffset, [&](bool usesCoordinates, const auto& generator) {
+                generateConvertedValues(destination, order, options, usesCoordinates, false,
+                                        generator);
+            });
     }
 
     static void validateComponent(const Component& component, const Shape& shape, ScalarType type) {
@@ -1307,10 +1176,10 @@ struct GenerationRecipeAccess {
             component.pattern_);
     }
 
-    static void validateRecipe(const GenerationRecipe& recipe, const Shape& shape,
-                               ScalarType type) {
-        (void)validatedIndexOrder(shape.rank(), recipe.indexOrder(shape.rank()).entries());
-        if (shape.elementCount() == 0) return;
+    static Permutation validateRecipe(const GenerationRecipe& recipe, const Shape& shape,
+                                      ScalarType type) {
+        auto order = recipe.indexOrder(shape.rank());
+        if (shape.elementCount() == 0) return order;
         if (recipe.indexOffset_ > std::numeric_limits<size_t>::max() - (shape.elementCount() - 1))
             throw std::runtime_error("Generation sample index offset overflows size_t.");
         std::visit(
@@ -1325,19 +1194,37 @@ struct GenerationRecipeAccess {
                 }
             },
             recipe.complexPolicy_);
+        return order;
     }
 
     static void generateTensor(Tensor destination, const GenerationRecipe& recipe,
-                               const ScalarConversionOptions& options) {
-        validateRecipe(recipe, destination.shape(), destination.type());
+                               const ScalarConversionOptions* selectedOptions = nullptr) {
+        const auto indexOrder = validateRecipe(recipe, destination.shape(), destination.type());
         if (destination.elementCount() == 0) return;
-        const auto order = detail::axesOf(recipe.indexOrder(destination.shape().rank()));
+        const auto order = indexOrder.entries();
+        const auto& bound = realComponent(recipe);
+        const auto options =
+            selectedOptions ? *selectedOptions : operationStoreOptions(destination.type());
         if (scalarTypeInfo(destination.type()).category == ScalarCategory::Complex) {
-            generateComplex(destination, recipe);
-        } else if (realComponent(recipe).component.isRaw()) {
-            auto generator =
-                prepareRawComponent(realComponent(recipe), recipe.seed(), destination.type());
-            generator.indexOffset = recipe.indexOffset();
+            const auto generator = prepareComplexGenerator(recipe, destination.type());
+            generateConvertedValues(
+                destination, order, options,
+                generator.real.usesCoordinates ||
+                    (generator.imaginary && generator.imaginary->usesCoordinates),
+                generator.real.isConstant &&
+                    (!generator.imaginary || generator.imaginary->isConstant),
+                generator);
+            return;
+        }
+        if (!selectedOptions && recipe.indexOffset() == 0) {
+            generateNonComplex(destination, recipe, bound, order);
+            return;
+        }
+        if (generateIntegralIndices(destination, order, bound.component, recipe.indexOffset(),
+                                    options))
+            return;
+        if (bound.component.isRaw()) {
+            const auto generator = prepareRawComponent(bound, recipe, destination.type());
             const auto writer = rawWriter(destination.type());
             forEachGenerationElement(
                 destination, order, generator.usesCoordinates,
@@ -1346,42 +1233,10 @@ struct GenerationRecipeAccess {
                            generator(indices, destination.shape(), index));
                 });
         } else {
-            auto generator =
-                prepareNumericalComponent(realComponent(recipe), recipe.seed(), destination.type());
-            generator.indexOffset = recipe.indexOffset();
-            visitScalarType(destination.type(), [&]<typename Tag>() {
-                if constexpr (Tag::storageBits < 8) {
-                    if (generateContiguousPacked(
-                            destination, order, generator.usesCoordinates, [&](size_t index) {
-                                return encodeCheckedScalarCode<Tag>(
-                                    generator({}, destination.shape(), index), options);
-                            }))
-                        return;
-                }
-                const auto storage = destination.rawEncodedBackingStorage();
-                forEachGenerationElement(
-                    destination, order, generator.usesCoordinates,
-                    [&](std::span<const size_t> indices, size_t index, ptrdiff_t offset) {
-                        preparedEncodeScalarKnown<Tag>(
-                            storage, offset, generator(indices, destination.shape(), index),
-                            options);
-                    });
-            });
+            const auto generator = prepareNumericalComponent(bound, recipe, destination.type());
+            generateConvertedValues(destination, order, options, generator.usesCoordinates,
+                                    generator.isConstant, generator);
         }
-    }
-
-    static void generateTensor(Tensor destination, const GenerationRecipe& recipe) {
-        if (recipe.indexOffset() != 0) {
-            generateTensor(destination, recipe, operationStoreOptions(destination.type()));
-            return;
-        }
-        validateRecipe(recipe, destination.shape(), destination.type());
-        if (destination.elementCount() == 0) return;
-        if (scalarTypeInfo(destination.type()).category != ScalarCategory::Complex) {
-            generateNonComplex(destination, recipe, realComponent(recipe));
-            return;
-        }
-        generateComplex(std::move(destination), recipe);
     }
 };
 
@@ -1393,32 +1248,15 @@ PreparedNumericalGenerator prepareNumericalGenerator(const GenerationRecipe& rec
                                                      ScalarType destinationType,
                                                      const Shape& shape) {
     GenerationRecipeAccess::validateRecipe(recipe, shape, destinationType);
-    auto result = GenerationRecipeAccess::prepareNumericalComponent(
-        GenerationRecipeAccess::realComponent(recipe), recipe.seed(), destinationType);
-    result.indexOffset = recipe.indexOffset();
-    return result;
+    return GenerationRecipeAccess::prepareNumericalComponent(
+        GenerationRecipeAccess::realComponent(recipe), recipe, destinationType);
 }
 
 PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarType destinationType,
                                          const Shape& shape) {
     GenerationRecipeAccess::validateRecipe(recipe, shape, destinationType);
-    auto result = GenerationRecipeAccess::prepareRawComponent(
-        GenerationRecipeAccess::realComponent(recipe), recipe.seed(), destinationType);
-    result.indexOffset = recipe.indexOffset();
-    return result;
-}
-
-double generatedNumericalValue(const GenerationRecipe& recipe, std::span<const size_t> indices,
-                               const Shape& shape, size_t logicalIndex,
-                               ScalarType destinationType) {
-    return GenerationRecipeAccess::generatedNumericalValue(recipe, indices, shape, logicalIndex,
-                                                           destinationType);
-}
-
-uint64_t generatedRawValue(const GenerationRecipe& recipe, std::span<const size_t> indices,
-                           const Shape& shape, size_t logicalIndex, ScalarType destinationType) {
-    return GenerationRecipeAccess::generatedRawValue(recipe, indices, shape, logicalIndex,
-                                                     destinationType);
+    return GenerationRecipeAccess::prepareRawComponent(
+        GenerationRecipeAccess::realComponent(recipe), recipe, destinationType);
 }
 
 void generateElement(Tensor destination, const GenerationRecipe& recipe,
@@ -1431,7 +1269,7 @@ void generateTensor(Tensor destination, const GenerationRecipe& recipe) {
 }
 void generateTensor(Tensor destination, const GenerationRecipe& recipe,
                     const ScalarConversionOptions& options) {
-    GenerationRecipeAccess::generateTensor(std::move(destination), recipe, options);
+    GenerationRecipeAccess::generateTensor(std::move(destination), recipe, &options);
 }
 void generateElement(Tensor destination, const GenerationRecipe& recipe,
                      std::span<const size_t> indices, size_t logicalIndex,

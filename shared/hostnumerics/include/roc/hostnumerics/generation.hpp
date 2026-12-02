@@ -86,7 +86,7 @@ struct RawConstantGenerationParameters {
 };
 
 struct GenerationAffineValueParameters {
-    // The generated numerical value becomes value * scale + offset.
+    // When requested, the generated numerical value becomes value * scale + offset.
     double scale = 1.0;
     double offset = 0.0;
 };
@@ -233,7 +233,7 @@ class GenerationRecipe {
 
         Pattern pattern_;
         UnaryTransform unaryTransform_ = UnaryTransform::None;
-        GenerationAffineValueParameters affineValue_;
+        std::optional<GenerationAffineValueParameters> affineValue_;
         std::optional<AlternatingSignGenerationParameters> alternatingSign_;
         bool zeroOutsideMainDiagonal_ = false;
 
@@ -264,8 +264,9 @@ class GenerationRecipe {
     [[nodiscard]] static Component absoluteSine();
     [[nodiscard]] static Component absoluteCosine();
 
-    // serialIndex returns the logical index. serialDimension returns one
-    // coordinate. identity compares dimensions zero and one.
+    // serialIndex returns the sampling index. serialDimension returns one coordinate.
+    // These indices and the signed affine remainder retain their full width when
+    // stored in an integer type without modifiers. identity compares dimensions zero and one.
     [[nodiscard]] static Component serialIndex();
     [[nodiscard]] static Component serialDimension(DimensionGenerationParameters parameters);
     [[nodiscard]] static Component affineIndexRemainder(

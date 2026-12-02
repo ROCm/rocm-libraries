@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "test_support.hpp"
 
@@ -407,6 +409,178 @@ TEST(GenerationRecipe, PointwiseRawUInt64PreservesAllBitsAndAdjacentStorage) {
     EXPECT_EQ(storage.loadAs<uint64_t>({2}, truncateAndWrap), bits);
 }
 
+TEST(GenerationRecipe, PreservesSignedZeroAcrossComponentsAndViews) {
+    using namespace roc::hostnumerics;
+    const auto negative = GenerationRecipe::typeNegativeZero();
+    const auto constant = GenerationRecipe::constant({.value = -0.0});
+    const Permutation order{1, 0};
+    struct Example {
+        GenerationRecipe recipe;
+        std::complex<double> expected;
+    };
+    for (const auto& [recipe, expected] : {
+             Example{GenerationRecipe::realOnly(negative, 0, order), {-0.0, 0.0}},
+             Example{GenerationRecipe::replicated(constant, 0, order), {-0.0, -0.0}},
+             Example{
+                 GenerationRecipe::cartesian(negative.withAbsoluteTransform(), constant, 0, order),
+                 {0.0, -0.0}},
+             Example{GenerationRecipe::cartesian(negative.withAffineValueMapping({}),
+                                                 constant.withAffineValueMapping({.offset = -0.0}),
+                                                 0, order),
+                     {0.0, -0.0}},
+         }) {
+        for (const auto type :
+             {ScalarType::Float4E2M1, ScalarType::Float6E2M3, ScalarType::Float8E4M3Fnuz,
+              ScalarType::Float16, ScalarType::Float32, ScalarType::ComplexFloat32,
+              ScalarType::ComplexFloat64}) {
+            for (const auto& layout : {Layout::contiguousFirstDimensionFastest(Shape{2, 2}),
+                                       Layout(Shape{2, 2}, {-3, 1}, 3)}) {
+                Tensor reference(type, layout);
+                std::ranges::fill(reference.rawEncodedBackingStorage(), std::byte{0x5a});
+                auto bulk = reference.deepCopy();
+                auto pointwise = reference.deepCopy();
+                auto bulkWithOptions = reference.deepCopy();
+                auto pointwiseWithOptions = reference.deepCopy();
+                generate(bulk, recipe);
+                generate(bulkWithOptions, recipe, truncateAndWrap);
+                for (size_t i = 0; i < 4; ++i) {
+                    generateAt(pointwise, i, recipe);
+                    generateAt(pointwiseWithOptions, i, recipe, truncateAndWrap);
+                    if (scalarTypeInfo(type).category == ScalarCategory::Complex)
+                        reference.storeFrom({i % 2, i / 2}, expected, truncateAndWrap);
+                    else
+                        reference.storeFrom({i % 2, i / 2}, expected.real(), truncateAndWrap);
+                }
+                EXPECT_TRUE(hasEqualStorage(reference, bulk));
+                EXPECT_TRUE(hasEqualStorage(reference, pointwise));
+                EXPECT_TRUE(hasEqualStorage(reference, bulkWithOptions));
+                EXPECT_TRUE(hasEqualStorage(reference, pointwiseWithOptions));
+            }
+        }
+    }
+}
+
+TEST(GenerationRecipe, SerialIndexPreservesWideSamplingOffsetsAndPadding) {
+    using namespace roc::hostnumerics;
+    if constexpr (std::numeric_limits<size_t>::digits <= 53) GTEST_SKIP();
+    const auto serial =
+        GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0, Permutation{1, 0});
+    const size_t maximum = std::numeric_limits<size_t>::max();
+    for (const size_t first : {static_cast<size_t>((uint64_t{1} << 53) + 1), maximum - 3}) {
+        const auto recipe = serial.withIndexOffset(first);
+        for (const auto& layout : {Layout::contiguousFirstDimensionFastest(Shape{2, 2}),
+                                   Layout(Shape{2, 2}, {-1, 3}, 2)}) {
+            Tensor reference(ScalarType::UInt64, layout);
+            std::ranges::fill(reference.rawEncodedBackingStorage(), std::byte{0xa5});
+            auto bulk = reference.deepCopy();
+            auto bulkWithOptions = reference.deepCopy();
+            auto pointwise = reference.deepCopy();
+            auto pointwiseWithOptions = reference.deepCopy();
+            generate(bulk, recipe);
+            generate(bulkWithOptions, recipe, truncateAndWrap);
+            for (size_t i = 0; i < 4; ++i) {
+                reference.storeFrom({i % 2, i / 2}, static_cast<uint64_t>(first + i),
+                                    truncateAndWrap);
+                generateAt(pointwise, i, recipe);
+                generateAt(pointwiseWithOptions, i, recipe, truncateAndWrap);
+            }
+            EXPECT_TRUE(hasEqualStorage(reference, bulk));
+            EXPECT_TRUE(hasEqualStorage(reference, bulkWithOptions));
+            EXPECT_TRUE(hasEqualStorage(reference, pointwise));
+            EXPECT_TRUE(hasEqualStorage(reference, pointwiseWithOptions));
+            EXPECT_THROW(generate(bulk, serial.withIndexOffset(maximum - 2)), std::runtime_error);
+            EXPECT_THROW(generateAt(pointwise, 0, serial.withIndexOffset(maximum - 2)),
+                         std::runtime_error);
+            EXPECT_TRUE(hasEqualStorage(reference, bulk));
+            EXPECT_TRUE(hasEqualStorage(reference, pointwise));
+        }
+    }
+}
+
+TEST(GenerationRecipe, PackedIntegerGenerationHonorsTheConversionPolicy) {
+    using namespace roc::hostnumerics;
+    const auto serial =
+        GenerationRecipe::realOnly(GenerationRecipe::serialIndex(), 0, LastDimensionFastest{});
+    const auto ordinary = generate(ScalarType::Int4, Shape{10}, serial);
+    EXPECT_EQ(ordinary.rawEncodedBackingStorage()[4], std::byte{0x77});
+    const auto uniform = generate(
+        ScalarType::Int4, Shape{2},
+        GenerationRecipe::realOnly(GenerationRecipe::uniformInteger({.lower = 10, .upper = 10}), 0,
+                                   LastDimensionFastest{}));
+    EXPECT_EQ(uniform.rawEncodedBackingStorage()[0], std::byte{0x77});
+
+    const auto nearMaximum = serial.withIndexOffset(std::numeric_limits<size_t>::max() - 1);
+    const ScalarConversionOptions saturate{IntegerRounding::NearestEven, IntegerOverflow::Saturate};
+    for (const auto& [options, expected] :
+         {std::pair{saturate, std::byte{0x77}}, std::pair{truncateAndWrap, std::byte{0xfe}}}) {
+        const auto bulk = generate(ScalarType::Int4, Shape{2}, nearMaximum, options);
+        Tensor pointwise(ScalarType::Int4, Shape{2});
+        generateAt(pointwise, 0, nearMaximum, options);
+        generateAt(pointwise, 1, nearMaximum, options);
+        EXPECT_EQ(bulk.rawEncodedBackingStorage()[0], expected);
+        EXPECT_EQ(pointwise.rawEncodedBackingStorage()[0], expected);
+    }
+    const auto mapped = GenerationRecipe::realOnly(
+                            GenerationRecipe::serialIndex()
+                                .withAffineValueMapping({.scale = 0.5, .offset = 0.25})
+                                .withAlternatingSign({.dimensions = {0}, .negativeWhenOdd = true}),
+                            0, Permutation{1, 0})
+                            .withIndexOffset(5);
+    Tensor reference(ScalarType::Int4, Layout(Shape{2, 2}, {-3, 1}, 3));
+    std::ranges::fill(reference.rawEncodedBackingStorage(), std::byte{0x5a});
+    auto bulk = reference.deepCopy();
+    auto pointwise = reference.deepCopy();
+    generate(bulk, mapped, saturate);
+    constexpr std::array<int, 4> expected{3, -3, 4, -4};
+    for (size_t i = 0; i < expected.size(); ++i) {
+        reference.storeFrom({i % 2, i / 2}, expected[i], saturate);
+        generateAt(pointwise, i, mapped, saturate);
+    }
+    EXPECT_TRUE(hasEqualStorage(reference, bulk));
+    EXPECT_TRUE(hasEqualStorage(reference, pointwise));
+}
+
+TEST(GenerationRecipe, CoordinateIndicesAndAffineRemaindersKeepTheirIntegerPrecision) {
+    using namespace roc::hostnumerics;
+    if constexpr (std::numeric_limits<size_t>::digits <= 53) GTEST_SKIP();
+    constexpr int64_t wide = (int64_t{1} << 53) + 1;
+    const auto coordinate =
+        GenerationRecipe::realOnly(GenerationRecipe::serialDimension({.dimension = 0}), 0,
+                                   LastDimensionFastest{})
+            .withIndexOffset(17);
+    Tensor broadcast(ScalarType::UInt64, Layout(Shape{static_cast<size_t>(wide) + 1}, {0}, 0));
+    generateAt(broadcast, wide, coordinate);
+    EXPECT_EQ(broadcast.loadAs<uint64_t>({0}, truncateAndWrap), static_cast<uint64_t>(wide));
+
+    for (const int64_t sign : {-1, 1}) {
+        const auto recipe = GenerationRecipe::realOnly(
+                                GenerationRecipe::affineIndexRemainder(
+                                    {.dimensionCoefficients = {2 * sign, -sign},
+                                     .offset = wide * sign,
+                                     .positiveDivisor = std::numeric_limits<int64_t>::max()}),
+                                0, Permutation{1, 0})
+                                .withIndexOffset(13);
+        for (const auto type : {ScalarType::Int64, ScalarType::Int8, ScalarType::UInt8}) {
+            Tensor reference(type, Layout(Shape{2, 3}, {1, -3}, 7));
+            std::ranges::fill(reference.rawEncodedBackingStorage(), std::byte{0x5a});
+            auto bulk = reference.deepCopy();
+            auto pointwise = reference.deepCopy();
+            const ScalarConversionOptions saturate{IntegerRounding::TowardZero,
+                                                   IntegerOverflow::Saturate};
+            generate(bulk, recipe, saturate);
+            for (size_t i = 0; i < 6; ++i) {
+                const auto row = i % 2, column = i / 2;
+                const int64_t expected =
+                    sign * (wide + 2 * static_cast<int64_t>(row) - static_cast<int64_t>(column));
+                reference.storeFrom({row, column}, expected, saturate);
+                generateAt(pointwise, i, recipe, saturate);
+            }
+            EXPECT_TRUE(hasEqualStorage(reference, bulk));
+            EXPECT_TRUE(hasEqualStorage(reference, pointwise));
+        }
+    }
+}
+
 TEST(GenerationRecipe, ValidationFailures) {
     testValidationFailures();
 }
@@ -417,7 +591,7 @@ TEST(GenerationRecipe, CallableOverload) {
 
 TEST(GenerationRecipe, FairBinomialAndSampleOffset) {
     using namespace roc::hostnumerics;
-    EXPECT_THROW(GenerationRecipe::binomialHalf({.trials = 65}), std::runtime_error);
+    EXPECT_THROW((void)GenerationRecipe::binomialHalf({.trials = 65}), std::runtime_error);
     for (uint32_t trials : {0U, 64U}) {
         const auto boundary =
             generate(ScalarType::Float64, Shape{1},

@@ -61,10 +61,6 @@ PreparedNumericalGenerator prepareNumericalGenerator(const GenerationRecipe& rec
                                                      const Shape& shape);
 PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarType destinationType,
                                          const Shape& shape);
-double generatedNumericalValue(const GenerationRecipe& recipe, std::span<const size_t> indices,
-                               const Shape& shape, size_t logicalIndex, ScalarType destinationType);
-uint64_t generatedRawValue(const GenerationRecipe& recipe, std::span<const size_t> indices,
-                           const Shape& shape, size_t logicalIndex, ScalarType destinationType);
 void generateElement(Tensor destination, const GenerationRecipe& recipe,
                      std::span<const size_t> indices, size_t logicalIndex);
 void generateTensor(Tensor destination, const GenerationRecipe& recipe);
