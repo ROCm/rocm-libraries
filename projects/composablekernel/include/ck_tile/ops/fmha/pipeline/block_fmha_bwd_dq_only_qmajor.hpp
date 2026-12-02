@@ -517,12 +517,14 @@ struct BlockFmhaBwdDQOnlyQMajor
                              ds_lds_window.get_window_origin(),
                              Policy::template MakeSGradRegSliceBlockDescriptor<Problem>());
 
-        // per-wave partial dQ [mb][db] over this wave's keys.
+        // per-wave partial dQ [mb][db] over this wave's keys. Every index into ks_dq is a
+        // compile-time constant (static_for), so the array stays in VGPRs instead of scratch.
         KsCVec ks_dq[2][kQKHeaddim / 16];
         if constexpr(kD32DqKsplit)
-            for(int i = 0; i < 2; ++i)
-                for(int j = 0; j < kQKHeaddim / 16; ++j)
-                    ks_dq[i][j] = KsCVec{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+            static_for<0, 2, 1>{}([&](auto i) {
+                static_for<0, kQKHeaddim / 16, 1>{}(
+                    [&](auto j) { ks_dq[i][j] = KsCVec{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}; });
+            });
         index_t k_step = seqlen_k_start;
         for(index_t ik = 0; ik < num_k_loops; ++ik)
         {
@@ -634,18 +636,16 @@ struct BlockFmhaBwdDQOnlyQMajor
                 const index_t wv = get_warp_id(), ln = get_lane_id();
                 const auto& dsb = ds_gemm.get_thread_buffer();
                 KsAVec ka[2];
-                for(int mb = 0; mb < 2; ++mb)
-                    for(int j = 0; j < 8; ++j)
-                        ka[mb][j] = dsb[mb * 8 + j];
+                static_for<0, 2, 1>{}([&](auto mb) {
+                    static_for<0, 8, 1>{}([&](auto j) { ka[mb][j.value] = dsb[mb * 8 + j]; });
+                });
                 const index_t n = 16 * wv + 8 * (ln / 16);
-                for(int db = 0; db < kQKHeaddim / 16; ++db)
-                {
+                static_for<0, kQKHeaddim / 16, 1>{}([&](auto db) {
                     const index_t dd = 16 * db + ln % 16;
                     const KsBVec kb  = *reinterpret_cast<const KsBVec*>(
                         kt_lds_ptr + dd * 64 + (((n >> 3) ^ ((dd >> 1) & 7)) << 3));
-                    for(int mb = 0; mb < 2; ++mb)
-                        KsWmma{}(ks_dq[mb][db], ka[mb], kb);
-                }
+                    static_for<0, 2, 1>{}([&](auto mb) { KsWmma{}(ks_dq[mb][db], ka[mb], kb); });
+                });
             }
             else
             {
@@ -696,17 +696,21 @@ struct BlockFmhaBwdDQOnlyQMajor
                     return (slot * kM0 + 16 * mb + 8 * (ln / 16) + j) * kQKHeaddim + 16 * db +
                            ln % 16;
                 };
+                auto for_each_ks = [&](auto f) {
+                    static_for<0, 2, 1>{}([&](auto mb) {
+                        static_for<0, kQKHeaddim / 16, 1>{}(
+                            [&](auto db) { static_for<0, 8, 1>{}([&](auto j) { f(mb, db, j); }); });
+                    });
+                };
                 auto put = [&](int slot) {
-                    for(int mb = 0; mb < 2; ++mb)
-                        for(int db = 0; db < kQKHeaddim / 16; ++db)
-                            for(int j = 0; j < 8; ++j)
-                                red[ridx(slot, mb, db, j)] = ks_dq[mb][db][j];
+                    for_each_ks([&](auto mb, auto db, auto j) {
+                        red[ridx(slot, mb, db, j)] = ks_dq[mb][db][j.value];
+                    });
                 };
                 auto add = [&](int slot) {
-                    for(int mb = 0; mb < 2; ++mb)
-                        for(int db = 0; db < kQKHeaddim / 16; ++db)
-                            for(int j = 0; j < 8; ++j)
-                                ks_dq[mb][db][j] += red[ridx(slot, mb, db, j)];
+                    for_each_ks([&](auto mb, auto db, auto j) {
+                        ks_dq[mb][db][j.value] += red[ridx(slot, mb, db, j)];
+                    });
                 };
                 if(wv >= 2)
                     put(wv - 2);
@@ -725,11 +729,14 @@ struct BlockFmhaBwdDQOnlyQMajor
             }
             else
             {
-                for(int mb = 0; mb < 2; ++mb)
-                    for(int db = 0; db < 2; ++db)
-                        for(int j = 0; j < 8; ++j)
+                static_for<0, 2, 1>{}([&](auto mb) {
+                    static_for<0, 2, 1>{}([&](auto db) {
+                        static_for<0, 8, 1>{}([&](auto j) {
                             red[(wv * kM0 + 16 * mb + 8 * (ln / 16) + j) * kQKHeaddim + 16 * db +
-                                ln % 16] = ks_dq[mb][db][j];
+                                ln % 16] = ks_dq[mb][db][j.value];
+                        });
+                    });
+                });
             }
             block_sync_lds();
             constexpr auto red_desc =
