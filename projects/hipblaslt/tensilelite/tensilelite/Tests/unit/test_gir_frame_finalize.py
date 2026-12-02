@@ -10,8 +10,8 @@ import types
 import pytest
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import (DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1, SEndpgm, SNop,
-                                SSetPCB64, SSwapPCB64, TensorLoadToLds)
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1,
+                                SEndpgm, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds, VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, Recorder
 
@@ -41,7 +41,7 @@ def _stamp(inst, provisional):
 
 def _writer(records):
     return types.SimpleNamespace(states=types.SimpleNamespace(kernelName="k", girActions=records,
-                                                              numLDSBlk=2))
+                                                              numLDSBlk=2, kernel={}))
 
 
 class _Recording:
@@ -243,19 +243,51 @@ def test_an_action_control_never_reaches_is_refused():
 
 
 def test_actions_are_numbered_in_program_order_and_anchored_at_their_block():
-    first, second, copy = _read(), _read(), _read()
-    for inst, provisional in ((first, 7), (second, 3), (copy, 7)):
+    load, first, second, copy = _load(), _read(), _read(), _read()
+    for inst, provisional in ((load, 9), (first, 7), (second, 3), (copy, 7)):
         _stamp(inst, provisional)
-    body = _module("body", _module("setupNewTile", _load(), first, second),
+    body = _module("body", _module("setupNewTile", load, first, second),
                    _module("loopBody", Label("LoopBeginL", ""), copy))
     records = {3: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
-               7: Recorder.ActionRecord(Recorder.ACCESS, "read", True)}
+               7: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
+               9: Recorder.ActionRecord(Recorder.ACCESS, "tensor", True)}
     frame = Finalize.nameActions(_writer(records), body)
     named = [(inst.getGirActionData()["action_id"], inst.getGirActionData()["anchor_action"])
              for inst in (first, second, copy)]
-    assert named == [(0, 0), (1, 0), (2, 2)]
-    assert [frame.actions[action][0] for action in (0, 2)] == [records[7], records[7]]
-    assert [block.anchor for block in frame.blocks] == [0, 2]
+    assert named == [(1, 0), (2, 0), (3, 3)]
+    assert [frame.actions[action][0] for action in (1, 3)] == [records[7], records[7]]
+    assert [block.anchor for block in frame.blocks] == [0, 3]
+
+
+def test_every_lds_instruction_of_the_region_carries_action_data_but_a_permute():
+    rec = _Recording()
+    permute = DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2), ds=DSModifiers(offset=0))
+    covered = _loopBody(rec, Label("LoopBeginL", ""), rec.read(0), rec.swap(Recorder.READ_STREAM),
+                        permute, SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
+    Finalize.nameActions(_writer(rec.records), covered)
+    rec = _Recording()
+    missed = _loopBody(rec, Label("LoopBeginL", ""), rec.read(0), _read(),
+                       rec.swap(Recorder.READ_STREAM),
+                       SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 of the 3 LDS instructions"):
+        Finalize.nameActions(_writer(rec.records), missed)
+
+
+def test_only_a_marked_swap_moves_an_lds_address_the_frame_follows():
+    def body(rec, before, after):
+        return _module("body", _module("setupNewTile", rec.fill(0), *before),
+                       _module("loopBody", Label("LoopBeginL", ""), rec.read(0), *after,
+                               rec.swap(Recorder.READ_STREAM),
+                               SCBranchSCC0(labelName="label_LoopBeginL", comment="")))
+
+    def write():
+        return VMovB32(dst=vgpr("LocalReadAddrA"), src=0)
+
+    rec = _Recording()
+    Finalize.nameActions(_writer(rec.records), body(rec, [write()], []))
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
+        Finalize.nameActions(_writer(rec.records), body(rec, [], [write()]))
 
 
 def test_an_action_outside_the_analysed_span_is_refused():
