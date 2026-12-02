@@ -11,6 +11,7 @@
 #include "datatype_interface.hpp"
 #include "hipblaslt_arguments.hpp"
 #include <hipblaslt/client/MatmulProblem.hpp>
+#include <hipblaslt/hipblaslt-ext.hpp>
 
 #include <TensileLite/Client/hostnumerics/MxScaleStorageLayout.hpp>
 #include <cstddef>
@@ -79,6 +80,10 @@ namespace hipblaslt::client
     hipblasLtMatmulMatrixScale_t matmulScaleMode(hipblaslt_scaling_format format);
 
     hipblasLtEpilogue_t matmulEpilogue(const Arguments& arguments);
+
+    hipblaslt_ext::GemmEpilogue makeExtEpilogue(const Arguments&     arguments,
+                                                const MatmulProblem& problem,
+                                                hipblasLtEpilogue_t  mode);
 
     MatmulSwizzleParameters matmulSwizzleParameters(hipDataType          dataType,
                                                     hipblasComputeType_t computeType,

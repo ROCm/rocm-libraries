@@ -400,6 +400,35 @@ TEST(HostUnitMatmulPreparation, smoke_MakesScaleAlphaVectorAUnitScalarEpilogue)
     EXPECT_TRUE(preparedProblem.epilogueEnabled);
 }
 
+TEST(HostUnitMatmulPreparation, smoke_PassesClampLimitsScalesAndAuxLayoutToExtEpilogue)
+{
+    auto arguments            = baseArguments();
+    arguments.batch_count     = 2;
+    arguments.activation_type = hipblaslt_activation_type::clamp;
+    arguments.activation_arg1 = -2.5f;
+    arguments.activation_arg2 = 4.25f;
+    arguments.use_e           = true;
+    arguments.aux_type        = HIP_R_16F;
+    arguments.bias_vector     = true;
+    arguments.bias_type       = HIP_R_32F;
+    arguments.scaleA          = hipblaslt_scaling_format::Vector;
+    arguments.scaleB          = hipblaslt_scaling_format::Block_32_UE8M0;
+    arguments.stride_e[0]     = 63;
+    auto const problems       = hipblaslt::client::normalizeMatmulProblems(arguments);
+    auto       epilogue       = hipblaslt::client::makeExtEpilogue(
+        arguments, problems.front(), hipblaslt::client::matmulEpilogue(arguments));
+
+    EXPECT_EQ(epilogue.getMode(), HIPBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT);
+    EXPECT_EQ(epilogue.getAct0(), -2.5f);
+    EXPECT_EQ(epilogue.getAct1(), 4.25f);
+    EXPECT_EQ(epilogue.getBiasDataType(), HIP_R_32F);
+    EXPECT_EQ(epilogue.getAuxDataType(), HIP_R_16F);
+    EXPECT_EQ(epilogue.getAuxLeadingDimension(), arguments.lde[0]);
+    EXPECT_EQ(epilogue.getAuxBatchStride(), arguments.stride_e[0]);
+    EXPECT_EQ(epilogue.getScalingAType(), HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F);
+    EXPECT_EQ(epilogue.getScalingBType(), HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0);
+}
+
 TEST(HostUnitMatmulPreparation, smoke_UsesPhysicalMxScaleStoragePlansForEveryTranspose)
 {
     using hipblaslt::hostnumerics::MxScaleStorageLayout;

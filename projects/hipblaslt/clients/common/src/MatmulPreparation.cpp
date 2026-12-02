@@ -139,6 +139,27 @@ namespace hipblaslt::client
         }
     }
 
+    hipblaslt_ext::GemmEpilogue makeExtEpilogue(const Arguments&     arguments,
+                                                const MatmulProblem& problem,
+                                                hipblasLtEpilogue_t  mode)
+    {
+        hipblaslt_ext::GemmEpilogue epilogue;
+        epilogue.setMode(mode);
+        epilogue.setAct0(arguments.activation_arg1);
+        epilogue.setAct1(arguments.activation_arg2);
+        if(arguments.bias_vector)
+            epilogue.setBiasDataType(arguments.bias_type);
+        if(problem.auxiliary)
+        {
+            epilogue.setAuxDataType(arguments.aux_type);
+            epilogue.setAuxLeadingDimension(problem.auxiliary->leadingDimension());
+            epilogue.setAuxBatchStride(problem.auxiliary->batchStride());
+        }
+        epilogue.setScalingAType(matmulScaleMode(arguments.scaleA));
+        epilogue.setScalingBType(matmulScaleMode(arguments.scaleB));
+        return epilogue;
+    }
+
     hipblasLtEpilogue_t matmulEpilogue(const Arguments& arguments)
     {
         hipblasLtEpilogue_t epilogue = HIPBLASLT_EPILOGUE_DEFAULT;

@@ -1659,9 +1659,6 @@ void testing_matmul_with_bias(const Arguments&                                  
 
     // --partitions N (validated in testing_matmul): the problem is run as slices on N devices.
     const bool                      partitioned = arg.partitions > 1;
-    auto partitionAlpha = firstPreparedProblem.alpha;
-    if(partitioned && arg.device_scalar_alpha)
-        set_compute_type_value_from_double(partitionAlpha, 1.0, dataTypes.computeScalar, TiA);
     std::unique_ptr<PartitionedRun> partitionedRun;
     if(partitioned)
         partitionedRun = std::make_unique<PartitionedRun>(arg, handle, stream, transA, transB);
@@ -4162,49 +4159,24 @@ void testing_matmul_with_bias(const Arguments&                                  
     if(arg.use_ext_setproblem && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
     {
         extinputs.resize(block_count, std::vector<hipblaslt_ext::GemmInputs>(problem_count));
-        extepilogue.resize(problem_count);
+        extepilogue.reserve(problem_count);
 
         for(int gemmIdx = 0; gemmIdx < problem_count; gemmIdx++)
         {
             const auto& problem         = matmulProblems[gemmIdx];
             const auto& preparedProblem = preparedProblems[gemmIdx];
-            auto        bias_type       = HIPBLASLT_DATATYPE_INVALID;
-            auto        aux_type        = HIPBLASLT_DATATYPE_INVALID;
-            void*       bias_addr       = nullptr;
+            extepilogue.push_back(
+                hipblaslt::client::makeExtEpilogue(arg, problem, preparedProblem.epilogue));
             for(int32_t b = 0; b < block_count; b++)
             {
-                if(arg.bias_vector)
-                {
-                    bias_type = arg.bias_type;
-                    bias_addr = rotatingBlockAddress(dBias[gemmIdx], b);
-                }
-                if(arg.use_e)
-                {
-                    aux_type = arg.aux_type;
-                }
-                if(b == 0)
-                {
-                    extepilogue[gemmIdx].setMode(preparedProblem.epilogue);
-                    extepilogue[gemmIdx].setBiasDataType(bias_type);
-                    extepilogue[gemmIdx].setAuxDataType(aux_type);
-                    if(problem.auxiliary)
-                    {
-                        extepilogue[gemmIdx].setAuxLeadingDimension(
-                            problem.auxiliary->leadingDimension());
-                        extepilogue[gemmIdx].setAuxBatchStride(problem.auxiliary->batchStride());
-                    }
-                    extepilogue[gemmIdx].setScalingAType(
-                        hipblaslt::client::matmulScaleMode(arg.scaleA));
-                    extepilogue[gemmIdx].setScalingBType(
-                        hipblaslt::client::matmulScaleMode(arg.scaleB));
-                }
                 extinputs[b][gemmIdx].setA(rotatingBlockAddress(dA[gemmIdx], b));
                 extinputs[b][gemmIdx].setB(rotatingBlockAddress(dB[gemmIdx], b));
                 extinputs[b][gemmIdx].setC(rotatingBlockAddress(dC[gemmIdx], b));
                 extinputs[b][gemmIdx].setD(rotatingBlockAddress(dOutput[gemmIdx], b));
                 extinputs[b][gemmIdx].setAlpha(&preparedProblem.alpha);
                 extinputs[b][gemmIdx].setBeta(&preparedProblem.beta);
-                extinputs[b][gemmIdx].setBias(bias_addr);
+                extinputs[b][gemmIdx].setBias(
+                    arg.bias_vector ? rotatingBlockAddress(dBias[gemmIdx], b) : nullptr);
                 extinputs[b][gemmIdx].setScaleA(arg.scaleA != hipblaslt_scaling_format::none
                                                     ? rotatingBlockAddress(dScaleA[gemmIdx], b)
                                                     : nullptr);
@@ -4608,10 +4580,9 @@ void testing_matmul_with_bias(const Arguments&                                  
         heuristicTuningIndex.clear();
         if(partitioned)
         {
-            // The epilogue and its tensors, as the extension Gemm path sets them; the device
-            // alpha goes in as scaleAlphaVec (or the scalar), with the host alpha at 1.
             using X = PartitionedExtras;
-            hipblaslt_ext::GemmEpilogue partEpilogue;
+            auto partEpilogue = hipblaslt::client::makeExtEpilogue(
+                arg, firstProblem, firstPreparedProblem.epilogue);
             PartitionedExtras           extras;
             auto                        put = [&](int t, std::vector<HipDeviceBuffer>& v) {
                 if(!v.empty())
@@ -4620,21 +4591,14 @@ void testing_matmul_with_bias(const Arguments&                                  
                     extras.bytes[t] = v[0].getNumBytes();
                 }
             };
-            partEpilogue.setMode(firstPreparedProblem.epilogue);
-            partEpilogue.setAct0(arg.activation_arg1);
-            partEpilogue.setAct1(arg.activation_arg2);
             if(arg.bias_vector)
             {
-                partEpilogue.setBiasDataType(arg.bias_type);
                 put(X::Bias, dBias);
                 extras.biasOut  = arg.gradient;
                 extras.biasElem = realDataTypeSize(Tbias);
             }
             if(firstProblem.auxiliary)
             {
-                partEpilogue.setAuxDataType(arg.aux_type);
-                partEpilogue.setAuxLeadingDimension(firstProblem.auxiliary->leadingDimension());
-                partEpilogue.setAuxBatchStride(firstProblem.auxiliary->batchStride());
                 put(X::Aux, dE);
                 extras.auxOut  = !arg.gradient;
                 extras.auxElem = realDataTypeSize(Taux);
@@ -4643,8 +4607,6 @@ void testing_matmul_with_bias(const Arguments&                                  
                 if(extras.strideE == 0)
                     extras.strideE = extras.lde * firstProblem.n;
             }
-            partEpilogue.setScalingAType(hipblaslt::client::matmulScaleMode(arg.scaleA));
-            partEpilogue.setScalingBType(hipblaslt::client::matmulScaleMode(arg.scaleB));
             if(arg.scaleA != hipblaslt_scaling_format::none)
                 put(X::ScaleA, dScaleA);
             if(arg.scaleB != hipblaslt_scaling_format::none)
@@ -4680,7 +4642,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                                              dB[0].getNumBytes(),
                                              dC[0].getNumBytes(),
                                              dOutput[0].getNumBytes(),
-                                             &partitionAlpha,
+                                             &firstPreparedProblem.alpha,
                                              &firstPreparedProblem.beta,
                                              partEpilogue,
                                              extras);
