@@ -1,11 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Assign and retry SolutionUIDs for logic files written by one Geko run."""
+"""Assign and retry SolutionUIDs for libraries built by one Geko run."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import ModuleType
 from typing import Protocol
 
@@ -90,21 +89,32 @@ def assign_fresh_solution_uids(libraries: list[_SolutionLibrary]) -> int:
     return len(solutions)
 
 
-def uniquify_generated_logic(paths: list[Path]) -> int:
-    """Make SolutionUIDs unique across logic files from one Geko run.
+def claim_unique_solution_uids(libraries: list[_SolutionLibrary]) -> int:
+    """Make SolutionUIDs unique across merged libraries, keeping unique ones.
+
+    Solutions are visited in order. A non-zero UID not yet seen is kept, so the
+    first copy of a shared UID keeps it. A missing, zero, malformed, or
+    repeated UID gets a new value. One draw is shared across the libraries.
 
     Args:
-        paths: ``3_LibraryLogic`` YAML files written by the Tensile jobs in
-            this run. Other architectures are not read.
+        libraries: Libraries updated in place.
 
     Returns:
-        Number of UID lines rewritten.
+        Number of solutions whose ``SolutionUID`` changed.
 
     Raises:
         ImportError: If ``tensilelite`` is not installed.
-        RuntimeError: If a replacement UID cannot be drawn.
-        OSError: If a logic file cannot be read or written.
+        RuntimeError: If a unique SolutionUID cannot be drawn.
+        ValueError: If UID generation overflows the 40-bit timestamp.
     """
-    if not paths:
+    solutions = [solution for library in libraries for solution in library.solutions]
+    if not solutions:
         return 0
-    return _load_solution_id_gen().rewrite_colliding_solution_uids(list(paths))
+    solution_id_gen = _load_solution_id_gen()
+    seen: set[str] = set()
+    changed = 0
+    for solution in solutions:
+        before = solution.get("SolutionUID")
+        if solution_id_gen.claim_solution_uid(solution, seen) != before:
+            changed += 1
+    return changed

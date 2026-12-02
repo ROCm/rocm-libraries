@@ -58,7 +58,7 @@ from geko.concurrency.runner import Runner, Worker
 from geko.library import Library, LibraryCollection
 from geko.constants import GEMM_LOG_FIELDS, INDEX_TYPE_MAP
 from geko.library import _bank
-from geko.library.uid_uniqueness import assign_fresh_solution_uids
+from geko.library.uid_uniqueness import assign_fresh_solution_uids, claim_unique_solution_uids
 
 logger = logging.getLogger("GEKO")
 
@@ -139,8 +139,9 @@ def merge_solutions(
 
     Processes all 3_LibraryLogic/*.yaml files in build_* subdirectories,
     merging solutions by library type and deduplicating based on performance.
-    Input files are not edited. A caller that merges logic its own Tensile
-    jobs just wrote runs ``uniquify_generated_logic`` on those files first.
+    Input files are not edited. After same-name solutions are merged, the
+    merged libraries get unique SolutionUIDs: a unique non-zero UID is kept,
+    and a missing, zero, malformed, or repeated one is replaced.
 
     Args:
         input_dir (str | Path): Directory containing build_* subdirectories with optimized solutions.
@@ -157,6 +158,8 @@ def merge_solutions(
     Raises:
         ValueError: If no valid YAML library logic files found or if there is a library type mismatch.
         NotImplementedError: If there is a default solution mismatch for a library.
+        ImportError: If ``tensilelite`` is not installed.
+        RuntimeError: If a unique SolutionUID cannot be drawn.
 
     Note:
         For duplicate problem sizes, keeps the solution with highest performance.
@@ -223,6 +226,8 @@ def merge_solutions(
         merged.append(lib)
         logger.info(f"Processed {len(lib.solutions)} solutions and {len(lib.sizes or [])} sizes for '{lib.name}'")
 
+    replaced = claim_unique_solution_uids(merged)
+    logger.debug(f"Replaced {replaced} missing or colliding SolutionUID values while merging")
     return merged
 
 

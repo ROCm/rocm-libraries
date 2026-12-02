@@ -100,9 +100,10 @@ checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
 
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
-whatever UID the source solution had. Before a Geko tune merges the
-`3_LibraryLogic` files its Tensile jobs wrote, it replaces UIDs that collide
-across those files.
+whatever UID the source solution had. Geko's `merge_solutions`, which a tune
+runs and which can also run on its own, replaces only missing, zero,
+malformed, or colliding UIDs in the libraries it returns, after merging
+solutions with the same `SolutionNameMin`. It does not edit its input files.
 
 Runtime metadata, runtime selection, and mandatory uniqueness are introduced
 by later migration steps.

@@ -6,17 +6,12 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from types import ModuleType
-from typing import Callable
 
 import pytest
 
 
-def install_codec(
-    monkeypatch: pytest.MonkeyPatch,
-    rewrite: Callable[[list[Path]], int] | None = None,
-) -> ModuleType:
+def install_codec(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """Make ``from tensilelite import SolutionIdGen`` return a stand-in module.
 
     Like the real codec, ``claim_solution_uid`` keeps a non-zero UID that is
@@ -26,8 +21,6 @@ def install_codec(
     Args:
         monkeypatch: Pytest monkeypatch fixture. The modules are removed when
             the test ends.
-        rewrite: ``rewrite_colliding_solution_uids`` replacement. Defaults to
-            returning 0.
 
     Returns:
         The installed stand-in ``SolutionIdGen`` module.
@@ -63,7 +56,6 @@ def install_codec(
 
     codec = ModuleType("tensilelite.SolutionIdGen")
     codec.claim_solution_uid = _claim
-    codec.rewrite_colliding_solution_uids = rewrite or (lambda _paths: 0)
     package = ModuleType("tensilelite")
     package.SolutionIdGen = codec
     monkeypatch.setitem(sys.modules, "tensilelite", package)

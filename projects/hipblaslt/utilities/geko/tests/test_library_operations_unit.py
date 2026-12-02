@@ -13,7 +13,7 @@ import yaml
 
 from geko.library import Library
 from geko.library import operations
-from tests.uid_codec import install_codec
+from tests.uid_codec import install_codec, remove_codec
 
 
 @pytest.fixture(autouse=True)
@@ -129,10 +129,81 @@ def test_merge_solutions_rejects_library_type_mismatch(tmp_path: Path) -> None:
         operations.merge_solutions(tmp_path, epilogues=False)
 
 
-def test_merge_solutions_leaves_shared_uids_on_disk(
+def _write_uid_builds(tmp_path: Path, stagger_us: tuple[int, int]) -> list[Path]:
+    """Write one library per build whose single solution has UID ``0u5``.
+
+    Each build covers a different size, so ``trim`` keeps both sizes.
+
+    Args:
+        tmp_path: Directory that receives ``b1/lib`` and ``b2/lib``.
+        stagger_us: ``StaggerU`` of the solution in each build. Equal values
+            make the two solutions the same solution.
+
+    Returns:
+        Paths of the written library files.
+
+    Raises:
+        OSError: If a file cannot be written.
+    """
+    paths = []
+    for m, build, stagger_u in zip((16, 32), ("b1", "b2"), stagger_us):
+        ldir = tmp_path / build / "lib"
+        ldir.mkdir(parents=True)
+        path = _write_library_yaml(ldir, "x.yaml")
+        data = yaml.safe_load(path.read_text())
+        data[5][0].update({"SolutionUID": "0u5", "StaggerU": stagger_u})
+        data[7][0][0][0] = m
+        yaml.safe_dump(data, path.open("w"), sort_keys=False)
+        paths.append(path)
+    return paths
+
+
+def test_merge_solutions_makes_shared_uids_unique_without_editing_inputs(tmp_path: Path) -> None:
+    """Two different solutions sharing a UID leave the merge with distinct UIDs.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the first UID changes, the second is kept, or an
+            input file changes.
+    """
+    paths = _write_uid_builds(tmp_path, (0, 1))
+    before = [path.read_text() for path in paths]
+
+    merged = operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
+
+    assert [s["SolutionUID"] for s in merged[0].solutions] == ["0u5", "0u1"]
+    assert [path.read_text() for path in paths] == before
+
+
+def test_merge_solutions_keeps_the_uid_of_a_solution_in_two_files(tmp_path: Path) -> None:
+    """The same solution in two files is merged first, so its UID is kept.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the solution is not merged or its UID changes.
+    """
+    _write_uid_builds(tmp_path, (0, 0))
+
+    merged = operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
+
+    assert [s["SolutionUID"] for s in merged[0].solutions] == ["0u5"]
+    assert len(merged[0].sizes) == 2
+
+
+def test_merge_solutions_rejects_a_missing_codec(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Merging does not rewrite SolutionUID lines in its input files.
+    """A merge without the SolutionUID codec fails instead of keeping duplicates.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -142,39 +213,13 @@ def test_merge_solutions_leaves_shared_uids_on_disk(
         None.
 
     Raises:
-        AssertionError: If the rewriter runs or an input file changes.
+        AssertionError: If the import error is not raised.
     """
+    _write_uid_builds(tmp_path, (0, 1))
+    remove_codec(monkeypatch)
 
-    def _rewrite(_paths: list[Path]) -> int:
-        """Fail if the merge asks for a UID rewrite.
-
-        Args:
-            _paths: Logic files that would be rewritten.
-
-        Returns:
-            Never returns.
-
-        Raises:
-            AssertionError: Always.
-        """
-        raise AssertionError("merge_solutions must not rewrite UIDs")
-
-    install_codec(monkeypatch, rewrite=_rewrite)
-    paths = []
-    for build in ("b1", "b2"):
-        ldir = tmp_path / build / "lib"
-        ldir.mkdir(parents=True)
-        path = _write_library_yaml(ldir, "x.yaml")
-        data = yaml.safe_load(path.read_text())
-        data[5][0]["SolutionUID"] = "0u5"
-        yaml.safe_dump(data, path.open("w"), sort_keys=False)
-        paths.append(path)
-    before = [path.read_text() for path in paths]
-
-    merged = operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
-
-    assert len(merged) == 1
-    assert [path.read_text() for path in paths] == before
+    with pytest.raises(ImportError, match="needs the tensilelite package"):
+        operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
 
 
 def test_merge_rejects_missing_hipblaslt_path(tmp_path: Path) -> None:
