@@ -117,7 +117,9 @@ Separate ISA facts from device facts.
   the ISA. Two devices with the same gfx target can have different CU counts.
   `ArchTarget` has no such fields today. The kernels hard-code `xcds=8`, and
   the gfx942 selector hard-codes the CU count. Put these values in a separate
-  `DeviceProfile`. Only tuning and tile order read it.
+  `DeviceProfile`. Only tuning and tile order read it. Dispatch passes the
+  `DeviceProfile` to the builder as an argument. The builder never queries the
+  device and the argument has no default value.
 
 ### 3.2 L1: layout algebra
 
@@ -249,15 +251,16 @@ RFC.
   `helpers/` is not a home for new atoms.
 - **`coordinate_address_planning.md`.** L2 is the tiling consumer of that
   planning layer.
-- **Out of scope.** The choice between `helpers/distribution.py` and the tiling
-  encoding. Make that choice before P5.
+- **Encoding.** Tiling uses its own `WarpDistributionEncoding`
+  (`tiling/encoding.py`). It has the same six fields as
+  `helpers/distribution.py::TileDistributionEncoding`. Tiling does not import
+  `helpers/distribution.py`. The other families keep using that module.
 
 ---
 
 ## 7. Open questions
 
 1. Does one pipeline cover both GEMM loop forms (§3.6)? P4 answers this.
-2. Where does `DeviceProfile` come from at build time: a runtime device query,
-   or an explicit argument from dispatch?
+2. Which dispatch layer builds the `DeviceProfile`? P1 must name it.
 3. Does the K-pack gate need a separate permutation check for the scale operands
    of MX formats?

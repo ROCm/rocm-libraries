@@ -562,9 +562,9 @@ flavor, or re-blesses the goldens in the same PR with a reason.
 8. Remove `arch="gfx950"` defaults from the moved code.
 9. Apply §3.2.1 to the files that Phase 1 touches. Rename `helpers/atoms.py` to
    `helpers/mma_atoms.py`. Keep `helpers/atoms.py` as a re-export for one release.
-   `helpers/atoms.py` imports `helpers/distribution.py`, so it cannot move to
-   `rocke/tiling/atoms/mma/` under R8 yet. Move it after the choice between
-   `helpers/distribution.py` and the tiling encoding
+   `helpers/atoms.py` imports `helpers/distribution.py`, so it stays in
+   `helpers/` under R8. The tiling MMA atom resolves through `TileMma` and
+   `core.arch`, and tiling uses its own `WarpDistributionEncoding`
    (`tiling_multi_arch_substrate_design.md` §6).
 
 **Exit test.** Add `kernels/gemm/tuning/gfx942.py` and change no other file.
