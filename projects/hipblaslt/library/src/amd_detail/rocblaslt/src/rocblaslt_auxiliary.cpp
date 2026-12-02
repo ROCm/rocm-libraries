@@ -113,7 +113,8 @@ inline void assignAlphaBeta1(const rocblaslt_compute_type& compute_type,
     else 
     {
      
-        if(compute_type == rocblaslt_compute_f64)
+        if(compute_type == rocblaslt_compute_f64
+           || compute_type == rocblaslt_compute_f64_emulated_fixedpoint)
         {
             _set_value(alpha, (double)1.0);
             _set_value(beta,  (double)1.0);
@@ -982,6 +983,7 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
+    problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle ? handle->device_comm_world : 0;
     problem.fused_a2a_rank      = handle ? handle->device_comm_rank : 0;
     problem.fused_a2a_peer_flag = handle ? handle->device_comm_peer_flags : nullptr;
@@ -990,9 +992,142 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
     return problem;
 }
 
-#ifdef __cplusplus
 extern "C" {
-#endif
+
+/********************************************************************************
+ * \brief Create an emulation descriptor (internal rocblaslt implementation).
+ *******************************************************************************/
+rocblaslt_status rocblaslt_emulation_desc_create(hipblasLtEmulationDesc_t* desc)
+{
+    if(desc == nullptr)
+        return rocblaslt_status_invalid_value;
+    try
+    {
+        *desc = new hipblasLtEmulationDescriptor();
+    }
+    catch(...)
+    {
+        return rocblaslt_status_memory_error;
+    }
+    return rocblaslt_status_success;
+}
+
+rocblaslt_status rocblaslt_emulation_desc_destroy(hipblasLtEmulationDesc_t desc)
+{
+    delete desc; // delete nullptr is safe
+    return rocblaslt_status_success;
+}
+
+rocblaslt_status rocblaslt_emulation_desc_set_attribute(hipblasLtEmulationDesc_t          desc,
+                                                        hipblasLtEmulationDescAttributes_t attr,
+                                                        const void*                        buf,
+                                                        size_t                             sizeInBytes)
+{
+    if(desc == nullptr || buf == nullptr)
+        return rocblaslt_status_invalid_value;
+    switch(attr)
+    {
+    case HIPBLASLT_EMULATION_DESC_STRATEGY:
+        if(sizeInBytes < sizeof(int32_t))
+            return rocblaslt_status_invalid_value;
+        {
+            int32_t v = 0;
+            memcpy(&v, buf, sizeof(int32_t));
+            if(v < 0 || v > 2)
+                return rocblaslt_status_invalid_value;
+            desc->emulation_strategy = static_cast<rocblaslt_emulation_strategy>(v);
+        }
+        break;
+    case HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT:
+        if(sizeInBytes < sizeof(int32_t))
+            return rocblaslt_status_invalid_value;
+        {
+            int32_t v = 0;
+            memcpy(&v, buf, sizeof(int32_t));
+            /* Bitmask (bit 0 = Inf, bit 1 = NaN); DEFAULT = 0xFFFF inherits
+             * HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK. Accept any 16-bit
+             * mask like CUDA; bits beyond Inf/NaN are ignored by the emulation. */
+            if(v < 0 || v > 0xFFFF)
+                return rocblaslt_status_invalid_value;
+            desc->emulation_sv_support = static_cast<uint32_t>(v);
+        }
+        break;
+    /* Attributes 2, 4 and 5 are not used by the emulation yet.  Their values are
+     * stored (without range checks) so Get returns what was set, and so future
+     * use does not change the API behaviour. */
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL:
+        if(sizeInBytes < sizeof(int32_t))
+            return rocblaslt_status_invalid_value;
+        memcpy(&desc->emulation_fixedpoint_mantissa_control, buf, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET:
+        if(sizeInBytes < sizeof(int32_t))
+            return rocblaslt_status_invalid_value;
+        memcpy(&desc->emulation_fixedpoint_mantissa_bit_offset, buf, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER:
+        /* The pointer value is stored as-is; it is never dereferenced. */
+        if(sizeInBytes < sizeof(int32_t*))
+            return rocblaslt_status_invalid_value;
+        memcpy(&desc->emulation_fixedpoint_mantissa_bit_count_pointer, buf, sizeof(int32_t*));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT:
+        if(sizeInBytes < sizeof(int32_t))
+            return rocblaslt_status_invalid_value;
+        {
+            int32_t v = 0;
+            memcpy(&v, buf, sizeof(int32_t));
+            if(v < 0 || v > 52)
+                return rocblaslt_status_invalid_value;
+            desc->emulation_fixedpoint_max_mantissa_bits = v;
+        }
+        break;
+    default:
+        return rocblaslt_status_invalid_value;
+    }
+    return rocblaslt_status_success;
+}
+
+rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t          desc,
+                                                        hipblasLtEmulationDescAttributes_t attr,
+                                                        void*                              buf,
+                                                        size_t                             sizeInBytes,
+                                                        size_t*                            sizeWritten)
+{
+    if(desc == nullptr || (sizeInBytes != 0 && buf == nullptr))
+        return rocblaslt_status_invalid_value;
+    const size_t required = (attr == HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER)
+                                ? sizeof(int32_t*)
+                                : sizeof(int32_t);
+    if(sizeWritten)
+        *sizeWritten = required;
+    if(sizeInBytes < required)
+        return rocblaslt_status_invalid_value;
+    switch(attr)
+    {
+    case HIPBLASLT_EMULATION_DESC_STRATEGY:
+        memcpy(buf, &desc->emulation_strategy, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT:
+        memcpy(buf, &desc->emulation_sv_support, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT:
+        memcpy(buf, &desc->emulation_fixedpoint_max_mantissa_bits, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL:
+        memcpy(buf, &desc->emulation_fixedpoint_mantissa_control, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET:
+        memcpy(buf, &desc->emulation_fixedpoint_mantissa_bit_offset, sizeof(int32_t));
+        break;
+    case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER:
+        memcpy(buf, &desc->emulation_fixedpoint_mantissa_bit_count_pointer, sizeof(int32_t*));
+        break;
+    default:
+        return rocblaslt_status_invalid_value;
+    }
+    return rocblaslt_status_success;
+}
 
 /********************************************************************************
  * \brief rocblaslt_handle is a structure holding the rocblaslt library context.
@@ -1677,6 +1812,8 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
             case rocblaslt_compute_f32_fast_bf8:
             case rocblaslt_compute_f32_fast_f8bf8:
             case rocblaslt_compute_f32_fast_bf8f8:
+            case rocblaslt_compute_f64_emulated_fixedpoint:
+            case rocblaslt_compute_f32_emulated_fixedpoint:
                 break;
             default:
                 log_error(__func__, "invalid compute type", computeType);
@@ -1694,9 +1831,13 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
             (*matmulDesc)->compute_type          = computeType;
             (*matmulDesc)->compute_type_original = computeType;
             (*matmulDesc)->scale_type            = scaleType;
-            auto computeTypeInit                 = computeType == rocblaslt_compute_f32_fast_xf32
-                                                       ? rocblaslt_compute_f32
-                                                       : computeType;
+            /* Fixed-point emulated compute types initialize the Tensile gemm data
+             * with their native compute type (used for the non-emulated fallback). */
+            const rocblaslt_compute_type computeTypeNative
+                = fixedPointEmulationNativeComputeType(computeType);
+            auto computeTypeInit = computeTypeNative == rocblaslt_compute_f32_fast_xf32
+                                       ? rocblaslt_compute_f32
+                                       : computeTypeNative;
             auto dataType                        = HIP_R_32F;
             if(computeTypeInit == rocblaslt_compute_f64)
                 dataType = HIP_R_64F;
@@ -1906,6 +2047,10 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                         matmulDesc->scaleAType
                             = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT;
                         break;
+                    case HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT:
+                        matmulDesc->scaleAType
+                            = RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0;
+                        break;
                     case HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_EXT:
                         matmulDesc->scaleAType
                             = RocblasltContractionProblem::ScalingFormat::Block_32_BF16;
@@ -2024,6 +2169,10 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     case HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT:
                         matmulDesc->scaleBType
                             = RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT;
+                        break;
+                    case HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT:
+                        matmulDesc->scaleBType
+                            = RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0;
                         break;
                     case HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F:
                         matmulDesc->scaleBType = RocblasltContractionProblem::ScalingFormat::Scalar;
@@ -2289,9 +2438,9 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 // Stored as a non-owning handle. The stage-level validation lives in the
                 // hipBLASLt C-API layer, which is where the descriptor's contents are visible.
-                if(sizeof(const hipblasLtFusedEpilogueDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusedEpilogueDescriptor* fused = nullptr;
+                    const hipblasLtFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_epilogue = fused;
                 }
@@ -2301,7 +2450,35 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
+            case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
+                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                {
+                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    memcpy(&fused, buf, sizeof(fused));
+                    matmulDesc->fused_prologue = fused;
+                }
+                else
+                {
+                    log_error(__func__, "invalid fused_prologue buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                break;
 #endif
+            case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
+                // Stored as a non-owning pointer. The caller's hipblasLtEmulationDesc_t
+                // must outlive every matmul call that uses this descriptor.
+                if(sizeof(hipblasLtEmulationDesc_t) <= sizeInBytes)
+                {
+                    hipblasLtEmulationDesc_t emul = nullptr;
+                    memcpy(&emul, buf, sizeof(hipblasLtEmulationDesc_t));
+                    matmulDesc->emulation_desc = emul;
+                }
+                else
+                {
+                    log_error(__func__, "invalid emulation_desc buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                break;
             default:
                 log_error(__func__, "invalid attribute", matmulAttr);
                 return rocblaslt_status_invalid_value;
@@ -2461,6 +2638,11 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                         mode = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
                     }
                     else if(matmulDesc->scaleAType
+                            == RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0)
+                    {
+                        mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+                    }
+                    else if(matmulDesc->scaleAType
                             == RocblasltContractionProblem::ScalingFormat::Block_32_BF16)
                     {
                         mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_EXT;
@@ -2600,6 +2782,11 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                         mode = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
                     }
                     else if(matmulDesc->scaleBType
+                            == RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0)
+                    {
+                        mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+                    }
+                    else if(matmulDesc->scaleBType
                             == RocblasltContractionProblem::ScalingFormat::Scalar)
                     {
                         mode = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
@@ -2737,13 +2924,23 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusedEpilogueDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusedEpilogueDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
+                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_epilogue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->fused_epilogue, sizeof(matmulDesc->fused_epilogue));
+                break;
+            case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
+                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                {
+                    log_error(__func__, "invalid fused_prologue buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->fused_prologue, sizeof(matmulDesc->fused_prologue));
                 break;
 #endif
             case ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT:
@@ -2755,6 +2952,11 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->int4_encoding_a_ext, sizeof(int32_t));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
+                if(sizeWritten) *sizeWritten = sizeof(hipblasLtEmulationDesc_t);
+                if(sizeInBytes < sizeof(hipblasLtEmulationDesc_t)) { log_error(__func__, "invalid emulation_desc buf size", sizeInBytes); return rocblaslt_status_invalid_value; }
+                memcpy(buf, &matmulDesc->emulation_desc, sizeof(hipblasLtEmulationDesc_t));
                 break;
             default:
                 log_error(__func__, "invalid attribute", matmulAttr);
@@ -2854,6 +3056,11 @@ rocblaslt_status
         switch(attribute)
         {
         case ROCBLASLT_MATMUL_PREF_SEARCH_MODE:
+            if(dataSize < sizeof(uint32_t))
+            {
+                log_error(__func__, "invalid search_mode buf size", dataSize);
+                return rocblaslt_status_invalid_value;
+            }
             pref->search_mode = *(uint32_t*)data;
             log_api(__func__,
                     "matmulPref",
@@ -2868,7 +3075,12 @@ rocblaslt_status
                     pref->search_mode);
             break;
         case ROCBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES:
-            pref->max_workspace_bytes = clampWorkspaceSize(__func__, *(uint64_t*)data);
+            if(dataSize < sizeof(uint64_t))
+            {
+                log_error(__func__, "invalid max_workspace_bytes buf size", dataSize);
+                return rocblaslt_status_invalid_value;
+            }
+            pref->max_workspace_bytes = *(uint64_t*)data;
             log_api(__func__,
                     "matmulPref",
                     pref,
@@ -2979,6 +3191,11 @@ rocblaslt_status
         switch(attribute)
         {
         case ROCBLASLT_MATMUL_PREF_SEARCH_MODE:
+            if(sizeInBytes < sizeof(uint32_t))
+            {
+                log_error(__func__, "invalid search_mode buf size", sizeInBytes);
+                return rocblaslt_status_invalid_value;
+            }
             *sizeWritten     = sizeof(uint32_t);
             *(uint32_t*)data = pref->search_mode;
             log_api(__func__,
@@ -2994,6 +3211,11 @@ rocblaslt_status
                     pref->search_mode);
             break;
         case ROCBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES:
+            if(sizeInBytes < sizeof(uint64_t))
+            {
+                log_error(__func__, "invalid max_workspace_bytes buf size", sizeInBytes);
+                return rocblaslt_status_invalid_value;
+            }
             *sizeWritten     = sizeof(uint64_t);
             *(uint64_t*)data = pref->max_workspace_bytes;
             log_api(__func__,
@@ -3103,9 +3325,11 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
-        if(auto gate = rocblaslt_validate_fused_epilogue_dispatch(handle, matmul_descr, matD);
+        if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
            gate != rocblaslt_status_success)
             return gate;
+        if(fused_a2a_lacks_sdma_queues(prob))
+            return rocblaslt_status_invalid_value;
 #endif
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
 
@@ -3168,6 +3392,10 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+    /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
+     * offsets) without affecting the unclamped pref->max_workspace_bytes that
+     * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
+    size_t native_max_ws = clampWorkspaceSize(__func__, pref->max_workspace_bytes);
     // No algorithm can take these sizes or strides; report none rather than search at all.
     if(!problemFitsKernelArgs(matD->m,
                               matD->n,
@@ -3213,7 +3441,7 @@ rocblaslt_status
             return rocblaslt_status_invalid_value;
         }
         auto prob = construct_rocblaslt_problem(
-            handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, pref->max_workspace_bytes);
+            handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, native_max_ws);
 
         // Invalid arguments come back with M, N and K zeroed. No algorithm applies to an empty
         // problem, and searching for one is slow and can divide by zero.
@@ -3261,7 +3489,7 @@ rocblaslt_status
                                                           matmul_desc,
                                                           heuristicResultsArray,
                                                           tuningFile.path,
-                                                          pref->max_workspace_bytes);
+                                                          native_max_ws);
             if(override_success)
                 requestedAlgoCount--;
 
@@ -3277,7 +3505,7 @@ rocblaslt_status
                                       override_success ? &heuristicResultsArray[1]
                                                        : heuristicResultsArray,
                                       returnAlgoCount,
-                                      pref->max_workspace_bytes,
+                                      native_max_ws,
                                       SolutionLookup::Heuristic,
                                       nullptr,
                                       &layoutRuledOut);
@@ -3342,10 +3570,7 @@ rocblaslt_status
     }
     return rocblaslt_status_success;
 }
-
-#ifdef __cplusplus
 }
-#endif
 
 void rocblaslt_init_gemmData(rocblaslt_handle       handle,
                              rocblaslt::RocGemmType gemmType,
@@ -4166,4 +4391,11 @@ extern "C" HIPBLASLT_EXPORT size_t hipblaslt_adaptive_reselections_for_test(void
     return matmulDesc
                ? adaptiveReselectionCount(static_cast<rocblaslt_matmul_desc>(matmulDesc)->m_data)
                : 0;
+}
+
+// Test support: the flag the HIPBLASLT_CHECK_NUMERICS scanner claims with
+// atomicCAS, or null when checking is off for the handle.
+extern "C" HIPBLASLT_EXPORT void* hipblaslt_check_numerics_flag_for_test(void* handle)
+{
+    return handle ? static_cast<rocblaslt_handle>(handle)->check_numerics_flag : nullptr;
 }
