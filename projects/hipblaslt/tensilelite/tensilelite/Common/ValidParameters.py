@@ -1345,18 +1345,22 @@ validParameters = { # we need to make sure this matches develop
     # (only when set) and is dropped from the solution before the logic yaml is written.
     "StinkyTofuParameters": -1,
     # StinkyTofu register allocation, per kernel: a mode, or a StinkyTofu config
-    # string that starts with one, such as "apply,classes=vs".
+    # string that names one, such as "apply,classes=vs". A string that names no
+    # mode is 0, whatever else it sets.
     #   0  off
     #   1  shadow      colour and report, rewrite nothing
     #   2  apply       rewrite operands; an over-budget kernel is still rejected
     #                  before allocation is asked
     #   3  force       as apply, but an over-budget kernel reaches allocation and
     #                  its verdict is re-judged against the count that comes out
-    # Only mode 3 changes which kernels are accepted; the rest change only how
-    # the accepted ones are coloured. The string's other settings (classes,
-    # allocator, unbankable, quadrant, ...) are listed in StinkyTofu's
-    # docs/developer/register-allocation.md, "Configuring allocation", and
-    # StinkyTofu parses them, so Tensile accepts exactly what the pipeline runs.
+    # Only mode 3 lets allocation admit a kernel the estimate rejected; any
+    # mode can still reject one whose emitted code no longer fits (see
+    # KernelWriter.stinkyTofuRegisterAllocationMode). The string's other
+    # settings (classes, allocator, unbankable, quadrant, ...) are listed in
+    # StinkyTofu's docs/developer/register-allocation.md, "Configuring
+    # allocation", and StinkyTofu parses them, so Tensile accepts what the
+    # pipeline parses. Rule names are checked only when the pass runs, so a
+    # misspelled one leaves the kernel with the producer's registers.
     # A solution keeps the shortest spelling: "apply" and "2,classes=auto" are both
     # 2. The kernel name records only the mode: nothing for 0, STRA<mode>
     # otherwise. The string's other settings stay in the solution and out of

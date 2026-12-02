@@ -11835,10 +11835,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
   def stinkyTofuRegisterAllocationMode(self, kernel) -> int:
     """Effective register allocation mode from the kernel parameter: 0 off, 1 shadow,
-    2 apply, 3 force apply -- the mode a config string starts with -- and 0 whenever
-    the StinkyTofu path will not run. The module is built on the same conditions
-    checked here, so mode 3 guarantees the resolver is reached, which is what makes
-    deferring safe.
+    2 apply, 3 force apply -- the mode a config string names, 0 when it names none --
+    and 0 whenever the StinkyTofu path will not run. The module is built on the same
+    conditions checked here, so mode 3 guarantees the resolver is reached, which is
+    what makes deferring safe.
 
     Only mode 3 defers, because only it needs to: shadow could not lower a count,
     and plain apply admits no kernel the pool estimate rejected, since a verdict

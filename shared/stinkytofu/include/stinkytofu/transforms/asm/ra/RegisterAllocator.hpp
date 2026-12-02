@@ -91,9 +91,10 @@ struct SplitAdvice {
     /// Refused under its ceiling, before the queue, rather than by pressure.
     bool capped = false;
     /// Every base it could take that values only occupy, the closest first.
-    /// Bases where a pinned or held value blocks a register come last; then
-    /// fewest registers blocked, fewest values holding them, fewest points
-    /// those values share with the block, and the lowest base.
+    /// Bases where a pinned value blocks a register come last; then fewest
+    /// registers blocked, fewest values holding them, fewest points those
+    /// values share with the block, and the lowest base. A base with a held
+    /// register is not listed: no newcomer may take one.
     std::vector<Base> bases;
 
     bool empty() const {
