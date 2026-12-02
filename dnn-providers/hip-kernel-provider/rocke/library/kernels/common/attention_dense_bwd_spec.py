@@ -93,7 +93,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, fields
 from types import MappingProxyType
-from typing import ClassVar, Optional
+from typing import Any, ClassVar, Optional
 
 from rocke.helpers.spec import non_default_fields, salted_kernel_name
 
@@ -278,7 +278,11 @@ class AttentionDenseBwdSpec:
     persistent: bool = False
     persist_decode: str = "kv_tile_major"
     xcd_remap: bool = False
-    body_knobs: tuple = ()
+    # Canonical ``((name, value), ...)``; ``__post_init__`` normalises whatever
+    # it is given through ``_canonical_knobs``. Spelled out rather than left a
+    # bare ``tuple`` so a descriptor packer can read the field's shape: an
+    # untyped tuple is one it has to refuse.
+    body_knobs: tuple[tuple[str, Any], ...] = ()
     name: str = "rocke_attn_dense_bwd"
 
     # Values of the per-arch ``body_variant`` field; the base has none.
