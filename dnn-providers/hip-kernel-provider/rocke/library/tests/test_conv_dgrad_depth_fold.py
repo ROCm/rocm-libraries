@@ -199,6 +199,45 @@ class DepthFoldFwdNumbers(unittest.TestCase):
                 np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-10)
 
 
+class DepthFoldSweepCache(unittest.TestCase):
+    """The sweep's depth-fold plans come from the cache and compile nothing."""
+
+    def _cache(self):
+        import tempfile
+        from pathlib import Path
+
+        from benchmarks.common.kernel_cache import KernelCache
+
+        return KernelCache(Path(tempfile.mkdtemp()), "gfx950")
+
+    def test_helpers_missing_from_cache_skip_without_compiling(self):
+        from unittest import mock
+
+        from benchmarks.common import direct_kernel_sweep as dks
+
+        with mock.patch(
+            "kernels.common.conv_dgrad_depth_fold.compile_depth_fold",
+            side_effect=AssertionError("must not compile"),
+        ):
+            plans, rejected = dks.depth_fold_dgrad_plans(
+                self._cache(), _problem(), "fp32", "gfx950"
+            )
+        self.assertEqual((plans, rejected), ([], []))
+
+    def test_only_fp32_storage_folds(self):
+        from benchmarks.common import direct_kernel_sweep as dks
+
+        cache = self._cache()
+        for kind in dks._DEPTH_FOLD_KINDS:
+            cache.put_blob(dks._depth_fold_blob_key(kind, "gfx950"), b"x", kind)
+        for dtype in ("fp16", "bf16"):
+            self.assertEqual(
+                dks.depth_fold_dgrad_plans(cache, _problem(), dtype, "gfx950"),
+                ([], []),
+            )
+        self.assertIsNotNone(dks._depth_fold_hsaco(cache, "weights", "gfx950"))
+
+
 class DepthFoldKernelBuild(unittest.TestCase):
     def test_kernels_build_and_validate(self):
         from kernels.common.conv_dgrad_depth_fold import (

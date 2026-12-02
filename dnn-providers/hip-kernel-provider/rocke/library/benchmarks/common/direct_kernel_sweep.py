@@ -302,6 +302,8 @@ def compile_all_direct(
     )
     if "fwd" in directions:
         prune_halo_entries(cache, all_jobs, log=log)
+    if "dgrad" in directions and dtype in _DEPTH_FOLD_DTYPES:
+        build_depth_fold_helpers(cache, arch, log=log)
     return rc
 
 
@@ -857,27 +859,45 @@ class DepthFoldPlan(DirectPlan):
         return f"depthfold+{self.identity.label()}"
 
 
-def _depth_fold_hsaco(kind: str, arch: str) -> Tuple[Path, str]:
-    """``(hsaco path, kernel name)`` of the depth-fold helper ``kind``, built
-    once per process."""
-    import os
-    import tempfile
+_DEPTH_FOLD_KINDS = ("weights", "overlap_add")
+# Operand storage the depth-fold helpers handle: both read and write fp32
+# buffers, so the 3-D tensors must be fp32 (TF32 stores fp32).
+_DEPTH_FOLD_DTYPES = ("fp32", "tf32")
 
+
+def _depth_fold_blob_key(kind: str, arch: str) -> str:
+    return f"depth_fold-{kind}-{arch}"
+
+
+def build_depth_fold_helpers(cache: KernelCache, arch: str, log=print) -> int:
+    """Store the depth-fold helper binaries in ``cache`` (``--compile-all``),
+    so a ``--run-from-cache`` run loads them and never compiles. Returns the
+    number of helpers compiled (0 when already cached)."""
     from kernels.common.conv_dgrad_depth_fold import compile_depth_fold
 
-    key = (kind, arch)
-    if key not in _DEPTH_FOLD_HSACO:
+    built = 0
+    for kind in _DEPTH_FOLD_KINDS:
+        key = _depth_fold_blob_key(kind, arch)
+        if cache.has_blob(key):
+            continue
         art = compile_depth_fold(kind, arch)
-        root = Path(
-            tempfile.mkdtemp(prefix="depth_fold_", dir=os.environ.get("TMPDIR"))
-        )
-        path = root / f"{art.kernel_name}.hsaco"
-        path.write_bytes(art.hsaco)
-        _DEPTH_FOLD_HSACO[key] = (path, art.kernel_name)
-    return _DEPTH_FOLD_HSACO[key]
+        cache.put_blob(key, art.hsaco, art.kernel_name)
+        built += 1
+    if built:
+        log(f"AOT compile-all: cached {built} depth-fold helper kernel(s)")
+    return built
 
 
-_DEPTH_FOLD_HSACO: dict = {}
+def _depth_fold_hsaco(
+    cache: KernelCache, kind: str, arch: str
+) -> Optional[Tuple[Path, str]]:
+    """``(hsaco path, kernel name)`` of the depth-fold helper ``kind`` stored
+    in ``cache`` by :func:`build_depth_fold_helpers`, or None when the cache
+    does not hold it. Never compiles."""
+    key = _depth_fold_blob_key(kind, arch)
+    if not cache.has_blob(key):
+        return None
+    return cache.blob_path(key), cache.blob_kernel_name(key)
 
 
 def depth_fold_dgrad_plans(
@@ -904,6 +924,10 @@ def depth_fold_dgrad_plans(
 
     if dgrad_depth_fold_reason(problem) is not None:
         return [], []
+    if dtype not in _DEPTH_FOLD_DTYPES:
+        # The helpers move fp32 buffers; the folded kernel would read and
+        # write the transposed weights / scratch in the operand dtype.
+        return [], []
     q = dgrad_depth_fold_problem(problem)
     if q.sH != q.sW or q.pH != q.pW or q.dH != 1 or q.dW != 1:
         return [], []
@@ -920,14 +944,24 @@ def depth_fold_dgrad_plans(
         stride=q.sH,
         dtype=dtype,
     )
+    wt = _depth_fold_hsaco(cache, "weights", arch)
+    oa = _depth_fold_hsaco(cache, "overlap_add", arch)
+    if wt is None or oa is None:
+        # --run-from-cache compiles nothing: the helpers come from the cache.
+        print(
+            "  [skip] depth fold: helper kernels are not in the cache "
+            "(rebuild the direct cache with --compile-all)",
+            flush=True,
+        )
+        return [], []
+    wt_path, wt_name = wt
+    oa_path, oa_name = oa
     inner, rejected = direct_plans(cache, direct, "dgrad", arch)
 
     eb = 4  # fp32 storage (fp32 and tf32)
     w_elems = problem.K * problem.Z * problem.Y * problem.X
     pix = problem.Hi * problem.Wi
     z_bytes = eb * q.N * pix * q.C
-    wt_path, wt_name = _depth_fold_hsaco("weights", arch)
-    oa_path, oa_name = _depth_fold_hsaco("overlap_add", arch)
     w_spec = DgradDepthFoldSpec(kind="weights", block_size=DEPTH_FOLD_BLOCK)
     oa_spec = DgradDepthFoldSpec(kind="overlap_add", block_size=DEPTH_FOLD_BLOCK)
     transpose = DirectStep(
