@@ -133,6 +133,9 @@ struct CompileRequest
     // Front end only (jitkc bir): stop after BIR generation, verification and the intrinsic
     // table check; Artifact::bir holds the BIR text. No code generation.
     bool birOnly = false;
+    // With birOnly: the BIR text carries source locations, exact float constants and the artifact notes
+    // (jitkc bir --locations).
+    bool birLocations = false;
 };
 
 // Compiles in this process (tests): prepareCompile with this process's toolchain, then compilePrepared.

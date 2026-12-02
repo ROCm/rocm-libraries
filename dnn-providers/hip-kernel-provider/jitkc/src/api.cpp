@@ -1056,7 +1056,9 @@ jitkcStatus_t jitkc::api::frontEnd(jitkcContext_t* ctx,
                                    const jitkcKnobs_t* kn,
                                    const char* target,
                                    std::string& bir,
-                                   jitkcDiag_t** diag)
+                                   jitkcDiag_t** diag,
+                                   const jitkcCompileOptions_t* opts,
+                                   bool locations)
 {
     if((ctx == nullptr) || (k == nullptr) || (target == nullptr))
     {
@@ -1071,11 +1073,13 @@ jitkcStatus_t jitkc::api::frontEnd(jitkcContext_t* ctx,
     try
     {
         jitkc::CompileRequest req;
-        if(const std::string e = compileRequest(ctx, k, kn, target, nullptr, req); !e.empty())
+        if(const std::string e = compileRequest(ctx, k, kn, target, opts, req); !e.empty())
         {
             return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, e);
         }
+        req.emitBir = req.emitLlvm = req.emitIsa = false;
         req.birOnly = true;
+        req.birLocations = locations;
         jitkc::Artifact art;
         const jitkc::worker::Outcome o = ctx->pool->compile(req, art);
         if(o.stage != jitkc::Stage::OK)

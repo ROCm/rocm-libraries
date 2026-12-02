@@ -101,6 +101,9 @@ This writes `out/rmsnorm.co` (the code object) and `out/rmsnorm.json` (the launc
 `jitkc key` prints the content key a `compile` of the same request would get (`{"key": ..., "target": ...}`),
 without compiling. `jitkc bir` runs the front end only and prints the BIR text, with no code generation and no
 worker; `--batch` reads one knob JSON object per line on standard input and prints a hash of each variant's BIR.
+`bir` takes `--fusion FILE` like `compile`. `--locations` adds each op's source location (`; @kernel.jitkc:12 via
+std/frag.lua:40`), the exact bits of float constants and the artifact notes to the text; `tools/frontend_gate.py`
+compares that text across front ends.
 
 Without `-o`, the files are named `<kernel>.<target>` in the current directory:
 

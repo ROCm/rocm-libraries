@@ -330,7 +330,14 @@ Stage compilePrepared(const CompileRequest& req,
     }
     if(req.emitBir || req.birOnly)
     {
-        out.bir = ir::print(k);
+        out.bir = ir::print(k, req.birOnly && req.birLocations);
+        if(req.birOnly && req.birLocations)
+        {
+            for(const auto& [key, text] : gc.notes)
+            {
+                out.bir += "note " + key + " = " + text + "\n";
+            }
+        }
     }
     if(req.birOnly)
     {

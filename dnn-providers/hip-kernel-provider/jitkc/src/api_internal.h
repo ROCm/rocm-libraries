@@ -24,11 +24,15 @@ jitkcArtifact_t* wrapArtifact(Artifact a);
 
 // The front end only (jitkc bir): descriptor + knobs + target -> BIR text, no code generation.
 // Needs a context created with a LocalCompiler. Declines and errors come back as from jitkcCompile.
+// opts: only its fusion request is used. locations: the BIR text carries source locations, exact
+// float constants and the artifact notes (the front-end identity gate compares it).
 jitkcStatus_t frontEnd(jitkcContext_t* ctx,
                        const jitkcKernel_t* k,
                        const jitkcKnobs_t* kn,
                        const char* target,
                        std::string& bir,
-                       jitkcDiag_t** diag);
+                       jitkcDiag_t** diag,
+                       const jitkcCompileOptions_t* opts = nullptr,
+                       bool locations = false);
 
 } // namespace jitkc::api

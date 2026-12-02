@@ -12,6 +12,8 @@
 //   jitkc key     <desc.jitkcd.json> --target T [--knobs ...]    -> the content key, without compiling
 //   jitkc bir     <desc.jitkcd.json> --target T [--knobs ...] [--std-dir D]  -> BIR text (front end only, no LLVM)
 //                [--batch [--emit bir]]: knob JSON lines on stdin -> "<fnv1a64>" / "FAIL <status>" lines
+//                [--fusion FILE] [--locations]: with a fusion request; BIR with source locations, exact float
+//                   constants and the artifact notes (tools/frontend_gate.py)
 //   jitkc hipdnn  <desc.jitkcd.json> -o DIR [--arch gfx950,gfx1151]   (default: gfx1151)
 //                -> hipDNN RFC 0017 descriptor set (UED, KMD, UMD, UHD, UDD, KDP with one
 //                   `jitkc` UKD per knob vector valid on at least one listed arch) plus
@@ -95,6 +97,7 @@ struct Args
     std::vector<std::string> modulePaths;
     size_t limit = 100000;
     bool batch = false; // bir --batch
+    bool locations = false; // bir --locations
 };
 
 int usage()
@@ -2110,6 +2113,10 @@ int runCli(int argc, char** argv)
         {
             a.batch = true;
         }
+        else if(s == "--locations")
+        {
+            a.locations = true;
+        }
         else if(s == "--aot-select")
         {
             a.aotSelect = next();
@@ -2302,10 +2309,22 @@ int runCli(int argc, char** argv)
             std::snprintf(b.data(), b.size(), "%016llx", static_cast<unsigned long long>(h));
             return std::string(b.data());
         };
+        // --fusion applies to the front end too; --locations adds source locations, exact float constants
+        // and the artifact notes to the BIR text (tools/frontend_gate.py compares it across front ends).
+        std::string birFusion;
+        jitkcCompileOptions_t birOpts{
+            .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
+        if(!a.fusion.empty())
+        {
+            std::ifstream ff(a.fusion);
+            birFusion.assign(std::istreambuf_iterator<char>(ff), std::istreambuf_iterator<char>());
+            birOpts.fusionJson = birFusion.c_str();
+        }
         if(!a.batch)
         {
             std::string bir;
-            if(const jitkcStatus_t s = jitkc::api::frontEnd(ctx, k, kn, a.target.c_str(), bir, &d);
+            if(const jitkcStatus_t s
+               = jitkc::api::frontEnd(ctx, k, kn, a.target.c_str(), bir, &d, &birOpts, a.locations);
                s != JITKC_STATUS_SUCCESS)
             {
                 return failDiag("bir", s, d);
@@ -2331,7 +2350,8 @@ int runCli(int argc, char** argv)
             jitkcStatus_t s = jitkcKnobsSetJson(trial, line.empty() ? "{}" : line.c_str(), &dd);
             if(s == JITKC_STATUS_SUCCESS)
             {
-                s = jitkc::api::frontEnd(ctx, k, trial, a.target.c_str(), bir, &dd);
+                s = jitkc::api::frontEnd(
+                    ctx, k, trial, a.target.c_str(), bir, &dd, &birOpts, a.locations);
             }
             jitkcKnobsDestroy(trial);
             if(s == JITKC_STATUS_SUCCESS)

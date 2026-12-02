@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 #include <unordered_map>
@@ -2379,15 +2380,37 @@ static std::string vname(const Value* v)
     return s;
 }
 
-static void
-    printOps(std::ostringstream& os, const std::vector<Op*>& ops, int indent, const Kernel& k);
-static void printRegion(std::ostringstream& os, const Region& r, int indent, const Kernel& k)
+// With `locations` (jitkc bir --locations), every op line ends in its source location, the location of
+// each value the op defines when it differs, and float constants print their exact bits: the front-end
+// identity gate compares this text.
+static void printOps(std::ostringstream& os,
+                     const std::vector<Op*>& ops,
+                     int indent,
+                     const Kernel& k,
+                     bool locations);
+static void printRegion(
+    std::ostringstream& os, const Region& r, int indent, const Kernel& k, bool locations)
 {
-    printOps(os, r.ops, indent, k);
+    if(locations)
+    {
+        const std::string pad(static_cast<size_t>(indent) * 2, ' ');
+        for(const Value* a : r.iterArgs)
+        {
+            os << pad << "; arg " << vname(a) << " @" << a->loc << "\n";
+        }
+        if(r.arg != nullptr)
+        {
+            os << pad << "; arg " << vname(r.arg) << " @" << r.arg->loc << "\n";
+        }
+    }
+    printOps(os, r.ops, indent, k, locations);
 }
 
-static void
-    printOps(std::ostringstream& os, const std::vector<Op*>& ops, int indent, const Kernel& k)
+static void printOps(std::ostringstream& os,
+                     const std::vector<Op*>& ops,
+                     int indent,
+                     const Kernel& k,
+                     bool locations)
 {
     const std::string pad(static_cast<size_t>(indent) * 2, ' ');
     for(const Op* op : ops)
@@ -2431,6 +2454,12 @@ static void
         if(op->kind == OpKind::CONST_FLOAT)
         {
             os << " " << op->floatAttr;
+            if(locations)
+            {
+                std::array<char, 40> hex{};
+                std::snprintf(hex.data(), hex.size(), "%a", op->floatAttr);
+                os << " (" << hex.data() << ")";
+            }
         }
         if(op->kind == OpKind::THREAD_ID || op->kind == OpKind::BLOCK_ID
            || op->kind == OpKind::VEC_EXTRACT || op->kind == OpKind::VEC_INSERT
@@ -2515,32 +2544,47 @@ static void
                 os << ", " << vname(c);
             }
             os << " {\n";
-            printRegion(os, *op->regions[0], indent + 1, k);
+            printRegion(os, *op->regions[0], indent + 1, k, locations);
             os << pad << "}";
         }
         else if(op->kind == OpKind::REPEAT)
         {
             os << " {\n";
-            printRegion(os, *op->regions[0], indent + 1, k);
+            printRegion(os, *op->regions[0], indent + 1, k, locations);
             os << pad << "}";
         }
         else if(op->kind == OpKind::IF)
         {
             os << " {\n";
-            printRegion(os, *op->regions[0], indent + 1, k);
+            printRegion(os, *op->regions[0], indent + 1, k, locations);
             os << pad << "}";
             if(op->regions.size() > 1)
             {
                 os << " else {\n";
-                printRegion(os, *op->regions[1], indent + 1, k);
+                printRegion(os, *op->regions[1], indent + 1, k, locations);
                 os << pad << "}";
+            }
+        }
+        if(locations)
+        {
+            os << " ; @" << op->loc;
+            const auto valueLoc = [&](const Value* v) {
+                if(v != nullptr && v->loc != op->loc)
+                {
+                    os << " " << vname(v) << "@" << v->loc;
+                }
+            };
+            valueLoc(op->result);
+            for(const Value* v : op->results)
+            {
+                valueLoc(v);
             }
         }
         os << "\n";
     }
 }
 
-std::string print(const Kernel& k)
+std::string print(const Kernel& k, bool locations)
 {
     std::ostringstream os;
     os << "bir.v0 kernel @" << k.name << " workgroup(" << k.workgroupSize[0] << ","
@@ -2582,8 +2626,8 @@ std::string print(const Kernel& k)
         os << "\n";
     }
     os << "{\n";
-    printOps(os, k.consts, 1, k); // interned constants, visible everywhere
-    printRegion(os, k.body, 1, k);
+    printOps(os, k.consts, 1, k, locations); // interned constants, visible everywhere
+    printRegion(os, k.body, 1, k, locations);
     os << "}\n";
     for(const auto& f : k.funcs)
     {
@@ -2599,7 +2643,7 @@ std::string print(const Kernel& k)
             os << ((i != 0u) ? ", " : "") << f->results[i].str();
         }
         os << ")" << (f->alwaysInline ? " alwaysinline" : " noinline") << " {\n";
-        printRegion(os, f->body, 1, k);
+        printRegion(os, f->body, 1, k, locations);
         os << "}\n";
     }
     return os.str();

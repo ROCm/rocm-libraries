@@ -689,7 +689,9 @@ private:
     std::function<std::string()> _loc;
 };
 
-std::string print(const Kernel& k);
+// The BIR text. With `locations`, op lines also carry their source locations and float constants their exact
+// bits (jitkc bir --locations; the front-end identity gate compares it).
+std::string print(const Kernel& k, bool locations = false);
 // Checks types, operand scoping (a value may only be used inside the region that defined it or
 // a nested region) and structural invariants. Returns an empty string when valid.
 std::string verify(const Kernel& k);
