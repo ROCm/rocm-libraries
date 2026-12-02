@@ -87,12 +87,6 @@ bool rocke_bn_out_is_mixed(const char* dtype, const char* out_dtype);
 /* Python bn_out_dtype_error: NULL when the pair is usable, else the reason. */
 const char* rocke_bn_out_dtype_error(const char* dtype, const char* out_dtype);
 
-/* Python bn_stat_form_error: NULL when usable, else the reason. */
-const char* rocke_bn_stat_form_error(bool training, const char* stat_form);
-
-/* stat_form == "inv_var" (NULL reads as the "var_eps" default). */
-bool rocke_bn_stat_form_is_inv_var(const char* stat_form);
-
 /* Python bn_out_name_flag: writes the "o<out dtype>" flag name into `buf`
  * (capacity cap) and returns 1 when the flag is on (mixed spec and `used`),
  * else writes "" and returns 0. */
@@ -116,11 +110,24 @@ typedef struct rocke_bn_stat_ptrs
 
 void rocke_bn_stat_ptr_params(rocke_ir_builder_t* b, rocke_bn_stat_ptrs_t* st);
 
-/* Python bn_infer_stat_params: Mean and Var (var_eps) or InvVar (inv_var). */
-void rocke_bn_infer_stat_params(rocke_ir_builder_t* b,
-                                const char* stat_form,
-                                rocke_value_t** mean,
-                                rocke_value_t** var);
+/* Python INFER_STAT_PARAM / INFER_FLAG_PARAM: every inference kernel reads
+ * one per-channel f32 statistic (variance, or inverse standard deviation when
+ * the runtime i32 inv_var argument is non-zero) and always takes eps. */
+#define ROCKE_BN_INFER_STAT_PARAM "VarOrInvVar"
+#define ROCKE_BN_INFER_FLAG_PARAM "inv_var"
+
+/* Python bn_infer_stat_params: Mean and VarOrInvVar (f32, readonly) of an
+ * inference kernel. */
+void rocke_bn_infer_stat_params(rocke_ir_builder_t* b, rocke_value_t** mean, rocke_value_t** var);
+
+/* Python bn_infer_scalar_params: trailing eps (f32) and inv_var (i32) params
+ * of an inference kernel. */
+void rocke_bn_infer_scalar_params(rocke_ir_builder_t* b,
+                                  rocke_value_t** eps,
+                                  rocke_value_t** inv_flag);
+
+/* Python bn_inv_flag_set: i1 `inv_var != 0` (uniform). */
+rocke_value_t* rocke_bn_inv_flag_set(rocke_ir_builder_t* b, rocke_value_t* inv_flag);
 
 /* Python bn_ptr_nonnull: i1 `ptr != null`. */
 rocke_value_t* rocke_bn_ptr_nonnull(rocke_ir_builder_t* b, rocke_value_t* ptr);
@@ -155,10 +162,11 @@ void rocke_bn_emit_stat_outputs(rocke_ir_builder_t* b,
                                 rocke_value_t* eps,
                                 rocke_value_t* momentum);
 
-/* Python bn_inv_std: `var_or_inv` itself for inv_var inference
- * (`inv_var_form`), else rsqrt(var + eps). */
+/* Python bn_inv_std: rsqrt(var + eps) for training (`inv_flag` NULL); for
+ * inference select(inv_var != 0, var_or_inv, rsqrt(var_or_inv + eps)) on the
+ * runtime inv_var kernel argument `inv_flag`. */
 rocke_value_t* rocke_bn_inv_std(rocke_ir_builder_t* b,
-                                bool inv_var_form,
+                                rocke_value_t* inv_flag,
                                 rocke_value_t* var_or_inv,
                                 rocke_value_t* eps);
 

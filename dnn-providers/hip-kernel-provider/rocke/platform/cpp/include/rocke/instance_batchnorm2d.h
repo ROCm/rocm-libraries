@@ -15,7 +15,8 @@
  * (RunningMean{In,Out} / RunningVar{In,Out}, optional at run time) with the
  * usual EMA (running = (1-momentum)*running + momentum*batch_stat) and stores
  * the optional saved statistics; training=false skips the reduction and
- * normalises with the caller's Mean and Var (or InvVar, see stat_form). All
+ * normalises with the caller's Mean and VarOrInvVar (variance or inverse
+ * standard deviation, picked by the runtime inv_var kernel argument). All
  * per-channel parameters and statistics are f32.
  *
  * See the Python module's docstring for why this is its own family (not a
@@ -66,8 +67,6 @@ typedef struct rocke_batchnorm2d_spec
     const char* out_dtype; /* default "" (= dtype); Y stream dtype, "f32"
                             * with an f16 / bf16 dtype is a mixed spec   */
     bool training; /* default true                      */
-    const char* stat_form; /* default "var_eps" ("var_eps"|"inv_var"),
-                            * inference only                             */
     int channels_per_block; /* default 1 (byte-identical when 1) */
     int n_groups; /* default 1 (byte-identical when 1) */
     bool fast_reduce; /* default false (byte-identical when false) */
@@ -238,7 +237,6 @@ typedef struct rocke_batchnorm2d_flat_infer_spec
     bool aligned; /* default true */
     const char* dtype; /* default "f16" ("f16"|"bf16") */
     const char* out_dtype; /* default "" (= dtype); Y stream dtype */
-    const char* stat_form; /* default "var_eps" ("var_eps"|"inv_var") */
     int wave_size; /* default 64 */
     const char* name; /* default "rocke_batchnorm2d_flat_infer" */
 } rocke_batchnorm2d_flat_infer_spec_t;

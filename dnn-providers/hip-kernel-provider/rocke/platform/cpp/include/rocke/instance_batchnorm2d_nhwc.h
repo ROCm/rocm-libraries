@@ -53,8 +53,6 @@ typedef struct rocke_batchnorm2d_nhwc_spec
     int wave_size; /* default 64 */
     bool dynamic; /* default true */
     const char* name; /* default "rocke_batchnorm2d_nhwc" */
-    const char* stat_form; /* default "var_eps" ("var_eps"|"inv_var"),
-                            * mode "infer" only                          */
 } rocke_batchnorm2d_nhwc_spec_t;
 
 rocke_batchnorm2d_nhwc_spec_t rocke_batchnorm2d_nhwc_spec_default(void);
