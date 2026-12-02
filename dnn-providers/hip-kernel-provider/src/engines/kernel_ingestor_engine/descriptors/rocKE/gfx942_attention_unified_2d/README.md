@@ -33,6 +33,9 @@ plan's workspace (`packs/Gfx942AttentionUnified2DGeometry.hpp`).
   outputs 0, as the hipDNN reference does for a row of `-inf` scores. A finite value,
   `finfo(float32).min` included, is a score like any other (a row of them gets the uniform
   softmax), and a NaN on a visible key makes its row NaN, as in the reference.
+  Decode (seqlen_q 1) with an `attn_mask` is served here too: `hipkernel:Gfx942AttentionUnified3d`
+  ships no bias kernel, so the decode hand-off to it applies only to graphs without one. Biased
+  decode at head size 256 is declined (this catalog has 64 and 128 only).
 - Cells: head size x dtype x GQA ratio. The kernels read the head counts as kernel arguments
   and bake only the ratio (KMD `num_queries_per_kv`), so one variant serves every head pair of
   its ratio.

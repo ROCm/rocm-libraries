@@ -91,6 +91,9 @@ struct Unified2DGraphArch
     /// by head pair rather than by ratio lists pairs a ratio list cannot name.
     const int64_t* shippedGqaRatios = nullptr;
     std::size_t numShippedGqaRatios = 0;
+    /// Whether decode carrying an attn_mask stays with this engine instead of being handed
+    /// off: true where the split-KV engine ships no bias kernel.
+    bool keepsBiasedDecode = false;
 };
 
 /// Whether the catalog ships a kernel for GQA group @p ratio: the one ratio rule. graph_match
@@ -131,7 +134,8 @@ inline std::string describeShippedGqaRatios(const Unified2DGraphArch& arch)
  *
  * The shared unified-attention match (UnifiedAttentionGraphMatch.hpp) around the 2D engines'
  * rules: a whole GQA group the catalog ships (up to the traits' widest), head_size 64 or 128,
- * q_len <= kv_len, decode handed to the split-KV engine, and the arch's mask restriction. Each
+ * q_len <= kv_len, decode handed to the split-KV engine (unless it carries an attn_mask the
+ * split-KV engine has no kernel for), and the arch's mask restriction. Each
  * decline of a graph with an SDPA-forward node logs its cause at INFO under the engine's name;
  * any other graph declines silently.
  *
@@ -197,8 +201,12 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
     // Decode (one query token per sequence) is the split-KV engine's wherever it can be
     // built: there the 2D kernel runs one under-filled Q block per sequence while the
     // split-KV kernel splits the keys across CTAs. No select_path crossover is replayed: the
-    // boundary is this static rule.
-    if(problem.seqLenQ == 1 && arch.decodeHandedOff(problem.numQueryHeads, problem.numKvHeads))
+    // boundary is this static rule. Biased decode stays here where the split-KV engine ships
+    // no bias kernel (keepsBiasedDecode).
+    const bool biasedDecodeStays
+        = arch.keepsBiasedDecode && operands->attributes->attn_mask_tensor_uid().has_value();
+    if(problem.seqLenQ == 1 && !biasedDecodeStays
+       && arch.decodeHandedOff(problem.numQueryHeads, problem.numKvHeads))
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{arch.engineName, "decode"})
                                << "decode (seqlen_q 1) with a GQA group of " << *ratio

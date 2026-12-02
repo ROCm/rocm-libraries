@@ -174,6 +174,35 @@ TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRa
     }
 }
 
+/// Decode with an attn_mask stays here: the split-KV catalog ships no bias kernel, so this
+/// engine's bias kernels serve it, at every ratio the decode hand-off covers.
+TEST(TestGfx942AttentionUnified2DMatchers, KeepsDecodeWithAnAttnMaskForItsBiasKernels)
+{
+    GraphSpec decode;
+    decode.seqLenQ = 1;
+    decode.seqLenKv = 4096;
+    for(const auto& [hq, hkv] :
+        std::vector<std::pair<int64_t, int64_t>>{{8, 8}, {8, 4}, {8, 2}, {64, 8}, {16, 1}})
+    {
+        decode.numQueryHeads = hq;
+        decode.numKvHeads = hkv;
+        const GraphSpec biased = withBias(decode);
+        KernelSpec bias = biasKernel();
+        bias.numQueriesPerKv = hq / hkv;
+        KernelSpec plain;
+        plain.numQueriesPerKv = hq / hkv;
+        EXPECT_TRUE(graphMatches(biased)) << "Hq " << hq << " Hkv " << hkv;
+        EXPECT_TRUE(matchesKernel(biased, bias)) << "Hq " << hq << " Hkv " << hkv;
+        EXPECT_FALSE(matchesKernel(biased, plain)) << "Hq " << hq << " Hkv " << hkv;
+        for(const auto& biasCase : servedBiasCases(decode))
+        {
+            EXPECT_TRUE(graphMatches(biasCase.spec))
+                << biasCase.name << " Hq " << hq << " Hkv " << hkv;
+        }
+        EXPECT_FALSE(graphMatches(decode)) << "Hq " << hq << " Hkv " << hkv;
+    }
+}
+
 /// A group the catalog ships no kernel for is declined by name rather than left to empty the
 /// catalog at kernel_match: at prefill and at decode alike, since the split-KV engine ships no
 /// such group either.

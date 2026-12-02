@@ -539,6 +539,18 @@ TEST(TestGfx942AttentionUnified2DDispatch, ReachesTheLoaderForABiasKernelAndAnAt
     EXPECT_NE(failure.find("does not exist"), std::string::npos) << failure;
 }
 
+/// Decode with an attn_mask is this engine's (the split-KV engine ships no bias kernel): a
+/// seqlen_q 1 graph prepares like any other, up to the loader.
+TEST(TestGfx942AttentionUnified2DDispatch, ReachesTheLoaderForABiasedDecodeGraph)
+{
+    GraphSpec decode = withBias(GraphSpec{});
+    decode.seqLenQ = 1;
+    const Graph graph(decode);
+    const std::string failure = prepareFailure(graph, bindingsFor(graph), biasKpackKernel());
+    ASSERT_FALSE(failure.empty());
+    EXPECT_NE(failure.find("does not exist"), std::string::npos) << failure;
+}
+
 /// prepare() is reachable without kernel_match: a bias kernel launched for a graph without an
 /// attn_mask would read a null bias, and a plain kernel for a graph with one would drop it.
 TEST(TestGfx942AttentionUnified2DDispatch, RefusesToPrepareAKernelOnTheOtherSideOfTheBiasPairing)

@@ -309,7 +309,8 @@ void checkRatioAndWindow(const AttentionUnified2DCandidate& candidate,
 ///
 /// The gfx942 tiled 2D body computes only the bottom-right causal band, so the catalog carries
 /// only that mask. Decode (one query token per sequence) is hipkernel:Gfx942AttentionUnified3d's
-/// at every GQA ratio its split-KV catalog ships.
+/// at every GQA ratio its split-KV catalog ships, except decode with an attn_mask: the split-KV
+/// catalog ships no bias kernel, so this engine's bias kernels serve it.
 constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
     {"gfx942",
      GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME,
@@ -319,7 +320,8 @@ constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
      "Unified3d",
      /*bottomRightOnly=*/true,
      GFX942_UNIFIED_2D_SHIPPED_RATIOS.data(),
-     GFX942_UNIFIED_2D_SHIPPED_RATIOS.size()},
+     GFX942_UNIFIED_2D_SHIPPED_RATIOS.size(),
+     /*keepsBiasedDecode=*/true},
     &candidateFor,
     &headsMatch,
     &checkRatioAndWindow};
