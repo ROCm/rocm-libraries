@@ -1662,7 +1662,8 @@ namespace TensileLite
                 if(sizes.size() >= 4)
                 {
                     // Built as PredictionLibrary builds the ranking's problem, so both see
-                    // the same operand layouts and pick the same WGM.
+                    // the same operand layouts and pick the same WGM.  lda/ldb (DRAM channel
+                    // camping in the latency model) do not enter the WGM choice.
                     auto miDataType = datatypeToAnalyticalDatatype(problem.computeInputTypeA());
                     if(problem.f32XdlMathOp() == rocisa::DataType::XFloat32)
                         miDataType = origami::data_type_t::XFloat32;

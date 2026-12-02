@@ -3640,3 +3640,158 @@ TEST_CASE("GEMM: gfx1151 PGR 1 overlaps loads and compute", "[gemm][gfx1151]") {
   CAPTURE(tile(arch_t::gfx1150, 1), tile(arch_t::gfx1150, 2));
   REQUIRE(tile(arch_t::gfx1150, 1) > 1.2 * tile(arch_t::gfx1150, 2));
 }
+
+TEST_CASE("GEMM: gfx115x charges DRAM channel camping by row stride", "[gemm][camping]") {
+  using arch_t       = origami::hardware_t::architecture_t;
+  const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2900000);
+  REQUIRE(gfx1150.dram_channels() == 4);
+  REQUIRE(gfx1150.dram_interleave_bytes() == 256);
+  auto mem = [&](const origami::hardware_t& hw, size_t mt_m, size_t mt_n, size_t lda, size_t ldb) {
+    auto problem = make_problem(1536, 352, 1536);  // bf16 TN
+    problem.lda  = lda;
+    problem.ldb  = ldb;
+    auto config  = make_config(mt_m, mt_n, 64, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, hw, config, origami::gemm::context_t(problem, hw, config));
+  };
+  const double base = mem(gfx1150, 256, 96, 0, 0);
+  // Unknown strides, or strides that are no multiple of the 256 B interleave, spread a tile's
+  // rows over all channels.
+  REQUIRE(mem(gfx1150, 256, 96, 1600, 1600) == base);  // 3200 B
+  // A at 3072 B (3 x 1024 B): every row on one channel.  At 3584 B (7 x 512 B) the rows
+  // alternate between two channels and the tile streams twice as fast.
+  const double one_channel  = mem(gfx1150, 256, 96, 1536, 1600) - base;
+  const double two_channels = mem(gfx1150, 256, 96, 1792, 1600) - base;
+  REQUIRE(one_channel > 0);
+  REQUIRE(one_channel == Approx(2 * two_channels));
+  // A row longer than the 256 B interleave spans more channels: 512 B rows (DepthU 256) at a
+  // 1024 B-multiple stride hit two channels, 1024 B rows (DepthU 512) all four.
+  auto mem_du = [&](size_t du, size_t lda) {
+    auto problem = make_problem(1536, 352, 1536);
+    problem.lda  = lda;
+    problem.ldb  = 1600;
+    auto config  = make_config(256, 96, du, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
+  };
+  REQUIRE(mem_du(512, 1536) == mem_du(512, 0));
+  const double du256_one   = mem_du(256, 1536) - mem_du(256, 0);
+  const double du256_two   = mem_du(256, 1792) - mem_du(256, 0);
+  REQUIRE(du256_one > 0);
+  REQUIRE(du256_two == 0);
+  // The camped tile is serialized: a 256-row A tile costs more than a 192-row one.
+  REQUIRE(one_channel > mem(gfx1150, 192, 128, 1536, 1600) - mem(gfx1150, 192, 128, 0, 0));
+  // B is charged the same way: B at 3072 B (ldb 1536) with A padded.
+  REQUIRE(mem(gfx1150, 256, 96, 1600, 1536) > base);
+  // Non-transposed A is contiguous along M: a 256-row bf16 tile loads 512 B per row, two
+  // channels at a 1024 B-multiple stride, like a 128 B row at an odd 512 B-multiple stride.
+  auto mem_nn = [&](size_t mt_m, size_t lda) {
+    auto problem = make_problem(1536, 352, 1536, origami::transpose_t::N, origami::transpose_t::N);
+    problem.lda  = lda;
+    problem.ldb  = 1600;
+    auto config  = make_config(mt_m, 96, 64, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
+  };
+  REQUIRE(mem_nn(256, 1536) > mem_nn(256, 0));
+  // A 192 B row (MT_M 96) straddles 256 B blocks in half the tiles: those touch two channels at a
+  // 1024 B-multiple stride (else one), and at an odd 512 B multiple two of the starting offsets
+  // still leave the tile on two channels.
+  auto mem_nn96 = [&](size_t lda) {
+    auto problem = make_problem(1536, 352, 1536, origami::transpose_t::N, origami::transpose_t::N);
+    problem.lda  = lda;
+    auto config  = make_config(96, 96, 64, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
+  };
+  const double nn96_camped = mem_nn96(1536) - mem_nn96(0);
+  const double nn96_odd512 = mem_nn96(1792) - mem_nn96(0);
+  REQUIRE(nn96_camped > nn96_odd512);
+  REQUIRE(nn96_odd512 > 0);
+  // A 384 B row (MT_M 192) starts at offset 0 or 128 of a 256 B block and touches two
+  // channels in either case: half the cost of the single-channel 128 B row.
+  const double nn192 = mem_nn(192, 1536) - mem_nn(192, 0);
+  REQUIRE(nn192 == Approx(0.5 * (mem(gfx1150, 192, 96, 1536, 1600) - mem(gfx1150, 192, 96, 0, 0))).epsilon(0.02));
+  // Rows are clamped to the problem: with M = 128 a MT256 tile loads 256 B rows, as MT128 does.
+  auto mem_m128 = [&](size_t mt_m, size_t lda) {
+    auto problem = make_problem(128, 352, 1536, origami::transpose_t::N, origami::transpose_t::N);
+    problem.lda  = lda;
+    auto config  = make_config(mt_m, 96, 64, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
+  };
+  REQUIRE(mem_m128(256, 1536) - mem_m128(256, 0) == Approx(mem_m128(128, 1536) - mem_m128(128, 0)));
+  // K shorter than DepthU: rows are K long.  K = 128 bf16 with DepthU 256 loads 256 B rows (one
+  // channel), not 512 B.
+  auto mem_shortk = [&](size_t lda) {
+    auto problem = make_problem(1536, 352, 128);
+    problem.lda  = lda;
+    problem.ldb  = 1600;
+    auto config  = make_config(256, 96, 256, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
+  };
+  REQUIRE(mem_shortk(1536) > mem_shortk(0));
+  // W4A16 keeps its calibrated memory model: int4 A at 1536 B (lda 3072) is not charged.
+  auto w4 = [&](size_t lda) {
+    auto problem    = make_problem(8192, 256, 2816);
+    problem.a_dtype = origami::data_type_t::Int4;
+    problem.lda     = lda;
+    auto config     = make_config(96, 256, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1150, config, origami::gemm::context_t(problem, gfx1150, config));
+  };
+  REQUIRE(w4(3072) == w4(0));
+  // gfx1151: 16 channels wrapping at 4 KiB.  Rows 8 KiB apart all hit one channel, 6 KiB apart
+  // two; a padded stride spreads them over all 16.
+  const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1151, 40, 65536, 512 * 1024, 2 << 20, 2900000);
+  REQUIRE(gfx1151.dram_channels() == 16);
+  REQUIRE(gfx1151.dram_interleave_bytes() == 256);
+  auto mem51 = [&](size_t lda) {
+    auto problem = make_problem(2560, 1024, 4096);
+    problem.lda  = lda;
+    problem.ldb  = 4160;
+    auto config  = make_config(128, 96, 64, 16, 16, 16, false, 8, 2, 0, 0, 0);
+    return origami::gemm::compute_memory_latency(
+        problem, gfx1151, config, origami::gemm::context_t(problem, gfx1151, config));
+  };
+  const double g51_pad = mem51(4160);
+  REQUIRE(mem51(4096) > mem51(2048 + 1024));  // 8 KiB stride: 1 channel; 6 KiB: 2 channels
+  REQUIRE(mem51(2048 + 1024) > g51_pad);
+  // A 16-row tile of 128 B rows is 2 KiB, but the tiles next to it in M load the following rows
+  // at the same time: padded, the run reaches all 16 channels; a stride of 512 mod 4096 B only 8.
+  {
+    auto small = [&](size_t lda) {
+      auto problem = make_problem(2560, 1024, 4096);
+      problem.lda  = lda;
+      problem.ldb  = 4160;
+      auto config  = make_config(16, 64, 64, 16, 16, 16, false, 4, 2, 0, 0, 0);  // A: 16 rows x 128 B
+      return origami::gemm::compute_memory_latency(
+          problem, gfx1151, config, origami::gemm::context_t(problem, gfx1151, config));
+    };
+    REQUIRE(small(4160) == small(0));
+    REQUIRE(small(2304) > small(0));
+    REQUIRE(small(4096) > small(2304));
+  }
+  // A problem 3 rows tall (384 B, two blocks' worth) is not charged at a padded stride; at
+  // 8 KiB all its rows share one channel.
+  {
+    auto few = [&](size_t lda) {
+      auto problem = make_problem(3, 1024, 4096);
+      problem.lda  = lda;
+      problem.ldb  = 4160;
+      auto config  = make_config(16, 64, 64, 16, 16, 16, false, 4, 2, 0, 0, 0);
+      return origami::gemm::compute_memory_latency(
+          problem, gfx1151, config, origami::gemm::context_t(problem, gfx1151, config));
+    };
+    REQUIRE(few(4160) == few(0));
+    REQUIRE(few(4096) > few(0));
+  }
+  // Architectures without a known channel layout are unchanged.
+  const auto gfx1152 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1152, 8, 65536, 512 * 1024, 2 << 20, 2900000);
+  REQUIRE(gfx1152.dram_channels() == 0);
+  REQUIRE(mem(gfx1152, 256, 96, 1536, 1536) == mem(gfx1152, 256, 96, 0, 0));
+}

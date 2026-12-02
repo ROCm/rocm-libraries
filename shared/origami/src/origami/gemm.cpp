@@ -2096,7 +2096,70 @@ double compute_memory_latency(const problem_t& problem,
                                     : 0.0;
   double L_mem = std::max({L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram});
 
+  // 10) DRAM channel camping.  When an operand's row stride is a multiple of the channel
+  // interleave times the channel count, every row of a tile maps to the same channel (half
+  // the channels for an odd multiple of half that, and so on), so the workgroup that misses
+  // the tile streams it through that fraction of the DRAM bandwidth while the workgroups
+  // sharing it wait.  Only that part of the serialization that the rest of the iteration
+  // does not hide is added; the fraction is fitted to load-only main-loop times on gfx1150 and
+  // kept on gfx1151: 2560x1024x4096 bf16 runs 20%/7% slower at 8 KiB/4 KiB strides than padded,
+  // and the term charges an MT128x96 tile 1.33x/1.07x there.
+  double L_camp = 0.0;
+  const size_t dram_channels = hardware.dram_channels();
+  const size_t interleave    = hardware.dram_interleave_bytes();
+  // W4A16 keeps the memory model its dequantize and Stream-K terms were calibrated with (see
+  // dram_rate()); with camping, 2 of the 3 gfx1150 W4A16 picks it changed got slower.
+  if (dram_channels > 1 && interleave > 0 && dram_bw > 0 && !is_w4a16(problem, hardware)) {
+    // A tile row loads row_elems contiguous elements per K-iteration; consecutive rows are ld
+    // apart.  Along a K-contiguous operand the tiles next to each other in M (A) or N (B) load
+    // the following rows in the same iteration, so channels are counted over a run of rows of
+    // the problem (at most 64), not of one tile; otherwise over the tile's K rows.  Tiles start
+    // at multiples of the row length within the channel window (interleave x channels), so the
+    // cost is averaged over those starting offsets, each costing the tile's bytes over the
+    // bandwidth of the channels the run touches, relative to the most it could touch.
+    const size_t window = interleave * dram_channels;
+    auto camped = [&](size_t ld, size_t bits, size_t row_elems, size_t rows, double tile_bytes,
+                      double ld_to_dram) {
+      const size_t stride    = ld * bits / 8;
+      const size_t row_bytes = std::max<size_t>(row_elems * bits / 8, 1);
+      if (ld_to_dram <= 0 || stride == 0 || row_bytes >= window) return 0.0;
+      const size_t offsets = window / std::gcd(row_bytes, window);
+      const size_t n_rows  = std::min<size_t>(std::max<size_t>(rows, 1), 64);
+      // A run shorter than the window cannot use every channel; packed densely it uses this many.
+      const size_t best =
+          std::min(dram_channels, (n_rows * row_bytes + interleave - 1) / interleave);
+      double cost = 0.0;
+      for (size_t j = 0; j < offsets; ++j) {
+        const size_t start = j * row_bytes % window;
+        size_t touched     = 0;  // bit mask of channels
+        for (size_t r = 0; r < n_rows; ++r) {
+          const size_t first = (start + r * stride) % window;
+          for (size_t b = first / interleave; b <= (first + row_bytes - 1) / interleave; ++b)
+            touched |= size_t{1} << (b % dram_channels);
+        }
+        const size_t channels = static_cast<size_t>(__builtin_popcountll(touched));
+        if (channels < best)
+          cost += tile_bytes / (dram_bw * static_cast<double>(channels) / dram_channels);
+      }
+      return cost / static_cast<double>(offsets);
+    };
+    // A is contiguous along K when transposed (rows: M), else along M (rows: K); B along K when
+    // not transposed (rows: N), else along N (rows: K).
+    const size_t k_tile = std::min(config.mt.k, problem.size.k);
+    const size_t m_tile = std::min(config.mt.m, problem.size.m);
+    const size_t n_tile = std::min(config.mt.n, problem.size.n);
+    const bool   a_t    = problem.a_transpose == transpose_t::T;
+    const bool   b_n    = problem.b_transpose == transpose_t::N;
+    L_camp = std::max(camped(problem.lda, a_bits, a_t ? k_tile : m_tile, a_t ? problem.size.m : k_tile,
+                             traffic.a_iter_bytes, Ld_A_dram),
+                      camped(problem.ldb, b_bits, b_n ? k_tile : n_tile, b_n ? problem.size.n : k_tile,
+                             traffic.b_iter_bytes, Ld_B_dram));
+  }
+  constexpr double CAMPING_EXPOSED_FRACTION = 0.6;
+  L_mem += CAMPING_EXPOSED_FRACTION * L_camp;
+
   if (debug) {
+    OLOG_DEBUG("L_camp: " << L_camp);
     OLOG_DEBUG("Ld_CU_bytes: " << Ld_CU_bytes);
     OLOG_DEBUG("total_Ld: " << total_Ld);
     OLOG_DEBUG("Ld_l2: " << Ld_l2);

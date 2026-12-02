@@ -789,6 +789,11 @@ struct problem_t {
   /// MX block size.
   std::size_t a_mx_block_size = 0;
   std::size_t b_mx_block_size = 0;
+
+  /// Leading dimensions of A and B in elements (the distance between consecutive rows of
+  /// the stored matrix); 0 = unknown.  Used to model DRAM channel camping.
+  std::size_t lda = 0;
+  std::size_t ldb = 0;
 };
 
 /**
