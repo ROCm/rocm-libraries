@@ -1,0 +1,274 @@
+# Model runner
+
+`hipdnn_model_runner_tests` is a test binary that builds its cases from an operation **model**
+(a YAML description of an op's settings and their valid combinations) at run time, instead of
+reading fixed bundle files from disk. It is an optional mode next to the bundle runner
+(`hipdnn_integration_tests`): same engines, same oracles, same verdict rules, but the cases come
+from a generator instead of being checked into the tree. This makes it cheap to reach deep into an
+op's setting space — tiered sweeps for CI, and open-ended fuzzing for finding engine bugs that a
+fixed bundle list would never happen to hit.
+
+This document is a tour for someone who has never used the runner: what it is for, the words it
+uses, how to build and run it, and everything its fuzzing mode can and cannot do. For the exact
+file formats (`model.yaml`, `graph.template.json`, …), the per-operation CTest wiring, the ledger
+and the schema-coverage tool, see the reference document
+[`docs/model-runner.md`](../../docs/model-runner.md) — this README links to it rather than
+repeating it.
+
+## Concepts
+
+- **Model** — the YAML description of one operation (`models/<op>/model.yaml`) plus its graph
+  template. It defines every setting the runner can vary and which combinations are valid.
+- **Axis / value** — a **setting** of the model (axis) and the ids it can take (values), for
+  example the axis `dtype_q` with values `fp16`, `bf16`, `fp32`. A value is tagged common, rare or
+  fringe; generators use that to decide how much attention a value deserves.
+- **Rule** — a `forbid` condition over axis values. A case that matches every term of a rule is
+  invalid and is never generated.
+- **Base** — the one case the model calls "plain": every axis at its default value. Generators grow
+  cases outward from a base. An engine's TOML can name a different, named base (see
+  [Engine TOML](#engine-toml) below); the plain base is still the model's only default.
+- **Pin** — a hand-written case in `models/<op>/pins.yaml` that a tier, and every tier above it,
+  always runs regardless of what the generator produces.
+- **Envelope** — `models/<op>/envelopes/<engine>.yaml`: the cases one engine claims to accept, per
+  GPU. `--narrow` uses it to generate only cases inside the claim; it also changes how a decline is
+  graded (see [Verdicts](../../docs/model-runner.md#verdicts) in the reference doc).
+- **Tier** — `quick`, `standard`, `comprehensive` or `full`. Each tier's `model.yaml` sets a fixed
+  case-count cap and, for cost-limited axes (shapes), a cost cap. A tier normally runs up to its
+  count cap, but the `shapes_at_base` generator can end a tier early at run time, before the cap,
+  when no further case fits the tier's cost limit — the next tier then starts at the next
+  position, and the run reports a shortfall. `--increment` runs only the cases a tier adds over
+  the tier below it.
+- **Generator** — the algorithm that turns a position `i` into a case. Four are available:
+  - `settings_stepwise_near_base` (the default) — grows outward from the base, one tier at a time,
+    changing a bounded number of settings per case.
+  - `shapes_at_base` — keeps every non-shape axis at the base and varies only the shape axes,
+    under the tier's cost cap.
+  - `plan` — a pairwise/n-wise coverage sweep from the base.
+  - `random` — rejection-sampled random cases; case `i` depends only on `(seed, i)`.
+- **Seeds** — two unrelated kinds. `model.yaml` sets a fixed generation seed that drives the
+  `random` generator, so a tier/plan/stepwise/random run of the same model always produces the
+  same cases. Fuzzing's `--seed` is a different, caller-chosen seed with its own semantics — see
+  [Fuzzing](#fuzzing).
+
+## Quick start
+
+### Build it
+
+The CMake option `HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER` (ON by default) builds the runner.
+From a configured superbuild:
+
+```bash
+cmake --build build --target hipdnn_model_runner_tests
+```
+
+The binary lands at `build/bin/hipdnn_model_runner_tests`. It also stages its `models/` tree to
+`build/lib/integration-test-bundles/models/<op>/` next to itself, so an edit to a staged model file
+takes effect without a rebuild.
+
+### List cases without running anything
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick --list
+```
+
+Prints each case's name, key and settings and runs nothing. Add `--list-file <path>` to write the
+rows to a file instead of stdout.
+
+### Run a tier against an engine
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
+    --report-dir <report dir>
+```
+
+`--engine GPU_REF` runs the GPU reference executor itself as the engine under test (useful for
+checking the model and its oracle agree with no real engine in the loop).
+
+### Narrow to one engine's claimed cases
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier full --narrow \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML>
+```
+
+`--narrow` generates only cases inside that engine's envelope for the GPU of the device running
+the command. It needs `--tier` and `--engine`, and cannot be combined with `--fuzz` or `--list`.
+
+### Probe only (no data, no oracle)
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick --probe ranking \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML>
+```
+
+`--probe ranking` stops after engine selection (which engines the graph was ranked against);
+`--probe plan` stops after the plan is built. Neither fills input data or calls an oracle. `--probe`
+needs `--tier` and does not take `--fuzz` or `--list`.
+
+### Choose the oracle
+
+`--oracle gpu` (the default) or `--oracle cpu` selects which reference executor's output a case is
+graded against. With `--oracle cpu`, `--cpu-oracle-max-elements <n>` skips grading (verdict
+`NOT_CHECKED_SIZE`) for cases whose tensors are larger than `n` elements, since the CPU reference
+is much slower.
+
+### Run a slice of the sequence
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier full \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
+    --start 100 --count 50
+```
+
+Runs 50 positions starting at position 100 of the tier's sequence.
+
+### Read the report
+
+With `--report-dir <dir>` the runner writes `<dir>/records.jsonl` (one JSON object per case) and,
+outside of `--probe` runs, `<dir>/ledger-delta.json`. Each `records.jsonl` line carries (fields are
+omitted when empty): `op`, `name`, `key`, `verdict`, `cause`, `ticket` (the matching defect-skip's
+ticket), `engine`, `gpu`, `i` (the position), `pin` (the pin id, if the case came from a pin),
+`wall_ms`, `validate_refused` (true when `--no-validate` skipped a `validate()` call),
+`decline_stage`, `probe`, `envelope` (`inside`/`outside`/absent), `detail` (why the verdict landed
+where it did) and `values` (the case's `axis=value` pairs).
+
+### Exit codes
+
+- `0` — the run completed and no case failed.
+- `1` — a case failed, or the run hit an error (bad state file, write failure, …).
+- `2` — a command-line usage error.
+- `77` — no HIP device is available and the run needed one (every run except `--list`-only); this
+  is the CTest `SKIP_RETURN_CODE`, so CTest reports the test as skipped rather than failed.
+
+## Fuzzing
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
+    --report-dir <report dir>
+```
+
+Fuzzing is the `random`-style generator's open-ended sibling: instead of a tiered, bounded
+sequence, case `i` comes directly from `(model, --seed, i)` with no upper end, so `--start` is
+free (the runner never has to generate the cases before it) and a run can simply be left going
+until you decide to stop it.
+
+What it can do:
+
+- **Deterministic case choice** — the same model, `--seed` and position `i` always give the same
+  case; `--start i --count 1` reruns exactly one position.
+- **Progress tracking, resume and sharding** — `--state <file>` names a progress file (default
+  `mr-fuzz-<op>-<engine>-<data mode>-s<seed>-<k>of<n>.state` in the current directory); the runner
+  rewrites it after every case. `--resume` continues that file's run from the position after the
+  last one it finished, refusing to resume if the op, seed, data mode, `--nan-inf-one-element`
+  setting, data seed, oracle, split or engine changed, or the model itself changed (its
+  fingerprint). `--split k/n` splits one logical run across `n` independent invocations, each
+  covering the positions `i` where `i mod n == k`.
+- **Two input data modes** — `--data-mode normal` (the default) fills inputs the same way a tiered
+  run would. `--data-mode nan-inf` writes NaN, +infinity or -infinity into 1–3 elements of every
+  floating-point input with 2+ elements; `--nan-inf-one-element` additionally forces one non-finite
+  value into every one-element floating-point input (for example a scale tensor), which the plain
+  nan-inf mode leaves alone. `--data-seed <n>` (default 0) reseeds only the input values, independent
+  of which case `--seed`/`i` selected.
+- **Reproducing one case** — rerun its seed with `--start i --count 1`, and give it the same data
+  mode, `--nan-inf-one-element` setting, data seed, oracle, engine and engine TOML. The case's `MR`
+  line gives `i`; the run's `MR-FUZZ` line gives the op, seed, model fingerprint, data mode, data
+  seed, oracle and `nan_inf_one_element` used.
+- **The same verdict table and defect skips as a tier run** — fuzz cases are graded with the same
+  ledger, envelope and `[[defect_skips]]` rules described in the reference doc's
+  [Verdicts](../../docs/model-runner.md#verdicts) section (fuzz runs read the ledger but never
+  write a ledger delta).
+
+Known limitations (true of this runner as it stands on this branch):
+
+- **Fuzzing ignores the engine's configured base.** A tier run uses the base the engine's TOML
+  names (`[model_runner.<op>] base = "..."`, see [Engine TOML](#engine-toml)); fuzzing always
+  samples from the whole model with no base bias at all. For an engine whose envelope is narrow
+  (accepts only cases near one particular base), most fuzzed cases fall outside what it accepts, so
+  a fuzz run can spend almost all of its positions on cases the engine simply declines rather than
+  exercising it.
+- **`[[defect_skips]]` cannot target the data mode.** A skip's `when` clause can only match the
+  model's own settings (axes); the fuzz data mode (`normal` vs `nan-inf`) is a run option, not a
+  model axis, so it is invisible to `when`. A skip rule that matches a case skips it in every data
+  mode — there is no way to write a rule that skips only the nan-inf run of a shape, or that skips
+  nan-inf but lets normal data through (or vice versa).
+
+### Planned/possible expansion of fuzzing
+
+None of the following exists yet on this branch; they are ideas recorded for later consideration,
+not commitments:
+
+- Make fuzzing sample near the engine's configured base (or inside its envelope) instead of from
+  the whole model, so narrow engines get a useful fraction of accepted cases instead of almost
+  none.
+- Additional fuzz modes alongside the current whole-model random sampling: sampling weighted by a
+  value's usage tag, sampling categorical extremes ("edges"), a mix of the two, a mode that changes
+  only a small number of settings from the base (which would also address the base-bias limitation
+  above), and a mode that samples valid cases that sit one step outside each forbidden rule (the
+  boundary of the model).
+- A way to restrict which part of the model a fuzz (or tiered) run draws from — for example
+  holding some settings fixed, varying only a named subset, or picking a different base — without
+  changing the generators themselves.
+- More data modes beyond normal and NaN/inf (for example tiny/huge magnitudes, negative zero,
+  denormals, or other adversarial inputs), and a fuzz pair-coverage map.
+- A shrinker that reduces a failing fuzz case down to the smallest case that still fails and
+  prints it as a candidate pin.
+- Recording where in a case NaN/inf values were injected, inside the nan-inf fuzz records.
+- Allowing NaN/inf injection into one-element inputs (scale, descale, sink and other scalar
+  broadcast tensors) again, behind an explicit opt-in switch (currently `--nan-inf-one-element`
+  forces it on for every one-element input rather than offering a per-tensor choice).
+- Cross-checking the schema-coverage tool's gaps against what `--fuzz --list` actually produces,
+  instead of reasoning about generator coverage by hand.
+
+## Models that exist
+
+| Op | Lives at |
+|---|---|
+| `pointwise` | `models/pointwise/` |
+| `conv_fwd` | `models/conv-fwd/` |
+| `sdpa_fwd` | `models/sdpa-fwd/` |
+| `sdpa_bwd` | `models/sdpa-bwd/` |
+| `_selftest` | `models/_selftest/` (a small model used to test the runner itself, not a real op) |
+
+`models/<op>/` is relative to `dnn-providers/integration-tests/`. See the reference doc's
+per-op sections ([SDPA forward](../../docs/model-runner.md#sdpa-forward),
+[Pointwise](../../docs/model-runner.md#pointwise),
+[Convolution forward](../../docs/model-runner.md#convolution-forward),
+[SDPA backward](../../docs/model-runner.md#sdpa-backward)) for what each model covers, its CTests
+and its engine requirements.
+
+## Engine TOML
+
+The runner reads two sections of the engine TOML that `--test-config` names, beyond the tolerance
+and validator overrides the bundle runner also reads:
+
+```toml
+[model_runner.sdpa_fwd]
+base = "bshd"                # a named base of the model; omit it to use the plain base
+
+[[defect_skips]]
+ticket = "ALMIOPEN-1234"
+op = "sdpa_fwd"               # optional; applies to every op if omitted
+cause = "engine"              # or "reference"
+reason = "wrong output for head size 192"
+archs = ["gfx942"]            # optional
+platforms = ["linux"]         # optional
+when = { head_dim_qk = "d192", dtype_q = ["bf16", "fp16"], bias = "!= absent" }
+```
+
+`[model_runner.<op>]` names which base a tier run grows cases from for that engine (narrow fuzzing
+to this base is one of the planned items above — today fuzzing ignores it). `[[defect_skips]]`
+entries mark cases that are known to fail for a filed reason instead of being reported as new
+failures; `when` matches on the case's own settings only (see
+[Limitations](#fuzzing) above). Full details, including how `when` terms combine, are in the
+reference doc's [Engine TOML](../../docs/model-runner.md#engine-toml) section.
+
+## Adding a model
+
+Adding an operation means creating `models/<new-op>/` with a `model.yaml`, a
+`graph.template.json` and a `fingerprint.txt`, then registering its CTests with
+`hipdnn_add_model_runner_test()`. See the reference doc's
+[Files](../../docs/model-runner.md#files) section for what each file must hold and its
+[Schema coverage](../../docs/model-runner.md#schema-coverage) section for the tool that checks a
+model against the operation's schema before you ship it.
