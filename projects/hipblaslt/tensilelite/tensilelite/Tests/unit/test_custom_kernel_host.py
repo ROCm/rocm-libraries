@@ -32,7 +32,7 @@ pytestmark = pytest.mark.unit
 # --------------------------------------------------------------------------- #
 
 
-def _ck_state(**over):
+def _custom_kernel_state(**over):
     problem_type = {
         "ComputeDataType": DataType("s"),
         "DestDataType": DataType("s"),
@@ -62,7 +62,7 @@ def _ck_state(**over):
 
 
 def test_assign_custom_kernel_params_basic_derivation():
-    state = _ck_state()
+    state = _custom_kernel_state()
     Solution._assignCustomKernelParameters(state)
 
     assert state["MacroTile0"] == 128
@@ -85,7 +85,7 @@ def test_assign_custom_kernel_params_unset_macrotile_falls_back_to_logic_file():
     # Any handwritten kernel without MI fields and without an MTxxx name token
     # reaches here with macrotile [0, 0, 0]. Taking that zero over the logic-file tile put
     # a 0 in sizeMapping.macroTile, and getNumTiles() then divided by it.
-    state = _ck_state(MacroTile0=256, MacroTile1=256, DepthU=128)
+    state = _custom_kernel_state(MacroTile0=256, MacroTile1=256, DepthU=128)
     state["CustomKernel"]["macrotile"] = [0, 0, 0]
     Solution._assignCustomKernelParameters(state)
 
@@ -98,7 +98,7 @@ def test_assign_custom_kernel_params_unset_macrotile_falls_back_to_logic_file():
 
 def test_assign_custom_kernel_params_macrotile_wins_over_logic_file():
     # When the kernel does declare a tile it stays authoritative.
-    state = _ck_state(MacroTile0=64, MacroTile1=64, DepthU=16)
+    state = _custom_kernel_state(MacroTile0=64, MacroTile1=64, DepthU=16)
     Solution._assignCustomKernelParameters(state)
 
     assert [state["MacroTile0"], state["MacroTile1"], state["DepthU"]] == [128, 256, 64]
@@ -107,7 +107,7 @@ def test_assign_custom_kernel_params_macrotile_wins_over_logic_file():
 def test_assign_custom_kernel_params_unresolvable_macrotile_raises():
     # Neither source supplies a tile: fail the build rather than emit a library
     # that divides by zero at solution-selection time.
-    state = _ck_state()
+    state = _custom_kernel_state()
     state["CustomKernel"]["macrotile"] = [0, 0, 0]
     with pytest.raises(RuntimeError, match="no usable MacroTile0"):
         Solution._assignCustomKernelParameters(state)
@@ -115,7 +115,7 @@ def test_assign_custom_kernel_params_unresolvable_macrotile_raises():
 
 def test_assign_custom_kernel_params_default_depthu_is_not_a_tile():
     # Logic files default DepthU to -1; that must not be accepted as a tile.
-    state = _ck_state(MacroTile0=256, MacroTile1=256, DepthU=-1)
+    state = _custom_kernel_state(MacroTile0=256, MacroTile1=256, DepthU=-1)
     state["CustomKernel"]["macrotile"] = [0, 0, 0]
     with pytest.raises(RuntimeError, match="no usable DepthU"):
         Solution._assignCustomKernelParameters(state)
@@ -126,7 +126,7 @@ def test_assign_custom_kernel_params_default_depthu_is_not_a_tile():
     ["TilesXYBatchGSU", "One", "One"],
 ])
 def test_assign_custom_kernel_params_split_k_grid_is_accepted(grid):
-    state = _ck_state(
+    state = _custom_kernel_state(
         GlobalSplitU=16,
         GlobalSplitUAlgorithm="MultipleBufferSingleKernel",
         InternalSupportParams={"SupportUserGSU": True},
@@ -141,7 +141,7 @@ def test_assign_custom_kernel_params_rocroller_streamk_rejects_gsu():
     # The kernel does not implement GlobalSplitU. A TilesXY grid already
     # raises; RocRollerStreamK must too, or the launch returns success with
     # D unwritten.
-    state = _ck_state(GlobalSplitU=4, GlobalSplitUAlgorithm="MultipleBuffer")
+    state = _custom_kernel_state(GlobalSplitU=4, GlobalSplitUAlgorithm="MultipleBuffer")
     state["CustomKernel"]["grid"] = ["RocRollerStreamK", "One", "One"]
     state["CustomKernel"]["workspaceType"] = "RocRollerStreamK"
     state["CustomKernel"]["args"] = [{"semantic": "RR_SKNumWGs"}]
@@ -150,7 +150,7 @@ def test_assign_custom_kernel_params_rocroller_streamk_rejects_gsu():
 
 
 def test_assign_custom_kernel_params_rocroller_streamk_pieces_must_agree():
-    state = _ck_state()
+    state = _custom_kernel_state()
     state["CustomKernel"]["args"] = [{"semantic": "RR_SKNumWGs"}]
     state["CustomKernel"]["workspaceType"] = "None"
     with pytest.raises(RuntimeError, match="mixes rocRoller Stream-K"):
@@ -167,7 +167,7 @@ def test_assign_custom_kernel_params_rocroller_streamk_pieces_must_agree():
 def test_assign_custom_kernel_params_split_k_without_gsu_grid_raises(over):
     # A split-K kernel reduces into D only once every GSU slice has arrived, so a
     # grid without a GSU term would launch one slice and leave D unwritten.
-    state = _ck_state(GlobalSplitUAlgorithm="MultipleBufferSingleKernel", **over)
+    state = _custom_kernel_state(GlobalSplitUAlgorithm="MultipleBufferSingleKernel", **over)
     state["CustomKernel"]["grid"] = ["TilesX", "TilesY", "Batch"]
     with pytest.raises(RuntimeError, match="launches one GSU slice per tile"):
         Solution._assignCustomKernelParameters(state)
@@ -177,7 +177,7 @@ def test_assign_custom_kernel_params_split_k_without_gsu_grid_raises(over):
 def test_assign_custom_kernel_params_grid_without_gsu_term_rejects_user_gsu(gsu):
     # Such a grid launches one GSU slice per tile, so a runtime GSU override has to
     # be turned away during solution selection rather than fail at launch.
-    state = _ck_state(GlobalSplitU=gsu, InternalSupportParams={"SupportUserGSU": True})
+    state = _custom_kernel_state(GlobalSplitU=gsu, InternalSupportParams={"SupportUserGSU": True})
     state["CustomKernel"]["grid"] = ["TilesX", "TilesY", "Batch"]
     Solution._assignCustomKernelParameters(state)
     assert state["InternalSupportParams"]["SupportUserGSU"] is False
@@ -191,7 +191,7 @@ def test_assign_custom_kernel_params_grid_without_gsu_term_rejects_user_gsu(gsu)
 def test_assign_custom_kernel_params_persistent_keeps_user_gsu(strategy, grid):
     # Persistent kernels distribute work through their own grid, so neither the
     # GSU check nor the override flag applies to them.
-    state = _ck_state(
+    state = _custom_kernel_state(
         GlobalSplitU=16,
         TileProcessingStrategy=strategy,
         InternalSupportParams={"SupportUserGSU": True},
@@ -202,7 +202,7 @@ def test_assign_custom_kernel_params_persistent_keeps_user_gsu(strategy, grid):
 
 
 def test_assign_custom_kernel_params_enable_mi_sets_wave_params():
-    state = _ck_state()
+    state = _custom_kernel_state()
     Solution._assignCustomKernelParameters(state)
 
     assert state["EnableMatrixInstruction"] is True
@@ -211,7 +211,7 @@ def test_assign_custom_kernel_params_enable_mi_sets_wave_params():
 
 
 def test_assign_custom_kernel_params_no_mi_zeroes_wave_params():
-    state = _ck_state(MatrixInstruction=[])
+    state = _custom_kernel_state(MatrixInstruction=[])
     Solution._assignCustomKernelParameters(state)
 
     assert state["EnableMatrixInstruction"] is False
@@ -226,14 +226,14 @@ def test_assign_custom_kernel_params_no_mi_zeroes_wave_params():
     (3, False, True),
 ])
 def test_assign_custom_kernel_params_direct_to_lds(dtl, expect_a, expect_b):
-    state = _ck_state(DirectToLds=dtl)
+    state = _custom_kernel_state(DirectToLds=dtl)
     Solution._assignCustomKernelParameters(state)
     assert state["DirectToLdsA"] is expect_a
     assert state["DirectToLdsB"] is expect_b
 
 
 def test_assign_custom_kernel_params_streamk_partials_accumulation():
-    state = _ck_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
+    state = _custom_kernel_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
     Solution._assignCustomKernelParameters(state)
     assert state["_GlobalAccumulation"] == "PartialsBuffer"
 
@@ -241,7 +241,7 @@ def test_assign_custom_kernel_params_streamk_partials_accumulation():
 def test_assign_custom_kernel_params_derives_streamk_workspace():
     # Non-atomic Stream-K reduces partial tiles through the workspace, so a
     # block that declares none must be sized from the compute type.
-    state = _ck_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
+    state = _custom_kernel_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
     Solution._assignCustomKernelParameters(state)
     assert state["CustomKernel"]["workspaceType"] == "StreamKWithReduction"
     assert state["CustomKernel"]["workspaceSizePerElemC"] == 4
@@ -249,7 +249,7 @@ def test_assign_custom_kernel_params_derives_streamk_workspace():
 
 
 def test_assign_custom_kernel_params_derives_streamk_workspace_from_compute_type():
-    state = _ck_state(
+    state = _custom_kernel_state(
         TileProcessingStrategy="StreamK",
         StreamKAtomic=0,
         ProblemType={"ComputeDataType": DataType("d"), "DestDataType": DataType("d")},
@@ -259,7 +259,7 @@ def test_assign_custom_kernel_params_derives_streamk_workspace_from_compute_type
 
 
 def test_assign_custom_kernel_params_keeps_declared_workspace():
-    state = _ck_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
+    state = _custom_kernel_state(TileProcessingStrategy="StreamK", StreamKAtomic=0)
     state["CustomKernel"]["workspaceType"] = "StreamK"
     state["CustomKernel"]["workspaceSizePerElemC"] = 2
     Solution._assignCustomKernelParameters(state)
@@ -272,7 +272,7 @@ def test_assign_custom_kernel_params_keeps_declared_workspace():
     {"TileProcessingStrategy": "StreamK", "StreamKAtomic": 1},  # atomic needs no reduction buffer
 ])
 def test_assign_custom_kernel_params_no_workspace_without_partials(over):
-    state = _ck_state(**over)
+    state = _custom_kernel_state(**over)
     Solution._assignCustomKernelParameters(state)
     assert state["CustomKernel"]["workspaceType"] == "None"
     assert state["_WorkspaceSizePerElemC"] == 0
@@ -280,7 +280,7 @@ def test_assign_custom_kernel_params_no_workspace_without_partials(over):
 
 def test_assign_custom_kernel_params_single_buffer_accumulation():
     # SingleBuffer only sets accumulation when compute dtype != dest dtype.
-    state = _ck_state(
+    state = _custom_kernel_state(
         GlobalSplitUAlgorithm="SingleBuffer",
         ProblemType={"ComputeDataType": DataType("s"), "DestDataType": DataType("h")},
     )
@@ -289,19 +289,19 @@ def test_assign_custom_kernel_params_single_buffer_accumulation():
 
 
 def test_assign_custom_kernel_params_multiple_buffer_accumulation():
-    state = _ck_state(GlobalSplitUAlgorithm="MultipleBuffer")
+    state = _custom_kernel_state(GlobalSplitUAlgorithm="MultipleBuffer")
     Solution._assignCustomKernelParameters(state)
     assert state["_GlobalAccumulation"] == "MultipleBuffer"
 
 
 def test_assign_custom_kernel_params_mbsk_accumulation():
-    state = _ck_state(GlobalSplitUAlgorithm="MultipleBufferSingleKernel")
+    state = _custom_kernel_state(GlobalSplitUAlgorithm="MultipleBufferSingleKernel")
     Solution._assignCustomKernelParameters(state)
     assert state["_GlobalAccumulation"] == "MultipleBufferSingleKernel"
 
 
 def test_assign_custom_kernel_params_bias_gradient_workspace():
-    state = _ck_state(
+    state = _custom_kernel_state(
         ProblemType={
             "ComputeDataType": DataType("s"), "DestDataType": DataType("s"),
             "UseBias": True, "Gradient": True,
