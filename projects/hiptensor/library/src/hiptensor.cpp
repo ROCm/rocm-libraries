@@ -1280,8 +1280,9 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
         return checkResult;
     }
 
-    (*plan)                     = new hiptensorPlan();
-    hiptensorPlan_t newPlan     = *plan;
+    // Owned here until it is returned, so a failed plan creation frees it and leaves *plan as is.
+    auto            ownedPlan   = std::make_unique<hiptensorPlan>();
+    hiptensorPlan_t newPlan     = ownedPlan.get();
     newPlan->mRequiredWorkspace = workspaceSizeLimit;
 
     // Deep-copy the tensor descriptors referenced by the operation descriptor
@@ -1330,10 +1331,9 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
     // The backend is selected and prepared now, for every operation. The plan keeps its own copy
     // of the descriptors, so the problem the backend checks is the one every execution runs.
     auto status = hiptensor::backend::createPlanBackend(handle, newPlan, workspaceSizeLimit);
-    if(status != HIPTENSOR_STATUS_SUCCESS)
+    if(status == HIPTENSOR_STATUS_SUCCESS)
     {
-        delete newPlan;
-        *plan = nullptr;
+        *plan = ownedPlan.release();
     }
     return status;
 }

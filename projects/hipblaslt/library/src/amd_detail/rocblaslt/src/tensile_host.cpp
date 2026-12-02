@@ -117,10 +117,6 @@
 
 #define HIPBLASLT_LIB_PATH "/opt/rocm/lib"
 
-#ifdef ENABLE_ROCTX
-#include <roctracer/roctx.h>
-#endif
-
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
@@ -7016,7 +7012,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                 static_cast<void>(adapter->initKernels(kernelNames));
                             }
                             else
-                                static_cast<void>(adapter->initKernel(kernels[i].kernelName));
+                                static_cast<void>(adapter->initKernel(kernels[i].kernelName,
+                                                                      kernels[i].codeObjectFile,
+                                                                      kernels[i].isHelperKernel));
                         }
                     }
                 }
