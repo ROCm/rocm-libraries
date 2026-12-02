@@ -322,7 +322,7 @@ def read_immediate_component_reach(state, tc):
     o = state.get("LDSSegInterleaveOffsets") or {}
     if state.get("LDSSegmentInterleave") != 1 or not o.get("footprintPacked"):
         return 0
-    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("WaveTileContiguousA")):
+    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("_WaveTileContiguousA")):
         return 0
     if o.get("portSplit" + tc) or (o.get("componentSplit") and o.get("activeTC") == tc):
         return 0
