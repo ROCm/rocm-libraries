@@ -200,6 +200,9 @@ What changes when a call is forwarded
 * **Workspace.** If the workspace you pass is too small for hipDNN, MIOpen allocates its own with
   ``hipMalloc`` and keeps it until ``miopenDestroy``. That memory doesn't come from the allocator
   set with ``miopenSetAllocator``, and it doesn't work with HIP stream capture.
+* **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
+  do, whichever GPU is current when you make the call. A handle that uses a stream runs on that
+  stream's GPU.
 
 .. _hipdnn-forwarding-tell-apart:
 

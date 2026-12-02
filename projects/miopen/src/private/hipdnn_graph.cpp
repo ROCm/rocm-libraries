@@ -105,7 +105,8 @@ std::mutex& HandleDeviceMutex()
     return mutex;
 }
 
-// The device current when each handle was created through the miopenCreate stubs.
+// The device current when each handle was created through the miopenCreate stubs. MIOpen keeps
+// this itself, but no public entry point reports it, so the wrapper records its own copy.
 std::unordered_map<miopenHandle_t, int>& HandleDevices()
 {
     static std::unordered_map<miopenHandle_t, int> devices;
