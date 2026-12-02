@@ -169,30 +169,30 @@ TEST(TestNumericalValidation, ABiasedConvolutionIsJudgedOnTheBiasAddsOutputAlone
     using hipdnn_frontend::DataType;
     using hipdnn_frontend::graph::TensorAttributes;
     hipdnn_frontend::graph::Graph graph;
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_data_type(DataType::HALF)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 2, 2});
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_data_type(DataType::HALF)
         .set_dim({2, 2, 1, 1})
         .set_stride({2, 1, 2, 2});
-    auto b = std::make_shared<TensorAttributes>();
+    const auto b = std::make_shared<TensorAttributes>();
     b->set_uid(3)
         .set_name("B")
         .set_data_type(DataType::HALF)
         .set_dim({1, 2, 1, 1})
         .set_stride({2, 1, 2, 2});
-    auto yc = graph.conv_fprop(x,
-                               w,
-                               hipdnn_frontend::graph::ConvFpropAttributes()
-                                   .set_padding({0, 0})
-                                   .set_stride({1, 1})
-                                   .set_dilation({1, 1}));
+    const auto yc = graph.conv_fprop(x,
+                                     w,
+                                     hipdnn_frontend::graph::ConvFpropAttributes()
+                                         .set_padding({0, 0})
+                                         .set_stride({1, 1})
+                                         .set_dilation({1, 1}));
     yc->set_uid(4)
         .set_name("YC")
         .set_data_type(DataType::FLOAT)
@@ -200,7 +200,7 @@ TEST(TestNumericalValidation, ABiasedConvolutionIsJudgedOnTheBiasAddsOutputAlone
         .set_stride({2, 1, 2, 2});
     hipdnn_frontend::graph::PointwiseAttributes add;
     add.set_mode(hipdnn_frontend::PointwiseMode::ADD);
-    auto y = graph.pointwise(yc, b, add);
+    const auto y = graph.pointwise(yc, b, add);
     y->set_uid(5)
         .set_name("Y")
         .set_data_type(DataType::HALF)

@@ -1140,7 +1140,7 @@ TEST(TestGraphBuilderRegistry, TheShippedBiasFusionIsABiasedConvolutionWithNoAct
     EXPECT_EQ(std::vector<int64_t>(y->dims()->begin(), y->dims()->end()),
               (std::vector<int64_t>{2, 64, 14, 14}));
     EXPECT_EQ(std::vector<int64_t>(y->strides()->begin(), y->strides()->end()),
-              (std::vector<int64_t>{14 * 14 * 64, 1, 14 * 64, 64}));
+              (std::vector<int64_t>{int64_t{14} * 14 * 64, 1, int64_t{14} * 64, 64}));
     EXPECT_EQ(graph->tensors()->size(), 5U) << "x, w, the convolution's output, bias and y";
 
     // The activation is not part of the graph, so `mode` is pinned rather than drawn.
