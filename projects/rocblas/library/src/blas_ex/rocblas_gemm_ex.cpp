@@ -96,6 +96,12 @@ rocblas_status rocblas_gemm_ex_get_solutions(rocblas_handle    handle,
             return validArgs;
         }
 
+        // alpha and beta may be device pointers, but the solution queries need host values
+        rocblas_union_t alpha_h, beta_h;
+        RETURN_IF_ROCBLAS_ERROR(rocblas_copy_alpha_beta_to_host_if_on_device(
+            handle, alpha, beta, alpha_h, beta_h, k, compute_type));
+        auto saved_pointer_mode = handle->push_pointer_mode(rocblas_pointer_mode_host);
+
         auto                    layer_mode = handle->layer_mode;
         rocblas_internal_logger logger;
         if(layer_mode & rocblas_layer_mode_log_trace)
