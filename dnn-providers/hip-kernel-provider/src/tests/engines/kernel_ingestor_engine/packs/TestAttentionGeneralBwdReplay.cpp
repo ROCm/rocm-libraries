@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -367,31 +368,56 @@ private:
                                 + std::to_string(plan.row->tuningKeyId)];
     }
 
-    using CandidateKey = std::pair<int64_t, int64_t>;
+    /// (family, tuning key, head packing). The family is part of the identity because a dense
+    /// row shares its class, tuning key and head packing with the general rows: without it two
+    /// candidates of one graph could collapse onto one key.
+    struct CandidateKey
+    {
+        int64_t family = 0;
+        int64_t tuningKey = 0;
+        int64_t headPack = 0;
+
+        bool operator<(const CandidateKey& other) const
+        {
+            return std::tie(family, tuningKey, headPack)
+                   < std::tie(other.family, other.tuningKey, other.headPack);
+        }
+        bool operator==(const CandidateKey& other) const
+        {
+            return std::tie(family, tuningKey, headPack)
+                   == std::tie(other.family, other.tuningKey, other.headPack);
+        }
+    };
 
     static std::optional<CandidateKey> candidateKeyOf(const KernelDefinition& kernel)
     {
-        const auto key = kernel.metadata.find("tuning_key_id");
-        const auto pack = kernel.metadata.find("head_pack_on");
-        if(key == kernel.metadata.end() || pack == kernel.metadata.end())
+        CandidateKey out;
+        for(const auto& [name, slot] : {std::pair{"tuning_key_id", &out.tuningKey},
+                                        std::pair{"head_pack_on", &out.headPack},
+                                        std::pair{"family_id", &out.family}})
         {
-            return std::nullopt;
+            const auto found = kernel.metadata.find(name);
+            if(found == kernel.metadata.end())
+            {
+                return std::nullopt;
+            }
+            const auto* value = std::get_if<int64_t>(&found->second);
+            if(value == nullptr)
+            {
+                return std::nullopt;
+            }
+            *slot = *value;
         }
-        const auto* keyValue = std::get_if<int64_t>(&key->second);
-        const auto* packValue = std::get_if<int64_t>(&pack->second);
-        if(keyValue == nullptr || packValue == nullptr)
-        {
-            return std::nullopt;
-        }
-        return CandidateKey{*keyValue, *packValue};
+        return out;
     }
 
     static std::string describe(const std::set<CandidateKey>& keys)
     {
         std::ostringstream text;
-        for(const auto& [tuningKey, headPack] : keys)
+        for(const auto& key : keys)
         {
-            text << " (tuning_key " << tuningKey << ", head_pack " << headPack << ')';
+            text << " (family " << key.family << ", tuning_key " << key.tuningKey << ", head_pack "
+                 << key.headPack << ')';
         }
         return keys.empty() ? std::string(" none") : text.str();
     }
@@ -414,12 +440,13 @@ private:
             if(!key.has_value())
             {
                 fail("main kernel " + kernel->name
-                     + " carries no tuning_key_id / head_pack_on knob values");
+                     + " carries no tuning_key_id / head_pack_on / family_id knob values");
                 return;
             }
             if(!admitted.insert(*key).second)
             {
-                fail("two admitted main kernels share one (tuning_key_id, head_pack_on)");
+                fail("two admitted main kernels share one (family_id, tuning_key_id, "
+                     "head_pack_on)");
                 return;
             }
         }
@@ -428,10 +455,13 @@ private:
         const json none = json::array();
         const json& alternates
             = found == _alternates->end() ? none : found->second.at("alternates");
-        std::set<CandidateKey> expected{{pick.row->tuningKeyId, pick.row->headPack ? 1 : 0}};
+        std::set<CandidateKey> expected{{static_cast<int64_t>(pick.row->family),
+                                         pick.row->tuningKeyId,
+                                         pick.row->headPack ? 1 : 0}};
         for(const auto& alternate : alternates)
         {
-            expected.insert({alternate.at("tuning_key").get<int64_t>(),
+            expected.insert({alternate.at("family").get<int64_t>(),
+                             alternate.at("tuning_key").get<int64_t>(),
                              alternate.at("head_pack").get<int64_t>()});
         }
         const json noneDeclined = json::array();
@@ -439,13 +469,14 @@ private:
             = found == _alternates->end() ? noneDeclined : found->second.at("declined");
         for(const auto& row : declined)
         {
-            const CandidateKey key{row.at("tuning_key").get<int64_t>(),
+            const CandidateKey key{row.at("family").get<int64_t>(),
+                                   row.at("tuning_key").get<int64_t>(),
                                    row.at("head_pack").get<int64_t>()};
             if(admitted.count(key) != 0)
             {
-                fail("the engine admits (tuning_key " + std::to_string(key.first) + ", head_pack "
-                     + std::to_string(key.second) + "), which its rules decline ("
-                     + row.at("reason").get<std::string>() + ")");
+                fail("the engine admits (family " + std::to_string(key.family) + ", tuning_key "
+                     + std::to_string(key.tuningKey) + ", head_pack " + std::to_string(key.headPack)
+                     + "), which its rules decline (" + row.at("reason").get<std::string>() + ")");
             }
             else
             {
