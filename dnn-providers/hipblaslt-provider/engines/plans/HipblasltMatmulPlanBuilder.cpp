@@ -500,12 +500,6 @@ void HipblasltMatmulPlanBuilder::buildPlan(
                         std::get<2>(nodeAttrs),
                         opGraph.getTensorMap());
     auto plan = std::make_unique<MatmulPlan>(handle, std::move(params));
-    // This is the plan buildPlan() returns, unlike the throwaway ones isApplicable()
-    // and getWorkspaceSize() construct and discard: load the GEMM's code object now,
-    // not on whichever execute() happens to run it first. Best effort: it never fails
-    // the build, and it allocates scratch and synchronizes the device (see
-    // MatmulPlan::warmUpCodeLoad).
-    plan->warmUpCodeLoad(handle);
     executionContext.setPlan(std::move(plan));
 }
 

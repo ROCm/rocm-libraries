@@ -2,7 +2,6 @@
 // SPDX-License-Identifier:  MIT
 
 #include <array>
-#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -1246,83 +1245,4 @@ TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlan)
         EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
         EXPECT_TRUE(ctx.hasValidPlan());
     }
-}
-
-// The A operand's batch stride (48) exceeds one [4, 8] matrix (32 elements), so every
-// batch slice has trailing padding; the plan builds with that stride.
-TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlanWithPaddedBatchStride)
-{
-    const std::vector<int64_t> aDims = {2, 4, 8};
-    const std::vector<int64_t> aStrides = {48, 8, 1};
-    const std::vector<int64_t> bDims = {2, 8, 5};
-    const std::vector<int64_t> bStrides = {40, 5, 1};
-    const std::vector<int64_t> cDims = {2, 4, 5};
-    const std::vector<int64_t> cStrides = {20, 5, 1};
-
-    const auto builder = createValidMatmulGraph(aDims, aStrides, bDims, bStrides, cDims, cStrides);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    HipdnnEnginePluginExecutionContext ctx;
-
-    EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
-    EXPECT_TRUE(ctx.hasValidPlan());
-}
-
-// The scratch buffers of the build-time GEMM are sized from the element type, here
-// HALF for the operands, the output and the bias.
-TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlanWithHalfPrecisionBias)
-{
-    const auto builder = createValidMatmulBiasActivGraph(
-        {4, 8},
-        {8, 1},
-        {8, 5},
-        {5, 1},
-        {4, 5},
-        {5, 1},
-        true,
-        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::UNSET,
-        std::nullopt,
-        std::nullopt,
-        std::nullopt,
-        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    HipdnnEnginePluginExecutionContext ctx;
-
-    EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
-    EXPECT_TRUE(ctx.hasValidPlan());
-}
-
-// An M = 1 operand A [1, K] with strides [1, 1] has a layout of K rows, one column and
-// a leading dimension of 1: the scratch buffer must cover all K elements.
-TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlanWithSingleRowOperandUnitStrides)
-{
-    const auto builder = createValidMatmulGraph({1, 8}, {1, 1}, {8, 5}, {5, 1}, {1, 5}, {5, 1});
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    HipdnnEnginePluginExecutionContext ctx;
-
-    EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
-    EXPECT_TRUE(ctx.hasValidPlan());
-}
-
-// An N = 1 operand B [K, 1] with strides [1, 1]: one row, K columns, leading dimension 1.
-TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlanWithSingleColumnOperandUnitStrides)
-{
-    const auto builder = createValidMatmulGraph({4, 8}, {8, 1}, {8, 1}, {1, 1}, {4, 1}, {1, 1});
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    HipdnnEnginePluginExecutionContext ctx;
-
-    EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
-    EXPECT_TRUE(ctx.hasValidPlan());
-}
-
-// A weight shared by every batch ([1, K, N] against [B, M, K]) has a batch count above
-// one and no batch stride: the build-time GEMM addresses one weight matrix.
-TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlanWithBroadcastWeightBatch)
-{
-    const auto builder = createValidMatmulGraph(
-        {3, 4, 8}, {32, 8, 1}, {1, 8, 5}, {40, 5, 1}, {3, 4, 5}, {20, 5, 1});
-    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-    HipdnnEnginePluginExecutionContext ctx;
-
-    EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
-    EXPECT_TRUE(ctx.hasValidPlan());
 }
