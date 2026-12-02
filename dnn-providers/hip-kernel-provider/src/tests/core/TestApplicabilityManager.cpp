@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -1816,7 +1817,7 @@ std::ptrdiff_t position(const std::vector<int64_t>& ids, int64_t id)
 
 } // namespace
 
-TEST(TestDenseAttentionOrder, PreferredEngineComesBeforeTheOtherInEveryArrangement)
+TEST(TestEngineOrderRules, PreferredEngineComesBeforeTheOtherInEveryArrangement)
 {
     for(const auto& rule : ENGINE_ORDER_RULES)
     {
@@ -1847,7 +1848,7 @@ TEST(TestDenseAttentionOrder, PreferredEngineComesBeforeTheOtherInEveryArrangeme
     }
 }
 
-TEST(TestDenseAttentionOrder, LeavesAnOrderThatNeedsNoChangeAlone)
+TEST(TestEngineOrderRules, LeavesAnOrderThatNeedsNoChangeAlone)
 {
     for(const auto& rule : ENGINE_ORDER_RULES)
     {
@@ -1868,7 +1869,7 @@ TEST(TestDenseAttentionOrder, LeavesAnOrderThatNeedsNoChangeAlone)
 
 // Names the gfx942 engines directly, not through the table, so emptying or editing the table
 // cannot pass: the gfx942 Dense engine must be listed ahead of Unified2D.
-TEST(TestDenseAttentionOrder, Gfx942DenseComesBeforeUnified2D)
+TEST(TestEngineOrderRules, Gfx942DenseComesBeforeUnified2D)
 {
     namespace engines = hip_kernel_provider::kernel_ingestor_engine;
     const auto dense
@@ -1880,7 +1881,35 @@ TEST(TestDenseAttentionOrder, Gfx942DenseComesBeforeUnified2D)
     EXPECT_LT(position(ids, dense), position(ids, unified));
 }
 
-TEST(TestDenseAttentionOrder, AppliesEveryRuleToOneList)
+// Names the RMSNorm engines directly, as above: each FlyDSL RMSNorm engine must be listed ahead
+// of the hand-written HIP engine of the same direction, and neither rule moves the other
+// direction's engines.
+TEST(TestEngineOrderRules, FlydslRmsNormComesBeforeTheHandWrittenRmsNorm)
+{
+    namespace engines = hip_kernel_provider::kernel_ingestor_engine;
+    const auto id
+        = [](std::string_view name) { return hipdnn_data_sdk::utilities::engineNameToId(name); };
+    const auto hipFwd = id(engines::RMS_NORM_FWD_ENGINE_NAME);
+    const auto hipBwd = id(engines::RMS_NORM_BWD_ENGINE_NAME);
+    const auto flydslFwd = id(engines::FLYDSL_RMSNORM_ENGINE_NAME);
+    const auto flydslBwd = id(engines::FLYDSL_RMSNORM_BWD_ENGINE_NAME);
+
+    std::vector<int64_t> ids{hipBwd, 0x41, hipFwd, flydslBwd, 0x42, flydslFwd};
+    applyEngineOrderRules(ids);
+    EXPECT_LT(position(ids, flydslFwd), position(ids, hipFwd));
+    EXPECT_LT(position(ids, flydslBwd), position(ids, hipBwd));
+    EXPECT_EQ(ids, (std::vector<int64_t>{flydslBwd, hipBwd, 0x41, flydslFwd, hipFwd, 0x42}));
+
+    // One direction's pair alone: the rule for the other direction has nothing to do.
+    std::vector<int64_t> forwardOnly{hipFwd, 0x41, flydslFwd};
+    applyEngineOrderRules(forwardOnly);
+    EXPECT_EQ(forwardOnly, (std::vector<int64_t>{flydslFwd, hipFwd, 0x41}));
+    std::vector<int64_t> backwardOnly{0x41, hipBwd, flydslBwd};
+    applyEngineOrderRules(backwardOnly);
+    EXPECT_EQ(backwardOnly, (std::vector<int64_t>{0x41, flydslBwd, hipBwd}));
+}
+
+TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 {
     // Every pair listed the wrong way round, a bystander between the pairs.
     std::vector<int64_t> ids;
