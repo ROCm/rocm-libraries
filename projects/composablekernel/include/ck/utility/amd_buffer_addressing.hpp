@@ -919,17 +919,13 @@ __device__ void amd_buffer_store(const typename vector_type_maker<T, N>::type::t
     using scalar_t                = typename scalar_type<vector_t>::type;
     constexpr index_t vector_size = scalar_type<vector_t>::vector_size;
 
-#if CK_EXPERIMENTAL_USE_BUFFER_STORE_OOB_CHECK_OFFSET_TRICK
-    uint32_t dst_addr_shift = dst_thread_element_valid ? 0 : 0x80000000;
-    amd_buffer_store_impl<scalar_t, vector_size, coherence>(
-        src_thread_data, dst_wave_buffer_resource, dst_addr_shift + dst_thread_addr_offset, 0);
-#else
+    // An invalid lane can have a byte offset above 2 GiB. Adding an OOB
+    // offset there can wrap back into the destination buffer.
     if(dst_thread_element_valid)
     {
         amd_buffer_store_impl<scalar_t, vector_size, coherence>(
             src_thread_data, dst_wave_buffer_resource, dst_thread_addr_offset, 0);
     }
-#endif
 }
 
 // buffer_atomic_add requires:
