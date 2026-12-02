@@ -173,7 +173,10 @@ def test_the_forward_alternative_knobs_are_graph_determined_alternatives_of_the_
         "causal",
         "has_dropout",
         "has_bias",
+        "bias_f32",
+        "bias_q",
         "has_sink",
+        "v_mask",
         "reduce_symbol",
         "sink",
     }

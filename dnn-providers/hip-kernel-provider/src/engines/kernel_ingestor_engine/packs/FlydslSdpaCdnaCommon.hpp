@@ -905,13 +905,19 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     {
         return std::nullopt;
     }
+    // An output sharing a UID with an input, a ragged table or another output would be bound to
+    // one buffer the kernels write and read at once.
+    if(hasAliasedOutputUid(context, attributes))
+    {
+        return std::nullopt;
+    }
     // Rows move as 16-byte vectors from each operand's base.
     const int64_t vectorBytes = VECTOR_ELEMENTS * BYTES_PER_ELEMENT;
     // O is written by many workgroups at once, so no two of its elements may share an
-    // address.
+    // address; a ragged O's batches are placed by its offsets, so its batch stride is not read.
     if(!declaresAlignment(*q, vectorBytes) || !declaresAlignment(*k, vectorBytes)
        || !declaresAlignment(*v, vectorBytes) || !declaresAlignment(*o, vectorBytes)
-       || !elementsDoNotOverlap(*o))
+       || !elementsDoNotOverlap(*o, isRaggedTensor(*o)))
     {
         return std::nullopt;
     }
@@ -987,6 +993,10 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     // batch, which a packed launch does not index.
     if(varlen->packed() && attributes.attn_mask_tensor_uid().has_value())
     {
+        const sdpa_graph::DeclinedBy declined{"flydsl_sdpa", "bias"};
+        HIPDNN_PLUGIN_LOG_INFO(declined << "packed sequences do not support an additive bias ("
+                                        << "attn_mask uid "
+                                        << attributes.attn_mask_tensor_uid().value() << ")");
         return std::nullopt;
     }
     // A probability above 0 runs on the dropout objects, which add no sink, so that
@@ -1066,14 +1076,14 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
                   ? std::nullopt
                   : servableStatsStrides(*stats, problem.batch, problem.numHeads, problem.seqLenQ);
         // Under packed operands the LSE is packed through Q's own table, one row per query
-        // token (a dense one would need each sequence's batch base, which a packed launch
-        // does not index); otherwise it is dense.
+        // token in token-major [T, H] or head-major (H, T) order (a dense one would need each
+        // sequence's batch base, which a packed launch does not index); otherwise it is dense.
         const bool lseLayoutServed
             = stats != nullptr
-              && (varlen->packed() ? isPackedThrough(*stats, varlen->raggedOffsetQ)
+              && (varlen->packed() ? isPackedStatsThrough(*stats, varlen->raggedOffsetQ)
                                    : !stats->ragged_offset_tensor_uid().has_value());
         if(!lseStrides.has_value() || !lseLayoutServed || !declaresAlignment(*stats, sizeof(float))
-           || !elementsDoNotOverlap(*stats)
+           || !elementsDoNotOverlap(*stats, isRaggedTensor(*stats))
            || (attributes.generate_stats().has_value() && !attributes.generate_stats().value()))
         {
             return std::nullopt;

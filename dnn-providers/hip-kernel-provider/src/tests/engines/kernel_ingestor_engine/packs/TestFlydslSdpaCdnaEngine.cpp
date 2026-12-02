@@ -3395,6 +3395,12 @@ struct CdnaPackedOutputs
     int64_t tokensQ = 0;
     size_t oCount = 0;
     size_t statsCount = 0;
+    /// The tokens the sequences span (at least one), without the guard rows past the last
+    /// region: what a head-major LSE's head stride must cover.
+    int64_t rawTokensQ = 1;
+    /// 0 for the token-major [T, H] LSE over tokensQ tokens; else the element stride between
+    /// heads of the head-major (H, T) one, headStride * heads elements long.
+    int64_t statsHeadStride = 0;
     void* oDevice = nullptr;
     void* statsDevice = nullptr;
     /// exactPackedBuffers: the operands' end-guarded allocations, freed with the outputs.
@@ -3463,7 +3469,15 @@ void stageCdnaPacked(const SdpaGraphSpec& spec,
     const int64_t tokensKv
         = sdpaPackedTokens(offsetsKv, spec.packedSeqLensKv) + (exact ? 0 : spec.seqLenKv);
     packed.oCount = static_cast<size_t>(packed.tokensQ * h * dv);
-    packed.statsCount = static_cast<size_t>(packed.tokensQ * h);
+    packed.rawTokensQ
+        = std::max<int64_t>(sdpaPackedTokens(packed.offsetsQ, spec.packedSeqLensQ), 1);
+    if(!spec.statsSequenceMajor)
+    {
+        packed.statsHeadStride = spec.statsHeadStride.value_or(packed.rawTokensQ);
+        ASSERT_GE(packed.statsHeadStride, packed.rawTokensQ);
+    }
+    packed.statsCount = static_cast<size_t>(packed.statsHeadStride > 0 ? packed.statsHeadStride * h
+                                                                       : packed.tokensQ * h);
     const auto allocate = [&](void*& device, size_t bytes) {
         if(exact)
         {
@@ -3518,14 +3532,29 @@ void refillCdnaPackedRows(const SdpaGraphSpec& spec, const CdnaPackedOutputs& pa
     const auto dvBytes = static_cast<size_t>(spec.valueHeadDim.value_or(spec.headDim)) * sizeof(T);
     for(int64_t bi = 0; bi < spec.batch; ++bi)
     {
-        const auto first = static_cast<size_t>(packed.offsetsQ[static_cast<size_t>(bi)] * h);
-        const auto rows = static_cast<size_t>(sdpaPackedQueryRows(spec, bi) * h);
+        const auto firstToken = static_cast<size_t>(packed.offsetsQ[static_cast<size_t>(bi)]);
+        const auto first = firstToken * static_cast<size_t>(h);
+        const auto rowCount = static_cast<size_t>(sdpaPackedQueryRows(spec, bi));
+        const auto rows = rowCount * static_cast<size_t>(h);
         ASSERT_EQ(
             hipSuccess,
             hipMemset(static_cast<char*>(packed.oDevice) + first * dvBytes, fill, rows * dvBytes));
-        ASSERT_EQ(
-            hipSuccess,
-            hipMemset(static_cast<float*>(packed.statsDevice) + first, fill, rows * sizeof(float)));
+        if(packed.statsHeadStride == 0)
+        {
+            ASSERT_EQ(hipSuccess,
+                      hipMemset(static_cast<float*>(packed.statsDevice) + first,
+                                fill,
+                                rows * sizeof(float)));
+            continue;
+        }
+        for(int64_t hi = 0; hi < h; ++hi)
+        {
+            ASSERT_EQ(hipSuccess,
+                      hipMemset(static_cast<float*>(packed.statsDevice)
+                                    + static_cast<size_t>(hi * packed.statsHeadStride) + firstToken,
+                                fill,
+                                rowCount * sizeof(float)));
+        }
     }
 }
 
@@ -3581,7 +3610,7 @@ void unpackCdnaPackedOutputs(const SdpaGraphSpec& spec,
     const int64_t s = spec.seqLenQ;
     const int64_t dv = spec.valueHeadDim.value_or(spec.headDim);
     const auto packedOCount = static_cast<size_t>(tokensQ * h * dv);
-    const auto packedStatsCount = static_cast<size_t>(tokensQ * h);
+    const auto packedStatsCount = packed.statsCount;
     std::vector<T> packedO(packedOCount);
     std::vector<float> packedStats(packedStatsCount);
     ASSERT_EQ(
@@ -3617,8 +3646,11 @@ void unpackCdnaPackedOutputs(const SdpaGraphSpec& spec,
                 {
                     const auto statsIndex
                         = spec.statsSequenceMajor ? (bi * s + si) * h + hi : (bi * h + hi) * s + si;
+                    const auto packedStatsIndex = packed.statsHeadStride > 0
+                                                      ? hi * packed.statsHeadStride + first + si
+                                                      : (first + si) * h + hi;
                     stats[static_cast<size_t>(statsIndex)]
-                        = ownedRow ? packedStats[static_cast<size_t>((first + si) * h + hi)]
+                        = ownedRow ? packedStats[static_cast<size_t>(packedStatsIndex)]
                                    : -std::numeric_limits<float>::infinity();
                 }
             }
@@ -3641,7 +3673,26 @@ void unpackCdnaPackedOutputs(const SdpaGraphSpec& spec,
                                    ? 0
                                    : 1;
             }
-            strayWrites += std::isnan(packedStats[static_cast<size_t>(t * h + hi)]) ? 0 : 1;
+            if(packed.statsHeadStride == 0)
+            {
+                strayWrites += std::isnan(packedStats[static_cast<size_t>(t * h + hi)]) ? 0 : 1;
+            }
+        }
+    }
+    // A head-major LSE: every element of each head's run of headStride the sequences do not own,
+    // the gap past the last token included.
+    for(int64_t hi = 0; hi < (packed.statsHeadStride > 0 ? h : 0); ++hi)
+    {
+        for(int64_t t = 0; t < packed.statsHeadStride; ++t)
+        {
+            if(t < tokensQ && owned[static_cast<size_t>(t)])
+            {
+                continue;
+            }
+            strayWrites
+                += std::isnan(packedStats[static_cast<size_t>(hi * packed.statsHeadStride + t)])
+                       ? 0
+                       : 1;
         }
     }
     EXPECT_EQ(strayWrites, 0) << "packed O or LSE written at a token no sequence owns";
@@ -4416,6 +4467,14 @@ void expectCandidatesMatchReference(const MatchContext& context,
         }
         workspace.poisonForTheZeroBias(readsZeroBias);
         const Handle handle;
+        // The workspace starts as NaN in every dtype (0xFF bytes), written on the launch's own
+        // stream, so what a rebase or split reads before writing shows in the answer.
+        if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
+        {
+            ASSERT_EQ(hipSuccess,
+                      hipMemsetAsync(workspace.get(), 0xFF, workspaceBytes, handle.getStream()));
+            ASSERT_EQ(hipSuccess, hipGetLastError());
+        }
         handler.launch(handle,
                        *prepared,
                        buffers.data(),
@@ -9079,6 +9138,265 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsWithTwoAndFourHeadsAndTheL
             spec.mask = mask;
             expectCdnaMatchesReference(spec, BF16_TOLERANCE);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packed (THD) operands on the CDNA graph matcher: the LSE in either layout, batch strides no
+// kernel reads, the packed bias decline's reason, and output uids that alias nothing.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// cdnaPackedSpec() at one query row per sequence, where a packed LSE's sequence stride is the
+/// only thing that places a token.
+SdpaGraphSpec cdnaOneQueryRowPackedSpec()
+{
+    auto spec = cdnaPackedSpec();
+    spec.seqLenQ = 1;
+    setPacked(spec, {1, 1}, {200, 256});
+    return spec;
+}
+
+/// Whether an output uid of @p spec's graph aliases another operand's, as flydsl_sdpa's
+/// hasAliasedOutputUid reads it.
+bool cdnaHasAliasedOutput(const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto* node = sdpa_graph::sdpaNode(fixture.context());
+    if(node == nullptr)
+    {
+        ADD_FAILURE() << "the graph is not a single SDPA node";
+        return false;
+    }
+    return flydsl_sdpa::hasAliasedOutputUid(fixture.context(), *node);
+}
+
+TEST(TestFlydslSdpaCdnaPackedLse, AcceptsTheHeadMajorLayoutThroughQsTable)
+{
+    // [H, T]: a head's tokens one run apart, the sequence stride 1; with the sequences'
+    // token count as the head stride, or a gap past it, with or without per-batch lengths.
+    for(const bool withLengths : {false, true})
+    {
+        for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{400}})
+        {
+            auto spec = cdnaPackedSpec();
+            spec.statsSequenceMajor = false;
+            spec.statsHeadStride = headStride;
+            if(withLengths)
+            {
+                padThePackedSlots(spec);
+            }
+            const auto bound = cdnaGraphMatch(spec);
+            ASSERT_TRUE(bound.has_value()) << withLengths;
+            EXPECT_EQ(tryGetBoundInt(*bound, CDNA_STATS_TOKEN),
+                      std::optional<int64_t>(FLYDSL_SDPA_RDNA_STATS_UID));
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaPackedLse, DeclinesANonPositiveSequenceStrideAtOneQueryRow)
+{
+    // At one query row the sequence extent is 1, but a packed LSE steps tokens by its sequence
+    // stride, which must be positive in either layout.
+    for(const bool sequenceMajor : {true, false})
+    {
+        SCOPED_TRACE(sequenceMajor ? "token-major" : "head-major");
+        auto spec = cdnaOneQueryRowPackedSpec();
+        spec.statsSequenceMajor = sequenceMajor;
+        EXPECT_TRUE(cdnaGraphMatch(spec).has_value());
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            spec.statsSequenceStride = stride;
+            EXPECT_FALSE(cdnaGraphMatch(spec).has_value()) << stride;
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
+{
+    // A packed sequence starts at its table entry, so a batch stride of zero, a negative one
+    // or one off the vector alignment places nothing: the LSE's and every operand's.
+    using Edit = std::function<void(SdpaGraphSpec&, int64_t)>;
+    const std::vector<std::pair<const char*, Edit>> operands{
+        {"query", [](SdpaGraphSpec& s, int64_t v) { s.queryBatchStride = v; }},
+        {"key", [](SdpaGraphSpec& s, int64_t v) { s.keyBatchStride = v; }},
+        {"value", [](SdpaGraphSpec& s, int64_t v) { s.valueBatchStride = v; }},
+        {"output", [](SdpaGraphSpec& s, int64_t v) { s.outputBatchStride = v; }},
+        {"stats", [](SdpaGraphSpec& s, int64_t v) { s.statsBatchStride = v; }}};
+    for(const auto& [name, edit] : operands)
+    {
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}, int64_t{7}})
+        {
+            auto spec = cdnaPackedSpec();
+            edit(spec, stride);
+            EXPECT_TRUE(cdnaGraphMatch(spec).has_value()) << name << " " << stride;
+        }
+    }
+    // A dense operand's batch stride places its batches: zero or negative declines.
+    auto dense = cdnaSpec();
+    dense.batch = 2;
+    dense.stats = SdpaStats::LSE;
+    ASSERT_TRUE(cdnaGraphMatch(dense).has_value());
+    for(const auto& [name, edit] : operands)
+    {
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            auto spec = dense;
+            edit(spec, stride);
+            EXPECT_FALSE(cdnaGraphMatch(spec).has_value()) << name << " " << stride;
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaPackedBiasDeclineLog, NamesPackedSequencesAsTheCause)
+{
+    // The same bias is served over dense operands, so the packing is the only cause.
+    auto dense = cdnaSpec();
+    dense.withBias = true;
+    dense.biasDataType = DataType::BFLOAT16;
+    auto packed = cdnaPackedSpec();
+    packed.withBias = true;
+    packed.biasDataType = DataType::BFLOAT16;
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_TRUE(cdnaGraphMatch(dense).has_value());
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+    EXPECT_FALSE(cdnaGraphMatch(packed).has_value());
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                          "packed sequences do not support an additive bias"));
+}
+
+TEST(TestFlydslSdpaCdnaOutputUids, DeclinesAnOutputBoundToAnInputsUid)
+{
+    // O named by Q's uid is one buffer the kernels read and write at once; the graph is
+    // otherwise a servable one (O has Q's shape).
+    EXPECT_TRUE(cdnaGraphMatch(cdnaSpec()).has_value());
+    auto aliased = cdnaSpec();
+    aliased.outputTensorUid = FLYDSL_SDPA_RDNA_Q_UID;
+    EXPECT_FALSE(cdnaGraphMatch(aliased).has_value());
+}
+
+TEST(TestFlydslSdpaCdnaOutputUids, KeepsAKeyAndAValueSharingAUid)
+{
+    // Both are only read.
+    auto shared = cdnaSpec();
+    shared.valueTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_FALSE(cdnaHasAliasedOutput(shared));
+    EXPECT_TRUE(cdnaGraphMatch(shared).has_value());
+}
+
+TEST(TestFlydslSdpaCdnaOutputUids, SeesEveryOutputThatSharesAUidWithAnotherOperandOrTable)
+{
+    using Builder = hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesBuilder;
+    EXPECT_FALSE(cdnaHasAliasedOutput(cdnaSpec()));
+    EXPECT_FALSE(cdnaHasAliasedOutput(cdnaPackedSpec()));
+
+    auto outputIsInput = cdnaSpec();
+    outputIsInput.outputTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_TRUE(cdnaHasAliasedOutput(outputIsInput));
+
+    // The LSE and O under one uid.
+    auto outputIsStats = cdnaSpec();
+    outputIsStats.stats = SdpaStats::LSE;
+    outputIsStats.outputTensorUid = FLYDSL_SDPA_RDNA_STATS_UID;
+    EXPECT_TRUE(cdnaHasAliasedOutput(outputIsStats));
+
+    // O under a packed graph's Q table, whose entries the kernels read.
+    auto outputIsTable = cdnaPackedSpec();
+    outputIsTable.outputTensorUid = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
+    EXPECT_TRUE(cdnaHasAliasedOutput(outputIsTable));
+
+    // The RNG dump under Q's uid, and under the LSE's.
+    auto dumpIsInput = cdnaSpec();
+    dumpIsInput.extraAttributes
+        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID); };
+    EXPECT_TRUE(cdnaHasAliasedOutput(dumpIsInput));
+    auto dumpIsStats = cdnaSpec();
+    dumpIsStats.stats = SdpaStats::LSE;
+    dumpIsStats.extraAttributes
+        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_STATS_UID); };
+    EXPECT_TRUE(cdnaHasAliasedOutput(dumpIsStats));
+}
+
+/// Two heads (where the LSE's two layouts differ) of @p spec, packed with the LSE head-major.
+SdpaGraphSpec cdnaHeadMajorLse(SdpaGraphSpec spec, std::optional<int64_t> headStride = std::nullopt)
+{
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.statsSequenceMajor = false;
+    spec.statsHeadStride = headStride;
+    return spec;
+}
+
+} // namespace
+
+// Head dim 7 pads to 8 on copies, and gapped origins rebase the sequences onto compact ones:
+// the first sequence has no query rows (LEN_q = 0) and the second two. The workspace holds NaN
+// when the launch starts, so a copy that reads a token it never wrote shows in O or the LSE.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksAnEmptyQuerySequenceOverRebasedOperandsInANanWorkspace)
+{
+    auto spec = sdpaGappedOriginsSpec(7, {16, 0});
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.seqLensQ = {0, 2};
+    spec.crossCheckWithCpuReference = false;
+    spec.nanWorkspace = true;
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+    }
+}
+
+// 1025 batches of 64 heads at head dim 7: 65600 (batch, head) planes of the padded copies, past
+// the 65535 one grid axis holds, with the LSE.
+TEST(TestGpuFlydslSdpaCdnaDispatch, ComputesMoreThan65535BatchHeadPlanesAtAHeadDimOffEight)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1025;
+    spec.heads = 64;
+    spec.kvHeads = 64;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = 7;
+    spec.stats = SdpaStats::LSE;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+}
+
+// Head dim 64, compact packed with per-batch lengths: the LSE head-major (H, T) at the token
+// count as its head stride, and at a stride with a gap past it, no element outside a sequence's
+// rows written.
+TEST(TestGpuFlydslSdpaCdnaDispatch, WritesAHeadMajorLseOfCompactPackedSequencesWithLengths)
+{
+    for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{9}})
+    {
+        auto spec = cdnaHeadMajorLse(sdpaGappedOriginsSpec(64, {}), headStride);
+        for(const auto mask : CDNA_GAPPED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+        }
+    }
+}
+
+// Head dim 7 with Q's origins gapped past the token count: the rebased Q's LSE is held in a
+// scratch tensor and copied out head-major through Q's own table.
+TEST(TestGpuFlydslSdpaCdnaDispatch, WritesAHeadMajorLseThroughGappedQueryOriginsAtAHeadDimOffEight)
+{
+    auto spec = cdnaHeadMajorLse(sdpaGappedOriginsSpec(7, {16, 0}));
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
     }
 }
 

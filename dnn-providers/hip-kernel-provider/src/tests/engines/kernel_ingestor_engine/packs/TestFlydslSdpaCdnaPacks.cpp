@@ -399,7 +399,7 @@ void expectDistinctKnobTuplesForEveryGraph(const CdnaEngine& engine, const PackS
         kernels.push_back(&definition);
     }
     headDims.erase(headDims.begin(), headDims.upper_bound(0));
-    headDims.erase(headDims.upper_bound(512), headDims.end());
+    headDims.erase(headDims.upper_bound(1024), headDims.end());
 
     auto properties = testDeviceProperties();
     properties.gcnArchName = arch;

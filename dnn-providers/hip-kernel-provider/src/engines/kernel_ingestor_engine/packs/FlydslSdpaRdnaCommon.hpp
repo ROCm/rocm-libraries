@@ -175,9 +175,14 @@ using BiasStrides = std::array<int64_t, 4>;
 /// element, whatever the batch, row or key -- packed sequences included.
 inline constexpr BiasStrides ZERO_BIAS_STRIDES{0, 0, 0, 0};
 
-/// The bias is read through a 32-bit buffer descriptor per (batch, head) slice, with 32-bit
-/// element offsets inside it.
-inline constexpr int64_t BIAS_SLICE_ELEMENT_LIMIT = (1LL << 30) - 1;
+/// The most elements one (batch, head) slice of a bias of type @p biasType may reach: the bias
+/// is read through a 32-bit buffer descriptor per slice whose byte size, elements times the
+/// element size (4 for f32, 2 for the 16-bit types), must stay below 2^32 with room for the
+/// 32-bit element offsets inside it.
+inline constexpr int64_t biasSliceElementLimit(data_objects::DataType biasType)
+{
+    return biasType == data_objects::DataType::FLOAT ? (1LL << 29) - 1 : (1LL << 30) - 1;
+}
 
 /// Keys past the last one the kernel may read in a partial final tile.
 inline constexpr int64_t KV_TILE_OVERREAD = 31;
@@ -243,7 +248,8 @@ inline bool isServableOperand(const data_objects::TensorAttributes& tensor)
         {
             return false;
         }
-        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0)
+        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
+           && !(axis == BATCH_AXIS && isRaggedTensor(tensor)))
         {
             return false;
         }
@@ -316,14 +322,18 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
     }
     for(flatbuffers::uoffset_t axis = 0; axis < SDPA_RANK; ++axis)
     {
-        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0)
+        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
+           && !(axis == BATCH_AXIS && raggedOffsetQ != NO_SEQ_LEN))
         {
             return false;
         }
     }
-    const bool layoutServed = raggedOffsetQ == NO_SEQ_LEN
-                                  ? !stats.ragged_offset_tensor_uid().has_value()
-                                  : isPackedThrough(stats, raggedOffsetQ);
+    // A packed LSE's batch stride is not read (its sequences start at their offsets), but its
+    // sequence stride is, at any sequence extent.
+    const bool layoutServed
+        = raggedOffsetQ == NO_SEQ_LEN
+              ? !stats.ragged_offset_tensor_uid().has_value()
+              : strides->Get(SEQ_AXIS) > 0 && isPackedStatsThrough(stats, raggedOffsetQ);
     return stats.data_type() == data_objects::DataType::FLOAT && !stats.virtual_()
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats) && layoutServed;
 }
@@ -409,7 +419,7 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
         return std::nullopt;
     }
     const auto reach = biasSliceReach(*result, seqLenQ, seqLenKv);
-    if(!reach.has_value() || *reach > BIAS_SLICE_ELEMENT_LIMIT)
+    if(!reach.has_value() || *reach > biasSliceElementLimit(bias.data_type()))
     {
         return std::nullopt;
     }
@@ -418,7 +428,7 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
 
 /**
  * @brief Why the RDNA family's graph match declines the bias, for the decline log: the
- *        (batch, head) slice's elements against BIAS_SLICE_ELEMENT_LIMIT when that size test
+ *        (batch, head) slice's elements against biasSliceElementLimit() when that size test
  *        (servableBiasStrides()) is what failed, else the bias as the graph declares it.
  *        @p bias is null when the graph names no such tensor.
  */
@@ -440,13 +450,13 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
     if(strides.has_value() && declaresAlignment(*bias, VECTOR_BYTES))
     {
         const auto reach = biasSliceReach(*strides, seqLenQ, seqLenKv);
-        if(!reach.has_value() || *reach > BIAS_SLICE_ELEMENT_LIMIT)
+        if(!reach.has_value() || *reach > biasSliceElementLimit(bias->data_type()))
         {
             return operand + ": one (batch, head) slice spans "
                    + (reach.has_value() ? std::to_string(*reach) + " elements"
                                         : std::string("more than 2^63 elements"))
-                   + ", past the 32-bit buffer limit of " + std::to_string(BIAS_SLICE_ELEMENT_LIMIT)
-                   + " elements";
+                   + ", past the 32-bit buffer limit of "
+                   + std::to_string(biasSliceElementLimit(bias->data_type())) + " elements";
         }
     }
     return operand + " is not one the kernels read (dtype, alignment, strides, or extents)";
@@ -563,11 +573,18 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     {
         return std::nullopt;
     }
+    // An output sharing a UID with an input, a ragged table or another output would be bound to
+    // one buffer the kernels write and read at once.
+    if(hasAliasedOutputUid(context, attributes))
+    {
+        return std::nullopt;
+    }
     // Rows move as 16-byte vectors from each operand's base; O is written by many
-    // workgroups at once, so no two of its elements may share an address.
+    // workgroups at once, so no two of its elements may share an address (a ragged O's batches
+    // are placed by its offsets, so its batch stride is not read).
     if(!declaresAlignment(*q, VECTOR_BYTES) || !declaresAlignment(*k, VECTOR_BYTES)
        || !declaresAlignment(*v, VECTOR_BYTES) || !declaresAlignment(*o, VECTOR_BYTES)
-       || !elementsDoNotOverlap(*o))
+       || !elementsDoNotOverlap(*o, isRaggedTensor(*o)))
     {
         return std::nullopt;
     }
@@ -712,6 +729,9 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     // not index.
     if(varlen->packed() && biasUid != NO_BIAS)
     {
+        const sdpa_graph::DeclinedBy declined{"flydsl_sdpa_rdna", "bias"};
+        HIPDNN_PLUGIN_LOG_INFO(declined << "packed sequences do not support an additive bias (uid "
+                                        << biasUid << ")");
         return std::nullopt;
     }
     // Paged KV.
@@ -770,7 +790,7 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
         // two disagree, so the graph declines rather than one being ignored.
         const auto* stats = findTensor(context, attributes.stats_tensor_uid().value());
         if(stats == nullptr || !declaresAlignment(*stats, sizeof(float))
-           || !elementsDoNotOverlap(*stats)
+           || !elementsDoNotOverlap(*stats, isRaggedTensor(*stats))
            || (attributes.generate_stats().has_value() && !attributes.generate_stats().value())
            || !isServableStats(
                *stats, problem.batch, problem.numHeads, problem.seqLenQ, varlen->raggedOffsetQ))
