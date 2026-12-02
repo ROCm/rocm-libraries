@@ -684,7 +684,7 @@ TYPED_TEST(ExplicitFP8Formats, FiniteValuesRetainTheirEncodingOnDevice)
     }
 }
 
-__global__ void convert_f16_nan_to_f8(const uint16_t* input, uint8_t* out)
+__global__ void convert_f16_to_f8(const uint16_t* input, uint8_t* out)
 {
     const auto i   = threadIdx.x;
     const auto x   = ck_tile::bit_cast<ck_tile::fp16_t>(input[i]);
@@ -694,7 +694,7 @@ __global__ void convert_f16_nan_to_f8(const uint16_t* input, uint8_t* out)
     out[4 * i + 3] = ck_tile::fp16_to_fp8_sr_raw<ck_tile::bf8_t>(x);
 }
 
-TEST(ConvertFp16NanOnGfx125, NanInputsProduceFp8Nan)
+TEST(ConvertFp16ToFp8OnGfx125, NanInputsProduceFp8Nan)
 {
     hipDeviceProp_t prop{};
     int dev = 0;
@@ -712,7 +712,7 @@ TEST(ConvertFp16NanOnGfx125, NanInputsProduceFp8Nan)
     ck_tile::DeviceMem input_device(sizeof(input));
     ck_tile::DeviceMem out_device(sizeof(out));
     input_device.ToDevice(input.data());
-    hipLaunchKernelGGL(convert_f16_nan_to_f8,
+    hipLaunchKernelGGL(convert_f16_to_f8,
                        dim3(1),
                        dim3(input.size()),
                        0,
@@ -737,7 +737,7 @@ TEST(ConvertFp16NanOnGfx125, NanInputsProduceFp8Nan)
     }
 }
 
-TEST(ConvertFp16NanOnGfx125, InfAndOverflowSaturateToMaxNormal)
+TEST(ConvertFp16ToFp8OnGfx125, InfAndOverflowSaturateToMaxNormal)
 {
     hipDeviceProp_t prop{};
     int dev = 0;
@@ -757,7 +757,7 @@ TEST(ConvertFp16NanOnGfx125, InfAndOverflowSaturateToMaxNormal)
     ck_tile::DeviceMem input_device(sizeof(input));
     ck_tile::DeviceMem out_device(sizeof(out));
     input_device.ToDevice(input.data());
-    hipLaunchKernelGGL(convert_f16_nan_to_f8,
+    hipLaunchKernelGGL(convert_f16_to_f8,
                        dim3(1),
                        dim3(input.size()),
                        0,
