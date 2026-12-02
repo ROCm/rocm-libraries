@@ -13,11 +13,11 @@
 
 // NOLINTBEGIN(readability-identifier-naming)
 
-// HIP checks hipMalloc / hipFree against the calling thread's capture mode, so an
-// allocation on one thread invalidates another thread's Global-mode capture unless the
-// allocating thread is in Relaxed mode. These tests pin that property with raw HIP
-// calls, because a plan build or destroy on another thread during a capture is only as
-// safe as the allocations it makes.
+// Characterizes the HIP runtime, not a provider: hipMalloc / hipFree are checked against
+// the calling thread's capture mode, so an allocation on one thread invalidates another
+// thread's Global-mode capture unless the allocating thread is in Relaxed mode. The
+// tests use raw HIP calls only, so they fail only if the runtime's behavior changes.
+// They need a device, hence the Device marker in the suite name.
 
 namespace
 {
@@ -68,7 +68,7 @@ CrossThreadAllocation allocateOnOtherThread(int device, bool relaxed)
     return outcome;
 }
 
-class TestCrossThreadCapture : public ::testing::Test
+class TestCrossThreadCaptureDevice : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -100,14 +100,13 @@ protected:
 
 // Every HIP result is recorded first and asserted after, so the capture is already
 // closed when an assertion returns from the test body.
-TEST_F(TestCrossThreadCapture, ConcurrentGlobalModeBuildInvalidatesCapture)
+TEST_F(TestCrossThreadCaptureDevice, GlobalModeAllocationOnOtherThreadInvalidatesCapture)
 {
     const auto begin = hipStreamBeginCapture(_stream, hipStreamCaptureModeGlobal);
     const auto enqueue
         = begin == hipSuccess ? hipMemsetAsync(_buffer, 0, 256, _stream) : hipErrorUnknown;
 
-    // This thread is Global mode (the default), as is any thread that builds or
-    // destroys a plan without choosing otherwise.
+    // This thread is Global mode, the default for a thread that has not chosen a mode.
     const auto other = allocateOnOtherThread(0, false);
 
     HipGraph graph;
@@ -122,7 +121,7 @@ TEST_F(TestCrossThreadCapture, ConcurrentGlobalModeBuildInvalidatesCapture)
     EXPECT_EQ(end, hipErrorStreamCaptureInvalidated);
 }
 
-TEST_F(TestCrossThreadCapture, RelaxedModeBuildDoesNotInvalidateCapture)
+TEST_F(TestCrossThreadCaptureDevice, RelaxedModeAllocationOnOtherThreadDoesNotInvalidateCapture)
 {
     const auto begin = hipStreamBeginCapture(_stream, hipStreamCaptureModeGlobal);
     const auto enqueue

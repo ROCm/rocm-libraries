@@ -8,10 +8,12 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "BundleFixtureFiles.hpp"
 #include "HarnessTestSupport.hpp"
 #include "harness/Capture.hpp"
+#include "harness/CaptureReport.hpp"
 
 // NOLINTBEGIN(readability-identifier-naming)
 
@@ -46,6 +49,7 @@ TEST(TestResolveCapture, EnabledAloneUsesTheDefaults)
     EXPECT_FALSE(resolution.error.has_value());
     ASSERT_TRUE(resolution.settings.has_value());
     EXPECT_EQ(resolution.settings->replays, CaptureSettings::DEFAULT_REPLAYS);
+    EXPECT_FALSE(resolution.settings->firstExecute);
 }
 
 TEST(TestResolveCapture, BenchmarkIsRefused)
@@ -93,6 +97,56 @@ TEST(TestResolveCapture, DisabledBundlesAreRefused)
     EXPECT_FALSE(resolution.settings.has_value());
     ASSERT_TRUE(resolution.error.has_value());
     EXPECT_NE(resolution.error->find("HIPDNN_TEST_ALLOW_BUNDLES"), std::string::npos);
+}
+
+TEST(TestResolveCapture, FirstExecuteAloneSelectsTheFirstExecuteLane)
+{
+    CaptureRequest request;
+    request.firstExecute = true;
+    const auto resolution = resolveCapture(request);
+
+    EXPECT_FALSE(resolution.error.has_value());
+    ASSERT_TRUE(resolution.settings.has_value());
+    EXPECT_TRUE(resolution.settings->firstExecute);
+}
+
+TEST(TestResolveCapture, TheTwoLanesCannotBeCombined)
+{
+    CaptureRequest request;
+    request.enabled = true;
+    request.firstExecute = true;
+    const auto resolution = resolveCapture(request);
+
+    EXPECT_FALSE(resolution.settings.has_value());
+    ASSERT_TRUE(resolution.error.has_value());
+    EXPECT_NE(resolution.error->find("--graph-capture-first-execute"), std::string::npos)
+        << *resolution.error;
+}
+
+// Every refusal that --graph-capture shares with the first-execute lane has to name
+// the flag the user actually typed.
+TEST(TestResolveCapture, FirstExecuteSharesTheRefusalsAndNamesItsOwnFlag)
+{
+    CaptureRequest benchmark;
+    benchmark.benchmark = true;
+    CaptureRequest skip;
+    skip.skipGraphValidation = true;
+    CaptureRequest bundles;
+    bundles.captureBundles = true;
+    CaptureRequest write;
+    write.writeSupportClaims = true;
+    CaptureRequest disabled;
+    disabled.bundlesDisabled = true;
+
+    for(auto request : {benchmark, skip, bundles, write, disabled})
+    {
+        request.firstExecute = true;
+        const auto resolution = resolveCapture(request);
+        EXPECT_FALSE(resolution.settings.has_value());
+        ASSERT_TRUE(resolution.error.has_value());
+        EXPECT_NE(resolution.error->find("--graph-capture-first-execute"), std::string::npos)
+            << *resolution.error;
+    }
 }
 
 TEST(TestDeclinedForMissingNote, NamesTheEngineAndTheIdTheRunnerReported)
@@ -144,6 +198,8 @@ enum class Replay
     WRITES_WRONG_VALUE,
     /// Reset, write nothing: only the sentinel is left to check.
     WRITES_NOTHING,
+    /// Like MATCHES, but the result reports a device allocation inside execute().
+    ALLOCATES,
     DECLINES,
     FAILS,
     THROWS,
@@ -162,6 +218,14 @@ protected:
     /// Whether the output was back at the sentinel after the reset hook ran.
     bool _outputWasResetByHook = false;
     std::vector<Verifier> _verifiers;
+    std::vector<hipStreamCaptureMode> _modesSeen;
+    /// The session each capture ran on, and each session a plan was built for, in call
+    /// order. openGraph() tags every session it hands out with a number of its own.
+    std::vector<int64_t> _sessionsCaptured;
+    std::vector<int64_t> _sessionsBuilt;
+    int64_t _sessionsOpened = 0;
+    /// When set, `_replay` applies only to captures in this mode; the others match.
+    std::optional<hipStreamCaptureMode> _replayOnlyIn;
 
     static constexpr const char* FAILED_STEP = "hipGraphLaunch failed: hipErrorLaunchFailure";
     static constexpr const char* DECLINE_REASON
@@ -173,16 +237,33 @@ protected:
         testing_support::ensureTestConfigInitialized();
         _scopedDir.emplace(hipdnn_test_sdk::utilities::claimScratchDirectory("bundle_capture"));
         testing_support::captureVerifiers(_mocks.reporter, _verifiers);
+        CaptureTally::get().reset();
+
+        ON_CALL(_mocks.engineRunner, openGraph(_, _))
+            .WillByDefault(
+                [this](const IntegrationTestBundle&, const std::optional<LoadedEngine>&) {
+                    auto session = testing_support::acceptedSession();
+                    session.engines.rankedIds = {++_sessionsOpened};
+                    return session;
+                });
+        ON_CALL(_mocks.engineRunner, buildPlans(_, _))
+            .WillByDefault([this](GraphSession& session, const std::optional<LoadedEngine>&) {
+                _sessionsBuilt.push_back(sessionTag(session));
+                return EngineOpResult::succeeded();
+            });
 
         ON_CALL(_mocks.engineRunner, captureReplay(_, _, _, _))
-            .WillByDefault([this](GraphSession&,
+            .WillByDefault([this](GraphSession& session,
                                   VariantPack& variantPack,
                                   const CaptureSettings& settings,
                                   const ReplayHooks& hooks) {
                 ++_captureCalls;
                 _settingsSeen.push_back(settings.replays);
+                _modesSeen.push_back(settings.mode);
+                _sessionsCaptured.push_back(sessionTag(session));
                 _sawVerifiedOutput = variantPack.count(fixtures::K_OUTPUT_UID) == 1;
-                switch(_replay)
+                const Replay replay = replayFor(settings.mode);
+                switch(replay)
                 {
                 case Replay::DECLINES:
                     return CaptureResult::declined(DECLINE_REASON);
@@ -197,11 +278,11 @@ protected:
                 auto* output = static_cast<float*>(variantPack.at(fixtures::K_OUTPUT_UID));
                 hooks.resetOutputs();
                 _outputWasResetByHook = std::isnan(output[0]);
-                if(_replay == Replay::MATCHES)
+                if(replay == Replay::MATCHES || replay == Replay::ALLOCATES)
                 {
                     std::fill(output, output + fixtures::K_OUTPUT_ELEMS, fixtures::K_OUTPUT_VALUE);
                 }
-                else if(_replay == Replay::WRITES_WRONG_VALUE)
+                else if(replay == Replay::WRITES_WRONG_VALUE)
                 {
                     std::fill(output,
                               output + fixtures::K_OUTPUT_ELEMS,
@@ -210,6 +291,11 @@ protected:
 
                 auto result = CaptureResult::replayed();
                 result.outputsMismatched = !hooks.checkOutputs();
+                if(replay == Replay::ALLOCATES)
+                {
+                    result.allocatedDuringCapture = true;
+                    result.message = "free device memory changed by 4096 bytes";
+                }
                 return result;
             });
 
@@ -221,6 +307,11 @@ protected:
                     std::fill(ptr, ptr + fixtures::K_OUTPUT_ELEMS, fixtures::K_OUTPUT_VALUE);
                 });
         }
+    }
+
+    void TearDown() override
+    {
+        CaptureTally::get().reset();
     }
 
     void run(float engineOutput,
@@ -244,6 +335,33 @@ protected:
         CaptureSettings settings;
         settings.replays = count;
         return settings;
+    }
+
+    static CaptureSettings firstExecute(int count)
+    {
+        auto settings = replays(count);
+        settings.firstExecute = true;
+        return settings;
+    }
+
+    static int64_t sessionTag(const GraphSession& session)
+    {
+        return session.engines.rankedIds.empty() ? -1 : session.engines.rankedIds.front();
+    }
+
+    Replay replayFor(hipStreamCaptureMode mode) const
+    {
+        return !_replayOnlyIn.has_value() || *_replayOnlyIn == mode ? _replay : Replay::MATCHES;
+    }
+
+    /// A first-execute run in which only the capture in `mode` does `fault`.
+    void runFirstExecuteWithFault(hipStreamCaptureMode mode,
+                                  Replay fault,
+                                  ::testing::TestPartResultArray* results)
+    {
+        _replay = fault;
+        _replayOnlyIn = mode;
+        run(fixtures::K_OUTPUT_VALUE, firstExecute(2), results);
     }
 };
 
@@ -352,6 +470,64 @@ TEST_P(TestBundleHarnessCapture, AThrowingCaptureFailsButKeepsTheVerifiedOutcome
               std::string::npos)
         << testing_support::allMessages(results);
     EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+// ---- first execute --------------------------------------------------------
+
+// The first capture is the verified run itself, so the engine's eager execute() must
+// never be used; the other two modes each need a plan and a session of their own.
+TEST_P(TestBundleHarnessCapture, FirstExecuteCapturesAFreshPlanInEveryModeAndNeverExecutes)
+{
+    EXPECT_CALL(_mocks.engineRunner, execute(::testing::_, ::testing::_, ::testing::_)).Times(0);
+
+    ::testing::TestPartResultArray results;
+    run(fixtures::K_OUTPUT_VALUE, firstExecute(2), &results);
+
+    EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
+    EXPECT_FALSE(testing_support::anySkipped(results));
+    EXPECT_EQ(_modesSeen,
+              (std::vector<hipStreamCaptureMode>{hipStreamCaptureModeGlobal,
+                                                 hipStreamCaptureModeThreadLocal,
+                                                 hipStreamCaptureModeRelaxed}));
+    EXPECT_EQ(_sessionsBuilt, _sessionsCaptured)
+        << "every capture must run on a plan built for it and not executed since";
+    EXPECT_EQ(std::set<int64_t>(_sessionsCaptured.begin(), _sessionsCaptured.end()).size(), 3u);
+    EXPECT_EQ(CaptureTally::get().counts().replayed, 3u);
+    EXPECT_EQ(_verifiers, std::vector<Verifier>{GetParam().verifier});
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteThreadLocalReplayThatTheOracleRejectsFails)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeThreadLocal, Replay::WRITES_WRONG_VALUE, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_EQ(_modesSeen.size(), 3u) << "a rejected replay must not stop the other modes";
+    EXPECT_EQ(CaptureTally::get().counts().mismatch, 1u);
+    EXPECT_EQ(CaptureTally::get().counts().replayed, 2u);
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteRelaxedReplayThatTheOracleRejectsFails)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeRelaxed, Replay::WRITES_WRONG_VALUE, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_EQ(CaptureTally::get().counts().mismatch, 1u);
+    EXPECT_EQ(CaptureTally::get().counts().replayed, 2u);
+}
+
+TEST_P(TestBundleHarnessCapture, FirstExecuteAllocationFailsAndIsNotCountedAsReplayed)
+{
+    ::testing::TestPartResultArray results;
+    runFirstExecuteWithFault(hipStreamCaptureModeThreadLocal, Replay::ALLOCATES, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    const auto counts = CaptureTally::get().counts();
+    EXPECT_EQ(counts.allocated, 1u);
+    EXPECT_EQ(counts.replayed, 2u);
+    EXPECT_EQ(counts.mismatch, 0u);
+    EXPECT_EQ(counts.failed, 0u);
 }
 
 INSTANTIATE_TEST_SUITE_P(Oracles,

@@ -268,9 +268,9 @@ public:
         {
             reportCapture(*_capture);
         }
-        for(const auto& result : _firstExecuteCaptures)
+        for(const auto& [mode, result] : _firstExecuteCaptures)
         {
-            reportCapture(result);
+            reportCapture(result, firstExecutePropertyKey(mode));
         }
         // An attempt still pending here ended in a throw that skipped the code that
         // settles it, and reporting it as pending would read as "still running".
@@ -716,8 +716,8 @@ private:
     std::optional<CaptureResult> _capture;
     // Set by runGoldenModeViaFirstExecuteCapture() / runReferenceModeViaFirstExecuteCapture()
     // and captureRemainingFirstExecuteModes(), one per capture mode; reported at the end
-    // of TestBody().
-    std::vector<CaptureResult> _firstExecuteCaptures;
+    // of TestBody(), each under the property key of its mode.
+    std::vector<std::pair<hipStreamCaptureMode, CaptureResult>> _firstExecuteCaptures;
     // Re-runs the comparison that verified the engine's first output (eager, or the
     // first-execute capture's replay), on `outputs`. Set with every verified
     // comparison; _oracleOutputs backs it for a reference oracle.

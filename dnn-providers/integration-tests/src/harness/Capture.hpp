@@ -29,7 +29,10 @@ struct CaptureSettings
     bool firstExecute = false;
 };
 
-/// The --graph-capture flag as typed, plus the flags that conflict with it.
+/// The graph-capture flags as typed, plus the flags that conflict with them.
+///
+/// --graph-capture replays an already-executed plan; --graph-capture-first-execute
+/// captures a freshly built plan. They are separate lanes and cannot be combined.
 struct CaptureRequest
 {
     bool enabled = false;
@@ -64,9 +67,9 @@ inline CaptureResolution resolveCapture(const CaptureRequest& request)
     if(request.enabled && request.firstExecute)
     {
         return {std::nullopt,
-                "--graph-capture cannot be combined with --graph-capture-first-execute: "
-                "the first runs the replay lane on an already-executed plan, the second "
-                "captures a freshly built plan. Run the two lanes separately"};
+                "--graph-capture replays an already-executed plan and "
+                "--graph-capture-first-execute captures a freshly built one; run them "
+                "separately"};
     }
 
     const char* flag = request.firstExecute ? "--graph-capture-first-execute" : "--graph-capture";

@@ -1404,6 +1404,12 @@ IntegrationBundleVerificationHarness::EngineRunResult
     return run;
 }
 
+// In the first-execute lane the Global-mode capture is the engine run itself: it runs
+// inside runEngineViaFirstExecuteCapture(), and its replay supplies the output the
+// verdict is graded on. A decline or failure there ends the test as skipped or failed
+// before any capture is reported, so it shows in the test counts and not in the capture
+// tally's declined or failed counts. The Global-mode capture is reported, and counted,
+// only once the engine has run.
 VerificationOutcome
     IntegrationBundleVerificationHarness::runGoldenModeViaFirstExecuteCapture(GraphSession& session)
 {
@@ -1611,12 +1617,16 @@ void IntegrationBundleVerificationHarness::recordFirstExecuteCapture(hipStreamCa
 {
     const std::string label = std::string("first execute, ") + captureModeName(mode);
     result.message = result.message.empty() ? label : label + ": " + result.message;
-    _firstExecuteCaptures.push_back(std::move(result));
+    _firstExecuteCaptures.emplace_back(mode, std::move(result));
 }
 
 void IntegrationBundleVerificationHarness::captureRemainingFirstExecuteModes()
 {
     const bool useDevice = _deps.policy.useDevice();
+    // The three captures share one process, and a kernel code object loaded by the
+    // Global-mode capture stays loaded for the next two. The free-memory check is
+    // therefore meaningful for the first capture that loads each kernel code object in
+    // the process; the ThreadLocal and Relaxed captures verify capturability and replay.
     for(const auto mode : {hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed})
     {
         CaptureResult result;

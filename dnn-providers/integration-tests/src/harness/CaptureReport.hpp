@@ -101,10 +101,32 @@ public:
     }
 };
 
+/// The property key of a first-execute capture in `mode`: one key per mode, so the
+/// three captures of one test do not overwrite each other in --gtest_output files.
+inline const char* firstExecutePropertyKey(hipStreamCaptureMode mode)
+{
+    switch(mode)
+    {
+    case hipStreamCaptureModeGlobal:
+        return "graph_capture_global";
+    case hipStreamCaptureModeThreadLocal:
+        return "graph_capture_thread_local";
+    case hipStreamCaptureModeRelaxed:
+        return "graph_capture_relaxed";
+    default:
+        return "graph_capture_unknown_mode";
+    }
+}
+
 /// Publishes the capture result of the running test: a "[ CAPTURE ]" line on stdout,
-/// a graph_capture property in --gtest_output files and a CaptureTally count. A failed
-/// capture fails the test; a decline does not, the caller turns it into a skip.
-inline void reportCapture(const CaptureResult& result)
+/// a property named `propertyKey` in --gtest_output files and a CaptureTally count. A
+/// failed capture fails the test; a decline does not, the caller turns it into a skip.
+///
+/// The Global-mode capture of a --graph-capture-first-execute test runs inside the
+/// engine run that produces the test's verdict. A decline or failure there ends the
+/// test as skipped or failed before any capture is reported, so it does not appear in
+/// the tally's declined or failed counts.
+inline void reportCapture(const CaptureResult& result, const char* propertyKey)
 {
     CaptureTally::get().record(result);
 
@@ -146,7 +168,7 @@ inline void reportCapture(const CaptureResult& result)
         break;
     }
 
-    ::testing::Test::RecordProperty("graph_capture", state);
+    ::testing::Test::RecordProperty(propertyKey, state);
 
     auto testName = currentTestName();
     if(testName.empty())
@@ -159,6 +181,12 @@ inline void reportCapture(const CaptureResult& result)
         std::cout << " (" << result.message << ")";
     }
     std::cout << "\n";
+}
+
+/// reportCapture() for the --graph-capture lane: records the state as `graph_capture`.
+inline void reportCapture(const CaptureResult& result)
+{
+    reportCapture(result, "graph_capture");
 }
 
 } // namespace hipdnn_integration_tests

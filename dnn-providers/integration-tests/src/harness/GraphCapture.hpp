@@ -216,7 +216,11 @@ inline CaptureResult captureGraph(hipdnn_frontend::graph::Graph& graph,
     }
 
     // A change in free device memory across execute() means the engine allocated or
-    // freed during capture. Skipped when either hipMemGetInfo call failed.
+    // freed during capture. hipMemGetInfo reports the whole device, so another process
+    // on the same GPU can change it too and fail a capture that allocated nothing.
+    // A kernel code object loads in the first execute that needs it and stays loaded,
+    // so the check is meaningful for the first capture that loads each code object in
+    // the process. Skipped when either hipMemGetInfo call failed.
     const bool allocated = memoryBeforeKnown && memoryAfterKnown && freeBefore != freeAfter;
     const auto annotate = [&](CaptureResult& result) {
         if(allocated)

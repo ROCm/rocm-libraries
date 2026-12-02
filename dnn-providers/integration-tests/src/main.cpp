@@ -220,20 +220,30 @@ int main(int argc, char** argv) noexcept
             .help("After a bundle test verifies the engine's outputs, capture the same "
                   "execution into a HIP graph on the handle's stream, replay it a few "
                   "times into reset outputs and verify the replayed outputs against the "
-                  "same oracle. Engines that do not report the SUPPORTS_GRAPH_CAPTURE "
-                  "behavior note are skipped. Needs a GPU; cannot be combined with "
-                  "--benchmark.");
+                  "same oracle. The captured plan has already executed once. A change in "
+                  "free device memory across execute() fails the test; the check reads "
+                  "the whole device, so another process on the same GPU can fail it. "
+                  "Engines that do not report the SUPPORTS_GRAPH_CAPTURE behavior note "
+                  "are skipped. Needs a GPU; cannot be combined with --benchmark or "
+                  "--graph-capture-first-execute.");
         parser.add_argument("--graph-capture-first-execute")
             .default_value(false)
             .implicit_value(true)
-            .help("After a bundle test verifies the engine's outputs, build a fresh plan "
-                  "for the same graph and capture its first execute (no eager run "
-                  "beforehand) into a HIP graph in each of the Global, ThreadLocal and "
-                  "Relaxed stream capture modes, then replay it and verify the replayed "
-                  "outputs against the same oracle. A change in free device memory across "
-                  "execute() fails the test. Engines that do not report the "
-                  "SUPPORTS_GRAPH_CAPTURE behavior note are skipped. Needs a GPU; cannot "
-                  "be combined with --graph-capture or --benchmark.");
+            .help("Build a plan for the bundle's graph and capture its first execute (no "
+                  "eager run beforehand) into a HIP graph in the Global stream capture "
+                  "mode. That capture is the verified run: its replay supplies the "
+                  "outputs the test is graded on. After verification, a fresh plan for "
+                  "the same graph is captured in the ThreadLocal mode and in the Relaxed "
+                  "mode, and each replay is verified against the same oracle. A change in "
+                  "free device memory across execute() fails the test; the check reads "
+                  "the whole device, so another process on the same GPU can fail it. The "
+                  "three captures run in one process, so the free-memory check is "
+                  "meaningful for the first capture that loads each kernel code object "
+                  "in the process; the ThreadLocal and Relaxed captures verify "
+                  "capturability and replay. A decline or failure of the Global-mode "
+                  "capture shows as a skipped or failed test. Engines that do not report "
+                  "the SUPPORTS_GRAPH_CAPTURE behavior note are skipped. Needs a GPU; "
+                  "cannot be combined with --graph-capture or --benchmark.");
 
         std::vector<std::string> remainingArgs;
         try
