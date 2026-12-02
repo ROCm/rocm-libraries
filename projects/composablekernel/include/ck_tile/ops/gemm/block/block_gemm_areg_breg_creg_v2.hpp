@@ -65,10 +65,16 @@ struct BlockGemmARegBRegCRegV2
         static constexpr index_t MIterPerWarp = MPerBlock / (MWarp * WarpGemm::kM);
         static constexpr index_t NIterPerWarp = NPerBlock / (NWarp * WarpGemm::kN);
         static constexpr index_t KIterPerWarp = KPerBlock / (KWarp * WarpGemm::kK);
-        // the block's warps past MWarp * NWarp * KWarp repeat the gemm (replicas, outermost)
-        static constexpr index_t RWarp = kBlockSize / get_warp_size() / (MWarp * NWarp * KWarp);
+        // the block's warps past MWarp * NWarp * KWarp repeat the gemm (replicas, outermost).
+        // A device translation unit's host pass takes the host's warp size, which need not
+        // give the block as many warps (wave32 targets): it has no replicas, and only the
+        // device pass checks the count.
+        static constexpr index_t RWarp =
+            max(index_t{1}, kBlockSize / get_warp_size() / (MWarp * NWarp * KWarp));
+#if defined(__HIP_DEVICE_COMPILE__)
         static_assert(RWarp * MWarp * NWarp * KWarp * get_warp_size() == kBlockSize,
                       "the block's warps are whole replicas of the gemm's");
+#endif
 
         static constexpr auto BlockGemmLoopOrder = Policy::BlockGemmLoopOrder;
 
