@@ -110,8 +110,8 @@ Layout LayoutOf(const TensorInfo& info)
     return Layout::Other;
 }
 
-// MIOpen's output size along one dimension: the window count with floor division
-// of a possibly negative numerator, and at least 1.
+// MIOpen's output size along one dimension. CheckSupported has already declined a window
+// larger than the padded input, so the numerator is not negative; the floor of 1 mirrors MIOpen.
 int64_t ExpectedOutput(int64_t in, int64_t pad, int64_t window, int64_t stride)
 {
     return std::max<int64_t>(1, (in + 2 * pad - window) / stride + 1);

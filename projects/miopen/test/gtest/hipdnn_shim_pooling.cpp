@@ -1385,9 +1385,9 @@ TEST(GPU_HipdnnShimPoolPlanKey_FP32, EachKeyFieldSeparatesPlans)
     check("layout", base, vary([](PoolCase& c) { c.channelsLast = true; }));
     check("rank", base, SmallCase3D(miopenPoolingAverage));
 
-    // With and without an index: the graph differs in its index tensor. The index type is part of
-    // the key too, but only Uint32 is forwarded, so no two served problems differ in it and its
-    // separation cannot be observed.
+    // With and without an index: the graph differs in its index tensor. The index type and the
+    // index mode are part of the key too, but only Uint32 and image mode are forwarded, so no two
+    // served problems differ in either and their separation cannot be observed.
     const PoolCase max_case = SmallCase();
     ASSERT_NO_FATAL_FAILURE(CheckForward<float>(max_case, false));
     ASSERT_NO_FATAL_FAILURE(CheckForward<float>(max_case, true, miopenIndexUint32));
