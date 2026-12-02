@@ -442,7 +442,9 @@ parity runs on the matching device and is not implied by the ✅ here.
     per-wave train / backward, and read-once persistent-grid train / backward
     (admitted only for tensors of at least 8,000,000 bytes with a per-channel
     split of 2 to 16 work items). Dtypes: `f16`, `bf16`, `f32`, except flat
-    inference and NHWC (`f16` / `bf16`). All per-channel parameters
+    inference (`f16` / `bf16`). NHWC serves `f32` (vectors 1 / 2 / 4), any `C`
+    (`vec = 1` geometries) and tiny tensors (fused plans); a training forward with
+    `N * spatial == 1` is refused at the dispatch entry points. All per-channel parameters
     and statistics are `f32` (ABI `hipkg-batchnorm2d/v4`). For an `f16` / `bf16`
     `X`, `Y` (every forward kind) and `dY` (every backward kind) may be `f32`
     (`out_dtype`, mixed output dtype, `dX` keeps the `X` dtype; an `f32` `X` with a

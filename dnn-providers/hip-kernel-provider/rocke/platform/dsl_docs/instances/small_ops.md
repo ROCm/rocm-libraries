@@ -681,9 +681,9 @@ of them are AOT-generic: `N`, `C`, `H`, `W` (and the launch geometry of the mult
 kinds) are runtime kernel arguments, so one compiled binary serves any shape that
 its runtime admission check accepts.
 
-Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel and
-the NHWC kinds (`f16` / `bf16` only). `f32` uses vector widths 2 and 4; 16-bit data
-uses 2 to 8. Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
+Dtypes: `f16`, `bf16` and `f32` for every kind except the flat inference kernel
+(`f16` / `bf16` only; `f32` inference is served by the one-block kernels). `f32` uses
+vector widths 2 and 4 (the NHWC kinds also 1); 16-bit data uses 2 to 8 (NHWC also 1). Only `X` / `Y` / `dY` / `dX` use a data dtype (see mixed output dtype
 below): `Gamma`, `Beta`, `Scale`
 and every statistic (inference `Mean` / `Var` / `InvVar`, running statistics, saved
 mean / inverse standard deviation of a training forward and those a backward reads)
@@ -780,8 +780,23 @@ validators.
   shares the geometry; its workspace holds the two sums per split.
 - **NHWC.** Memory order `(N, H, W, C)`; a CTA owns a channel tile and a range of
   rows. Infer is one streaming kernel; train / backward are a reduce + apply pair
-  around an `f32` workspace of `2 * C * splits`. Runtime admission: `C % vec == 0`
-  and the channel tile no more than twice `C`.
+  around an `f32` workspace of `2 * C * splits`; a fused single launch (one CTA per
+  channel tile owns every row) serves tensors with at least four tiles or at most
+  4096 rows. `f16`, `bf16` and `f32` `X` (`f32` vectors 1 / 2 / 4, 16-bit 1 / 2 / 4 / 8).
+  Runtime admission: `C % vec == 0` and the channel tile no more than twice `C`.
+  An odd or small `C` (1, 3, 5, 17, ...) is served by the `vec = 1` geometries, whose
+  channel tile is `tx` channels wide (`tx = 1` serves `C = 1`); tiny `N * H * W` by
+  the fused plans. When few channel tiles cannot reach the split CTA floor (e.g. `C = 3`
+  with a large `N * H * W`) the plan list falls back to the finest split.
+- **Tiny tensors.** A training forward with `N * spatial == 1` (one sample per
+  channel, no batch variance) is refused at the dispatch entry points
+  (`batchnorm_request_errors`, `bn_train_rows_error`), as the hipDNN / MIOpen contract
+  requires `N * spatial > 1` there; the kernels and candidates themselves accept it.
+  Inference and backward (with or without saved statistics) have no such limit; the
+  Bessel factor of the running variance is `M / max(M - 1, 1)`. Candidates that
+  cannot hold the shape (split plans needing at least two row splits and enough
+  CTAs, read-once residency, `waves > n` for multi-channel-per-wave) are not
+  admitted, and the one-block dynamic, NHWC fused or multi-channel kinds serve it.
 - **Multi-channel-per-wave.** Small tensors: a wave covers `cpw` channels, the whole
   channel group is held in registers, one launch. Geometry (`waves`, `npw` samples
   per wave, `slots`, `vec`) is part of the candidate, and a candidate admits only the
@@ -805,7 +820,8 @@ runtime admission:
 - split: a plan whose CTA count `C * splits` lies in `[256, 16384]`;
 - backward (request flag `backward=True`): single-launch candidates by the same
   divisibility rules, split pairs by plan;
-- NHWC: per mode, a fixed set of tile geometries crossed with the runtime plans;
+- NHWC: per mode, a fixed set of tile geometries (16-bit, `vec = 1`, f32-only infer
+  and fused) crossed with the runtime plans;
 - multi-channel-per-wave: the shipped candidates that admit the shape;
 - read-once (NCHW / NCDHW, `f16`, `bf16` and `f32`): only where the x tensor is at least
   8,000,000 bytes and the per-channel split satisfies `2 <= SplitN * SplitHw <= 16`
