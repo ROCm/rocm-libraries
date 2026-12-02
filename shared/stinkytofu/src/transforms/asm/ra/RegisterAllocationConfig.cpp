@@ -33,9 +33,10 @@ constexpr const char* kKernelAllocator =
 
 // What a kernel gets for every key its configuration does not name: both
 // classes; the compacting chain; matrix operands placed by shape, pinned when
-// that is refused; other VGPR banks at a refusal; and every split that is
-// built. Allocating as many kernels as possible comes first. The canonical
-// spelling leaves these out.
+// that is refused (and pinned outright when the configuration names a matrix
+// rule or sets every rule at once); other VGPR banks at a refusal; and every
+// split that is built. Allocating as many kernels as possible comes first. The
+// canonical spelling leaves these out.
 RegisterAllocationOptions kernelDefaults() {
     RegisterAllocationOptions options;
     options.allocate = kKernelClasses;
