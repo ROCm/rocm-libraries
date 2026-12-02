@@ -14,7 +14,8 @@ scalar accumulator epilogue and before the conversion to the output dtype.
 ``(-inf, +inf)`` is no activation, ``(0, +inf)`` ReLU, ``(0, 6)`` ReLU6. A
 NaN sum stays NaN under every range, as in the hipDNN reference pointwise
 RELU_FWD and torch (the clamp is ``maxnum`` / ``minnum`` plus a select on
-``s != s``).
+``s != s``), emitted as one ``v_med3_f32`` per slot (the bounds normalised once
+to ``lo <= hi``) with the NaN select off the hot path (:func:`conv_bias_act_many`).
 
 The bias vector has K (= groups * kpg) entries in the output dtype. A kernel
 built with a bias takes the trailing ``Bias`` / ``Bias_bytes`` / ``Act_lo`` /
@@ -36,6 +37,8 @@ The pieces are generic, so every conv family uses the same ones:
   for a run whose start is not aligned to the vector load;
 * :func:`add_conv_bias` -- the bias add and the clamp, at every site that
   adds the bias (scalar or vector);
+* :func:`conv_bias_act_many` -- the clamp of several fp32 vectors with one
+  NaN probe (a branch) per group of slots, where the vectors are many;
 * :func:`add_conv_bias_to_accs` -- the same, one value per fragment column of
   MMA accumulator fragments;
 * :func:`load_implicit_gemm_conv_bias` -- the implicit-GEMM forward's bias of
@@ -68,6 +71,7 @@ __all__ = [
     "add_conv_bias_to_accs",
     "apply_implicit_gemm_conv_bias",
     "conv_bias_act",
+    "conv_bias_act_many",
     "conv_bias_rsrc",
     "conv_bias_signature",
     "declare_conv_bias_params",
@@ -103,17 +107,40 @@ def conv_bias_signature(sig, dtype: str):
     )
 
 
+def _conv_bias_act_bounds(b: IRBuilder) -> Tuple[Value, Value]:
+    """The clamp bounds as the operands of ``v_med3_f32`` (``lo <= hi``, never NaN),
+    equal to ``min(max(s, Act_lo), Act_hi)`` for every non-NaN ``s``: a NaN
+    bound is no bound (maxnum / minnum), and ``Act_hi < Act_lo`` is the constant
+    ``Act_hi``."""
+    lo, hi = b.get_param("Act_lo"), b.get_param("Act_hi")
+    lo = b.select(b.fcmp("uno", lo, lo), b.const_f32(float("-inf")), lo)
+    hi = b.select(b.fcmp("uno", hi, hi), b.const_f32(float("inf")), hi)
+    return b.select(b.fcmp("olt", hi, lo), hi, lo), hi
+
+
+def _med3_f32(b: IRBuilder, s: Value, lo: Value, hi: Value) -> Value:
+    """``min(max(s, lo), hi)`` of an fp32 scalar for ``lo <= hi`` (from
+    :func:`_conv_bias_act_bounds`) in one ``v_med3_f32``; a NaN ``s`` is
+    dropped by the median (it gives ``lo``)."""
+    return b.inline_asm(
+        "v_med3_f32 $0, $1, $2, $3",
+        "=v,v,v,v",
+        [s, lo, hi],
+        F32,
+        sideeffect=False,
+    )
+
+
 def _conv_bias_act_f32(b: IRBuilder, s: Value, lo: Value, hi: Value) -> Value:
-    """``min(max(s, lo), hi)`` of an fp32 scalar, NaN kept (``maxnum`` alone
-    would turn a NaN ``s`` into ``lo``)."""
-    return b.select(b.fcmp("uno", s, s), s, b.clamp_f32(s, lo, hi))
+    """:func:`_med3_f32` with a NaN ``s`` put back by a select on ``s != s``."""
+    return b.select(b.fcmp("uno", s, s), s, _med3_f32(b, s, lo, hi))
 
 
 def conv_bias_act(b: IRBuilder, v: Value) -> Value:
     """``min(max(v, Act_lo), Act_hi)`` for an fp32 scalar or each slot of an
     fp32 vector, a NaN slot left NaN; the bounds are the kernel's ``Act_lo`` /
     ``Act_hi``."""
-    lo, hi = b.get_param("Act_lo"), b.get_param("Act_hi")
+    lo, hi = _conv_bias_act_bounds(b)
     if isinstance(v.type, VectorType):
         return b.vec_pack(
             [
@@ -123,6 +150,71 @@ def conv_bias_act(b: IRBuilder, v: Value) -> Value:
             F32,
         )
     return _conv_bias_act_f32(b, v, lo, hi)
+
+
+# Slots per NaN-probe group of conv_bias_act_many: the branch yields a group's
+# slots as new values, so a larger group holds more registers at its join.
+_NAN_GROUP_SLOTS = 32
+# Fewest slots a group needs for its branch to pay: the probe and the branch are
+# a fixed latency, the saved selects scale with the slots.
+_NAN_BRANCH_MIN_SLOTS = 16
+
+
+def conv_bias_act_many(b: IRBuilder, vals: Sequence[Value]) -> List[Value]:
+    """:func:`conv_bias_act` of each fp32 vector of ``vals``, with the NaN fixup
+    off the hot path: every slot is clamped by one ``v_med3_f32``, and the
+    per-slot NaN select runs only in a branch taken when the sum of the slots
+    of its group (consecutive vectors, about ``_NAN_GROUP_SLOTS`` slots) is
+    NaN. A NaN slot makes that sum NaN, so a clear sum proves there is none (a
+    NaN sum with no NaN slot, inf + -inf, takes the branch and the select keeps
+    every slot as it is)."""
+    out: List[Value] = []
+    group: List[Value] = []
+    for v in vals:
+        if group and sum(g.type.count for g in group) + v.type.count > _NAN_GROUP_SLOTS:
+            out += _conv_bias_act_group(b, group)
+            group = []
+        group.append(v)
+    return out + _conv_bias_act_group(b, group)
+
+
+def _conv_bias_act_group(b: IRBuilder, vals: Sequence[Value]) -> List[Value]:
+    if sum(v.type.count for v in vals) < _NAN_BRANCH_MIN_SLOTS:
+        return [conv_bias_act(b, v) for v in vals]
+    lo, hi = _conv_bias_act_bounds(b)
+    slots = [[b.vec_extract(v, i) for i in range(v.type.count)] for v in vals]
+    flat = [s for row in slots for s in row]
+    # A balanced tree of pair sums: the probe is a short dependency chain.
+    level = [
+        b.vec_pack([flat[j], flat[j + 1]], F32) for j in range(0, len(flat) - 1, 2)
+    ]
+    while len(level) > 1:
+        nxt = [b.fadd(level[j], level[j + 1]) for j in range(0, len(level) - 1, 2)]
+        level = nxt + level[len(level) - len(level) % 2 :]
+    total = b.fadd(b.vec_extract(level[0], 0), b.vec_extract(level[0], 1))
+    if len(flat) % 2:
+        total = b.fadd(total, flat[-1])
+    branch = b.scf_if_else(
+        b.fcmp("uno", total, total), result_types=[v.type for v in vals]
+    )
+    with branch as (then_ctx, else_ctx):
+        with then_ctx:
+            # side effect: keeps the branch from being flattened into selects
+            b.inline_asm("", "", [], None)
+            b.scf_yield(
+                *[
+                    b.vec_pack([_conv_bias_act_f32(b, s, lo, hi) for s in row], F32)
+                    for row in slots
+                ]
+            )
+        with else_ctx:
+            b.scf_yield(
+                *[
+                    b.vec_pack([_med3_f32(b, s, lo, hi) for s in row], F32)
+                    for row in slots
+                ]
+            )
+    return list(branch.results)
 
 
 def add_conv_bias(b: IRBuilder, acc: Value, bias: Value) -> Value:
@@ -178,7 +270,9 @@ def add_conv_bias_to_accs(
     splat = [
         b.vec_pack([v] * accs[ni].type.count, F32) for ni, v in enumerate(bias_per_ni)
     ]
-    return [add_conv_bias(b, acc, splat[i % mfmas_n]) for i, acc in enumerate(accs)]
+    return conv_bias_act_many(
+        b, [b.fadd(acc, splat[i % mfmas_n]) for i, acc in enumerate(accs)]
+    )
 
 
 def load_implicit_gemm_conv_bias(

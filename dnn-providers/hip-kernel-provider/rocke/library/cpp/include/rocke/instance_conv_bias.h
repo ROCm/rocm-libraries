@@ -17,6 +17,7 @@
  *
  *   rocke_conv_bias_declare_params()      <->  declare_conv_bias_params()
  *   rocke_conv_bias_act()                 <->  conv_bias_act()
+ *   rocke_conv_bias_act_many()            <->  conv_bias_act_many()
  *   rocke_conv_bias_add()                 <->  add_conv_bias()
  *   rocke_conv_bias_rsrc()                <->  conv_bias_rsrc()
  *   rocke_conv_bias_load_f32()            <->  load_conv_bias_f32()
@@ -53,6 +54,15 @@ void rocke_conv_bias_declare_params(rocke_ir_builder_t* b,
 /* min(max(v, Act_lo), Act_hi) for an f32 scalar or each slot of an f32
  * vector (extract, clamp, repack), a NaN slot left NaN. */
 rocke_value_t* rocke_conv_bias_act(rocke_ir_builder_t* b, rocke_value_t* v);
+
+/* rocke_conv_bias_act of each of the n f32 vectors vals (out has n entries),
+ * with the NaN select off the hot path: each slot is clamped by one
+ * v_med3_f32 and the select runs only in a branch taken when the sum of the
+ * slots of a group of vectors is NaN (conv_bias_act_many). */
+void rocke_conv_bias_act_many(rocke_ir_builder_t* b,
+                              rocke_value_t* const* vals,
+                              int n,
+                              rocke_value_t** out);
 
 /* acc + bias (f32 scalars or vectors of one type), then rocke_conv_bias_act:
  * every site that adds the bias goes through here. */
