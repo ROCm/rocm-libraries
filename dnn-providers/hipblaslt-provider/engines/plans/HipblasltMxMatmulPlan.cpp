@@ -73,6 +73,14 @@ MxScaleFormat scaleFormatForKernel(const HipdnnEnginePluginHandle& handle,
                               + " scales this plan prepares (is HIPBLASLT_USE_ROCROLLER set?)");
     return kernelFormat.value();
 }
+#else
+// Without the #14286 guard the selected kernel is trusted to read `format`.
+MxScaleFormat scaleFormatForKernel([[maybe_unused]] const HipdnnEnginePluginHandle& handle,
+                                   [[maybe_unused]] hipblasLtMatmulAlgo_t algo,
+                                   MxScaleFormat format)
+{
+    return format;
+}
 #endif
 
 MxScaleOperand makeScaleOperand(
@@ -363,6 +371,20 @@ hipblasLtMatmulHeuristicResult_t findMxAlgorithm(const HipdnnEnginePluginHandle&
     return heuristicResult[0];
 }
 
+// The checks the plan constructor makes before it compiles anything:
+// hipblasLtMatmulAlgoGetHeuristic finds an algorithm for `params`, the #14286 guard
+// accepts its kernel, and both scales can be prepared in the format that kernel
+// reads. Throws HipdnnPluginException when one fails.
+void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params)
+{
+    const auto algorithm = findMxAlgorithm(handle, params);
+    const auto scaleFormat = scaleFormatForKernel(handle, algorithm.algo, params.scaleFormat());
+    for(const auto* scale : {&params.aScale(), &params.bScale()})
+    {
+        checkMxScalePrepInputs(scale->operandOrder, scaleFormat, scale->mn, scale->kBlocks);
+    }
+}
+
 } // namespace
 
 MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParams&& params)
@@ -371,11 +393,7 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
     _heuristicResult = findMxAlgorithm(handle, _params);
     _workspaceSize = _heuristicResult.workspaceSize;
 
-#if WORKAROUND_ISSUE_14286
     _scaleFormat = scaleFormatForKernel(handle, _heuristicResult.algo, _params.scaleFormat());
-#else
-    _scaleFormat = _params.scaleFormat();
-#endif
     const auto scaleFormat = _scaleFormat;
 
     // Each scale is reshaped on-device at execute time into a region at the front
@@ -499,21 +517,6 @@ void MxMatmulPlan::execute(const HipdnnEnginePluginHandle& handle,
                                                matmulWorkspace,
                                                _workspaceSize,
                                                handle.getStream()));
-}
-
-void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params)
-{
-    [[maybe_unused]] const auto heuristicResult = findMxAlgorithm(handle, params);
-#if WORKAROUND_ISSUE_14286
-    const auto scaleFormat
-        = scaleFormatForKernel(handle, heuristicResult.algo, params.scaleFormat());
-#else
-    const auto scaleFormat = params.scaleFormat();
-#endif
-    for(const auto* scale : {&params.aScale(), &params.bScale()})
-    {
-        checkMxScalePrepInputs(scale->operandOrder, scaleFormat, scale->mn, scale->kBlocks);
-    }
 }
 
 MxScaleFormat resolveMxPlanScaleFormat(

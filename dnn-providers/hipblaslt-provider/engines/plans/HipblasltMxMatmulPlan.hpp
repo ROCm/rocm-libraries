@@ -186,15 +186,11 @@ private:
     static constexpr float BETA = 0.f;
 };
 
-// The checks the plan constructor makes before it compiles anything:
-// hipblasLtMatmulAlgoGetHeuristic finds an algorithm for `params`, the #14286 guard
-// accepts its kernel, and both scales can be prepared in the format that kernel
-// reads. Throws HipdnnPluginException when one fails.
-void checkMxKernel(const HipdnnEnginePluginHandle& handle, const MxMatmulParams& params);
-
-// The scale format to build the plan in: `scaleFormat` when checkMxKernel() accepts
-// it. SWIZZLED_GFX950 without a usable Tensile kernel falls back to rocRoller
-// (NATURAL); other formats have no fallback and throw. Compiles nothing.
+// The scale format to build the plan in: `scaleFormat` when hipBLASLt has a usable
+// kernel for it (an algorithm exists, the #14286 guard accepts its kernel, and both
+// scales can be prepared in the format that kernel reads). SWIZZLED_GFX950 without
+// one falls back to rocRoller (NATURAL); other formats have no fallback and throw.
+// Compiles nothing.
 MxScaleFormat resolveMxPlanScaleFormat(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,

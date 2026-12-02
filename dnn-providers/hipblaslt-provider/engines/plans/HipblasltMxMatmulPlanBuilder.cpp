@@ -496,7 +496,7 @@ MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
 /// types, and shape consistency are validated first; hipBLASLt's own MX
 /// constraints are checked last. The current GPU's ability to run
 /// the MX GEMM is the authoritative gate and is enforced later when
-/// checkMxKernel() calls hipblasLtMatmulAlgoGetHeuristic.
+/// resolveMxPlanScaleFormat() calls hipblasLtMatmulAlgoGetHeuristic.
 void checkConstraints(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                       const BlockScaleDequantizeAttributes& deqAttrA,
                       const BlockScaleDequantizeAttributes& deqAttrB,
