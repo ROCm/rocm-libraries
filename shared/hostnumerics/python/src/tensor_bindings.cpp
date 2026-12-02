@@ -13,7 +13,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
-#include <roc/hostnumerics/validation.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <string>
 #include <utility>
@@ -280,6 +280,16 @@ size_t checkedStorageBytes(size_t elementCount, size_t itemSize) {
     return elementCount * itemSize;
 }
 
+Tensor tensorFromStorage(ScalarType type, Layout layout, nb::bytes rawStorage) {
+    std::vector<std::byte> storage(rawStorage.size());
+    if (!storage.empty()) std::memcpy(storage.data(), rawStorage.c_str(), rawStorage.size());
+    return Tensor::takeOwnershipOfEncodedBackingStorage(type, std::move(layout),
+                                                        std::move(storage));
+}
+
+}  // namespace
+
+namespace roc::hostnumerics::python_bindings {
 Tensor tensorFromNumpy(nb::object array) {
     const nb::object numpyArrayType = nb::module_::import_("numpy").attr("ndarray");
     if (!nb::isinstance(array, numpyArrayType))
@@ -355,40 +365,9 @@ Tensor tensorFromNumpy(nb::object array) {
                                    storageBytes));
 }
 
-Tensor tensorFromStorage(ScalarType type, Layout layout, nb::bytes rawStorage) {
-    std::vector<std::byte> storage(rawStorage.size());
-    if (!storage.empty()) std::memcpy(storage.data(), rawStorage.c_str(), rawStorage.size());
-    return Tensor::takeOwnershipOfEncodedBackingStorage(type, std::move(layout),
-                                                        std::move(storage));
-}
-
-}  // namespace
-
-namespace roc::hostnumerics::python_bindings {
-Tensor scalarFromPython(nb::handle value) {
-    if (nb::isinstance<Tensor>(value)) {
-        Tensor tensor = nb::cast<Tensor>(value);
-        (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
-        return tensor.deepCopy();
-    }
-    nb::object array = nb::module_::import_("numpy").attr("asarray")(value);
-    Tensor tensor = tensorFromNumpy(std::move(array));
-    (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
-    return tensor;
-}
-
-Tensor tensorOperand(nb::handle value, ScalarType scalarType) {
-    if (nb::isinstance<Tensor>(value)) return nb::cast<Tensor>(value);
-    // A Python number operand converts with the operation policy, as in C++.
-    return scalarFromPython(value).copyConvertedTo(scalarType,
-                                                   detail::operationStoreOptions(scalarType));
-}
-}  // namespace roc::hostnumerics::python_bindings
-
-namespace roc::hostnumerics::python_bindings {
-void registerTensorBindings(nb::module_& module) {
-    nb::class_<Tensor>(module, "Tensor")
-        .def(nb::init<ScalarType, Shape>())
+nb::class_<Tensor> registerTensorBindings(nb::module_& module) {
+    nb::class_<Tensor> tensorClass(module, "Tensor");
+    tensorClass.def(nb::init<ScalarType, Shape>())
         .def(nb::init<ScalarType, Layout>())
         .def_static("from_numpy", &tensorFromNumpy, "array"_a)
         .def_static(
@@ -491,44 +470,7 @@ void registerTensorBindings(nb::module_& module) {
         .def("to",
              static_cast<Tensor (Tensor::*)(ScalarType, const ScalarConversionOptions&) const>(
                  &Tensor::copyConvertedTo),
-             "type"_a, "options"_a)
-        .def(
-            "__add__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensor + python_bindings::tensorOperand(value, tensor.type());
-            },
-            nb::is_operator())
-        .def(
-            "__radd__",
-            [](const Tensor& tensor, nb::handle value) {
-                return python_bindings::tensorOperand(value, tensor.type()) + tensor;
-            },
-            nb::is_operator())
-        .def(
-            "__sub__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensor - python_bindings::tensorOperand(value, tensor.type());
-            },
-            nb::is_operator())
-        .def(
-            "__rsub__",
-            [](const Tensor& tensor, nb::handle value) {
-                return python_bindings::tensorOperand(value, tensor.type()) - tensor;
-            },
-            nb::is_operator())
-        .def(
-            "__neg__", [](const Tensor& tensor) { return -tensor; }, nb::is_operator())
-        .def(
-            "__mul__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensor * python_bindings::tensorOperand(value, tensor.type());
-            },
-            nb::is_operator())
-        .def(
-            "__rmul__",
-            [](const Tensor& tensor, nb::handle value) {
-                return python_bindings::tensorOperand(value, tensor.type()) * tensor;
-            },
-            nb::is_operator());
+             "type"_a, "options"_a);
+    return tensorClass;
 }
 }  // namespace roc::hostnumerics::python_bindings

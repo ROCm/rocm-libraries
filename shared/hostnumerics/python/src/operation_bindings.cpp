@@ -21,6 +21,25 @@ using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
 namespace {
+Tensor scalarFromPython(nb::handle value) {
+    if (nb::isinstance<Tensor>(value)) {
+        Tensor tensor = nb::cast<Tensor>(value);
+        (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
+        return tensor.deepCopy();
+    }
+    nb::object array = nb::module_::import_("numpy").attr("asarray")(value);
+    Tensor tensor = tensorFromNumpy(std::move(array));
+    (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
+    return tensor;
+}
+
+Tensor tensorOperand(nb::handle value, ScalarType scalarType) {
+    if (nb::isinstance<Tensor>(value)) return nb::cast<Tensor>(value);
+    // A Python number operand converts with the operation policy, as in C++.
+    return scalarFromPython(value).copyConvertedTo(scalarType,
+                                                   detail::operationStoreOptions(scalarType));
+}
+
 Tensor addOwned(const Tensor& left, nb::object right, std::optional<ScalarType> outputType,
                 std::optional<ScalarType> computeType) {
     if (!outputType && !computeType) return add(left, tensorOperand(right, left.type()));
@@ -201,7 +220,7 @@ StructuredSparseTensor applyStructuredSparsityOwned(Tensor input, StructuredSpar
 
 }  // namespace
 
-void registerOperationBindings(nb::module_& module) {
+void registerOperationBindings(nb::module_& module, nb::class_<Tensor>& tensorClass) {
     nb::class_<LayerNormOutputs>(module, "LayerNormOutputs")
         .def_prop_ro(
             "output",
@@ -285,6 +304,46 @@ void registerOperationBindings(nb::module_& module) {
                 return outputs.twoOfFourMetadata;
             },
             nb::rv_policy::reference_internal);
+
+    tensorClass
+        .def(
+            "__add__",
+            [](const Tensor& tensor, nb::handle value) {
+                return tensor + tensorOperand(value, tensor.type());
+            },
+            nb::is_operator())
+        .def(
+            "__radd__",
+            [](const Tensor& tensor, nb::handle value) {
+                return tensorOperand(value, tensor.type()) + tensor;
+            },
+            nb::is_operator())
+        .def(
+            "__sub__",
+            [](const Tensor& tensor, nb::handle value) {
+                return tensor - tensorOperand(value, tensor.type());
+            },
+            nb::is_operator())
+        .def(
+            "__rsub__",
+            [](const Tensor& tensor, nb::handle value) {
+                return tensorOperand(value, tensor.type()) - tensor;
+            },
+            nb::is_operator())
+        .def(
+            "__neg__", [](const Tensor& tensor) { return -tensor; }, nb::is_operator())
+        .def(
+            "__mul__",
+            [](const Tensor& tensor, nb::handle value) {
+                return tensor * tensorOperand(value, tensor.type());
+            },
+            nb::is_operator())
+        .def(
+            "__rmul__",
+            [](const Tensor& tensor, nb::handle value) {
+                return tensorOperand(value, tensor.type()) * tensor;
+            },
+            nb::is_operator());
 
     module.def("add", &addOwned, "left"_a, "right"_a, "output_type"_a, "compute_type"_a);
     module.def("add_into", &addIntoBound, "left"_a, "right"_a, "output"_a, "compute_type"_a);

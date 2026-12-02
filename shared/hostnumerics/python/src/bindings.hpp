@@ -8,8 +8,7 @@
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics::python_bindings {
-Tensor scalarFromPython(nanobind::handle value);
-Tensor tensorOperand(nanobind::handle value, ScalarType scalarType);
+Tensor tensorFromNumpy(nanobind::object array);
 
 void registerPermutationBindings(nanobind::module_& module);
 void registerShapeBindings(nanobind::module_& module);
@@ -21,6 +20,6 @@ void registerComparisonBindings(nanobind::module_& module);
 void registerGenerationBindings(nanobind::module_& module);
 void registerGemmBindings(nanobind::module_& module);
 void registerMxBindings(nanobind::module_& module);
-void registerOperationBindings(nanobind::module_& module);
-void registerTensorBindings(nanobind::module_& module);
+void registerOperationBindings(nanobind::module_& module, nanobind::class_<Tensor>& tensorClass);
+nanobind::class_<Tensor> registerTensorBindings(nanobind::module_& module);
 }  // namespace roc::hostnumerics::python_bindings

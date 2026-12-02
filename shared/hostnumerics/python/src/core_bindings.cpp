@@ -4,6 +4,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
+#include <roc/hostnumerics/scalar_storage.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
 #include <string>
 
@@ -64,5 +65,39 @@ void registerCoreBindings(nb::module_& module) {
         .def("is_packed", &ScalarTypeInfo::isPacked);
 
     module.def("scalar_type_info", &scalarTypeInfo, "type"_a);
+
+    nb::enum_<IntegerRounding>(module, "IntegerRounding")
+        .value("TowardZero", IntegerRounding::TowardZero)
+        .value("NearestEven", IntegerRounding::NearestEven);
+    nb::enum_<IntegerOverflow>(module, "IntegerOverflow")
+        .value("Identity", IntegerOverflow::Identity)
+        .value("Saturate", IntegerOverflow::Saturate)
+        .value("ModuloWrap", IntegerOverflow::ModuloWrap);
+    nb::enum_<FloatingRounding>(module, "FloatingRounding")
+        .value("NearestEven", FloatingRounding::NearestEven)
+        .value("TowardZero", FloatingRounding::TowardZero);
+    nb::enum_<FloatingSourcePrecision>(module, "FloatingSourcePrecision")
+        .value("Float32", FloatingSourcePrecision::Float32)
+        .value("Direct", FloatingSourcePrecision::Direct);
+    nb::enum_<FloatingOverflow>(module, "FloatingOverflow")
+        .value("FormatDefault", FloatingOverflow::FormatDefault)
+        .value("SaturateFinite", FloatingOverflow::SaturateFinite);
+    nb::enum_<E8M0Underflow>(module, "E8M0Underflow")
+        .value("Nearest", E8M0Underflow::Nearest)
+        .value("FlushBelowFloat32Normal", E8M0Underflow::FlushBelowFloat32Normal);
+    nb::class_<ScalarConversionOptions>(module, "ScalarConversionOptions")
+        .def(nb::init<IntegerRounding, IntegerOverflow, FloatingRounding, FloatingSourcePrecision,
+                      FloatingOverflow, E8M0Underflow>(),
+             "integer_rounding"_a, "integer_overflow"_a,
+             "bfloat16_rounding"_a = FloatingRounding::NearestEven,
+             "floating_source_precision"_a = FloatingSourcePrecision::Float32,
+             "floating_overflow"_a = FloatingOverflow::FormatDefault,
+             "e8m0_underflow"_a = E8M0Underflow::Nearest)
+        .def_rw("floating_source_precision", &ScalarConversionOptions::floatingSourcePrecision)
+        .def_rw("floating_overflow", &ScalarConversionOptions::floatingOverflow)
+        .def_rw("bfloat16_rounding", &ScalarConversionOptions::bfloat16Rounding)
+        .def_rw("e8m0_underflow", &ScalarConversionOptions::e8m0Underflow)
+        .def_rw("integer_rounding", &ScalarConversionOptions::integerRounding)
+        .def_rw("integer_overflow", &ScalarConversionOptions::integerOverflow);
 }
 }  // namespace roc::hostnumerics::python_bindings
