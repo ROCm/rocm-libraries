@@ -315,15 +315,55 @@ namespace hiptensor
         return mDeviceOp->GetTypeString();
     }
 
+    namespace
+    {
+        // Whether the output has a mode of A (the M group) and a mode of B that is not a mode of
+        // A (the N group), grouped as normalizeTensorModes groups them: by mode, whatever the
+        // extent. The kernels need at least one mode in each group.
+        bool hasModesMAndN(ContractionProblem const& problem)
+        {
+            auto isModeOf = [](std::vector<int32_t> const& modes, int32_t mode) {
+                return std::find(modes.begin(), modes.end(), mode) != modes.end();
+            };
+            bool hasM = false;
+            bool hasN = false;
+            for(auto mode : problem.eModes)
+            {
+                if(isModeOf(problem.aModes, mode))
+                {
+                    hasM = true;
+                }
+                else if(isModeOf(problem.bModes, mode))
+                {
+                    hasN = true;
+                }
+            }
+            return hasM && hasN;
+        }
+    } // namespace
+
     std::optional<std::size_t> runnableWorkspaceSize(ContractionSolution const& solution,
                                                      ContractionProblem const&  problem)
     {
+        if(!hasModesMAndN(problem))
+        {
+            return std::nullopt;
+        }
+
+        // The kernel reads the scalars in its compute type. Their values don't affect whether
+        // it can run the problem.
+        auto const computeType = solution.params()->typeCompute();
+        ScalarData alpha;
+        ScalarData beta;
+        writeVal(&alpha, computeType, ScalarData(computeType, 1.0));
+        writeVal(&beta, computeType, ScalarData(computeType, 1.0));
+
         // Without data pointers the arguments only describe the problem: nothing is allocated
         // or launched.
-        auto args = solution.makeArgs(nullptr,
+        auto args = solution.makeArgs(&alpha,
                                       nullptr,
                                       nullptr,
-                                      nullptr,
+                                      &beta,
                                       nullptr,
                                       nullptr,
                                       problem.aLengths,
