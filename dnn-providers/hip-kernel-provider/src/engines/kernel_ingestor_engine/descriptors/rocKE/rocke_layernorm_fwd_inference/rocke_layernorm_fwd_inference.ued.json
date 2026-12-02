@@ -8,7 +8,10 @@
   },
   "metadata": "6ddceb01-258a-4ec0-b240-bd467ed026a6",
   "sort_kernel_catalog": {
-    "default": "70808da9-bb07-45cb-b817-461fdd2b97a6"
+    "default": [
+      "70808da9-bb07-45cb-b817-461fdd2b97a6",
+      "5306782c-340e-4e86-852a-591ee61df50f"
+    ]
   },
   "knobs": [
     "block_threads",
