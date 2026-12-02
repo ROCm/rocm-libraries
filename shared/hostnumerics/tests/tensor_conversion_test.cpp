@@ -7,8 +7,18 @@
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace tensor_core_test {
+namespace {
+template <typename... Args>
+concept CanCopyConvertedTo = requires(const roc::hostnumerics::Tensor& tensor, Args... args) {
+    tensor.copyConvertedTo(args...);
+};
+}  // namespace
+
 void testTensorConversions() {
     using namespace roc::hostnumerics;
+    static_assert(!CanCopyConvertedTo<ScalarType>);
+    static_assert(!CanCopyConvertedTo<ScalarType, Layout>);
+
     const std::array<float, 2> conversionSource{1.1f, -2.25f};
     const Tensor convertedBFloat16 = Tensor::copyNativeValues<float>(Shape{2}, conversionSource)
                                          .copyConvertedTo(ScalarType::BFloat16, truncateAndWrap);

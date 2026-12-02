@@ -304,11 +304,7 @@ class Tensor {
     // destinationToSource[d] names the source dimension copied to destination dimension d.
     Tensor copyWithPermutedDimensions(const Permutation& destinationToSource) const;
 
-    Tensor copyConvertedTo(ScalarType type) const;
-
     Tensor copyConvertedTo(ScalarType type, const ScalarConversionOptions& options) const;
-
-    Tensor copyConvertedTo(ScalarType type, Layout layout) const;
 
     Tensor copyConvertedTo(ScalarType type, Layout layout,
                            const ScalarConversionOptions& options) const;
