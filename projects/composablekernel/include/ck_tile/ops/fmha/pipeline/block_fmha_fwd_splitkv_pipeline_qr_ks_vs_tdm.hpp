@@ -1149,8 +1149,8 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdm
     }
 };
 
-// The problem qr_tdm_pingpong reads for one split of a split-KV problem: its
-// mask limits the K tile range to the split.
+// The problem qr_tdm_pingpong and the decode pipeline read for one split of a split-KV
+// problem: its mask limits the K tile range to the split.
 template <typename Problem_>
 struct BlockFmhaFwdSplitKVPingPongProblem : Problem_
 {
@@ -1164,10 +1164,8 @@ struct BlockFmhaFwdSplitKVPingPongProblem : Problem_
     static constexpr bool kSkipMinSeqlenQ = false;
 };
 
-template <typename Problem_,
-          typename Policy_ = std::conditional_t<detail::is_kv_vectorized_layout_v<Problem_>,
-                                                BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy,
-                                                BlockFmhaPipelineQRKSVSTdmPingPongPolicy>>
+// qr_tdm_pingpong on one split of a split-KV problem, K and V in the linear layout.
+template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmPingPongPolicy>
 struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
     : BlockFmhaPipelineQRKSVSTdmPingPong<BlockFmhaFwdSplitKVPingPongProblem<Problem_>, Policy_>
 {
@@ -1178,38 +1176,14 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
     using Problem  = remove_cvref_t<Problem_>;
     using FmhaMask = remove_cvref_t<typename Problem::FmhaMask>;
 
-    // qr_tdm_pingpong reads K and V through one tensor view each (paged: one page each, vectorized
-    // only), and would fold the sink logit into the softmax of every split.
-    static_assert(
-        Problem::kIsPagedKV == Base::kIsVectorizedLayout && !Problem::kHasSink &&
-            !Problem::kDoFp8StaticQuant,
-        "qr_tdm_pingpong split-kv supports paged kv only in the vectorized layout, and neither "
-        "sink nor fp8 static quant");
+    // qr_tdm_pingpong reads K and V through one tensor view each, and would fold the sink logit
+    // into the softmax of every split. The vectorized pages take
+    // BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV.
+    static_assert(!Problem::kIsPagedKV && !detail::is_kv_vectorized_layout_v<Problem> &&
+                      !Problem::kHasSink && !Problem::kDoFp8StaticQuant,
+                  "qr_tdm_pingpong split-kv supports neither paged kv, sink nor fp8 static quant");
     // operator() takes the split count with the host's magic numbers, which group mode has not
     static_assert(!Problem::kIsGroupMode, "qr_tdm_pingpong split-kv is batch mode only");
-
-    // the paged instances run their own main loop, with its own LDS layout
-    using DecodePagedKV =
-        BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVPingPongProblem<Problem_>,
-                                                Policy_>;
-
-    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
-    {
-        if constexpr(Base::kIsVectorizedLayout)
-            return DecodePagedKV::GetSmemSize();
-        else
-            return Base::GetSmemSize();
-    }
-
-    // The paged instances let the kernel issue Q's loads ahead of the call: operator() takes
-    // what LoadQ returns in place of the Q window (see DecodePagedKV::LoadQ).
-    static constexpr bool kLoadsQAhead = Base::kIsVectorizedLayout;
-
-    template <typename QDramBlockWindowTmp>
-    CK_TILE_DEVICE static auto LoadQ(const QDramBlockWindowTmp& q_dram_block_window_tmp)
-    {
-        return DecodePagedKV::LoadQ(q_dram_block_window_tmp);
-    }
 
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowLengths,
@@ -1240,42 +1214,101 @@ struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong
                                         void* smem_ptr,
                                         float sink_v) const
     {
-        if constexpr(Base::kIsVectorizedLayout)
-        {
-            // the K / V windows start on a page; the pipeline turns the pages
-            using Nav = remove_cvref_t<KPageBlockNavigator>;
-            return DecodePagedKV{}(
-                q_dram_block_window_tmp,
-                make_tile_window(
-                    k_page_block_navigator.make_k_page_view(0), Nav::k_page_lengths(), {0, 0}),
-                make_tile_window(
-                    k_page_block_navigator.make_v_page_view(0), Nav::v_page_lengths(), {0, 0}),
-                bias_dram_block_window_tmp,
-                lse_acc_dram_block_window_tmp,
-                typename Base::FmhaMask{mask, num_splits, i_split},
-                position_encoding,
-                scale_s,
-                smem_ptr,
-                sink_v,
-                k_page_block_navigator);
-        }
-        else
-        {
-            // without paged kv, each navigator holds one tensor view
-            return Base::operator()(
-                q_dram_block_window_tmp,
-                k_page_block_navigator.make_tile_window(k_dram_block_window_lengths, {0, 0})
-                    .at(number<1>{}),
-                v_page_block_navigator.make_tile_window(v_dram_block_window_lengths, {0, 0})
-                    .at(number<1>{}),
-                bias_dram_block_window_tmp,
-                lse_acc_dram_block_window_tmp,
-                typename Base::FmhaMask{mask, num_splits, i_split},
-                position_encoding,
-                scale_s,
-                smem_ptr,
-                sink_v);
-        }
+        // without paged kv, each navigator holds one tensor view
+        return Base::operator()(
+            q_dram_block_window_tmp,
+            k_page_block_navigator.make_tile_window(k_dram_block_window_lengths, {0, 0})
+                .at(number<1>{}),
+            v_page_block_navigator.make_tile_window(v_dram_block_window_lengths, {0, 0})
+                .at(number<1>{}),
+            bias_dram_block_window_tmp,
+            lse_acc_dram_block_window_tmp,
+            typename Base::FmhaMask{mask, num_splits, i_split},
+            position_encoding,
+            scale_s,
+            smem_ptr,
+            sink_v);
+    }
+};
+
+// BlockFmhaPipelineQRKSVSTdmDecodePagedKV on one split of a split-KV problem, K and V in the
+// vectorized paged layout.
+template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy>
+struct BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV
+    : BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVPingPongProblem<Problem_>, Policy_>
+{
+    using Base =
+        BlockFmhaPipelineQRKSVSTdmDecodePagedKV<BlockFmhaFwdSplitKVPingPongProblem<Problem_>,
+                                                Policy_>;
+
+    // what FmhaFwdSplitKVKernel reads: the split-KV problem and its mask
+    using Problem  = remove_cvref_t<Problem_>;
+    using FmhaMask = remove_cvref_t<typename Problem::FmhaMask>;
+
+    static_assert(Problem::kIsPagedKV && detail::is_kv_vectorized_layout_v<Problem> &&
+                      !Problem::kHasSink && !Problem::kDoFp8StaticQuant,
+                  "qr_tdm decode pagedkv split-kv: vectorized paged kv, and neither sink nor fp8 "
+                  "static quant");
+    // operator() takes the split count with the host's magic numbers, which group mode has not
+    static_assert(!Problem::kIsGroupMode, "qr_tdm decode pagedkv split-kv is batch mode only");
+
+    // The kernel may issue Q's loads ahead of the call: operator() takes what LoadQ returns in
+    // place of the Q window.
+    static constexpr bool kLoadsQAhead = true;
+
+    template <typename QDramBlockWindowTmp>
+    CK_TILE_DEVICE static auto LoadQ(const QDramBlockWindowTmp& q_dram_block_window_tmp)
+    {
+        return Base::LoadQ(q_dram_block_window_tmp);
+    }
+
+    // q_dram_block_window_tmp: the Q window, or what LoadQ returned for it
+    template <typename QDramBlockWindowTmp,
+              typename KDramBlockWindowLengths,
+              typename KPageBlockNavigator,
+              typename VDramBlockWindowLengths,
+              typename VPageBlockNavigator,
+              typename BiasDramBlockWindowTmp,
+              typename LSEaccDramBlockWindowTmp,
+              typename PositionEncoding,
+              typename AttentionVariantParams,
+              typename BlockIndices>
+    CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
+                                        const KDramBlockWindowLengths&,
+                                        const KPageBlockNavigator& k_page_block_navigator,
+                                        const VDramBlockWindowLengths&,
+                                        const VPageBlockNavigator&,
+                                        const BiasDramBlockWindowTmp& bias_dram_block_window_tmp,
+                                        LSEaccDramBlockWindowTmp& lse_acc_dram_block_window_tmp,
+                                        const SplitCountMdiv& num_splits,
+                                        index_t i_split,
+                                        FmhaMask mask,
+                                        PositionEncoding position_encoding,
+                                        float scale_s,
+                                        const typename Base::AttentionVariant&,
+                                        const AttentionVariantParams&,
+                                        const BlockIndices&,
+                                        index_t, // kv_l2p_offset, unused
+                                        void* smem_ptr,
+                                        float sink_v) const
+    {
+        // K and V share one navigator; the windows start on a page and the pipeline turns the
+        // pages
+        using Nav = remove_cvref_t<KPageBlockNavigator>;
+        return Base::operator()(
+            q_dram_block_window_tmp,
+            make_tile_window(
+                k_page_block_navigator.make_k_page_view(0), Nav::k_page_lengths(), {0, 0}),
+            make_tile_window(
+                k_page_block_navigator.make_v_page_view(0), Nav::v_page_lengths(), {0, 0}),
+            bias_dram_block_window_tmp,
+            lse_acc_dram_block_window_tmp,
+            typename Base::FmhaMask{mask, num_splits, i_split},
+            position_encoding,
+            scale_s,
+            smem_ptr,
+            sink_v,
+            k_page_block_navigator);
     }
 };
 

@@ -4,59 +4,123 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong.hpp"
+#include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
+#include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
+#include "ck_tile/ops/fmha/block/block_masking.hpp"
+#include "ck_tile/ops/fmha/block/page_block_navigator.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_decode_pagedkv_policy.hpp"
+#include "ck_tile/ops/reduce/block/block_reduce.hpp"
 
 namespace ck_tile {
 
-// qr_tdm_pingpong's gemms and register layouts on the vectorized-layout paged fp8 KV cache (see
-// VectorizedKVPageNavigator), with a main loop of two barriers a tile:
-// - The softmax runs on gemm_0's result as it is: a warp holds 16 keys of every row, so it
-//   computes P for its own keys only. The warps exchange the row max and the row sum of the
-//   tile through LDS, and P reaches gemm_1 as fp8 (the scores themselves never go to LDS).
-// - A warp copies the K of its own keys, so K takes no barrier. K and V have three LDS
-//   buffers each: a tile's transfers are issued two trips ahead of the gemms that read it,
-//   which covers their latency.
+// Split-KV decode on the vectorized-layout paged fp8 KV cache (see VectorizedKVPageNavigator), a
+// page per K tile, with the gemm_0 warps on N. Two main loops:
+// - cooperative (short ranges): the warps share every tile, 16 keys each, with two barriers a
+//   tile. The softmax runs on gemm_0's result as it is: a warp computes P for its own keys only.
+//   The warps exchange the row max and the row sum of the tile through LDS, and P reaches gemm_1
+//   as fp8 (the scores themselves never go to LDS). A warp copies the K of its own keys, so K
+//   takes no barrier. K and V have three LDS buffers each: a tile's transfers are issued two
+//   trips ahead of the gemms that read it, which covers their latency.
+// - wave split (see RunWaveSplit): every warp runs whole tiles on its own, without barriers.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmDecodePagedKVPolicy>
 struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
-    : BlockFmhaPipelineQRKSVSTdmPingPong<Problem_, Policy_>
 {
-    using Base = BlockFmhaPipelineQRKSVSTdmPingPong<Problem_, Policy_>;
+    static constexpr auto I0 = number<0>{};
+    static constexpr auto I1 = number<1>{};
 
-    using typename Base::BlockFmhaShape;
-    using typename Base::FmhaMask;
-    using typename Base::KDataType;
-    using typename Base::LSEDataType;
-    using typename Base::PDataType;
-    using typename Base::Policy;
-    using typename Base::Problem;
-    using typename Base::QDataType;
-    using typename Base::QInputDataType;
-    using typename Base::SaccDataType;
-    using typename Base::SMPLComputeDataType;
-    using typename Base::VDataType;
+    using Problem             = remove_cvref_t<Problem_>;
+    using Policy              = remove_cvref_t<Policy_>;
+    using QDataType           = remove_cvref_t<typename Problem::QDataType>;
+    using KDataType           = remove_cvref_t<typename Problem::KDataType>;
+    using VDataType           = remove_cvref_t<typename Problem::VDataType>;
+    using SaccDataType        = remove_cvref_t<typename Problem::SaccDataType>;
+    using SMPLComputeDataType = remove_cvref_t<typename Problem::SMPLComputeDataType>;
+    using BiasDataType        = remove_cvref_t<typename Problem::BiasDataType>;
+    using LSEDataType         = remove_cvref_t<typename Problem::LSEDataType>;
+    using PDataType           = remove_cvref_t<typename Problem::PDataType>;
+    using OaccDataType        = remove_cvref_t<typename Problem::OaccDataType>;
+    using ODataType           = remove_cvref_t<typename Problem::ODataType>;
+    using AttentionVariant    = remove_cvref_t<typename Problem::AttentionVariant>;
+    using FmhaMask            = remove_cvref_t<typename Problem::FmhaMask>;
+    // the type Q is read as: dynamic Q reads bf16 and quantizes it to QDataType (see MakeQTile)
+    using QInputDataType = detail::q_input_data_t<Problem>;
 
-    using Base::BiasEnum;
-    using Base::I0;
-    using Base::I1;
-    using Base::kDynamicQ;
-    using Base::kFp8P;
-    using Base::kHasSink;
-    using Base::kHasUnevenSplits;
-    using Base::kIsVectorizedLayout;
-    using Base::kK0;
-    using Base::kK1;
-    using Base::kM0;
-    using Base::kN0;
-    using Base::kN1;
-    using Base::kNWarp;
-    using Base::kPScale;
-    using Base::kQKHeaddim;
-    using Base::kStoreLSE;
-    using Base::kSubQKHeaddim;
+    using BlockFmhaShape = remove_cvref_t<typename Problem::BlockFmhaShape>;
+    using VLayout        = remove_cvref_t<typename BlockFmhaShape::VLayout>;
 
-    static_assert(
-        kIsVectorizedLayout && kFp8P && kNWarp > 1 && kK0 == kQKHeaddim && kK1 == kN0,
-        "qr_tdm decode pagedkv: fp8 P, the gemm_0 warps on N, one WMMA per warp and gemm");
+    static constexpr index_t kBlockSize = Problem::kBlockSize;
+
+    static constexpr index_t kM0           = BlockFmhaShape::kM0;
+    static constexpr index_t kN0           = BlockFmhaShape::kN0;
+    static constexpr index_t kK0           = BlockFmhaShape::kK0;
+    static constexpr index_t kN1           = BlockFmhaShape::kN1;
+    static constexpr index_t kK1           = BlockFmhaShape::kK1;
+    static constexpr index_t kQKHeaddim    = BlockFmhaShape::kQKHeaddim;
+    static constexpr index_t kSubQKHeaddim = BlockFmhaShape::kSubQKHeaddim;
+    static constexpr index_t kNWarp        = BlockFmhaShape::Gemm0BlockWarps::at(I1);
+
+    static constexpr bool kIsGroupMode      = Problem::kIsGroupMode;
+    static constexpr bool kPadSeqLenQ       = Problem::kPadSeqLenQ;
+    static constexpr bool kPadSeqLenK       = Problem::kPadSeqLenK;
+    static constexpr bool kPadHeadDimQ      = Problem::kPadHeadDimQ;
+    static constexpr bool kPadHeadDimV      = Problem::kPadHeadDimV;
+    static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr auto BiasEnum          = Problem::BiasEnum;
+    static constexpr bool kStoreLSE         = Problem::kStoreLSE;
+    static constexpr bool kHasSink          = Problem::kHasSink;
+    // a range ends anywhere in its last tile
+    static constexpr bool kHasUnevenSplits = true;
+
+    static constexpr bool kIsVectorizedLayout = detail::is_kv_vectorized_layout_v<Problem>;
+
+    // fp8 P holds kPScale * p, the e4m3 maximum at p = 1, so p must not exceed 1: o_acc and l
+    // follow the row max, and the softmax takes the scaled scores, so p of the row max is
+    // exactly 1. l sums p itself and O is divided by kPScale * l.
+    static constexpr bool kFp8P    = std::is_same_v<PDataType, fp8_t>;
+    static constexpr float kPScale = 448.f;
+
+    // Dynamic Q (see detail::problem_dynamic_q_v): bf16 Q is quantized per row to fp8 ahead of
+    // the loops, and the row's dequant scale joins scale_s on the scores.
+    static constexpr bool kDynamicQ     = detail::problem_dynamic_q_v<Problem>;
+    static constexpr float kQFp8Max     = 448.f;  // the e4m3 maximum
+    static constexpr float kQScaleFloor = 1e-20f; // keeps rcp(scale) finite on a zero row
+
+    // The pipeline tag in the kernel names; the vectorized layout tells these instances from
+    // the linear ones that carry it.
+    static constexpr const char* name = "qr_tdm_pingpong";
+
+    // What FmhaFwdSplitKVKernel reads. V stays (seqlen_k, hdim_v), and the K / V views stay
+    // unpadded: the pipeline bounds its own reads of a page.
+    static constexpr bool kUsesUntransposedVKernelPath = true;
+    static constexpr bool kUsesTdmAffineDramPath       = true;
+    // Q and K tiles span the whole head dim
+    static constexpr bool kQLoadOnce = true;
+    static constexpr bool kKLoadOnce = true;
+
+    static_assert(std::is_same_v<QDataType, fp8_t> && std::is_same_v<KDataType, fp8_t> &&
+                      std::is_same_v<VDataType, fp8_t> && kFp8P && kN0 == 64 && kQKHeaddim == 128 &&
+                      kSubQKHeaddim == kQKHeaddim && kK0 == kQKHeaddim && kN1 == kQKHeaddim &&
+                      kK1 == kN0 && !Problem::kIsGroupMode,
+                  "qr_tdm decode pagedkv: fp8 d128 batch mode, one 64-token page per tile");
+    static_assert(kIsVectorizedLayout && kNWarp > 1,
+                  "qr_tdm decode pagedkv: vectorized paged kv, the gemm_0 warps on N");
+    static_assert(!kHasSink && BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kHasLogitsSoftCap &&
+                      !Problem::kHasDropout &&
+                      Problem::QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE,
+                  "qr_tdm decode pagedkv: no sink, bias, softcap, dropout or quantization scales");
+    static_assert(!kDynamicQ || std::is_same_v<QInputDataType, bf16_t>,
+                  "qr_tdm decode pagedkv dynamic Q: bf16 Q input");
+    // every softmax site calls exp2 on scores in the log2 domain
+    static_assert(CK_TILE_FMHA_FWD_FAST_EXP2, "qr_tdm decode pagedkv: FAST_EXP2 only");
+
+    // vector lengths of the kernel's global-memory views
+    static constexpr index_t kAlignmentQ    = Policy::template GetAlignmentQ<Problem>();
+    static constexpr index_t kAlignmentK    = Policy::template GetAlignmentK<Problem>();
+    static constexpr index_t kAlignmentV    = Policy::template GetAlignmentV<Problem>();
+    static constexpr index_t kAlignmentOacc = Policy::template GetAlignmentOacc<Problem>();
+
+    // occupancy hint of the kernel launch
+    static constexpr index_t kBlockPerCu = Problem::kBlockPerCu != -1 ? Problem::kBlockPerCu : 2;
 
     using Layout = typename Policy::template DecodeLdsLayout<Problem>;
 
@@ -68,6 +132,219 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         return v;
     }
 
+    // TDM descriptor fields of an LDS padding config
+    template <typename PaddingConfig>
+    CK_TILE_DEVICE static TDMConfig MakeTdmConfig()
+    {
+        using Raw = detail::EncodedTdmPadding<PaddingConfig>;
+        TDMConfig config;
+        config.pad_enable              = Raw::kEnabled;
+        config.pad_config.pad_amount   = Raw::kPadAmount;
+        config.pad_config.pad_interval = Raw::kPadInterval;
+        return config;
+    }
+
+    // Completes a row reduction across the lanes that hold partials of the same row. With one
+    // partial in each 16-lane half of a wave32 the halves swap them on VALU, which keeps a
+    // bpermute out of the LDS dependency queue; other layouts take block_tile_reduce_sync.
+    template <typename Tensor, typename ReduceFunc>
+    CK_TILE_DEVICE static void ReduceRowSync(Tensor& tensor, const ReduceFunc& reduce)
+    {
+        using Dstr                   = typename Tensor::StaticTileDistribution;
+        using Encode                 = typename Dstr::DstrEncode;
+        using Detail                 = typename Encode::detail;
+        constexpr index_t lane_dim   = Dstr::get_num_of_dimension_p() - 1;
+        constexpr bool paired_halves = [] {
+            index_t lane_reductions = 0;
+            bool supported          = true;
+            static_for<0, Dstr::get_num_of_dimension_r(), 1>{}([&](auto r) {
+                if constexpr(Detail::does_p_own_r_[lane_dim][r] && Encode::rs_lengths_[r] > 1)
+                {
+                    ++lane_reductions;
+                    supported &= Encode::rs_lengths_[r] == 2 &&
+                                 Detail::ps_over_rs_derivative_[lane_dim][r] == 16;
+                }
+            });
+            return supported && lane_reductions == 1;
+        }();
+        if constexpr(paired_halves)
+        {
+            using DataType = typename Tensor::DataType;
+
+            static_assert(get_warp_size() == 32);
+            static_assert(sizeof(DataType) == sizeof(int32_t));
+            static_for<0, Tensor::get_thread_buffer_size(), 1>{}([&](auto i) {
+                const auto local              = tensor.get_thread_buffer()[i];
+                const auto remote             = bit_cast<DataType>(__builtin_amdgcn_permlanex16(
+                    0, bit_cast<int32_t>(local), 0x76543210, 0xfedcba98, false, true));
+                tensor.get_thread_buffer()(i) = reduce(local, remote);
+            });
+        }
+        else
+        {
+            block_tile_reduce_sync(tensor, reduce, bool_constant<false>{});
+        }
+    }
+
+    // Initial row max and row sum. sink_v is the kernel's sink logit over scale_s, -inf without
+    // a sink pointer; a finite one seeds the row max (log2 domain, of the scaled scores).
+    template <typename RowTile>
+    CK_TILE_DEVICE static void InitRowMaxSum(RowTile& m, RowTile& l, float sink_v, float scale_s)
+    {
+        if(__builtin_isinf_sign(sink_v) >= 0)
+        {
+            set_tile(m, sink_v * scale_s * C_LOG2E);
+            set_tile(l, SMPLComputeDataType{1.0f});
+        }
+        else
+        {
+            set_tile(m, -numeric<SMPLComputeDataType>::infinity());
+            clear_tile(l);
+        }
+    }
+
+    // LSE of a block with no K tile to visit: -inf, or the sink logit alone (see InitRowMaxSum).
+    template <typename LSEaccDramBlockWindowTmp, typename RowTile>
+    CK_TILE_DEVICE static void StoreLseOfEmptyRows(LSEaccDramBlockWindowTmp& lse_acc_dram_window,
+                                                   const RowTile& m,
+                                                   float sink_v,
+                                                   float scale_s)
+    {
+        auto lse_acc = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
+        if(__builtin_isinf_sign(sink_v) >= 0)
+            set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
+        else
+            set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
+        store_tile(lse_acc_dram_window, lse_acc);
+    }
+
+    // Dynamic Q: each row's dequant scale amax * (1 / kQFp8Max), and q * rcp(max(scale,
+    // kQScaleFloor)) converted to fp8 unclamped, eight values at a time, in the row layout of q_in.
+    // A zero row gets scale 0 and q 0. The reciprocal constant and the hardware rcp, not IEEE
+    // divisions, are the steps the reference quantizer takes. Returns (q, scale, rcp).
+    template <typename QInputTile>
+    CK_TILE_DEVICE static auto QuantizeQRows(const QInputTile& q_in)
+    {
+        auto amax = block_tile_reduce<SMPLComputeDataType>(
+            q_in,
+            sequence<1>{},
+            [](auto acc, auto x) { return max(acc, abs(type_convert<SMPLComputeDataType>(x))); },
+            type_convert<QInputDataType>(0.f));
+        ReduceRowSync(amax, [](auto e0, auto e1) { return max(e0, e1); });
+
+        auto q_scale =
+            make_static_distributed_tensor<SMPLComputeDataType>(amax.get_tile_distribution());
+        auto q_inv =
+            make_static_distributed_tensor<SMPLComputeDataType>(amax.get_tile_distribution());
+        constexpr auto row_spans = decltype(amax)::get_distributed_spans();
+        sweep_tile_span(row_spans[I0], [&](auto idx0) {
+            constexpr auto i_idx = make_tuple(idx0);
+            q_scale(i_idx)       = amax[i_idx] * (1.f / kQFp8Max);
+            q_inv(i_idx)         = __builtin_amdgcn_rcpf(max(q_scale[i_idx], kQScaleFloor));
+        });
+
+        auto q_scaled =
+            make_static_distributed_tensor<SMPLComputeDataType>(q_in.get_tile_distribution());
+        constexpr auto q_spans = QInputTile::get_distributed_spans();
+        sweep_tile_span(q_spans[I0], [&](auto idx0) {
+            const auto inv = q_inv[make_tuple(idx0)];
+            sweep_tile_span(q_spans[I1], [&](auto idx1) {
+                constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                q_scaled(i_j_idx)      = type_convert<SMPLComputeDataType>(q_in[i_j_idx]) * inv;
+            });
+        });
+
+        constexpr index_t kPack = 8;
+        static_assert(QInputTile::get_thread_buffer_size() % kPack == 0);
+        using QPack = array<QDataType, kPack>;
+        auto q      = make_static_distributed_tensor<QDataType>(q_in.get_tile_distribution());
+        static_for<0, QInputTile::get_thread_buffer_size() / kPack, 1>{}([&](auto i) {
+            // a scale operand of 1.0 is exponent 0, no scaling
+            const auto packed = __builtin_amdgcn_cvt_scalef32_pk8_fp8_f32(
+                q_scaled.get_thread_buffer().template get_as<fp32x8_t>(i), 1.f);
+            q.get_thread_buffer().template set_as<QPack>(i, bit_cast<QPack>(packed));
+        });
+        return make_tuple(q, q_scale, q_inv);
+    }
+
+    // The Y dimensions of two row encodings, those of length 1 aside, name the same R/H
+    // dimensions in the same order: a thread's buffer holds the same rows in the same order.
+    template <typename QRow, typename SRow>
+    CK_TILE_HOST_DEVICE static constexpr void AssertSameRowOrder()
+    {
+        static_assert(
+            [] {
+                index_t q_y = 0;
+                index_t s_y = 0;
+                for(;;)
+                {
+                    while(q_y < QRow::NDimY && QRow::detail::ys_lengths_[q_y] == 1)
+                        ++q_y;
+                    while(s_y < SRow::NDimY && SRow::detail::ys_lengths_[s_y] == 1)
+                        ++s_y;
+                    if(q_y == QRow::NDimY || s_y == SRow::NDimY)
+                        return q_y == QRow::NDimY && s_y == SRow::NDimY;
+                    if(QRow::ys_to_rhs_major_.at(q_y) != SRow::ys_to_rhs_major_.at(s_y) ||
+                       QRow::ys_to_rhs_minor_.at(q_y) != SRow::ys_to_rhs_minor_.at(s_y))
+                        return false;
+                    ++q_y;
+                    ++s_y;
+                }
+            }(),
+            "qr_tdm decode pagedkv dynamic Q: the Q and S row orders differ");
+    }
+
+    // -inf on the scores the K tile at k_start must not see: past seqlen_k_end on the last
+    // tile (K has no TDM tail clamp, and a range ends anywhere in the tile) and outside the
+    // mask on edge tiles.
+    template <typename SaccTile, typename QOrigin>
+    CK_TILE_DEVICE static void MaskScores(SaccTile& s_acc,
+                                          const FmhaMask& mask,
+                                          const QOrigin& q_origin,
+                                          index_t k_start,
+                                          bool is_last_tile,
+                                          index_t seqlen_k_end)
+    {
+        if(is_last_tile)
+        {
+            set_tile_if(s_acc, -numeric<SMPLComputeDataType>::infinity(), [&](auto tile_idx) {
+                return seqlen_k_end <= k_start + tile_idx.at(I1);
+            });
+        }
+
+        if constexpr(kPadSeqLenK || FmhaMask::IsMasking)
+        {
+            if(mask.IsEdgeTile(q_origin.at(I0), k_start, number<kM0>{}, number<kN0>{}))
+            {
+                set_tile_if(s_acc, -numeric<SMPLComputeDataType>::infinity(), [&](auto tile_idx) {
+                    const auto row = q_origin.at(I0) + tile_idx.at(I0);
+                    const auto col = k_start + tile_idx.at(I1);
+                    return mask.IsOutOfBound(row, col);
+                });
+            }
+        }
+    }
+
+    // O / l (a fully masked row, l == 0, gives 0).
+    template <typename OaccTile, typename RowTile>
+    CK_TILE_DEVICE static void NormalizeO(OaccTile& o_acc, const RowTile& l)
+    {
+        constexpr auto o_spans = OaccTile::get_distributed_spans();
+        sweep_tile_span(o_spans[I0], [&](auto idx0) {
+            constexpr auto i_idx = make_tuple(idx0);
+            const auto tmp       = [&]() {
+                if constexpr(FmhaMask::IsMasking)
+                    return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
+                else
+                    return 1 / l[i_idx];
+            }();
+            sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                o_acc(i_j_idx) *= tmp;
+            });
+        });
+    }
+
     // log2(kPScale): kPScale * p is computed in one step as exp2(s * scale + kLog2PScale - row max)
     static constexpr SMPLComputeDataType kLog2PScale = 8.807354922057604f;
     static_assert(kPScale == 448.f, "kLog2PScale is log2(kPScale)");
@@ -77,7 +354,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         return Layout::kArenaBytes;
     }
 
-    // P and the row partials share S's region
+    // P and the row partials share the region at Layout::kSOffset
     static constexpr index_t kPBytes =
         Policy::template MakePLdsBlockDescriptor<Problem>().get_element_space_size() *
         sizeof(PDataType);
@@ -94,7 +371,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     static constexpr index_t kNumWarps          = Layout::kNumWarps;
     static constexpr index_t kWaveSplitMinTiles = 3;
 
-    // A row statistic of the block, one partial per warp, at `offset` of S's region: the
+    // A row statistic of the block, one partial per warp, at `offset` of that region: the
     // window a warp stores its own partial through, and the one it loads all of them through
     // behind a barrier.
     CK_TILE_DEVICE static auto MakeRowPartialWindows(void* smem_arena, index_t offset)
@@ -119,7 +396,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     {
         if constexpr(kDynamicQ)
         {
-            auto [q, q_scale, q_inv] = Base::QuantizeQRows(q_in);
+            auto [q, q_scale, q_inv] = QuantizeQRows(q_in);
             ignore                   = q_inv;
             // a thread holds the same rows of Q and of the scores
             using QRow = typename decltype(q_scale)::StaticTileDistribution::DstrEncode;
@@ -127,7 +404,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             static_assert(decltype(q_scale)::get_thread_buffer_size() ==
                               RowScaleTile::get_thread_buffer_size(),
                           "qr_tdm decode pagedkv dynamic Q: the Q and S row layouts differ");
-            Base::template AssertSameRowOrder<QRow, SRow>();
+            AssertSameRowOrder<QRow, SRow>();
             static_for<0, RowScaleTile::get_thread_buffer_size(), 1>{}([&](auto i) {
                 row_scale.get_thread_buffer()(i) = scale_s * q_scale.get_thread_buffer()[i];
             });
@@ -186,7 +463,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                                      RowTile& l) const
     {
         using Nav = remove_cvref_t<PageNavigator>;
-        // no bias (see operator())
+        // no bias
         ignore = bias_dram_window;
         ignore = position_encoding;
 
@@ -228,9 +505,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         };
 
         TDMConfig tdm_config_k =
-            Base::template MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
+            MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
-            Base::template MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
+            MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         // a whole page of K and of V per tile, one TDM box each
         auto k_dram_window =
@@ -350,7 +627,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             // STAGE 2: the mask. The scale of the scores (scale_s, times the row's Q dequant
             // scale with dynamic Q; positive) is not applied to them: it goes into the row max
             // and into the exponent of P.
-            Base::MaskScores(
+            MaskScores(
                 s_acc, mask, q_origin, kv_tile_start, i_tile == num_total_loop - 1, seqlen_k_end);
             const SMPLComputeDataType s_scale = [&]() {
                 // a zero row has scale 0, and 0 times a masked score (-inf) would be NaN
@@ -366,7 +643,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             {
                 auto m_tile = block_tile_reduce<SMPLComputeDataType>(
                     s, sequence<1>{}, f_max, -numeric<SMPLComputeDataType>::infinity());
-                Base::ReduceRowSync(m_tile, f_max);
+                ReduceRowSync(m_tile, f_max);
                 m_w = max(m_w, m_tile.get_thread_buffer()[0] * s_scale);
             }
             const SMPLComputeDataType gap = m_w - m_base_w;
@@ -399,7 +676,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             {
                 auto l_tile = block_tile_reduce<SMPLComputeDataType>(
                     p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
-                Base::ReduceRowSync(l_tile, f_sum);
+                ReduceRowSync(l_tile, f_sum);
                 l_w += l_tile.get_thread_buffer()[0];
             }
 
@@ -468,9 +745,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         // The merge. A warp's O goes to the head of its block, whose transfers and reads are
         // all done, and its row max and row sum to the partials.
         constexpr auto o_lds_desc = Policy::template MakeOaccLdsBlockDescriptor<Problem>();
-        static_assert(o_lds_desc.get_element_space_size() * sizeof(typename OaccTile::DataType) <=
-                      Layout::kWaveBlockBytes);
-        using OaccDataType = typename OaccTile::DataType;
+        static_assert(std::is_same_v<OaccDataType, typename OaccTile::DataType> &&
+                      o_lds_desc.get_element_space_size() * sizeof(OaccDataType) <=
+                          Layout::kWaveBlockBytes);
         auto o_lds_write_window =
             make_tile_window(make_tensor_view<address_space_enum::lds>(
                                  reinterpret_cast<OaccDataType*>(block), o_lds_desc),
@@ -603,8 +880,6 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                       Nav::kHeadDim * Nav::kX == VDramBlockWindowTmp{}.get_window_lengths()[I1] &&
                       Layout::kKBytes == kN0 * kQKHeaddim * sizeof(KDataType) &&
                       Layout::kVBytes == kN0 * kN1 * sizeof(VDataType));
-        static_assert(!kHasSink && BiasEnum == BlockAttentionBiasEnum::NO_BIAS);
-
         constexpr auto gemm_0 = Policy::template GetQKBlockGemm<Problem>();
         constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();
 
@@ -634,14 +909,16 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         auto m_base = MLBlockTileType{};
 
         clear_tile(o_acc);
-        Base::InitRowMaxSum(m, l, sink_v, scale_s);
+        InitRowMaxSum(m, l, sink_v, scale_s);
         m_base = m;
 
         const auto q_origin = q_dram_block_window_tmp.get_window_origin();
 
-        const auto tile_range_result      = Base::GetKTileRange(mask, q_origin);
-        const auto logical_seqlen_k_start = tile_range_result.get(ck_tile::number<1>{});
-        const auto logical_seqlen_k_end   = tile_range_result.get(ck_tile::number<2>{});
+        // the keys of the block's rows: the split's range, cut by the mask
+        const auto tile_range =
+            mask.GetTileRangeAlongX(q_origin.at(I0), number<kM0>{}, number<kN0>{});
+        const auto logical_seqlen_k_start = tile_range.at(I0);
+        const auto logical_seqlen_k_end   = tile_range.at(I1);
 
         // nothing to do: an empty range, or a seqlen_k of 0
         const index_t num_total_loop =
@@ -649,7 +926,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         if(num_total_loop <= 0)
         {
             if constexpr(kStoreLSE)
-                Base::StoreLseOfEmptyRows(lse_acc_dram_window_tmp, m, sink_v, scale_s);
+                StoreLseOfEmptyRows(lse_acc_dram_window_tmp, m, sink_v, scale_s);
             return o_acc;
         }
 
@@ -659,9 +936,9 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         const index_t i_page_start = logical_seqlen_k_start / kN0;
 
         TDMConfig tdm_config_k =
-            Base::template MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
+            MakeTdmConfig<typename Policy::template LdsPaddingConfigK<Problem>>();
         TDMConfig tdm_config_v =
-            Base::template MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
+            MakeTdmConfig<typename Policy::template LdsPaddingConfigV<Problem>>();
 
         if(kWaveSplitMinTiles <= num_total_loop)
         {
@@ -883,12 +1160,12 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                     else
                         return scale_s;
                 }();
-                Base::MaskScores(s_acc,
-                                 mask,
-                                 q_origin,
-                                 kv_tile_start,
-                                 i_total_loops == num_total_loop - 1,
-                                 physical_seqlen_k_end);
+                MaskScores(s_acc,
+                           mask,
+                           q_origin,
+                           kv_tile_start,
+                           i_total_loops == num_total_loop - 1,
+                           physical_seqlen_k_end);
 
                 // K two tiles ahead
                 const long_index_t page_off_ahead = page_nav.page_offset(page_id_ahead);
@@ -900,7 +1177,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 {
                     auto m_warp = block_tile_reduce<SMPLComputeDataType>(
                         s, sequence<1>{}, f_max, -numeric<SMPLComputeDataType>::infinity());
-                    Base::ReduceRowSync(m_warp, f_max);
+                    ReduceRowSync(m_warp, f_max);
                     row_partial.get_thread_buffer()(0) = m_warp.get_thread_buffer()[0] * s_scale;
                 }
                 store_tile(max_lds_write_window, row_partial);
@@ -952,7 +1229,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                 {
                     auto l_warp = block_tile_reduce<SMPLComputeDataType>(
                         p_compute, sequence<1>{}, f_sum, SMPLComputeDataType{0});
-                    Base::ReduceRowSync(l_warp, f_sum);
+                    ReduceRowSync(l_warp, f_sum);
                     row_partial.get_thread_buffer()(0) = l_warp.get_thread_buffer()[0];
                 }
                 store_tile(sum_lds_write_window, row_partial);
@@ -1002,7 +1279,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
         }
 
         tile_elementwise_inout([](auto& x) { x *= kPScale; }, l);
-        Base::NormalizeO(o_acc, l);
+        NormalizeO(o_acc, l);
         return o_acc;
     }
 };

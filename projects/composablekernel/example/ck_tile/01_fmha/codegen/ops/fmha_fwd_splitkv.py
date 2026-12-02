@@ -76,6 +76,11 @@ FMHA_FWD_SPLITKV_PIPELINE_MAP = {
     "qr_tdm_pingpong": "ck_tile::BlockFmhaFwdSplitKVPipelineQRKSVSTdmPingPong",
 }
 
+# the vectorized qr_tdm_pingpong instances run the decode pipeline
+FMHA_FWD_SPLITKV_VECTORIZED_PIPELINE = (
+    "ck_tile::BlockFmhaFwdSplitKVPipelineQRKSVSTdmDecodePagedKV"
+)
+
 FMHA_FWD_SPLITKV_KERNEL_BODY = """
 #include <iostream>
 #include <tuple>
@@ -884,7 +889,9 @@ class FmhaFwdSplitKVKernel:
             F_pipeline_enum=PIPELINE_ENUM_MAP[self.F_pipeline.tag],
             F_mask=get_mask_map(self.mask_impl)[self.F_pipeline.F_mask],
             F_mode=MODE_MAP[self.F_mode],
-            F_pipeline=FMHA_FWD_SPLITKV_PIPELINE_MAP[self.F_pipeline.tag],
+            F_pipeline=FMHA_FWD_SPLITKV_VECTORIZED_PIPELINE
+            if self.F_pipeline.vectorized
+            else FMHA_FWD_SPLITKV_PIPELINE_MAP[self.F_pipeline.tag],
             F_merge_masked=BOOL_MAP[
                 self.F_pipeline.tag in TDM_PIPELINES_TAG
                 and self.F_pipeline.F_sink == "f"
