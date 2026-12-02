@@ -565,3 +565,158 @@ def test_this_process_reports_its_libhipblaslt():
     found = L.loaded_hipblaslt(L.loaded_libraries(), sys.platform)
     assert len(found) == 1
     assert os.path.realpath(found[0]) == os.path.realpath(hipblaslt.library.path)
+
+
+# --- the dynamic linker's answer, after import ---------------------------------------------------
+
+
+class _FakeCore:
+    def __init__(self, bound, runtime):
+        self.bound = (bound, runtime)
+
+    def _bound_libraries(self):
+        return self.bound
+
+
+def _after_import(monkeypatch, bound, runtime, loaded):
+    monkeypatch.setattr(L, "loaded_libraries", lambda: loaded)
+    info = L.LoadInfo("/chosen/lib/libhipblaslt.so.1", "rocm-sdk", True)
+    return L.check_after_import(info, _FakeCore(bound, runtime), platform="linux")
+
+
+def test_after_import_reports_what_core_is_bound_to(monkeypatch):
+    loaded = ["/chosen/lib/libhipblaslt.so.1", "/r/lib/libamdhip64.so.7"]
+    info = _after_import(monkeypatch, loaded[0], loaded[1], loaded)
+    assert (info.path, info.hip_runtime) == (loaded[0], loaded[1])
+
+
+def test_core_bound_to_another_hipblaslt_raises(monkeypatch):
+    loaded = ["/chosen/lib/libhipblaslt.so.1", "/r/lib/libamdhip64.so.7"]
+    with pytest.raises(L.HipblasLtLoadError, match="bound to hipBLASLt from /other/"):
+        _after_import(monkeypatch, "/other/libhipblaslt.so.1", loaded[1], loaded)
+
+
+def test_an_unknown_binding_warns_instead_of_passing(monkeypatch, recwarn):
+    loaded = ["/chosen/lib/libhipblaslt.so.1", "/r/lib/libamdhip64.so.7"]
+    info = _after_import(monkeypatch, "", "", loaded)
+    messages = [
+        str(w.message)
+        for w in recwarn
+        if issubclass(w.category, L.HipblasLtLoadWarning)
+    ]
+    assert any("which hipBLASLt" in m for m in messages), messages
+    assert any("which HIP runtime" in m for m in messages), messages
+    assert info.path == "/chosen/lib/libhipblaslt.so.1"
+
+
+@pytest.mark.parametrize(
+    "extra,match",
+    [
+        (["/other/libhipblaslt.so.1"], "the bindings chose"),
+        (["/old/libamdhip64.so.6"], "more than one HIP runtime"),
+        (["/old/lib/liborigami.so.1"], "different builds"),
+    ],
+    ids=["second-hipblaslt", "second-runtime", "foreign-companion"],
+)
+def test_after_import_checks_the_process(monkeypatch, extra, match):
+    loaded = ["/chosen/lib/libhipblaslt.so.1", "/r/lib/libamdhip64.so.7"] + extra
+    with pytest.raises(L.HipblasLtLoadError, match=match):
+        _after_import(monkeypatch, loaded[0], loaded[1], loaded)
+
+
+# --- the loaded-library list ----------------------------------------------------------------------
+
+
+def test_maps_list_each_file_once_without_the_deleted_mark():
+    lines = [
+        "7f00-7f01 r-xp 0 08:01 1 /r/lib/libhipblaslt.so.1\n",
+        "7f01-7f02 r--p 0 08:01 1 /r/lib/libhipblaslt.so.1\n",
+        "7f02-7f03 r-xp 0 08:01 2 /tmp/old/libamdhip64.so.7 (deleted)\n",
+        "7f03-7f04 rw-p 0 00:00 0 [heap]\n",
+        "7f04-7f05 rw-p 0 00:00 0\n",
+    ]
+    assert L.parse_maps(lines) == [
+        "/r/lib/libhipblaslt.so.1",
+        "/tmp/old/libamdhip64.so.7",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="reads /proc")
+def test_unreadable_maps_warn_instead_of_passing(monkeypatch, recwarn):
+    monkeypatch.setattr(L, "_MAPS", "/nonexistent/maps")
+    assert L.loaded_libraries() == []
+    assert [w for w in recwarn if issubclass(w.category, L.HipblasLtLoadWarning)]
+
+
+# --- the override, the recorded runtime, companions and Windows file names --------------------
+
+
+def test_a_relative_override_is_made_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    name = L.library_file_name(sys.platform)
+    c = L.candidate_libraries(
+        {L.LIBRARY_ENV: os.path.join("lib", name)}, sys.platform, [], ""
+    )
+    assert os.path.normcase(c[0].path) == os.path.normcase(str(tmp_path / "lib" / name))
+
+
+def test_a_recorded_runtime_core_cant_use_isnt_preloaded():
+    build = L.Candidate("/install/lib/libhipblaslt.so.1", "build")
+    sonames = {"/rocm/lib/libamdhip64.so": "libamdhip64.so.6"}
+    runtime = "/rocm/lib/libamdhip64.so"
+    args = (build, runtime, [], "linux", "", sonames.get)
+    assert L.hip_runtime_to_preload(*args, wanted="libamdhip64.so.7") is None
+    sonames[runtime] = "libamdhip64.so.7"
+    assert L.hip_runtime_to_preload(*args, wanted="libamdhip64.so.7") == runtime
+
+
+def test_a_loaded_renamed_runtime_isnt_preloaded_beside():
+    build = L.Candidate("/install/lib/libhipblaslt.so.1", "build")
+    sonames = {"/x/renamed-hip.so": "libamdhip64.so.7"}
+    loaded = list(sonames)
+    assert (
+        L.hip_runtime_to_preload(
+            build, "/r/libamdhip64.so.7", loaded, "linux", "", sonames.get
+        )
+        is None
+    )
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="uses Linux library names"
+)
+def test_a_hard_linked_companion_in_another_directory_is_the_same_build(tmp_path):
+    home, other = tmp_path / "lib", tmp_path / "devel"
+    home.mkdir()
+    other.mkdir()
+    (home / "libhipblaslt.so.1").write_bytes(b"lt")
+    (home / "liborigami.so.1").write_bytes(b"origami")
+    os.link(home / "liborigami.so.1", other / "liborigami.so.1")
+    (tmp_path / "liborigami.so.1").write_bytes(b"origami")  # a copy: another file
+    lib = str(home / "libhipblaslt.so.1")
+    L.check_companions(lib, [str(other / "liborigami.so.1")], sys.platform)
+    with pytest.raises(L.HipblasLtLoadError, match="different builds"):
+        L.check_companions(lib, [str(tmp_path / "liborigami.so.1")], sys.platform)
+
+
+def test_windows_needs_the_file_name_core_imports():
+    L.check_file_name_on_windows(
+        r"C:\r\bin\libhipblaslt.dll", "libhipblaslt.dll", "win32"
+    )
+    L.check_file_name_on_windows(
+        r"C:\r\bin\LIBHIPBLASLT.DLL", "libhipblaslt.dll", "win32"
+    )
+    with pytest.raises(L.HipblasLtLoadError, match="another file name"):
+        L.check_file_name_on_windows(
+            r"C:\torch\lib\libhipblaslt-1a2b3c4d.dll", "libhipblaslt.dll", "win32"
+        )
+    # Linux binds by SONAME, so a file name is never a problem there.
+    L.check_file_name_on_windows("/x/other-blas.so", "libhipblaslt.so.1", "linux")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads an ELF file")
+def test_cores_own_needs_are_read_from_the_extension():
+    # Without the recorded runtime to fall back on, the answer can only come from _core.
+    needed = L._core_needed("")
+    assert any(n.startswith("libhipblaslt.so.") for n in needed), needed
+    assert any(n.startswith("libamdhip64.so.") for n in needed), needed

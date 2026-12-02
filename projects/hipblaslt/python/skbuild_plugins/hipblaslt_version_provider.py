@@ -40,8 +40,23 @@ def build_roots(environ: Mapping[str, str], platform: str) -> list[Path]:
 
 
 def find_version_header(environ: Mapping[str, str], platform: str) -> Path:
+    """The first root's hipblaslt-version.h. A root named by a variable must have one: falling
+    through to the next would quietly build against an install nobody asked for (a typo in
+    hipblaslt_ROOT, or a ROCM_PATH without hipBLASLt). Only /opt/rocm, the default, is skipped.
+    """
     tried = []
-    for root in build_roots(environ, platform):
+    for var in ("hipblaslt_ROOT", "ROCM_PATH", "ROCM_HOME"):
+        if environ.get(var):
+            header = (
+                Path(environ[var]) / "include" / "hipblaslt" / "hipblaslt-version.h"
+            )
+            if header.is_file():
+                return header
+            raise RuntimeError(
+                f"{var} is set to {environ[var]}, which has no include/hipblaslt/"
+                "hipblaslt-version.h. Point it at the install the bindings should build against."
+            )
+    for root in build_roots({}, platform):
         header = root / "include" / "hipblaslt" / "hipblaslt-version.h"
         if header.is_file():
             return header

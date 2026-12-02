@@ -12,6 +12,12 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 namespace nb = nanobind;
 using hipblaslt_py::HipblasLtError;
 
@@ -33,6 +39,46 @@ namespace
     std::pair<int, std::string> built_library_version()
     {
         return {built_version_int, HIPBLASLT_PY_STR(HIPBLASLT_VERSION_TWEAK)};
+    }
+
+    // The file the dynamic linker loaded the code at `addr` from, or "" if it can't say.
+    std::string module_path(const void* addr)
+    {
+#ifdef _WIN32
+        HMODULE module = nullptr;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                   | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               static_cast<LPCWSTR>(addr),
+                               &module))
+            return "";
+        std::wstring wide(32768, L'\0');
+        DWORD        n = GetModuleFileNameW(module, wide.data(), static_cast<DWORD>(wide.size()));
+        if(n == 0)
+            return "";
+        int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), n, nullptr, 0, nullptr, nullptr);
+        std::string out(len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), n, out.data(), len, nullptr, nullptr);
+        return out;
+#else
+        Dl_info info{};
+        if(!dladdr(addr, &info) || !info.dli_fname)
+            return "";
+        return info.dli_fname;
+#endif
+    }
+
+    // Where hipblasLtCreate and hipGetDeviceCount really come from, as the dynamic linker bound
+    // them for _core: the answer the import's checks are verified against. An address that
+    // resolves to _core itself (an import thunk) is "", not a wrong answer.
+    std::pair<std::string, std::string> bound_libraries()
+    {
+        const std::string self = module_path(reinterpret_cast<const void*>(&module_path));
+        auto              of   = [&](const void* addr) {
+            std::string path = module_path(addr);
+            return path == self ? std::string() : path;
+        };
+        return {of(reinterpret_cast<const void*>(&hipblasLtCreate)),
+                of(reinterpret_cast<const void*>(&hipGetDeviceCount))};
     }
 
     // hipblasLtGetVersion and hipblasLtGetGitRevision need a handle, and hipblasLtCreate exits
@@ -67,6 +113,9 @@ NB_MODULE(_core, m)
     m.def("_built_library_version",
           &built_library_version,
           "(version, git revision) of the hipBLASLt these bindings were compiled against.");
+    m.def("_bound_libraries",
+          &bound_libraries,
+          "(hipBLASLt, HIP runtime): the files _core's calls are bound to, \"\" where unknown.");
     m.def("_loaded_library_version",
           &loaded_library_version,
           "(version, git revision) of the hipBLASLt loaded in this process, or None without a "

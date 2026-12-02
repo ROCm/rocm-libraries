@@ -19,6 +19,7 @@ import os
 import posixpath
 import sys
 import warnings
+import dataclasses
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
@@ -27,9 +28,11 @@ __all__ = [
     "build_runtime_warning",
     "Candidate",
     "candidate_libraries",
+    "check_bound",
     "check_companions",
     "check_hip_runtime_before_load",
     "check_override_can_take_effect",
+    "check_file_name_on_windows",
     "check_runtime_matches_core",
     "check_single_hip_runtime",
     "check_single_hipblaslt",
@@ -49,6 +52,9 @@ __all__ = [
     "matches_lib_name",
     "not_the_build_warning",
     "override_warning",
+    "parse_maps",
+    "unknown_binding_warning",
+    "pe_export_name",
     "pe_imports",
     "windows_dirs_to_register",
     "windows_dll_dirs",
@@ -80,6 +86,8 @@ class LoadInfo:
     path: str
     source: str
     preloaded: bool
+    hip_runtime: str = ""  # the HIP runtime _core is bound to, once it's imported
+    build: bool = False  # the chosen file is the build-time library
 
 
 def library_file_name(platform: str, lib_name: str = "") -> str:
@@ -110,7 +118,7 @@ def candidate_libraries(
     """Every place to look, in lookup order. Existence is checked by choose_library."""
     name = library_file_name(platform, lib_name)
     out = []
-    override = environ.get(LIBRARY_ENV)
+    override = _absolute(environ.get(LIBRARY_ENV, ""), platform)
     if override:
         out.append(Candidate(override, LIBRARY_ENV))
     out += [Candidate(p, "rocm-sdk") for p in rocm_sdk_libraries]
@@ -123,6 +131,15 @@ def candidate_libraries(
                 Candidate(os.path.join(_root_lib_dir(root, platform), name), var)
             )
     return out
+
+
+def _absolute(path: str, platform: str) -> str:
+    """`path` made absolute (with ~ expanded), so the file checked is the file loaded: dlopen
+    of a bare name would search the library path instead. "" stays ""."""
+    if not path:
+        return ""
+    pm = _pathmod(platform)
+    return pm.abspath(pm.expanduser(path))
 
 
 def choose_library(
@@ -251,6 +268,8 @@ def hip_runtime_to_preload(
     loaded: Iterable[str],
     platform: str,
     build_library: str = "",
+    soname_of: Callable[[str], str] | None = None,
+    wanted: str = "",
 ) -> str | None:
     """The build-time HIP runtime to load before the build-time libhipblaslt, or None.
 
@@ -261,7 +280,11 @@ def hip_runtime_to_preload(
         return None
     if not is_build_library(chosen, build_library, platform):
         return None
-    if any(_is_hip_runtime(p, platform) for p in loaded):
+    if any(_is_hip_runtime(p, platform, soname_of) for p in loaded):
+        return None
+    # A recorded path can since name another runtime (a retargeted symlink): only preload the
+    # one _core needs, `wanted`.
+    if wanted and not _has_name(build_hip_runtime, wanted, platform, soname_of):
         return None
     return build_hip_runtime
 
@@ -303,13 +326,28 @@ def dependencies_to_preload(
     return order
 
 
+def check_file_name_on_windows(path: str, lib_name: str, platform: str) -> None:
+    """Raise if a hipBLASLt under another file name is used on Windows, before it's loaded.
+    Linux binds _core to a loaded library by its SONAME; Windows binds an import by file name,
+    so a renamed copy (libhipblaslt-1a2b3c4d.dll, bundled by another package, or named by the
+    override) doesn't satisfy _core's import of libhipblaslt.dll, and a second one would load.
+    """
+    name = library_file_name(platform, lib_name)
+    if platform == "win32" and _base(path, platform) != name.lower():
+        raise HipblasLtLoadError(
+            f"hipBLASLt at {path} has another file name than the {name} hipblaslt._core "
+            "imports, so Windows would load a second hipBLASLt beside it. Import hipblaslt "
+            f"before the package that bundles that copy, or point {LIBRARY_ENV} at a {name}."
+        )
+
+
 def check_soname(path: str, soname: str, lib_name: str) -> None:
     """Raise before loading `path` if its SONAME isn't the name _core links against.
 
     Loading it anyway would map it, then load a second hipBLASLt for _core, and neither can be
     unloaded: retrying in the same process would still fail.
     """
-    if soname and lib_name and soname != lib_name:
+    if soname and lib_name and soname.lower() != lib_name.lower():
         raise HipblasLtLoadError(
             f"{path} is {soname}, but these bindings need {lib_name}. Point {LIBRARY_ENV} at a "
             f"{lib_name}, or rebuild the bindings against that hipBLASLt."
@@ -460,7 +498,11 @@ def check_companions(
         b = _name(p, platform, soname_of)
         if not any(b == s + ".dll" or b.startswith(s + ".so") for s in stems):
             continue
-        if pm.dirname(_canon(p, platform)) != home:
+        if pm.dirname(_canon(p, platform)) == home:
+            continue
+        # The same file under another directory (the rocm-sdk wheels hard-link theirs) is fine.
+        own = (soname_of(p) if soname_of else "") or pm.basename(p)
+        if not _same_file(p, pm.join(home, own), platform):
             mixed.append(p)
     if mixed:
         raise HipblasLtLoadError(
@@ -570,22 +612,37 @@ def _has_hip_runtime(directory: str, dll_name: str = "") -> bool:
 # ---------------------------------------------------------------------------------------------
 
 
+def parse_maps(lines: Iterable[str]) -> list[str]:
+    """The files mapped in /proc/self/maps lines, in order, once each. A file deleted since it
+    was mapped is listed under its path, without the " (deleted)" mark."""
+    paths: list[str] = []
+    for line in lines:
+        parts = line.split(None, 5)
+        if len(parts) == 6 and parts[5].startswith("/"):
+            p = parts[5].strip().removesuffix(" (deleted)")
+            if p not in paths:
+                paths.append(p)
+    return paths
+
+
+_MAPS = "/proc/self/maps"
+
+
 def loaded_libraries() -> list[str]:
     """Paths of the shared libraries loaded in this process."""
     if sys.platform == "win32":
         return _windows_modules()
-    paths: list[str] = []
     try:
-        with open("/proc/self/maps", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                parts = line.split(None, 5)
-                if len(parts) == 6 and parts[5].startswith("/"):
-                    p = parts[5].strip()
-                    if p not in paths:
-                        paths.append(p)
-    except OSError:
-        pass
-    return paths
+        with open(_MAPS, encoding="utf-8", errors="replace") as f:
+            return parse_maps(f)
+    except OSError as e:
+        warnings.warn(
+            f"Can't read {_MAPS} ({e}), so the import can't check which libraries the process "
+            "has loaded.",
+            HipblasLtLoadWarning,
+            stacklevel=2,
+        )
+        return []
 
 
 def _windows_modules() -> list[str]:
@@ -719,6 +776,41 @@ def _rocm_sdk_find(name: str) -> list[str]:
         return []
 
 
+def _pe_layout(f):
+    """A 64-bit PE file's optional header and an RVA-to-file-offset function, or None."""
+    import struct
+
+    dos = f.read(64)
+    if len(dos) < 64 or dos[:2] != b"MZ":
+        return None
+    (pe,) = struct.unpack_from("<I", dos, 0x3C)
+    f.seek(pe)
+    head = f.read(24)
+    if len(head) < 24 or head[:4] != b"PE\0\0":
+        return None
+    sections, optional_size = struct.unpack_from("<H12xH", head, 6)
+    optional = f.read(optional_size)
+    if len(optional) < 128 or struct.unpack_from("<H", optional, 0)[0] != 0x20B:
+        return None
+    table = f.read(40 * sections)
+
+    def offset(rva: int) -> int | None:
+        for i in range(sections):
+            size, va, raw_size, raw = struct.unpack_from("<4I", table, i * 40 + 8)
+            if va <= rva < va + max(size, raw_size):
+                return raw + rva - va
+        return None
+
+    return optional, offset
+
+
+def _pe_string(f, at: int | None) -> str:
+    if at is None:
+        return ""
+    f.seek(at)
+    return f.read(256).split(b"\0", 1)[0].decode("ascii", "replace")
+
+
 def pe_imports(path: str) -> list[str] | None:
     """The DLL names a 64-bit PE file imports (its import table, not delay loads). None for
     anything else, or a file that can't be read."""
@@ -726,30 +818,11 @@ def pe_imports(path: str) -> list[str] | None:
 
     try:
         with open(path, "rb") as f:
-            dos = f.read(64)
-            if len(dos) < 64 or dos[:2] != b"MZ":
+            layout = _pe_layout(f)
+            if layout is None:
                 return None
-            (pe,) = struct.unpack_from("<I", dos, 0x3C)
-            f.seek(pe)
-            head = f.read(24)
-            if len(head) < 24 or head[:4] != b"PE\0\0":
-                return None
-            sections, optional_size = struct.unpack_from("<H12xH", head, 6)
-            optional = f.read(optional_size)
-            if len(optional) < 128 or struct.unpack_from("<H", optional, 0)[0] != 0x20B:
-                return None
+            optional, offset = layout
             (imports_rva,) = struct.unpack_from("<I", optional, 120)  # data directory 1
-            table = f.read(40 * sections)
-
-            def offset(rva: int) -> int | None:
-                for i in range(sections):
-                    size, va, raw_size, raw = struct.unpack_from(
-                        "<4I", table, i * 40 + 8
-                    )
-                    if va <= rva < va + max(size, raw_size):
-                        return raw + rva - va
-                return None
-
             names: list[str] = []
             at = offset(imports_rva) if imports_rva else None
             while at is not None:
@@ -757,16 +830,35 @@ def pe_imports(path: str) -> list[str] | None:
                 entry = f.read(20)
                 if len(entry) < 20 or not any(entry):
                     break
-                name_at = offset(struct.unpack_from("<I", entry, 12)[0])
-                if name_at is not None:
-                    f.seek(name_at)
-                    names.append(
-                        f.read(256).split(b"\0", 1)[0].decode("ascii", "replace")
-                    )
+                name = _pe_string(f, offset(struct.unpack_from("<I", entry, 12)[0]))
+                if name:
+                    names.append(name)
                 at += 20
             return names
     except (OSError, struct.error):
         return None
+
+
+def pe_export_name(path: str) -> str:
+    """The name a DLL's export directory gives it, which survives renaming the file (a bundled
+    libhipblaslt-1a2b3c4d.dll is still libhipblaslt.dll), or "" if it has none."""
+    import struct
+
+    try:
+        with open(path, "rb") as f:
+            layout = _pe_layout(f)
+            if layout is None:
+                return ""
+            optional, offset = layout
+            (exports_rva,) = struct.unpack_from("<I", optional, 112)  # data directory 0
+            at = offset(exports_rva) if exports_rva else None
+            if at is None:
+                return ""
+            f.seek(at + 12)
+            (name_rva,) = struct.unpack("<I", f.read(4))
+            return _pe_string(f, offset(name_rva))
+    except (OSError, struct.error):
+        return ""
 
 
 def _dependencies(path: str, platform: str) -> list[str]:
@@ -801,7 +893,10 @@ def _core_needed(build_hip_runtime: str) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def _soname_of(path: str) -> str:
-    dynamic = elf_dynamic(path) if sys.platform != "win32" else None
+    """A loaded library's own name: its ELF SONAME, or on Windows its PE export name."""
+    if sys.platform == "win32":
+        return pe_export_name(path)
+    dynamic = elf_dynamic(path)
     return dynamic.soname if dynamic else ""
 
 
@@ -830,7 +925,7 @@ def load(
     """Pick and preload libhipblaslt. Call before importing hipblaslt._core."""
     environ = os.environ
     platform = sys.platform
-    override = environ.get(LIBRARY_ENV)
+    override = _absolute(environ.get(LIBRARY_ENV, ""), platform)
     before = loaded_libraries()
     # What _core itself loads by name: the hipBLASLt it binds to, and its HIP runtime. Reading
     # it beats the names recorded at build time, which say the same thing when nothing's moved.
@@ -857,6 +952,7 @@ def load(
     else:
         already = compatible_already_loaded(before, platform, lib_name, _soname_of)
         if already:
+            check_file_name_on_windows(already, lib_name, platform)
             check_hip_runtime_before_load(core_needed, before, platform, _soname_of)
             # Torch (or something else) got here first. _core binds to that copy by name, and
             # preloading another one would put two hipBLASLt builds in the process.
@@ -873,8 +969,8 @@ def load(
     # mismatch before anything new is mapped.
     needed = _dependencies(chosen.path, platform)
     dynamic = elf_dynamic(chosen.path) if platform != "win32" else None
-    if platform != "win32":
-        check_soname(chosen.path, dynamic.soname if dynamic else "", lib_name)
+    check_soname(chosen.path, _soname_of(chosen.path), lib_name)
+    check_file_name_on_windows(chosen.path, lib_name, platform)
     check_runtime_matches_core(chosen.path, needed, core_needed, platform)
     check_hip_runtime_before_load(core_needed or needed, before, platform, _soname_of)
     # Companions already loaded from another build would make the preload fail with an
@@ -895,8 +991,15 @@ def load(
             os.add_dll_directory(d)
         _preload(chosen.path, environ)
     else:
+        wanted = next((n for n in core_needed if _is_hip_runtime(n, platform)), "")
         runtime = hip_runtime_to_preload(
-            chosen, build_hip_runtime, before, platform, build_library
+            chosen,
+            build_hip_runtime,
+            before,
+            platform,
+            build_library,
+            _soname_of,
+            wanted,
         )
         first = [runtime] if runtime and os.path.isfile(runtime) else []
         if environ.get("LD_LIBRARY_PATH") and dynamic and not dynamic.rpath_governs:
@@ -913,28 +1016,84 @@ def load(
         for lib in first + [chosen.path]:
             _preload(lib, environ)
 
-    after = loaded_libraries()
-    check_single_hip_runtime(after, platform, _soname_of)
-    runtimes = loaded_hip_runtimes(after, platform, _soname_of)
-    if override:
-        _log.info("hipBLASLt loaded from %s (%s)", chosen.path, LIBRARY_ENV)
-        warnings.warn(
-            override_warning(override, runtimes), HipblasLtLoadWarning, stacklevel=3
-        )
-    else:
-        _log.info("hipBLASLt loaded from %s (%s)", chosen.path, chosen.source)
+    _log.info("hipBLASLt loaded from %s (%s)", chosen.path, chosen.source)
+    if not override:
         warn_if_not_the_build(chosen.path, chosen.source)
-        source = "build" if is_build_library(chosen, build_library, platform) else ""
-        msg = build_runtime_warning(runtimes, source, build_hip_runtime, platform)
+    # The warnings that name the HIP runtime wait for check_after_import, which knows the one
+    # _core is bound to.
+    build = is_build_library(chosen, build_library, platform)
+    return LoadInfo(chosen.path, chosen.source, preloaded=True, build=build)
+
+
+def check_bound(chosen: str, bound: str, platform: str) -> None:
+    """Raise if _core's calls are bound to a different hipBLASLt than the import chose. `bound`
+    is what the dynamic linker says; "" (unknown) is the caller's to report."""
+    if bound and not _same_file(bound, chosen, platform):
+        raise HipblasLtLoadError(
+            f"hipblaslt._core is bound to hipBLASLt from {bound}, but the import chose {chosen}. "
+            "Something put another hipBLASLt ahead of it; import hipblaslt first, or set "
+            f"{LIBRARY_ENV} to the one you mean."
+        )
+
+
+def unknown_binding_warning(what: str) -> str:
+    return (
+        f"Can't tell which {what} hipblaslt._core is bound to, so the import's checks are all "
+        "that vouches for it."
+    )
+
+
+def _windows_module_path(name: str) -> str:
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleFileNameW.restype = wintypes.DWORD
+    kernel32.GetModuleFileNameW.argtypes = [
+        wintypes.HMODULE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    module = kernel32.GetModuleHandleW(name)
+    if not module:
+        return ""
+    buf = ctypes.create_unicode_buffer(32768)
+    return buf.value if kernel32.GetModuleFileNameW(module, buf, len(buf)) else ""
+
+
+def check_after_import(
+    info: LoadInfo, core, build_hip_runtime: str = "", platform: str | None = None
+) -> LoadInfo:
+    """The checks that need _core loaded: _core bound to the hipBLASLt the import chose, one
+    hipBLASLt and one HIP runtime, with companions from hipBLASLt's build. Returns what's
+    actually in use, as the dynamic linker reports it."""
+    platform = platform or sys.platform
+    bound, runtime = core._bound_libraries()
+    if platform == "win32" and not runtime:
+        # HIP's functions aren't dllimport, so their address is a thunk in _core. Windows binds
+        # an import to the module already loaded under its name, so ask for that one.
+        names = [
+            n for n in _core_needed(build_hip_runtime) if _is_hip_runtime(n, "win32")
+        ]
+        runtime = _windows_module_path(names[0]) if names else ""
+    check_bound(info.path, bound, platform)
+    for what, path in (("hipBLASLt", bound), ("HIP runtime", runtime)):
+        if not path:
+            warnings.warn(
+                unknown_binding_warning(what), HipblasLtLoadWarning, stacklevel=3
+            )
+    runtimes = [runtime] if runtime else []
+    if info.source == LIBRARY_ENV:
+        warnings.warn(
+            override_warning(info.path, runtimes), HipblasLtLoadWarning, stacklevel=3
+        )
+    elif info.build:
+        msg = build_runtime_warning(runtimes, "build", build_hip_runtime, platform)
         if msg:
             warnings.warn(msg, HipblasLtLoadWarning, stacklevel=3)
-    return LoadInfo(chosen.path, chosen.source, preloaded=True)
-
-
-def check_after_import(info: LoadInfo) -> None:
-    """The checks that need _core loaded: one hipBLASLt and one HIP runtime, with companions
-    from hipBLASLt's build."""
     loaded = loaded_libraries()
-    check_single_hipblaslt(info.path, loaded, sys.platform, _soname_of)
-    check_single_hip_runtime(loaded, sys.platform, _soname_of)
-    check_companions(info.path, loaded, sys.platform, _soname_of)
+    check_single_hipblaslt(info.path, loaded, platform, _soname_of)
+    check_single_hip_runtime(loaded, platform, _soname_of)
+    check_companions(info.path, loaded, platform, _soname_of)
+    return dataclasses.replace(info, path=bound or info.path, hip_runtime=runtime)

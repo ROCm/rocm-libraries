@@ -59,3 +59,71 @@ def test_an_override_needing_another_hip_runtime_is_refused_before_loading(tmp_p
     )
     assert out.returncode == 0, out.stderr[-4000:]
     assert out.stdout.strip().endswith("refused")
+
+
+def _child(code: str, **env) -> str:
+    out = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert out.returncode == 0, out.stderr[-4000:]
+    return out.stdout.strip()
+
+
+def test_a_dll_is_known_by_its_export_name():
+    assert L.pe_export_name(hipblaslt.library.path).lower() == "libhipblaslt.dll"
+
+
+def test_the_runtime_core_is_bound_to_is_reported():
+    runtime = hipblaslt.library.hip_runtime
+    assert runtime and os.path.basename(runtime).lower().startswith(
+        "amdhip64"
+    ), hipblaslt.library
+
+
+def test_a_renamed_hipblaslt_already_loaded_is_refused_before_a_second_loads(tmp_path):
+    lib_dir = os.path.dirname(hipblaslt.library.path)
+    runtime_dir = os.path.dirname(hipblaslt.library.hip_runtime)
+    mangled = tmp_path / "libhipblaslt-1a2b3c4d.dll"
+    mangled.write_bytes(open(hipblaslt.library.path, "rb").read())
+    out = _child(
+        f"""
+        import ctypes, os, sys, warnings
+        warnings.simplefilter("ignore")
+        os.add_dll_directory({runtime_dir!r}); os.add_dll_directory({lib_dir!r})
+        ctypes.WinDLL({str(mangled)!r})
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "another file name" in str(e), e
+        loaded = [p.lower() for p in sys.modules["hipblaslt._loader"].loaded_libraries()]
+        assert not [p for p in loaded if p.endswith("\\\\libhipblaslt.dll")], loaded
+        print("refused")
+        """
+    )
+    assert out.endswith("refused")
+
+
+def test_a_renamed_override_is_refused_before_loading(tmp_path):
+    mangled = tmp_path / "libhipblaslt-1a2b3c4d.dll"
+    mangled.write_bytes(open(hipblaslt.library.path, "rb").read())
+    out = _child(
+        """
+        import sys, warnings
+        warnings.simplefilter("ignore")
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "another file name" in str(e), e
+        loaded = [p.lower() for p in sys.modules["hipblaslt._loader"].loaded_libraries()]
+        assert not [p for p in loaded if "libhipblaslt" in p], loaded
+        print("refused")
+        """,
+        HIPBLASLT_PY_LIBRARY=str(mangled),
+    )
+    assert out.endswith("refused")

@@ -50,6 +50,17 @@ endif()
 file(TO_CMAKE_PATH "${HIPBLASLT_PY_HIPBLASLT_ROOT}" HIPBLASLT_PY_HIPBLASLT_ROOT)
 find_package(hipblaslt CONFIG REQUIRED PATHS "${HIPBLASLT_PY_HIPBLASLT_ROOT}" NO_DEFAULT_PATH)
 
+# A -Dhipblaslt_ROOT that isn't the install the version came from is a contradiction.
+if(DEFINED hipblaslt_ROOT)
+    get_filename_component(_requested "${hipblaslt_ROOT}" REALPATH)
+    get_filename_component(_resolved "${HIPBLASLT_PY_HIPBLASLT_ROOT}" REALPATH)
+    if(NOT _requested STREQUAL _resolved)
+        message(FATAL_ERROR
+            "-Dhipblaslt_ROOT=${hipblaslt_ROOT}, but the package version comes from "
+            "${HIPBLASLT_PY_HIPBLASLT_ROOT}. Set the hipblaslt_ROOT environment variable instead, "
+            "so both use one install.")
+    endif()
+endif()
 # A hint such as -Dhipblaslt_DIR still wins over PATHS, so check that the package found is the
 # install the version came from: the same hipblaslt-version.h, as a real file.
 get_filename_component(_version_header
@@ -118,7 +129,7 @@ nanobind_add_module(_core NB_SUPPRESS_WARNINGS
 # hipBLASLt's headers first: hip::host's include directory may hold an older hipBLASLt.
 target_include_directories(_core BEFORE PRIVATE "${HIPBLASLT_PY_BUILD_INCLUDE_DIR}")
 target_include_directories(_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/csrc")
-target_link_libraries(_core PRIVATE hip::host roc::hipblaslt)
+target_link_libraries(_core PRIVATE hip::host roc::hipblaslt ${CMAKE_DL_LIBS})
 if(WIN32)
     target_compile_definitions(_core PRIVATE NOMINMAX)
 else()

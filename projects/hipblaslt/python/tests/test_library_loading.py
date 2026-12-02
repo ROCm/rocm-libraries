@@ -30,16 +30,21 @@ pytestmark = pytest.mark.skipif(
 _CHILD = textwrap.dedent(
     """
     import json, os, warnings
-    warnings.simplefilter("ignore")
-    import hipblaslt
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        import hipblaslt
     from hipblaslt import _loader
     maps = _loader.loaded_libraries()
+    # Classified by SONAME, as the loader does, so a renamed second copy still counts.
+    soname = _loader._soname_of
     print(json.dumps({
         "path": hipblaslt.library.path,
         "source": hipblaslt.library.source,
-        "hipblaslt": [os.path.realpath(p) for p in _loader.loaded_hipblaslt(maps, "linux")],
-        "amdhip": sorted({os.path.realpath(p) for p in maps
-                          if os.path.basename(p).startswith("libamdhip64.so")}),
+        "hip_runtime": hipblaslt.library.hip_runtime,
+        "hipblaslt": [os.path.realpath(p) for p in _loader.loaded_hipblaslt(maps, "linux", soname)],
+        "amdhip": sorted({os.path.realpath(p) for p in _loader.loaded_hip_runtimes(maps, "linux", soname)}),
+        "warnings": [str(w.message) for w in caught
+                     if issubclass(w.category, _loader.HipblasLtLoadWarning)],
     }))
     """
 )
@@ -174,7 +179,7 @@ def test_an_override_needing_another_hip_runtime_than_core_is_refused(tmp_path):
             import hipblaslt
             raise SystemExit("imported")
         except ImportError as e:
-            assert "{other}" in str(e), e
+            assert "{other}" in str(e) and "built against" in str(e), e
         assert not any("libamdhip64" in l for l in open("/proc/self/maps"))
         del os.environ["HIPBLASLT_PY_LIBRARY"]
         import hipblaslt
@@ -199,7 +204,7 @@ def test_a_preloaded_hipblaslt_on_another_runtime_maps_nothing_more(tmp_path):
             import hipblaslt
             raise SystemExit("imported")
         except ImportError as e:
-            assert "{other}" in str(e), e
+            assert "{other}" in str(e) and "importing hipblaslt needs" in str(e), e
         new = {{p for p in maps() - before if "libamdhip64" in p or "libhipblaslt" in p}}
         assert not new, new
         print("refused")
@@ -210,36 +215,71 @@ def test_a_preloaded_hipblaslt_on_another_runtime_maps_nothing_more(tmp_path):
 
 
 @contextlib.contextmanager
-def _renamed_install(new_name: str):
-    """A copy of hipBLASLt's library directory, as hard links on the same filesystem, with
-    libhipblaslt's file renamed: companions, kernels and RPATH all resolve as they do for the
-    real one. Skips the test where that can't be made (a read-only /opt/rocm, say)."""
-    real = os.path.realpath(hipblaslt.library.path)
-    lib_dir = os.path.dirname(real)
+def _mirror(copies=(), edits=None, rename=None):
+    """A copy of hipBLASLt's library directory next to it, on the same filesystem, so
+    companions, kernels and $ORIGIN RPATHs resolve as they do for the real one. Files are hard
+    links, except `copies` (real copies: the same bytes, another file), `edits` ({name:
+    function(bytes) -> bytes}, applied to copies) and `rename` ({name: new name}). Yields the
+    directory. Skips the test where that can't be made (a read-only /opt/rocm, say)."""
+    edits, rename = dict(edits or {}), dict(rename or {})
+    lib_dir = os.path.dirname(os.path.realpath(hipblaslt.library.path))
     try:
-        copy = tempfile.mkdtemp(prefix="hipblaslt-test-", dir=os.path.dirname(lib_dir))
+        mirror = tempfile.mkdtemp(
+            prefix="hipblaslt-test-", dir=os.path.dirname(lib_dir)
+        )
     except OSError as e:
         pytest.skip(f"can't make a directory next to {lib_dir}: {e}")
     try:
         for name in os.listdir(lib_dir):
             src = os.path.join(lib_dir, name)
-            dst = os.path.join(copy, new_name if src == real else name)
+            dst = os.path.join(mirror, rename.get(name, name))
             if os.path.isdir(src):
                 os.symlink(src, dst)
+            elif name in copies or name in edits:
+                data = open(os.path.realpath(src), "rb").read()
+                open(dst, "wb").write(edits.get(name, lambda b: b)(data))
             else:
                 try:
                     os.link(os.path.realpath(src), dst)
                 except OSError as e:
                     pytest.skip(f"can't hard-link {src} next to it: {e}")
-        yield os.path.join(copy, new_name)
+        yield mirror
     finally:
-        shutil.rmtree(copy, ignore_errors=True)
+        shutil.rmtree(mirror, ignore_errors=True)
+
+
+def _runpath(data: bytes) -> bytes:
+    """`data`, an ELF, with DT_RPATH retagged DT_RUNPATH: the search order /opt/rocm's
+    libraries and invoke build's use, where LD_LIBRARY_PATH comes first."""
+    import struct
+
+    b = bytearray(data)
+    (phoff,) = struct.unpack_from("<Q", b, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", b, 0x36)
+    for i in range(phnum):
+        p_type, _, off, _, _, size = struct.unpack_from(
+            "<IIQQQQ", b, phoff + i * phentsize
+        )
+        if p_type == 2:
+            for o in range(off, off + size, 16):
+                (tag,) = struct.unpack_from("<q", b, o)
+                if tag == 15:
+                    struct.pack_into("<q", b, o, 29)
+                    return bytes(b)
+                if tag == 0:
+                    break
+    pytest.skip("this libhipblaslt has no DT_RPATH to retag")
+
+
+def _lib_name() -> str:
+    return os.path.basename(os.path.realpath(hipblaslt.library.path))
 
 
 def test_a_preloaded_hipblaslt_is_known_by_its_soname_not_its_file_name():
     # other-blas.so is libhipblaslt.so.N inside, and _core binds to it, so it's the hipBLASLt
     # the bindings use and report, the only one in the process.
-    with _renamed_install("other-blas.so") as fake:
+    with _mirror(rename={_lib_name(): "other-blas.so"}) as mirror:
+        fake = os.path.join(mirror, "other-blas.so")
         out = _run_child(
             f"""
             import ctypes, warnings
@@ -389,3 +429,181 @@ def test_this_process_matches_the_lookup():
         )
     ]
     assert found == [os.path.realpath(hipblaslt.library.path)]
+
+
+# --- one test for each protection: removing it fails here ----------------------------------------
+
+
+def _child_json(code: str, **env) -> dict:
+    return json.loads(_run_child(code, **env).splitlines()[-1])
+
+
+def test_a_companion_from_another_build_is_refused_before_hipblaslt_loads(tmp_path):
+    # A copy, not a hard link: the same bytes, but another build as far as the files go.
+    other = tmp_path / "liborigami.so.1"
+    other.write_bytes(
+        open(
+            os.path.join(
+                os.path.dirname(os.path.realpath(hipblaslt.library.path)),
+                "liborigami.so.1",
+            ),
+            "rb",
+        ).read()
+    )
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        ctypes.CDLL("{other}", mode=ctypes.RTLD_GLOBAL)
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "different builds" in str(e) and "{other}" in str(e), e
+        assert not any("libhipblaslt" in l for l in open("/proc/self/maps"))
+        print("refused")
+        """,
+        LD_LIBRARY_PATH=_loaded_dirs(),
+    )
+    assert out.endswith("refused")
+
+
+def test_a_hard_linked_companion_elsewhere_is_the_same_build():
+    with _mirror() as mirror:
+        r = _child_json(
+            f"import ctypes; ctypes.CDLL({os.path.join(mirror, 'liborigami.so.1')!r}, mode=ctypes.RTLD_GLOBAL)\n"
+            + _CHILD
+        )
+    _assert_one_of_each(r)
+
+
+def test_an_already_loaded_copy_that_isnt_the_build_warns():
+    with _mirror(copies=[_lib_name()]) as mirror:
+        fake = os.path.join(mirror, _lib_name())
+        r = _child_json(
+            f"import ctypes; ctypes.CDLL({fake!r}, mode=ctypes.RTLD_GLOBAL)\n" + _CHILD
+        )
+    assert r["path"] == fake and r["source"] == "already loaded", r
+    assert any("already loaded" in w and fake in w for w in r["warnings"]), r[
+        "warnings"
+    ]
+
+
+def test_the_override_warning_names_the_runtime_that_loaded():
+    with _mirror() as mirror:
+        fake = os.path.join(mirror, _lib_name())
+        r = _child_json(_CHILD, HIPBLASLT_PY_LIBRARY=fake)
+    _assert_one_of_each(r)
+    assert any(
+        "HIPBLASLT_PY_LIBRARY" in w and os.path.basename(r["hip_runtime"]) in w
+        for w in r["warnings"]
+    ), r["warnings"]
+
+
+def test_a_build_time_library_runs_on_its_recorded_runtime():
+    from hipblaslt import _build_info
+
+    r = _import_in_child_without_rocm_sdk()
+    assert r["source"] == "build", r
+    # The path as loaded tells the preload apart from the library's own RPATH lookup, when the
+    # recorded runtime lives elsewhere (the rocm-sdk wheels' devel copy, say).
+    assert r["hip_runtime"] == _build_info.HIP_RUNTIME, r
+
+
+def test_ld_library_path_cant_supply_companions_to_a_runpath_library(tmp_path):
+    # /opt/rocm's libraries use DT_RUNPATH, so LD_LIBRARY_PATH is searched first: another
+    # build's companion there must not be used.
+    lib_dir = os.path.dirname(os.path.realpath(hipblaslt.library.path))
+    other = tmp_path / "libtensilelite-host.so.1"
+    other.write_bytes(
+        open(os.path.join(lib_dir, "libtensilelite-host.so.1"), "rb").read()
+    )
+    with _mirror(edits={_lib_name(): _runpath}) as mirror:
+        fake = os.path.join(mirror, _lib_name())
+        r = _child_json(
+            _CHILD,
+            HIPBLASLT_PY_LIBRARY=fake,
+            LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
+        )
+    assert r["path"] == fake, r
+    _assert_one_of_each(r)
+
+
+def test_a_relative_override_loads_the_file_it_names():
+    with _mirror() as mirror:
+        out = subprocess.run(
+            [sys.executable, "-c", _CHILD],
+            env={
+                **{k: v for k, v in os.environ.items() if k not in _DROP},
+                "HIPBLASLT_PY_LIBRARY": os.path.join(
+                    os.path.basename(mirror), _lib_name()
+                ),
+            },
+            cwd=os.path.dirname(mirror),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert out.returncode == 0, out.stderr[-4000:]
+        r = json.loads(out.stdout.strip().splitlines()[-1])
+        assert r["path"] == os.path.join(mirror, _lib_name()), r
+
+
+def test_an_override_that_cant_take_effect_is_refused_before_loading():
+    # Something else already has another hipBLASLt: the override is refused outright, before it's
+    # mapped, rather than caught by the linker check afterward.
+    with _mirror(copies=[_lib_name()]) as mirror:
+        loaded = os.path.join(mirror, _lib_name())
+        out = _run_child(
+            f"""
+            import ctypes, warnings
+            warnings.simplefilter("ignore")
+            ctypes.CDLL({loaded!r}, mode=ctypes.RTLD_GLOBAL)
+            try:
+                import hipblaslt
+                raise SystemExit("imported")
+            except ImportError as e:
+                assert "can't take effect" in str(e), e
+            mapped = {{l.split()[-1] for l in open("/proc/self/maps") if "libhipblaslt" in l}}
+            assert mapped == {{{loaded!r}}}, mapped
+            print("refused")
+            """,
+            HIPBLASLT_PY_LIBRARY=os.path.realpath(hipblaslt.library.path),
+        )
+    assert out.endswith("refused")
+
+
+def test_a_wheel_copy_that_isnt_the_build_warns():
+    # The rocm-sdk wheels supply a copy that isn't the build-time library (another file).
+    with _mirror(copies=[_lib_name()]) as mirror:
+        fake = os.path.join(mirror, _lib_name())
+        sdk = textwrap.dedent(
+            f"""
+            import sys, types
+            sdk = types.ModuleType("rocm_sdk")
+            sdk.find_libraries = lambda name: [{fake!r}] if name == "hipblaslt" else []
+            sys.modules["rocm_sdk"] = sdk
+            """
+        )
+        r = _child_json(sdk + _CHILD)
+    assert r["path"] == fake and r["source"] == "rocm-sdk", r
+    assert any("rocm-sdk wheels" in w and fake in w for w in r["warnings"]), r[
+        "warnings"
+    ]
+
+
+def test_a_build_time_library_on_another_runtime_warns(tmp_path):
+    from hipblaslt import _build_info, _loader
+
+    runtime = _loader.loaded_hip_runtimes(_loader.loaded_libraries(), sys.platform)[0]
+    copy = tmp_path / _loader.elf_dynamic(runtime).soname
+    copy.write_bytes(open(runtime, "rb").read())
+    code = (
+        "import sys, ctypes; sys.modules['rocm_sdk'] = None\n"
+        f"ctypes.CDLL({str(copy)!r}, mode=ctypes.RTLD_GLOBAL)\n" + _CHILD
+    )
+    r = _child_json(code, LD_LIBRARY_PATH=_loaded_dirs())
+    assert r["source"] == "build" and r["hip_runtime"] == str(copy), r
+    assert any(
+        str(copy) in w and _build_info.HIP_RUNTIME in w for w in r["warnings"]
+    ), r["warnings"]
