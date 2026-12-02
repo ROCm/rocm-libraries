@@ -56,7 +56,7 @@ engine:
       - 18bb432e-d871-4290-9ae8-f5111aaf2ffe
     predict_engine:
       gfx942:
-      - b4eb4964-56f1-4d04-9fa4-1a618888003e
+      - 03a98599-4874-4542-9d72-81634df96741
   trained_catalog_sha256:
     gfx942: 380a508ad8566e3be17143aae7cec238e5f796bce2538a11c409a1075b5539e4
 kmd_fields:
