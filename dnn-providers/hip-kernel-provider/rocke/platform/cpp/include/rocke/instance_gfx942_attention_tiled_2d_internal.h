@@ -104,12 +104,13 @@ extern "C" {
 /* QK / PV N-tiles (T/16 or HD/16); <=16. */
 #define ROCKE_GFX942_ATTN2D_MAX_N_TILES 16
 
-/* Resolved ALiBi mode (Python _alibi_mode; ALIBI_MODES). NONE = the
- * per-score add of the paths that took ALiBi before the arms. */
+/* Resolved ALiBi mode (Python resolved_alibi_mode; ALIBI_MODES). NONE = ALiBi
+ * off. */
 #define ROCKE_GFX942_ATTN2D_ALIBI_NONE 0
 #define ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK 1
 #define ROCKE_GFX942_ATTN2D_ALIBI_POST_QK 2
 #define ROCKE_GFX942_ATTN2D_ALIBI_PRE_QK_INVARIANT 3
+#define ROCKE_GFX942_ATTN2D_ALIBI_POST_SCORE 4
 
 /* ============================================================ *
  *  rocke_gfx942_attn2d_build_ctx_t
@@ -374,13 +375,14 @@ typedef struct rocke_gfx942_attn2d_build_ctx
      * TRANSPOSED_INVARIANT_HOIST (NULL otherwise). st_alibi_slope_hoist is the
      * per-lane slope of the per-score add (LEGACY_ALIBI only). */
     rocke_value_t* st_qp_hoist;
+    rocke_value_t* st_qh_hoist;
     rocke_value_t* st_row_ok_hoist;
     rocke_value_t* st_causal_lim_hoist;
     rocke_value_t* st_alibi_slope_hoist;
 
-    /* ---- ALiBi modes (Python _alibi_mode and the alibi_* state) ---- *
-     * ALIBI_MODE is the resolved mode (ROCKE_GFX942_ATTN2D_ALIBI_*); NONE
-     * keeps the per-score add (LEGACY_ALIBI when ALiBi is on). The values are
+    /* ---- ALiBi modes (Python resolved_alibi_mode and the alibi_* state) ---- *
+     * ALIBI_MODE is the resolved mode (ROCKE_GFX942_ATTN2D_ALIBI_*); POST_SCORE
+     * is the per-score add (LEGACY_ALIBI). The values are
      * loop-invariant, set by the LICM hoist. alibi_term_slope is the slope in
      * the units the term enters with (raw score units for the pre_qk modes,
      * log2 units for post_qk); alibi_log2_slope builds pre_qk_invariant's
@@ -464,10 +466,6 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
 
 /* ----- per-lane row map + bit helpers (lines 2031-2052) ----- */
 rocke_value_t* rocke_gfx942_attn2d_in_warp_row(rocke_gfx942_attn2d_build_ctx_t* ctx, int r);
-/* An f32 vector of the ``n`` values ``vals`` (Python _f32_vec): the ALiBi pre_qk
- * modes' QK accumulator inits. */
-rocke_value_t*
-    rocke_gfx942_attn2d_f32_vec(rocke_ir_builder_t* b, rocke_value_t* const* vals, int n);
 rocke_value_t* rocke_gfx942_attn2d_state_row(rocke_gfx942_attn2d_build_ctx_t* ctx, int r);
 rocke_value_t*
     rocke_gfx942_attn2d_bit2(rocke_gfx942_attn2d_build_ctx_t* ctx, rocke_value_t* v, int bit);

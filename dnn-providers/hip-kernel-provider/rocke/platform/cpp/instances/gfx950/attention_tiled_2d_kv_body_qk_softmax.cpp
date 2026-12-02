@@ -290,7 +290,10 @@ void rocke_gfx950_attn2d_emit_licm_hoist(rocke_gfx950_attn2d_build_ctx_t* ctx)
         ctx->hoist_state_row[reg] = causal_lim;
     }
 
-    if(ctx->USE_ALIBI)
+    /* The transposed modes load one slope per lane (alibi_log2_slope). */
+    if(ctx->USE_ALIBI
+       && !(ctx->ALIBI_MODE != ROCKE_GFX950_ATTN2D_ALIBI_NONE
+            && ctx->ALIBI_MODE != ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE && ctx->TRANSPOSED_QK_32X32))
     {
         rocke_value_t* slopes = ctx->alibi_slopes_ptr;
         for(reg = 0; reg < ctx->REGS_PER_LANE; ++reg)
@@ -332,7 +335,7 @@ void rocke_gfx950_attn2d_emit_licm_hoist(rocke_gfx950_attn2d_build_ctx_t* ctx)
             ctx->st_row_ok_hoist = st_ok_inner;
         }
         ctx->st_causal_lim_hoist = rocke_b_add(b, ctx->context_len, st_qp);
-        if(ctx->USE_ALIBI && ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE)
+        if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE)
         {
             ctx->st_alibi_slope_hoist
                 = rocke_attn_alibi_slope(b, st_qh, ctx->num_qh_p, ctx->alibi_slopes_ptr);
@@ -349,7 +352,8 @@ void rocke_gfx950_attn2d_emit_licm_hoist(rocke_gfx950_attn2d_build_ctx_t* ctx)
 static void rocke_gfx950_attn2d_emit_alibi_arm_state(rocke_gfx950_attn2d_build_ctx_t* ctx)
 {
     rocke_ir_builder_t* b = ctx->b;
-    if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE)
+    if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE
+       || ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE)
         return;
     rocke_value_t* qk_scale = fh_qk_scale(ctx);
     if(ctx->ALIBI_INVARIANT)
@@ -364,16 +368,26 @@ static void rocke_gfx950_attn2d_emit_alibi_arm_state(rocke_gfx950_attn2d_build_c
     }
     if(ctx->TRANSPOSED_QK_32X32)
     {
-        rocke_value_t* row = rocke_b_add(b, ctx->wave_row_base, fh_c32_col(ctx, 0));
-        rocke_value_t* nqk_a = rocke_b_const_i32(b, ctx->NQK);
-        rocke_value_t* qh_mul = rocke_b_mul(b, ctx->kv_head_idx, nqk_a);
-        rocke_value_t* nqk_b = rocke_b_const_i32(b, ctx->NQK);
-        rocke_value_t* qh_mod = rocke_b_mod(b, row, nqk_b);
-        rocke_value_t* qh = rocke_b_add(b, qh_mul, qh_mod);
-        rocke_value_t* nqk_c = rocke_b_const_i32(b, ctx->NQK);
-        rocke_value_t* q_off = rocke_b_div(b, row, nqk_c);
-        rocke_value_t* q_pos = rocke_b_add(b, ctx->qb_start_pos, q_off);
-        ctx->alibi_anchor = rocke_b_add(b, ctx->context_len, q_pos);
+        rocke_value_t* qh;
+        if(ctx->st_qh_hoist != NULL)
+        {
+            /* The invariant hoist already holds the lane's query head and diagonal. */
+            qh = ctx->st_qh_hoist;
+            ctx->alibi_anchor = ctx->st_causal_lim_hoist;
+        }
+        else
+        {
+            rocke_value_t* row = rocke_b_add(b, ctx->wave_row_base, fh_c32_col(ctx, 0));
+            rocke_value_t* nqk_a = rocke_b_const_i32(b, ctx->NQK);
+            rocke_value_t* qh_mul = rocke_b_mul(b, ctx->kv_head_idx, nqk_a);
+            rocke_value_t* nqk_b = rocke_b_const_i32(b, ctx->NQK);
+            rocke_value_t* qh_mod = rocke_b_mod(b, row, nqk_b);
+            qh = rocke_b_add(b, qh_mul, qh_mod);
+            rocke_value_t* nqk_c = rocke_b_const_i32(b, ctx->NQK);
+            rocke_value_t* q_off = rocke_b_div(b, row, nqk_c);
+            rocke_value_t* q_pos = rocke_b_add(b, ctx->qb_start_pos, q_off);
+            ctx->alibi_anchor = rocke_b_add(b, ctx->context_len, q_pos);
+        }
         ctx->alibi_log2_slope
             = rocke_attn_alibi_slope_log2(b, qh, ctx->num_qh_p, ctx->alibi_slopes_ptr);
         rocke_value_t* four = rocke_b_const_i32(b, 4);
@@ -386,10 +400,7 @@ static void rocke_gfx950_attn2d_emit_alibi_arm_state(rocke_gfx950_attn2d_build_c
             rocke_value_t* lane_key = rocke_b_sub(b, ctx->alibi_key_off, dist);
             rocke_attn_alibi_invariant_lane_terms(
                 b, ctx->alibi_raw_slope, lane_key, ctx->alibi_lane_terms);
-            rocke_value_t* v = rocke_b_zero_vec_f32(b, 16);
-            for(int i = 0; i < 16; ++i)
-                v = rocke_b_vec_insert(b, v, ctx->alibi_lane_terms[i], i);
-            ctx->alibi_seed_vec = v;
+            ctx->alibi_seed_vec = rocke_b_vec_pack(b, ctx->alibi_lane_terms, 16, rocke_f32());
         }
         return;
     }
@@ -428,14 +439,6 @@ static void fh_alibi_tile_terms(rocke_gfx950_attn2d_build_ctx_t* ctx,
 {
     rocke_attn_alibi_tile_bias(
         ctx->b, unit, group_tile_off, ctx->alibi_key_off, ctx->alibi_anchor, ctx->QK_N_TILES, out);
-}
-
-static rocke_value_t* fh_alibi_vec(rocke_ir_builder_t* b, rocke_value_t* const* vals, int n)
-{
-    rocke_value_t* v = rocke_b_zero_vec_f32(b, n);
-    for(int i = 0; i < n; ++i)
-        v = rocke_b_vec_insert(b, v, vals[i], i);
-    return v;
 }
 
 /* ===================================================================== *
@@ -738,7 +741,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
             st_row_ok_iter = st_ok_inner;
         }
         st_causal_lim_iter = rocke_b_add(b, ctx->context_len, st_qp_iter);
-        if(ctx->USE_ALIBI && ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE)
+        if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE)
         {
             st_alibi_slope_iter
                 = rocke_attn_alibi_slope(b, st_qh_iter, ctx->num_qh_p, ctx->alibi_slopes_ptr);
@@ -855,7 +858,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
             rocke_value_t* terms[ROCKE_GFX950_ATTN2D_MAX_N_TILES * 16];
             fh_alibi_tile_terms(ctx, ctx->alibi_raw_slope, tile_off, terms);
             for(int n = 0; n < QK_N_TILES; ++n)
-                alibi_seed[n] = fh_alibi_vec(b, &terms[n * 16], 16);
+                alibi_seed[n] = rocke_b_vec_pack(b, &terms[n * 16], 16, rocke_f32());
             have_alibi_seed = true;
         }
         else if(ctx->ALIBI_INVARIANT)
@@ -906,7 +909,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                 rocke_value_t* terms[ROCKE_GFX950_ATTN2D_MAX_N_TILES * 16];
                 fh_alibi_tile_terms(ctx, ctx->alibi_raw_slope, tile_off_g1, terms);
                 for(int n = 0; n < QK_N_TILES; ++n)
-                    alibi_seed[n] = fh_alibi_vec(b, &terms[n * 16], 16);
+                    alibi_seed[n] = rocke_b_vec_pack(b, &terms[n * 16], 16, rocke_f32());
             }
             for(int n = 0; n < QK_N_TILES; ++n)
             {
@@ -971,7 +974,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
 
         /* Per-lane ALiBi slope: hoisted, per-iter (mask-once), or loaded here. */
         rocke_value_t* slope_for_lane = NULL;
-        if(ctx->USE_ALIBI && ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE)
+        if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE)
         {
             if(ctx->TRANSPOSED_INVARIANT_HOIST)
                 slope_for_lane = ctx->st_alibi_slope_hoist;
@@ -1119,7 +1122,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                     }
                     rocke_value_t* score
                         = m_ok == NULL ? s_scaled : rocke_b_select(b, m_ok, s_scaled, neg_inf);
-                    if(ctx->USE_ALIBI && ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE)
+                    if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE)
                     {
                         rocke_value_t* pos_off = rocke_b_sub(b, col_abs, causal_lim);
                         rocke_value_t* pos_f = rocke_b_sitofp_f32(b, pos_off);
@@ -1426,7 +1429,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                         rocke_value_t* step = rocke_b_const_f32(b, 16.0 * n);
                         vals[i] = rocke_b_fma(b, ctx->alibi_raw_slope_r[r], step, alibi_base16[r]);
                     }
-                    acc_per_atom[atom] = fh_alibi_vec(b, vals, 4);
+                    acc_per_atom[atom] = rocke_b_vec_pack(b, vals, 4, rocke_f32());
                 }
             }
             else if(ctx->ALIBI_INVARIANT)
@@ -1436,7 +1439,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                     rocke_value_t* vals[4];
                     for(int i = 0; i < 4; ++i)
                         vals[i] = ctx->alibi_lane_terms16[atom * 4 + i][n];
-                    acc_per_atom[atom] = fh_alibi_vec(b, vals, 4);
+                    acc_per_atom[atom] = rocke_b_vec_pack(b, vals, 4, rocke_f32());
                 }
             }
             else
@@ -1527,7 +1530,7 @@ void rocke_gfx950_attn2d_emit_kv_body(rocke_gfx950_attn2d_build_ctx_t* ctx)
                     s_scaled = rocke_b_fmul(b, fh_apply_softcap(ctx, s_scaled), rcp_ln2);
                 }
                 rocke_value_t* score = rocke_b_select(b, m_ok, s_scaled, neg_inf);
-                if(ctx->USE_ALIBI && ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_NONE)
+                if(ctx->ALIBI_MODE == ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE)
                 {
                     rocke_value_t* pos_off = rocke_b_sub(b, col_abs, causal_lim);
                     rocke_value_t* pos_f = rocke_b_sitofp_f32(b, pos_off);

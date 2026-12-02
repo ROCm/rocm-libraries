@@ -50,6 +50,7 @@ __all__ = [
     "ALIBI_MODES",
     "AlibiDensePrologue",
     "alibi_tile_key_offset",
+    "alibi_dense_anchor",
     "alibi_dense_prologue",
     "alibi_invariant_lane_terms",
     "alibi_invariant_tile_offsets",
@@ -63,17 +64,24 @@ __all__ = [
     "check_alibi_slopes",
 ]
 
-# How the ALiBi term enters the scores, and the kernel-name tokens.
+# How the ALiBi term enters the scores, and the kernel-name tokens. A spec's
+# ``alibi_mode`` is one of these or "auto", the measured pick of its body
+# (the spec's ``resolved_alibi_mode``). The kernel name and the launcher cache
+# key take the resolved mode, so "auto" and the mode it picks share one kernel.
 # ``pre_qk``: the QK MFMA accumulator starts at the term in raw units (free in the
 # MFMA), rebuilt per KV tile. ``post_qk``: the term joins the post-MFMA scale op.
 # ``pre_qk_invariant``: a loop-invariant accumulator seed holds the term relative
 # to the wave's first anchor; the rest is one wave-uniform offset per tile and
 # 32-key sub-block, folded into the row max and the exp2 offset, so the loop
-# does no per-lane ALiBi work.
+# does no per-lane ALiBi work. ``post_score``: a separate add per score after
+# the scale and softcap, as other attention libraries do; the only mode that
+# composes with softcap and score biases, and the tiled 2D paths without a
+# faster mode take it. The dense bodies have no such add.
 ALIBI_MODES = {
     "pre_qk": "pre",
     "post_qk": "post",
     "pre_qk_invariant": "prei",
+    "post_score": "posts",
 }
 
 
@@ -85,34 +93,45 @@ def check_alibi_mode(
     has_score_bias: bool,
     score_bias_kinds: str,
     non_transposed_32x32: bool,
+    transposed_mask_limit: bool,
 ) -> None:
-    """Spec check of a tiled 2D ``alibi_mode`` (None = the path's default).
-    ``score_bias_kinds`` names the path's score biases in the message
-    ("QQ", "QQ or additive"). Mirrored by ``rocke_attn_alibi_check_mode``."""
-    if mode is None:
+    """Spec check of a tiled 2D ``alibi_mode``. ``score_bias_kinds`` names the
+    path's score biases in the message ("QQ", "QQ or additive"). Mirrored by
+    ``rocke_attn_alibi_check_mode``."""
+    if mode == "auto":
         return
     if mode not in ALIBI_MODES:
         raise ValueError(
-            f"alibi_mode must be one of {sorted(ALIBI_MODES)} or None (got {mode!r})"
+            f"alibi_mode must be 'auto' or one of {sorted(ALIBI_MODES)} (got {mode!r})"
         )
     if not use_alibi:
         raise ValueError("alibi_mode requires use_alibi")
-    # The arms fold the term into the scale op or the QK accumulator, so
+    if mode == "post_score":
+        # The mask-limit softmax folds the mask into per-register thresholds and
+        # has no per-score key position to measure the term from.
+        if transposed_mask_limit:
+            raise ValueError(
+                "alibi_mode=post_score is not supported on the transposed "
+                "mask-limit softmax: only the fused modes run on it"
+            )
+        return
+    # The other modes fold the term into the scale op or the QK accumulator, so
     # nothing may sit between the scale and the term.
     if has_softcap:
         raise ValueError(
-            f"alibi_mode={mode} is not supported on softcap: "
+            f"alibi_mode={mode} is not supported on softcap (use post_score): "
             "softcap applies between the scale and the ALiBi term"
         )
     if has_score_bias:
         raise ValueError(
             f"alibi_mode={mode} is not supported with {score_bias_kinds} "
-            "bias: ALiBi plus a score bias is out of scope"
+            "bias (use post_score): only the per-score add combines ALiBi with "
+            "a score bias"
         )
     if non_transposed_32x32:
         raise ValueError(
-            f"alibi_mode={mode} is not supported on the "
-            "non-transposed 32x32 path: no fast variant runs on it"
+            f"alibi_mode={mode} is not supported on the non-transposed 32x32 "
+            "path (use post_score): no fast variant runs on it"
         )
 
 
@@ -290,6 +309,21 @@ class AlibiDensePrologue(NamedTuple):
     seed: Value | None  # pre_qk_invariant only: the QK accumulator init
 
 
+def alibi_dense_anchor(
+    b: IRBuilder, query: Value, *, causal: bool, anchor_off, seqlen_kv
+) -> Value:
+    """A dense query's anchor (see the module docstring): the causal diagonal,
+    shifted by ``anchor_off`` off the top-left one, else the last key.
+    ``anchor_off`` and ``seqlen_kv`` may be baked ints or i32 values."""
+    if not causal:
+        kv = b.const_i32(seqlen_kv) if isinstance(seqlen_kv, int) else seqlen_kv
+        return b.sub(kv, b.const_i32(1))
+    if anchor_off is None or (isinstance(anchor_off, int) and not anchor_off):
+        return query
+    off = b.const_i32(anchor_off) if isinstance(anchor_off, int) else anchor_off
+    return b.add(query, off)
+
+
 def alibi_dense_prologue(
     b: IRBuilder,
     head: Value,
@@ -309,22 +343,13 @@ def alibi_dense_prologue(
     ``lane % 32``, ``q_tok0`` the wave's first query, ``lane_h = lane // 32``).
 
     ``lane_col`` emits the lane's query column; the invariant seed calls it a
-    second time. Causal anchors are the query plus ``anchor_off``: None adds
-    nothing, an i32 value or an int (added even when 0) is added; the wave's
-    first anchor skips a zero int. Otherwise the anchor is the last key,
-    ``seqlen_kv - 1`` (a baked int or an i32 value)."""
+    second time. The anchors follow :func:`alibi_dense_anchor`."""
     slope = alibi_slope_log2(b, head, num_heads=num_heads, slopes=slopes)
     # The pre_qk modes seed the QK accumulator, so in raw (unscaled) units.
     slope_raw = b.fdiv(slope, qk_scale)
     query = b.add(q_tok0, lane_col())
-    if not causal:
-        kv = b.const_i32(seqlen_kv) if isinstance(seqlen_kv, int) else seqlen_kv
-        anchor = b.sub(kv, b.const_i32(1))
-    elif anchor_off is None:
-        anchor = query
-    else:
-        off = b.const_i32(anchor_off) if isinstance(anchor_off, int) else anchor_off
-        anchor = b.add(query, off)
+    anchor_kw = dict(causal=causal, anchor_off=anchor_off, seqlen_kv=seqlen_kv)
+    anchor = alibi_dense_anchor(b, query, **anchor_kw)
     lane_key = b.mul(lane_h, b.const_i32(4))
     anchor0 = seed = None
     if invariant:
@@ -333,12 +358,7 @@ def alibi_dense_prologue(
         if not causal:
             anchor0, seed_key = anchor, lane_key
         else:
-            if anchor_off is None or (isinstance(anchor_off, int) and not anchor_off):
-                anchor0 = q_tok0
-            elif isinstance(anchor_off, int):
-                anchor0 = b.add(q_tok0, b.const_i32(anchor_off))
-            else:
-                anchor0 = b.add(q_tok0, anchor_off)
+            anchor0 = alibi_dense_anchor(b, q_tok0, **anchor_kw)
             seed_key = b.sub(lane_key, lane_col())
         seed = b.vec_pack(alibi_invariant_lane_terms(b, slope_raw, seed_key), F32)
     return AlibiDensePrologue(slope, slope_raw, query, anchor, lane_key, anchor0, seed)

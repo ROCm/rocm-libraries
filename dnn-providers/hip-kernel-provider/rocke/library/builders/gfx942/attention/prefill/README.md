@@ -168,6 +168,11 @@ second flag says the caller passes slopes as `tensors["alibi_slopes"]` to `bind_
 and selects the same kernel.
 The ALiBi bodies read the launch-time Q/K/V/O strides under the same rule as the
 plain ones, so strided layouts need no ALiBi-specific handling.
+How the term enters the scores is the spec's `alibi_mode`: `"auto"` (the default)
+takes the measured pick for the body and shape, or name a mode from `ALIBI_MODES` in
+`library/kernels/common/_attention_alibi.py`. The kernel name and launcher cache key
+carry the resolved mode, so `"auto"` and its pick share one kernel.
+
 ### Optional additive bias through the direct runner
 
 An additive bias (hipDNN's `attn_mask`, PyTorch's float `attn_mask`) is added to the

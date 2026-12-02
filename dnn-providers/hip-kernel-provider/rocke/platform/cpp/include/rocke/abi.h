@@ -153,8 +153,9 @@ extern "C" {
  *     unified-attention selectors take an explicit arch argument, and
  *     rocke_unified_attn_set_resolved_arch is gone.
  * 23: rocke_attention_tiled_2d_spec_t gained alibi_mode (const char*, NULL
- *     = the path's default) after use_additive_bias, at its end, which
- *     changes its size. */
+ *     = "auto") after use_additive_bias, at its end, which changes its size;
+ *     rocke_attention_dense_name_parts_t gained alibi (the ALiBi name token)
+ *     at its end. */
 #define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

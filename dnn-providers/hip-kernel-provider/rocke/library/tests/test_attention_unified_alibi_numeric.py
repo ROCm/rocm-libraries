@@ -23,12 +23,6 @@ from kernels.common.attention_unified import (  # noqa: E402
     UnifiedAttentionProblem,
     run_unified_attention_torch,
 )
-from kernels.gfx942.attention_tiled_2d import (  # noqa: E402
-    _alibi_mode as _alibi_mode_gfx942,
-)
-from kernels.gfx950.attention_tiled_2d import (  # noqa: E402
-    _alibi_mode as _alibi_mode_gfx950,
-)
 from rocke.numeric.sdpa_reference import alibi_slopes  # noqa: E402
 
 from _gpu_gate import gpu_arch, requires_gpu  # noqa: E402
@@ -36,7 +30,6 @@ from _unified_paged_reference import paged_inputs, paged_reference  # noqa: E402
 
 
 _ARCH = gpu_arch()
-_alibi_mode = {"gfx942": _alibi_mode_gfx942, "gfx950": _alibi_mode_gfx950}.get(_ARCH)
 pytestmark = [pytest.mark.gpu, requires_gpu("gfx942", "gfx950")]
 
 
@@ -87,7 +80,7 @@ def _run_case(
     lse=False,
     external=False,
     sinks=False,
-    alibi_mode=None,
+    alibi_mode="auto",
     family=None,
     window=0,
     off_kernel=False,
@@ -114,7 +107,7 @@ def _run_case(
     )
     sink_t = torch.randn(hq, device="cuda", dtype=tdt, generator=g) if sinks else None
     tuning_spec = None
-    if family is not None or alibi_mode is not None or off_kernel:
+    if family is not None or alibi_mode != "auto" or off_kernel:
         assert au.select_auto_path(problem, _ARCH) == "2d"
         if off_kernel:
             spec = replace(
@@ -123,17 +116,15 @@ def _run_case(
             )
         else:
             spec = au._tiled_spec_from_problem(problem, _ARCH)
-        if family == _PER_SCORE_ADD:
-            assert _alibi_mode(spec) is None, spec.kernel_name()
-        elif family in ALIBI_MODES:
-            assert _alibi_mode(spec) == family, spec.kernel_name()
+        if family in ALIBI_MODES:
+            assert spec.resolved_alibi_mode == family, spec.kernel_name()
         elif family == _4WARP:
             assert au._gfx942_4warp_fast(problem, _ARCH), spec.kernel_name()
         elif family is not None:
             assert getattr(spec, family), f"{spec.kernel_name()} is not on {family}"
-        if skip_default_mode and alibi_mode == _alibi_mode(spec):
+        if skip_default_mode and alibi_mode == spec.resolved_alibi_mode:
             pytest.skip(f"{alibi_mode} is the family default")
-        if alibi_mode is not None or off_kernel:
+        if alibi_mode != "auto" or off_kernel:
             tuning_spec = AttentionTuningSpec(
                 path="2d",
                 arch=_ARCH,
@@ -141,9 +132,7 @@ def _run_case(
                 compile_backend=au._select_2d_compile_backend(problem, _ARCH),
                 candidate_name="alibi_mode",
                 tuning_id=alibi_mode,
-                kernel_spec=(
-                    spec if alibi_mode is None else replace(spec, alibi_mode=alibi_mode)
-                ),
+                kernel_spec=replace(spec, alibi_mode=alibi_mode),
                 num_kv_blocks=problem.num_kv_blocks,
             )
     out = torch.empty_like(q)
@@ -219,7 +208,11 @@ def test_top_left_with_lse(backend, q_lens, kv_lens):
 
 
 # The paths that kept the per-score add from before the mode arms.
-_PER_SCORE_ADD = "per-score add"
+_PER_SCORE_ADD = "post_score"
+# The modes fused into the scale op or the QK accumulator; the mode tests run
+# them on paths with another default (the mask-limit softmax refuses
+# post_score, which the per-score-add families cover).
+_FUSED_MODES = sorted(set(ALIBI_MODES) - {_PER_SCORE_ADD})
 # The gfx942 4-warp GQA kernels (a dispatch route, not a spec flag).
 _4WARP = "4-warp"
 
@@ -265,7 +258,7 @@ def test_gfx950_family_default_mode(name):
     _run_case(backend="tiled", family=family, **kw)
 
 
-@pytest.mark.parametrize("mode", sorted(ALIBI_MODES))
+@pytest.mark.parametrize("mode", _FUSED_MODES)
 @pytest.mark.parametrize("name", ["d128 multi batch", "d256 cohort", "register-P"])
 def test_gfx950_modes(name, mode):
     _gfx950_only()
@@ -289,9 +282,9 @@ def test_softcap_then_alibi():
 @pytest.mark.parametrize(
     "case,mode",
     [
-        ("combo", None),
+        ("combo", "auto"),
         ("combo", "pre_qk_invariant"),
-        ("per-score add", None),
+        ("per-score add", "auto"),
     ],
 )
 def test_sinks_on_the_top_left_diagonal(case, mode):
@@ -378,7 +371,7 @@ def test_gfx942_family_default_mode(name):
     _run_case(backend="tiled", family=family, **kw)
 
 
-@pytest.mark.parametrize("mode", sorted(ALIBI_MODES))
+@pytest.mark.parametrize("mode", _FUSED_MODES)
 @pytest.mark.parametrize("name", ["x8 single buffer", "x8 d192", "16x16 short"])
 def test_gfx942_modes(name, mode):
     _gfx942_only()
@@ -388,7 +381,7 @@ def test_gfx942_modes(name, mode):
     )
 
 
-@pytest.mark.parametrize("mode", [None, "pre_qk_invariant"])
+@pytest.mark.parametrize("mode", ["auto", "pre_qk_invariant"])
 def test_gfx942_register_p(mode):
     # Dispatch keeps ALiBi off register-P on gfx942 (the 16x16 kernel without
     # it is faster with ALiBi); the kernel applies it all the same.

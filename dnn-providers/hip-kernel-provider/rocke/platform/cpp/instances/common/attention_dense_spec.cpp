@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h" /* rocke_attn_alibi_mode_token */
 #include "rocke/ir.h" /* rocke_py_str_repr */
 
 const rocke_dense_tile_geometry_t ROCKE_DENSE_TILE_GEOMETRIES[ROCKE_DENSE_TILE_GEOMETRY_COUNT] = {
@@ -778,6 +779,13 @@ rocke_status_t rocke_attention_dense_name_parts_base(const rocke_attention_dense
     snprintf(out->persist_decode, sizeof(out->persist_decode), "%s", p != NULL ? p->tag : "");
     snprintf(
         out->nonpersist_decode, sizeof(out->nonpersist_decode), "%s", np != NULL ? np->tag : "");
+    /* Python AttentionDenseSpec._auto_alibi_mode; the C struct has no alibi_mode
+     * (hipDNN takes "auto"). */
+    if(s->use_alibi)
+        snprintf(out->alibi,
+                 sizeof(out->alibi),
+                 "am%s",
+                 rocke_attn_alibi_mode_token("pre_qk_invariant"));
     return ROCKE_OK;
 }
 
@@ -864,7 +872,10 @@ rocke_status_t rocke_attention_dense_kernel_name(const rocke_attention_dense_spe
     if(s->use_sinks)
         add("sinks");
     if(s->use_alibi)
+    {
         add("alibi");
+        add_tag(np->alibi);
+    }
     if(s->varlen)
         add("varlen");
     if(s->paged)

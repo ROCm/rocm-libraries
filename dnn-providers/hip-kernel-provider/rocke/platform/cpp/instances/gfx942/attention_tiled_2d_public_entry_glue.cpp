@@ -544,11 +544,11 @@ static rocke_status_t
         snprintf(ks_buf, sizeof(ks_buf), "ks%d", s->k_slice_hd);
     else
         ks_buf[0] = '\0';
-    /* alibi_mode adds "am<token>" only when set, so default names stay. An
-     * unknown mode names no token here: the build refuses it with the Python
-     * __post_init__ message. */
+    /* An ALiBi kernel names its resolved mode. An unknown mode names no token
+     * here: the build refuses it with the Python __post_init__ message. */
     {
-        const char* alibi_token = rocke_attn_alibi_mode_token(s->alibi_mode);
+        const char* alibi_token
+            = rocke_attn_alibi_mode_token(rocke_attention_tiled_2d_spec_resolved_alibi_mode(s));
         if(alibi_token != NULL)
             snprintf(alibi_buf, sizeof(alibi_buf), "am%s", alibi_token);
         else

@@ -447,7 +447,7 @@ static rocke_value_t* fh_alibi_qk_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
         for(int i = 0; i < cnt; ++i)
             vals[i]
                 = fh_alibi_tile_term(ctx, seed_base, n, ctx->ALIBI_TRANSPOSED ? i : atom * 4 + i);
-        return rocke_gfx942_attn2d_f32_vec(b, vals, cnt);
+        return rocke_b_vec_pack(b, vals, cnt, rocke_f32());
     }
     if(ctx->ALIBI_INVARIANT)
         return ctx->ALIBI_TRANSPOSED ? ctx->alibi_seed : ctx->alibi_seed16[atom][n];

@@ -2066,9 +2066,14 @@ def cases():
             "bias_varlen_window_sq512",
             {"use_additive_bias": True, "varlen": True, "sliding_window": 64},
         ),
-        # --- ALiBi on the causal grid, with the per-row LSE shift (full
-        # attention) and on the shifted diagonal.
+        # --- ALiBi on both causal grids (the persistent one has its own
+        # work-item prologue), with the per-row LSE shift (full attention) and
+        # on the shifted diagonal.
         ("alibi_sq512", {"use_alibi": True}),
+        (
+            "persist_alibi_sq512",
+            {"persistent": True, "num_persistent": 256, "use_alibi": True},
+        ),
         (
             "alibi_full_lse_sq512",
             {

@@ -63,6 +63,7 @@ import sys
 from dataclasses import MISSING, fields
 from pathlib import Path
 
+from kernels.common._attention_alibi import ALIBI_MODES
 from kernels.common.attention_dense_decode import NONPERSIST_DECODES, PERSIST_DECODES
 from kernels.common.attention_dense_spec import (
     DENSE_TILE_GEOMETRIES,
@@ -543,6 +544,8 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         # Sinks + ALiBi need right bound 0 (a lookahead moves the anchor).
         dict(use_alibi=True, use_sinks=True, right_bound=64),
         dict(use_alibi=True, use_sinks=True, sliding_window=128),
+        # "auto" ALiBi mode: pre_qk where the base picks pre_qk_invariant.
+        dict(use_alibi=True, causal=False),
     ),
     _G942: (
         {},  # runtime shape: head and shape parts off
@@ -555,6 +558,9 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
         dict(batch=0),  # preflight-only reject, with gfx942's validator
+        # "auto" ALiBi mode: pre_qk on top-left causal D128, where the base picks
+        # pre_qk_invariant.
+        dict(use_alibi=True),
     ),
 }
 
@@ -572,6 +578,7 @@ _HOOKS = (
     "_band_name_parts",
     "_algorithm_name_parts",
     "_persist_decode_name_part",
+    "_auto_alibi_mode",
 )
 
 
@@ -697,6 +704,10 @@ def _name_parts(spec) -> dict:
             else ""
         ),
     }
+    if spec.use_alibi:
+        # Recorded only with ALiBi on, so the other cases keep their form.
+        parts["alibi"] = "am" + ALIBI_MODES[spec.resolved_alibi_mode]
+        assert len(parts["alibi"]) <= _NAME_PART_CHARS
     for key in ("layout", "band", "algorithm"):
         assert len(parts[key]) <= _NAME_PART_SLOTS, (key, parts[key])
         assert all(len(p) <= _NAME_PART_CHARS for p in parts[key]), parts[key]

@@ -141,10 +141,10 @@
         },
         "attention/gfx950/2d_fp16_d128_b64_alibi": {
           "arch": "gfx950",
-          "bytes": 151251,
+          "bytes": 151523,
           "family": "attention",
-          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi",
-          "sha256": "ec60179064f27e79b48dcceb54b30607f4b3033b394d00e95552f7ee9a303022",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi_amposts",
+          "sha256": "ba976d52a73bffe1308b15b1460b42b6f2632699f0b43aec9bfba3a19e35b7e9",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_left_only_sw64": {
@@ -546,10 +546,10 @@
         },
         "attention/gfx950/2d_fp16_d128_b64_alibi": {
           "arch": "gfx950",
-          "bytes": 151519,
+          "bytes": 151791,
           "family": "attention",
-          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi",
-          "sha256": "d10c437aee40cff39d38be2f69d04d96c3297193a7b87f0c2c12c0b8f4534d0d",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi_amposts",
+          "sha256": "17795a5b4a16e22a52277e42ab8c773a2b6f7ae5b7c3d0caf1b091dc7077306a",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_left_only_sw64": {
@@ -951,10 +951,10 @@
         },
         "attention/gfx950/2d_fp16_d128_b64_alibi": {
           "arch": "gfx950",
-          "bytes": 151583,
+          "bytes": 151855,
           "family": "attention",
-          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi",
-          "sha256": "38ce93576d399854bf074991e9519bda7eca1ffcd62d12d5c3d394ef133a1da9",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi_amposts",
+          "sha256": "fbdcee56491abac115072fa9edf8b36abbba5f69a431bb2e2f34116517554bfe",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_left_only_sw64": {
@@ -1356,10 +1356,10 @@
         },
         "attention/gfx950/2d_fp16_d128_b64_alibi": {
           "arch": "gfx950",
-          "bytes": 151583,
+          "bytes": 151855,
           "family": "attention",
-          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi",
-          "sha256": "38ce93576d399854bf074991e9519bda7eca1ffcd62d12d5c3d394ef133a1da9",
+          "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi_amposts",
+          "sha256": "fbdcee56491abac115072fa9edf8b36abbba5f69a431bb2e2f34116517554bfe",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_left_only_sw64": {

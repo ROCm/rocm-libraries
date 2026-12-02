@@ -522,9 +522,9 @@ class UnifiedAttention2DTiledSpec:
     # only when the kernel is VALU/throughput-bound (the x8 conflict-free-V
     # path); no-op-guarded to sliding_window==0.
     use_causal_mask_phase_split: bool = False
-    # How the ALiBi term enters the scores (``ALIBI_MODES``). None = the
-    # path's default (``_alibi_mode``).
-    alibi_mode: Optional[str] = None
+    # How the ALiBi term enters the scores (``ALIBI_MODES``), or "auto"
+    # (``resolved_alibi_mode``).
+    alibi_mode: str = "auto"
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
     #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
     #   Off by default; off emits no new IR, so shipped kernels are unchanged.
@@ -545,6 +545,7 @@ class UnifiedAttention2DTiledSpec:
                 (self.use_mfma_32x32 or self.use_mfma_32x32x8)
                 and not self.use_transposed_qk_32x32
             ),
+            transposed_mask_limit=self.use_transposed_mask_limit,
         )
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
@@ -1148,12 +1149,34 @@ class UnifiedAttention2DTiledSpec:
             "cmps" if self.use_causal_mask_phase_split else "",
             "k1buf" if self.use_k_single_buffer else "",
             "lse" if self.emit_lse else "",
-            (
-                "am" + ALIBI_MODES[self.alibi_mode]
-                if self.alibi_mode is not None
-                else ""
-            ),
+            ("am" + ALIBI_MODES[self.resolved_alibi_mode] if self.use_alibi else ""),
         )
+
+    @property
+    def resolved_alibi_mode(self) -> Optional[str]:
+        """The ALiBi mode the body emits (None with ALiBi off): the spec's
+        ``alibi_mode``, else the measured pick of the paths that took ALiBi
+        only with the faster modes (mask-limit softmax of the x8 flash family,
+        per head size; 16x16 register-P; the 16x16 kernel); the rest keep
+        ``post_score``."""
+        if not self.use_alibi:
+            return None
+        if self.alibi_mode != "auto":
+            return self.alibi_mode
+        if self.use_transposed_mask_limit:
+            return "pre_qk_invariant" if self.head_size == 64 else "pre_qk"
+        if self.use_register_pv and not self.use_mfma_32x32x8:
+            return "post_qk"
+        # The 16x16 path takes post_qk wherever the spec check admits it (one FMA
+        # per element instead of the per-score add). KV block 32 keeps the add:
+        # post_qk measured slower there on one compiler.
+        if (
+            self.block_m_per_warp == 16
+            and self.block_size != 32
+            and not (self.has_softcap or self.use_qq_bias)
+        ):
+            return "post_qk"
+        return "post_score"
 
 
 def supports_tiled_2d(
@@ -1411,30 +1434,6 @@ def supports_tiled_2d(
 # ---------------------------------------------------------------------------
 
 
-def _alibi_mode(spec: UnifiedAttention2DTiledSpec) -> Optional[str]:
-    """How the ALiBi term enters the scores (``ALIBI_MODES``): the spec's
-    ``alibi_mode``, else the measured default of the paths that took ALiBi
-    only with the arms (mask-limit softmax of the x8 flash family, per head
-    size; 16x16 register-P; the 16x16 kernel). None keeps the per-score add of
-    the paths that took ALiBi before."""
-    if spec.alibi_mode is not None or not spec.use_alibi:
-        return spec.alibi_mode
-    if spec.use_transposed_mask_limit:
-        return "pre_qk_invariant" if spec.head_size == 64 else "pre_qk"
-    if spec.use_register_pv and not spec.use_mfma_32x32x8:
-        return "post_qk"
-    # The 16x16 path takes post_qk wherever a named mode is accepted (one FMA
-    # per element instead of the per-score add); softcap and QQ bias refuse one.
-    # KV block 32 keeps the add: post_qk measured slower there on one compiler.
-    if (
-        spec.block_m_per_warp == 16
-        and spec.block_size != 32
-        and not (spec.has_softcap or spec.use_qq_bias)
-    ):
-        return "post_qk"
-    return None
-
-
 def build_unified_attention_2d_tiled(
     spec: UnifiedAttention2DTiledSpec, *, arch: str = "gfx942"
 ) -> KernelDef:
@@ -1509,8 +1508,8 @@ def build_unified_attention_2d_tiled(
     USE_SINKS = spec.use_sinks
     USE_ALIBI = spec.use_alibi
     USE_QQ_BIAS = spec.use_qq_bias
-    ALIBI_MODE = _alibi_mode(spec)
-    LEGACY_ALIBI = USE_ALIBI and ALIBI_MODE is None
+    ALIBI_MODE = spec.resolved_alibi_mode
+    LEGACY_ALIBI = ALIBI_MODE == "post_score"
     ALIBI_PRE_QK = ALIBI_MODE in ("pre_qk", "pre_qk_invariant")
     ALIBI_INVARIANT = ALIBI_MODE == "pre_qk_invariant"
     TRANSPOSED_SCALAR_STATE = spec.use_transposed_scalar_state
@@ -4252,7 +4251,11 @@ def build_unified_attention_2d_tiled(
         hoist_row_ok.append(row_ok)
         hoist_causal_lim.append(causal_lim)
 
-    ALIBI_TRANSPOSED = ALIBI_MODE is not None and USE_MFMA_32X32 and TRANSPOSED_QK_32X32
+    ALIBI_TRANSPOSED = (
+        ALIBI_MODE not in (None, "post_score")
+        and USE_MFMA_32X32
+        and TRANSPOSED_QK_32X32
+    )
     if USE_ALIBI and not ALIBI_TRANSPOSED:
         hoist_alibi = []
         for reg in range(REGS_PER_LANE):
@@ -4322,22 +4325,21 @@ def build_unified_attention_2d_tiled(
             context_len, b.add(qb_start_pos, b.div(wave_row_base, b.const_i32(NQK)))
         )
 
-    def _f32_vec(vals):
-        v = b.zero_vec_f32(len(vals))
-        for i, x in enumerate(vals):
-            v = b.vec_insert(v, x, i)
-        return v
-
-    if ALIBI_MODE is not None:
+    if ALIBI_MODE not in (None, "post_score"):
         assert not GROUPED_KV2 and not USE_SOFTCAP
         if ALIBI_TRANSPOSED:
-            _alibi_row = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
-            _alibi_qp = b.add(qb_start_pos, b.div(_alibi_row, b.const_i32(NQK)))
-            _alibi_qh = b.add(
-                b.mul(kv_head_idx, b.const_i32(NQK)),
-                b.mod(_alibi_row, b.const_i32(NQK)),
-            )
-            alibi_anchor = b.add(context_len, _alibi_qp)
+            if st_qh is not None:
+                # The invariant hoist already holds the lane's query head and
+                # diagonal.
+                _alibi_qh, alibi_anchor = st_qh, st_causal_lim
+            else:
+                _alibi_row = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
+                _alibi_qp = b.add(qb_start_pos, b.div(_alibi_row, b.const_i32(NQK)))
+                _alibi_qh = b.add(
+                    b.mul(kv_head_idx, b.const_i32(NQK)),
+                    b.mod(_alibi_row, b.const_i32(NQK)),
+                )
+                alibi_anchor = b.add(context_len, _alibi_qp)
             alibi_log2_slope = alibi_slope_log2(
                 b, _alibi_qh, num_heads=num_qh_p, slopes=alibi_slopes_ptr
             )
@@ -4354,7 +4356,7 @@ def build_unified_attention_2d_tiled(
                     b.sub(alibi_key_off, b.sub(alibi_anchor, alibi_anchor0)),
                 )
                 # One accumulator init shared by every 32-key block.
-                alibi_seed = _f32_vec(alibi_lane_terms)
+                alibi_seed = b.vec_pack(alibi_lane_terms, F32)
         else:
             alibi_anchor = hoist_causal_lim
             alibi_log2_slope = [
@@ -4381,8 +4383,8 @@ def build_unified_attention_2d_tiled(
                     for n in range(QK_N_TILES)
                 }
                 alibi_seed = {
-                    (atom, n): _f32_vec(
-                        [alibi_lane_terms[(atom * 4 + i, n)] for i in range(4)]
+                    (atom, n): b.vec_pack(
+                        [alibi_lane_terms[(atom * 4 + i, n)] for i in range(4)], F32
                     )
                     for atom in range(M_ATOMS_PER_WARP)
                     for n in range(QK_N_TILES)
@@ -4421,11 +4423,11 @@ def build_unified_attention_2d_tiled(
         modes' term in raw score units, else zero."""
         if ALIBI_MODE == "pre_qk":
             if ALIBI_TRANSPOSED:
-                return _f32_vec(
-                    [_alibi_tile_term(seed_base, n, reg) for reg in range(16)]
+                return b.vec_pack(
+                    [_alibi_tile_term(seed_base, n, reg) for reg in range(16)], F32
                 )
-            return _f32_vec(
-                [_alibi_tile_term(seed_base, n, atom * 4 + i) for i in range(4)]
+            return b.vec_pack(
+                [_alibi_tile_term(seed_base, n, atom * 4 + i) for i in range(4)], F32
             )
         if ALIBI_INVARIANT:
             return alibi_seed if ALIBI_TRANSPOSED else alibi_seed[(atom, n)]
@@ -6361,7 +6363,7 @@ _4WGQA_LOG2E = 1.4426950408889634
 # are served by the general 4-warp body and the default tiled builder.
 _4WGQA_LEAN_HEAD_SIZES = (192, 256)
 _4WGQA_ALIBI_MODE_REFUSAL = (
-    "4-warp GQA kernel does not support alibi_mode: it adds the ALiBi term to "
+    "4-warp GQA kernel needs alibi_mode post_score: it adds the ALiBi term to "
     "each QK score only"
 )
 
@@ -6731,7 +6733,7 @@ def build_gfx942_4warp_gqa(
     from ..common.attention_unified import _GFX942_4WARP_LSE_REFUSAL
 
     require_tiled_attention_arch(arch)
-    if spec.alibi_mode is not None:
+    if spec.resolved_alibi_mode not in (None, "post_score"):
         raise ValueError(_4WGQA_ALIBI_MODE_REFUSAL)
     if spec.emit_lse:
         # This body has no LSE store; refuse rather than build a kernel that

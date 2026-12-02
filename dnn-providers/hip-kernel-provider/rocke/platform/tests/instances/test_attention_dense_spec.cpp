@@ -244,6 +244,16 @@ bool json_parts(const jd_val_t* v, char (*slots)[ROCKE_ATTENTION_DENSE_NAME_PART
     return true;
 }
 
+/* The ALiBi name part, recorded only with ALiBi on (absent = ""). */
+bool json_alibi_part(const jd_val_t* v, rocke_attention_dense_name_parts_t* np)
+{
+    if(v == nullptr)
+        return true;
+    const char* alibi = rocke_jstr(v);
+    return alibi != nullptr && std::strlen(alibi) < sizeof(np->alibi)
+           && std::snprintf(np->alibi, sizeof(np->alibi), "%s", alibi) >= 0;
+}
+
 /* The recorded name-part hook answers into rocke_attention_dense_name_parts_t. */
 bool json_name_parts(const jd_val_t* v, rocke_attention_dense_name_parts_t* np)
 {
@@ -262,7 +272,8 @@ bool json_name_parts(const jd_val_t* v, rocke_attention_dense_name_parts_t* np)
            && std::strlen(nonpersist_decode) < sizeof(np->nonpersist_decode)
            && std::snprintf(
                   np->nonpersist_decode, sizeof(np->nonpersist_decode), "%s", nonpersist_decode)
-                  >= 0;
+                  >= 0
+           && json_alibi_part(rocke_jget(v, "alibi"), np);
 }
 
 /* Check one case. hooked: a hook-table row, whose name parts and lookahead are

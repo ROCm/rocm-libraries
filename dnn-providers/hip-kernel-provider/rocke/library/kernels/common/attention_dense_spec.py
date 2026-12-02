@@ -35,6 +35,11 @@ from kernels.common.attention_dense_decode import (
 )
 
 
+# The dense bodies fold the ALiBi term into the QK accumulator or the scale op;
+# none has the separate per-score add (post_score).
+DENSE_ALIBI_MODES = frozenset(ALIBI_MODES) - {"post_score"}
+
+
 _DTYPE_IR = {"bf16": BF16, "fp16": F16}
 
 # Shared query/KV geometry only. LDS layout choices are architecture-specific.
@@ -150,10 +155,10 @@ class AttentionDenseSpec:
     # ``alibi_slopes_ptr`` kernel argument (fp32, one per query head) or, when it
     # is null, are hipDNN's, derived from the query head count.
     use_alibi: bool = field(default=False, kw_only=True)
-    # How the ALiBi term enters the scores (ALIBI_MODES). None = the arch's
-    # measured default for the body; a value overrides it (tuning and tests). Not
-    # mirrored in C++ specs or hipDNN descriptors, which take the default.
-    alibi_mode: Optional[str] = field(default=None, kw_only=True)
+    # How the ALiBi term enters the scores (DENSE_ALIBI_MODES), or "auto", the
+    # arch's measured pick for the body (``resolved_alibi_mode``). Not mirrored in
+    # C++ specs or hipDNN descriptors, which take "auto".
+    alibi_mode: str = field(default="auto", kw_only=True)
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
@@ -344,13 +349,13 @@ class AttentionDenseSpec:
                 raise ValueError(
                     "causal_bottom_right is not yet supported with paged KV"
                 )
-        if self.alibi_mode is not None:
+        if self.alibi_mode != "auto":
             if not self.use_alibi:
                 raise ValueError("alibi_mode requires use_alibi")
-            if self.alibi_mode not in ALIBI_MODES:
+            if self.alibi_mode not in DENSE_ALIBI_MODES:
                 raise ValueError(
-                    f"alibi_mode must be one of {sorted(ALIBI_MODES)}, "
-                    f"got {self.alibi_mode!r}"
+                    f"alibi_mode must be 'auto' or one of "
+                    f"{sorted(DENSE_ALIBI_MODES)}, got {self.alibi_mode!r}"
                 )
         if self.use_alibi:
             for name in ("paged", "varlen"):
@@ -454,6 +459,22 @@ class AttentionDenseSpec:
         if gqa > 1 and per_hkv >= 2 * self.num_persistent:
             return PersistHkvMajor.name
         return PersistQbMajor.name
+
+    @property
+    def resolved_alibi_mode(self) -> Optional[str]:
+        """The ALiBi mode the body emits (None with ALiBi off): the spec's
+        ``alibi_mode``, else the arch's pick (:meth:`_auto_alibi_mode`)."""
+        if not self.use_alibi:
+            return None
+        if self.alibi_mode != "auto":
+            return self.alibi_mode
+        return self._auto_alibi_mode()
+
+    def _auto_alibi_mode(self) -> str:
+        """The ALiBi mode "auto" picks. The bodies differ in register budget and
+        loop shape, so each arch spec overrides this with its measured pick; the
+        base answers with a mode every dense body serves."""
+        return "pre_qk_invariant"
 
     @property
     def resolved_nonpersist_decode(self) -> str:
@@ -606,8 +627,7 @@ class AttentionDenseSpec:
             parts.append("sinks")
         if self.use_alibi:
             parts.append("alibi")
-        if self.alibi_mode is not None:
-            parts.append("am" + ALIBI_MODES[self.alibi_mode])
+            parts.append("am" + ALIBI_MODES[self.resolved_alibi_mode])
         if self.varlen:
             parts.append("varlen")
         if self.paged:
@@ -693,7 +713,8 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
     the persistent grid, ``nonpersist_decode`` on the default grid. ``"auto"``
     resolves from the shape, and the order picks the work-decode body, so once the
     shape leaves the key the raw ``"auto"`` would let two shapes that resolve
-    differently share one slot.
+    differently share one slot. ``alibi_mode`` is keyed by its resolved mode too,
+    so ``"auto"`` and the mode it picks share one slot.
     """
     if not arch:
         raise ValueError("attention dense cache identity requires an explicit arch")
@@ -704,14 +725,16 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_persist_decode
         if name == "nonpersist_decode" and not spec.persistent:
             return spec.resolved_nonpersist_decode
+        if name == "alibi_mode":
+            return spec.resolved_alibi_mode
         return getattr(spec, name)
 
     rest = tuple(
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
         if f.name not in skip
-        # Absent at its default, so ALiBi-off and default-mode keys keep their form.
-        and not (f.name == "alibi_mode" and spec.alibi_mode is None)
+        # Absent with ALiBi off, so those keys keep their form.
+        and not (f.name == "alibi_mode" and not spec.use_alibi)
     )
     return (arch, type(spec), rest)
 

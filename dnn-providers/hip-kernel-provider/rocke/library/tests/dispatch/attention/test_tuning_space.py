@@ -117,8 +117,8 @@ _GEOMETRY_FIELDS = frozenset(
 # Inert 3D spec fields, kept so saved specs that set them still load.
 _INERT_3D_FIELDS = frozenset({"use_invariant_hoist"})
 
-# ALiBi mode levers: each builder defaults to the mode measured best for its
-# body; an explicit value is for A/B runs, so tuning never sweeps it.
+# ALiBi mode levers: "auto" resolves to the mode measured best for the body;
+# an explicit value is for A/B runs, so tuning never sweeps it.
 _MODE_LEVER_FIELDS = frozenset({"alibi_mode"})
 
 

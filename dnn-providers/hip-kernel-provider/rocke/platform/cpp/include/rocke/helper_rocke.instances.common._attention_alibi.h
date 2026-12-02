@@ -48,11 +48,12 @@ rocke_value_t* rocke_attn_alibi_slope(rocke_ir_builder_t* b,
                                       rocke_value_t* slopes);
 
 /* The kernel-name token of an ALiBi mode ("pre_qk" -> "pre", "post_qk" ->
- * "post", "pre_qk_invariant" -> "prei"), NULL for any other string. The modes
+ * "post", "pre_qk_invariant" -> "prei", "post_score" -> "posts"), NULL for any
+ * other string. The modes
  * are described at ALIBI_MODES in the Python helper. */
 const char* rocke_attn_alibi_mode_token(const char* mode);
 
-/* The tiled 2D spec check of ``mode`` (NULL = the path's default): NULL when
+/* The tiled 2D spec check of ``mode`` (NULL or "auto" = the path's pick): NULL when
  * it passes, else ``msg`` holding the Python check_alibi_mode message.
  * ``score_bias_kinds`` names the path's
  * score biases in the message ("QQ", "QQ or additive"). */
@@ -62,6 +63,7 @@ const char* rocke_attn_alibi_check_mode(const char* mode,
                                         bool has_score_bias,
                                         const char* score_bias_kinds,
                                         bool non_transposed_32x32,
+                                        bool transposed_mask_limit,
                                         char* msg,
                                         size_t msg_cap);
 

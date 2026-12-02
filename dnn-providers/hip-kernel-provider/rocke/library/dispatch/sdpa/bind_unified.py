@@ -200,8 +200,9 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
     if req.bias is None:
         return None
     if req.alibi:
-        # Out of scope: the ALiBi arms (alibi_mode) refuse a score bias, and
-        # nothing tests the pair on the paths that would add both.
+        # Out of scope: only the per-score add (alibi_mode post_score) composes
+        # with a score bias, and nothing tests the pair on the paths that would
+        # add both.
         return False, "bias: ALiBi with an additive bias is not supported"
     bias = req.bias.tensor
     if bias.ragged_offset is not None:

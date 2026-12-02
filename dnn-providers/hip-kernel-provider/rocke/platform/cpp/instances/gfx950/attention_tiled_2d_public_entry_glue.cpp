@@ -293,30 +293,38 @@ bool rocke_gfx950_attention_tiled_2d_supports(
  *  helpers and the gfx950-specific "leave ctx->target / ctx->qk_atom NULL"
  *  derivation that the phase functions this driver calls expect.
  * ===================================================================== */
-/* Python _alibi_mode(spec): the spec's alibi_mode, else the measured
- * default of the paths that took ALiBi only with the arms (mask-limit softmax per
- * head size and K buffering, grouped_kv2, register-P). NONE keeps the per-score
- * add of the paths that took ALiBi before. Runs after validation, so a set
- * mode is a known one. */
+/* Python resolved_alibi_mode of the gfx950 spec: the ALiBi mode name the body
+ * emits, NULL with ALiBi off. */
+static const char*
+    rocke_gfx950_attn2d_resolved_alibi_mode(const rocke_attention_tiled_2d_spec_t* spec)
+{
+    if(!spec->use_alibi)
+        return NULL;
+    if(spec->alibi_mode != NULL && strcmp(spec->alibi_mode, "auto") != 0)
+        return spec->alibi_mode;
+    if(spec->use_transposed_mask_limit)
+        return spec->head_size == 192 || spec->head_size == 256
+                       || (spec->head_size == 128 && !spec->use_k_single_buffer)
+                   ? "pre_qk"
+                   : "post_qk";
+    if(spec->use_grouped_kv2_softmax || spec->use_register_pv)
+        return "post_qk";
+    return "post_score";
+}
+
+/* The ctx code of the resolved mode. Runs after validation, so a set mode is a
+ * known one. */
 static int rocke_gfx950_attn2d_resolve_alibi_mode(const rocke_attention_tiled_2d_spec_t* spec)
 {
-    const char* mode = spec->alibi_mode;
-    if(mode == NULL && spec->use_alibi)
-    {
-        if(spec->use_transposed_mask_limit)
-            mode = spec->head_size == 192 || spec->head_size == 256
-                           || (spec->head_size == 128 && !spec->use_k_single_buffer)
-                       ? "pre_qk"
-                       : "post_qk";
-        else if(spec->use_grouped_kv2_softmax || spec->use_register_pv)
-            mode = "post_qk";
-    }
+    const char* mode = rocke_gfx950_attn2d_resolved_alibi_mode(spec);
     if(mode == NULL)
         return ROCKE_GFX950_ATTN2D_ALIBI_NONE;
     if(strcmp(mode, "pre_qk") == 0)
         return ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK;
     if(strcmp(mode, "post_qk") == 0)
         return ROCKE_GFX950_ATTN2D_ALIBI_POST_QK;
+    if(strcmp(mode, "post_score") == 0)
+        return ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE;
     return ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT;
 }
 
@@ -374,6 +382,7 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
                                           spec->use_qq_bias || spec->use_additive_bias,
                                           "QQ or additive",
                                           spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32,
+                                          spec->use_transposed_mask_limit,
                                           msg,
                                           sizeof(msg));
         if(why != NULL)
@@ -1158,11 +1167,11 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
     /* The name carries the GQA ratio; reject a spec it cannot be formed for. */
     if(nkv <= 0)
         return ROCKE_ERR_VALUE;
-    /* alibi_mode adds "am<token>" only when set, so default names stay. An
-     * unknown mode names no token here: the build refuses it with the Python
-     * __post_init__ message. */
+    /* An ALiBi kernel names its resolved mode. An unknown mode names no token
+     * here: the build refuses it with the Python __post_init__ message. */
     {
-        const char* alibi_token = rocke_attn_alibi_mode_token(s->alibi_mode);
+        const char* alibi_token
+            = rocke_attn_alibi_mode_token(rocke_gfx950_attn2d_resolved_alibi_mode(s));
         if(alibi_token != NULL)
             snprintf(alibi_buf, sizeof(alibi_buf), "am%s", alibi_token);
         else

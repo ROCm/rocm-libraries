@@ -96,6 +96,11 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_mask_once = false;
         s->use_additive_bias = true;
         break;
+    case 11:
+        /* ALiBi: the fastKV builder's reject (the .py's _EXPECTED_REJECTIONS
+         * pins the reason). */
+        s->use_alibi = true;
+        break;
     default:
         return -1;
     }

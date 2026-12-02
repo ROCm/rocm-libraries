@@ -1628,7 +1628,8 @@ static py::dict spec_to_dict(const rocke_attention_tiled_2d_spec_t& s)
     d["causal_top_left"] = s.causal_top_left;
     d["right_bound"] = s.right_bound;
     d["use_qblock_reverse"] = s.use_qblock_reverse;
-    d["alibi_mode"] = s.alibi_mode ? py::cast(std::string(s.alibi_mode)) : py::none();
+    /* NULL is "auto", the Python default. */
+    d["alibi_mode"] = std::string(s.alibi_mode ? s.alibi_mode : "auto");
     d["emit_lse"] = s.emit_lse;
     d["lse_layout"] = s.lse_head_major ? "head_major" : "token_major";
     return d;

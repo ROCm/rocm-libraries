@@ -2112,7 +2112,7 @@ def _enable_single_batch_combo(problem: UnifiedAttentionProblem, arch: str) -> b
         early-V, V double-buffer, Q direct-reg) stay off for it.
       * no softcap.
       * ALiBi / QQ bias ARE admitted: the transposed softmax body applies
-        them (ALiBi by the path's mode, ``_alibi_mode``), so biased
+        them (ALiBi by the spec's ``resolved_alibi_mode``), so biased
         single-batch prefill takes the combo path instead of the fallback.
       * sliding window and sinks: D64 and D128, both dtypes, every block size.
         The narrow 16x16 path they otherwise take is far slower there. The

@@ -100,12 +100,13 @@ extern "C" {
 /* QK / PV N-tiles (T/QK_MFMA_N or HD/16); <=16. */
 #define ROCKE_GFX950_ATTN2D_MAX_N_TILES 16
 
-/* Resolved ALiBi mode (Python _alibi_mode; ALIBI_MODES). NONE = the
- * per-score add of the paths that took ALiBi before the arms. */
+/* Resolved ALiBi mode (Python resolved_alibi_mode; ALIBI_MODES). NONE = ALiBi
+ * off. */
 #define ROCKE_GFX950_ATTN2D_ALIBI_NONE 0
 #define ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK 1
 #define ROCKE_GFX950_ATTN2D_ALIBI_POST_QK 2
 #define ROCKE_GFX950_ATTN2D_ALIBI_PRE_QK_INVARIANT 3
+#define ROCKE_GFX950_ATTN2D_ALIBI_POST_SCORE 4
 
 /* ============================================================ *
  *  rocke_gfx950_attn2d_build_ctx_t
@@ -394,9 +395,9 @@ typedef struct rocke_gfx950_attn2d_build_ctx
     rocke_value_t* st_causal_lim_hoist;
     rocke_value_t* st_alibi_slope_hoist;
 
-    /* ---- ALiBi modes (Python _alibi_mode and the alibi_* state) ---- *
-     * ALIBI_MODE is the resolved mode (ROCKE_GFX950_ATTN2D_ALIBI_*); NONE
-     * keeps the per-score add. The values are loop-invariant, set by the LICM
+    /* ---- ALiBi modes (Python resolved_alibi_mode and the alibi_* state) ---- *
+     * ALIBI_MODE is the resolved mode (ROCKE_GFX950_ATTN2D_ALIBI_*); POST_SCORE
+     * is the per-score add. The values are loop-invariant, set by the LICM
      * hoist: slopes in log2 score units, the raw ones divided by qk_scale (raw
      * MFMA units). Transposed 32x32: one query per lane (alibi_log2_slope,
      * alibi_anchor, alibi_key_off, alibi_lane_terms[16]); 16x16: one slope per

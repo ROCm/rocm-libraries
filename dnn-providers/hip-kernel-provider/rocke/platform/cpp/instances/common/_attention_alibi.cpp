@@ -75,14 +75,15 @@ rocke_value_t* rocke_attn_alibi_slope(rocke_ir_builder_t* b,
 
 const char* rocke_attn_alibi_mode_token(const char* mode)
 {
-    static const char* const modes[3][2] = {
+    static const char* const modes[4][2] = {
         {"pre_qk", "pre"},
         {"post_qk", "post"},
         {"pre_qk_invariant", "prei"},
+        {"post_score", "posts"},
     };
     if(mode == NULL)
         return NULL;
-    for(int i = 0; i < 3; ++i)
+    for(int i = 0; i < 4; ++i)
         if(strcmp(mode, modes[i][0]) == 0)
             return modes[i][1];
     return NULL;
@@ -94,39 +95,52 @@ const char* rocke_attn_alibi_check_mode(const char* mode,
                                         bool has_score_bias,
                                         const char* score_bias_kinds,
                                         bool non_transposed_32x32,
+                                        bool transposed_mask_limit,
                                         char* msg,
                                         size_t msg_cap)
 {
-    if(mode == NULL)
+    /* NULL (a C caller that sets no mode) means "auto", as the Python default. */
+    if(mode == NULL || strcmp(mode, "auto") == 0)
         return NULL;
     if(rocke_attn_alibi_mode_token(mode) == NULL)
         snprintf(msg,
                  msg_cap,
-                 "alibi_mode must be one of ['post_qk', 'pre_qk', 'pre_qk_invariant'] or None "
-                 "(got '%s')",
+                 "alibi_mode must be 'auto' or one of ['post_qk', 'post_score', 'pre_qk', "
+                 "'pre_qk_invariant'] (got '%s')",
                  mode);
     else if(!use_alibi)
         snprintf(msg, msg_cap, "alibi_mode requires use_alibi");
-    /* The arms fold the term into the scale op or the QK accumulator, so nothing may sit
-     * between the scale and the term. */
+    else if(strcmp(mode, "post_score") == 0)
+    {
+        /* The mask-limit softmax folds the mask into per-register thresholds and has
+         * no per-score key position to measure the term from. */
+        if(!transposed_mask_limit)
+            return NULL;
+        snprintf(msg,
+                 msg_cap,
+                 "alibi_mode=post_score is not supported on the transposed mask-limit "
+                 "softmax: only the fused modes run on it");
+    }
+    /* The other modes fold the term into the scale op or the QK accumulator, so nothing
+     * may sit between the scale and the term. */
     else if(has_softcap)
         snprintf(msg,
                  msg_cap,
-                 "alibi_mode=%s is not supported on softcap: softcap applies between the scale "
-                 "and the ALiBi term",
+                 "alibi_mode=%s is not supported on softcap (use post_score): softcap applies "
+                 "between the scale and the ALiBi term",
                  mode);
     else if(has_score_bias)
         snprintf(msg,
                  msg_cap,
-                 "alibi_mode=%s is not supported with %s bias: ALiBi plus a score bias is out of "
-                 "scope",
+                 "alibi_mode=%s is not supported with %s bias (use post_score): only the "
+                 "per-score add combines ALiBi with a score bias",
                  mode,
                  score_bias_kinds);
     else if(non_transposed_32x32)
         snprintf(msg,
                  msg_cap,
-                 "alibi_mode=%s is not supported on the non-transposed 32x32 path: no fast "
-                 "variant runs on it",
+                 "alibi_mode=%s is not supported on the non-transposed 32x32 path (use "
+                 "post_score): no fast variant runs on it",
                  mode);
     else
         return NULL;

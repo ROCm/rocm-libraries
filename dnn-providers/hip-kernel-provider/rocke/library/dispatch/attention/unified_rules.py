@@ -157,8 +157,8 @@ def _variant_axes(variant: AttentionGeometryVariant):
 
 _LSE_OUTPUT_FIELDS = frozenset({"emit_lse", "lse_layout"})
 # Kernel fields left out of the defaults fingerprint: the LSE outputs, and
-# ``alibi_mode`` (None = the path's default ALiBi mode), so config_keys and
-# stored pins stay as before the fields existed.
+# ``alibi_mode`` ("auto" = the path's pick), so config_keys and stored pins stay
+# as before the fields existed.
 _UNFINGERPRINTED_KERNEL_FIELDS = _LSE_OUTPUT_FIELDS | {"alibi_mode"}
 
 

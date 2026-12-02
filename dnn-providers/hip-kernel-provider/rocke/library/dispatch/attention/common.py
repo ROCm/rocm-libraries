@@ -1130,18 +1130,26 @@ class AttentionTuningSpec:
                 return None
             if not is_dataclass(spec):
                 raise TypeError(f"tuning kernel spec must be a dataclass, got {spec!r}")
+
             # LSE fields at their defaults are left out (emit_lse off, lse_layout
             # token-major), so those keys and the spec_hash taken over them are the
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
-            # of the same names) are left out the same way while they are off,
-            # and ``alibi_mode`` while it is None (the path's default mode).
+            # of the same names) are left out the same way while they are off.
+            # ``alibi_mode`` is keyed by the mode the body emits, so "auto" and
+            # the mode it picks share a key; left out with ALiBi off, while
+            # ALiBi-on keys carry it.
+            def value(name):
+                if name == "alibi_mode":
+                    return spec.resolved_alibi_mode
+                return getattr(spec, name)
+
             return tuple(
-                (f.name, repr(getattr(spec, f.name)))
+                (f.name, repr(value(f.name)))
                 for f in fields(spec)
                 if not (
                     f.name in ("emit_lse", "alibi_mode", *QUERY_SIDE_OPTIONS)
-                    and not getattr(spec, f.name)
+                    and not value(f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")
             )

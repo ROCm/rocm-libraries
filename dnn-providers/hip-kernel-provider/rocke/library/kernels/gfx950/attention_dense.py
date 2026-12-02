@@ -160,8 +160,8 @@ from kernels.common._attention_additive_bias import (
     validate_dense_additive_bias,
 )
 from kernels.common._attention_alibi import (
+    alibi_dense_anchor,
     alibi_dense_prologue,
-    alibi_invariant_lane_terms,
     alibi_invariant_tile_offsets,
     alibi_lse_shift,
     alibi_slope_log2,
@@ -396,6 +396,10 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         if self.pv_loop_order is None:
             return "k_major" if self.wide_lds_dma else "d_major"
         return self.pv_loop_order
+
+    def _auto_alibi_mode(self) -> str:
+        # Grid and persistent bodies alike.
+        return "pre_qk_invariant" if self.head_size == 64 or self.causal else "pre_qk"
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
@@ -940,15 +944,6 @@ def _dense_lse_output(
                 )
 
 
-def _alibi_mode(spec: AttentionDenseSpec) -> str:
-    """How the ALiBi term enters the scores (``ALIBI_MODES``): the spec's
-    ``alibi_mode``, else the measured pick of its family (grid and persistent
-    alike)."""
-    if spec.alibi_mode is not None:
-        return spec.alibi_mode
-    return "pre_qk_invariant" if spec.head_size == 64 or spec.causal else "pre_qk"
-
-
 def build_attention_dense(
     spec: AttentionDenseSpec, *, arch: str = "gfx950"
 ) -> KernelDef:
@@ -1201,7 +1196,7 @@ def build_attention_dense(
     hkv = b.div(hq, _gqa())
     q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
     # This body keeps raw scores, so post_qk adds the term after the MFMA.
-    ALIBI_MODE = _alibi_mode(spec)
+    ALIBI_MODE = spec.resolved_alibi_mode
     ALIBI_INVARIANT = ALIBI and ALIBI_MODE == "pre_qk_invariant"
     if ALIBI:
         (
@@ -2671,7 +2666,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
     ALIBI = spec.use_alibi
-    ALIBI_MODE = _alibi_mode(spec)
+    ALIBI_MODE = spec.resolved_alibi_mode
     ALIBI_INVARIANT = ALIBI and ALIBI_MODE == "pre_qk_invariant"
     if ALIBI:
         alibi_slopes = b.param(
@@ -2697,16 +2692,10 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
     _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
 
-    def _alibi_slope_anchor(hq_v, query):
-        """Per-row ALiBi slope (log2 units) and anchor, as the grid body."""
-        slope = alibi_slope_log2(
-            b, hq_v, num_heads=hq_p if RT else Hq, slopes=alibi_slopes
-        )
-        if causal:
-            anchor = b.add(query, b.const_i32(RIGHT)) if RIGHT else query
-        else:
-            anchor = b.sub(_skv(), b.const_i32(1))
-        return slope, anchor
+    alibi_heads = hq_p if RT else Hq
+    alibi_anchor_kw = dict(
+        causal=causal, anchor_off=RIGHT, seqlen_kv=seqlen_kv_p if RT else Skv
+    )
 
     # ----- CTA-invariant scalar setup (paid ONCE per persistent CTA) -----
     tid = b.thread_id_x()
@@ -2896,31 +2885,29 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
 
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
         if ALIBI:
-            # Seeds the QK accumulator, so in raw (unscaled) score units.
-            _slope, alibi_anchor = _alibi_slope_anchor(
-                hq, b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            (
+                _slope,
+                alibi_slope_raw,
+                _,
+                alibi_anchor,
+                alibi_lane_key,
+                alibi_anchor0,
+                alibi_seed,
+            ) = alibi_dense_prologue(
+                b,
+                hq,
+                num_heads=alibi_heads,
+                slopes=alibi_slopes,
+                qk_scale=qk_scale,
+                q_tok0=q_tok0,
+                lane_h=lane_h,
+                lane_col=lambda: _mfma_32x32_c_col(b, lane, 0),
+                invariant=ALIBI_INVARIANT,
+                **alibi_anchor_kw,
             )
-            alibi_slope_raw = b.fdiv(_slope, qk_scale)
-            alibi_lane_key = b.mul(lane_h, b.const_i32(4))
             # ALiBi modes: raw units where the body folds the scale, else log2.
             if ALIBI_MODE != "pre_qk":
                 alibi_slope_t = alibi_slope_raw if FOLD_SCALE else _slope
-            if ALIBI_INVARIANT:
-                # The seed takes the lane's query column, the offsets the wave's
-                # first anchor (causal anchors are the query plus RIGHT).
-                if causal:
-                    alibi_anchor0 = (
-                        b.add(q_tok0, b.const_i32(RIGHT)) if RIGHT else q_tok0
-                    )
-                    alibi_seed_key = b.sub(
-                        alibi_lane_key, _mfma_32x32_c_col(b, lane, 0)
-                    )
-                else:
-                    alibi_anchor0, alibi_seed_key = alibi_anchor, alibi_lane_key
-                alibi_seed = b.vec_pack(
-                    alibi_invariant_lane_terms(b, alibi_slope_raw, alibi_seed_key),
-                    F32,
-                )
         if STRIDED:
             # This work item's slabs: Q from its slab with its own token stride, K and V
             # buffer resources over their slabs (O's slab is rebuilt in the epilogue from
@@ -3964,7 +3951,10 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             if ALIBI and (not causal or RIGHT):
                 # Recomputed from the epilogue decode: nothing ALiBi crosses the loop
                 # but the raw slope and the anchor.
-                _slope_e, _anchor_e = _alibi_slope_anchor(hq_e, qtok)
+                _slope_e = alibi_slope_log2(
+                    b, hq_e, num_heads=alibi_heads, slopes=alibi_slopes
+                )
+                _anchor_e = alibi_dense_anchor(b, qtok, **alibi_anchor_kw)
                 m_lse = b.fadd(m_lse, alibi_lse_shift(b, _slope_e, _anchor_e, qtok))
             _dense_lse_output(
                 b,

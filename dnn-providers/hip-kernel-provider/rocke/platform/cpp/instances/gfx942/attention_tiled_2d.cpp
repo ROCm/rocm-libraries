@@ -218,6 +218,24 @@ int rocke_attention_tiled_2d_spec_n_blocks_per_tile(const rocke_attention_tiled_
     return rocke_attention_tiled_2d_spec_tile_size_eff(s) / bs;
 }
 
+const char*
+    rocke_attention_tiled_2d_spec_resolved_alibi_mode(const rocke_attention_tiled_2d_spec_t* s)
+{
+    if(!s->use_alibi)
+        return NULL;
+    if(s->alibi_mode != NULL && strcmp(s->alibi_mode, "auto") != 0)
+        return s->alibi_mode;
+    if(s->use_transposed_mask_limit)
+        return s->head_size == 64 ? "pre_qk_invariant" : "pre_qk";
+    if(s->use_register_pv && !s->use_mfma_32x32x8)
+        return "post_qk";
+    /* The 16x16 path takes post_qk wherever the spec check admits it; KV block 32
+     * keeps the add (post_qk measured slower there on one compiler). */
+    if(s->block_m_per_warp == 16 && s->block_size != 32 && !s->has_softcap && !s->use_qq_bias)
+        return "post_qk";
+    return "post_score";
+}
+
 int rocke_attention_tiled_2d_spec_kq_lds_pad_slab_rows(const rocke_attention_tiled_2d_spec_t* s)
 {
     if(!s->use_kq_lds_pad || s->use_fp8_mfma_qk || s->kq_lds_pad_halves == 0
@@ -305,6 +323,7 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
                                                       "QQ",
                                                       (s->use_mfma_32x32 || s->use_mfma_32x32x8)
                                                           && !s->use_transposed_qk_32x32,
+                                                      s->use_transposed_mask_limit,
                                                       msg,
                                                       sizeof(msg));
         if(why != NULL)

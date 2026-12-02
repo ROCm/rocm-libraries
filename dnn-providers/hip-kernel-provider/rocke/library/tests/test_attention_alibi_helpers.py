@@ -28,6 +28,9 @@ from kernels.gfx942.attention_tiled_3d import (
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950Spec2D,
 )
+from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
+    supports_fastkv_register_p_2d_spec,
+)
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx950Spec3D,
 )
@@ -137,6 +140,20 @@ def test_invariant_seed_plus_offset_is_the_tile_bias():
     assert offs[1] > 0
 
 
+def test_dense_anchor_is_the_shifted_query_or_the_last_key():
+    b = _NumpyBuilder()
+    q = np.int32(7)
+
+    def anchor(causal, off, kv=64):
+        return alibi.alibi_dense_anchor(
+            b, q, causal=causal, anchor_off=off, seqlen_kv=kv
+        )
+
+    assert [anchor(True, off) for off in (None, 0, 5, np.int32(3))] == [7, 7, 12, 10]
+    assert anchor(False, 5) == 63
+    assert anchor(False, None, kv=np.int32(40)) == 39
+
+
 def test_lse_shift():
     b = _NumpyBuilder()
     assert alibi.alibi_lse_shift(b, np.float32(0.5), np.int32(9), np.int32(4)) == 2.5
@@ -174,13 +191,89 @@ def test_tiled_spec_alibi_name_token(spec_cls, extra):
     "kw,match",
     [
         # Any unknown string takes the same branch.
-        (dict(use_alibi=True, alibi_mode="seed_tile"), "alibi_mode must be one of"),
+        (
+            dict(use_alibi=True, alibi_mode="seed_tile"),
+            "alibi_mode must be 'auto' or one of",
+        ),
         (dict(use_alibi=False, alibi_mode="pre_qk"), "alibi_mode requires use_alibi"),
     ],
 )
 def test_tiled_2d_spec_refuses_a_bad_alibi_mode(spec_cls, kw, match):
     with pytest.raises(ValueError, match=match):
         spec_cls(**_SPEC_BASE, **kw)
+
+
+# The transposed mask-limit softmax of each arch (a parity-emitter family).
+_MASK_LIMIT = {
+    Gfx942Spec2D: dict(
+        head_size=128,
+        block_size=64,
+        num_query_heads=32,
+        num_kv_heads=8,
+        num_warps=2,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32x8=True,
+        use_transposed_qk_32x32=True,
+        use_transposed_scalar_state=True,
+        use_transposed_mask_once=True,
+        use_transposed_mask_limit=True,
+    ),
+    Gfx950Spec2D: dict(
+        head_size=64,
+        block_size=32,
+        num_query_heads=32,
+        num_kv_heads=32,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32=True,
+        use_transposed_qk_32x32=True,
+        use_transposed_scalar_state=True,
+        use_transposed_mask_once=True,
+        use_transposed_mask_limit=True,
+    ),
+}
+
+
+@pytest.mark.parametrize("spec_cls", [Gfx942Spec2D, Gfx950Spec2D])
+def test_mask_limit_softmax_refuses_post_score(spec_cls):
+    kw = dict(
+        dtype="bf16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        use_alibi=True,
+        **_MASK_LIMIT[spec_cls],
+    )
+    assert spec_cls(**kw).resolved_alibi_mode != "post_score"
+    with pytest.raises(ValueError, match="post_score is not supported on the"):
+        spec_cls(**kw, alibi_mode="post_score")
+
+
+def test_fastkv_register_p_experiment_refuses_alibi():
+    spec = Gfx950Spec2D(
+        head_size=64,
+        block_size=32,
+        num_query_heads=64,
+        num_kv_heads=8,
+        dtype="bf16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        num_warps=4,
+        waves_per_eu=2,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32=True,
+        use_transposed_qk_32x32=True,
+        use_transposed_scalar_state=True,
+        use_fast_paged_kv_desc=True,
+        use_alibi=True,
+    )
+    assert supports_fastkv_register_p_2d_spec(spec) == (
+        False,
+        "fastKV register-P experiment does not support ALiBi",
+    )
 
 
 @pytest.mark.parametrize("spec_cls,extra", _TILED_SPECS)
@@ -233,25 +326,24 @@ def _lowered_gfx942_2d(spec):
     ids=["plain", "bf16", "w1", "b16", "d64", "sinks", "window"],
 )
 def test_gfx942_16x16_default_mode_is_post_qk(over):
-    from kernels.gfx942.attention_tiled_2d import _alibi_mode
-
     spec = Gfx942Spec2D(**{**_GFX942_16X16, **over})
-    assert _alibi_mode(spec) == "post_qk"
-    assert _lowered_gfx942_2d(spec) == _lowered_gfx942_2d(
-        Gfx942Spec2D(**{**_GFX942_16X16, **over}, alibi_mode="post_qk")
-    )
+    explicit = Gfx942Spec2D(**{**_GFX942_16X16, **over}, alibi_mode="post_qk")
+    assert spec.resolved_alibi_mode == "post_qk"
+    # "auto" and the mode it picks must be one kernel, not two cache entries.
+    assert spec.kernel_name() == explicit.kernel_name()
+    assert _lowered_gfx942_2d(spec) == _lowered_gfx942_2d(explicit)
 
 
-# Softcap and QQ bias refuse a named mode; KV block 32 keeps the add by choice.
+# Softcap and QQ bias admit only the per-score add; KV block 32 keeps it by choice.
 @pytest.mark.parametrize(
     "over",
     [dict(has_softcap=True), dict(use_qq_bias=True), dict(block_size=32, tile_size=64)],
     ids=["softcap", "qq_bias", "b32"],
 )
 def test_gfx942_16x16_variants_that_keep_the_per_score_add(over):
-    from kernels.gfx942.attention_tiled_2d import _alibi_mode
-
-    assert _alibi_mode(Gfx942Spec2D(**{**_GFX942_16X16, **over})) is None
+    spec = Gfx942Spec2D(**{**_GFX942_16X16, **over})
+    assert spec.resolved_alibi_mode == "post_score"
+    assert "amposts" in spec.kernel_name().split("_")
 
 
 class _FakeSlopes:

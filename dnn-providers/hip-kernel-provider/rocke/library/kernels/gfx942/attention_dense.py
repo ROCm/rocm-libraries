@@ -578,6 +578,17 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   and with it off the field never reaches the name or the IR.
     use_bias_x4: bool | None = field(default=None, kw_only=True)
 
+    def _auto_alibi_mode(self) -> str:
+        if self.head_size == 64:
+            # pre_qk_invariant keeps its seed live across the KV loop, which the
+            # causal body can spill under the smaller VGPR budget of waves_per_eu > 2.
+            if self.causal and self.resolved_waves_per_eu() > 2:
+                return "post_qk"
+            return "pre_qk_invariant"
+        if self.causal and not self.causal_bottom_right:
+            return "pre_qk"
+        return "pre_qk_invariant"
+
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
         # The persistent body takes the shape at runtime, so only decodes with a
@@ -1607,22 +1618,6 @@ def supports_attention_dense(
     return True, ""
 
 
-def _alibi_mode(spec: Gfx942AttentionDenseSpec) -> str:
-    """How the ALiBi term enters the scores (``ALIBI_MODES``): the spec's
-    ``alibi_mode``, else the measured pick of its family."""
-    if spec.alibi_mode is not None:
-        return spec.alibi_mode
-    if spec.head_size == 64:
-        # pre_qk_invariant keeps its seed live across the KV loop, which the
-        # causal body can spill under the smaller VGPR budget of waves_per_eu > 2.
-        if spec.causal and spec.resolved_waves_per_eu() > 2:
-            return "post_qk"
-        return "pre_qk_invariant"
-    if spec.causal and not spec.causal_bottom_right:
-        return "pre_qk"
-    return "pre_qk_invariant"
-
-
 def build_attention_dense(
     spec: Gfx942AttentionDenseSpec,
     *,
@@ -1787,7 +1782,7 @@ def _build_attention_dense_single_buffer(
             "sink_ptr", PtrType(dtype, "global"), noalias=True, readonly=True, align=16
         )
     ALIBI = spec.use_alibi
-    ALIBI_MODE = _alibi_mode(spec) if ALIBI else None
+    ALIBI_MODE = spec.resolved_alibi_mode
     ALIBI_INVARIANT = ALIBI_MODE == "pre_qk_invariant"
     alibi_slopes = None
     if spec.use_alibi:

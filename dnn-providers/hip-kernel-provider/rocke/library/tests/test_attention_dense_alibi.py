@@ -74,7 +74,15 @@ def _lowered(arch, spec):
         ),
     ]
     + [
-        ({"use_alibi": True, "alibi_mode": "seed_tile"}, "alibi_mode must be one of"),
+        (
+            {"use_alibi": True, "alibi_mode": "seed_tile"},
+            "alibi_mode must be 'auto' or one of",
+        ),
+        # The dense bodies have no per-score add.
+        (
+            {"use_alibi": True, "alibi_mode": "post_score"},
+            "alibi_mode must be 'auto' or one of",
+        ),
         ({"use_alibi": False, "alibi_mode": "pre_qk"}, "alibi_mode requires use_alibi"),
         ({"use_alibi": 1}, "use_alibi must be a bool"),
     ],
@@ -134,14 +142,18 @@ _MASKS = {
 )
 @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persistent"])
 def test_default_mode_per_family(arch, head_size, mask, mode, persistent):
-    """Without ``alibi_mode`` each body emits the mode measured best for its
-    family: the same IR as naming it."""
+    """ "auto" resolves to the mode measured best for the family and must be
+    the same kernel as naming it: one name, one cache slot, the same IR."""
     base = dict(
         use_alibi=True, head_size=head_size, persistent=persistent, **_MASKS[mask]
     )
-    assert _lowered(arch, _spec(arch, **base)) == _lowered(
-        arch, _spec(arch, alibi_mode=mode, **base)
+    auto, named = _spec(arch, **base), _spec(arch, alibi_mode=mode, **base)
+    assert auto.resolved_alibi_mode == mode
+    assert auto.kernel_name() == named.kernel_name()
+    assert attention_dense_cache_key(auto, arch=arch) == attention_dense_cache_key(
+        named, arch=arch
     )
+    assert _lowered(arch, auto) == _lowered(arch, named)
 
 
 # gfx942 is covered by test_kernel_name_covers_every_baked_parameter
