@@ -150,18 +150,6 @@ struct advance_offset
     }
 };
 
-/// \brief Returns whether \p stream is being captured into a HIP graph.
-inline rocrand_status is_stream_capturing(hipStream_t stream, bool& capturing)
-{
-    hipStreamCaptureStatus capture_status = hipStreamCaptureStatusNone;
-    if(hipStreamIsCapturing(stream, &capture_status) != hipSuccess)
-    {
-        return ROCRAND_STATUS_INTERNAL_ERROR;
-    }
-    capturing = capture_status != hipStreamCaptureStatusNone;
-    return ROCRAND_STATUS_SUCCESS;
-}
-
 /// \brief Allocates \p new_count elements for engines, reusing \p ptr if it already holds
 /// \p old_count elements and \p old_count equals \p new_count.
 ///
@@ -176,7 +164,7 @@ rocrand_status
     if(ptr != nullptr && old_count == new_count)
     {
         bool                 capturing;
-        const rocrand_status status = is_stream_capturing(stream, capturing);
+        const rocrand_status status = System::is_stream_capturing(stream, capturing);
         if(status != ROCRAND_STATUS_SUCCESS)
         {
             return status;
@@ -250,7 +238,7 @@ public:
         }
 
         bool           capturing;
-        rocrand_status status = is_stream_capturing(stream, capturing);
+        rocrand_status status = System::is_stream_capturing(stream, capturing);
         if(status != ROCRAND_STATUS_SUCCESS)
         {
             return status;
