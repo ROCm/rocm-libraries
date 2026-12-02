@@ -1,7 +1,7 @@
 {
   "version": "1.2",
-  "id": "6a936625-760f-4893-bde4-609ce30e6670",
-  "name": "hipkernel:Gfx1151WmmaAttentionDecode (gfx1100, 41 contribution(s))",
+  "id": "50cfbffe-63a0-4815-a6a0-7cb9ec8b9b9a",
+  "name": "hipkernel:Gfx1151WmmaAttentionDecode (gfx1100, 60 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$gfx1151_wmma_attention.bias",
@@ -295,6 +295,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "77b88d5a26c79b417034acdd864398e7a72b1399b5d89eebce25bf59f6315194"
+    "hash": "48038b1c5f948a5df732d81fc58f0572cf0a125233ffb11e9e7f551dfcfae358"
   }
 }
