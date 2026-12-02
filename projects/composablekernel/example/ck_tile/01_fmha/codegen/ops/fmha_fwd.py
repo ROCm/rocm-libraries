@@ -1133,6 +1133,7 @@ def qr_tdm_pingpong_feature_pipelines(
     biases=tuple(BIAS_MAP.keys()),
     dropouts=("f", "t"),
     vlayouts=("row", "col"),
+    lses=("t", "f"),
 ):
     """qr_tdm_pingpong's unpacked pipelines, the same features at either input width: logits
     soft cap, every mask (with the simplified masks, a causal band-mask kernel ahead of the
@@ -1147,7 +1148,7 @@ def qr_tdm_pingpong_feature_pipelines(
         ["f", "t"],
         masks,
         biases,
-        ["t", "f"],
+        lses,
         ["t", "f"],
         dropouts,
         vlayouts,
@@ -1219,7 +1220,7 @@ def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
     return not rare_decode or fallback or decode
 
 
-def qr_tdm_pingpong_packgqa_pipelines(hdim_pair, mask_impl, qscales):
+def qr_tdm_pingpong_packgqa_pipelines(hdim_pair, mask_impl, qscales, lses=("f", "t")):
     """qr_tdm_pingpong's packed-GQA decode pipelines: the query heads of a KV head fold into
     one tile's rows (TileFmhaMergeHeadsTraits; fmha_fwd_can_merge_head_groups), so each KV
     head's K/V is read once. Merged rows take their heads' q descales and sink logits
@@ -1232,7 +1233,7 @@ def qr_tdm_pingpong_packgqa_pipelines(hdim_pair, mask_impl, qscales):
     window = "s_mask" if mask_impl == "simplified" else "generic"
     pipelines = []
     for mask, lse, qscale, sink in itertools.product(
-        (no_mask, causal, window), ("f", "t"), qscales, ("f", "t")
+        (no_mask, causal, window), lses, qscales, ("f", "t")
     ):
         constraint = CppConstraint()
         if mask == causal:
@@ -3015,6 +3016,9 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         cls, dtype, hdim, hdim_v, receipt, mask_impl
     ) -> List[FmhaFwdPipeline]:
         pipelines = []
+        # The FP8 family's regular forward stores no LSE, on any pipeline (develop's #16502;
+        # its split-KV keeps the LSE the combine kernel needs).
+        lses = ("f", "t") if dtype in cls._DT_FP16_BF16 else ("f",)
         # qr_tdm_pingpong alone, at every input width: its packed-GQA decode first, then
         # every feature (fp8: no scales or per-tensor, per-head or block descales; MX)
         if (hdim, hdim_v) in gfx125_qr_tdm_pingpong_hdims(dtype):
@@ -3025,7 +3029,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             else:
                 qscales = GFX125_QR_TDM_PINGPONG_FP8_QSCALES
             pipelines += qr_tdm_pingpong_packgqa_pipelines(
-                (hdim, hdim_v), mask_impl, qscales
+                (hdim, hdim_v), mask_impl, qscales, lses
             )
             # Row-major V as develop's qr_tdm (MX also column-major, its usual layout); FP8
             # and MX also as develop: no ALiBi or dropout
@@ -3041,10 +3045,11 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     biases=("no", "bias"),
                     dropouts=("f",),
                     vlayouts=("row", "col") if dtype in cls._DT_MXFP8 else ("row",),
+                    lses=lses,
                 )
         if dtype in cls._DT_MXFP8 and (hdim, hdim_v) in cls._QR_TDM_SCHED_MX_TILES:
             for mask, lse, sink in itertools.product(
-                get_mask_map(mask_impl).keys(), ["f", "t"], ["f", "t"]
+                get_mask_map(mask_impl).keys(), lses, ["f", "t"]
             ):
                 constraint = cls.qr_tdm_mx_sched_constraint(hdim, sink)
                 pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", lse, "f", "mx", mask, "f", "f", sink, F_constraint=constraint))  # fmt: skip
@@ -3064,7 +3069,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             # no dropout or ALiBi; an elementwise bias runs one workgroup a CU
             for mask, lse, qscale, sink, bias in itertools.product(
                 get_mask_map(mask_impl).keys(),
-                ["f", "t"],
+                lses,
                 GFX125_QR_TDM_PINGPONG_FP8_QSCALES,
                 ["f", "t"],
                 ["no", "bias"],

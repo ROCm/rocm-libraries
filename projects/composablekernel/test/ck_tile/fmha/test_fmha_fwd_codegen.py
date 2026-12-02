@@ -1745,6 +1745,21 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         else:
                             self.assertIn(GFX125_QR_TDM_SCHED_SMALL_GRID, constraint)
 
+    def test_fp8_family_forward_takes_no_lse(self):
+        # develop's #16502: the gfx125 FP8-family regular forward (FP8, FP8BF16, MXFP8,
+        # MXFP8BF16) generates no LSE instances, on any pipeline; FP16/BF16 keep them.
+        for dtype in _GFX125_DTYPES:
+            with self.subTest(dtype=dtype):
+                _, kernels = get_fwd_blobs(
+                    ["gfx1250"], f"*_{dtype}_*", 0, [-1], "simplified"
+                )
+                kernels = [k for k in kernels if k.F_dtype == dtype]
+                self.assertTrue(kernels)
+                lses = {k.F_pipeline.F_lse for k in kernels}
+                self.assertEqual(
+                    lses, {"f", "t"} if dtype in ("fp16", "bf16") else {"f"}
+                )
+
     def test_mxfp8bf16_mirrors_mxfp8(self):
         def key(k):
             return (
@@ -1809,7 +1824,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         for k in pingpong
                         if k.F_pipeline.F_packgqa == "f"
                     }
-                    # packed-GQA decode: mask (none, causal, window) x lse x sink
+                    # packed-GQA decode: mask (none, causal, window) x sink (no LSE: the
+                    # FP8 family's regular forward stores none, develop's #16502)
                     self.assertEqual(
                         len(
                             {
@@ -1822,10 +1838,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
                                 if k.F_pipeline.F_packgqa == "t"
                             }
                         ),
-                        12,
+                        6,
                     )
-                    # the causal band variants have no sink (the generic mask serves it)
-                    self.assertEqual(len(variants), 2 * 3 * 2 * 2 - 2 * 2)
+                    # mode x mask x sink, no LSE; the causal band variants have no sink (the
+                    # generic mask serves it)
+                    self.assertEqual(len(variants), 2 * 3 * 2 - 2)
                     k_row = -(-hdim // 64) * 64
                     if -(-hdim // 128) < k_row // 64:
                         k_row = -(-hdim // 128) * 128
