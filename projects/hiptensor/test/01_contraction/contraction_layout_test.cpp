@@ -24,13 +24,15 @@
  *
  *******************************************************************************/
 
-// Binary (D = alpha * A * B + beta * C) and trinary (E = alpha * A * B * C + beta * D)
-// contractions must read and write every tensor through its own modes and strides:
-// permuted mode orders, packed column-major, packed row-major and padded layouts,
-// operands in different layouts, and an additive input laid out differently from the
-// output. The YAML-driven contraction tests compare against hipTensor's CPU reference,
-// which shares the library's mode normalization and stride handling, so a fault there
-// goes unnoticed. The expected values here come from a plain loop over every index.
+// Binary (D = alpha * A * B + beta * C), scale (D = alpha * A * B, no C) and trinary
+// (E = alpha * A * B * C + beta * D) contractions must read and write every tensor through
+// its own modes and strides: permuted mode orders, packed column-major, packed row-major
+// and padded layouts, operands in different layouts, and an additive input laid out
+// differently from the output. Scale contractions set up their kernel arguments
+// separately from binary ones, so they get the same layout cases, minus those about C.
+// The YAML-driven contraction tests compare against hipTensor's CPU reference, which
+// shares the library's mode normalization and stride handling, so a fault there goes
+// unnoticed. The expected values here come from a plain loop over every index.
 //
 // Inputs are small integers and alpha/beta are integers, so every product and partial
 // sum is exact in f32 and the comparison is bit-exact. Output positions that no index
@@ -237,10 +239,10 @@ namespace
     }
 
     // out = alpha * sum(product of factors) + beta * addend, summed over every mode the
-    // factors carry and the output does not. Each offset is sum(index * stride) over the
-    // tensor's own modes.
+    // factors carry and the output does not; without an addend (nullptr), out = alpha * sum.
+    // Each offset is sum(index * stride) over the tensor's own modes.
     std::vector<float> reference(std::vector<HostTensor const*> const& factors,
-                                 HostTensor const&                     addend,
+                                 HostTensor const*                     addend,
                                  HostTensor const&                     out)
     {
         std::vector<int32_t> all = out.modes;
@@ -282,7 +284,7 @@ namespace
         {
             factorStrides.push_back(strideTable(*f));
         }
-        auto const addendStrides = strideTable(addend);
+        auto const addendStrides = addend ? strideTable(*addend) : std::vector<int64_t>{};
         auto const outStrides    = strideTable(out);
 
         auto offset = [](std::vector<int64_t> const& idx, std::vector<int64_t> const& s) {
@@ -309,9 +311,10 @@ namespace
                 acc += product;
             } while(nextIndex(idx, extents, nOut, all.size()));
 
-            expected[offset(idx, outStrides)] = static_cast<float>(
-                alphaValue * acc
-                + betaValue * static_cast<double>(addend.data[offset(idx, addendStrides)]));
+            double const addendTerm
+                = addend ? betaValue * static_cast<double>(addend->data[offset(idx, addendStrides)])
+                         : 0.0;
+            expected[offset(idx, outStrides)] = static_cast<float>(alphaValue * acc + addendTerm);
         } while(nextIndex(idx, extents, 0, nOut));
 
         return expected;
@@ -382,13 +385,19 @@ namespace
         Layout  layoutC;
         Layout  layoutD;
         bool    reverseModesC; // C carries D's modes in reverse order
+        // Scale contraction D = alpha * A * B: no C is passed, so layoutC and
+        // reverseModesC are unused.
+        bool scale = false;
     };
 
     std::string caseName(LayoutCase const& c)
     {
+        auto const partC = c.scale ? std::string()
+                                   : std::string("_C") + toString(c.layoutC)
+                                         + (c.reverseModesC ? "Reversed" : "");
         return std::string(toString(c.pattern)) + "_Rank" + std::to_string(c.rank) + "_A"
-               + toString(c.layoutA) + "_B" + toString(c.layoutB) + "_C" + toString(c.layoutC)
-               + (c.reverseModesC ? "Reversed" : "") + "_D" + toString(c.layoutD);
+               + toString(c.layoutA) + "_B" + toString(c.layoutB) + partC + "_D"
+               + toString(c.layoutD);
     }
 
     struct PatternModes
@@ -475,6 +484,44 @@ namespace
         return cases;
     }
 
+    // The binary cases above without C, minus those about C's own layout and modes.
+    std::vector<LayoutCase> scaleLayoutCases()
+    {
+        auto const col = Layout::Col;
+        auto const row = Layout::Row;
+        auto const pad = Layout::Pad;
+        auto const def = Layout::Default;
+
+        // layoutC and reverseModesC are unused by scale cases.
+        auto scale = [col](Pattern pattern, int rank, Layout a, Layout b, Layout d) {
+            return LayoutCase{pattern, rank, a, b, col, d, false, true};
+        };
+
+        std::vector<LayoutCase> cases = {
+            // Every tensor in the same layout.
+            scale(Pattern::Canonical, 2, col, col, col),
+            scale(Pattern::Canonical, 2, row, row, row),
+            scale(Pattern::Canonical, 2, pad, pad, pad),
+            scale(Pattern::Canonical, 2, def, def, def),
+            scale(Pattern::P1, 2, col, col, col),
+            scale(Pattern::P1, 2, row, row, row),
+            scale(Pattern::P1, 3, col, col, col),
+            scale(Pattern::P2, 2, col, col, col),
+            scale(Pattern::P3, 2, col, col, col),
+            scale(Pattern::P4, 2, col, col, col),
+            scale(Pattern::P5, 2, col, col, col),
+        };
+
+        for(auto pattern : {Pattern::Canonical, Pattern::P1})
+        {
+            // Operands in different layouts.
+            cases.push_back(scale(pattern, 2, col, row, col));
+            cases.push_back(scale(pattern, 2, pad, col, col));
+            cases.push_back(scale(pattern, 2, col, col, row));
+        }
+        return cases;
+    }
+
     void runAndCheck(LayoutCase const& tc)
     {
         auto const modes = patternModes(tc.pattern, tc.rank);
@@ -489,7 +536,8 @@ namespace
         fillRandomIntegers(b, -3, 3, 2u);
         fillRandomIntegers(c, -4, 4, 3u);
 
-        auto const expected = reference({&a, &b}, c, d);
+        // A scale contraction gets no C: null descriptor, modes, beta and data.
+        auto const expected = reference({&a, &b}, tc.scale ? nullptr : &c, d);
 
         ApiObjects                     api;
         hiptensorOperationDescriptor_t op     = nullptr;
@@ -501,8 +549,8 @@ namespace
                                                  descriptor(api, b),
                                                  b.modes.data(),
                                                  HIPTENSOR_OP_IDENTITY,
-                                                 descriptor(api, c),
-                                                 c.modes.data(),
+                                                 tc.scale ? nullptr : descriptor(api, c),
+                                                 tc.scale ? nullptr : c.modes.data(),
                                                  HIPTENSOR_OP_IDENTITY,
                                                  descriptor(api, d),
                                                  d.modes.data(),
@@ -519,14 +567,19 @@ namespace
         std::unique_ptr<DeviceBuffer<uint8_t>> workspace;
         ASSERT_NO_FATAL_FAILURE(planAndWorkspace(api, op, plan, workspaceSize, workspace));
 
-        DeviceBuffer<float> devA(a.data), devB(b.data), devC(c.data), devD(d.data);
+        DeviceBuffer<float>                  devA(a.data), devB(b.data), devD(d.data);
+        std::unique_ptr<DeviceBuffer<float>> devC;
+        if(!tc.scale)
+        {
+            devC = std::make_unique<DeviceBuffer<float>>(c.data);
+        }
         ASSERT_EQ(hiptensorContract(api.handle,
                                     plan,
                                     &alphaValue,
                                     devA.ptr,
                                     devB.ptr,
-                                    &betaValue,
-                                    devC.ptr,
+                                    devC ? &betaValue : nullptr,
+                                    devC ? devC->ptr : nullptr,
                                     devD.ptr,
                                     workspace ? workspace->ptr : nullptr,
                                     workspaceSize,
@@ -602,7 +655,7 @@ namespace
         fillRandomIntegers(c, -3, 3, 6u);
         fillRandomIntegers(d, -4, 4, 7u);
 
-        auto const expected = reference({&a, &b, &c}, d, e);
+        auto const expected = reference({&a, &b, &c}, &d, e);
 
         ApiObjects                     api;
         hiptensorOperationDescriptor_t op     = nullptr;
@@ -672,6 +725,13 @@ TEST_P(ContractionLayoutTest, MatchesIndependentReference)
 INSTANTIATE_TEST_SUITE_P(ContractionLayout,
                          ContractionLayoutTest,
                          ::testing::ValuesIn(layoutCases()),
+                         [](::testing::TestParamInfo<LayoutCase> const& info) {
+                             return caseName(info.param);
+                         });
+
+INSTANTIATE_TEST_SUITE_P(ScaleContractionLayout,
+                         ContractionLayoutTest,
+                         ::testing::ValuesIn(scaleLayoutCases()),
                          [](::testing::TestParamInfo<LayoutCase> const& info) {
                              return caseName(info.param);
                          });
