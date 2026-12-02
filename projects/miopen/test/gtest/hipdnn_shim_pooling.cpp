@@ -41,6 +41,15 @@
 
 namespace hs = hipdnn_shim_test;
 
+// As in tensor_api.cpp: an out-of-range enum value is formally undefined behavior, so it is built
+// only where UBSan's enum check cannot be on (builds with NDEBUG), and the cases are skipped
+// elsewhere.
+#if(defined(__clang__) || defined(__GNUG__)) && !defined(NDEBUG)
+#define POOL_USE_OUT_OF_RANGE_ENUM 0
+#else
+#define POOL_USE_OUT_OF_RANGE_ENUM 1
+#endif
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -1050,6 +1059,23 @@ TEST(GPU_HipdnnShimPoolStatus_FP32, StatusMatchesMiopen)
                                         &hs::kZero),
                       miopenStatusNotImplemented);
     }
+
+#if POOL_USE_OUT_OF_RANGE_ENUM
+    // An index type MIOpen does not define: its solvers name the type in their build parameters
+    // for every mode, so backward fails with UnknownError, average pooling included.
+    for(const auto mode : {miopenPoolingAverage, miopenPoolingMax})
+    {
+        PoolData<float> d;
+        ASSERT_NO_FATAL_FAILURE(
+            d.Init(SmallCase(mode), miopenIndexUint32, miopenPoolingWorkspaceIndexImage));
+        ASSERT_EQ(miopenSetPoolingIndexType(d.pool.handle, static_cast<miopenIndexType_t>(7)),
+                  miopenStatusSuccess);
+        expect_status(mode == miopenPoolingMax ? "backward-undefined-index-max"
+                                               : "backward-undefined-index-avg",
+                      d.Backward(Route::Public),
+                      miopenStatusUnknownError);
+    }
+#endif
 
     // Max pooling that keeps its index: the index must count the positions, and a workspace is
     // required. Both come before the solver search.
