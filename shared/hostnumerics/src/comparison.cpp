@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -23,8 +22,8 @@
 #include "detail/comparison_common.hpp"
 #include "detail/comparison_fast_path.hpp"
 #include "detail/comparison_iteration.hpp"
+#include "detail/index_iteration.hpp"
 #include "detail/layout_analysis.hpp"
-#include "detail/runtime_tensor_io.hpp"
 #include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
@@ -381,37 +380,99 @@ std::optional<ComparisonTolerance> findAllCloseTolerance(
                          indices, order);
 }
 
+namespace {
+void validateSentinelInput(ScalarType type, std::span<const std::byte> storage, size_t firstElement,
+                           size_t elementCount,
+                           std::optional<std::span<const std::byte>> encoding) {
+    detail::validateSentinelRange(type, storage, firstElement, elementCount);
+    if (encoding && encoding->size() != (scalarTypeInfo(type).storageBits + 7u) / 8u)
+        throw std::runtime_error("Sentinel encoding must contain one scalar.");
+}
+
+template <typename VisitIndices>
+SentinelReport scanSentinels(ScalarType type, std::span<const std::byte> storage,
+                             SentinelRegion region, size_t maxReported, size_t maxElements,
+                             std::optional<std::span<const std::byte>> encoding,
+                             VisitIndices&& visitIndices) {
+    SentinelReport report;
+    report.reportedMismatches.reserve(std::min(maxReported, maxElements));
+    const auto recordMismatch = [&](size_t index, auto sample) {
+        ++report.mismatches;
+        if (report.reportedMismatches.size() < maxReported)
+            report.reportedMismatches.push_back({region, index, sample()});
+    };
+    if (!encoding) {
+        visitScalarType(type, [&]<typename Tag>() {
+            report.checked = visitIndices([&](size_t index) {
+                const auto observed =
+                    detail::loadComparisonScalar<Tag>(storage, static_cast<ptrdiff_t>(index));
+                if (!detail::isUnwrittenSentinelValue<Tag>(observed))
+                    recordMismatch(index, [&] { return detail::typedComparisonValue(observed); });
+            });
+        });
+        return report;
+    }
+
+    const auto read = visitScalarType(
+        type, []<typename Tag>() { return &detail::loadComparisonValueKnown<Tag>; });
+    const auto scan = [&](auto matches) {
+        report.checked = visitIndices([&](size_t index) {
+            if (!matches(index))
+                recordMismatch(index, [&] { return read(storage, static_cast<ptrdiff_t>(index)); });
+        });
+    };
+    const auto bits = scalarTypeInfo(type).storageBits;
+    if (bits < 8) {
+        const auto expected = std::to_integer<unsigned>(encoding->front()) & ((1u << bits) - 1);
+        scan([&](size_t index) {
+            return detail::readPackedCode(storage, index * bits, bits) == expected;
+        });
+    } else if (bits == 8) {
+        const auto expected = encoding->front();
+        scan([&](size_t index) { return storage[index] == expected; });
+    } else {
+        const auto expected = *encoding;
+        scan([&](size_t index) {
+            return std::memcmp(storage.data() + index * expected.size(), expected.data(),
+                               expected.size()) == 0;
+        });
+    }
+    return report;
+}
+}  // namespace
+
 SentinelReport checkUnwrittenSentinel(ScalarType type, std::span<const std::byte> storage,
                                       size_t firstElement, size_t elementCount,
                                       SentinelRegion region, size_t maxReportedMismatches) {
-    detail::validateSentinelRange(type, storage, firstElement, elementCount);
+    return checkUnwrittenSentinel(type, storage, firstElement, elementCount, region,
+                                  maxReportedMismatches, std::nullopt);
+}
 
-    SentinelReport result;
-    result.checked = elementCount;
-    result.reportedMismatches.reserve(std::min(maxReportedMismatches, elementCount));
-    const auto load = scalarTypeInfo(type).category == ScalarCategory::Complex
-                          ? detail::runtimeLoadFunction<std::complex<double>>(type)
-                          : nullptr;
-    const auto loadReal = load == nullptr ? detail::runtimeLoadFunction<double>(type) : nullptr;
-    for (size_t index = 0; index < elementCount; ++index) {
-        const ptrdiff_t offset = static_cast<ptrdiff_t>(firstElement + index);
-        const ComparisonValue value = load != nullptr
-                                          ? detail::typedComparisonValue(load(storage, offset))
-                                          : detail::typedComparisonValue(loadReal(storage, offset));
-        if (!detail::isUnwrittenSentinelValue(type, value)) {
-            ++result.mismatches;
-            if (result.reportedMismatches.size() < maxReportedMismatches)
-                result.reportedMismatches.push_back({region, static_cast<size_t>(offset), value});
-        }
-    }
-    return result;
+SentinelReport checkUnwrittenSentinel(ScalarType type, std::span<const std::byte> storage,
+                                      size_t firstElement, size_t elementCount,
+                                      SentinelRegion region, size_t maxReportedMismatches,
+                                      std::optional<std::span<const std::byte>> expectedEncoding) {
+    validateSentinelInput(type, storage, firstElement, elementCount, expectedEncoding);
+    return scanSentinels(type, storage, region, maxReportedMismatches, elementCount,
+                         expectedEncoding, [&](auto inspect) {
+                             for (size_t index = 0; index < elementCount; ++index)
+                                 inspect(firstElement + index);
+                             return elementCount;
+                         });
 }
 
 SentinelReport checkUnusedTensorStorage(const Tensor& logicalTensor, size_t allocatedElements,
                                         SentinelRegion region, size_t maxReportedMismatches) {
+    return checkUnusedTensorStorage(logicalTensor, allocatedElements, region, maxReportedMismatches,
+                                    std::nullopt);
+}
+
+SentinelReport checkUnusedTensorStorage(
+    const Tensor& logicalTensor, size_t allocatedElements, SentinelRegion region,
+    size_t maxReportedMismatches, std::optional<std::span<const std::byte>> expectedEncoding) {
     const auto& layout = logicalTensor.layout();
-    detail::validateSentinelRange(logicalTensor.type(), logicalTensor.rawEncodedBackingStorage(), 0,
-                                  allocatedElements);
+    validateSentinelInput(logicalTensor.type(), logicalTensor.rawEncodedBackingStorage(), 0,
+                          allocatedElements, expectedEncoding);
     const auto bounds = detail::elementBounds(layout);
     if (bounds && (bounds->lowest < 0 || static_cast<size_t>(bounds->highest) >= allocatedElements))
         throw std::runtime_error("Logical tensor addresses outside allocated storage.");
@@ -422,27 +483,16 @@ SentinelReport checkUnusedTensorStorage(const Tensor& logicalTensor, size_t allo
             used[static_cast<size_t>(detail::preparedElementOffset(layout, coordinates))] = true;
         });
 
-    SentinelReport result;
-    result.reportedMismatches.reserve(maxReportedMismatches);
-    const auto storage = logicalTensor.rawEncodedBackingStorage();
-    const auto type = logicalTensor.type();
-    const auto load = scalarTypeInfo(type).category == ScalarCategory::Complex
-                          ? detail::runtimeLoadFunction<std::complex<double>>(type)
-                          : nullptr;
-    const auto loadReal = load == nullptr ? detail::runtimeLoadFunction<double>(type) : nullptr;
-    for (size_t index = 0; index < allocatedElements; ++index) {
-        if (used[index]) continue;
-        ++result.checked;
-        const auto offset = static_cast<ptrdiff_t>(index);
-        const auto value = load != nullptr
-                               ? detail::typedComparisonValue(load(storage, offset))
-                               : detail::typedComparisonValue(loadReal(storage, offset));
-        if (!detail::isUnwrittenSentinelValue(type, value)) {
-            ++result.mismatches;
-            if (result.reportedMismatches.size() < maxReportedMismatches)
-                result.reportedMismatches.push_back({region, index, value});
-        }
-    }
-    return result;
+    return scanSentinels(logicalTensor.type(), logicalTensor.rawEncodedBackingStorage(), region,
+                         maxReportedMismatches, allocatedElements, expectedEncoding,
+                         [&](auto inspect) {
+                             size_t checked = 0;
+                             for (size_t index = 0; index < allocatedElements; ++index) {
+                                 if (used[index]) continue;
+                                 ++checked;
+                                 inspect(index);
+                             }
+                             return checked;
+                         });
 }
 }  // namespace roc::hostnumerics

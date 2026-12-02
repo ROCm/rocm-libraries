@@ -21,9 +21,12 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace TensileLite;
@@ -106,6 +109,27 @@ namespace
         setOption(args, "print-tensor-scale-alpha-vec", false);
         setOption(args, "print-tensor-amaxd", false);
         return args;
+    }
+
+    // The two logical outputs occupy offsets 5 and 11, leaving five guards in each
+    // of the before, inside and after regions. The reference only covers the tensor.
+    template <typename T>
+    std::pair<bool, std::string> checkGuardedOutput(ReferenceValidator&      validator,
+                                                    rocisa::DataType         type,
+                                                    const std::array<T, 17>& storage)
+    {
+        const TensorDescriptor descriptor("D", type, {2}, {6});
+        const std::array<T, 7> reference{};
+        ::testing::internal::CaptureStdout();
+        const bool failed = validator.checkResults(descriptor,
+                                                   reference.data(),
+                                                   storage.data() + 5,
+                                                   storage.size(),
+                                                   false,
+                                                   roc::hostnumerics::IndexRange::all(2),
+                                                   0.0,
+                                                   BoundsCheckMode::NaN);
+        return {failed, ::testing::internal::GetCapturedStdout()};
     }
 
     class CapturingReporter : public ResultReporter
@@ -323,6 +347,61 @@ TEST_F(ReferenceValidatorTest, FailureDoesNotDependOnPrintMax)
     validator->postSolution();
     EXPECT_EQ(validation(), "FAILED");
     EXPECT_EQ(validator->error(), 1);
+}
+
+TEST_F(ReferenceValidatorTest, FiniteFp8GuardsRequireTheirExactBadOutputEncoding)
+{
+    setOption(args, "print-max", 0);
+    ReferenceValidator validator(args);
+
+    for(auto type :
+        {rocisa::DataType::Float8, rocisa::DataType::Float8_fnuz, rocisa::DataType::BFloat8_fnuz})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        const uint8_t           guard = type == rocisa::DataType::Float8 ? 0x7f : 0x80;
+        std::array<uint8_t, 17> storage;
+        storage.fill(guard);
+        storage[5] = storage[11] = 0;
+        EXPECT_FALSE(checkGuardedOutput(validator, type, storage).first);
+
+        // 0xff is also a NaN in OCP E4M3, but the kernel overwrote the guard.
+        for(size_t index : {0u, 6u, 12u})
+        {
+            SCOPED_TRACE(index);
+            storage[index] = 0xff;
+            EXPECT_TRUE(checkGuardedOutput(validator, type, storage).first);
+            storage[index] = guard;
+        }
+    }
+}
+
+TEST_F(ReferenceValidatorTest, GuardReportsCountEveryOverwriteAndLimitExamplesPerRegion)
+{
+    const std::array<float, 17> storage{}; // Correct logical zeros, overwritten guards.
+    for(int printMax : {2, 0})
+    {
+        SCOPED_TRACE(printMax);
+        setOption(args, "print-max", printMax);
+        ReferenceValidator validator(args);
+        const auto [failed, output]
+            = checkGuardedOutput(validator, rocisa::DataType::Float, storage);
+        EXPECT_TRUE(failed);
+        for(const std::string region : {"before", "inside", "after"})
+        {
+            const std::string marker = "Value written " + region + " output buffer";
+            size_t            count  = 0;
+            for(size_t pos = output.find(marker); pos != std::string::npos;
+                pos        = output.find(marker, pos + marker.size()))
+                ++count;
+            EXPECT_EQ(count, static_cast<size_t>(printMax)) << region;
+        }
+        for(const std::string region : {"Before", "Inside", "After"})
+        {
+            const std::string summary = region + " buffer: found 5 errors in 5 values checked.";
+            EXPECT_EQ(output.find(summary) != std::string::npos, printMax != 0) << region;
+        }
+        EXPECT_EQ(output.find("Performed bounds check") != std::string::npos, printMax != 0);
+    }
 }
 
 TEST_F(ReferenceValidatorTest, EachDeviceUsesItsOwnReferenceAndBoundsMode)

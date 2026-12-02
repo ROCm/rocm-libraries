@@ -1,7 +1,10 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <array>
 #include <complex>
+#include <cstddef>
+#include <span>
 #include <vector>
 
 #include "hostnumerics_test_support.hpp"
@@ -579,3 +582,57 @@ void testComparisonProgram() {
             "All-close comparison treated explicit indices as a contiguous prefix.");
 }
 }  // namespace hostnumerics_test
+
+TEST(Comparison, ExactSentinelsDistinguishNanEncodingsInRangesAndTensorHoles) {
+    using namespace roc::hostnumerics;
+    constexpr std::byte positiveNan{0x7f}, negativeNan{0xff};
+    const std::array bytes{negativeNan, negativeNan, positiveNan, positiveNan};
+    const std::array expected{positiveNan};
+    const auto view =
+        Tensor::copyEncodedBackingStorage(ScalarType::Float8E4M3, Layout(Shape{2}, {2}, 0), bytes);
+    EXPECT_TRUE(
+        checkUnwrittenSentinel(view.type(), bytes, 0, 4, SentinelRegion::Before, 0).passed());
+    EXPECT_TRUE(checkUnusedTensorStorage(view, 4, SentinelRegion::Inside, 0).passed());
+
+    const auto range =
+        checkUnwrittenSentinel(view.type(), bytes, 0, 4, SentinelRegion::Before, 1, expected);
+    EXPECT_EQ(range.checked, 4u);
+    EXPECT_EQ(range.mismatches, 2u);
+    ASSERT_EQ(range.reportedMismatches.size(), 1u);
+    EXPECT_EQ(range.reportedMismatches[0].index, 0u);
+    const auto holes = checkUnusedTensorStorage(view, 4, SentinelRegion::Inside, 1, expected);
+    EXPECT_EQ(holes.checked, 2u);
+    EXPECT_EQ(holes.mismatches, 1u);
+    ASSERT_EQ(holes.reportedMismatches.size(), 1u);
+    EXPECT_EQ(holes.reportedMismatches[0].index, 1u);
+    EXPECT_TRUE(
+        checkUnwrittenSentinel(view.type(), bytes, 0, 4, SentinelRegion::Before, 0, std::nullopt)
+            .passed());
+    const std::span<const std::byte> empty;
+    EXPECT_THROW(checkUnwrittenSentinel(view.type(), bytes, 0, 0, SentinelRegion::Before, 0, empty),
+                 std::runtime_error);
+    EXPECT_THROW(checkUnusedTensorStorage(view, 4, SentinelRegion::Inside, 0, empty),
+                 std::runtime_error);
+    EXPECT_THROW(checkUnwrittenSentinel(view.type(), bytes, 0, 0, SentinelRegion::Before, 0, bytes),
+                 std::runtime_error);
+}
+
+TEST(Comparison, ExactSentinelsSupportPackedAndMultibyteEncodings) {
+    using namespace roc::hostnumerics;
+    // Four six-bit codes 5, 6, 5, 6. The unused high bits of the supplied code are ignored.
+    const std::array packed{std::byte{0x85}, std::byte{0x51}, std::byte{0x18}};
+    const std::array code{std::byte{0xc5}};
+    const auto codes = checkUnwrittenSentinel(ScalarType::Float6E2M3, packed, 1, 3,
+                                              SentinelRegion::After, 0, code);
+    EXPECT_EQ(codes.checked, 3u);
+    EXPECT_EQ(codes.mismatches, 2u);
+    EXPECT_TRUE(codes.reportedMismatches.empty());
+
+    const std::array<float, 2> zeros{-0.0f, 0.0f};
+    const auto bytes = std::as_bytes(std::span(zeros));
+    const auto signedZero = checkUnwrittenSentinel(
+        ScalarType::Float32, bytes, 0, 2, SentinelRegion::Before, 1, bytes.first(sizeof(float)));
+    EXPECT_EQ(signedZero.mismatches, 1u);
+    ASSERT_EQ(signedZero.reportedMismatches.size(), 1u);
+    EXPECT_EQ(signedZero.reportedMismatches[0].index, 1u);
+}

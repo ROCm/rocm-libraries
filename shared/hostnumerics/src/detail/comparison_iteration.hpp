@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -34,7 +35,21 @@ ComparisonValue loadComparisonValueKnown(std::span<const std::byte> storage, ptr
     return typedComparisonValue(loadComparisonScalar<Tag>(storage, offset));
 }
 
-bool isUnwrittenSentinelValue(ScalarType type, const ComparisonValue& value);
+template <typename Tag, typename Value>
+bool isUnwrittenSentinelValue(const Value& value) {
+    constexpr auto& info = scalarTypeInfo(Tag::type);
+    if constexpr (info.category == ScalarCategory::FloatingPoint)
+        return info.supportsInfinity ? std::isinf(value) : std::isnan(value);
+    else if constexpr (info.category == ScalarCategory::Complex)
+        return std::isinf(value.real()) && std::isinf(value.imag());
+    else if constexpr (info.category == ScalarCategory::SignedInteger)
+        return static_cast<double>(value) == -std::ldexp(1.0, info.storageBits - 1);
+    else if constexpr (info.category == ScalarCategory::UnsignedInteger)
+        return static_cast<double>(value) == std::ldexp(1.0, info.storageBits) - 1.0;
+    else
+        return false;
+}
+
 void validateSentinelRange(ScalarType type, std::span<const std::byte> storage, size_t firstElement,
                            size_t elementCount);
 

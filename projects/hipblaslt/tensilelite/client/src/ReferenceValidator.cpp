@@ -78,6 +78,36 @@ namespace TensileLite
                            : ReferenceElements::all();
             }
 
+            std::optional<std::span<const std::byte>> exactBadOutputEncoding(rocisa::DataType type)
+            {
+                // These finite FP8 formats use a specific NaN as their unwritten guard.
+                // OCP E4M3 also has a negative NaN, which counts as an overwrite.
+                static constexpr std::array ocp{std::byte{0x7f}};
+                static constexpr std::array fnuz{std::byte{0x80}};
+                switch(type)
+                {
+                case rocisa::DataType::Float8:
+                    return std::span(ocp);
+                case rocisa::DataType::Float8_fnuz:
+                case rocisa::DataType::BFloat8_fnuz:
+                    return std::span(fnuz);
+                default:
+                    return std::nullopt;
+                }
+            }
+
+            void printGuardRegion(const char*                              heading,
+                                  const char*                              location,
+                                  const roc::hostnumerics::SentinelReport& report)
+            {
+                std::cout << heading << " buffer: found " << report.mismatches << " errors in "
+                          << report.checked << " values checked." << std::endl;
+                for(const auto& mismatch : report.reportedMismatches)
+                    std::cout << "Value written " << location << " output buffer at index "
+                              << mismatch.index << ": found " << mismatch.observed.real
+                              << " instead of the unwritten sentinel" << std::endl;
+            }
+
             // One selection per GEMM of the problem a device runs.
             std::vector<roc::hostnumerics::IndexRange>
                 outputSelectionsFor(ContractionProblem const* problem, int elementsToValidate)
@@ -886,71 +916,49 @@ namespace TensileLite
                           << comparison.compared << " total values compared." << std::endl;
             }
 
-            roc::hostnumerics::SentinelReport sentinel;
+            roc::hostnumerics::SentinelReport before, inside, after;
             const auto                        completeStorage = std::span<const std::byte>(
                 reinterpret_cast<const std::byte*>(m_cpuResultBuffer.get()), bytesToCopy);
+            const auto expectedGuard = exactBadOutputEncoding(tensor.dataType());
             if(elementsBeforeData != 0)
-            {
-                sentinel.append(roc::hostnumerics::checkUnwrittenSentinel(
-                                    scalarType,
-                                    completeStorage,
-                                    0,
-                                    elementsBeforeData,
-                                    roc::hostnumerics::SentinelRegion::Before,
-                                    options.maxReportedMismatches),
-                                options.maxReportedMismatches);
-            }
+                before = roc::hostnumerics::checkUnwrittenSentinel(
+                    scalarType,
+                    completeStorage,
+                    0,
+                    elementsBeforeData,
+                    roc::hostnumerics::SentinelRegion::Before,
+                    options.maxReportedMismatches,
+                    expectedGuard);
             if(boundsCheck == BoundsCheckMode::NaN
                && (outputSelection.count() == resultTensor.elementCount() || m_freivalds))
-            {
-                sentinel.append(roc::hostnumerics::checkUnusedTensorStorage(
-                                    resultTensor,
-                                    tensor.totalAllocatedElements(),
-                                    roc::hostnumerics::SentinelRegion::Inside,
-                                    options.maxReportedMismatches),
-                                options.maxReportedMismatches);
-            }
+                inside = roc::hostnumerics::checkUnusedTensorStorage(
+                    resultTensor,
+                    tensor.totalAllocatedElements(),
+                    roc::hostnumerics::SentinelRegion::Inside,
+                    options.maxReportedMismatches,
+                    expectedGuard);
             if(elementsAfterData != 0)
+                after = roc::hostnumerics::checkUnwrittenSentinel(
+                    scalarType,
+                    completeStorage,
+                    elementsBeforeData + tensor.totalAllocatedElements(),
+                    elementsAfterData,
+                    roc::hostnumerics::SentinelRegion::After,
+                    options.maxReportedMismatches,
+                    expectedGuard);
+
+            ScopedTimer  reportTimer("validate_report");
+            const size_t checked = before.checked + inside.checked + after.checked;
+            if(checked != 0 && m_printMax > 0)
             {
-                sentinel.append(roc::hostnumerics::checkUnwrittenSentinel(
-                                    scalarType,
-                                    completeStorage,
-                                    elementsBeforeData + tensor.totalAllocatedElements(),
-                                    elementsAfterData,
-                                    roc::hostnumerics::SentinelRegion::After,
-                                    options.maxReportedMismatches),
-                                options.maxReportedMismatches);
+                std::cout << "Performed bounds check on " << checked << " elements." << std::endl;
+                printGuardRegion("Before", "before", before);
+                printGuardRegion("Inside", "inside", inside);
+                printGuardRegion("After", "after", after);
             }
 
-            ScopedTimer reportTimer("validate_report");
-            if(sentinel.checked != 0 && m_printMax > 0)
-            {
-                std::cout << "Performed bounds check on " << sentinel.checked << " elements."
-                          << std::endl;
-            }
-            for(const auto& mismatch : sentinel.reportedMismatches)
-            {
-                const char* location = "near";
-                switch(mismatch.region)
-                {
-                case roc::hostnumerics::SentinelRegion::Before:
-                    location = "before";
-                    break;
-                case roc::hostnumerics::SentinelRegion::Inside:
-                    location = "inside";
-                    break;
-                case roc::hostnumerics::SentinelRegion::After:
-                    location = "after";
-                    break;
-                case roc::hostnumerics::SentinelRegion::Unspecified:
-                    break;
-                }
-                std::cout << "Value written " << location << " output buffer at index "
-                          << mismatch.index << ": found " << mismatch.observed.real
-                          << " instead of the unwritten sentinel" << std::endl;
-            }
-
-            const bool failed = !comparison.passed() || !sentinel.passed();
+            const bool failed
+                = !comparison.passed() || !before.passed() || !inside.passed() || !after.passed();
             if(failed)
             {
                 m_errorInSolution = true;

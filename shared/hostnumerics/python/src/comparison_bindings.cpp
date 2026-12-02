@@ -6,9 +6,11 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <cstddef>
 #include <optional>
 #include <roc/hostnumerics/comparison.hpp>
 #include <roc/hostnumerics/permutation.hpp>
+#include <span>
 #include <vector>
 
 #include "bindings.hpp"
@@ -17,6 +19,13 @@ namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
+namespace {
+std::optional<std::span<const std::byte>> sentinelEncoding(const std::optional<nb::bytes>& bytes) {
+    if (!bytes) return std::nullopt;
+    return std::as_bytes(std::span(bytes->c_str(), bytes->size()));
+}
+}  // namespace
+
 void registerComparisonBindings(nb::module_& module) {
     nb::enum_<UlpComparisonMode>(module, "UlpComparisonMode")
         .value("RelativeSpacing", UlpComparisonMode::RelativeSpacing)
@@ -175,19 +184,22 @@ void registerComparisonBindings(nb::module_& module) {
         "observed"_a, "expected"_a, "absolute_candidates"_a, "relative_candidates"_a, "options"_a);
     module.def(
         "check_unwritten_sentinel",
-        [](const Tensor& tensor, SentinelRegion region, size_t maxReportedMismatches) {
-            return checkUnwrittenSentinel(tensor.type(), tensor.rawEncodedBackingStorage(), 0,
-                                          tensor.shape().elementCount(), region,
-                                          maxReportedMismatches);
+        [](const Tensor& tensor, SentinelRegion region, size_t maxReportedMismatches,
+           const std::optional<nb::bytes>& expectedEncoding) {
+            return checkUnwrittenSentinel(
+                tensor.type(), tensor.rawEncodedBackingStorage(), 0, tensor.shape().elementCount(),
+                region, maxReportedMismatches, sentinelEncoding(expectedEncoding));
         },
-        "tensor"_a, "region"_a, "max_reported_mismatches"_a);
+        "tensor"_a, "region"_a, "max_reported_mismatches"_a, "expected_encoding"_a = nb::none());
     module.def(
         "check_unused_tensor_storage",
         [](const Tensor& tensor, size_t allocatedElements, SentinelRegion region,
-           size_t maxReportedMismatches) {
+           size_t maxReportedMismatches, const std::optional<nb::bytes>& expectedEncoding) {
             return checkUnusedTensorStorage(tensor, allocatedElements, region,
-                                            maxReportedMismatches);
+                                            maxReportedMismatches,
+                                            sentinelEncoding(expectedEncoding));
         },
-        "tensor"_a, "allocated_elements"_a, "region"_a, "max_reported_mismatches"_a);
+        "tensor"_a, "allocated_elements"_a, "region"_a, "max_reported_mismatches"_a,
+        "expected_encoding"_a = nb::none());
 }
 }  // namespace roc::hostnumerics::python_bindings

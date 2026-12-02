@@ -6,6 +6,27 @@ from _hostnumerics_test_support import *  # noqa: F403
 
 
 class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
+    def test_tutorial_check_the_written_guard_bytes(self):
+        """Detect an overwritten E4M3 NaN guard in the gap between two tensor elements."""
+        region = hv.SentinelRegion.Inside
+        raw = bytes.fromhex("7f ff 7f")
+        layout = hv.Layout(hv.Shape([2]), [2], 0)
+        tensor = hv.Tensor.from_storage(hv.ScalarType.Float8E4M3, layout, raw)
+        self.assertTrue(hv.check_unused_tensor_storage(tensor, 3, region, 1).passed)
+        guard = bytes.fromhex("7f")
+        holes = hv.check_unused_tensor_storage(
+            tensor, 3, region, 1, expected_encoding=guard
+        )
+        self.assertEqual((holes.checked, holes.mismatches), (1, 1))
+        self.assertEqual(holes.reported_mismatches[0].index, 1)
+        dense = hv.Tensor.from_storage(
+            hv.ScalarType.Float8E4M3, hv.Layout(hv.Shape([3]), [1], 0), raw
+        )
+        report = hv.check_unwritten_sentinel(dense, region, 1, expected_encoding=guard)
+        self.assertEqual(report.mismatches, sum(b != guard[0] for b in raw))
+        with self.assertRaises(RuntimeError):
+            hv.check_unwritten_sentinel(dense, region, 1, expected_encoding=b"")
+
     def test_generation_and_comparison(self):
         seed = 17
         recipe = real_generation_recipe_last_dimension_fastest(

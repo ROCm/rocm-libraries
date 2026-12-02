@@ -3,34 +3,10 @@
 
 #include "detail/comparison_iteration.hpp"
 
-#include <cmath>
 #include <limits>
 #include <stdexcept>
 
 namespace roc::hostnumerics::detail {
-bool isUnwrittenSentinelValue(ScalarType type, const ComparisonValue& value) {
-    const auto& info = scalarTypeInfo(type);
-    switch (info.category) {
-        case ScalarCategory::SignedInteger: {
-            const double lowest = info.storageBits == 64
-                                      ? static_cast<double>(std::numeric_limits<int64_t>::lowest())
-                                      : -std::ldexp(1.0, info.storageBits - 1);
-            return value.real == lowest;
-        }
-        case ScalarCategory::UnsignedInteger:
-            return value.real == std::ldexp(1.0, info.storageBits) - 1.0;
-        case ScalarCategory::FloatingPoint:
-            return info.supportsInfinity ? std::isinf(value.real) : std::isnan(value.real);
-        case ScalarCategory::Complex:
-            return std::isinf(value.real) && std::isinf(value.imaginary);
-        case ScalarCategory::Boolean:
-            return false;
-        case ScalarCategory::Count:
-            break;
-    }
-    return false;
-}
-
 void validateSentinelRange(ScalarType type, std::span<const std::byte> storage, size_t firstElement,
                            size_t elementCount) {
     const size_t storageBits = scalarTypeInfo(type).storageBits;

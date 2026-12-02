@@ -232,15 +232,6 @@ struct SentinelReport {
     bool passed() const {
         return mismatches == 0;
     }
-
-    void append(const SentinelReport& other, size_t maxReportedMismatches) {
-        checked += other.checked;
-        mismatches += other.mismatches;
-        for (const auto& mismatch : other.reportedMismatches) {
-            if (reportedMismatches.size() >= maxReportedMismatches) break;
-            reportedMismatches.push_back(mismatch);
-        }
-    }
 };
 
 /// Absolute-only elementwise comparison that treats NaNs as equal.
@@ -308,9 +299,24 @@ SentinelReport checkUnwrittenSentinel(ScalarType type, std::span<const std::byte
                                       size_t firstElement, size_t elementCount,
                                       SentinelRegion region, size_t maxReportedMismatches);
 
+/// With an expectedEncoding, compares each element's stored bits with one encoded
+/// scalar. For example, an E4M3 guard of 0x7f detects a write of 0xff even though both decode
+/// as NaN. The encoding must occupy exactly ceil(storageBits / 8) bytes. Packed scalars use
+/// the low storageBits of the first byte.
+/// std::nullopt uses the default unwritten sentinel for the type. An engaged empty span throws.
+SentinelReport checkUnwrittenSentinel(ScalarType type, std::span<const std::byte> storage,
+                                      size_t firstElement, size_t elementCount,
+                                      SentinelRegion region, size_t maxReportedMismatches,
+                                      std::optional<std::span<const std::byte>> expectedEncoding);
+
 /// Checks every element in `[0, allocatedElements)` that is not addressed by `logicalTensor`.
 /// Reported indices are storage element offsets in that same range. Throws `std::runtime_error`
 /// if the allocated range exceeds storage or any logical tensor coordinate addresses outside it.
 SentinelReport checkUnusedTensorStorage(const Tensor& logicalTensor, size_t allocatedElements,
                                         SentinelRegion region, size_t maxReportedMismatches);
+
+/// Uses the same exact-encoding rules as checkUnwrittenSentinel for unused tensor storage.
+SentinelReport checkUnusedTensorStorage(const Tensor& logicalTensor, size_t allocatedElements,
+                                        SentinelRegion region, size_t maxReportedMismatches,
+                                        std::optional<std::span<const std::byte>> expectedEncoding);
 }  // namespace roc::hostnumerics
