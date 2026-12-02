@@ -215,8 +215,8 @@ void checkTensorsSupported(
     }
 }
 
-// IO-tensor validation for the flat-view modes, which replaces checkTensorsSupported and
-// issue 16024 for them. Both tensors must hold equal dims of rank 2 to 4 in one dense
+// WORKAROUND_ISSUE_16023: IO-tensor validation for the flat-view modes, which replaces
+// checkTensorsSupported and issue 16024 for them. Both tensors must hold equal dims of rank 1 to 4 in one dense
 // layout: ordered by the input's strides over the axes with extent > 1, every input and
 // output stride equals the product of the extents before it. That makes the logical index of
 // an element the same offset in [0, N) on both sides, so the {1, 1, 1, N} view pairs the same
@@ -248,11 +248,11 @@ void checkFlatTensorsSupported(
     const auto rank = inDims.size();
 
     constexpr flatbuffers::uoffset_t MAX_RANK = 4;
-    if(rank < 2 || rank > MAX_RANK)
+    if(rank < 1 || rank > MAX_RANK)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            prefix + "tensor rank must be between 2 and 4, got " + std::to_string(rank));
+            prefix + "tensor rank must be between 1 and 4, got " + std::to_string(rank));
     }
 
     bool sameDims = outDims.size() == rank;
@@ -308,11 +308,6 @@ void checkFlatTensorsSupported(
 }
 
 } // namespace
-
-bool usesFlatDescriptors(PointwiseMode mode)
-{
-    return mode == PointwiseMode::ABS || mode == PointwiseMode::IDENTITY;
-}
 
 int32_t checkedFlatElementCount(const TensorAttributes& tensor)
 {
@@ -424,7 +419,7 @@ bool isSupported(const IGraph& opGraph)
             return false;
         }
 
-        if(usesFlatDescriptors(mode))
+        if(WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode))
         {
             checkFlatTensorsSupported(attrs, opGraph.getTensorMap(), opName);
         }

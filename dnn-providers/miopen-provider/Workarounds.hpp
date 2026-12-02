@@ -64,8 +64,9 @@
 // The view is exact only after the dense-layout checks in
 // MiopenUnaryActivationChecks.cpp. Applies on all arches (no gating).
 //
-// To remove after the 16023 fix: build the Abs and Identity descriptors from
-// the graph like the other modes, and delete usesFlatDescriptors, the flat
+// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_USES_FLAT_VIEW and
+// this block; the compiler then flags both uses, which go back to the graph's own
+// descriptors and tensor checks like the other modes. Then delete the unused flat
 // tensor check and checkedFlatElementCount.
 // `git grep WORKAROUND_ISSUE_16023` finds them all.
 // ----------------------------------------------------------------------------
@@ -165,6 +166,10 @@
                 "supported (issue 16803).");                                                \
         }                                                                                   \
     } while(0)
+
+#define WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode)                       \
+    ((mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ABS \
+     || (mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::IDENTITY)
 
 // ALMIOPEN-3572: MIOpen's standalone ELU forward is incorrect for negative inputs.
 #define REJECT_IF_WORKAROUND_ALMIOPEN_3572()                                                   \

@@ -12,12 +12,8 @@
 namespace miopen_plugin::unary_activation_applicability
 {
 
-// WORKAROUND_ISSUE_16023: ABS and IDENTITY run their matched dense tensors as one {1, 1, 1, N}
-// MIOpen view instead of the graph's dims and strides (see Workarounds.hpp).
-bool usesFlatDescriptors(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode);
-
-// N of a flat-view tensor. Throws unless every dim is positive and the product stays within
-// INT32_MAX, which is checked before each multiply.
+// N of a flat-view tensor (WORKAROUND_ISSUE_16023). Throws unless every dim is positive and the
+// product stays within INT32_MAX, which is checked before each multiply.
 int32_t
     checkedFlatElementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tensor);
 

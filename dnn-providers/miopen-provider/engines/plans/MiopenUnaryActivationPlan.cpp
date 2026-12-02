@@ -6,6 +6,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "MiopenUtils.hpp"
+#include "Workarounds.hpp"
 #include "engines/plans/MiopenUnaryActivationChecks.hpp"
 #include "engines/plans/MiopenUnaryActivationPlan.hpp"
 
@@ -22,18 +23,17 @@ MiopenTensor createPlanTensor(
     int64_t uid,
     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
-    if(!unary_activation_applicability::usesFlatDescriptors(mode))
+    if(WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode))
     {
-        return miopen_utils::createTensor(tensorMap, uid);
+        const auto& tensor = miopen_utils::findTensorAttributes(tensorMap, uid);
+        const int64_t count = unary_activation_applicability::checkedFlatElementCount(tensor);
+        return {uid,
+                tensor.data_type(),
+                std::vector<int64_t>{1, 1, 1, count},
+                std::vector<int64_t>{count, count, count, 1}};
     }
 
-    // WORKAROUND_ISSUE_16023 (see Workarounds.hpp).
-    const auto& tensor = miopen_utils::findTensorAttributes(tensorMap, uid);
-    const int64_t count = unary_activation_applicability::checkedFlatElementCount(tensor);
-    return {uid,
-            tensor.data_type(),
-            std::vector<int64_t>{1, 1, 1, count},
-            std::vector<int64_t>{count, count, count, 1}};
+    return miopen_utils::createTensor(tensorMap, uid);
 }
 
 } // namespace

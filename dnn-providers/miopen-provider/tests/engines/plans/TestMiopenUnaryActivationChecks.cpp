@@ -286,8 +286,9 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesPassByValueBufferTensors)
 // one property under test.
 // ============================================================================
 
-TEST(TestMiopenUnaryActivationChecks, FlatModesAcceptDenseRanksTwoToFour)
+TEST(TestMiopenUnaryActivationChecks, FlatModesAcceptDenseRanksOneToFour)
 {
+    expectFlatModes(true, {16}, Strides{1}, Strides{1});
     expectFlatModes(true, {4, 8}, Strides{8, 1}, Strides{8, 1});
     expectFlatModes(true, {2, 3, 4}, Strides{12, 4, 1}, Strides{12, 4, 1});
     expectFlatModes(true, {2, 3, 4}, Strides{12, 1, 3}, Strides{12, 1, 3});
@@ -338,9 +339,8 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineDifferentDenseOrders)
     expectFlatModes(false, {4, 8}, Strides{8, 1}, Strides{1, 4});
 }
 
-TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineRankOutsideTwoToFour)
+TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineRankAboveFour)
 {
-    expectFlatModes(false, {16}, Strides{1}, Strides{1});
     expectFlatModes(false, {1, 2, 3, 4, 5}, Strides{120, 60, 20, 5, 1}, Strides{120, 60, 20, 5, 1});
 }
 
@@ -363,6 +363,13 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineDifferentDims)
         const auto otherRank = createPointwiseGraph(
             PointwiseGraphSpec::unary(mode, {2, 3}, Strides{3, 1}, {1, 2, 3}, Strides{6, 3, 1}));
         EXPECT_FALSE(isSupported(otherRank)) << EnumNamePointwiseMode(mode);
+        // The first dims match, so only the rank differs, in each direction.
+        const auto longerOutput = createPointwiseGraph(
+            PointwiseGraphSpec::unary(mode, {2, 3}, Strides{3, 1}, {2, 3, 1}, Strides{3, 1, 1}));
+        EXPECT_FALSE(isSupported(longerOutput)) << EnumNamePointwiseMode(mode);
+        const auto longerInput = createPointwiseGraph(
+            PointwiseGraphSpec::unary(mode, {2, 3, 1}, Strides{3, 1, 1}, {2, 3}, Strides{3, 1}));
+        EXPECT_FALSE(isSupported(longerInput)) << EnumNamePointwiseMode(mode);
     }
 }
 
