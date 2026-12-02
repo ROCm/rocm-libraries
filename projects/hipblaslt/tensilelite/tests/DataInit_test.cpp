@@ -1864,6 +1864,55 @@ TEST_P(DataInitializationCanonicalEpoch, HostRewriteAdvancesButSwizzleAndCacheRe
 
 INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationCanonicalEpoch, ::testing::Values(0, 1));
 
+TEST(DataInitializationMXReuse, SolutionRefreshPreservesGuardedReferenceInputs)
+{
+    using Tensor = ContractionProblemGemm::TENSOR;
+    auto args    = makeMXLaunchArgs({{128, 128, 1, 512}});
+    setOption(args, "bounds-check", TensileLite::Client::BoundsCheckMode::NaN);
+    setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, 160}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    init.useGfx950ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    init.preProblem(problem);
+    auto reference
+        = std::dynamic_pointer_cast<TensileLite::ContractionInputs>(init.prepareCPUInputs(problem));
+    ASSERT_TRUE(reference);
+    init.prepareGPUInputs(problem);
+
+    auto checkReference = [&] {
+        const auto canonical = init.canonicalBytes(Tensor::A, gemm.a());
+        // E4M3 padding stays 0x7f between rows and on both sides of the tensor.
+        std::vector<uint8_t> expected(canonical.size(), 0x7f);
+        for(size_t k = 0; k < gemm.boundSize(0); ++k)
+        {
+            const size_t offset = k * gemm.a().strides()[1];
+            std::copy_n(canonical.data() + offset, gemm.freeSizeA(0), expected.data() + offset);
+        }
+        const auto* a = static_cast<uint8_t const*>(reference->a);
+        EXPECT_EQ(std::memcmp(a, expected.data(), expected.size()), 0);
+        EXPECT_EQ(a[-1], 0x7f);
+        EXPECT_EQ(a[expected.size()], 0x7f);
+        const auto scales = init.canonicalBytes(Tensor::MXSA, gemm.mxsa());
+        EXPECT_EQ(std::memcmp(reference->mxsa, scales.data(), scales.size()), 0);
+    };
+    checkReference();
+
+    ContractionSolution solution;
+    setMXSolution(solution, 1, 128);
+    const auto epoch = init.inputEpoch();
+    init.preSolution(&solution);
+    EXPECT_EQ(init.inputEpoch(&solution), epoch);
+    checkReference();
+
+    init.invalidateHostData(Tensor::A, gemm.a());
+    setMXSolution(solution, 1, 64);
+    init.preSolution(&solution);
+    EXPECT_GT(init.inputEpoch(&solution), epoch);
+    checkReference();
+}
+
 TEST(DataInitializationInputEpoch, NonMXGeneratorWriterAdvancesOnlyOnDescriptorMiss)
 {
     using Tensor = ContractionProblemGemm::TENSOR;

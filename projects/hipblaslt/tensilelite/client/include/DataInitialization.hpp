@@ -592,6 +592,7 @@ namespace TensileLite
 
             virtual void preProblem(ContractionProblem* const problem) override
             {
+                m_cpuPtrs.clear();
                 ContractionProblem* current = problem;
                 if(m_sliceFactory)
                     current = m_sliceFactory->sliceProblem(problem, m_sliceDevice);
@@ -649,24 +650,25 @@ namespace TensileLite
                                    *m_currentGemmProblem,
                                    hipMemcpyDeviceToDevice);
                     }
-                    // Sync CPU current buffers so the reference matches GPU data.
-                    ScopedTimer cpuSyncTimer(regenerated ? "pre_solution_mx_cpu_sync_after_regen"
-                                                         : "pre_solution_mx_cpu_sync_no_regen");
+                    if(!regenerated || m_cpuPtrs.empty())
+                        return;
+
+                    // The reference holds the prepared pointers, which may start after a guard.
+                    ScopedTimer cpuSyncTimer("pre_solution_mx_cpu_sync_after_regen");
                     for(int ti : {ContractionProblemGemm::TENSOR::A,
                                   ContractionProblemGemm::TENSOR::B,
                                   ContractionProblemGemm::TENSOR::MXSA,
                                   ContractionProblemGemm::TENSOR::MXSB})
                     {
-                        auto& desc = m_currentGemmProblem->tensors()[ti];
-                        auto  it   = m_vdata[ti].pristine.find(desc.dataType());
-                        if(it == m_vdata[ti].pristine.end())
+                        if(m_cpuPtrs[ti] == nullptr)
                             continue;
-                        auto& p = it->second;
-                        if(p.cpuInput.valid && p.cpuInput.current)
-                        {
-                            size_t bytes = multiplyElementSize(p.maxElements, desc.elementBytes());
-                            std::memcpy(p.cpuInput.current.get(), p.cpuInput.valid.get(), bytes);
-                        }
+                        auto const& desc  = m_currentGemmProblem->tensors()[ti];
+                        auto const& valid = m_vdata[ti].pristine.at(desc.dataType()).cpuInput.valid;
+                        if(m_curBoundsCheck == BoundsCheckMode::NaN)
+                            hip::CopyTensorVoid(
+                                m_cpuPtrs[ti], valid.get(), desc, hipMemcpyHostToHost);
+                        else
+                            std::memcpy(m_cpuPtrs[ti], valid.get(), desc.totalAllocatedBytes());
                     }
                 }
             }
