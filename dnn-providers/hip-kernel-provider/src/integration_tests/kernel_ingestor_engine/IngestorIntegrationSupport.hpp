@@ -806,7 +806,7 @@ inline SdpaGraph buildSdpaGraph(const std::string& name, const IngestorSdpaGraph
         // Packed, key axis innermost.
         const std::vector<int64_t> strides{
             dims[1] * dims[2] * dims[3], dims[2] * dims[3], dims[3], 1};
-        auto bias = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+        const auto bias = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
         bias->set_uid(BIAS_UID).set_name("Bias").set_dim(dims).set_stride(strides).set_data_type(
             hipdnn_frontend::DataType::FLOAT);
         attributes.set_bias(bias);

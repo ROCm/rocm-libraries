@@ -66,8 +66,9 @@ class GraphFixture
 public:
     GraphFixture(const json& graph, std::string_view arch, int numCus)
     {
-        auto root = hipdnn_flatbuffers_sdk::json::to<hipdnn_flatbuffers_sdk::data_objects::Graph>(
-            _builder, graph);
+        const auto root
+            = hipdnn_flatbuffers_sdk::json::to<hipdnn_flatbuffers_sdk::data_objects::Graph>(
+                _builder, graph);
         _builder.Finish(root);
         _graph = std::make_unique<hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper>(
             _builder.GetBufferPointer(), _builder.GetSize());

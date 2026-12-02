@@ -1210,7 +1210,7 @@ TEST_F(IntegrationGpuGfx942AttentionDenseBiasGrid, NeverOffersThePersistentGridT
     const auto biased = withBias(plain, BiasLayout::FULL);
     for(const auto& [shape, persistentOffered] : {std::pair{plain, true}, std::pair{biased, false}})
     {
-        auto sdpa = detail::buildSdpaGraph("BiasGrid", shape);
+        const auto sdpa = detail::buildSdpaGraph("BiasGrid", shape);
         ASSERT_NO_FATAL_FAILURE(buildOperationGraphTheEngineOffersToServe(*sdpa.graph));
         std::vector<Knob> knobs;
         const auto result = sdpa.graph->get_knobs_for_engine(engineId(), knobs);
@@ -1239,7 +1239,7 @@ TEST_F(IntegrationGpuGfx942AttentionDenseBiasWindow, DoesNotServeABiasGraphWithA
                                               std::tuple{"BiasAndWindow", both, false}})
     {
         SCOPED_TRACE(name);
-        auto sdpa = detail::buildSdpaGraph(name, shape);
+        const auto sdpa = detail::buildSdpaGraph(name, shape);
         auto result = sdpa.graph->build_operation_graph(this->_handle);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
         std::vector<int64_t> rankedEngineIds;
