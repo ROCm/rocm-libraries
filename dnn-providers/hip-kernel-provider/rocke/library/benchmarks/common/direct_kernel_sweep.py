@@ -857,27 +857,21 @@ class DepthFoldPlan(DirectPlan):
         return f"depthfold+{self.identity.label()}"
 
 
-_DEPTH_FOLD_BLOCK = 256
-
-
 def _depth_fold_hsaco(kind: str, arch: str) -> Tuple[Path, str]:
     """``(hsaco path, kernel name)`` of the depth-fold helper ``kind``, built
     once per process."""
     import os
     import tempfile
 
-    from rocke import compile_kernel
-    from kernels.common.conv_dgrad_depth_fold import (
-        DgradDepthFoldSpec,
-        build_conv_dgrad_depth_fold,
-    )
+    from kernels.common.conv_dgrad_depth_fold import compile_depth_fold
 
     key = (kind, arch)
     if key not in _DEPTH_FOLD_HSACO:
-        spec = DgradDepthFoldSpec(kind=kind, block_size=_DEPTH_FOLD_BLOCK)
-        art = compile_kernel(build_conv_dgrad_depth_fold(spec), arch=arch)
-        root = Path(tempfile.mkdtemp(prefix="depth_fold_", dir=os.environ.get("TMPDIR")))
-        path = root / f"{spec.kernel_name()}.hsaco"
+        art = compile_depth_fold(kind, arch)
+        root = Path(
+            tempfile.mkdtemp(prefix="depth_fold_", dir=os.environ.get("TMPDIR"))
+        )
+        path = root / f"{art.kernel_name}.hsaco"
         path.write_bytes(art.hsaco)
         _DEPTH_FOLD_HSACO[key] = (path, art.kernel_name)
     return _DEPTH_FOLD_HSACO[key]
@@ -898,6 +892,7 @@ def depth_fold_dgrad_plans(
     when ``problem`` does not fold.
     """
     from kernels.common.conv_dgrad_depth_fold import (
+        DEPTH_FOLD_BLOCK,
         DgradDepthFoldSpec,
         depth_fold_overlap_add_grid,
         depth_fold_signature,
@@ -933,14 +928,14 @@ def depth_fold_dgrad_plans(
     z_bytes = eb * q.N * pix * q.C
     wt_path, wt_name = _depth_fold_hsaco("weights", arch)
     oa_path, oa_name = _depth_fold_hsaco("overlap_add", arch)
-    w_spec = DgradDepthFoldSpec(kind="weights", block_size=_DEPTH_FOLD_BLOCK)
-    oa_spec = DgradDepthFoldSpec(kind="overlap_add", block_size=_DEPTH_FOLD_BLOCK)
+    w_spec = DgradDepthFoldSpec(kind="weights", block_size=DEPTH_FOLD_BLOCK)
+    oa_spec = DgradDepthFoldSpec(kind="overlap_add", block_size=DEPTH_FOLD_BLOCK)
     transpose = DirectStep(
         kernel_name=wt_name,
         hsaco_path=wt_path,
         signature=depth_fold_signature(w_spec),
         grid=depth_fold_weights_grid(w_spec, w_elems),
-        block=(_DEPTH_FOLD_BLOCK, 1, 1),
+        block=(DEPTH_FOLD_BLOCK, 1, 1),
         buffers=("w", None, "wt"),
         scalars=(
             ("elems", w_elems),
@@ -954,7 +949,7 @@ def depth_fold_dgrad_plans(
         hsaco_path=oa_path,
         signature=depth_fold_signature(oa_spec),
         grid=depth_fold_overlap_add_grid(oa_spec, problem.N, problem.Di, pix),
-        block=(_DEPTH_FOLD_BLOCK, 1, 1),
+        block=(DEPTH_FOLD_BLOCK, 1, 1),
         buffers=("z", None, "dx"),
         scalars=(("pix", pix), ("depth", problem.Di)),
         operand_args=("z_ptr", "dx_ptr", "z_bytes", "dx_bytes"),

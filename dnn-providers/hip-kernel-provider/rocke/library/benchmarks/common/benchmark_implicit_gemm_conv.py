@@ -4955,6 +4955,10 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
     import torch
 
     from benchmarks.common.module_cache import ModuleCache
+    from kernels.common.conv_dgrad_depth_fold import (
+        fwd_depth_fold_problem,
+        fwd_depth_fold_reason,
+    )
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import HipError, Runtime
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
@@ -5006,6 +5010,23 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             run_problem = _launch_problem(
                 direction, problem, depth_fold=args.depth_fold
             )
+            # A one-channel 3x3x3 forward runs as the 2-D stem forward over
+            # the depth-stacked input (the gather pass) -- see
+            # kernels.common.conv_dgrad_depth_fold.
+            c1_fold = (
+                args.depth_fold
+                and direction == "fwd"
+                and fwd_depth_fold_reason(problem) is None
+            )
+            if c1_fold:
+                if not args.fast_rank:
+                    print(
+                        f"Case {case_idx} {problem.short()} {case_dtype} fwd: "
+                        f"the depth-folded forward runs with --fast-rank only",
+                        flush=True,
+                    )
+                    continue
+                run_problem = fwd_depth_fold_problem(problem)
             try:
                 batch_chunks = _batch_chunks(direction, run_problem, case_dtype)
             except ValueError as e:
@@ -5190,6 +5211,21 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             D_dev = rt.alloc(D_t.nbytes)
             rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
             rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
+            # The folded forward's operands: the depth-stacked input and the
+            # transposed weights, rebuilt by ``pre_launch`` before every launch.
+            run_ptrs = (A_dev, B_dev, D_dev)
+            run_sizes = (A_t.nbytes, B_t.nbytes, D_t.nbytes)
+            pre_launch = None
+            fold_bufs = ()
+            if c1_fold:
+                xs_dev = rt.alloc(3 * A_t.nbytes)
+                wt_dev = rt.alloc(B_t.nbytes)
+                fold_bufs = (xs_dev, wt_dev)
+                pre_launch = _c1_fwd_passes(
+                    problem, A_dev, B_dev, xs_dev, wt_dev, A_t.nbytes, B_t.nbytes
+                )
+                run_ptrs = (xs_dev, wt_dev, D_dev)
+                run_sizes = (3 * A_t.nbytes, B_t.nbytes, D_t.nbytes)
 
             flop = float(problem.flops)
             bytes_xfer = float(A_t.nbytes + B_t.nbytes + D_t.nbytes)
@@ -5225,8 +5261,9 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                         case_dtype=case_dtype,
                         arch=arch,
                         rt=rt,
-                        ptrs=(A_dev, B_dev, D_dev),
-                        sizes=(A_t.nbytes, B_t.nbytes, D_t.nbytes),
+                        ptrs=run_ptrs,
+                        sizes=run_sizes,
+                        pre_launch=pre_launch,
                         stage2_kernels=stage2_kernels,
                         ref_out=ref_out,
                         D_t=D_t,
@@ -5240,7 +5277,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                     if failed:
                         overall_rc = 1
                     if stopped:
-                        for buf in (A_dev, B_dev, D_dev):
+                        for buf in (A_dev, B_dev, D_dev, *fold_bufs):
                             rt.free(buf)
                         return 1
                 candidates = []
@@ -5456,7 +5493,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # module end_case unloads.
             modules.end_case()
             _free_extras(rt, live_extras)
-            for buf in (A_dev, B_dev, D_dev):
+            for buf in (A_dev, B_dev, D_dev, *fold_bufs):
                 rt.free(buf)
             if ref_out is not None:
                 print(
@@ -5508,6 +5545,73 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
         if results_out.n_rows:
             print(f"{results_out.n_rows} row(s) written to {args.results}", flush=True)
     return overall_rc
+
+
+def _c1_fwd_passes(problem, x_dev, w_dev, xs_dev, wt_dev, x_bytes, w_bytes):
+    """The two passes before the folded forward of a one-channel 3x3x3
+    ``problem``: the weight transpose ``w_dev -> wt_dev`` and the depth gather
+    ``x_dev -> xs_dev``. Returns a no-argument callable that launches both."""
+    from kernels.common.conv_dgrad_depth_fold import (
+        DEPTH_FOLD_BLOCK,
+        DgradDepthFoldSpec,
+        compile_depth_fold,
+        depth_fold_overlap_add_grid,
+        depth_fold_signature,
+        depth_fold_weights_grid,
+    )
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    def launcher(kind):
+        spec = DgradDepthFoldSpec(kind=kind, block_size=DEPTH_FOLD_BLOCK)
+        art = compile_depth_fold(kind)
+        return spec, KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=depth_fold_signature(spec),
+        )
+
+    pix = problem.Hi * problem.Wi
+    w_elems = problem.K * problem.Z * problem.Y * problem.X
+    w_spec, w_launcher = launcher("weights")
+    g_spec, g_launcher = launcher("gather")
+    block = (DEPTH_FOLD_BLOCK, 1, 1)
+    steps = [
+        w_launcher.bind(
+            {
+                "w_ptr": int(w_dev),
+                "wt_ptr": int(wt_dev),
+                "elems": w_elems,
+                "taps": problem.Z,
+                "yx": problem.Y * problem.X,
+                "w_bytes": w_bytes,
+                "wt_bytes": w_bytes,
+            },
+            config=LaunchConfig(
+                grid=depth_fold_weights_grid(w_spec, w_elems), block=block, stream=0
+            ),
+        ),
+        g_launcher.bind(
+            {
+                "x_ptr": int(x_dev),
+                "xs_ptr": int(xs_dev),
+                "pix": pix,
+                "depth": problem.Di,
+                "x_bytes": x_bytes,
+                "xs_bytes": 3 * x_bytes,
+            },
+            config=LaunchConfig(
+                grid=depth_fold_overlap_add_grid(g_spec, problem.N, problem.Di, pix),
+                block=block,
+                stream=0,
+            ),
+        ),
+    ]
+
+    def run():
+        for step in steps:
+            step()
+
+    return run
 
 
 def _launch_problem(direction, problem, *, depth_fold=False):
@@ -5563,8 +5667,13 @@ def _fast_rank_candidates(
     results,
     stop,
     u8,
+    pre_launch=None,
 ):
     """Rank one case's cached kernels with :mod:`benchmarks.common.batched_timing`.
+
+    ``pre_launch`` (a no-argument callable) runs before every launch of every
+    kernel, inside what is timed and verified: the passes that rebuild the
+    operands the kernels read (the depth-folded forward's gather).
 
     The probe times every kernel with one device drain per chunk instead of
     three per kernel, and only the best ``--fast-rank-finalists`` are timed
@@ -5704,6 +5813,12 @@ def _fast_rank_candidates(
         owned[i] = mine
         held["bytes"] += sum(_extras_bytes(e) for e in mine)
         run, labels[i] = bound
+        if pre_launch is not None:
+
+            def run(run=run):
+                pre_launch()
+                run()
+
         return run
 
     def on_drop(i) -> None:

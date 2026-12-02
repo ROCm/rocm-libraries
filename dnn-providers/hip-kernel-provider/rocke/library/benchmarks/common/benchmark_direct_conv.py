@@ -374,7 +374,9 @@ def _is_3d_cmd(cmd: str) -> bool:
 
     tokens = shlex.split(cmd)
     return any(
-        t in ("--spatial_dim", "-_", "--_") and i + 1 < len(tokens) and tokens[i + 1] == "3"
+        t in ("--spatial_dim", "-_", "--_")
+        and i + 1 < len(tokens)
+        and tokens[i + 1] == "3"
         for i, t in enumerate(tokens)
     )
 
@@ -2872,10 +2874,15 @@ def _run_depth_fold_case(
     if not results:
         print("  no cached kernel passed verify", flush=True)
         return rc or 1
-    print(f"  {'rank':>4}  {'TFLOPS':>7}  {'ms':>8}  {'GBps':>7}  {'verify':>6}  kernel")
+    print(
+        f"  {'rank':>4}  {'TFLOPS':>7}  {'ms':>8}  {'GBps':>7}  {'verify':>6}  kernel"
+    )
     for rank, (tflops, gbps, ms, passed, label) in enumerate(results[: args.top], 1):
         verdict = "-" if passed is None else ("PASS" if passed else "FAIL")
-        print(f"  {rank:>4}  {tflops:>7.1f}  {ms:>8.3f}  {gbps:>7.1f}  {verdict:>6}  {label}")
+        print(
+            f"  {rank:>4}  {tflops:>7.1f}  {ms:>8.3f}  {gbps:>7.1f}  "
+            f"{verdict:>6}  {label}"
+        )
     tflops, gbps, ms, passed, label = results[0]
     print(f"\nBest: {tflops:.1f} TFLOPS — {label}  {ms:.3f} ms", flush=True)
     results_out.row(

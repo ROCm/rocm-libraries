@@ -21,7 +21,9 @@
 
 static const char* depth_fold_kind_str(rocke_dgrad_depth_fold_kind_t k)
 {
-    return k == ROCKE_DEPTH_FOLD_WEIGHTS ? "weights" : "overlap_add";
+    if(k == ROCKE_DEPTH_FOLD_WEIGHTS)
+        return "weights";
+    return k == ROCKE_DEPTH_FOLD_GATHER ? "gather" : "overlap_add";
 }
 
 rocke_dgrad_depth_fold_spec_t rocke_dgrad_depth_fold_spec_default(void)
@@ -68,10 +70,11 @@ bool rocke_dgrad_depth_fold_is_valid_spec(const rocke_dgrad_depth_fold_spec_t* s
             snprintf(reason, reason_cap, "spec is NULL");
         return false;
     }
-    if(spec->kind != ROCKE_DEPTH_FOLD_WEIGHTS && spec->kind != ROCKE_DEPTH_FOLD_OVERLAP_ADD)
+    if(spec->kind != ROCKE_DEPTH_FOLD_WEIGHTS && spec->kind != ROCKE_DEPTH_FOLD_OVERLAP_ADD
+       && spec->kind != ROCKE_DEPTH_FOLD_GATHER)
     {
         if(reason && reason_cap > 0)
-            snprintf(reason, reason_cap, "kind must be weights or overlap_add");
+            snprintf(reason, reason_cap, "kind must be weights, overlap_add or gather");
         return false;
     }
     if(spec->block_size != 64 && spec->block_size != 128 && spec->block_size != 256
@@ -208,6 +211,62 @@ static void build_overlap_add(rocke_ir_builder_t* b, const rocke_dgrad_depth_fol
     rocke_b_region_leave(b);
 }
 
+static void build_gather(rocke_ir_builder_t* b, const rocke_dgrad_depth_fold_spec_t* spec)
+{
+    rocke_param_opts_t ro = depth_fold_opts(true);
+    rocke_param_opts_t wo = depth_fold_opts(false);
+    rocke_value_t* x_ptr = rocke_b_param(b, "x_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &ro);
+    rocke_value_t* xs_ptr
+        = rocke_b_param(b, "xs_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &wo);
+    rocke_value_t* pix = rocke_b_param(b, "pix", rocke_i32(), NULL);
+    rocke_value_t* depth = rocke_b_param(b, "depth", rocke_i32(), NULL);
+    rocke_b_param(b, "x_bytes", rocke_i32(), NULL); /* ABI boundary */
+    rocke_b_param(b, "xs_bytes", rocke_i32(), NULL); /* ABI boundary */
+
+    rocke_value_t* bid = rocke_b_block_id_x(b);
+    rocke_value_t* c_bs = rocke_b_const_i32(b, spec->block_size);
+    rocke_value_t* base = rocke_b_mul(b, bid, c_bs);
+    rocke_value_t* tid = rocke_b_thread_id_x(b);
+    rocke_value_t* p = rocke_b_add(b, base, tid);
+    rocke_value_t* d = rocke_b_block_id_y(b);
+    rocke_value_t* n = rocke_b_block_id_z(b);
+    rocke_if_t guard = rocke_b_scf_if(b, rocke_b_cmp_lt(b, p, pix));
+    rocke_b_region_enter(b, guard.then_region);
+    {
+        rocke_value_t* n_depth = rocke_b_mul(b, n, depth);
+        rocke_value_t* plane = rocke_b_add(b, n_depth, d);
+        rocke_value_t* zero = rocke_b_const_i32(b, 0);
+        rocke_value_t* row = rocke_b_mul(b, plane, pix);
+        rocke_value_t* col = rocke_b_add(b, row, p);
+        rocke_value_t* c_taps = rocke_b_const_i32(b, ROCKE_DEPTH_FOLD_TAPS);
+        rocke_value_t* out_base = rocke_b_mul(b, col, c_taps);
+        for(int tap = 0; tap < ROCKE_DEPTH_FOLD_TAPS; ++tap)
+        {
+            /* Tap `tap` of output plane d reads input plane e = d + tap - 1. */
+            rocke_value_t* c_tap = rocke_b_const_i32(b, tap);
+            rocke_value_t* d_tap = rocke_b_add(b, d, c_tap);
+            rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+            rocke_value_t* e = rocke_b_sub(b, d_tap, c_one);
+            rocke_value_t* ge = rocke_b_cmp_ge(b, e, zero);
+            rocke_value_t* lt = rocke_b_cmp_lt(b, e, depth);
+            rocke_value_t* valid = rocke_b_land(b, ge, lt);
+            /* Past the volume the load is clamped onto plane d and masked. */
+            rocke_value_t* e_ok = rocke_b_select(b, valid, e, d);
+            rocke_value_t* n_depth2 = rocke_b_mul(b, n, depth);
+            rocke_value_t* plane_e = rocke_b_add(b, n_depth2, e_ok);
+            rocke_value_t* plane_off = rocke_b_mul(b, plane_e, pix);
+            rocke_value_t* src = rocke_b_add(b, plane_off, p);
+            rocke_value_t* xv = rocke_b_global_load_f32(b, x_ptr, src, 4);
+            rocke_value_t* c_zero = rocke_b_const_f32(b, 0.0);
+            rocke_value_t* v = rocke_b_select(b, valid, xv, c_zero);
+            rocke_value_t* c_tap2 = rocke_b_const_i32(b, tap);
+            rocke_value_t* dst = rocke_b_add(b, out_base, c_tap2);
+            rocke_b_global_store(b, xs_ptr, dst, v, 4);
+        }
+    }
+    rocke_b_region_leave(b);
+}
+
 rocke_kernel_def_t* rocke_build_conv_dgrad_depth_fold(rocke_ir_builder_t* b,
                                                       const rocke_dgrad_depth_fold_spec_t* spec,
                                                       const char* arch)
@@ -224,6 +283,8 @@ rocke_kernel_def_t* rocke_build_conv_dgrad_depth_fold(rocke_ir_builder_t* b,
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", spec->block_size);
     if(spec->kind == ROCKE_DEPTH_FOLD_WEIGHTS)
         build_weights(b, spec);
+    else if(spec->kind == ROCKE_DEPTH_FOLD_GATHER)
+        build_gather(b, spec);
     else
         build_overlap_add(b, spec);
     if(!rocke_ir_builder_ok(b))
@@ -318,6 +379,15 @@ rocke_status_t rocke_depth_fold_signature(rocke_arena_t* arena,
         rocke_signature_builder_scalar(&sb, "yx", "i32");
         rocke_signature_builder_scalar(&sb, "w_bytes", "i32");
         rocke_signature_builder_scalar(&sb, "wt_bytes", "i32");
+    }
+    else if(spec->kind == ROCKE_DEPTH_FOLD_GATHER)
+    {
+        rocke_signature_builder_ptr(&sb, "x_ptr", "fp32", NULL);
+        rocke_signature_builder_ptr(&sb, "xs_ptr", "fp32", NULL);
+        rocke_signature_builder_scalar(&sb, "pix", "i32");
+        rocke_signature_builder_scalar(&sb, "depth", "i32");
+        rocke_signature_builder_scalar(&sb, "x_bytes", "i32");
+        rocke_signature_builder_scalar(&sb, "xs_bytes", "i32");
     }
     else
     {

@@ -55,6 +55,18 @@ def _overlap_add_reference(z: np.ndarray, n: int, depth: int, pix: int) -> np.nd
     return dx.reshape(-1)
 
 
+def _gather_reference(x: np.ndarray, n: int, depth: int, pix: int) -> np.ndarray:
+    """X'[n * D + d, p, t] = X[n, d + t - 1, p], zero outside the volume."""
+    x = x.reshape(n, depth, pix)
+    xs = np.zeros((n, depth, pix, 3), dtype=x.dtype)
+    for t in range(3):
+        for d in range(depth):
+            e = d + t - 1
+            if 0 <= e < depth:
+                xs[:, d, :, t] = x[:, e]
+    return xs.reshape(-1)
+
+
 class DepthFoldDgradShape(unittest.TestCase):
     def test_folds_depth_into_the_batch_and_the_taps_into_channels(self):
         from kernels.common.conv_dgrad_depth_fold import dgrad_depth_fold_problem
@@ -143,6 +155,50 @@ class DepthFoldDgradNumbers(unittest.TestCase):
                 np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-10)
 
 
+@unittest.skipUnless(_HAS_TORCH, "torch is optional")
+class DepthFoldFwdNumbers(unittest.TestCase):
+    """The folded forward (gather + 2-D stem forward) is the 3-D forward."""
+
+    def test_matches_the_3d_reference(self):
+        import torch
+
+        from kernels.common.conv_dgrad_depth_fold import fwd_depth_fold_problem
+
+        for kw in (
+            dict(),
+            dict(Di=1),
+            dict(Di=2, N=3),
+            dict(Hi=5, Wi=9, K=7, Di=6),
+            dict(pH=0, pW=0, Hi=8, Wi=8),
+            dict(sH=2, sW=2, Hi=9, Wi=9),
+        ):
+            p = _problem(**kw)
+            q = fwd_depth_fold_problem(p)
+            g = torch.Generator().manual_seed(5)
+            x = torch.randn(p.N, p.Di, p.Hi, p.Wi, 1, generator=g, dtype=torch.float64)
+            w = torch.randn(p.K, 3, p.Y, p.X, 1, generator=g, dtype=torch.float64)
+            ref = torch.nn.functional.conv3d(
+                x.permute(0, 4, 1, 2, 3).contiguous(),
+                w.permute(0, 4, 1, 2, 3).contiguous(),
+                stride=(p.sD, p.sH, p.sW),
+                padding=(p.pD, p.pH, p.pW),
+            )  # N, K, D, H, W
+            ref = ref.permute(0, 2, 3, 4, 1).reshape(-1).numpy()
+
+            xs = _gather_reference(x.reshape(-1).numpy(), p.N, p.Di, p.Hi * p.Wi)
+            xs = torch.from_numpy(xs).reshape(q.N, q.Hi, q.Wi, q.C)
+            wt = w.reshape(p.K, 3, p.Y, p.X).permute(0, 2, 3, 1).contiguous()
+            y = torch.nn.functional.conv2d(
+                xs.permute(0, 3, 1, 2).contiguous(),
+                wt.permute(0, 3, 1, 2).contiguous(),
+                stride=(q.sH, q.sW),
+                padding=(q.pH, q.pW),
+            )  # N * D, K, Ho, Wo
+            got = y.permute(0, 2, 3, 1).reshape(-1).numpy()
+            with self.subTest(**kw):
+                np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-10)
+
+
 class DepthFoldKernelBuild(unittest.TestCase):
     def test_kernels_build_and_validate(self):
         from kernels.common.conv_dgrad_depth_fold import (
@@ -218,7 +274,8 @@ class GpuNumericsTest(unittest.TestCase):
 
         spec = DgradDepthFoldSpec(kind="weights", block_size=64)
         for k, y, x in ((32, 3, 3), (5, 3, 1), (1, 1, 3)):
-            w = np.random.default_rng(k).standard_normal((k, 3, y, x)).astype(np.float32)
+            rng = np.random.default_rng(k)
+            w = rng.standard_normal((k, 3, y, x)).astype(np.float32)
             n = w.size
             got = self._launch(
                 spec,
@@ -236,6 +293,33 @@ class GpuNumericsTest(unittest.TestCase):
             )
             np.testing.assert_array_equal(
                 got, w.transpose(0, 2, 3, 1).reshape(-1), err_msg=f"{k}x{y}x{x}"
+            )
+
+    def test_gather(self):
+        from kernels.common.conv_dgrad_depth_fold import (
+            DgradDepthFoldSpec,
+            depth_fold_overlap_add_grid,
+        )
+
+        spec = DgradDepthFoldSpec(kind="gather", block_size=128)
+        for n, depth, pix in ((2, 5, 130), (1, 1, 7), (3, 2, 256)):
+            x = np.random.default_rng(depth).standard_normal(n * depth * pix)
+            x = x.astype(np.float32)
+            got = self._launch(
+                spec,
+                depth_fold_overlap_add_grid(spec, n, depth, pix),
+                ("x_ptr", "xs_ptr"),
+                {
+                    "pix": pix,
+                    "depth": depth,
+                    "x_bytes": x.nbytes,
+                    "xs_bytes": 3 * x.nbytes,
+                },
+                x,
+                3 * n * depth * pix,
+            )
+            np.testing.assert_array_equal(
+                got, _gather_reference(x, n, depth, pix), err_msg=f"{n}x{depth}x{pix}"
             )
 
     def test_overlap_add(self):

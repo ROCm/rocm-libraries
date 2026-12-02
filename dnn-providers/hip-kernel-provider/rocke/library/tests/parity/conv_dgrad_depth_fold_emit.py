@@ -15,6 +15,8 @@
 #   3  -- overlap_add, block 128
 #   4  -- overlap_add, block 1024
 #   5  -- block 96 (rejected by both engines)
+#   6  -- gather, block 256
+#   7  -- gather, block 64
 from _emit_common import run_emit
 
 from kernels.common.conv_dgrad_depth_fold import (
@@ -29,6 +31,8 @@ _CONFIGS = {
     3: dict(kind="overlap_add", block_size=128),
     4: dict(kind="overlap_add", block_size=1024),
     5: dict(kind="overlap_add", block_size=96),
+    6: dict(kind="gather"),
+    7: dict(kind="gather", block_size=64),
 }
 
 

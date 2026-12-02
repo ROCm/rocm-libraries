@@ -7,7 +7,7 @@
  *   library/kernels/common/conv_dgrad_depth_fold.py
  *   (DgradDepthFoldSpec + build_conv_dgrad_depth_fold + the problem mapping)
  *
- * Depth-fold helpers of a single-channel 3x3x3 dgrad: a 3-D dgrad with C == 1,
+ * Depth-fold helpers of a single-channel 3x3x3 dgrad and forward convolution: a 3-D dgrad with C == 1,
  * a 3-deep filter, unit depth stride / dilation and depth padding 1 is, per
  * depth plane, the 2-D stem dgrad of a 3-channel image (the depth tap is the
  * channel). Two fp32 passes surround it:
@@ -15,13 +15,20 @@
  *   overlap_add  Z[N*D, H, W, 3] -> dX[N, D, H, W]:
  *                dX[n, p] = sum_d Z[n*D + p + 1 - d, :, :, d] over the planes in [0, D)
  *
+ * The forward pass folds the same way: gather stacks the depth taps of the input
+ * into channels, X'[n*D + d, h, w, t] = X[n, d + t - 1, h, w] (zero outside [0, D)),
+ * and with the same W' the 2-D stem forward over N*D planes is y itself.
+ *   gather       X[N, D, H, W] -> X'[N*D, H, W, 3]
+ *
  * Kernel signatures:
  *   weights:     w_ptr f32 ro, wt_ptr f32 wo, elems i32, taps i32, yx i32,
  *                w_bytes i32, wt_bytes i32
  *   overlap_add: z_ptr f32 ro, dx_ptr f32 wo, pix i32, depth i32,
  *                z_bytes i32, dx_bytes i32
+ *   gather:      x_ptr f32 ro, xs_ptr f32 wo, pix i32, depth i32,
+ *                x_bytes i32, xs_bytes i32
  * Grids: weights (ceil(elems / block), 1, 1);
- *        overlap_add (ceil(pix / block), depth, n); block (block_size, 1, 1).
+ *        overlap_add and gather (ceil(pix / block), depth, n); block (block_size, 1, 1).
  */
 #ifndef ROCKE_INSTANCE_CONV_DGRAD_DEPTH_FOLD_H
 #define ROCKE_INSTANCE_CONV_DGRAD_DEPTH_FOLD_H
@@ -43,6 +50,7 @@ typedef enum rocke_dgrad_depth_fold_kind
 {
     ROCKE_DEPTH_FOLD_WEIGHTS = 0,
     ROCKE_DEPTH_FOLD_OVERLAP_ADD = 1,
+    ROCKE_DEPTH_FOLD_GATHER = 2,
 } rocke_dgrad_depth_fold_kind_t;
 
 /* Mirror of Python DgradDepthFoldSpec: kind ("overlap_add" default),

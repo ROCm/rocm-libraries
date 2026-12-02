@@ -17,6 +17,8 @@
  *   3  overlap_add, block 128
  *   4  overlap_add, block 1024
  *   5  block 96 (rejected by both engines)
+ *   6  gather, block 256
+ *   7  gather, block 64
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +44,8 @@ static int make_cfg(int idx, rocke_dgrad_depth_fold_spec_t* spec, const char** a
         {ROCKE_DEPTH_FOLD_OVERLAP_ADD, 128},
         {ROCKE_DEPTH_FOLD_OVERLAP_ADD, 1024},
         {ROCKE_DEPTH_FOLD_OVERLAP_ADD, 96},
+        {ROCKE_DEPTH_FOLD_GATHER, 256},
+        {ROCKE_DEPTH_FOLD_GATHER, 64},
     };
     if(idx < 0 || idx >= (int)(sizeof(kCfgs) / sizeof(kCfgs[0])))
         return -1;
