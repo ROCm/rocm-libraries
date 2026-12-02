@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/block/block_attention_activation_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_dropout.hpp"
@@ -99,6 +100,33 @@ struct BlockFmhaPipelineQRKSVSTdm
     static constexpr bool kStoreLSE        = Problem::kStoreLSE;
     static constexpr bool kHasUnevenSplits = true;
     static constexpr bool kHasSink         = Problem::kHasSink;
+
+    // Softmax, or a GDPA activation: P = act(scale_s * S) elementwise, O = P V with no
+    // normalization (see BlockAttentionActivationEnum)
+    static constexpr auto Activation      = Problem::Activation;
+    using ActivationTraits                = BlockAttentionActivationTraits<Activation>;
+    static constexpr bool kIsSoftmax      = ActivationTraits::is_softmax;
+    static constexpr bool kIgnoreFastExp2 = !kIsSoftmax; // GDPA: the kernel passes scale_s as is
+    static_assert(kIsSoftmax || (!kStoreLSE && !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
+                                 !kQuantized && BiasEnum == BlockAttentionBiasEnum::NO_BIAS),
+                  "qr_tdm GDPA: no LSE, dropout, sink, logits soft-cap, quantization or bias");
+
+    // The score a masked or padded key gets (see BlockAttentionActivationTraits)
+    static constexpr float kMaskedScore = ActivationTraits::masked_score;
+
+    // P = act(scale_s * S)
+    template <typename STile, typename PTile>
+    CK_TILE_DEVICE static void ApplyActivation(const STile& s, PTile& p, float scale_s)
+    {
+        constexpr auto spans = PTile::get_distributed_spans();
+        sweep_tile_span(spans[I0], [&](auto idx0) {
+            sweep_tile_span(spans[I1], [&](auto idx1) {
+                constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                p(i_j_idx) =
+                    attention_activation<Activation>(type_convert<float>(s[i_j_idx]), scale_s);
+            });
+        });
+    }
 
     // Select independent local-max chains from the tensor distribution; no
     // data type, pipeline feature, or physical register layout is assumed.
@@ -630,6 +658,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         Dropout dropout                                         = {}) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        static_assert(kIsSoftmax, "qr_tdm: softmax only (GDPA runs on qr_tdm_gdpa_qloop)");
         auto* smem_ptrq =
             reinterpret_cast<QDataType*>(static_cast<char*>(smem_arena) + Layout::kQOffset);
         auto* smem_ptrk =
@@ -1490,6 +1519,7 @@ struct BlockFmhaPipelineQRKSVSTdm
         Dropout dropout                                         = {}) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        static_assert(kIsSoftmax, "qr_tdm: softmax only (GDPA runs on qr_tdm_gdpa_qloop)");
         auto* smem_ptrq =
             reinterpret_cast<QDataType*>(static_cast<char*>(smem_arena) + Layout::kQOffset);
         auto* smem_ptrk0 =

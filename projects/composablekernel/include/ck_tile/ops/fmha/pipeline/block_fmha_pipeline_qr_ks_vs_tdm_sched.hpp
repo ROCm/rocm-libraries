@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/block/block_attention_activation_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_dropout.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
@@ -65,15 +66,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static constexpr index_t kSubQKHeaddim = BlockFmhaShape::kSubQKHeaddim;
     static constexpr index_t kNWarp        = BlockFmhaShape::Gemm0BlockWarps::at(I1);
 
-    static constexpr bool kIsGroupMode       = Problem::kIsGroupMode;
-    static constexpr bool kPadSeqLenQ        = Problem::kPadSeqLenQ;
-    static constexpr bool kPadSeqLenK        = Problem::kPadSeqLenK;
-    static constexpr bool kPadHeadDimQ       = Problem::kPadHeadDimQ;
-    static constexpr bool kPadHeadDimV       = Problem::kPadHeadDimV;
-    static constexpr bool kHasLogitsSoftCap  = Problem::kHasLogitsSoftCap;
-    static constexpr bool kHasDropout        = Problem::kHasDropout;
-    static constexpr auto BiasEnum           = Problem::BiasEnum;
-    static constexpr bool kStoreLSE          = Problem::kStoreLSE;
+    static constexpr bool kIsGroupMode      = Problem::kIsGroupMode;
+    static constexpr bool kPadSeqLenQ       = Problem::kPadSeqLenQ;
+    static constexpr bool kPadSeqLenK       = Problem::kPadSeqLenK;
+    static constexpr bool kPadHeadDimQ      = Problem::kPadHeadDimQ;
+    static constexpr bool kPadHeadDimV      = Problem::kPadHeadDimV;
+    static constexpr bool kHasLogitsSoftCap = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasDropout       = Problem::kHasDropout;
+    static constexpr auto BiasEnum          = Problem::BiasEnum;
+    static constexpr bool kStoreLSE         = Problem::kStoreLSE;
+    static_assert(Problem::Activation == BlockAttentionActivationEnum::SOFTMAX,
+                  "qr_tdm_sched: softmax only (GDPA runs on qr_tdm_gdpa_qloop)");
     static constexpr bool kHasUnevenSplits   = true;
     static constexpr bool kHasSink           = Problem::kHasSink;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
