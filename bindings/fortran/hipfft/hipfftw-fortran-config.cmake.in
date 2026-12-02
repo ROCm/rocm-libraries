@@ -38,7 +38,7 @@ set(_hipfftw_built_dir "@HIPFFTW_FORTRAN_COMPILER_DIR@")
 set(_hipfftw_libdir "@PACKAGE_HIPFFTW_FORTRAN_LIBDIR@")
 set(_hipfftw_incdir "@PACKAGE_HIPFFTW_FORTRAN_INCLUDEDIR@")
 
-set(hipfftw_FORTRAN_FOUND FALSE)
+set(hipfftw_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(hipfftw-fortran_FOUND FALSE)
@@ -155,9 +155,9 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(hipfftw_FORTRAN_LIBRARIES hip::hipfftw_fortran)
-set(hipfftw_FORTRAN_INCLUDE_DIRS "${_hipfftw_incdir}/${_hipfftw_dir}")
+set(hipfftw_Fortran_LIBRARIES hip::hipfftw_fortran)
+set(hipfftw_Fortran_INCLUDE_DIRS "${_hipfftw_incdir}/${_hipfftw_dir}")
 
-set(hipfftw_FORTRAN_FOUND TRUE)
+set(hipfftw_Fortran_FOUND TRUE)
 
 check_required_components(hipfftw-fortran)

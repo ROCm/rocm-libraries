@@ -38,7 +38,7 @@ set(_hipfft_built_dir "@HIPFFT_FORTRAN_COMPILER_DIR@")
 set(_hipfft_libdir "@PACKAGE_HIPFFT_FORTRAN_LIBDIR@")
 set(_hipfft_incdir "@PACKAGE_HIPFFT_FORTRAN_INCLUDEDIR@")
 
-set(hipfft_FORTRAN_FOUND FALSE)
+set(hipfft_Fortran_FOUND FALSE)
 
 if(NOT CMAKE_Fortran_COMPILER_LOADED)
   set(hipfft-fortran_FOUND FALSE)
@@ -155,10 +155,10 @@ endif()
 
 # The target and the .mod directory, for a project that does not want to spell
 # the target's namespace or that passes the paths to another build system.
-set(hipfft_FORTRAN_LIBRARIES hip::hipfft_fortran)
-set(hipfft_FORTRAN_INCLUDE_DIRS "${_hipfft_incdir}/${_hipfft_dir}")
+set(hipfft_Fortran_LIBRARIES hip::hipfft_fortran)
+set(hipfft_Fortran_INCLUDE_DIRS "${_hipfft_incdir}/${_hipfft_dir}")
 
-set(hipfft_FORTRAN_FOUND TRUE)
+set(hipfft_Fortran_FOUND TRUE)
 
 check_required_components(hipfft-fortran)
 
