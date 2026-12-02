@@ -109,6 +109,14 @@ try
             size_splits, size_tau, size_pivots_workArr, size_Aband, size_he2hb_work, size_V_hb2st,
             size_tau_hb2st, size_iinfo);
 
+    {
+        bool const has_work = (n >= 1) && (batch_count_arg >= 1);
+        if(!has_work)
+        {
+            return (rocblas_status_success);
+        }
+    }
+
     // memory workspace allocation
     void *scalars, *work1, *work2, *work3, *work4, *tmpz, *splits, *tau, *pivots_workArr, *iinfo;
     void *Aband, *he2hb_work, *V_hb2st, *tau_hb2st;
@@ -148,15 +156,11 @@ try
         auto const info = (info_arg == nullptr) ? nullptr : info_arg + bid;
 
         // execution
-        auto const istat = rocsolver_sygvd_hegvd_template<false, true, T>(
+        ROCBLAS_CHECK(rocsolver_sygvd_hegvd_template<false, true, T>(
             handle, itype, evect, uplo, n, A, shiftA, lda, strideA, B, shiftB, ldb, strideB, D,
             strideD, E, strideE, info, batch_count, (T*)scalars, work1, work2, work3, work4,
             (S*)tmpz, (I*)splits, (T*)tau, pivots_workArr, (T*)Aband, (T*)he2hb_work, (T*)V_hb2st,
-            (T*)tau_hb2st, (I*)iinfo, optim_mem);
-        if(istat != rocblas_status_success)
-        {
-            return (istat);
-        }
+            (T*)tau_hb2st, (I*)iinfo, optim_mem));
     } // end for (isweep)
     return (rocblas_status_success);
 }
