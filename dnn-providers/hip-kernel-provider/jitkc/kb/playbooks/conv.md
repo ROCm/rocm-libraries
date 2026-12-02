@@ -13,7 +13,7 @@ study (internal prior art). External papers are cited in full; a citation marked
 - Only filter geometry is baked (R, S, stride, pad, dilation as `bucket` knobs); N, H, W, C, K, P, Q are
   runtime params. Declare `P`/`Q` as param facts and the 2^31 element limits in applicability.
 - NCHW and NHWC both need native support; fp32, fp16 and bf16 are all required.
-- A direct (one thread per output) kernel is a correctness and fusion baseline, not a fast kernel.
+- `kernels/conv/direct` is a direct (one thread per output) correctness and fusion baseline, not a fast kernel.
 
 ## Algorithm catalogue
 
@@ -25,13 +25,13 @@ before cache hits; it is the main on-chip data-movement term, and on a power-cap
 
 | Algorithm | Arithmetic | Input reads | Workspace | Applies when | In this tree |
 |---|---|---|---|---|---|
-| Direct | dense; VALU, or matrix units per tap | 1 + halo overhead when a tile and its halo are staged once; up to F without staging | none | tiny C·F or K, depthwise, large dilation, no matrix units | not in this tree |
+| Direct | dense; VALU, or matrix units per tap | 1 + halo overhead when a tile and its halo are staged once; up to F without staging | none | tiny C·F or K, depthwise, large dilation, no matrix units | `kernels/conv/direct` (correctness baseline) |
 | Explicit im2col + GEMM | dense, plus the lowering pass | the lowered matrix holds each input F times (written, then read) | (N·Z·P·Q) x (C·F) elements | the GEMM is much better than any conv kernel and memory is spare | not implemented |
 | Implicit GEMM | dense on matrix units; ~15-20 VGPRs of coordinate math | up to F per output-column tile (each input feeds F outputs and is gathered per tap); input-reuse variants below cut this | none (split-K: partial sums) | large C·F and K | `ported/hipdnn/conv_fwd_igemm_wmma` |
 | Winograd F(m, r) | multiplies cut by m²r²/(m+r-1)² per 2-D tile (2.25x for F(2,3), 4x for F(4,3)), plus transform arithmetic | about 1 per transformed tile, with (m+r-1)² / m² overlap | none when fused; transformed input, filter and output when staged | 3x3 (small r), stride 1, compute-bound; accuracy falls as m grows | not implemented |
 | FFT | O(log) per element for the transforms, pointwise complex products summed over C; independent of filter size | about 1, plus padded transforms | transformed (padded) input, filter and output | large filters, large spatial extent, many channels reusing each transformed map | not implemented |
 | Channel-blocked depthwise | F multiply-adds per output: bandwidth-bound | 1 + halo when rows are reused in registers across taps | none | C = G (one filter per channel) | `ported/hipdnn/conv_fwd_dw_rowtile` |
-| Block-diagonal grouped (small C/G) | packs several groups into one matrix atom; zeros in the off-diagonal blocks | 1 per group block | none | C/G = K/G in {2, 4, 8, 16} | not in this tree (measured below) |
+| Block-diagonal grouped (small C/G) | packs several groups into one matrix atom; zeros in the off-diagonal blocks | 1 per group block | none | C/G = K/G in {2, 4, 8, 16} | `kernels/conv/grouped` |
 
 ### Implicit GEMM variants
 
@@ -86,7 +86,7 @@ before cache hits; it is the main on-chip data-movement term, and on a power-cap
 | Large C·R·S and K | implicit GEMM on WMMA (C·R·S is the GEMM K, N·P·Q the M, K the N) |
 | Tiny C·R·S or K, 1x1 with tiny C | direct conv |
 | Depthwise | VALU direct conv; merge groups to restore wide loads and sweep the merge degree |
-| Small groups, C/G = K/G in {2, 4, 8, 16} | block-diagonal WMMA, 16/cg groups per atom |
+| Small groups, C/G = K/G in {2, 4, 8, 16} | block-diagonal WMMA, 16/cg groups per atom (`kernels/conv/grouped`) |
 | 3x3 stride 1, compute-bound | Winograd F(2,3) does 2.25x fewer multiplies (MIOpen's pick on gfx1151); not in jitkc yet |
 | 1x1 stride 1 NHWC | a plain GEMM over `N·H·W x C` |
 
@@ -113,12 +113,12 @@ Implicit GEMM costs ~15-20 extra VGPRs for coordinate math and reached ~60-65% o
   generic VALU trimming off the operand path.
 - A 2x2 max-pool after the WMMA tile must gather through LDS: the C fragment spreads rows across lane halves.
 
-## Small groups (C/G = K/G <= 16): block-diagonal grouped convolution
+## Small groups (C/G = K/G <= 16): `kernels/conv/grouped`
 
 The implicit GEMM per group fills 1/4 (cg 8) to 1/64 (cg 2) of a 16x16 WMMA and loads 16-byte channel
 slices; on ResNeXt g32 it ran 0.38-0.60x MIOpen. Packing 16/cg groups per WMMA against the
 block-diagonal filter (built per tap in registers by masked buffer loads: the other groups' zeros
-come back from out-of-range offsets) ran 1.8-2.9x MIOpen there (timed with `kernels/tools/bench_vs_torch.py conv`). Each A fragment feeds one
+come back from out-of-range offsets) runs 1.8-2.9x MIOpen there (`kernels/tools/bench_vs_torch.py conv`). Each A fragment feeds one
 WMMA (output block j needs input block j), so LDS staging buys nothing: read fragments straight from x.
 
 ## Measuring against MIOpen (PyTorch)

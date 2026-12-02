@@ -11,11 +11,11 @@ package only, and would eventually move out to the libraries that ship its kerne
 | Family | Algorithms |
 |---|---|
 | `attention/` | `fwd_prefill_flydsl/` (derived from FlyDSL's CDNA generic prefill) |
-| `conv/` | None yet: the family's kernels are ports, in `../ported/hipdnn/` |
+| `conv/` | `direct/`, `grouped/`, `zring/` (more convolution kernels are ports, in `../ported/hipdnn/`) |
 | `norm/` | `rmsnorm/` |
 
-Each family has a `NOTES.md` (findings, techniques and the decision journal for every algorithm in the family) and,
-once it has kernels here, a `tests/` directory with its GPU tests. Each algorithm directory holds its kernels: a descriptor
+Each family has a `NOTES.md` (findings, techniques and the decision journal for every algorithm in the family) and
+a `tests/` directory with its GPU tests. Each algorithm directory holds its kernels: a descriptor
 (`<name>.jitkcd.json`) and a kernel file (`<name>.jitkc`), with the kernel's own catalog, test file (`<name>.test.json`),
 recorded codegen statistics (`<name>.golden.json`) beside them. Each descriptor names the operation its kernel
 computes (`op`), defined once in jitkc's operation library (`ops/`), which `jitkc-tools run` checks it against. A

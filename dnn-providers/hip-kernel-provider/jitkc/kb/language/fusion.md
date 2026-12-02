@@ -1,7 +1,7 @@
 # Fusion: hook points and fusion requests
 
 Source: `src/core/fusion.{h,cpp}`, `src/core/compiler.cpp` (`gc.hook`, fusion params), `tests/lang/check_lang.py`,
-`ported/hipdnn/tests/test_conv_fusion_ops.cpp`.
+`ported/hipdnn/tests/test_conv_fusion_ops.cpp`, `kernels/conv/tests/test_conv_fusion.cpp`.
 
 ## Model
 
@@ -78,7 +78,7 @@ the output-bounds predicate).
 
 - CLI: `jitkc compile D.jitkcd.json --fusion req.json ...`
 - C API: `jitkcCompileOptions_t.fusionJson`. Bind the extra params by name with `jitkcArgsSet*`.
-- Tests: `ported/hipdnn/tests/test_conv_fusion_ops.cpp` (every op and operand form on both conv kernels), `tests/lang/check_lang.py`.
+- Tests: `ported/hipdnn/tests/test_conv_fusion_ops.cpp` (every op and operand form on both conv kernels), `kernels/conv/tests/test_conv_fusion.cpp`, `tests/lang/check_lang.py`.
 - Test: compare against a CPU reference that applies the same chain in the compute precision, including a case
   with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling.
 

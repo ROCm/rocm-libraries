@@ -5,15 +5,19 @@ shape classes only.
 
 ## Scope and members
 
-- Operation: forward convolution, 1-D/2-D/3-D, grouped and depthwise, NHWC, fp16/bf16 (the members); the
+- Operation: forward convolution, 1-D/2-D/3-D, grouped and depthwise, NHWC, fp32/fp16/bf16 (the members); the
   techniques and journal also cover data- and weight-gradient work. Only filter geometry is baked; problem sizes
   are runtime arguments.
 - Member kernels:
+  - `kernels/conv/direct`: direct, one thread per output; correctness and fusion baseline.
   - `ported/hipdnn/conv_fwd_igemm_wmma`: implicit GEMM on gfx11 WMMA, a port of the hip kernel provider's HIP k1ConvMma.
     hipDNN engine `jitkc:conv_fwd_igemm_wmma`.
+  - `kernels/conv/grouped`: block-diagonal grouped convolution for small C/G.
+  - `kernels/conv/zring`: 3-D forward with a depth ring in the accumulators (conv3d_fwd_zring) and its filter
+    pre-pack (conv3d_wpack).
   - `ported/hipdnn/conv_fwd_dw_rowtile`: depthwise, row tiles, a port of the hip kernel provider's HIP v7_rowtile_core_nhwc.
     hipDNN engine `jitkc:conv_fwd_dw_rowtile`.
-- Targets: per kernel descriptor.
+- Targets: gfx11 and gfx12 (WMMA), gfx942 and gfx950 (MFMA), per kernel descriptor.
 - KB pages relied on: `kb/playbooks/conv.md` (algorithm catalogue, ground rules, gfx1151 evidence),
   `kb/playbooks/gemm-wmma.md`, `kb/gpu/gfx1151.md`, `kb/gpu/gfx942.md`, `kb/gpu/cdna-profiling.md`.
 
@@ -59,17 +63,17 @@ Generic profiles (arithmetic, input reads, workspace, applicability, references)
 
 | Technique | Data movement and compute | Applies when | Implemented in | Status | Sources |
 |---|---|---|---|---|---|
-| Direct | catalogue row "Direct" | tiny C·F or K, large dilation | not in this tree | none | catalogue |
+| Direct | catalogue row "Direct" | tiny C·F or K, large dilation | `kernels/conv/direct` | shipped (baseline) | catalogue |
 | Implicit GEMM | catalogue row "Implicit GEMM" | large C·F and K | `ported/hipdnn/conv_fwd_igemm_wmma` | shipped | catalogue |
 | Implicit GEMM, x-halo staging | input row reads per input row: T·R; LDS: one widened row segment per tap pair | 2-D and 3-D, any filter | not in this tree | baseline for comparison | `kb/playbooks/conv.md` "Implicit GEMM variants" |
 | Implicit GEMM, y-ring | reads: T per input row; LDS: R rows x segment x channel chunk | consecutive output rows per block | not implemented | not started | as above |
-| Implicit GEMM, z-ring | reads: approaching 1 per input row plus the strip's (R-1)-row halo; LDS or registers: T planes of the block's strip | 3-D, large spatial extent, 3x3x3 filter | not in this tree | measured, not shipped: fwd 1.09-1.10x (gfx942 MI300A, MI325X), 1.18-1.20x (gfx950); dgrad via the flipped pre-packed filter: 0.85-0.89x gfx942, 1.14-1.21x gfx950 (journal 2026-11-22) | as above; Micikevicius, GPGPU-2 2009, doi:10.1145/1513895.1513905 |
+| Implicit GEMM, z-ring | reads: approaching 1 per input row plus the strip's (R-1)-row halo; LDS or registers: T planes of the block's strip | 3-D, large spatial extent, 3x3x3 filter | `kernels/conv/zring` (conv3d_fwd_zring, conv3d_wpack) | experimental: fwd 1.09-1.10x (gfx942 MI300A, MI325X), 1.18-1.20x (gfx950); dgrad via conv3d_wpack flip 1: 0.85-0.89x gfx942, 1.14-1.21x gfx950 (journal 2026-11-22) | as above; Micikevicius, GPGPU-2 2009, doi:10.1145/1513895.1513905 |
 | Split-K with deterministic fold | catalogue "Split-K and stream-K" | few output tiles, large C·F | not implemented | not started | catalogue; Osama et al., PPoPP 2023 |
 | Tap-outer shifted 1x1 GEMMs | catalogue "Implicit GEMM variants" | large dilation | not implemented | not started | catalogue |
 | Winograd | catalogue row "Winograd" | 3x3 stride 1, compute-bound | not implemented | not started | catalogue; Lavin and Gray, CVPR 2016 |
 | FFT | catalogue row "FFT" | large filters | not implemented | not started | catalogue; Mathieu et al. 2014; Vasilache et al. 2015 |
 | Channel-blocked depthwise | catalogue row "Channel-blocked depthwise" | C = G | `ported/hipdnn/conv_fwd_dw_rowtile` | shipped | catalogue |
-| Block-diagonal grouped | catalogue row "Block-diagonal grouped" | C/G = K/G ≤ 16 | not in this tree | measured, not shipped | `kb/playbooks/conv.md` "Small groups" |
+| Block-diagonal grouped | catalogue row "Block-diagonal grouped" | C/G = K/G ≤ 16 | `kernels/conv/grouped` | shipped | `kb/playbooks/conv.md` "Small groups" |
 
 ## Decision journal
 
@@ -107,7 +111,7 @@ over to others, so the evidence stays together.
   power-capped finding above). Still to collect, on the x-halo baseline itself: time vs the power-capped
   ceiling, L2 read requests, LDS instructions and VALU per MFMA, TCC hit rate, VGPR and LDS budget; and the LDS
   a z-ring needs for the strip widths that keep occupancy.
-- Change: a new forward kernel, conv3d_fwd_zring. It uses an accumulator ring rather than an LDS input ring: a workgroup owns a 256-position
+- Change: a new forward kernel, conv3d_fwd_zring (`kernels/conv/zring`). It uses an accumulator ring rather than an LDS input ring: a workgroup owns a 256-position
   x 64-channel output tile and walks along z, holding the T live output planes in registers. Each input-plane
   channel chunk is loaded once into LDS (chunk-major layout, conflict-free 128-bit reads) and accumulated into the
   live planes; a finished plane is stored and its slot restarts. Weight loads are prefetched across stages; work

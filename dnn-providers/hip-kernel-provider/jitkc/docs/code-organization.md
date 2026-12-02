@@ -143,7 +143,7 @@ A kernel tree of native kernels, laid out by operation family and then by algori
 kernels/
   CMakeLists.txt        the tree's own project: find_package(jitkc) when built on its own
   attention/            NOTES.md; fwd_prefill_flydsl/; tests/
-  conv/                 NOTES.md (the family's kernels are still ports, under ported/hipdnn/)
+  conv/                 NOTES.md; direct/, grouped/, zring/; tests/
   norm/                 NOTES.md; rmsnorm/; tests/
   tests/, tools/        tree-wide run cases and the PyTorch comparison tool
 ```

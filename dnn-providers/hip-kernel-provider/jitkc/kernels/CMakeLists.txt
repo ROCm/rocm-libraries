@@ -23,7 +23,7 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-foreach(family attention norm)
+foreach(family attention conv norm)
   jitkc_add_kernel_tests(DIR ${family}/tests ROOT ${family} LABELS kernels)
 endforeach()
 

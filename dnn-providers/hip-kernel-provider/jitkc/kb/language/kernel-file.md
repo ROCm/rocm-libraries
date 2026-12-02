@@ -57,4 +57,5 @@ code:
 
 See `ported/hipdnn/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkc` (LDS-tiled WMMA implicit GEMM, one or two LDS
 stages, prologue and epilogue hooks), `kernels/norm/rmsnorm/rmsnorm.jitkc` (vector loads, LDS tree reduction, vector
-epilogue hook) and `tests/kernels/stencil2d/stencil2d.jitkc` (baked filter loops, prologue hook).
+epilogue hook) and `kernels/conv/direct/conv2d_fwd_nhwc.jitkc` (baked filter loops, prologue hook with a validity
+predicate).

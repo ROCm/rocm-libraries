@@ -4,7 +4,7 @@ Route, then read only the files listed for your task, in order. Facts live in on
 and point to facts. Paths are relative to `kb/`; `B` is the jitkc root (the parent of `kb/`).
 
 **Any task that writes, ports or optimizes a kernel starts with the family's notes**: `B/kernels/<family>/NOTES.md`
-(families: conv, gemm, attention, norm, reduce, pointwise); one file per family covers every algorithm in it. It holds the findings, the technique catalogue and the decision journal; the session
+(families: attention, conv, norm); one file per family covers every algorithm in it. It holds the findings, the technique catalogue and the decision journal; the session
 appends journal entries as it works and promotes findings at the end (`policy/notes.md`).
 
 ## Routing table

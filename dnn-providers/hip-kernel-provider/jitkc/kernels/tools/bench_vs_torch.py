@@ -440,9 +440,15 @@ def run_conv(a):
         cands = []
         for tag, k in kernels.items():
             kn = k.info["knobs"]
-            if (C // G) % kn["vec"] or (K // G) % kn["vec"]:
-                continue
-            grid = [math.ceil(M / kn["bm"]), math.ceil((K // G) / kn["bn"]), G]
+            if k.name == "conv_fwd_group_wmma":
+                # small-group block-diagonal kernel: grid (pixel tiles, channel tiles)
+                if G < 2 or C != K or C // G != kn["cg"] or C % kn["bn"]:
+                    continue
+                grid = [math.ceil(M / kn["bm"]), C // kn["bn"], 1]
+            else:
+                if (C // G) % kn["vec"] or (K // G) % kn["vec"]:
+                    continue
+                grid = [math.ceil(M / kn["bm"]), math.ceil((K // G) / kn["bn"]), G]
             launch = k.bind(args, grid, 32 * kn["waves_m"] * kn["waves_n"])
             y.fill_(float("nan"))
             launch()

@@ -16,7 +16,7 @@ convention"). Knowledge follows the tree:
 | Knowledge base | `kb/` | what applies to every kernel: the language, the standard library, hardware facts, general practices |
 
 Families today: `attention`, `conv`, `norm`. A family's kernels sit in algorithm directories beside its notes
-(`kernels/norm/rmsnorm/`, ...); ports stay in the temporary `ported/` tree until they move to their family, and the
+(`kernels/conv/direct/`, ...); ports stay in the temporary `ported/` tree until they move to their family, and the
 family file lists them as members too.
 
 **One notes file per family.** All work on a family is journaled in `kernels/<family>/NOTES.md`, whatever the

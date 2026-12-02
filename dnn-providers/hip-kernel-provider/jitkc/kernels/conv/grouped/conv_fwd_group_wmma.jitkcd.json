@@ -1,0 +1,69 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_fwd_group_wmma",
+  "std": "1",
+  "kernel": "conv_fwd_group_wmma.jitkc",
+  "doc": "Grouped convolution forward for small groups (C/G = K/G = cg in {2,4,8,16}, ResNeXt/RegNet-style), channels-last x N D H W C, w K T R S C/G, y N Z P Q K; f16/bf16 on wave32 16x16x16 WMMA (gfx11; gfx12 compile-checked). Each 16-channel block multiplies its 16/cg groups at once against the block-diagonal expansion of their filters (built in registers per tap with masked buffer loads); operands come straight from global memory (no LDS reuse exists: each A fragment feeds one WMMA). Everything but the group width is runtime.",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "C", "D", "H", "W"], "strides": ["D * H * W * C", "1", "H * W * C", "W * C", "C"]}, "noalias": true, "readonly": true, "align": 16, "doc": "N,D,H,W,C packed (channels-last; 2-D: D = 1)"},
+    {"name": "w", "type": "ptr<${dtype},global>", "tensor": {"dims": ["K", "cpg", "T", "R", "S"], "strides": ["T * R * S * cpg", "1", "R * S * cpg", "S * cpg", "cpg"]}, "noalias": true, "readonly": true, "align": 16, "doc": "K,T,R,S,C/G packed"},
+    {"name": "y", "type": "ptr<${dtype},global>", "tensor": {"dims": ["N", "K", "Z", "P", "Q"], "strides": ["Z * P * Q * K", "1", "P * Q * K", "Q * K", "K"]}, "noalias": true, "writeonly": true, "align": 16, "doc": "N,Z,P,Q,K packed"},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "D", "type": "i32", "facts": ["D >= 1"], "doc": "input depth (2-D: 1)"},
+    {"name": "H", "type": "i32", "facts": ["H >= 1"]},
+    {"name": "W", "type": "i32", "facts": ["W >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "G", "type": "i32", "facts": ["G >= 1"], "doc": "groups: C and K are totals, the filter is K x T x R x S x C/G"},
+    {"name": "Z", "type": "i32", "facts": ["Z == (D + 2 * pad_d - dil_d * (T - 1) - 1) / stride_d + 1"], "doc": "output depth (2-D: 1)"},
+    {"name": "P", "type": "i32", "facts": ["P == (H + 2 * pad_h - dil_h * (R - 1) - 1) / stride_h + 1"]},
+    {"name": "Q", "type": "i32", "facts": ["Q == (W + 2 * pad_w - dil_w * (S - 1) - 1) / stride_w + 1"]},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"], "doc": "filter depth (runtime; 2-D: 1)"},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"], "doc": "filter height (runtime)"},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"], "doc": "filter width (runtime)"},
+    {"name": "pad_d", "type": "i32", "facts": ["pad_d >= 0"]},
+    {"name": "pad_h", "type": "i32", "facts": ["pad_h >= 0"]},
+    {"name": "pad_w", "type": "i32", "facts": ["pad_w >= 0"]},
+    {"name": "stride_d", "type": "i32", "facts": ["stride_d >= 1"]},
+    {"name": "stride_h", "type": "i32", "facts": ["stride_h >= 1"]},
+    {"name": "stride_w", "type": "i32", "facts": ["stride_w >= 1"]},
+    {"name": "dil_d", "type": "i32", "facts": ["dil_d >= 1"]},
+    {"name": "dil_h", "type": "i32", "facts": ["dil_h >= 1"]},
+    {"name": "dil_w", "type": "i32", "facts": ["dil_w >= 1"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
+    {"name": "cg", "type": "int", "values": [2, 4, 8, 16], "default": 8, "role": "bucket", "doc": "channels per group (C/G = K/G)"},
+    {"name": "bm", "type": "int", "values": [32, 64, 128, 256], "default": 128, "doc": "output pixels per workgroup"},
+    {"name": "bn", "type": "int", "values": [16, 32, 64, 128], "default": 64, "doc": "channels per workgroup (16-channel blocks of whole groups)"},
+    {"name": "waves_m", "type": "int", "values": [1, 2, 4, 8], "default": 4},
+    {"name": "waves_n", "type": "int", "values": [1, 2, 4], "default": 2},
+    {"name": "epi", "type": "int", "values": [0, 1], "default": 1, "doc": "0: one 2-byte store per accumulator element; 1: staged through a per-wave LDS strip, 16-byte row stores"}
+  ],
+  "constraints": [
+    "target.has_wmma",
+    "target.wave_size == 32",
+    "target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\"",
+    "waves_m * waves_n <= 8",
+    "bm % (16 * waves_m) == 0",
+    "bn % (16 * waves_n) == 0",
+    "epi == 0 || waves_m * waves_n * 16 * (bn / waves_n + 8) * 2 <= target.lds_bytes"
+  ],
+  "applicability": [
+    "G >= 2",
+    "C == K",
+    "cpg == cg",
+    "C % G == 0",
+    "C % bn == 0",
+    "N * D * H * W * C < 1073741824",
+    "pixels * K < 1073741824",
+    "K * T * R * S * cpg < 1073741824"
+  ],
+  "launch": {"workgroup": ["32 * waves_m * waves_n"], "grid": ["ceil_div(pixels, bm)", "C / bn"]},
+  "fusion": {
+    "prologues": [{"name": "x", "param": "x", "coords": ["n", "d", "h", "w", "c"], "vector_axis": "c", "compute": "f32"}],
+    "epilogues": [{"name": "y", "param": "y", "coords": ["m", "k"], "compute": "f32", "doc": "m = ((n * Z + z) * P + p) * Q + q; k = output channel"}]
+  },
+  "let": {"cpg": "C / G", "pixels": "N * Z * P * Q"},
+  "op": {"name": "conv3d_fwd"}
+}
