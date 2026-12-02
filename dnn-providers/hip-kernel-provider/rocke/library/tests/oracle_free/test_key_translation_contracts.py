@@ -1,14 +1,16 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""CPU-only contracts for the key-translation fixture, level structure and
-analyzers."""
+"""CPU-only contracts for the key-translation fixture, level structure,
+analyzers, and lowered-IR path checks."""
 
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import replace
 from fractions import Fraction
+from functools import cache
 
 import numpy as np
 import pytest
@@ -1273,3 +1275,549 @@ def test_control_analyzer_rejects_invalid_outputs_and_foreign_designations() -> 
     nothing = replace(designation, designated=np.zeros_like(designation.designated))
     found = analyze_control(case, base, base, nothing)
     assert found.violations == ("no_pair_designated",)
+
+
+# ---------------------------------------------------------------------------
+# Lowered arithmetic path of the unmasked specifications
+# ---------------------------------------------------------------------------
+
+from ._dense_subject import (
+    KEY_TRANSLATION_SUBJECT_CASES,
+    resolve_dense_subject,
+)
+from ._key_translation_path import (
+    REDERIVE,
+    fp_environment_violations,
+    trace_logit_cone,
+    verified_translation_path,
+)
+from ._permutation_path import (
+    _F32_INITIAL_MAX,
+    _F32_LOG2E,
+    _F32_ONE,
+    classify_unmasked_path,
+    expected_chain_counts,
+    expected_path_counts,
+    fp_mode_violations,
+    trace_mfma_operands,
+)
+from .test_permutation_contracts import (
+    _code_object,
+    _replace_once,
+    _substitute_once,
+)
+
+
+def _subject_id(item: tuple[str, KeyTranslationCase]) -> str:
+    return f"{item[0]}-{item[1].case_id}"
+
+
+_PATH_SUBJECT_CASES = tuple(
+    item for item in KEY_TRANSLATION_SUBJECT_CASES if item[1].dtype in ("fp16", "bf16")
+)
+
+
+@cache
+def _lowered_subject(
+    arch: str, case: KeyTranslationCase, llvm_flavor: str | None = None
+) -> tuple[str, object]:
+    """Lower one case's dispatch-resolved spec to LLVM IR text on the CPU."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    from kernels.gfx942.attention_dense import build_attention_dense
+
+    assert arch == "gfx942", "the path check models the gfx942 dense body"
+    spec = resolve_dense_subject(arch, case).tuning_spec.kernel_spec
+    kernel = build_attention_dense(spec, arch=arch)
+    return lower_kernel_to_llvm(kernel, arch=arch, llvm_flavor=llvm_flavor), spec
+
+
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+def test_lowered_unmasked_path_is_the_one_the_tolerance_models(
+    subject_case: tuple[str, KeyTranslationCase],
+) -> None:
+    """The tolerance is derived for one arithmetic path. Any floating-point
+    instruction outside it fails here: the tolerance is re-derived, never
+    widened."""
+    arch, case = subject_case
+    ir, spec = _lowered_subject(arch, case)
+    violations, counts = classify_unmasked_path(ir, case.dtype, spec.block_n)
+    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
+    assert counts == expected_path_counts(spec.block_n, spec.head_size)
+
+
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+def test_lowered_mfma_operands_reach_the_stored_tensors(
+    subject_case: tuple[str, KeyTranslationCase],
+) -> None:
+    """The tolerance counts ``seqlen_k`` products per output element in chains
+    of eight-product atoms, and takes each product as one cast probability
+    times one value."""
+    arch, case = subject_case
+    ir, spec = _lowered_subject(arch, case)
+    violations, counts = trace_mfma_operands(ir, case.dtype)
+    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
+    fills = {name: counts.pop(name) for name in ("k_fills", "v_fills")}
+    assert all(fills.values()), fills
+    assert counts == expected_chain_counts(spec.block_n, spec.head_size)
+
+
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+def test_lowered_logit_cone_keeps_q_and_k_in_the_scores(
+    subject_case: tuple[str, KeyTranslationCase],
+) -> None:
+    """The relation compares two launches as if they shared every weight, every
+    rescale and the normalizer, whenever the rows' levels allow it. That holds
+    when nothing computed from Q or K reaches V's region, the accumulator, the
+    output product, the output cast, or the output store except through the
+    logit path: scores, scale, maxnum, fsub, exp2."""
+    arch, case = subject_case
+    ir, spec = _lowered_subject(arch, case)
+    violations, _counts = trace_logit_cone(ir, case.dtype)
+    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
+
+
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+def test_no_fp_environment_intrinsic(
+    subject_case: tuple[str, KeyTranslationCase],
+) -> None:
+    """The tolerance assumes the kernel's rounding mode is set by its descriptor
+    and never changed at runtime."""
+    arch, case = subject_case
+    ir, _spec = _lowered_subject(arch, case)
+    violations = fp_environment_violations(ir)
+    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
+
+
+def _gate_refuses(edited: str, spec, match: str) -> None:
+    """The lane's pre-launch gate refuses an edited FP16 quick kernel, with the
+    message of the check that found the edit."""
+    from .test_permutation_contracts import _code_object
+
+    _MODELED_MODE = 0x00AF0310
+    with pytest.raises(AssertionError) as refusal:
+        verified_translation_path(
+            edited,
+            "fp16",
+            seqlen_k=KEY_TRANSLATION_SQUARE_FP16.seqlen_k,
+            block_n=int(spec.block_n),
+            head_size=int(spec.head_size),
+            code_object=_code_object(spec.kernel_name(), _MODELED_MODE),
+            kernel_name=spec.kernel_name(),
+        )
+    message = str(refusal.value)
+    assert REDERIVE in message and match in message, message
+
+
+@pytest.mark.parametrize(
+    "edit,match",
+    [
+        (_replace_once("= fadd float", "= fadd fast float"), "fast-math flags"),
+        (
+            _substitute_once(r"(= fdiv float [^\n]+)", r"\1, !fpmath !0"),
+            "!fpmath metadata",
+        ),
+        (
+            _replace_once("sdiv i32 %seqlen_kv, 64", "sdiv i32 %seqlen_kv, 128"),
+            "key-tile loop bound",
+        ),
+        (
+            _replace_once(f"fdiv float {_F32_ONE},", "fdiv float 0x4000000000000000,"),
+            "expected one fdiv 1.0",
+        ),
+        (
+            _replace_once(" to half", " to bfloat"),
+            "cast to a type other than half",
+        ),
+        (
+            _substitute_once(
+                r"(\ndeclare float @llvm\.maxnum\.f32)",
+                r"\ndeclare void @llvm.set.rounding(i32)\1",
+            ),
+            "floating-point environment intrinsic @llvm.set.rounding",
+        ),
+    ],
+    ids=[
+        "fast-math",
+        "fpmath",
+        "half-the-key-tiles",
+        "reciprocal-of-two",
+        "probability-cast-type",
+        "rounding-mode-intrinsic",
+    ],
+)
+def test_path_check_rejects_each_unmodeled_change(edit, match: str) -> None:
+    ir, spec = _lowered_subject("gfx942", KEY_TRANSLATION_SQUARE_FP16)
+    edited = edit(ir)
+    _gate_refuses(edited, spec, match)
+
+
+def _from_logit(pattern: str, replacement: str):
+    """An edit that routes a tainted value (from Q or K) into the place
+    ``pattern`` matches."""
+
+    def edit(ir: str) -> str:
+        score_scale = re.search(
+            r"(%fmul\d+) = fmul float (%[-\w.]+), (%[-\w.]+)\n",
+            ir,
+        )
+        assert score_scale, "no score scale in the lowered IR"
+        edited, count = re.subn(
+            pattern,
+            replacement.replace("{qk}", score_scale.group(1)),
+            ir,
+            count=1,
+        )
+        assert count == 1, f"edit pattern {pattern!r} not in the lowered IR"
+        return edited
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "edit,match",
+    [
+        (
+            _from_logit(
+                r"(%fadd\d+) = fadd float (%fadd\d+), (%exp2f\d+)\n",
+                r"\1 = fadd float {qk}, \3\n",
+            ),
+            "Q or K reaches fadd",
+        ),
+        (
+            _from_logit(
+                r"\n(\s+)(%[-\w.]+ = fptrunc float )%exp2f\d+( to half\n)",
+                r"\n\1\2{qk}\3",
+            ),
+            "Q or K reaches a cast",
+        ),
+    ],
+    ids=[
+        "scores-in-the-normalizer",
+        "scores-in-a-weight-cast",
+    ],
+)
+def test_logit_cone_rejects_each_escape(edit, match: str) -> None:
+    ir, spec = _lowered_subject("gfx942", KEY_TRANSLATION_SQUARE_FP16)
+    edited = edit(ir)
+    violations, _ = trace_logit_cone(edited, "fp16")
+    assert any(match in item for item in violations), violations
+    _gate_refuses(edited, spec, match)
+
+
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+def test_key_tile_count_is_read_from_the_lowered_kernel(
+    subject_case: tuple[str, KeyTranslationCase],
+) -> None:
+    """The tolerance's tile count comes from the kernel a launch compiles, after
+    the whole path check: the GPU lane calls this on the artifact before
+    launching."""
+    from rocke.helpers.compile import compile_kernel
+
+    from kernels.gfx942.attention_dense import build_attention_dense
+
+    arch, case = subject_case
+    ir, spec = _lowered_subject(arch, case)
+    subject = resolve_dense_subject(arch, case)
+    kernel = build_attention_dense(spec, arch=arch)
+    artifact = compile_kernel(
+        kernel, arch=arch, backend="python", capture_ir_text=False
+    )
+    tiles = verified_translation_path(
+        ir,
+        case.dtype,
+        seqlen_k=case.seqlen_k,
+        block_n=int(spec.block_n),
+        head_size=int(spec.head_size),
+        code_object=artifact.hsaco,
+        kernel_name=artifact.kernel_name,
+    )
+    assert tiles == case.seqlen_k // spec.block_n
+    assert tiles == subject.key_tiles(case.seqlen_k)
+
+    halved = ir.replace(
+        f"sdiv i32 %seqlen_kv, {spec.block_n}",
+        f"sdiv i32 %seqlen_kv, {2 * spec.block_n}",
+        1,
+    )
+    assert halved != ir
+    with pytest.raises(AssertionError, match="key-tile loop bound"):
+        verified_translation_path(
+            halved,
+            case.dtype,
+            seqlen_k=case.seqlen_k,
+            block_n=int(spec.block_n),
+            head_size=int(spec.head_size),
+            code_object=artifact.hsaco,
+            kernel_name=artifact.kernel_name,
+        )
+    with pytest.raises(AssertionError, match="are not whole tiles"):
+        verified_translation_path(
+            ir,
+            case.dtype,
+            seqlen_k=case.seqlen_k + 8,
+            block_n=int(spec.block_n),
+            head_size=int(spec.head_size),
+            code_object=artifact.hsaco,
+            kernel_name=artifact.kernel_name,
+        )
+
+
+@pytest.mark.parametrize("llvm_flavor", ("llvm20", "llvm22", "llvm23", "llvm24"))
+@pytest.mark.parametrize("subject_case", _PATH_SUBJECT_CASES, ids=_subject_id)
+def test_path_checks_read_every_compiler_lane(
+    subject_case: tuple[str, KeyTranslationCase], llvm_flavor: str
+) -> None:
+    """The IR text differs between compiler lanes; the modeled path does not.
+    The GPU lane applies the checks to whatever its compiler lane lowers."""
+    arch, case = subject_case
+    ir, spec = _lowered_subject(arch, case, llvm_flavor)
+    violations, _counts = trace_logit_cone(ir, case.dtype)
+    assert not violations, f"{REDERIVE}: " + "; ".join(violations)
+    path_violations = classify_unmasked_path(ir, case.dtype, spec.block_n)[0]
+    assert not path_violations, f"{REDERIVE}: " + "; ".join(path_violations)
+
+
+_MODELED_MODE = 0x00AF0310
+
+
+def test_fp_mode_is_read_from_the_kernel_descriptor() -> None:
+    """The tolerance assumes round-to-nearest-even with subnormals kept."""
+    from ._permutation_path import kernel_descriptor_words
+
+    modeled = _code_object("kernel", _MODELED_MODE)
+    assert kernel_descriptor_words(modeled) == {"kernel.kd": _MODELED_MODE}
+    assert not fp_mode_violations(modeled, "kernel")
+
+    toward_zero = _code_object("kernel", _MODELED_MODE | (3 << 12))
+    assert fp_mode_violations(toward_zero, "kernel") == [
+        "float_round_mode_32=3, expected 0 (compute_pgm_rsrc1=0x00af3310)"
+    ]
+    assert fp_mode_violations(modeled, "other") == [
+        "no kernel descriptor other.kd in the code object"
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Modeled defects: each defect is a one-line edit of the FP32 model.
+# ---------------------------------------------------------------------------
+
+_LOG2E = np.float32(1.4426950408889634)
+_BLOCK_N = 64
+
+
+def _f32_to_bf16_rne(values: np.ndarray) -> np.ndarray:
+    raw = values.astype(np.float32).view(np.uint32).astype(np.uint64)
+    rounded = (raw + 0x7FFF + ((raw >> 16) & 1)) >> 16
+    return rounded.astype(np.uint16)
+
+
+def _bf16_to_f32(raw: np.ndarray) -> np.ndarray:
+    return (raw.astype(np.uint32) << 16).view(np.float32)
+
+
+def _round_to_dtype(values: np.ndarray, dtype: str) -> np.ndarray:
+    if dtype == "fp16":
+        return values.astype(np.float16).astype(np.float32)
+    return _bf16_to_f32(_f32_to_bf16_rne(values)).reshape(values.shape)
+
+
+def _store_bits(values: np.ndarray, dtype: str) -> np.ndarray:
+    if dtype == "fp16":
+        return values.astype(np.float16).view(np.uint16)
+    return _f32_to_bf16_rne(values).reshape(values.shape)
+
+
+def _model_output(
+    case: KeyTranslationCase,
+    q: np.ndarray,
+    k: np.ndarray,
+    v: np.ndarray,
+    *,
+    defect: str | None = None,
+) -> np.ndarray:
+    """FP32 numpy model of one launch of the unmasked single-pass path.
+
+    Inputs are ``[B, S, H, D]`` with ``B = 1``; squeeze the batch dimension."""
+    assert case.batch == 1
+    sigma = np.float32(np.float32(_SCALE) * _LOG2E)
+    q3, k3, v3 = q[0], k[0], v[0]
+    out3 = np.empty(case.output_shape[1:], dtype=np.uint16)
+    route = [h % case.nhead_k for h in range(case.nhead_q)]
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        for h in range(case.nhead_q):
+            kk = k3[:, route[h], :].astype(np.float64)
+            vv = v3[:, route[h], :].astype(np.float32)
+            qq = q3[:, h, :].astype(np.float64)
+            if defect == "prescaled_q":
+                qs = (qq.astype(np.float32) * sigma).astype(np.float32)
+                scores = np.zeros((case.seqlen_q, case.seqlen_k), dtype=np.float32)
+                k32 = kk.astype(np.float32)
+                for d in range(case.head_dim):
+                    scores = scores + qs[:, d, None] * k32[None, :, d]
+            else:
+                raw = qq @ kk.T
+                assert np.array_equal(raw, raw.astype(np.float32))
+                scores = raw.astype(np.float32) * sigma
+            if defect == "clamp":
+                scores = np.clip(scores, np.float32(-16.0), np.float32(16.0))
+            init = 0.0 if defect == "zero_initial_max" else -1e30
+            running = np.full(case.seqlen_q, init, dtype=np.float32)
+            norm = np.zeros(case.seqlen_q, dtype=np.float32)
+            accum = np.zeros((case.seqlen_q, case.head_dim), dtype=np.float32)
+            for first in range(0, case.seqlen_k, _BLOCK_N):
+                tile = scores[:, first : first + _BLOCK_N]
+                new = np.maximum(running, tile.max(axis=1))
+                if defect == "absolute_exp":
+                    rescale = np.ones(case.seqlen_q, dtype=np.float32)
+                    weights = np.exp2(tile)
+                else:
+                    rescale = np.exp2(running - new)
+                    weights = np.exp2(tile - new[:, None])
+                norm = norm * rescale + weights.sum(axis=1, dtype=np.float32)
+                accum = accum * rescale[:, None] + (
+                    _round_to_dtype(weights, case.dtype) @ vv[first : first + _BLOCK_N]
+                )
+                running = new
+            rcp = np.float32(1.0) / norm
+            out3[:, h, :] = _store_bits(
+                (accum * rcp[:, None]).astype(np.float32), case.dtype
+            )
+    return out3[np.newaxis]
+
+
+def _model_fixture(case: KeyTranslationCase, defect: str | None = None):
+    """Build the fixture inputs and run the model on selected launches."""
+    pos_q, pos_k = aligned_positions(case)
+    q_arr = decode_bits(encode_bits(queries(case, pos_q), case.dtype), case.dtype)
+    v_arr = decode_bits(encode_bits(values(case, pos_k), case.dtype), case.dtype)
+    runs = {}
+    for baseline in Baseline:
+        k_num = baseline_key_numerators(pos_k, baseline)
+        k_arr = decode_bits(
+            encode_bits(keys_from_numerators(case, k_num), case.dtype),
+            case.dtype,
+        )
+        runs[baseline.value] = _model_output(case, q_arr, k_arr, v_arr, defect=defect)
+    for translation in _translations():
+        k_num = translated_key_numerators(pos_k, translation)
+        k_arr = decode_bits(
+            encode_bits(keys_from_numerators(case, k_num), case.dtype),
+            case.dtype,
+        )
+        runs[translation.name] = _model_output(case, q_arr, k_arr, v_arr, defect=defect)
+    for control in Control:
+        k_num = control_key_numerators(pos_k, control)
+        k_arr = decode_bits(
+            encode_bits(keys_from_numerators(case, k_num), case.dtype),
+            case.dtype,
+        )
+        runs[control.value] = _model_output(case, q_arr, k_arr, v_arr, defect=defect)
+    return runs
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_model_correct_path_is_bit_equal(case: KeyTranslationCase) -> None:
+    """The correct FP32 model gives bit-equal outputs on A, B1, B2 against
+    their baselines."""
+    runs = _model_fixture(case)
+    for name, base in (
+        ("extreme", "zero"),
+        ("unit_gaps", "walsh"),
+        ("mixed_gaps", "walsh"),
+    ):
+        assert np.array_equal(runs[name], runs[base]), (
+            f"{case.dtype} {name} vs {base}: "
+            f"{int((runs[name] != runs[base]).sum())} stored differences"
+        )
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_model_exponential_of_absolute_level_is_rejected(
+    case: KeyTranslationCase,
+) -> None:
+    """exp(|s|) instead of exp(s - m): Run A produces non-finite outputs."""
+    runs = _model_fixture(case, defect="absolute_exp")
+    out_a = runs["extreme"]
+    decoded = decode_bits(out_a, case.dtype)
+    assert not np.all(
+        np.isfinite(decoded)
+    ), f"{case.dtype}: absolute-exp defect produced all-finite A"
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_model_initial_maximum_zero_is_rejected(
+    case: KeyTranslationCase,
+) -> None:
+    """Seeding the running maximum with 0 instead of -1e30: Run A produces
+    non-finite outputs."""
+    runs = _model_fixture(case, defect="zero_initial_max")
+    out_a = runs["extreme"]
+    decoded = decode_bits(out_a, case.dtype)
+    assert not np.all(
+        np.isfinite(decoded)
+    ), f"{case.dtype}: zero-initial-max defect produced all-finite A"
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_model_score_clamp_is_rejected(case: KeyTranslationCase) -> None:
+    """Clamping scores to [-16, 16]: the sweep at large factors has stored
+    differences against W. Run A passes (the contract says so, since A is
+    uniform at zero and the clamp is symmetric)."""
+    runs = _model_fixture(case, defect="clamp")
+    assert np.array_equal(
+        runs["extreme"], runs["zero"]
+    ), f"{case.dtype}: A vs Z differ under the clamp defect"
+    affected = sum(
+        int((runs[f"sweep_{factor}"] != runs["walsh"]).sum())
+        for factor in SWEEP_FACTORS
+    )
+    assert (
+        affected > 0
+    ), f"{case.dtype}: no sweep run has a stored difference under the clamp"
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_model_zeroed_common_vector_passes(
+    case: KeyTranslationCase,
+) -> None:
+    """A common vector with some components zeroed is still a common
+    translation: Run A must remain bit-equal to Z."""
+    pos_q, pos_k = aligned_positions(case)
+    q_arr = decode_bits(encode_bits(queries(case, pos_q), case.dtype), case.dtype)
+    v_arr = decode_bits(encode_bits(values(case, pos_k), case.dtype), case.dtype)
+    k_zero = decode_bits(
+        encode_bits(
+            keys_from_numerators(case, baseline_key_numerators(pos_k, Baseline.ZERO)),
+            case.dtype,
+        ),
+        case.dtype,
+    )
+    out_z = _model_output(case, q_arr, k_zero, v_arr)
+    sparse = extreme_translation()
+    k_num = translated_key_numerators(pos_k, sparse)
+    k_full = keys_from_numerators(case, k_num)
+    k_sparse = k_full.copy()
+    k_sparse[:, :, :, 2::2] = k_zero[:, :, :, 2::2]
+    k_arr = decode_bits(encode_bits(k_sparse, case.dtype), case.dtype)
+    out_sparse = _model_output(case, q_arr, k_arr, v_arr)
+    assert np.array_equal(out_sparse, out_z), (
+        f"{case.dtype}: zeroed-component common vector differs from Z by "
+        f"{int((out_sparse != out_z).sum())} stored elements"
+    )
+
+
+@pytest.mark.parametrize("case", KEY_TRANSLATION_QUICK_CASES, ids=_case_id)
+def test_model_scale_folded_into_q_is_not_detected(
+    case: KeyTranslationCase,
+) -> None:
+    """Scale folded into Q is invisible to the relation: no stored difference
+    on any launch. The contract says this is a premise the IR check
+    establishes, not a defect the relation rejects."""
+    correct = _model_fixture(case)
+    prescaled = _model_fixture(case, defect="prescaled_q")
+    for name in correct:
+        assert np.array_equal(correct[name], prescaled[name]), (
+            f"{case.dtype} {name}: prescaled_q defect has "
+            f"{int((correct[name] != prescaled[name]).sum())} stored differences"
+        )
