@@ -82,6 +82,12 @@ def _forbidden(names: set[str]) -> list[str]:
 _EXPECTED_SCRIPTS = {
     "tensilelite": "tensilelite.cli:main",
     "tensilelite-configure-client": "tensilelite_configure_client:main",
+    "Tensile": "tensilelite.run:main",
+    "TensileCreateLibrary": "tensilelite.create_library:main",
+    "TensileVerifyStinkyElfText": "tensilelite.verify_stinky_comment_vs_elf_text:main",
+    "TensileGetPath": "tensilelite:PrintTensileRoot",
+    "TensileBenchmarkCluster": "tensilelite.benchmark_cluster:main",
+    "TensileRetuneLibrary": "tensilelite.retune_library:main",
 }
 _BUILD_INFO = "tensilelite/_build_info.py"
 
@@ -154,8 +160,6 @@ def validate(
                 )
 
         requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
-        # The legacy Tensile* command names are gone; the tensilelite command
-        # family is the only command surface.
         if scripts != _EXPECTED_SCRIPTS:
             problems.append(f"unexpected console scripts: {scripts}")
         for module in ("_tensilelite_client_binding.py", "tensilelite_configure_client.py"):

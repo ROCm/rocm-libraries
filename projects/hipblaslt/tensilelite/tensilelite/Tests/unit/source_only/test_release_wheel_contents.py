@@ -334,10 +334,7 @@ def _canonical_wheel(tmp_path, *, scripts=None, build_info=f"SOURCE_REVISION = {
         wheel,
         name="tensilelite",
         package_root="tensilelite",
-        scripts=scripts or {
-            "tensilelite": "tensilelite.cli:main",
-            "tensilelite-configure-client": "tensilelite_configure_client:main",
-        },
+        scripts=scripts or runpy.run_path(str(_VALIDATOR))["_EXPECTED_SCRIPTS"],
         requirements=(
             "filelock",
             "joblib",
@@ -362,15 +359,18 @@ def test_validator_rejects_missing_runtime_dependencies(tmp_path):
     assert any("runtime dependencies must be exactly" in problem for problem in problems)
 
 
-def test_validator_rejects_legacy_command_names(tmp_path):
-    validate = runpy.run_path(str(_VALIDATOR))["validate"]
-    scripts = {
-        "tensilelite": "tensilelite.cli:main",
-        "tensilelite-configure-client": "tensilelite_configure_client:main",
-        "TensileCreateLibrary": "tensilelite.create_library:main",
-    }
+@pytest.mark.parametrize("change", ["extra", "missing"])
+def test_validator_rejects_a_different_command_set(tmp_path, change):
+    validator = runpy.run_path(str(_VALIDATOR))
+    scripts = dict(validator["_EXPECTED_SCRIPTS"])
+    if change == "extra":
+        scripts["TensileGenerateSummations"] = "tensilelite.GenerateSummations:main"
+    else:
+        del scripts["TensileGetPath"]
 
-    problems = validate(_canonical_wheel(tmp_path, scripts=scripts), tmp_path, "1.0.0+rocm7.2.4")
+    problems = validator["validate"](
+        _canonical_wheel(tmp_path, scripts=scripts), tmp_path, "1.0.0+rocm7.2.4"
+    )
 
     assert any("unexpected console scripts" in problem for problem in problems)
 
