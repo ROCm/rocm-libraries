@@ -12,6 +12,7 @@ any platform without a second ROCm.
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import ntpath
 import os
@@ -166,11 +167,22 @@ def _same_file(a: str, b: str, platform: str) -> bool:
     return _canon(a, platform) == _canon(b, platform)
 
 
-def loaded_hipblaslt(loaded: Iterable[str], platform: str) -> list[str]:
+def _name(path: str, platform: str, soname_of: Callable[[str], str] | None) -> str:
+    """What a mapped library is: its SONAME when `soname_of` can read one, since the file can be
+    called anything (other-blas.so can be libhipblaslt.so.1), else its file name."""
+    soname = soname_of(path) if soname_of else ""
+    return soname.lower() if soname else _base(path, platform)
+
+
+def loaded_hipblaslt(
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
+) -> list[str]:
     """The libhipblaslt files among the process's loaded libraries, deduplicated."""
     out: list[str] = []
     for p in loaded:
-        b = _base(p, platform)
+        b = _name(p, platform, soname_of)
         hit = (
             b == "libhipblaslt.dll"
             if platform == "win32"
@@ -210,7 +222,7 @@ def compatible_already_loaded(
     libhipblaslt.so.1, whatever its file is called: _core would then load a second hipBLASLt
     beside it. `soname_of` reads a file's SONAME ("" if it can't).
     """
-    already = loaded_hipblaslt(loaded, platform)
+    already = loaded_hipblaslt(loaded, platform, soname_of)
     if not already:
         return None
     name = library_file_name(platform, lib_name)
@@ -303,18 +315,24 @@ def check_soname(path: str, soname: str, lib_name: str) -> None:
         )
 
 
-def _is_hip_runtime(path: str, platform: str) -> bool:
-    b = _base(path, platform)
+def _is_hip_runtime(
+    path: str, platform: str, soname_of: Callable[[str], str] | None = None
+) -> bool:
+    b = _name(path, platform, soname_of)
     if platform == "win32":
         return b.startswith("amdhip64") and b.endswith(".dll")
     return b.startswith("libamdhip64.so")
 
 
-def loaded_hip_runtimes(loaded: Iterable[str], platform: str) -> list[str]:
+def loaded_hip_runtimes(
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
+) -> list[str]:
     """The HIP runtime files among the process's loaded libraries, deduplicated."""
     out: list[str] = []
     for p in loaded:
-        if _is_hip_runtime(p, platform) and not any(
+        if _is_hip_runtime(p, platform, soname_of) and not any(
             _same_file(p, q, platform) for q in out
         ):
             out.append(p)
@@ -335,7 +353,7 @@ def check_hip_runtime_before_load(
         return
     others = [
         p
-        for p in loaded_hip_runtimes(loaded, platform)
+        for p in loaded_hip_runtimes(loaded, platform, soname_of)
         if not _has_name(p, wanted[0], platform, soname_of)
     ]
     if others:
@@ -361,9 +379,13 @@ def check_runtime_matches_core(
         )
 
 
-def check_single_hip_runtime(loaded: Iterable[str], platform: str) -> None:
+def check_single_hip_runtime(
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
+) -> None:
     """Raise if the process has more than one HIP runtime, such as libamdhip64.so.5 and .so.7."""
-    runtimes = loaded_hip_runtimes(loaded, platform)
+    runtimes = loaded_hip_runtimes(loaded, platform, soname_of)
     if len(runtimes) > 1:
         raise HipblasLtLoadError(
             f"This process has more than one HIP runtime: {', '.join(runtimes)}. hipBLASLt and "
@@ -386,9 +408,14 @@ def build_runtime_warning(
     )
 
 
-def check_single_hipblaslt(path: str, loaded: Iterable[str], platform: str) -> None:
+def check_single_hipblaslt(
+    path: str,
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
+) -> None:
     """Raise unless the only libhipblaslt in the process is `path`."""
-    found = loaded_hipblaslt(loaded, platform)
+    found = loaded_hipblaslt(loaded, platform, soname_of)
     others = [p for p in found if not _same_file(p, path, platform)]
     if others or not found:
         raise HipblasLtLoadError(
@@ -398,12 +425,15 @@ def check_single_hipblaslt(path: str, loaded: Iterable[str], platform: str) -> N
 
 
 def check_override_can_take_effect(
-    override: str, loaded: Iterable[str], platform: str
+    override: str,
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
 ) -> None:
     """Raise if something already loaded a different libhipblaslt than the override names."""
     others = [
         p
-        for p in loaded_hipblaslt(loaded, platform)
+        for p in loaded_hipblaslt(loaded, platform, soname_of)
         if not _same_file(p, override, platform)
     ]
     if others:
@@ -414,14 +444,19 @@ def check_override_can_take_effect(
         )
 
 
-def check_companions(hipblaslt_path: str, loaded: Iterable[str], platform: str) -> None:
+def check_companions(
+    hipblaslt_path: str,
+    loaded: Iterable[str],
+    platform: str,
+    soname_of: Callable[[str], str] | None = None,
+) -> None:
     """Raise if hipBLASLt's companion libraries didn't load from libhipblaslt's own directory."""
     pm = _pathmod(platform)
     home = pm.dirname(_canon(hipblaslt_path, platform))
     stems = companion_stems(platform)
     mixed = []
     for p in loaded:
-        b = _base(p, platform)
+        b = _name(p, platform, soname_of)
         if not any(b == s + ".dll" or b.startswith(s + ".so") for s in stems):
             continue
         if pm.dirname(_canon(p, platform)) != home:
@@ -517,14 +552,16 @@ def windows_dirs_to_register(
     return [candidates[0]] if runtime == candidates[0] else [candidates[0], runtime]
 
 
-def _has_hip_runtime(directory: str) -> bool:
+def _has_hip_runtime(directory: str, dll_name: str = "") -> bool:
+    """True if `directory` holds the HIP runtime DLL the bindings need, or, when that name isn't
+    recorded, any amdhip64*.dll."""
     try:
-        return any(
-            n.lower().startswith("amdhip64") and n.lower().endswith(".dll")
-            for n in os.listdir(directory)
-        )
+        names = [n.lower() for n in os.listdir(directory)]
     except OSError:
         return False
+    if dll_name:
+        return dll_name.lower() in names
+    return any(n.startswith("amdhip64") and n.endswith(".dll") for n in names)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -653,16 +690,18 @@ def elf_dynamic(path: str) -> ElfDynamic | None:
             )
             if strtab is None:
                 return None
-            f.seek(strtab)
-            strings = f.read(tags.get(_DT_STRSZ, 0))
+            size = tags.get(_DT_STRSZ, 0)
+
+            # Read only the strings needed: some string tables are megabytes.
+            def string(at: int) -> str:
+                f.seek(strtab + at)
+                raw = f.read(min(4096, max(0, size - at)))
+                return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+            needed = [string(v) for t, v in entries if t == _DT_NEEDED]
+            soname = string(tags[_DT_SONAME]) if _DT_SONAME in tags else ""
     except (OSError, struct.error):
         return None
-
-    def string(at: int) -> str:
-        return strings[at : strings.index(b"\0", at)].decode("utf-8", "replace")
-
-    needed = [string(v) for t, v in entries if t == _DT_NEEDED]
-    soname = string(tags[_DT_SONAME]) if _DT_SONAME in tags else ""
     return ElfDynamic(needed, _DT_RPATH in tags and _DT_RUNPATH not in tags, soname)
 
 
@@ -691,6 +730,7 @@ def _core_needed() -> list[str]:
     return []
 
 
+@functools.lru_cache(maxsize=None)
 def _soname_of(path: str) -> str:
     dynamic = elf_dynamic(path) if sys.platform != "win32" else None
     return dynamic.soname if dynamic else ""
@@ -739,7 +779,7 @@ def load(
     # The HIP runtime _core itself loads must be the only one, whichever hipBLASLt is used.
     core_needed = _core_needed() if platform != "win32" else []
     if override:
-        check_override_can_take_effect(override, before, platform)
+        check_override_can_take_effect(override, before, platform, _soname_of)
     else:
         already = compatible_already_loaded(before, platform, lib_name, _soname_of)
         if already:
@@ -765,7 +805,7 @@ def load(
         )
     # Companions already loaded from another build would make the preload fail with an
     # "undefined symbol" error, or, between ABI-compatible builds, load and mix silently.
-    check_companions(chosen.path, before, platform)
+    check_companions(chosen.path, before, platform, _soname_of)
     if platform == "win32":
         hip_dirs = [os.path.dirname(p) for p in _rocm_sdk_find("amdhip64")]
         candidates = [
@@ -773,7 +813,11 @@ def load(
             for d in windows_dll_dirs(chosen.path, environ, hip_dirs, build_bin_dir)
             if os.path.isdir(d)
         ]
-        for d in windows_dirs_to_register(candidates, _has_hip_runtime):
+        # The runtime _core needs, by name: another ROCm's amdhip64_8.dll won't do for _7.
+        runtime_dll = ntpath.basename(build_hip_runtime) if build_hip_runtime else ""
+        for d in windows_dirs_to_register(
+            candidates, lambda d: _has_hip_runtime(d, runtime_dll)
+        ):
             os.add_dll_directory(d)
         _preload(chosen.path, environ)
     else:
@@ -796,8 +840,8 @@ def load(
             _preload(lib, environ)
 
     after = loaded_libraries()
-    check_single_hip_runtime(after, platform)
-    runtimes = loaded_hip_runtimes(after, platform)
+    check_single_hip_runtime(after, platform, _soname_of)
+    runtimes = loaded_hip_runtimes(after, platform, _soname_of)
     if override:
         _log.info("hipBLASLt loaded from %s (%s)", chosen.path, LIBRARY_ENV)
         warnings.warn(
@@ -817,6 +861,6 @@ def check_after_import(info: LoadInfo) -> None:
     """The checks that need _core loaded: one hipBLASLt and one HIP runtime, with companions
     from hipBLASLt's build."""
     loaded = loaded_libraries()
-    check_single_hipblaslt(info.path, loaded, sys.platform)
-    check_single_hip_runtime(loaded, sys.platform)
-    check_companions(info.path, loaded, sys.platform)
+    check_single_hipblaslt(info.path, loaded, sys.platform, _soname_of)
+    check_single_hip_runtime(loaded, sys.platform, _soname_of)
+    check_companions(info.path, loaded, sys.platform, _soname_of)

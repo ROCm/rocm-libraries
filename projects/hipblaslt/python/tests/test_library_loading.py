@@ -145,32 +145,33 @@ def _run_child(code: str, **env_overrides: str) -> str:
     return out.stdout.strip()
 
 
-def _hipblaslt_needing_runtime_6(dest_dir) -> str:
-    """A copy of hipBLASLt that needs libamdhip64.so.6, with a .so.6 runtime copy beside it."""
+def _hipblaslt_needing_another_runtime(dest_dir) -> tuple[str, str]:
+    """A copy of hipBLASLt that needs a different HIP runtime SONAME than the installed one
+    (say libamdhip64.so.6 when .so.7 is installed), with a copy of that runtime beside it:
+    (the hipBLASLt copy, the runtime SONAME it needs)."""
     from hipblaslt import _loader
 
     runtime = _loader.loaded_hip_runtimes(_loader.loaded_libraries(), sys.platform)[0]
-    copy, _, wrong = _copy_with_soname(runtime, dest_dir, b"6")
-    os.rename(copy, dest_dir / wrong)
+    copy, installed, other = _copy_with_soname(runtime, dest_dir, b"6")
+    os.rename(copy, dest_dir / other)
     data = open(hipblaslt.library.path, "rb").read()
-    needed = _loader.elf_dynamic(runtime).soname.encode()
-    assert needed.endswith(b".so.7") and data.count(needed + b"\0") == 1
+    assert data.count(installed.encode() + b"\0") == 1
     fake = dest_dir / os.path.basename(hipblaslt.library.path)
-    fake.write_bytes(data.replace(needed + b"\0", needed[:-1] + b"6\0"))
-    return str(fake)
+    fake.write_bytes(data.replace(installed.encode() + b"\0", other.encode() + b"\0"))
+    return str(fake), other
 
 
 def test_an_override_needing_another_hip_runtime_than_core_is_refused(tmp_path):
-    fake = _hipblaslt_needing_runtime_6(tmp_path)
+    fake, other = _hipblaslt_needing_another_runtime(tmp_path)
     out = _run_child(
-        """
+        f"""
         import os, warnings
         warnings.simplefilter("ignore")
         try:
             import hipblaslt
             raise SystemExit("imported")
         except ImportError as e:
-            assert "libamdhip64.so.6" in str(e), e
+            assert "{other}" in str(e), e
         assert not any("libamdhip64" in l for l in open("/proc/self/maps"))
         del os.environ["HIPBLASLT_PY_LIBRARY"]
         import hipblaslt
@@ -183,7 +184,7 @@ def test_an_override_needing_another_hip_runtime_than_core_is_refused(tmp_path):
 
 
 def test_a_preloaded_hipblaslt_on_another_runtime_maps_nothing_more(tmp_path):
-    fake = _hipblaslt_needing_runtime_6(tmp_path)
+    fake, other = _hipblaslt_needing_another_runtime(tmp_path)
     out = _run_child(
         f"""
         import ctypes, warnings
@@ -195,12 +196,61 @@ def test_a_preloaded_hipblaslt_on_another_runtime_maps_nothing_more(tmp_path):
             import hipblaslt
             raise SystemExit("imported")
         except ImportError as e:
-            assert "libamdhip64.so.6" in str(e), e
+            assert "{other}" in str(e), e
         new = {{p for p in maps() - before if "libamdhip64" in p or "libhipblaslt" in p}}
         assert not new, new
         print("refused")
         """,
         LD_LIBRARY_PATH=os.pathsep.join([str(tmp_path), _loaded_dirs()]),
+    )
+    assert out.endswith("refused")
+
+
+def test_a_preloaded_hipblaslt_is_known_by_its_soname_not_its_file_name(tmp_path):
+    # other-blas.so is libhipblaslt.so.N inside, and _core binds to it. The import must treat it
+    # as the hipBLASLt in use. Here its companions come from another directory, so it refuses,
+    # naming other-blas.so.
+    fake = tmp_path / "other-blas.so"
+    fake.write_bytes(open(hipblaslt.library.path, "rb").read())
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        ctypes.CDLL("{fake}", mode=ctypes.RTLD_GLOBAL)
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "{fake}" in str(e), e
+        print("recognized")
+        """,
+        LD_LIBRARY_PATH=_loaded_dirs(),
+    )
+    assert out.endswith("recognized")
+
+
+def test_a_renamed_hip_runtime_is_still_a_hip_runtime(tmp_path):
+    # renamed-hip.so is another HIP runtime inside, so the import refuses before loading.
+    from hipblaslt import _loader
+
+    runtime = _loader.loaded_hip_runtimes(_loader.loaded_libraries(), sys.platform)[0]
+    copy, _, other = _copy_with_soname(runtime, tmp_path, b"6")
+    renamed = tmp_path / "renamed-hip.so"
+    os.rename(copy, renamed)
+    out = _run_child(
+        f"""
+        import ctypes, warnings
+        warnings.simplefilter("ignore")
+        ctypes.CDLL("{renamed}", mode=ctypes.RTLD_GLOBAL)
+        try:
+            import hipblaslt
+            raise SystemExit("imported")
+        except ImportError as e:
+            assert "{renamed}" in str(e), e
+        assert not any("libhipblaslt" in l for l in open("/proc/self/maps"))
+        print("refused")
+        """,
+        LD_LIBRARY_PATH=_loaded_dirs(),
     )
     assert out.endswith("refused")
 

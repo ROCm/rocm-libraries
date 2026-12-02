@@ -94,3 +94,21 @@ def test_no_runtime_anywhere_registers_every_candidate():
 
 def test_no_candidates_registers_nothing():
     assert windows_dirs_to_register([], lambda d: True) == []
+
+
+def test_the_runtime_directory_is_the_one_with_the_dll_the_bindings_need(tmp_path):
+    # A split install needs amdhip64_7.dll; the active SDK supplies amdhip64_8.dll.
+    from hipblaslt._loader import _has_hip_runtime
+
+    sdk, split = tmp_path / "sdk", tmp_path / "split"
+    sdk.mkdir()
+    split.mkdir()
+    (sdk / "amdhip64_8.dll").write_bytes(b"")
+    (split / "amdhip64_7.dll").write_bytes(b"")
+    cands = ["lib", str(sdk), str(split)]
+    chosen = windows_dirs_to_register(
+        cands, lambda d: _has_hip_runtime(d, "amdhip64_7.dll")
+    )
+    assert chosen == ["lib", str(split)]
+    # With no recorded name, any amdhip64*.dll will do.
+    assert _has_hip_runtime(str(sdk))

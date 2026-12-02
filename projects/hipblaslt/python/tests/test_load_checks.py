@@ -423,6 +423,21 @@ def test_a_hipblaslt_needing_another_runtime_than_core_is_refused():
     )
 
 
+def test_mapped_libraries_are_classified_by_soname():
+    sonames = {
+        "/x/other-blas.so": "libhipblaslt.so.1",
+        "/x/renamed-hip.so": "libamdhip64.so.6",
+        "/r/libamdhip64.so.7": "libamdhip64.so.7",
+    }
+    loaded = list(sonames)
+    assert L.loaded_hipblaslt(loaded, "linux", sonames.get) == ["/x/other-blas.so"]
+    assert L.loaded_hip_runtimes(loaded, "linux", sonames.get) == loaded[1:]
+    with pytest.raises(L.HipblasLtLoadError, match="more than one HIP runtime"):
+        L.check_single_hip_runtime(loaded, "linux", sonames.get)
+    # Without a SONAME reader, the file names decide, and other-blas.so is invisible.
+    assert L.loaded_hipblaslt(loaded, "linux") == []
+
+
 def test_two_hip_runtimes_raise():
     loaded = [
         "/old/lib/libamdhip64.so.5",
