@@ -28,17 +28,20 @@ SOFTWARE.
 
 // -------------------- Set 0 - bilateral_filter device helpers --------------------
 
-// Row stride of the shared tile. A wave covers two tile rows; unpadded, they sit an exact multiple
-// of the 128-byte bank cycle apart, so their reads hit the same LDS banks. For the float tile
-// (F16/F32) that conflict makes the kernel LDS-bound, and 4 floats of padding (16 bytes, keeping
-// row alignment) moves the second row onto different banks. U8/I8 tiles stay unpadded: their
-// kernels are VALU-bound, so removing the conflict does not change their time.
+// Row stride of the shared tile.
+// A wave covers two tile rows.
+// Unpadded, they sit a whole number of 128-byte bank cycles apart,
+// so their reads hit the same LDS banks.
+// For the float tile (F16/F32) that conflict makes the kernel LDS-bound.
+// 4 floats of padding (16 bytes, which keeps rows aligned) move the second row onto other banks.
+// U8/I8 tiles stay unpadded: their kernels are VALU-bound, so the conflict does not slow them.
 template <typename SharedType>
 constexpr int kBilateralSmemStride =
     SMEM_LENGTH_X + (std::is_same<SharedType, float>::value ? 4 : 0);
 
-// Filters 8 consecutive output pixels of one channel. srcSmem is window row 0, column 0 of the
-// first pixel; shared memory rows are kBilateralSmemStride<T> apart.
+// Filters 8 consecutive output pixels of one channel.
+// srcSmem points at window row 0, column 0 of the first pixel.
+// Shared memory rows are kBilateralSmemStride<T> apart.
 template <int kernelSize, typename T>
 __device__ void bilateral_filter_row8_hip_compute(T* srcSmem, d_float8* dst_f8, float* spatial,
                                                   float rangeMulFactor) {
@@ -54,9 +57,10 @@ __device__ void bilateral_filter_row8_hip_compute(T* srcSmem, d_float8* dst_f8, 
         weightSum[p] = 0.0f;
     }
 
-    // Each window row is read from LDS and converted once, then reused by all 8 pixels, instead
-    // of re-reading it for every tap. Per pixel the taps still accumulate in (i, j) order. The
-    // row loop stays rolled to bound register use.
+    // Each window row is read from LDS and converted once, then reused by all 8 pixels,
+    // instead of re-reading it for every tap.
+    // Per pixel, the taps still accumulate in (i, j) order.
+    // The row loop stays rolled to bound register use.
 #pragma unroll 1
     for (int i = 0; i < kernelSize; i++) {
         float row[rowLength];
@@ -68,8 +72,9 @@ __device__ void bilateral_filter_row8_hip_compute(T* srcSmem, d_float8* dst_f8, 
             for (int j = 0; j < kernelSize; j++) {
                 float pixel = row[j + p];
                 float diff = pixel - centre[p];
-                // rangeMulFactor carries log2(e), so one hardware exp2 replaces the ~12-instruction
-                // expf expansion; the argument is never positive, so it cannot overflow
+                // rangeMulFactor carries log2(e), so one hardware exp2 replaces expf,
+                // which expands to ~12 instructions.
+                // The argument is never positive, so it cannot overflow.
                 float weight = spatial[i * kernelSize + j] *
                                __builtin_amdgcn_exp2f(-(diff * diff) * rangeMulFactor);
                 sum[p] += weight * pixel;
@@ -89,8 +94,8 @@ __device__ __forceinline__ void bilateral_filter_store1(float pixel, T* dstPtr) 
     rpp_hip_pixel_check_and_store(pixel, dstPtr);
 }
 
-// Stores the first `count` (< 8) pixels of each channel one at a time, so a row that does not end
-// on a multiple of 8 pixels is not written past the ROI
+// Stores the first `count` (< 8) pixels of each channel one at a time,
+// so a row that does not end on a multiple of 8 pixels is not written past the ROI.
 template <int channels, typename T>
 __device__ void bilateral_filter_store_tail(T* dstPtr, d_float24* dst_f24, int count, uint wStride,
                                             uint cStride) {
@@ -234,8 +239,9 @@ __global__ void bilateral_filter_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, 
     float* spatial = &spatialTensor[id_z * kernelSize * kernelSize];
     float rangeMulFactor = rangeMulFactorTensor[id_z];
 
-    // One channel at a time through the same tile; the barrier at the top of each later channel
-    // keeps its loads from overwriting pixels the previous channel is still reading
+    // One channel at a time through the same tile.
+    // Each later channel starts with a barrier,
+    // so its loads cannot overwrite pixels the previous channel is still reading.
     for (int c = 0; c < channelsDst; c++) {
         if (c > 0) __syncthreads();
         if ((id_x_i >= 0) && ((id_x_i + 7) < roiWidth) && (id_y_i >= 0) && (id_y_i < roiHeight))
@@ -397,14 +403,16 @@ __global__ void bilateral_filter_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStride
 
 // -------------------- Set 5 - Kernel Executors --------------------
 
-// The range factor is stored pre-multiplied by log2(e), so the filter kernels evaluate the range
-// weight as exp2 instead of exp. It is capped at FLT_MAX, as on HOST: for tiny sigma it overflows
-// float, and the centre tap's 0 * inf would be NaN instead of a weight of 1.
+// The range factor is stored pre-multiplied by log2(e),
+// so the filter kernels evaluate the range weight as exp2 instead of exp.
+// It is capped at FLT_MAX, as on HOST: for tiny sigma it overflows float,
+// and the centre tap's 0 * inf would be NaN instead of a weight of 1.
 __global__ void bilateral_filter_weights_tensor(float* spatialTensor, float* rangeMulFactorTensor,
                                                 float* stdDevSpaceTensor, float* stdDevRangeTensor,
                                                 int kernelSize) {
-    // One block per image, one thread per tap; each tap evaluates the same FP64 expression the
-    // former single-thread loop did, so the weights are unchanged
+    // One block per image, one thread per tap.
+    // Each tap evaluates the same FP64 expression the former single-thread loop did,
+    // so the weights are unchanged.
     int id_z = hipBlockIdx_x;
     int tap = hipThreadIdx_x;
     int padLength = kernelSize / 2;
@@ -434,8 +442,9 @@ static RppStatus hip_exec_bilateral_filter_layout(T* srcPtr, RpptDescPtr srcDesc
     uint2 tileSize;
     tileSize.x = (SMEM_LENGTH_X - 2 * padLength) / 8;
     // 8 output rows for every kernel size (the 16-row block loads 8 + 2 * padLength <= 16 rows).
-    // With 16 - 2 * padLength output rows, k3-k7 had 5-7 computing waves per block, so one SIMD
-    // got two of them while k9's 4 spread evenly; that made k7 as slow as k9.
+    // With 16 - 2 * padLength output rows, k3-k7 had 5-7 computing waves per block,
+    // so one SIMD got two of them while k9's 4 spread evenly.
+    // That made k7 as slow as k9.
     tileSize.y = 8;
 
     int globalThreads_x = (dstDescPtr->w + 7) >> 3;
