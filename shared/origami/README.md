@@ -16,6 +16,9 @@
   - [C++](#build-and-install-origami-c)
   - [CMake Options](#cmake-options)
   - [Origami Tests](#origami-tests)
+- [Fast Leveled Estimation](#fast-leveled-estimation-experimental-off-by-default)
+  - [Tuning parameters](#tuning-parameters)
+  - [Tested hardware](#tested-hardware)
 - [Debug Logging](#debug-logging)
   - [Text Log](#text-log)
   - [CSV Log](#csv-log)
@@ -313,6 +316,47 @@ Run selector tests (requires torch):
 python -m pytest tests/test_selector.py -v
 ```
 
+## Fast Leveled Estimation (experimental, off by default)
+
+`rank_configs()` normally scores every candidate configuration with the full analytical model. With
+`ORIGAMI_LEVELED_ESTIMATION=1` (or `runtime_options::leveled_enabled`) the configs are
+ranked with a coarse-to-fine cascade instead (`include/origami/leveled.hpp`, `src/origami/leveled.cpp`).
+Enabling this feature can make ranking much faster, since the full model is evaluated for only a small fraction of the configs:
+
+1. **Level 0** drops the configs the single pass rejects without running the model (LDS capacity, short-circuit rules).
+2. **Level 1** scores the rest with a cheap, vectorized proxy of the full tile latency. The proxy keeps the
+   structure of the full model (K-loop, PGR fill/drain, stream-K/split-K launch, epilogue, single-LDS-buffer, non-temporal
+   and batched terms, and an approximate L2 hit rate) but leaves out edge-tile epilogues and the actual workgroup mapping. It orders the configs.
+3. **Full level** scores configs with the full model in proxy order, a minimum number first and then one at a time, and stops when
+   the next config's proxy cost (a tight lower bound of its full latency) is too high for it to rank among the best full
+   latencies so far, or when a cap on the number of scored configs is reached. The unscored configs follow in proxy order
+   with the rejected latency (the maximum double), so the result holds the same configs as the single pass.
+
+The cascade is skipped (single pass, identical result) for lists of at most `ORIGAMI_LEVELED_MAX_EVAL` configs, lists with a
+non-estimation config, empty problems, GEMV shapes (M or N equal to 1), invalid or complex types, and XFloat32 compute.
+There is no hardware gate: it runs on any architecture when enabled.
+
+### Tested hardware
+
+The cascade has been tested on gfx950, navi31 (gfx1100) and navi32 (gfx1101), where it picks the same best
+configuration as the single-pass ranking in more than 99% of cases on a large test set.
+Other architectures have not been evaluated.
+
+### Tuning parameters
+
+The cascade is controlled by the fields of `runtime_options::leveled_params`, each set by an environment variable.
+Unset or invalid values keep the default, and the caps are raised to at least `MIN_EVAL`. The defaults are the validated
+setting; other values have not been evaluated.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ORIGAMI_LEVELED_MAX_EVAL` | 24 | Cap on the configs scored with the full model for short lists: the cap is `max(MAX_EVAL, n * MAX_EVAL_FRACTION)` for `n` configs that pass level 0. A list of at most this many configs is never pruned, so it skips the cascade |
+| `ORIGAMI_LEVELED_MAX_EVAL_FRACTION` | 1/24 | Fraction of the configs the cap allows for long lists (`0 < fraction <= 1`) |
+| `ORIGAMI_LEVELED_MAX_EVAL_SPLITK` | 48 | Replaces `MAX_EVAL` in the cap for split-K-prone shapes (small output grid, long K), where the proxy ranks less sharply |
+| `ORIGAMI_LEVELED_MIN_EVAL` | 8 | Configs always scored with the full model, best proxy cost first, before the stopping rule is consulted. 0 skips the full model: configs are ranked by the proxy cost alone (fastest, least accurate) |
+| `ORIGAMI_LEVELED_TOP_K` | 5 | Advanced: number of best full latencies the stopping rule protects (at least 1); the depth actually protected is `min(TOP_K, MIN_EVAL)`. Callers that filter the ranking use more than the first entry |
+| `ORIGAMI_LEVELED_STOP_MARGIN` | 0.9 | Scoring stops once `STOP_MARGIN * proxy cost` of the next config exceeds the `TOP_K`-th best full latency so far. Larger stops earlier (greater than 0) |
+
 ## Debug Logging
 
 Origami includes built-in debug logging that exposes internal latency model values (cache hit rates, memory/compute latencies, tile parameters, etc.). Debug output requires the `ANALYTICAL_GEMM_DEBUG=1` environment variable to activate the debug code paths.
@@ -361,6 +405,7 @@ Accumulated rows are flushed to disk in two situations:
 |----------|-------------|
 | `ANALYTICAL_GEMM_DEBUG` | Set to `1` to enable debug code paths in the latency model |
 | `ORIGAMI_LOG_FILE` | Path for log output; `.csv` extension selects CSV format, any other extension selects text |
+| `ORIGAMI_LEVELED_ESTIMATION` | Set to a non-zero decimal integer to rank configs with the leveled estimation cascade (a cheap first pass over all configs, then the full model on the best of them). Tuning parameters are described in [Fast Leveled Estimation](#tuning-parameters). Off by default |
 
 ## Contribute
 

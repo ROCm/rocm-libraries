@@ -43,6 +43,8 @@ try:
         rank_configs,
         select_config_mnk,
         select_topk_configs,
+        set_leveled_estimation,
+        get_leveled_estimation,
         # Performance functions
         compute_perf_gflops,
         compute_total_latency,
@@ -134,6 +136,8 @@ __all__ = [
     "rank_configs",
     "select_config_mnk",
     "select_topk_configs",
+    "set_leveled_estimation",
+    "get_leveled_estimation",
     # Performance functions
     "compute_perf_gflops",
     "compute_total_latency",
@@ -191,4 +195,3 @@ except ImportError:
     # Do not raise this error if import fails - compiled Origami bindings still
     # work without the dedicated Python selectors
     pass
-

@@ -640,7 +640,7 @@ namespace TensileLite
         auto amdGPU = static_cast<AMDGPU const*>(&hardware);
         // if solution is from a standard cu lib, but current HW is not, then this is a Fallback sol.
         isFallbackCUSol
-            = (hw_pred->value->type() == "Processor" && !(amdGPU->isStandardCU())) ? 1 : 0;
+            = (hw_pred->value->is_type("Processor") && !(amdGPU->isStandardCU())) ? 1 : 0;
 
         return (isFallbackCUSol == 1);
     }
@@ -1786,6 +1786,16 @@ namespace TensileLite
     {
         if(usesStreamKSpatialCluster())
             return std::make_tuple(size_t{0}, size_t{0}, size_t{0});
+
+        // Uniform summation order runs only with StaggerU off: mapping,
+        // stagger and stride shift are all forced to 0 (this includes
+        // StaggerUMapping=1, which previously was allowed). This holds
+        // regardless of the TENSILE_FIXED_STAGGERU* overrides, so return before
+        // the cache lookup and the origami prediction, whose result would be
+        // discarded. Nothing is written to staggerUParamsCache in this mode.
+        if(problem.getParams().uniformSummationOrder() != 0)
+            return std::make_tuple(size_t{0}, size_t{0}, size_t{0});
+
         // Hardware
         AMDGPU const*         pAMDGPU   = dynamic_cast<AMDGPU const*>(hardware);
         hip::HipAMDGPU const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(hardware);
@@ -1866,22 +1876,6 @@ namespace TensileLite
             defaultStaggerU = pAMDGPU->fixedStaggerU;
         if(pAMDGPU->fixedStaggerUStrideShift != std::numeric_limits<size_t>::max())
             defaultStaggerUStrideShift = pAMDGPU->fixedStaggerUStrideShift;
-
-        // Uniform summation order runs only with StaggerU off: mapping,
-        // stagger and stride shift are all forced to 0 (this includes
-        // StaggerUMapping=1, which previously was allowed).
-        //
-        // The placement of this clamp is load-bearing. It must sit AFTER the
-        // TENSILE_FIXED_STAGGERU* overrides directly above, or an env override
-        // could reintroduce a stagger, and BELOW the staggerUParamsCache write,
-        // so the cache keeps holding the real origami prediction rather than
-        // this mode's zeros for concurrent callers who did not request it.
-        if(problem.getParams().uniformSummationOrder() != 0)
-        {
-            defaultStaggerUMapping     = 0;
-            defaultStaggerU            = 0;
-            defaultStaggerUStrideShift = 0;
-        }
 
         // Mapping should be in this range: [0, 1, 2, 3, 4]
         assert(defaultStaggerUMapping < 5);

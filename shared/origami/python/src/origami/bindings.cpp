@@ -362,6 +362,16 @@ NB_MODULE(origami, m) {
         &origami::select_config_mnk,
         "Select best configuration for M,N,K dimensions");
   m.def("select_topk_configs", &origami::select_topk_configs, "Select topk configurations");
+  m.def(
+      "set_leveled_estimation",
+      [](bool enabled) { origami::runtime_options::get().leveled_enabled = enabled; },
+      nanobind::arg("enabled"),
+      "Enable or disable the leveled (coarse-to-fine) estimation cascade in rank_configs. "
+      "Initialized from the ORIGAMI_LEVELED_ESTIMATION environment variable; off by default.");
+  m.def(
+      "get_leveled_estimation",
+      []() { return origami::runtime_options::get().leveled_enabled; },
+      "Return whether the leveled estimation cascade is enabled.");
   m.def("compute_perf_gflops", &origami::compute_perf_gflops, "Compute performance in GFLOPS");
 
   // StreamK functions [streamk.cpp]

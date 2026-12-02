@@ -29,6 +29,8 @@
 #include <cstddef>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <cstdint>
 
 #include <Tensile/PredicateDebugger.hpp>
 #include <Tensile/Utils.hpp>
@@ -157,6 +159,25 @@ namespace TensileLite
             PredicateDebugger::printRow(stream, rv, this->type(), details.str());
             return rv;
         }
+
+        static constexpr std::uint64_t hash(std::string_view sv) noexcept {
+            // Fowler-Noll-Vo (FNV-1a) non-cryptographic hash function
+            // std::hash is not constexpr
+            std::uint64_t h = 14695981039346656037ULL;
+            for (char c : sv) {
+                h = (h ^ static_cast<uint8_t>(c)) * 1099511628211ULL;
+            }
+            return h;
+        }
+        virtual std::uint64_t type_hash() const noexcept = 0;
+
+        /// A single uint64_t comparison, whereas type() == "..." copies a std::string
+        /// (heap allocation if it does not fit in SSO) and compares strings.
+        bool is_type(std::string_view sv) const noexcept
+        {
+            /// The probability of two distinct ASCII type names colliding is roughly 1 in 18 quintillion
+            return type_hash() == hash(sv);
+        }
     };
 
     /**
@@ -182,9 +203,15 @@ namespace TensileLite
             return Class::Type();
         }
 
+        virtual std::uint64_t type_hash() const noexcept final
+        {
+            static const uint64_t cached_hash = Property<Object, Value>::hash(Class::Type());
+            return cached_hash;
+        }
+
         virtual std::string toString() const
         {
-            Class const& this_typed = dynamic_cast<Class const&>(*this);
+            Class const& this_typed = static_cast<Class const&>(*this);
             return PropertyHelper<Class>::ToString(this_typed);
         }
     };

@@ -84,10 +84,11 @@ namespace TensileLite
  * The matching-library predicate types that rank solutions for a specific
  * problem size. skipsRankingLibraries() excludes exactly these rows.
  */
-    inline bool isRankingMatchingLibrary(std::string const& predicateType)
+    template <typename Predicate>
+    inline bool isRankingMatchingLibrary(Predicate const& predicate)
     {
-        return predicateType == "GridBasedMatching" || predicateType == "MeshBasedMatching"
-               || predicateType == "PredictionMatching";
+        return predicate.is_type("GridBasedMatching") || predicate.is_type("MeshBasedMatching")
+               || predicate.is_type("PredictionMatching");
     }
 
     template <typename MySolution, typename MyProblem>

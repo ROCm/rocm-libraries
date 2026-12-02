@@ -316,3 +316,60 @@ class TestRankingRegression:
             pytest.fail(
                 f"Ranking regression detected for {arch_name}/{dtype}/{trans_str}:\n{diff_summary}"
             )
+
+
+# The leveled estimation cascade prunes configs with a cheap proxy, so it may pick a different
+# top-1 than the single-pass baselines on a few problems. At least this fraction of the problems
+# of each arch/dtype/transpose combination must keep the baseline top-1.
+MIN_LEVELED_TOP1_MATCH = 0.99
+
+
+@pytest.fixture
+def leveled_estimation():
+    """Enable the leveled estimation cascade for the test and restore the previous setting."""
+    previous = origami.get_leveled_estimation()
+    origami.set_leveled_estimation(True)
+    yield
+    origami.set_leveled_estimation(previous)
+
+
+@pytest.mark.regression
+class TestLeveledRankingRegression:
+    """The leveled estimation cascade must keep the baseline top-1 on at least 99% of problems."""
+
+    @pytest.mark.parametrize("arch_name", list(HARDWARE.keys()))
+    @pytest.mark.parametrize("dtype", SUPPORTED_DTYPES)
+    @pytest.mark.parametrize("transA", TRANSPOSE_VALUES)
+    @pytest.mark.parametrize("transB", TRANSPOSE_VALUES)
+    def test_leveled_top1(
+        self,
+        arch_name: str,
+        dtype: str,
+        transA: origami.transpose_t,
+        transB: origami.transpose_t,
+        generate_baseline: bool,
+        leveled_estimation,
+    ):
+        trans_str = transpose_key(transA, transB)
+
+        if generate_baseline:
+            pytest.skip("Baselines are generated with the single-pass ranking")
+        if not is_dtype_supported(arch_name, dtype):
+            pytest.skip(f"No {dtype} support for {arch_name}")
+
+        baseline = load_baseline(arch_name, dtype, transA, transB)
+        if baseline is None:
+            pytest.fail(f"No baseline found for {arch_name}/{dtype}/{trans_str}.")
+
+        current = generate_rankings(arch_name, dtype, transA, transB)
+        mismatches = [
+            key
+            for key, base in baseline.items()
+            if key not in current or current[key][0] != base[0]
+        ]
+        match = 1.0 - len(mismatches) / len(baseline)
+        assert match >= MIN_LEVELED_TOP1_MATCH, (
+            f"Leveled top-1 matches the baseline on {match:.1%} of {len(baseline)} problems for "
+            f"{arch_name}/{dtype}/{trans_str} (need {MIN_LEVELED_TOP1_MATCH:.0%}); "
+            f"first mismatches: {mismatches[:5]}"
+        )

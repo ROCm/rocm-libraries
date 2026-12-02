@@ -88,7 +88,34 @@ inline data_type_t int_to_data_type(int dt) { return static_cast<data_type_t>(dt
  * @param type Data type
  * @return int Number of bits
  */
-ORIGAMI_EXPORT int datatype_to_bits(data_type_t type);
+ORIGAMI_EXPORT inline constexpr int datatype_to_bits(data_type_t type) {
+  switch (type) {
+    case data_type_t::Float: return 32;
+    case data_type_t::Double: return 64;
+    case data_type_t::ComplexFloat: return 64;
+    case data_type_t::ComplexDouble: return 128;
+    case data_type_t::Half: return 16;
+    case data_type_t::Int8x4: return 32;
+    case data_type_t::Int32: return 32;
+    case data_type_t::BFloat16: return 16;
+    case data_type_t::Int8: return 8;
+    case data_type_t::Int4: return 4;
+    case data_type_t::Int64: return 64;
+    case data_type_t::XFloat32: return 32;
+    case data_type_t::Float8_fnuz: return 8;
+    case data_type_t::BFloat8_fnuz: return 8;
+    case data_type_t::Float8BFloat8_fnuz: return 8;
+    case data_type_t::BFloat8Float8_fnuz: return 8;
+    case data_type_t::Float8: return 8;
+    case data_type_t::BFloat8: return 8;
+    case data_type_t::Float8BFloat8: return 8;
+    case data_type_t::BFloat8Float8: return 8;
+    case data_type_t::Float6: return 6;
+    case data_type_t::BFloat6: return 6;
+    case data_type_t::Float4: return 4;
+    default: return -1;  // Invalid type
+  }
+}
 
 /**
  * @brief Convert data_type_t to number of bytes.
@@ -330,6 +357,36 @@ struct dim4_t {
 };
 
 /**
+ * @brief Tuning parameters of the leveled estimation cascade (see origami/leveled.hpp).
+ *
+ * The defaults are the validated setting. Each one can be overridden with an environment variable
+ * (read by runtime_options::update_from_env(), invalid values keep the default).
+ */
+struct leveled_params_t {
+  /// Cap on the number of configs the full model may score, for short lists: the cap is
+  /// max(max_eval, n * max_eval_fraction) for n configs that pass level 0. A list of at most
+  /// max_eval configs is therefore never pruned and skips the cascade (ORIGAMI_LEVELED_MAX_EVAL).
+  /// Never below min_eval.
+  std::size_t max_eval = 24;
+  /// Fraction of the configs that passed level 0 the cap allows for long lists, 0 < f <= 1
+  /// (ORIGAMI_LEVELED_MAX_EVAL_FRACTION).
+  double max_eval_fraction = 1.0 / 12.0;
+  /// Replaces max_eval in the cap for split-K-prone shapes, whose proxy ranks less sharply
+  /// (ORIGAMI_LEVELED_MAX_EVAL_SPLITK). Never below min_eval.
+  std::size_t max_eval_split_k = 48;
+  /// Number of configs always scored with the full model, in proxy order, before the stopping
+  /// rule is consulted (ORIGAMI_LEVELED_MIN_EVAL). 0 skips the full model entirely: the configs
+  /// are ranked by proxy cost alone, which is fastest but least accurate.
+  std::size_t min_eval = 8;
+  /// Number of best full latencies the stopping rule protects (ORIGAMI_LEVELED_TOP_K), at least 1.
+  /// An advanced setting: the depth actually protected is min(top_k, min_eval).
+  std::size_t top_k = 5;
+  /// Scoring stops once stop_margin * (proxy cost of the next config) exceeds the top_k-th best
+  /// full latency so far; larger stops earlier (ORIGAMI_LEVELED_STOP_MARGIN). Greater than 0.
+  double stop_margin = 0.9;
+};
+
+/**
  * @brief Runtime options for controlling debug, heuristics, and other behaviors.
  *
  * Provides programmatic access to runtime configuration options that can be
@@ -348,6 +405,17 @@ struct ORIGAMI_EXPORT runtime_options {
   /// Force a specific MT size for solution selection (reads from ANALYTICAL_GEMM_PICK env var).
   /// Format: "MxNxK" e.g. "128x128x64". When set, non-matching configs get max latency.
   dim3_t gemm_pick{0, 0, 0};
+
+  /// Rank GEMM configs with the leveled estimation cascade instead of a single pass
+  /// (reads from ORIGAMI_LEVELED_ESTIMATION env var; any non-zero decimal integer enables it).
+  /// The cascade scores every config with a cheap proxy and runs the full model only on
+  /// the best of them. The configs it prunes follow the ranked ones in proxy order, with
+  /// the maximum latency, so the ranking holds the same configs as without the cascade.
+  /// Off by default.
+  bool leveled_enabled = false;
+
+  /// Tuning parameters of the leveled estimation cascade (see leveled_params_t).
+  leveled_params_t leveled_params;
 
   /**
    * @brief Constructor with explicit values (does not read from environment).
@@ -388,6 +456,21 @@ struct ORIGAMI_EXPORT runtime_options {
    * @return dim3_t MT size from ANALYTICAL_GEMM_PICK, or {0,0,0} if not set
    */
   static dim3_t read_gemm_pick_from_env();
+
+  /**
+   * @brief Read the leveled-estimation setting from environment variable.
+   * @return true if ORIGAMI_LEVELED_ESTIMATION is set to a non-zero decimal integer, false
+   *         otherwise
+   */
+  static bool read_leveled_estimation_from_env();
+
+  /**
+   * @brief Read the leveled-estimation tuning parameters from environment variables
+   *        ORIGAMI_LEVELED_{MAX_EVAL,MAX_EVAL_FRACTION,MAX_EVAL_SPLITK,MIN_EVAL,TOP_K,
+   *        STOP_MARGIN}. Unset or invalid values keep the defaults of leveled_params_t, and the
+   *        caps are raised to at least min_eval.
+   */
+  static leveled_params_t read_leveled_params_from_env();
 
   /**
    * @brief Update runtime options from environment variables.
@@ -630,7 +713,8 @@ struct config_t {
   /// Grid selection algorithm.
   grid_selection_t grid_selection = grid_selection_t::k_split_aware;
 
-  /// Index of config, not used by Origami but can be used by the user
+  /// Opaque user tag, not used by Origami. To get the position of a config in the
+  /// candidate vector, use the indices returned by argsort_configs().
   std::size_t index = 0;
 
   /// Global read vector width for matrix A (elements per load)
@@ -737,6 +821,19 @@ struct config_t {
 struct prediction_result_t {
   double latency;
   config_t config;
+};
+
+/**
+ * @brief One entry of an argsort over a candidate config list.
+ */
+struct argsort_result_t {
+  /// Predicted latency. std::numeric_limits<double>::max() when every candidate was rejected
+  /// by the model (fallback ranking).
+  double latency;
+
+  /// Position of the config in the `configs` vector passed to argsort_configs().
+  /// This is NOT config_t::index, which is an opaque user tag.
+  std::size_t index;
 };
 
 /**

@@ -47,40 +47,60 @@ dim3_t runtime_options::read_gemm_pick_from_env() {
   return {0, 0, 0};
 }
 
+namespace {
+
+// Non-negative decimal integer from an environment variable; false if unset or malformed.
+bool env_size(const char* name, std::size_t& out) {
+  const char* env = std::getenv(name);
+  if (env == nullptr || *env == '\0') return false;
+  char* end         = nullptr;
+  const long long v = std::strtoll(env, &end, 10);
+  if (end == env || *end != '\0' || v < 0) return false;
+  out = static_cast<std::size_t>(v);
+  return true;
+}
+
+// Finite floating-point number from an environment variable; false if unset or malformed.
+bool env_double(const char* name, double& out) {
+  const char* env = std::getenv(name);
+  if (env == nullptr || *env == '\0') return false;
+  char* end      = nullptr;
+  const double v = std::strtod(env, &end);
+  if (end == env || *end != '\0' || !std::isfinite(v)) return false;
+  out = v;
+  return true;
+}
+
+}  // namespace
+
+bool runtime_options::read_leveled_estimation_from_env() {
+  const char* env = std::getenv("ORIGAMI_LEVELED_ESTIMATION");
+  return env != nullptr && std::strtol(env, nullptr, 10) != 0;
+}
+
+leveled_params_t runtime_options::read_leveled_params_from_env() {
+  leveled_params_t p;
+  std::size_t s = 0;
+  double d      = 0.0;
+  if (env_size("ORIGAMI_LEVELED_MAX_EVAL", s)) p.max_eval = s;
+  if (env_size("ORIGAMI_LEVELED_MAX_EVAL_SPLITK", s)) p.max_eval_split_k = s;
+  if (env_size("ORIGAMI_LEVELED_MIN_EVAL", s)) p.min_eval = s;
+  if (env_size("ORIGAMI_LEVELED_TOP_K", s) && s >= 1) p.top_k = s;
+  if (env_double("ORIGAMI_LEVELED_MAX_EVAL_FRACTION", d) && d > 0.0 && d <= 1.0) p.max_eval_fraction = d;
+  if (env_double("ORIGAMI_LEVELED_STOP_MARGIN", d) && d > 0.0) p.stop_margin = d;
+  // The cap can never be below the configs that are always scored.
+  if (p.max_eval < p.min_eval) p.max_eval = p.min_eval;
+  if (p.max_eval_split_k < p.min_eval) p.max_eval_split_k = p.min_eval;
+  return p;
+}
+
 void runtime_options::update_from_env() {
   debug_enabled       = read_debug_from_env();
   heuristics_enabled  = read_heuristics_from_env();
   heuristics_variance = read_heuristics_variance_from_env();
   gemm_pick           = read_gemm_pick_from_env();
-}
-
-int datatype_to_bits(data_type_t type) {
-  switch (type) {
-    case data_type_t::Float: return 32;
-    case data_type_t::Double: return 64;
-    case data_type_t::ComplexFloat: return 64;
-    case data_type_t::ComplexDouble: return 128;
-    case data_type_t::Half: return 16;
-    case data_type_t::Int8x4: return 32;
-    case data_type_t::Int32: return 32;
-    case data_type_t::BFloat16: return 16;
-    case data_type_t::Int8: return 8;
-    case data_type_t::Int4: return 4;
-    case data_type_t::Int64: return 64;
-    case data_type_t::XFloat32: return 32;
-    case data_type_t::Float8_fnuz: return 8;
-    case data_type_t::BFloat8_fnuz: return 8;
-    case data_type_t::Float8BFloat8_fnuz: return 8;
-    case data_type_t::BFloat8Float8_fnuz: return 8;
-    case data_type_t::Float8: return 8;
-    case data_type_t::BFloat8: return 8;
-    case data_type_t::Float8BFloat8: return 8;
-    case data_type_t::BFloat8Float8: return 8;
-    case data_type_t::Float6: return 6;
-    case data_type_t::BFloat6: return 6;
-    case data_type_t::Float4: return 4;
-    default: return -1;  // Invalid type
-  }
+  leveled_enabled     = read_leveled_estimation_from_env();
+  leveled_params      = read_leveled_params_from_env();
 }
 
 std::string datatype_to_string(data_type_t type) {

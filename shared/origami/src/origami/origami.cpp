@@ -10,6 +10,7 @@
 #include <map>
 #include <tuple>
 
+#include "origami/leveled.hpp"
 #include "origami/attention.hpp"
 #include "origami/gemm.hpp"
 #include "origami/logger.hpp"
@@ -26,14 +27,16 @@ std::vector<prediction_result_t> select_topk_configs(const problem_t& problem,
                                                      const std::vector<config_t>& configs,
                                                      std::size_t topk,
                                                      model_t model) {
-  // Use rank_configs to get configurations with latencies ranked by performance
-  auto ranked_configs = rank_configs(problem, hardware, configs, model);
+  // Rank by index so only the top K configurations are ever copied.
+  const auto sorted = argsort_configs(problem, hardware, configs, model);
 
   // Return only the top K configurations
   std::vector<prediction_result_t> topk_configs;
-  size_t count = std::min(topk, ranked_configs.size());
+  size_t count = std::min(topk, sorted.size());
   topk_configs.reserve(count);
-  for (size_t i = 0; i < count; ++i) { topk_configs.push_back(ranked_configs[i]); }
+  for (size_t i = 0; i < count; ++i) {
+    topk_configs.push_back({sorted[i].latency, configs[sorted[i].index]});
+  }
   return topk_configs;
 }
 
@@ -709,46 +712,64 @@ double compute_ranked_latency(const problem_t& problem,
 
 }  // namespace
 
-std::vector<prediction_result_t> rank_configs(const problem_t& problem,
+std::vector<argsort_result_t> argsort_configs(const problem_t& problem,
                                               const hardware_t& hardware,
                                               const std::vector<config_t>& configs,
                                               model_t model) {
   if (configs.empty()) { throw std::runtime_error("No configurations provided."); }
 
-  struct prediction_result_wrapper_t {
-    double latency;
-    std::reference_wrapper<const config_t> config;
-  };
-
-  std::vector<prediction_result_wrapper_t> valid_configs;
-  std::vector<prediction_result_wrapper_t> invalid_configs;
-  valid_configs.reserve(configs.size());
+  // Entries refer to configs by position; config_t objects are never copied here.
+  std::vector<argsort_result_t> results;
+  std::vector<argsort_result_t> invalid_configs;
+  results.reserve(configs.size());
   invalid_configs.reserve(configs.size());
 
-  for (const auto& config : configs) {
-    const double latency = compute_ranked_latency(problem, hardware, config, model);
-
-    if (latency != kRejectedLatency) {
-      valid_configs.push_back({latency, std::cref(config)});
+  // Leveled estimation cascade (opt-in): only the configs that survive the cheap
+  // first pass are scored with the full model. It applies to GEMM estimation only.
+  // The pruned configs are appended after the ranked survivors (see below), so the
+  // result holds the same configs as the single-pass ranking. When the cascade finds
+  // no valid config, the single-pass ranking below runs instead, so the fallback is
+  // the same as without the cascade. Lists and shapes the cascade would not prune (short
+  // lists and GEMV shapes) go straight to the single pass, which gives the
+  // same ranking without the cascade's extra passes.
+  std::vector<argsort_result_t> leveled_pruned;
+  if (model == model_t::gemm && runtime_options::get().leveled_enabled &&
+      gemm::leveled_estimation_applies(problem, hardware, configs)) {
+    auto leveled = gemm::rank_leveled_estimation(problem, hardware, configs);
+    // Proxy-only ranking (nothing scored on purpose): the configs are ranked by proxy cost,
+    // which stands in for the latency, and go through the same tie-breaking as scored ones.
+    if (leveled.proxy_only) {
+      results = std::move(leveled.pruned);
     } else {
-      invalid_configs.push_back({latency, std::cref(config)});
+      results = std::move(leveled.scored);
+      leveled_pruned = std::move(leveled.pruned);
+    }
+  }
+
+  if (results.empty()) {
+    leveled_pruned.clear();
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+      const double latency = compute_ranked_latency(problem, hardware, configs[i], model);
+
+      if (latency != kRejectedLatency) {
+        results.push_back({latency, i});
+      } else {
+        invalid_configs.push_back({latency, i});
+      }
     }
   }
 
   // Fallback: when the analytical model rejected every candidate, rank the
   // invalid configs so the caller still gets a usable kernel rather than failing.
-  if (valid_configs.empty()) { valid_configs = std::move(invalid_configs); }
+  if (results.empty()) { results = std::move(invalid_configs); }
 
-  std::stable_sort(valid_configs.begin(), valid_configs.end(), [](const auto& a, const auto& b) {
-    return a.latency < b.latency;
+  // Order by (latency, index). The index tie-break gives the same order a stable sort of the
+  // config-ordered list would, whatever order the entries arrive in (the leveled cascade returns
+  // them in scoring order). stable_sort (merge based) stays safe on a NaN latency, as before.
+  std::stable_sort(results.begin(), results.end(), [](const argsort_result_t& a, const argsort_result_t& b) {
+    if (a.latency != b.latency) return a.latency < b.latency;
+    return a.index < b.index;
   });
-
-  std::vector<prediction_result_t> results;
-  results.reserve(valid_configs.size());
-  std::transform(valid_configs.begin(),
-                 valid_configs.end(),
-                 std::back_inserter(results),
-                 [&](const auto& r) -> prediction_result_t { return {r.latency, r.config.get()}; });
 
   // Compute arithmetic intensity for tie-breaking
   // Flops = 2 * MT_M * MT_N * MT_K, Memory traffic = MT_M*MT_K + MT_K*MT_N + MT_M*MT_N
@@ -814,34 +835,36 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
     // will preserve this ordering among configs that remain tied on those higher
     // priority criteria, effectively applying the buffer preference within every
     // tied subgroup (not just the leading one).
-    if (results.front().config.has_tensile_params()) {
+    if (configs[results.front().index].has_tensile_params()) {
       std::stable_sort(
           results.begin(),
           results.begin() + num_the_same,
-          [](const prediction_result_t& a, const prediction_result_t& b) {
+          [&configs](const argsort_result_t& ra, const argsort_result_t& rb) {
+            const config_t& a = configs[ra.index];
+            const config_t& b = configs[rb.index];
             auto rank = [](bool bufferLoad, bool bufferStore) {
               return (static_cast<int>(!bufferLoad) << 1) | static_cast<int>(!bufferStore);
             };
-            return rank(a.config.tensile().buffer_load, a.config.tensile().buffer_store) <
-                   rank(b.config.tensile().buffer_load, b.config.tensile().buffer_store);
+            return rank(a.tensile().buffer_load, a.tensile().buffer_store) <
+                   rank(b.tensile().buffer_load, b.tensile().buffer_store);
           });
     }
 
     std::stable_sort(results.begin(),
                      results.begin() + num_the_same,
-                     [&compute_arithmetic_intensity](const prediction_result_t& a,
-                                                     const prediction_result_t& b) {
-                       return compute_arithmetic_intensity(a.config) >
-                              compute_arithmetic_intensity(b.config);
+                     [&compute_arithmetic_intensity, &configs](const argsort_result_t& a,
+                                                               const argsort_result_t& b) {
+                       return compute_arithmetic_intensity(configs[a.index]) >
+                              compute_arithmetic_intensity(configs[b.index]);
                      });
 
     // After arithmetic intensity tie-breaking, check if we still have ties
     // among the top results (those with same latency and arithmetic intensity)
     // Check if the top tiles still have the same arithmetic intensity
-    double first_ai    = compute_arithmetic_intensity(results.front().config);
+    double first_ai    = compute_arithmetic_intensity(configs[results.front().index]);
     size_t num_same_ai = 1;
     for (size_t i = 1; i < num_the_same; ++i) {
-      double current_ai = compute_arithmetic_intensity(results[i].config);
+      double current_ai = compute_arithmetic_intensity(configs[results[i].index]);
       if (std::abs(current_ai - first_ai) < 1e-6) {
         num_same_ai++;
       } else {
@@ -859,20 +882,21 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
       if (problem.size.m != problem.size.n) {
         std::stable_sort(results.begin(),
                          results.begin() + num_same_ai,
-                         [problem](const prediction_result_t& a, const prediction_result_t& b) {
+                         [&problem, &configs](const argsort_result_t& ra,
+                                              const argsort_result_t& rb) {
+                           const config_t& a = configs[ra.index];
+                           const config_t& b = configs[rb.index];
                            if (problem.size.m > problem.size.n) {
                              // M-dominant: prefer larger MT_M
-                             if (a.config.mt.m != b.config.mt.m)
-                               return a.config.mt.m > b.config.mt.m;
+                             if (a.mt.m != b.mt.m) return a.mt.m > b.mt.m;
                              // If MT_M is same, prefer larger MT_N as secondary
-                             return a.config.mt.n > b.config.mt.n;
+                             return a.mt.n > b.mt.n;
                            } else  // N > M
                            {
                              // N-dominant: prefer larger MT_N
-                             if (a.config.mt.n != b.config.mt.n)
-                               return a.config.mt.n > b.config.mt.n;
+                             if (a.mt.n != b.mt.n) return a.mt.n > b.mt.n;
                              // If MT_N is same, prefer larger MT_M as secondary
-                             return a.config.mt.m > b.config.mt.m;
+                             return a.mt.m > b.mt.m;
                            }
                          });
       }
@@ -882,26 +906,57 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
       // This ensures deterministic selection regardless of input order
       std::stable_sort(results.begin(),
                        results.begin() + num_same_ai,
-                       [&occ_need](const prediction_result_t& a, const prediction_result_t& b) {
+                       [&occ_need, &configs](const argsort_result_t& ra,
+                                             const argsort_result_t& rb) {
+                         const config_t& a = configs[ra.index];
+                         const config_t& b = configs[rb.index];
                          // Prefer larger MT_M first
-                         if (a.config.mt.m != b.config.mt.m) return a.config.mt.m > b.config.mt.m;
+                         if (a.mt.m != b.mt.m) return a.mt.m > b.mt.m;
                          // If MT_M is same, prefer larger MT_N
-                         if (a.config.mt.n != b.config.mt.n) return a.config.mt.n > b.config.mt.n;
+                         if (a.mt.n != b.mt.n) return a.mt.n > b.mt.n;
                          // If MT_M and MT_N are same, prefer larger MT_K
-                         if (a.config.mt.k != b.config.mt.k) return a.config.mt.k > b.config.mt.k;
+                         if (a.mt.k != b.mt.k) return a.mt.k > b.mt.k;
                          // Bit-identical macrotile: prefer the occupancy variant that
                          // best matches the workload (never changes which tile wins).
-                         const double need = occ_need(a.config);  // == occ_need(b): same MT
-                         return std::abs(static_cast<double>(a.config.occupancy) - need) <
-                                std::abs(static_cast<double>(b.config.occupancy) - need);
+                         const double need = occ_need(a);  // == occ_need(b): same MT
+                         return std::abs(static_cast<double>(a.occupancy) - need) <
+                                std::abs(static_cast<double>(b.occupancy) - need);
                        });
     }
   }
 
-  OLOG_DEBUG("rank_configs selected MT=(" << results[0].config.mt.m << "," << results[0].config.mt.n
-                                          << "," << results[0].config.mt.k << ")"
-                                          << " latency=" << results[0].latency);
+  // Leveled estimation: append the configs pruned by the proxy, in proxy order, after the
+  // tie-broken survivors. The pruned list holds proxy scores, which are only an approximate
+  // lower bound of the full-model latency, so they must not be mixed with full-model
+  // latencies: a pruned config's proxy score can be below the latency of a scored config
+  // without being better. They also carry the rejected-config latency (the maximum
+  // double), as configs without a usable prediction do elsewhere in rank_configs().
+  // Appending them after the tie-breakers keeps them out of the top tie group, and callers
+  // that filter the ranking still see every config the single-pass ranking would return.
+  // The one exception is proxy-only ranking (leveled_params_t::min_eval == 0), where nothing
+  // is scored with the full model and every returned latency is a proxy score.
+  results.reserve(results.size() + leveled_pruned.size());
+  for (const auto& entry : leveled_pruned) { results.push_back({kRejectedLatency, entry.index}); }
 
+  {
+    const config_t& best = configs[results[0].index];
+    OLOG_DEBUG("rank_configs selected MT=(" << best.mt.m << "," << best.mt.n << "," << best.mt.k
+                                            << ")"
+                                            << " latency=" << results[0].latency);
+  }
+
+  return results;
+}
+
+std::vector<prediction_result_t> rank_configs(const problem_t& problem,
+                                              const hardware_t& hardware,
+                                              const std::vector<config_t>& configs,
+                                              model_t model) {
+  const auto sorted = argsort_configs(problem, hardware, configs, model);
+
+  std::vector<prediction_result_t> results;
+  results.reserve(sorted.size());
+  for (const auto& r : sorted) { results.push_back({r.latency, configs[r.index]}); }
   return results;
 }
 
@@ -934,10 +989,11 @@ prediction_result_t select_config(const problem_t& problem,
                                   const hardware_t& hardware,
                                   const std::vector<config_t>& configs,
                                   model_t model) {
-  auto ranked_configs = rank_configs(problem, hardware, configs, model);
+  // Only the winning config is copied.
+  const auto sorted = argsort_configs(problem, hardware, configs, model);
 
   // Return the top configuration
-  return ranked_configs[0];
+  return {sorted[0].latency, configs[sorted[0].index]};
 }
 
 double compute_perf_gflops(const hardware_t& hardware,

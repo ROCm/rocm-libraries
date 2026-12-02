@@ -84,7 +84,7 @@ namespace TensileLite
 
             for(auto const& row : rows)
             {
-                if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                if(row.first.value->is_type("ExperimentalStreamK") && !streamK)
                     continue;
 
                 if(row.first(problem, hardware))
@@ -111,7 +111,7 @@ namespace TensileLite
             if(meshbasedLib)
             {
                 for(auto const& r : rows)
-                    if(r.first.value->type() == "MeshBasedMatching")
+                    if(r.first.value->is_type("MeshBasedMatching"))
                     {
                         hasMeshBased = true;
                         break;
@@ -121,13 +121,13 @@ namespace TensileLite
             // Return exact match immediately; otherwise keep first successful fallback.
             for(auto const& row : rows)
             {
-                if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                if(row.first.value->is_type("ExperimentalStreamK") && !streamK)
                     continue;
 
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
+                if(!meshbasedLib && row.first.value->is_type("MeshBasedMatching"))
                     continue;
 
-                if(hasMeshBased && row.first.value->type() == "PredictionMatching")
+                if(hasMeshBased && row.first.value->is_type("PredictionMatching"))
                     continue;
 
                 if(!row.first(problem, hardware))
@@ -138,13 +138,11 @@ namespace TensileLite
                     auto rv = row.second->findBestSolution(problem, hardware, fitness);
 
                     if(rv
-                       && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
+                       && row.first.value->is_type("EqualityMatching"))
                         rv->tag = MySolution::MatchingTag::Equal;
 
                     if(rv
-                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                           row.first.value.get()))
+                       && row.first.value->is_type("MeshBasedMatching"))
                         rv->tag = MySolution::MatchingTag::MeshBased;
 
                     if(rv)
@@ -162,13 +160,11 @@ namespace TensileLite
                     fallbackRv = row.second->findBestSolution(problem, hardware, fitness);
 
                     if(fallbackRv
-                       && dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
+                       && row.first.value->is_type("EqualityMatching"))
                         fallbackRv->tag = MySolution::MatchingTag::Equal;
 
                     if(fallbackRv
-                       && dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                           row.first.value.get()))
+                       && row.first.value->is_type("MeshBasedMatching"))
                         fallbackRv->tag = MySolution::MatchingTag::MeshBased;
                 }
             }
@@ -208,23 +204,23 @@ namespace TensileLite
                 // for CU-Fallback solutions, so the skip does not apply there.
                 if(skipRankingLibs && isStandardCUDevice)
                 {
-                    if(isRankingMatchingLibrary(row.first.value->type()))
+                    if(isRankingMatchingLibrary(*row.first.value))
                         continue;
                 }
 
-                if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                if (!streamK && row.first.value->is_type("ExperimentalStreamK"))
                     continue;
 
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
+                if(!meshbasedLib && row.first.value->is_type("MeshBasedMatching"))
                     continue;
 
-                if(row.first.value->type() == "AMDGPU" && !row.first(problem, hardware))
+                if(row.first.value->is_type("AMDGPU") && !row.first(problem, hardware))
                     continue;
 
                 auto rowSolutions = row.second->findAllSolutions(problem, hardware, searchType);
 
                 // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
-                if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(row.first.value.get()))
+                if(row.first.value->is_type("EqualityMatching"))
                 {
                     for(auto& sol : rowSolutions)
                         sol->tag = MySolution::MatchingTag::Equal;
@@ -232,32 +228,27 @@ namespace TensileLite
                 // except for Equal, we test others only when debug mode.
                 else if(debug)
                 {
-                    if(dynamic_cast<Predicates::Contraction::GridBasedMatching*>(
-                           row.first.value.get()))
+                    if(row.first.value->is_type("GridBasedMatching"))
                     {
                         for(auto& sol : rowSolutions)
                             sol->tag = MySolution::MatchingTag::GridBased;
                     }
-                    else if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                                row.first.value.get()))
+                    else if(row.first.value->is_type("MeshBasedMatching"))
                     {
                         for(auto& sol : rowSolutions)
                             sol->tag = MySolution::MatchingTag::MeshBased;
                     }
-                    else if(dynamic_cast<Predicates::Contraction::RangeMatching*>(
-                                row.first.value.get()))
+                    else if(row.first.value->is_type("RangeMatching"))
                     {
                         for(auto& sol : rowSolutions)
                             sol->tag = MySolution::MatchingTag::Range;
                     }
-                    else if(dynamic_cast<Predicates::Contraction::FreeSizeMatching*>(
-                                row.first.value.get()))
+                    else if(row.first.value->is_type("FreeSizeMatching"))
                     {
                         for(auto& sol : rowSolutions)
                             sol->tag = MySolution::MatchingTag::FreeSize;
                     }
-                    else if(dynamic_cast<Predicates::Contraction::PredictionMatching*>(
-                                row.first.value.get()))
+                    else if(row.first.value->is_type("PredictionMatching"))
                     {
                         for(auto& sol : rowSolutions)
                             sol->tag = MySolution::MatchingTag::Prediction;
@@ -281,7 +272,7 @@ namespace TensileLite
 
             for(auto const& row : rows)
             {
-                if(row.first.value->type() == "AMDGPU" && !row.first(problems[0], hardware))
+                if(row.first.value->is_type("AMDGPU") && !row.first(problems[0], hardware))
                     continue;
 
                 auto rowSolutions
@@ -316,7 +307,7 @@ namespace TensileLite
             if(meshbasedLib)
             {
                 for(auto const& r : rows)
-                    if(r.first.value->type() == "MeshBasedMatching")
+                    if(r.first.value->is_type("MeshBasedMatching"))
                     {
                         hasMeshBased = true;
                         break;
@@ -325,18 +316,18 @@ namespace TensileLite
 
             for(auto const& row : rows)
             {
-                if(row.first.value->type() == "ExperimentalStreamK" && !streamK)
+                if(row.first.value->is_type("ExperimentalStreamK") && !streamK)
                     continue;
 
                 if(predictionLib
-                   && ((row.first.value->type() == "EqualityMatching")
-                       || (row.first.value->type() == "RangeMatching")))
+                   && ((row.first.value->is_type("EqualityMatching"))
+                       || (row.first.value->is_type("RangeMatching"))))
                     continue;
 
-                if(!meshbasedLib && row.first.value->type() == "MeshBasedMatching")
+                if(!meshbasedLib && row.first.value->is_type("MeshBasedMatching"))
                     continue;
 
-                if(hasMeshBased && row.first.value->type() == "PredictionMatching")
+                if(hasMeshBased && row.first.value->is_type("PredictionMatching"))
                     continue;
 
                 if(row.first(problem, hardware))
@@ -345,8 +336,7 @@ namespace TensileLite
                         = row.second->findTopSolutions(problem, hardware, numSolutions - rv.size());
 
                     // hipblaslt_ext::matmulIsTuned() -> rocblaslt_matmul_is_tuned() needs this Equal test
-                    if(dynamic_cast<Predicates::Contraction::EqualityMatching*>(
-                           row.first.value.get()))
+                    if(row.first.value->is_type("EqualityMatching"))
                     {
                         for(auto& sol : solutions)
                             sol->tag = MySolution::MatchingTag::Equal;
@@ -354,32 +344,27 @@ namespace TensileLite
                     // except for Equal, we test others only when debug mode.
                     else if(debug)
                     {
-                        if(dynamic_cast<Predicates::Contraction::GridBasedMatching*>(
-                               row.first.value.get()))
+                        if(row.first.value->is_type("GridBasedMatching"))
                         {
                             for(auto& sol : solutions)
                                 sol->tag = MySolution::MatchingTag::GridBased;
                         }
-                        else if(dynamic_cast<Predicates::Contraction::MeshBasedMatching*>(
-                                    row.first.value.get()))
+                        else if(row.first.value->is_type("MeshBasedMatching"))
                         {
                             for(auto& sol : solutions)
                                 sol->tag = MySolution::MatchingTag::MeshBased;
                         }
-                        else if(dynamic_cast<Predicates::Contraction::RangeMatching*>(
-                                    row.first.value.get()))
+                        else if(row.first.value->is_type("RangeMatching"))
                         {
                             for(auto& sol : solutions)
                                 sol->tag = MySolution::MatchingTag::Range;
                         }
-                        else if(dynamic_cast<Predicates::Contraction::FreeSizeMatching*>(
-                                    row.first.value.get()))
+                        else if(row.first.value->is_type("FreeSizeMatching"))
                         {
                             for(auto& sol : solutions)
                                 sol->tag = MySolution::MatchingTag::FreeSize;
                         }
-                        else if(dynamic_cast<Predicates::Contraction::PredictionMatching*>(
-                                    row.first.value.get()))
+                        else if(row.first.value->is_type("PredictionMatching"))
                         {
                             for(auto& sol : solutions)
                                 sol->tag = MySolution::MatchingTag::Prediction;

@@ -99,6 +99,7 @@ target_sources(origami-headers
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/gemm.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/hardware.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/heuristics.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/leveled.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/logger.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/math.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/origami.hpp"
@@ -123,6 +124,7 @@ add_dependencies(origami origami-headers_verify_interface_header_sets)
 target_sources(
     origami
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/origami/attention.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/origami/leveled.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/origami/gemm.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/origami/hardware.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/origami/heuristics.cpp"
@@ -135,6 +137,13 @@ target_sources(
 )
 
 target_link_libraries(origami PRIVATE hip::host)
+
+# leveled.cpp only: the proxy loop must vectorize, and libm sqrt/floor/ceil calls block that
+# under math-errno. Unsafe math is scoped to this file so the rest of origami keeps IEEE semantics.
+# -fno-reciprocal-math keeps a / b exact: with -ffast-math, floor(a / b) of an exact quotient can
+# come out one too small (approximate reciprocal), and differ between vectorized and scalar code.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/origami/leveled.cpp"
+    PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-funsafe-math-optimizations;-fno-reciprocal-math")
 
 if(ORIGAMI_ENABLE_PYTHON)
     add_subdirectory(python)
