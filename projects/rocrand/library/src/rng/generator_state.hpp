@@ -150,39 +150,6 @@ struct advance_offset
     }
 };
 
-/// \brief Allocates \p new_count elements for engines, reusing \p ptr if it already holds
-/// \p old_count elements and \p old_count equals \p new_count.
-///
-/// Reusing the memory keeps the pointer held by graphs that captured an earlier generate call
-/// valid; such a graph then continues from the re-initialized engines. Freeing memory
-/// synchronizes the device, so outside stream capture the device is synchronized before
-/// reusing it too, as work that may still use the old engines must finish first.
-template<class System, class T>
-rocrand_status
-    reuse_or_allocate(hipStream_t stream, T*& ptr, const size_t old_count, const size_t new_count)
-{
-    if(ptr != nullptr && old_count == new_count)
-    {
-        bool                 capturing;
-        const rocrand_status status = System::is_stream_capturing(stream, capturing);
-        if(status != ROCRAND_STATUS_SUCCESS)
-        {
-            return status;
-        }
-        if(!capturing && hipDeviceSynchronize() != hipSuccess)
-        {
-            return ROCRAND_STATUS_INTERNAL_ERROR;
-        }
-        return ROCRAND_STATUS_SUCCESS;
-    }
-    if(ptr != nullptr)
-    {
-        System::free(ptr);
-        ptr = nullptr;
-    }
-    return System::alloc(&ptr, new_count);
-}
-
 /// \brief Owns one \p State in memory of \p System (device memory for device generators).
 template<class System, class State>
 class generator_state

@@ -372,6 +372,18 @@ constexpr rocrand_rng_type replay_rng_types[] = {ROCRAND_RNG_PSEUDO_PHILOX4_32_1
                                                  ROCRAND_RNG_QUASI_SOBOL64,
                                                  ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL64};
 
+// Generators whose whole state is a generator_state, which keeps its memory on
+// re-initialization. The others free and reallocate their engines when re-initialized.
+constexpr rocrand_rng_type reinit_replay_rng_types[] = {ROCRAND_RNG_PSEUDO_PHILOX4_32_10,
+                                                        ROCRAND_RNG_PSEUDO_THREEFRY2_32_20,
+                                                        ROCRAND_RNG_PSEUDO_THREEFRY2_64_20,
+                                                        ROCRAND_RNG_PSEUDO_THREEFRY4_32_20,
+                                                        ROCRAND_RNG_PSEUDO_THREEFRY4_64_20,
+                                                        ROCRAND_RNG_QUASI_SOBOL32,
+                                                        ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL32,
+                                                        ROCRAND_RNG_QUASI_SOBOL64,
+                                                        ROCRAND_RNG_QUASI_SCRAMBLED_SOBOL64};
+
 // Generators that continue from where the previous launch stopped, exactly like eager calls.
 // The others (XORWOW, MRG, LFSR113, MTGP32) also return new values on every launch, but they
 // map engines to outputs from a host-side index fixed at capture time.
@@ -501,10 +513,13 @@ TEST_P(rocrand_hipgraph_replay_tests, replay_continues_sequence)
     }
 }
 
-// Re-initializing a generator (here after changing the seed or offset) must keep the memory
-// that a captured graph uses, so launching the graph afterwards continues from the
-// re-initialized state instead of reading freed memory.
-TEST_P(rocrand_hipgraph_replay_tests, replay_after_reinitialization)
+class rocrand_hipgraph_reinit_replay_tests : public ::testing::TestWithParam<rocrand_rng_type>
+{};
+
+// Re-initializing a generator (here after changing the seed or offset) keeps the memory of its
+// generator_state, so launching a captured graph afterwards continues from the re-initialized
+// state instead of from the position at capture time.
+TEST_P(rocrand_hipgraph_reinit_replay_tests, replay_after_reinitialization)
 {
     const rocrand_rng_type rng_type = GetParam();
     const bool             quasi    = rng_type == ROCRAND_RNG_QUASI_SOBOL32
@@ -561,4 +576,9 @@ TEST_P(rocrand_hipgraph_replay_tests, replay_after_reinitialization)
 INSTANTIATE_TEST_SUITE_P(rocrand_hipgraph_replay_tests,
                          rocrand_hipgraph_replay_tests,
                          ::testing::ValuesIn(replay_rng_types),
+                         rocrand_rng_type_test_name);
+
+INSTANTIATE_TEST_SUITE_P(rocrand_hipgraph_reinit_replay_tests,
+                         rocrand_hipgraph_reinit_replay_tests,
+                         ::testing::ValuesIn(reinit_replay_rng_types),
                          rocrand_rng_type_test_name);

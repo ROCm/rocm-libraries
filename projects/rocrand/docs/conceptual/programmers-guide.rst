@@ -197,10 +197,6 @@ produces new values every time, as consecutive direct calls do. For the Philox, 
 (including scrambled), and MT19937 generators, the values produced by successive launches are
 exactly the values that the same sequence of direct calls would produce.
 
-A generator that is re-initialized after the capture, for example after changing its seed or
-offset, keeps the memory that the graph uses, and later launches of the graph continue from the
-re-initialized state.
-
 See the following example (error handling is omitted for brevity):
 
 .. literalinclude:: ../../test/hipgraphs_doc_sample.hpp

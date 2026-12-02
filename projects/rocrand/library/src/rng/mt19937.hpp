@@ -999,7 +999,6 @@ public:
         {
             return ROCRAND_STATUS_INTERNAL_ERROR;
         }
-        const unsigned int prev_generator_count = m_generator_count;
         m_generator_count = config.threads * config.blocks / threads_per_generator;
 
         host::target_arch target_arch;
@@ -1009,11 +1008,13 @@ public:
             return ROCRAND_STATUS_INTERNAL_ERROR;
         }
 
+        if(m_engines != nullptr)
+        {
+            system_type::free(m_engines);
+        }
+        // Allocate device random number engines
         rocrand_status status
-            = reuse_or_allocate<system_type>(m_stream,
-                                             m_engines,
-                                             prev_generator_count * mt19937_constants::n,
-                                             m_generator_count * mt19937_constants::n);
+            = system_type::alloc(&m_engines, m_generator_count * mt19937_constants::n);
         if(status != ROCRAND_STATUS_SUCCESS)
         {
             return status;
