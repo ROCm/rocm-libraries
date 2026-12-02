@@ -805,6 +805,7 @@ def _compile_hip_source(
         "--offload-device-only",
         "-x",
         "hip",
+        "-O3",
         f"--offload-arch={arch}",
         str(src),
         "-o",
@@ -909,7 +910,7 @@ with tempfile.TemporaryDirectory() as td:
         hsaco = td_path / f"{{stem}}.hsaco"
         src.write_text(lower_kernel_to_hip(kernel, arch="{arch}"), encoding="utf-8")
         proc = subprocess.run(
-            ["amdclang++", "--offload-device-only", "-x", "hip", "--offload-arch={arch}", str(src), "-o", str(hsaco)],
+            ["amdclang++", "--offload-device-only", "-x", "hip", "-O3", "--offload-arch={arch}", str(src), "-o", str(hsaco)],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
