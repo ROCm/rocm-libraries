@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "operation": "conv_bias_activation",
   "display_name": "Convolution, Bias and Activation (fused)",
-  "description": "A forward convolution whose output is optionally offset by a per-channel bias and then passed through an activation, as one graph. The convolution problem space is conv_fwd's.",
+  "description": "A forward convolution whose output is offset by a per-channel bias, passed through an activation, or both, as one graph. The convolution problem space is conv_fwd's.",
   "parameters": {
     "N": {
       "type": "int64",
@@ -86,9 +86,10 @@
       "type": "enum",
       "values": [
         "bias_activation",
-        "activation"
+        "activation",
+        "bias"
       ],
-      "description": "conv -> bias -> activation (three nodes) or conv -> activation (two)."
+      "description": "conv -> bias -> activation (three nodes), conv -> activation or conv -> bias (two)."
     },
     "mode": {
       "type": "enum",
@@ -100,7 +101,7 @@
         "SWISH_FWD",
         "ELU_FWD"
       ],
-      "description": "The activation, as a FlatBuffers PointwiseMode enumerator name; its parameters are left unset."
+      "description": "The activation, when the fusion has one; a FlatBuffers PointwiseMode enumerator name with its parameters unset."
     },
     "spatial": {
       "type": "enum",
@@ -1435,6 +1436,22 @@
                 "$q.pad_d"
               ]
             }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "!=": [
+            "$q.fusion",
+            "bias"
+          ]
+        },
+        {
+          "==": [
+            "$q.mode",
+            "RELU_FWD"
           ]
         }
       ]

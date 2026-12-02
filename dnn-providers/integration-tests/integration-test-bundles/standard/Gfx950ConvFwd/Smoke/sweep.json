@@ -81,6 +81,7 @@
         "generator_version": "1.0.0",
         "notes": "Plain channels-last convolution for the packaged gfx950 engine.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -164,6 +165,7 @@
         "generator_version": "1.0.0",
         "notes": "Plain channels-last convolution for the packaged gfx950 engine.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -247,6 +249,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups) for the packaged gfx950 engine.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     },
@@ -330,6 +333,7 @@
         "generator_version": "1.0.0",
         "notes": "Depthwise channels-last convolution (C=K=groups) for the packaged gfx950 engine.",
         "operation": "ConvolutionFwd",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "seed": 1
       }
     }

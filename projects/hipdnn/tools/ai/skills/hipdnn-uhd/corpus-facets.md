@@ -56,6 +56,8 @@ parameter repeated widens it. Examples:
   serves it is the engine oracle's decision, not the declaration's.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
   (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP).
+- `conv_bias_activation` for a biased convolution with no activation (conv -> ADD(bias)):
+  `--keep q.fusion=bias` (`fusion` values are `bias_activation`, `activation`, `bias`).
 
 Keep facets to what the engine **declares** it supports (its UMD/KMD constraints), not to what
 is convenient: every facet narrows the regimes the evaluation can see, and a regime missing

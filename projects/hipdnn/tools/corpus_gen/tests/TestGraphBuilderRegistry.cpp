@@ -1057,6 +1057,97 @@ TEST(TestGraphBuilderRegistry, AShippedUnaryActivationLeavesItsParametersUnset)
     EXPECT_FALSE(attributes->in_1_tensor_uid().has_value()) << "a unary node has one input";
 }
 
+TEST(TestGraphBuilderRegistry, TheShippedBiasFusionIsABiasedConvolutionWithNoActivation)
+{
+    // conv -> ADD(bias) writing y: the graph a biased convolution takes in hipDNN, every node
+    // computing in fp32, with no activation node and no stored convolution result.
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    std::ifstream file(hipdnn_corpus_gen::test::operationsDir()
+                       + "/conv_bias_activation.opmeta.json");
+    ASSERT_TRUE(file.good());
+    const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
+    ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
+
+    ProblemPoint layer{{"N", int64_t{2}},
+                       {"C", int64_t{32}},
+                       {"K", int64_t{64}},
+                       {"groups", int64_t{2}},
+                       {"H", int64_t{14}},
+                       {"W", int64_t{14}},
+                       {"R", int64_t{3}},
+                       {"S", int64_t{3}},
+                       {"pad_h", int64_t{1}},
+                       {"pad_w", int64_t{1}},
+                       {"stride_h", int64_t{1}},
+                       {"stride_w", int64_t{1}},
+                       {"dilation_h", int64_t{1}},
+                       {"dilation_w", int64_t{1}},
+                       {"spatial", std::string("2d")},
+                       {"layout", std::string("channels_last")},
+                       {"D", int64_t{1}},
+                       {"T", int64_t{1}},
+                       {"pad_d", int64_t{0}},
+                       {"stride_d", int64_t{1}},
+                       {"dilation_d", int64_t{1}},
+                       {"fusion", std::string("bias")},
+                       {"mode", std::string("RELU_FWD")},
+                       {"dtype", std::string("fp16")}};
+    EXPECT_TRUE(detail::satisfiesConstraints(*parsed.metadata, layer));
+    const auto built = buildGraphFor(*parsed.metadata, layer);
+    ASSERT_TRUE(built.ok()) << built.error;
+
+    const auto* graph = asGraph(built.bytes);
+    ASSERT_EQ(graph->nodes()->size(), 2U);
+    const auto tensorOf = [graph](int64_t uid) -> const TensorAttributes* {
+        for(const auto* tensor : *graph->tensors())
+        {
+            if(tensor->uid() == uid)
+            {
+                return tensor;
+            }
+        }
+        return nullptr;
+    };
+    const auto* convNode = graph->nodes()->Get(0);
+    const auto* conv = convNode->attributes_as_ConvolutionFwdAttributes();
+    ASSERT_NE(conv, nullptr);
+    EXPECT_EQ(convNode->compute_data_type(), DataType::FLOAT);
+    const auto* addNode = graph->nodes()->Get(1);
+    const auto* add = addNode->attributes_as_PointwiseAttributes();
+    ASSERT_NE(add, nullptr);
+    EXPECT_EQ(add->operation(), PointwiseMode::ADD);
+    EXPECT_EQ(addNode->compute_data_type(), DataType::FLOAT)
+        << "a bias add that ends the graph computes in fp32, as the matmul epilogue's does";
+    EXPECT_EQ(add->in_0_tensor_uid(), conv->y_tensor_uid());
+    ASSERT_TRUE(add->in_1_tensor_uid().has_value());
+    EXPECT_FALSE(add->in_2_tensor_uid().has_value());
+
+    const auto* convOut = tensorOf(conv->y_tensor_uid());
+    ASSERT_NE(convOut, nullptr);
+    EXPECT_TRUE(convOut->virtual_());
+    EXPECT_EQ(convOut->data_type(), DataType::FLOAT);
+    const auto* bias = tensorOf(*add->in_1_tensor_uid());
+    ASSERT_NE(bias, nullptr);
+    EXPECT_FALSE(bias->virtual_());
+    EXPECT_EQ(bias->data_type(), DataType::HALF);
+    EXPECT_EQ(std::vector<int64_t>(bias->dims()->begin(), bias->dims()->end()),
+              (std::vector<int64_t>{1, 64, 1, 1}));
+    const auto* y = tensorOf(add->out_0_tensor_uid());
+    ASSERT_NE(y, nullptr);
+    EXPECT_FALSE(y->virtual_()) << "the bias add writes the graph's output";
+    EXPECT_EQ(y->data_type(), DataType::HALF);
+    EXPECT_EQ(std::vector<int64_t>(y->dims()->begin(), y->dims()->end()),
+              (std::vector<int64_t>{2, 64, 14, 14}));
+    EXPECT_EQ(std::vector<int64_t>(y->strides()->begin(), y->strides()->end()),
+              (std::vector<int64_t>{int64_t{14} * 14 * 64, 1, int64_t{14} * 64, 64}));
+    EXPECT_EQ(graph->tensors()->size(), 5U) << "x, w, the convolution's output, bias and y";
+
+    // The activation is not part of the graph, so `mode` is pinned rather than drawn.
+    layer["mode"] = std::string("TANH_FWD");
+    EXPECT_FALSE(detail::satisfiesConstraints(*parsed.metadata, layer));
+}
+
 TEST(TestGraphBuilderRegistry, TheTrainingForwardWritesTheStatisticsItPromises)
 {
     // generate_stats requires the stats tensor in the graph, named by the node.

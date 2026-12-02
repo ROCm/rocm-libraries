@@ -160,17 +160,20 @@ inline GraphBytes convolutionForward(const TensorSpec& x,
     return detail::finish(builder, "conv_fwd", types, tensors, nodes);
 }
 
-/// @brief Convolution, optional bias add, activation: the fusion MIOpen runs as one plan.
+/// @brief Convolution followed by a bias add, an activation, or both in that order: the
+///        fusion MIOpen runs as one plan, and the biased convolution on its own.
 ///
-/// Three nodes with @p bias (conv -> ADD -> activation), two without. Intermediates are
-/// virtual fp32; conv and activation compute in fp32 and the bias add in the bias type, as
-/// MIOpen's ConvFwdBiasActiv builder requires.
+/// Three nodes with @p bias and @p activation (conv -> ADD -> activation), two with one of
+/// them. Intermediates are virtual fp32; conv and activation compute in fp32. Ahead of an
+/// activation the bias add computes in the bias type, as MIOpen's ConvFwdBiasActiv builder
+/// requires; as the last node it computes in fp32 like every other epilogue (matmulEpilogue).
+/// At least one of @p bias and @p activation is required.
 inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
                                             const TensorSpec& w,
                                             const std::optional<TensorSpec>& bias,
                                             const TensorSpec& y,
                                             const ConvGeometry& geometry,
-                                            fb::PointwiseMode activation,
+                                            const std::optional<fb::PointwiseMode>& activation,
                                             const GraphTypes& types)
 {
     constexpr int64_t CONV_OUT_UID = 101;
@@ -180,9 +183,14 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
     convOut.name = "conv_out";
     convOut.dataType = fb::DataType::FLOAT;
     convOut.isVirtual = true;
-    TensorSpec biasOut = convOut;
-    biasOut.uid = BIAS_OUT_UID;
-    biasOut.name = "bias_out";
+    // The last node writes y; every earlier output is virtual.
+    TensorSpec biasOut = y;
+    if(activation.has_value())
+    {
+        biasOut = convOut;
+        biasOut.uid = BIAS_OUT_UID;
+        biasOut.name = "bias_out";
+    }
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{
@@ -193,7 +201,10 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
     if(bias.has_value())
     {
         tensors.push_back(detail::addTensor(builder, *bias));
-        tensors.push_back(detail::addTensor(builder, biasOut));
+        if(activation.has_value())
+        {
+            tensors.push_back(detail::addTensor(builder, biasOut));
+        }
     }
 
     std::vector<flatbuffers::Offset<fb::Node>> nodes;
@@ -224,25 +235,32 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
                                                        bias->uid,
                                                        flatbuffers::nullopt, // in_2
                                                        biasOut.uid);
-        nodes.push_back(fb::CreateNodeDirect(
-            builder, "bias", bias->dataType, fb::NodeAttributes::PointwiseAttributes, add.Union()));
+        nodes.push_back(
+            fb::CreateNodeDirect(builder,
+                                 "bias",
+                                 activation.has_value() ? bias->dataType : fb::DataType::FLOAT,
+                                 fb::NodeAttributes::PointwiseAttributes,
+                                 add.Union()));
         activationIn = biasOut.uid;
     }
-    const auto activate = fb::CreatePointwiseAttributes(builder,
-                                                        activation,
-                                                        flatbuffers::nullopt,
-                                                        flatbuffers::nullopt,
-                                                        flatbuffers::nullopt,
-                                                        flatbuffers::nullopt, // axis
-                                                        activationIn,
-                                                        flatbuffers::nullopt, // in_1
-                                                        flatbuffers::nullopt, // in_2
-                                                        y.uid);
-    nodes.push_back(fb::CreateNodeDirect(builder,
-                                         "activation",
-                                         fb::DataType::FLOAT,
-                                         fb::NodeAttributes::PointwiseAttributes,
-                                         activate.Union()));
+    if(activation.has_value())
+    {
+        const auto activate = fb::CreatePointwiseAttributes(builder,
+                                                            *activation,
+                                                            flatbuffers::nullopt,
+                                                            flatbuffers::nullopt,
+                                                            flatbuffers::nullopt,
+                                                            flatbuffers::nullopt, // axis
+                                                            activationIn,
+                                                            flatbuffers::nullopt, // in_1
+                                                            flatbuffers::nullopt, // in_2
+                                                            y.uid);
+        nodes.push_back(fb::CreateNodeDirect(builder,
+                                             "activation",
+                                             fb::DataType::FLOAT,
+                                             fb::NodeAttributes::PointwiseAttributes,
+                                             activate.Union()));
+    }
     return detail::finish(builder, "conv_bias_activation", types, tensors, nodes);
 }
 

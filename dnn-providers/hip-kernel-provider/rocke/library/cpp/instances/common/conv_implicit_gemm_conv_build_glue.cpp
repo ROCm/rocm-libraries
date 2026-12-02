@@ -53,6 +53,7 @@
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_async_lds_max_dwords */
 #include "rocke/helper_rocke.helpers.grid.h" /* chiplet_aware_super_tile_dynamic */
 #include "rocke/instance_conv_abi.h"
+#include "rocke/instance_conv_bias.h"
 #include "rocke/instance_conv_implicit_gemm.h"
 #include "rocke/instance_conv_implicit_gemm_internal.h"
 #include "rocke/instance_conv_m_band.h"
@@ -413,6 +414,18 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
             const int64_t dims[3] = {1, 1, spec->split_k_cluster};
             rocke_attr_set_int_list(b, &b->kernel->attrs, "cluster_dims", dims, 3);
         }
+    }
+    /* Per-output-channel bias: the Bias / Bias_bytes tail, after every other
+     * kernarg (conv_abi conv_bias_arg_names). */
+    if(spec->bias)
+    {
+        if(overrides != NULL && overrides->epilogue_override != NULL)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "bias is not supported with an epilogue_override");
+            return false;
+        }
+        rocke_conv_bias_declare_params(
+            b, rocke_conv_ir_dtype(b, spec->dtype_d), &ctx->fwd_p_bias, &ctx->fwd_p_bias_bytes);
     }
 
     if(ctx->fwd_asplit && spec->split_tail && spec->split_tail_compact)
@@ -940,6 +953,37 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
     {
         ctx->group_idx = NULL;
         ctx->k_out_group_base = NULL;
+    }
+    /* Python: the unsplit kernel's bias depends on the tile's coordinates only,
+     * so its loads are issued here, before the K loop (_bias_vals): they
+     * overlap it and the bias kernargs are not live across it. The split
+     * forms add it in their fold, where it stays. */
+    if(rocke_conv_fwd_bias_stage(spec) == ROCKE_CONV_BIAS_EPILOGUE
+       && !(spec->pipeline != NULL && strcmp(spec->pipeline, "wavelet") == 0))
+    {
+        const int mfmas_n = rocke_implicit_gemm_conv_spec_mfmas_per_warp_n(spec);
+        if(mfmas_n <= 0 || mfmas_n > ROCKE_CONV_BIAS_MAX_NI)
+        {
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "load_implicit_gemm_conv_bias: %d fragment columns (at most %d)",
+                            mfmas_n,
+                            ROCKE_CONV_BIAS_MAX_NI);
+            return false;
+        }
+        rocke_conv_bias_load_implicit_gemm(b,
+                                           ctx->op,
+                                           rocke_conv_ir_dtype(b, spec->dtype_d),
+                                           ctx->fwd_p_bias,
+                                           ctx->fwd_p_bias_bytes,
+                                           ctx->lane,
+                                           ctx->warp_n_idx,
+                                           ctx->block_n_off_v,
+                                           ctx->k_out_group_base,
+                                           mfmas_n,
+                                           spec->warp_tile_n,
+                                           ctx->fwd_bias_vals);
+        ctx->fwd_bias_hoisted = true;
     }
 
     /* ---- LDS plan ---- (894-896). lds_layout = spec.effective_lds_layout():

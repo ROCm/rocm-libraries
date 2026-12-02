@@ -161,6 +161,75 @@ TEST(TestNumericalValidation, NonZeroInputsDoNotMakeAnUntouchedOutputEvidence)
     }
 }
 
+TEST(TestNumericalValidation, ABiasedConvolutionIsJudgedOnTheBiasAddsOutputAlone)
+{
+    // conv(X, W) -> virtual YC; ADD(YC, B) -> Y, the graph a biased-convolution engine
+    // serves. Only Y is written to memory, so only Y is compared, and candidates that agree
+    // on it are valid.
+    using hipdnn_frontend::DataType;
+    using hipdnn_frontend::graph::TensorAttributes;
+    hipdnn_frontend::graph::Graph graph;
+    const auto x = std::make_shared<TensorAttributes>();
+    x->set_uid(1)
+        .set_name("X")
+        .set_data_type(DataType::HALF)
+        .set_dim({1, 2, 1, 1})
+        .set_stride({2, 1, 2, 2});
+    const auto w = std::make_shared<TensorAttributes>();
+    w->set_uid(2)
+        .set_name("W")
+        .set_data_type(DataType::HALF)
+        .set_dim({2, 2, 1, 1})
+        .set_stride({2, 1, 2, 2});
+    const auto b = std::make_shared<TensorAttributes>();
+    b->set_uid(3)
+        .set_name("B")
+        .set_data_type(DataType::HALF)
+        .set_dim({1, 2, 1, 1})
+        .set_stride({2, 1, 2, 2});
+    const auto yc = graph.conv_fprop(x,
+                                     w,
+                                     hipdnn_frontend::graph::ConvFpropAttributes()
+                                         .set_padding({0, 0})
+                                         .set_stride({1, 1})
+                                         .set_dilation({1, 1}));
+    yc->set_uid(4)
+        .set_name("YC")
+        .set_data_type(DataType::FLOAT)
+        .set_dim({1, 2, 1, 1})
+        .set_stride({2, 1, 2, 2});
+    hipdnn_frontend::graph::PointwiseAttributes add;
+    add.set_mode(hipdnn_frontend::PointwiseMode::ADD);
+    const auto y = graph.pointwise(yc, b, add);
+    y->set_uid(5)
+        .set_name("Y")
+        .set_data_type(DataType::HALF)
+        .set_dim({1, 2, 1, 1})
+        .set_stride({2, 1, 2, 2});
+    y->set_output(true);
+
+    const auto plan = hipdnn_bench::planVariantPack(graph);
+    ASSERT_TRUE(plan.error.empty()) << plan.error;
+    const auto outputs = hipdnn_bench::crossCheckedOutputs(plan);
+    ASSERT_EQ(outputs.size(), 1U);
+    EXPECT_EQ(outputs.front().uid, 5) << "the convolution's own output is never stored";
+    EXPECT_EQ(plan.tensors.size(), 4U) << "X, W, B and Y are allocated; YC is not";
+
+    const std::map<int64_t, std::vector<uint8_t>> memory{
+        {1, halfCodes({0x3C00, 0x4000})},
+        {2, halfCodes({0x3C00, 0x3C00, 0x3C00, 0x3C00})},
+        {3, halfCodes({0x3C00, 0xBC00})},
+        {5, halfCodes({0x4400, 0x4000})}};
+    std::map<int64_t, hipdnn_bench::TensorDescription> declared;
+    hipdnn_bench::CatalogCrossCheck check(declared);
+    check.add(captured(plan, memory, declared));
+    check.add(captured(plan, memory, declared));
+    for(const auto& verdict : check.verdicts())
+    {
+        EXPECT_EQ(verdict.verdict, NumericalVerdict::AGREED) << verdict.reason;
+    }
+}
+
 TEST(TestNumericalValidation, AMajorityThatLeftTheOutputUntouchedIsNotTheReference)
 {
     // Three candidates wrote nothing; the two that computed agree. The no-ops never vote.
