@@ -53,17 +53,21 @@ constexpr int64_t MAX_DISPATCH_ITEMS = (int64_t{1} << 32) - 1;
 constexpr int64_t MAX_BLOCK_THREADS = 1024;
 
 /// One architecture's packaged dgrad engine (TARGETS in convolution_backward_data.py):
-/// its wave size and LDS per workgroup (ArchTarget.lds_capacity_bytes).
+/// its wave size, LDS per workgroup (ArchTarget.lds_capacity_bytes), and whether it has
+/// the instructions fold_k32 (the 16x16x32 MFMA) and dgrad_weights_lds
+/// (ds_read_b64_tr_b16) emit (_instruction_error).
 struct Target
 {
     std::string_view arch;
     int64_t waveSize;
     int64_t ldsCapacityBytes;
+    bool hasMfma16x16x32;
+    bool hasDsReadTr;
 };
 
-inline constexpr Target GFX950{"gfx950", 64, 163840};
-inline constexpr Target GFX942{"gfx942", 64, 65536};
-inline constexpr Target GFX1250{"gfx1250", 32, 327680};
+inline constexpr Target GFX950{"gfx950", 64, 163840, true, true};
+inline constexpr Target GFX942{"gfx942", 64, 65536, false, false};
+inline constexpr Target GFX1250{"gfx1250", 32, 327680, false, false};
 
 /// Record and magic-table widths of the implicit-GEMM sub_gemm_buf, in i32
 /// (SUB_GEMM_RECORD_FIELDS, SUB_GEMM_MAGIC_FIELDS in convolution_backward_data.py).
@@ -1384,6 +1388,13 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
     // A transpose writes the plain layout; only a reorganize helper is keyed on fold_k32.
     if((*variant == DirectVariant::TRANSPOSE || *variant == DirectVariant::TRANSPOSE_RTC)
        && knobs.foldK32 != 0)
+    {
+        return std::nullopt;
+    }
+    // gfx942 shares gfx950's pipelines but not its 16x16x32 MFMA or ds_read_tr: a kernel
+    // stating a knob that emits one is not a binary its target can run.
+    if((knobs.foldK32 != 0 && !target.hasMfma16x16x32)
+       || (knobs.dgradWeightsLds != 0 && !target.hasDsReadTr))
     {
         return std::nullopt;
     }

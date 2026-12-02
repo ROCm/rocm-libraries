@@ -50,10 +50,14 @@ from builders.common.convolution_backward_data import (
     BUFFER_DY,
     BUFFER_SUB_GEMM,
     BUFFER_W,
+    DIRECT_VARIANT_4C,
     DIRECT_VARIANT_DEPTHWISE,
     DIRECT_VARIANT_DEPTHWISE_WIN,
+    DIRECT_VARIANT_FUSED,
     DIRECT_VARIANT_MFMA,
     DIRECT_VARIANT_WMMA,
+    HELPER_VARIANT_REORGANIZE,
+    HELPER_VARIANT_REORGANIZE_RTC,
     KERNEL_FAMILY_DGRAD_HELPER,
     KERNEL_SELF,
     SPEC_CLASSES,
@@ -978,6 +982,26 @@ def _guard_cases(arch: str, catalog) -> list:
                 wave,
             )
         )
+    if arch == "gfx942":
+        # gfx950's pipelines without gfx950's instructions: a knob that emits one is
+        # refused by the architecture alone -- on a helper, which has no rocKE
+        # validator, and on an MFMA row whose kpg a fold could not split either.
+        fold = "fold_k32 needs mfma_f32_16x16x32_f16, which gfx942 does not have"
+        tr = "dgrad_weights_lds needs ds_read_b64_tr_b16, which gfx942 does not have"
+        for variant, knob, text in (
+            (HELPER_VARIANT_REORGANIZE, "fold_k32", fold),
+            (HELPER_VARIANT_REORGANIZE_RTC, "fold_k32", fold),
+            (DIRECT_VARIANT_MFMA, "fold_k32", fold),
+            (DIRECT_VARIANT_FUSED, "fold_k32", fold),
+            (DIRECT_VARIANT_FUSED, "dgrad_weights_lds", tr),
+            (DIRECT_VARIANT_4C, "dgrad_weights_lds", tr),
+        ):
+            spec = first(
+                lambda s, v=variant: s.direct_variant == v and s.dtype == "fp16"
+            )
+            cases.append(
+                (f"{variant} {knob} on gfx942", replace(spec, **{knob: 1}), None, text)
+            )
     if wmma is not None:
         cases += [
             *(
