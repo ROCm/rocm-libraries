@@ -708,6 +708,15 @@ struct RocblasltContractionProblem
     void* const*                                   fused_a2a_peer_flag = nullptr;
 #endif
 
+    // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
+    static hipDataType defaultBiasType(hipDataType            a_type,
+                                       hipDataType            b_type,
+                                       hipDataType            d_type,
+                                       rocblaslt_compute_type compute_type);
+    // Bytes of a scaleAlphaVec or outer-vector scaleA/scaleB element: the Tensile compute type,
+    // which widens an f16 compute type to f32.
+    static size_t scaleVectorElementBytes(rocblaslt_compute_type compute_type);
+
     // gemm_ex
     // gemm_strided_batched_ex
     RocblasltContractionProblem(hipblasOperation_t     trans_a,

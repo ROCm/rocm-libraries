@@ -66,7 +66,7 @@ def _component(wave_tile_a, width_a, source_swap, contiguous, store_width=None, 
         BufferStore=False, StoreRemapVectorWidth=0, LocalSplitU=1,
         EnableMatrixInstruction=True, SourceSwap=source_swap, _VectorStore=True,
         StoreVectorWidth=width_a if source_swap else 8 * width_a, GlobalSplitU=1, GlobalSplitUAlgorithm="MultipleBuffer",
-        WaveTileContiguousA=contiguous,
+        _WaveTileContiguousA=contiguous,
     )
     if contiguous:
         kernel["StoreVectorWidth"] = 1 if source_swap else 8
