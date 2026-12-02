@@ -41,11 +41,13 @@ using namespace rpptest;
 
 namespace {
 
-// A power signal: squared noise, so non-negative and spread over several decades, scaled per
+// A power signal: a squared signal, so non-negative and spread over several decades, scaled per
 // sample so each sample has a different maximum.
+template <typename Signal>
 struct Power {
+    Signal signal;
     Rpp32f operator()(Rpp32u n, Rpp32u t, Rpp32u c) const {
-        const Rpp32f v = Noise{}(n, t, c);
+        const Rpp32f v = signal(n, t, c);
         return (0.5f + 0.75f * n) * v * v;
     }
 };
@@ -98,7 +100,8 @@ void run_to_decibels_1d(const AudioConfig& cfg, const ToDecibelsParams& p) {
     const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
     RpptDesc desc = make_audio_descriptor(cfg);
 
-    const std::vector<Rpp32f> input = make_audio_input(desc, lengths, Power{});
+    const std::vector<Rpp32f> input =
+        make_audio_input(desc, lengths, Power<TailPeak<Noise>>{{Noise{}, lengths}});
     std::vector<Rpp32f> golden = make_audio_output(desc);
     to_decibels_reference(input.data(), golden.data(), desc, lengths, p.cutOffDB, p.multiplier,
                           p.referenceMagnitude);
@@ -110,22 +113,24 @@ void run_to_decibels_1d(const AudioConfig& cfg, const ToDecibelsParams& p) {
 }
 
 // gain scales the whole input, so a louder call can leave larger partial maxima in the scratch.
+// Each sample's peak is its last frame (column), so a max reduction must cover the tail.
 void run_to_decibels_2d(const AudioConfig& cfg, const RppHandle& handle, const ToDecibelsParams& p,
                         Rpp32f gain = 1.0f) {
     const std::vector<Rpp32s> lengths = audio_lengths(cfg.shape);
     const Rpp32u n = static_cast<Rpp32u>(lengths.size());
     std::vector<AudioPlane> planes(n);
     std::vector<RpptImagePatch> patches(n);
+    std::vector<Rpp32s> frames(n);
     for (Rpp32u i = 0; i < n; ++i) {
-        planes[i] = {kMelRows, static_cast<Rpp32u>(lengths[i] / kFrameStep + 1)};
+        frames[i] = lengths[i] / kFrameStep + 1;
+        planes[i] = {kMelRows, static_cast<Rpp32u>(frames[i])};
         patches[i] = {planes[i].cols, planes[i].rows};  // width, height
     }
     RpptDesc desc = make_audio_plane_descriptor(planes, NFT);
 
-    std::vector<Rpp32f> input = make_audio_output(desc);
-    for_each_audio_plane_element(desc, planes, [&](Rpp32u s, Rpp32u k, Rpp32u t, std::size_t i) {
-        input[i] = gain * Power{}(s, k * 1000 + t, 0);
-    });
+    const Power<TailPeak<Noise>> power{{Noise{}, frames}};
+    const std::vector<Rpp32f> input = make_audio_plane_input(
+        desc, planes, [&](Rpp32u s, Rpp32u t, Rpp32u k) { return gain * power(s, t, k); });
     std::vector<Rpp32f> golden = make_audio_output(desc);
     to_decibels_reference(input.data(), golden.data(), desc, planes, p.cutOffDB, p.multiplier,
                           p.referenceMagnitude);
