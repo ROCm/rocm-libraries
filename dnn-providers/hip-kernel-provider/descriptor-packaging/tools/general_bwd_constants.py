@@ -98,6 +98,10 @@ def _int(v) -> str:
 
 
 def _enum_name(s: str) -> str:
+    # "" is a wildcard value (the layout a general kernel does not pin), which
+    # has no spelling of its own.
+    if s == "":
+        return "NONE"
     out = "".join(c if c.isalnum() else "_" for c in s).upper()
     return out if not out[0].isdigit() else f"V{out}"
 
@@ -246,6 +250,11 @@ def constants_header() -> str:
         "dkv_mode": "DkvMode",
         "mask_class": "MaskClass",
         "dq_mode": "DqMode",
+        # which family's main kernel a row runs, and the dense layout it was
+        # compiled for (Layout::NONE on a general row, whose layout is read
+        # from the request's strides at run time)
+        "family": "Family",
+        "layout": "Layout",
     }
     for field, cname in enc_names.items():
         parts.append(_enum(cname, dict(H.ENCODINGS[field])))
@@ -465,9 +474,15 @@ def _check_tuned_record(rec: dict, rows: list) -> None:
 def _layout_of(req) -> str:
     if req.is_thd:
         return "thd"
-    if req.strides is not None:
-        raise AssertionError(f"representative with explicit strides: {req}")
-    return "bhsd"
+    if req.strides is None:
+        return "bhsd"
+    # A dense representative spells its strides out, because dense eligibility
+    # is a property of them. Name the dense layout they describe; the catalog
+    # row carries the same name, which is what the engine reads.
+    layout = P._dense_layout_of(req, P._Q_SIDE)
+    if layout is None:
+        raise AssertionError(f"representative with strides of no dense layout: {req}")
+    return layout
 
 
 def _representative(row, arch: str) -> dict:
@@ -550,6 +565,17 @@ _ROW_FIELDS = [
     ("std::string_view", "prepKernel"),
     ("std::string_view", "convertKernel"),
     ("std::string_view", "dqKernel"),
+    # Which family's main kernel this row runs, and the shape a dense one was
+    # compiled for. A general row carries the wildcard (0 / Layout::NONE): its
+    # lengths and head counts are kernargs, so it serves any shape of its
+    # class. The kernel matcher reads these as "this shape only" against
+    # "any shape".
+    ("Family", "family"),
+    ("int64_t", "seqlenQ"),
+    ("int64_t", "seqlenKv"),
+    ("int64_t", "numQueryHeads"),
+    ("int64_t", "numKvHeads"),
+    ("Layout", "layout"),
 ]
 
 
@@ -561,6 +587,9 @@ def _enc(cname: str, field: str, value) -> str:
 
 def _row_init(row) -> str:
     dq = row.dq_spec
+    # The dense split-dQ spec wraps the general dQ spec's tuning values; the
+    # general one carries them itself.
+    dq_tuning = None if dq is None else getattr(dq, "dq", dq)
     vals = [
         _str(row.arch),
         _str(row.pack),
@@ -591,11 +620,17 @@ def _row_init(row) -> str:
         _int(row.dq_block_m),
         _int(row.dq_block_n),
         _int(row.dq_threads),
-        _bool(dq is not None and dq.head_loop == "group"),
+        _bool(dq_tuning is not None and dq_tuning.head_loop == "group"),
         _str(row.kernels["main"]),
         _str(row.kernels["prep"]),
         _str(row.kernels["convert_dk"]),
         _str(row.kernels["dq"] if dq is not None else ""),
+        _enc("Family", "family", row.family),
+        _int(row.shape["seqlen_q"]),
+        _int(row.shape["seqlen_kv"]),
+        _int(row.shape["num_query_heads"]),
+        _int(row.shape["num_kv_heads"]),
+        _enc("Layout", "layout", row.shape["layout"]),
     ]
     if len(vals) != len(_ROW_FIELDS):
         raise AssertionError("row initialiser out of sync with CatalogRow")

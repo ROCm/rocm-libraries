@@ -686,3 +686,68 @@ def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
             catalog.trained_rankers(path)
     else:
         assert bool(catalog.trained_rankers(path)) == ("gfx942" in text)
+
+
+# --------------------------------------------------------------------------- dense rows
+# No tuned dense key is admissible yet, so the shipped catalog has no dense row
+# (test_corpus_kernels_are_catalog_kernels and the shape tests above hold the
+# general rows). These check the generated C++ carries a dense row correctly
+# when one exists, against an injected table.
+
+_DENSE_KEY = (
+    "gfx950",
+    (4096, 4096, 64, 8, 128, "bf16", "bshd", "causal_tl", (-1, 0, False)),
+)
+
+
+@pytest.fixture
+def injected_dense_row(knob_sources, monkeypatch):
+    """One admissible tuned dense entry: the shipped gfx950 causal_tl entry
+    without its `g_split`, so its dK / dV mode and workspace are the engine's
+    own pick's. Yields that arch's catalog rows."""
+    H, C = knob_sources.H, knob_sources.C
+    from dispatch.attention_bwd import gfx950_tuning
+
+    knobs = {
+        k: v
+        for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items()
+        if k != "g_split"
+    }
+    table = {_DENSE_KEY: knobs}
+    for mod in (H, C):
+        monkeypatch.setattr(mod, "engine_dense_table", lambda: table, raising=True)
+    monkeypatch.setattr(
+        H, "_engine_dense_policy", H._engine_dense_policy.__wrapped__
+    )
+    C._catalog.cache_clear()
+    yield C.catalog_rows("gfx950")
+    C._catalog.cache_clear()
+
+
+def test_a_dense_row_generates_its_family_shape_and_layout(
+    knob_sources, injected_dense_row
+):
+    H = knob_sources.H
+    dense = [r for r in injected_dense_row if r.family == H.DENSE_FAMILY]
+    assert len(dense) == 1
+    (row,) = dense
+    init = knob_sources._row_init(row)
+    _arch, key = _DENSE_KEY
+    s_q, s_kv, h_q, h_k, _d, _dt, layout, _mask, _band = key
+    assert "Family::DENSE" in init
+    assert f"{s_q}, {s_kv}, {h_q}, {h_k}, Layout::{layout.upper()}" in init
+    # the dense kernel's own symbol, and the general family's shared aux kernels
+    assert row.kernels["main"].startswith("rocke_attn_dense_bwd_")
+    assert row.kernels["prep"].startswith("rocke_attn_bwd_prep_")
+    assert row.kernels["convert_dk"].startswith("rocke_attn_bwd_convert_")
+
+
+def test_general_rows_generate_the_wildcard_shape(knob_sources, injected_dense_row):
+    """A general kernel serves any shape of its class, so it states no shape."""
+    H = knob_sources.H
+    general = [r for r in injected_dense_row if r.family == H.GENERAL_FAMILY]
+    assert general
+    for row in general:
+        init = knob_sources._row_init(row)
+        assert "Family::GENERAL" in init
+        assert "0, 0, 0, 0, Layout::NONE" in init
