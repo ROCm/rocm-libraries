@@ -1597,6 +1597,24 @@ class TestGfx125V128Codegen(unittest.TestCase):
             self.assertEqual(len(registered), 1, kernel.filename)
             self.assertFalse(registered[0].sink_alias, kernel.filename)
 
+    def test_alias_slot_keeps_the_plain_nsink_check(self):
+        # The slot of a sink twin without an nsink blob is textually develop's t.has_sink == false.
+        flt = "*d32_fp16_batch_b64x*_qr_tdm_vr_npad_*_nmask_*"
+        pool, kernels = get_fwd_blobs(["gfx1250"], flt, 0, [32], "simplified")
+        self.assertTrue(
+            any(
+                t.sink_alias
+                for by_dtype in pool.pool.values()
+                for by_hdim in by_dtype.values()
+                for ts in by_hdim.values()
+                for t in ts
+            )
+        )
+        api = pool.render("test")
+        self.assertIn("t.has_sink == false", api)
+        self.assertNotIn("sink_size", api)
+        self.assertNotIn("a.sink_ptr == nullptr", api)
+
     def test_fp16_bf16_d128_sched_emission(self):
         for dtype in ("fp16", "bf16"):
             for receipt, count in ((0, 8), (100, 4), (200, 4), (600, 8)):

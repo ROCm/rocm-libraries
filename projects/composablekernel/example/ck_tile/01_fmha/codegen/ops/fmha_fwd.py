@@ -384,7 +384,8 @@ class FmhaFwdApiTrait:
     occupancy: int = -1
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
-    # An nsink slot whose instance is the sink twin (see SINK_ALIAS_CHECK).
+    # An nsink slot whose instance is the sink twin: it keeps its own `t.has_sink == false` check. The twin
+    # handles a null and a finite virtual sink, and a mask-free kernel never reads sink_size.
     sink_alias: bool = False
 
     @property
@@ -675,11 +676,7 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_qscale_check=QSCALE_CHECK_MAP[trait.qscale],
         F_qscale=QSCALE_MAP[trait.qscale],
         F_sink=BOOL_MAP["t" if trait.sink_alias else trait.sink],
-        F_sink_check=(
-            SINK_ALIAS_CHECK
-            if trait.sink_alias
-            else f"t.has_sink == {BOOL_MAP[trait.sink]}"
-        ),
+        F_sink_check=f"t.has_sink == {BOOL_MAP[trait.sink]}",
         F_scheck=trait.scheck,
         F_seqtune=trait.seqtune(max_bm0),
         F_skcheck=trait.skcheck,
@@ -703,9 +700,6 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
     )
 
 
-# gfx125 fp16/bf16 dense qr_tdm: the nsink slot runs the sink twin. It does not test a.sink_ptr: the twin
-# handles a null and a finite virtual sink.
-SINK_ALIAS_CHECK = "!t.has_sink && a.sink_size == 0"
 SINK_ALIAS_DTYPES = ("fp16", "bf16")
 SINK_ALIAS_MASKS = ("no", "s_no")
 
