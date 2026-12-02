@@ -983,8 +983,7 @@ class GlobalWriteBatchWriter:
       targetModule.add(SWaitCnt(dscnt=0, comment="Wait for LDS write"))
       barrier = SBarrier(comment="LDS write barrier")
       if self.kernel.get("_SeparateEpilogueLds", False):
-        recorderOf(self.parentWriter).barrier(
-          barrier, [self.parentWriter.states.memTokenEpilogue], EPILOGUE_LDS)
+        recorderOf(self.parentWriter).barrier(barrier, storage=EPILOGUE_LDS)
       targetModule.add(barrier)
       self.isLocalBarrierInit = True
 

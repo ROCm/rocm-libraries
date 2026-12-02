@@ -388,7 +388,7 @@ def _cLoadNoopAtomic(gwb, saveExec) -> Module:
   base = gwb.tdmStoreLdsBase
   noop = ldsNoopAtomic(base, base, saveExec, gwb.kernel["WavefrontSize"], 0, "no-op atomic before the TDM load of C",
                        stinkyTofuSchedules(gwb.kernel))
-  return recorderOf(gwb.parentWriter).ldsAccess(noop, STAGED_TILE_LDS, WRITE, [_stagedTileToken(gwb)])
+  return recorderOf(gwb.parentWriter).ldsAccess(noop, STAGED_TILE_LDS, WRITE)
 
 
 def emitTDMStoreSetup(gwb) -> Module:
@@ -504,13 +504,6 @@ def _hybridStaticArmOnly(kernel):
   return kernel.get("WorkAssignment") == "Hybrid" and not kernel.get("DebugPersistentKernelLoopForever", False)
 
 
-def _stagedTileToken(gwb):
-  """The memory token of the staged tile's LDS accesses: that of the main-loop buffer the tile lies over.
-  tdmStoreRejectReason rejects PrefetchAcrossPersistent, whose next tile's loads would write those buffers during
-  the epilogue."""
-  return gwb.parentWriter.states.memTokenLdsBuffer0
-
-
 def emitTDMStoreLoadCElement(gwb, addrCalc, data, vc0) -> Module:
   """Read this element's C vector from the staged tile, where its D is staged later.
 
@@ -528,21 +521,20 @@ def emitTDMStoreLoadCElement(gwb, addrCalc, data, vc0) -> Module:
   addr, offset, _ = _tdmStoreLdsAddress(gwb, module, addrCalc.coordOffset0, addrCalc.coordOffset1,
                                         span=max(0, bpl - min(bpl, 16)))
   comment = "load C element (%u, %u)" % (addrCalc.coordOffset0, addrCalc.coordOffset1)
-  tokens = [_stagedTileToken(gwb)]
   recorder = recorderOf(kw)
   if bpl == 2 and gwb.kernel["ProblemType"]["DestDataType"].isHalf() and vc0 % 2:
     inst = DSLoadD16HIU16(dst=vgpr(data), src=vgpr(addr), ds=DSModifiers(offset=offset), comment=comment)
-    module.add(recorder.ldsAccess(inst, STAGED_TILE_LDS, READ, tokens))
+    module.add(recorder.ldsAccess(inst, STAGED_TILE_LDS, READ))
   elif bpl == 1:
     inst = DSLoadU8(dst=vgpr(data), src=vgpr(addr), ds=DSModifiers(offset=offset), comment=comment)
-    module.add(recorder.ldsAccess(inst, STAGED_TILE_LDS, READ, tokens))
+    module.add(recorder.ldsAccess(inst, STAGED_TILE_LDS, READ))
   else:
     width = min(bpl, 16)
     for piece in range(bpl // width):
       module.add(recorder.ldsAccess(
         dsLoad(width, dst=vgpr(data + piece * width // kw.states.bpr, max(1, width // kw.states.bpr)),
                src=vgpr(addr), ds=DSModifiers(offset=offset + piece * width), comment=comment),
-        STAGED_TILE_LDS, READ, tokens))
+        STAGED_TILE_LDS, READ))
   if addr == gwb.tmpVgpr:
     _foldReadDone(gwb, module, "C read done with tmpVgpr before other code writes it")
   return module
@@ -576,7 +568,7 @@ def emitTDMStoreStaging(gwb, stagedElements) -> Module:
       module.add(recorderOf(kw).ldsAccess(
         dsStore(width, dstAddr=vgpr(addr), src=src, ds=DSModifiers(offset=offset + piece * width),
                 comment="stage D element (%u, %u)" % (coordOffset0, coordOffset1)),
-        STAGED_TILE_LDS, WRITE, [_stagedTileToken(gwb)]))
+        STAGED_TILE_LDS, WRITE))
   if foldRead:
     _foldReadDone(gwb, module, "staging done with tmpVgpr before other code writes it")
   return module
@@ -679,7 +671,7 @@ def emitTDMStoreLoadC(gwb) -> Module:
   kw = gwb.parentWriter
   sizeJ = kw.sizeRef(gwb.kernel["ProblemType"]["Index1"])
   skipLoad = Label(kw.labels.getNameInc("TDMStoreLoadCSkip"), "no column of this wave is inside C")
-  tdm = recorderOf(kw).tdmStore(TensorDataMoverStore(), [_stagedTileToken(gwb)])
+  tdm = recorderOf(kw).tdmStore(TensorDataMoverStore())
   with kw.allocTmpSgpr(8, alignment=4, tag="TDMStoreInst load-C descriptor group1") as group1, \
       kw.allocTmpSgpr(4, alignment=4, tag="TDMStoreInst load-C descriptor group0") as group0:
     with kw.allocTmpSgpr(2, tag="TDMStoreInst load-C temporaries") as tmp:
@@ -709,7 +701,7 @@ def _storeNoopAtomic(gwb, saveExec) -> Module:
   staging store."""
   noop = ldsNoopAtomic(gwb.tmpVgpr, gwb.tmpVgpr, saveExec, gwb.kernel["WavefrontSize"], 0,
                        "no-op atomic before the TDM store", stinkyTofuSchedules(gwb.kernel))
-  return recorderOf(gwb.parentWriter).ldsAccess(noop, STAGED_TILE_LDS, WRITE, [_stagedTileToken(gwb)])
+  return recorderOf(gwb.parentWriter).ldsAccess(noop, STAGED_TILE_LDS, WRITE)
 
 
 def emitTDMStoreFlush(gwb) -> Module:
@@ -730,7 +722,7 @@ def emitTDMStoreFlush(gwb) -> Module:
   kw = gwb.parentWriter
   sizeJ = kw.sizeRef(gwb.kernel["ProblemType"]["Index1"])
   skipStore = Label(kw.labels.getNameInc("TDMStoreSkip"), "no column of this wave is inside D")
-  tdm = recorderOf(kw).tdmStore(TensorDataMoverStore(), [_stagedTileToken(gwb)])
+  tdm = recorderOf(kw).tdmStore(TensorDataMoverStore())
   with kw.allocTmpSgpr(8, alignment=4, tag="TDMStoreInst store descriptor group1") as group1, \
       kw.allocTmpSgpr(4, alignment=4, tag="TDMStoreInst store descriptor group0") as group0:
     with kw.allocTmpSgpr(2, tag="TDMStoreInst store temporaries") as tmp:

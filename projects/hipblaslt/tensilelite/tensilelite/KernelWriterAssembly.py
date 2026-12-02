@@ -17465,12 +17465,7 @@ class KernelWriterAssembly(KernelWriter):
                 printExit("Unsupported combination DataType%s (%s) -> DataType (%s)"%(tc, kernel["ProblemType"]["DataType%s"%tc].toChar(), kernel["ProblemType"]["MacDataType%s"%tc].toChar()))
 
             LocalWriteX = tP["localWriteInstruction"].getInst(isHigh16Bits)
-            localWriteMemToken = [self.states.ldsWriteTokenIdx]
-            if len(localWriteMemToken) == 1:
-              memTokenComment = "sync LDS%u"%(localWriteMemToken[0])
-            else:
-              memTokenComment = "sync LDS %s"%(localWriteMemToken)
-            commentWithMemToken = "%s %s"%(comment, memTokenComment)
+            commentWithMemToken = "%s sync LDS%u"%(comment, self.states.ldsWriteTokenIdx)
             if numBlocks == 1:
               addrIdx = paramList[1] // 65536
               olwa = "LocalWriteAddr%s+%u"%(tc, addrIdx)
@@ -17482,7 +17477,7 @@ class KernelWriterAssembly(KernelWriter):
               writeInst = LocalWriteX(dstAddr=vgpr(lwa), src0=paramList[0], src1=paramList[1], ds=ds, comment=commentWithMemToken)
             # Attach LDS memory token to local write instructions so downstream
             # StinkyTofu passes can track local write dependencies.
-            recorderOf(self).ldsAccess(writeInst, operand(tc), WRITE, localWriteMemToken)
+            recorderOf(self).ldsAccess(writeInst, operand(tc), WRITE)
             if self.do["LocalWriteCVT"]:
               localWriteCode.add(localWriteCVTCode)
             if self.do["LocalWrite%s"%tc]:
@@ -19940,7 +19935,7 @@ class KernelWriterAssembly(KernelWriter):
     # on a BB that mixes tokened and un-tokened LDS ops when SRVW != 0.
     module.add(recorderOf(self).ldsAccess(
       dsStore(bps, dstAddr=addr0, src=vgpr(srcVgpr, numRegs), ds=ds, comment="storeRemap lw"),
-      STORE_REMAP_LDS, WRITE, [self.states.memTokenLdsBuffer0]))
+      STORE_REMAP_LDS, WRITE))
 
     return module
 
@@ -19979,7 +19974,7 @@ class KernelWriterAssembly(KernelWriter):
       # for the rocisa MemTokenConsistencyCheck pass (avoids abort when SRVW != 0).
       module.add(recorderOf(self).ldsAccess(
         dsLoad(bps, dst=dst, src=src, ds=ds, comment="storeRemap lr"),
-        STORE_REMAP_LDS, READ, [self.states.memTokenLdsBuffer0]))
+        STORE_REMAP_LDS, READ))
 
     module.addSpaceLine()
 
@@ -23721,24 +23716,23 @@ class KernelWriterAssembly(KernelWriter):
       src = vgpr(srcAddrVgpr)
       ds = DSModifiers(offset=dsOffset)
       bpl = dataType.numBytes() * gwvw
-      tokens = [self.states.memTokenEpilogue]
       recorder = recorderOf(self)
       if bpl <= 16:
         numRegs = max(1, bpl // 4)
         dst = vgpr(dstVgpr, numRegs) if numRegs > 1 else vgpr(dstVgpr)
         module.add(recorder.ldsAccess(dsLoad(bpl, dst=dst, src=src, ds=ds, comment=comment),
-                                      EPILOGUE_LDS, READ, tokens))
+                                      EPILOGUE_LDS, READ))
       elif bpl==32:
         inst = DSLoadB128(dst=vgpr(dstVgpr, 4), src=src, ds=ds, comment=comment)
-        module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ, tokens))
+        module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ))
         ds = DSModifiers(offset=int(dsOffset+bpl/2))
         inst = DSLoadB128(dst=vgpr(dstVgpr+4, 4), src=src, ds=ds, comment=comment)
-        module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ, tokens))
+        module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ))
       elif bpl==64:
         for chunk in range(4):
           inst = DSLoadB128(dst=vgpr(dstVgpr + chunk*4, 4), src=src,
                      ds=DSModifiers(offset=int(dsOffset + chunk*16)), comment=comment)
-          module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ, tokens))
+          module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ))
       else:
         assert 0, "bad bpl"
       return module
@@ -24402,7 +24396,7 @@ class KernelWriterAssembly(KernelWriter):
       # before overwriting it; do not wait for tensor loads issued by PAP.
       module.add(SWaitCnt(dscnt=0, comment="finish previous vector epilogue LDS reads"))
       barrier = SBarrier(comment="reuse vector epilogue LDS scratch")
-      recorderOf(self).barrier(barrier, [self.states.memTokenEpilogue], EPILOGUE_LDS)
+      recorderOf(self).barrier(barrier, storage=EPILOGUE_LDS)
       module.add(barrier)
     elif kernel["LdsOffsetBias"] == 0 or (kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] \
          and kernel["ProblemType"]["BiasSrc"] in ("A", "B")):
@@ -24416,7 +24410,7 @@ class KernelWriterAssembly(KernelWriter):
       if isinstance(storeModule, Module):
         for item in storeModule.items():
           if isinstance(item, DSStoreInstruction):
-            recorderOf(self).ldsAccess(item, EPILOGUE_LDS, WRITE, [self.states.memTokenEpilogue])
+            recorderOf(self).ldsAccess(item, EPILOGUE_LDS, WRITE)
           if (not isAdded) and isinstance(item, (VCvtInstruction, DSStoreInstruction, VCndMaskB32, VLShiftLeftB32, VAndB32)):
             if not (scaleAlphaDataType and supportDeviceScalarAlpha and not kernel["BufferLoad"]):
               vlcnt = vlcnt - 1
@@ -24430,7 +24424,7 @@ class KernelWriterAssembly(KernelWriter):
             isAdded = False
       else:
         if isinstance(storeModule, DSStoreInstruction):
-          recorderOf(self).ldsAccess(storeModule, EPILOGUE_LDS, WRITE, [self.states.memTokenEpilogue])
+          recorderOf(self).ldsAccess(storeModule, EPILOGUE_LDS, WRITE)
         module.add(storeModule)
 
     # Emit the epilogue vector-LDS drain barrier for multi-DU kernels only

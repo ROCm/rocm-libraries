@@ -16,7 +16,9 @@ The recorder is a view over those fields with no state of its own, so `recorderO
 one whenever it is needed, for a unit test's stub writer as for the real one.
 
 Each entry point names the storage the access touches and its role, and attaches the token the
-legacy code computed for it, so the token stream does not change. With the storage check on
+legacy code computed for it, so the token stream does not change. A storage whose cursors leave no
+choice (a local write; the epilogue, mailbox, staged-tile and store-remap storages) needs no token
+from its call site: the entry point takes the one it can carry. With the storage check on
 (`StinkyTofuGirFrameCheck`, or `TENSILELITE_GIR_FRAME_CHECK=1` in the environment), it also asks
 `LdsStorageMap.candidates` which token lists that storage can carry in that role at the current
 cursors, and raises `GirFrameCheckError` for any other. The storages and roles named here are what
@@ -183,6 +185,8 @@ class LdsStorageMap:
         s = self.states
         if storage.kind == EPILOGUE:
             return [[s.memTokenEpilogue]]
+        # These lie over main-loop buffer 0. TDMStoreInst rejects PrefetchAcrossPersistent, whose
+        # next tile's loads would write that buffer under the staged tile (tdmStoreRejectReason).
         if storage.kind in (MAILBOX, STAGED_TILE, STORE_REMAP):
             return [[s.memTokenLdsBuffer0]]
         if role == WRITE:
@@ -200,6 +204,15 @@ class LdsStorageMap:
             else:
                 out += [[sides["A"]], [sides["B"]], sorted(set(sides.values()))]
         return out
+
+    def only(self, storage, role):
+        """The token list `storage` carries in `role` when its cursors leave no choice: a local
+        write, and the epilogue, mailbox, staged-tile and store-remap storages."""
+        candidates = self.candidates(storage, role)
+        if len({tuple(tokens) for tokens in candidates}) != 1:
+            raise GirFrameCheckError("a %s of %s can carry any of %s; the call site names its tokens"
+                                     % (role, storage, candidates))
+        return list(candidates[0])
 
 
 class LdsCursor:
@@ -340,12 +353,15 @@ class GirFrameRecorder:
                                      % (getattr(self.states, "kernelName", "") or "kernel", role,
                                         storage, tokens, candidates))
 
-    def ldsAccess(self, item, storage, role, tokens, gir=False):
+    def ldsAccess(self, item, storage, role, tokens=None, gir=False):
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
-        a `role` access of `storage`. `gir` says GIR chose the tokens, in its own numbering, so
-        the storage check does not apply. Returns `item`."""
+        a `role` access of `storage`. Without `tokens`, the one list the storage can carry
+        (`LdsStorageMap.only`). `gir` says GIR chose the tokens, in its own numbering, so the
+        storage check does not apply. Returns `item`."""
         from rocisa.instruction import DSLoadInstruction, DSStoreInstruction
-        if not gir:
+        if tokens is None:
+            tokens = self.storages.only(storage, role)
+        elif not gir:
             self._check(storage, role, tokens)
         for inst in _instructions(item, (DSLoadInstruction, DSStoreInstruction)):
             attachTokens(inst, tokens)
@@ -361,17 +377,27 @@ class GirFrameRecorder:
             comp.mem_token = list(tokens)
         return comp.mem_token
 
-    def tdmStore(self, store, tokens):
-        """Name the tokens the staged-tile transfers of `store` carry."""
-        self._check(STAGED_TILE_LDS, DRAIN, tokens)
+    def tdmStore(self, store, tokens=None):
+        """Name the tokens the staged-tile transfers of `store` carry: by default the one list the
+        staged tile can carry."""
+        if tokens is None:
+            tokens = self.storages.only(STAGED_TILE_LDS, DRAIN)
+        else:
+            self._check(STAGED_TILE_LDS, DRAIN, tokens)
         store.mem_token = list(tokens)
         return store
 
-    def barrier(self, item, tokens, storage=None):
+    def barrier(self, item, tokens=None, storage=None):
         """Put `tokens` on the barrier `item`, or on every barrier in it, which orders `storage`'s
-        accesses, or for no storage in particular any the tables name. Returns `item`."""
+        accesses, or for no storage in particular any the tables name. Without `tokens`, the one
+        list `storage`'s writes carry. Returns `item`."""
         from rocisa.instruction import SBarrier
-        self._check(storage, WRITE, tokens)
+        if tokens is None:
+            if storage is None:
+                raise GirFrameCheckError("a barrier that names no storage must name its tokens")
+            tokens = self.storages.only(storage, WRITE)
+        else:
+            self._check(storage, WRITE, tokens)
         for inst in _instructions(item, (SBarrier,)):
             attachTokens(inst, tokens)
         return item

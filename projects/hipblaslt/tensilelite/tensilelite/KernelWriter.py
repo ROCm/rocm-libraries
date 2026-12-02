@@ -4691,12 +4691,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.codes.perIterLocalWrite = deepcopy(self.codes.perIterLocalWriteCodeNGLL)
       # perIterLocalWriteCodeNGLL may be generated before ldsWriteTokenIdx flips to
       # the current LDS buffer, so refresh each local-write instruction token here.
-      localWriteTokens = [self.states.ldsWriteTokenIdx]
       recorder = recorderOf(self)
       for _, localWriteCode in self.codes.perIterLocalWrite:
         for item in localWriteCode.flatitems():
           if isinstance(item, DSStoreInstruction):
-            recorder.ldsAccess(item, LOCAL_WRITES, WRITE, localWriteTokens)
+            recorder.ldsAccess(item, LOCAL_WRITES, WRITE)
             # Keep debug/comment text aligned with the actual updated memory token.
             if isinstance(item.comment, str):
               syncComment = "sync LDS%u"%(self.states.ldsWriteTokenIdx)
@@ -5449,7 +5448,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               self._syncThreads(
                 kernel,
                 "Waiting current LR finish for next GR(TDM), sync LDS%d"%self.states.ldsWriteTokenIdx),
-              [self.states.ldsWriteTokenIdx], LOCAL_WRITES))
+              storage=LOCAL_WRITES))
           # local write for next iter, used to have local writes here
           # Swap offsets A(MXSA)
           if kernel["enableTDMA"]:

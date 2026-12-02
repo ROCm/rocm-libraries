@@ -148,6 +148,31 @@ def test_entry_points_tag_the_lds_instructions_and_barriers_they_are_given():
     assert recorder.tdmIssue(comp, Recorder.operand("A"), [0], girTokens=(5,)) == [5]
 
 
+def test_a_storage_whose_cursors_leave_no_choice_takes_its_one_token():
+    states = installed(_SeparateEpilogueLds=True)
+    recorder = Recorder.GirFrameRecorder(states)
+    Recorder.LdsCursor(states).swap("write")
+    assert recorder.storages.only(Recorder.LOCAL_WRITES, Recorder.WRITE) == [1]
+    assert [recorder.storages.only(storage, Recorder.READ)
+            for storage in (Recorder.EPILOGUE_LDS, Recorder.MAILBOX_LDS, Recorder.STAGED_TILE_LDS,
+                            Recorder.STORE_REMAP_LDS)] == [[7], [0], [0], [0]]
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(store, Recorder.operand("A"), Recorder.WRITE)
+    assert list(store.getMemToken().tokens) == [1]
+    barrier = SBarrier(comment="")
+    recorder.barrier(barrier, storage=Recorder.EPILOGUE_LDS)
+    assert list(barrier.getMemToken().tokens) == [7]
+    assert recorder.tdmStore(types.SimpleNamespace(mem_token=None)).mem_token == [0]
+
+
+def test_a_read_of_an_operand_or_a_barrier_of_no_storage_names_its_tokens():
+    recorder = Recorder.GirFrameRecorder(installed())
+    with pytest.raises(Recorder.GirFrameCheckError, match="names its tokens"):
+        recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ)
+    with pytest.raises(Recorder.GirFrameCheckError, match="must name its tokens"):
+        recorder.barrier(SBarrier(comment=""))
+
+
 def test_the_storage_check_refuses_a_token_its_storage_cannot_carry(check):
     states = installed(_SeparateEpilogueLds=True)
     recorder = Recorder.GirFrameRecorder(states)

@@ -35,7 +35,7 @@ from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
 from .WorkAssignment import QueuePartition, StaticPartition, \
-    _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox, _mailboxLds0Token
+    _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox
 from .GirFrame.Recorder import MAILBOX_LDS, READ, WRITE, recorderOf
 from .ClusterTileMapping import ClusterTileMapping
 from ..AsmStoreState import StoreState, VectorDataTypes
@@ -2746,8 +2746,7 @@ class StreamK(TileProcessingStrategy):
         if saveLds:
             saveInst = DSLoadB32(dst=vgpr(vSave), src=vgpr(vAddr), ds=DSModifiers(offset=0),
                                  comment="save the epilogue LDS under the mailbox")
-            module.add(recorderOf(writer).ldsAccess(saveInst, MAILBOX_LDS, READ,
-                                                    _mailboxLds0Token(writer)))
+            module.add(recorderOf(writer).ldsAccess(saveInst, MAILBOX_LDS, READ))
         module.add(SWaitCnt(kmcnt=0, comment="wait for arrival ticket"))
         module.add(VMovB32(dst=vgpr(vVal), src=sgpr(sTicket), comment="ticket"))
         # Publish, barrier, every wave reads, barrier: the slot is free after.
@@ -2764,8 +2763,7 @@ class StreamK(TileProcessingStrategy):
             module.add(SCBranchSCC0(labelName=skipRestore.getLabelName(), comment="Skip restore"))
             restoreInst = DSStoreB32(dstAddr=vgpr(vAddr), src=vgpr(vSave), ds=DSModifiers(offset=0),
                                      comment="restore the epilogue LDS under the mailbox")
-            module.add(recorderOf(writer).ldsAccess(restoreInst, MAILBOX_LDS, WRITE,
-                                                    _mailboxLds0Token(writer)))
+            module.add(recorderOf(writer).ldsAccess(restoreInst, MAILBOX_LDS, WRITE))
             module.add(SWaitCnt(dscnt=0))
             module.add(skipRestore)
             module.add(SBarrier(comment="mailbox restored before the store reads LDS"))
