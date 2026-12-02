@@ -265,7 +265,7 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     V last_buf = DENSE_OP(
         mod, DENSE_OP(add, last_end, DENSE_OP(const_i32, NBUF - 1)), DENSE_OP(const_i32, NBUF));
     do_pv(o_acc, p_prev, last_buf);
-    std::span<V const> output(o_acc.data(), D_TILES);
+    std::span<const V> output(o_acc.data(), D_TILES);
     if(KVS > 1)
     {
         V qtok = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
