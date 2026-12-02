@@ -264,6 +264,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TEST_RELPATHS
     "tests/library/tests/test_gfx1151_fmha_operand_roles.py"
     "tests/library/tests/test_attention_dense_bias_gfx942.py"
     "tests/library/tests/test_attention_dense_bias_gfx950.py"
+    "tests/library/tests/test_attention_dense_bias_gfx950_load_grouping.py"
     "tests/library/tests/test_attention_dense_decode.py"
     "tests/library/tests/test_attention_dense_gfx942_golden.py"
     "tests/library/tests/test_attention_dense_gfx950_lds.py"
@@ -334,9 +335,12 @@ endif()
 # reads its LDS size with llvm-objdump, so the entry takes the compiler tool
 # discovery list; it also reads the requirement list (TESTING.md §5.1.4), so a
 # missing llvm-objdump fails the entry instead of silently skipping those cases.
+# test_attention_dense_bias_gfx950_load_grouping.py reads the steady loop's ISA through
+# the staged probe_isa_inspect.py module (the counted gate's ROCKE_ISA_INSPECT_PROBE).
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "set(_rocke_library_attention_cpu_pytest_environment \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\")\n"
        "list(APPEND _rocke_library_attention_cpu_pytest_environment\n"
+       "     \"ROCKE_ISA_INSPECT_PROBE=${ROCKE_TEST_CTEST_REL}tests/support/probe_isa_inspect.py\"\n"
        "     \${_rocke_compiler_tool_environment}\n"
        "     \${_rocke_compiler_requirement_environment})\n"
        "add_test(rocke_library_attention_cpu_pytest ${_ROCKE_INSTALLED_PYTEST}${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS} -v -rs --timeout=30)\n")
@@ -654,8 +658,9 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # kernel). Its own entry (selected by name, like the one above) so its runtime does
 # not eat into that entry's timeout. The torch files skip without torch, each also
 # off its own arch; the device_numeric file runs one unified case per path without
-# torch. The dense kernels' torch-free subsets (test_attention_dense_bias_gfx950_gpu.py
-# and test_attention_dense_bias_gfx942_gpu.py) run in rocke_library_gpu_pytest below.
+# torch. The dense kernels' torch-free subsets (test_attention_dense_bias_gfx950_gpu.py,
+# test_attention_dense_bias_gfx950_last_tile_gpu.py and
+# test_attention_dense_bias_gfx942_gpu.py) run in rocke_library_gpu_pytest below.
 # Without a GPU of the files' archs every gpu-marked case skips; report the entry as
 # skipped (77, below) rather than Passed on the host-only checks alone.
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
@@ -682,9 +687,10 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # Library GPU numeric suites: convolution, attention, KDA, and GDN. The gfx950
 # dense numeric and extended-parity attention tests run only in
 # rocke_library_attention_gpu_pytest above, not again here; the exception is
-# the dense additive-bias torch-free subsets (test_attention_dense_bias_gfx950_gpu.py
-# and test_attention_dense_bias_gfx942_gpu.py), which run here because this lane
-# has no torch.
+# the dense additive-bias torch-free subsets (test_attention_dense_bias_gfx950_gpu.py,
+# test_attention_dense_bias_gfx950_last_tile_gpu.py and
+# test_attention_dense_bias_gfx942_gpu.py), which run here because this lane has no
+# torch.
 # Select files rather than the "gpu" pytest marker because several runtime
 # tests lack that marker. Their dependency and architecture checks report
 # skips when the required torch installation or GPU is unavailable; the
@@ -720,6 +726,7 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_attention_scalar_block_table_numeric.py"
     "tests/library/tests/test_attention_dense_bias_gfx942_gpu.py"
     "tests/library/tests/test_attention_dense_bias_gfx950_gpu.py"
+    "tests/library/tests/test_attention_dense_bias_gfx950_last_tile_gpu.py"
     "tests/library/tests/test_attention_unified_lse_numeric.py"
     "tests/library/tests/test_fmha_mfma_free_stride_numeric.py"
     "tests/library/tests/sdpa/test_unified_sdpa_numeric.py"

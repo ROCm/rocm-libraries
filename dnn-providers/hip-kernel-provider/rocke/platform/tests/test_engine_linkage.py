@@ -432,7 +432,10 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
         }
         expected_mla_environment = {"PYTHONPATH": f"{test_ctest_rel}tests/library"}
         expected_attention_cpu_environment = {
-            "PYTHONPATH": f"{test_ctest_rel}tests/library"
+            "PYTHONPATH": f"{test_ctest_rel}tests/library",
+            "ROCKE_ISA_INSPECT_PROBE": (
+                f"{test_ctest_rel}tests/support/probe_isa_inspect.py"
+            ),
         }
         # The tiling tests run from the installed package, under the installed
         # tests/pytest.ini, with the package root on PYTHONPATH, as three
