@@ -24,17 +24,19 @@
 #   rocke_library_pytest_entry(<name>
 #       TESTS <path>... [IGNORE <path>...] [ARGUMENTS <argument>...]
 #       LABELS <label>... TIMEOUT <seconds> [PYTHONPATH <value>]
+#       [ENVIRONMENT <name=value>...]
 #       [WORKERS] [GPU] [COMPILER_TOOLS] [COMPILER_REQUIREMENT])
 #
 # TESTS (paths or node ids) and IGNORE (each an --ignore, after the tests) are
 # relative to the staged library tests directory, tests/library/tests of the
-# install. PYTHONPATH defaults to the staged library tree. The rest is
+# install. PYTHONPATH defaults to the staged library tree; ENVIRONMENT adds
+# other variables to the test environment. The rest is
 # rocke_installed_pytest_entry's (platform/tests/cmake/InstalledPytestEntry.cmake).
 function(rocke_library_pytest_entry name)
   cmake_parse_arguments(PARSE_ARGV 1 _library
                         "WORKERS;GPU;COMPILER_TOOLS;COMPILER_REQUIREMENT"
                         "PYTHONPATH;TIMEOUT"
-                        "TESTS;IGNORE;ARGUMENTS;LABELS")
+                        "TESTS;IGNORE;ARGUMENTS;LABELS;ENVIRONMENT")
   if(_library_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
             "rocke_library_pytest_entry(${name}): unknown arguments "
@@ -50,6 +52,7 @@ function(rocke_library_pytest_entry name)
   if(NOT DEFINED _library_PYTHONPATH)
     set(_library_PYTHONPATH "${ROCKE_TEST_CTEST_REL}tests/library")
   endif()
+  list(PREPEND _library_ENVIRONMENT "PYTHONPATH=${_library_PYTHONPATH}")
   set(_flags "")
   foreach(_flag IN ITEMS WORKERS GPU COMPILER_TOOLS COMPILER_REQUIREMENT)
     if(_library_${_flag})
@@ -60,7 +63,7 @@ function(rocke_library_pytest_entry name)
     TESTS ${_library_TESTS}
     ARGUMENTS ${_arguments}
     LABELS ${_library_LABELS}
-    ENVIRONMENT "PYTHONPATH=${_library_PYTHONPATH}"
+    ENVIRONMENT "${_library_ENVIRONMENT}"
     TIMEOUT ${_library_TIMEOUT})
   set(_ROCKE_INSTALLED_CTEST_ENTRIES "${_ROCKE_INSTALLED_CTEST_ENTRIES}${_entry}"
       PARENT_SCOPE)
@@ -453,6 +456,20 @@ else()
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
+# The native builder matrix launches its own emitter. Run it in a separate
+# sharded entry so its CPU load cannot time out the attention suite's long
+# golden items. No pybind/GPU needed; a missing staged emitter is an error.
+if(TARGET rocke_gfx950_dense_parity_emit)
+  rocke_cxx_test_installed_name(_dense_emit_name rocke_gfx950_dense_parity_emit)
+  set(_dense_emit_path "${ROCKE_CXX_TEST_CTEST_REL}${_dense_emit_name}${CMAKE_EXECUTABLE_SUFFIX}")
+  rocke_library_pytest_entry(rocke_library_gfx950_dense_builder_pytest WORKERS
+    TESTS test_attention_dense_gfx950_builder.py
+    ARGUMENTS -v -rs --timeout=30
+    LABELS ckc python attention host standard
+    ENVIRONMENT "ROCKE_GFX950_DENSE_EMITTER=${_dense_emit_path}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+endif()
+
 # The rest of test_attention_builds.py (no GPU): the attention builders' compile
 # smoke tests and the HSACO resource budgets of the built kernels (scratch,
 # LDS, waves per SIMD), read with llvm-readelf / llvm-objdump. The entry takes
@@ -716,10 +733,10 @@ endif()
 #   the shared engine (librocke, through rocke.core.native_engine), which a
 #   Linux provider build installs beside the rocke package, so they run in CI.
 #
-#   test_selector_cpp_parity.py compares the gfx950 tiled-2D selector with its
-#   C++ twin through the engine's Python module (rocke_engine), which only a
-#   configure with ROCKE_BUILD_PYBIND=ON builds; a provider build does not, so
-#   there its cases skip.
+#   test_selector_cpp_parity.py checks the gfx950 tiled-2D selector through
+#   rocke_engine. test_attention_dense_gfx950_binding.py checks the dense
+#   builder and its input refusals through rocke_library_engine. Only a build
+#   with ROCKE_BUILD_PYBIND=ON provides these modules; otherwise the cases skip.
 #
 # Without its C++ engine a file's cases skip, and rocke_engine_modules_check
 # says why. The GDN/KDA decode case is slow on one host core (it lowers 341
@@ -732,6 +749,7 @@ endif()
 # engine nor the engine modules, so every case would skip.
 set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
     "test_selector_cpp_parity.py"
+    "test_attention_dense_gfx950_binding.py"
     "test_attention_ir_cpp_parity.py"
     "test_gdn_decode_ir_cpp_parity.py")
 if(WIN32)
