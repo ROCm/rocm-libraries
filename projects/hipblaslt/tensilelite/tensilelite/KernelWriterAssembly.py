@@ -100,7 +100,8 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartne
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
-from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
+from .Components.TDMStoreInst import storeRemapVectorWidth, storesWorkspace, tdmStoreBlocks, tdmStoreDescriptorFits, \
+  tdmStorePersistentFlush, tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
@@ -19947,7 +19948,7 @@ class KernelWriterAssembly(KernelWriter):
                           activationSetPCStruct, activationEnumStrList, actPCMaxTempSgpr,
                           isInsertActFunctionCallAddrCalc, toActModuleList, writeLabels, endLabel,
                           vectorDataTypes, factorDims, globalWriteMode, hasMultipleGlobalWriteModes,
-                          emitGateResidual):
+                          emitGateResidual, tdmWorkspace=False):
     betaModules = Module("Betas")
     # Base deferral condition — per-factorDim bias check is applied below.
     # ScaleAlphaVec has similar LDS barriers that block deferral unconditionally.
@@ -19965,8 +19966,8 @@ class KernelWriterAssembly(KernelWriter):
          and (kernel["GlobalSplitU"] > 1 or kernel["GlobalSplitU"] == -1):
         continue
       betaModule = Module("Beta_%u"%betaIdx)
-      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths)
-      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths))
+      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths, tdmWorkspace)
+      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths, tdmWorkspace))
       if globalWriteMode == "MBSKBuffer":
         # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
         tdmVectorWidths, tdmNonEdge = [], False
@@ -21197,6 +21198,7 @@ class KernelWriterAssembly(KernelWriter):
     gsuPasses = [(idx, False) for idx in range(gsuLimit)] # generate GSU1 and GSUM label
     if pureTerms:
       gsuPasses.append((gsuLimit - 1, True))
+    self.states.tdmStoreCopyFlush = None
     for gsuLimitIdx, isPurePass in gsuPasses:
       # Redirect GSU0 output to deferred module, keeping original label as stub
       if deferGSU0 and gsuLimitIdx == 0:
@@ -21232,6 +21234,10 @@ class KernelWriterAssembly(KernelWriter):
           kernel["GlobalSplitU"] = 2
           kernel["_GlobalAccumulation"] = kernel["_GlobalAccumulation"]
           if isPersistent(kernel):
+            # The StreamK parallel-reduction copy: a workspace TDM flush in it waits for its store and fences the
+            # staged tile as the tile handoff of this persistent kernel needs, which the static grid below no longer
+            # shows.
+            self.states.tdmStoreCopyFlush = tdmStorePersistentFlush(kernel)
             kernel["TileProcessingStrategy"] = "None"
             kernel["WorkAssignment"] = "StaticGrid"
             kernel["_PersistentLoop"] = False
@@ -21242,6 +21248,7 @@ class KernelWriterAssembly(KernelWriter):
           if not isPurePass:
             module.add(gsuLabel)
           self.states.bpeCexternal = self.states.bpeCexternalGSU1
+          self.states.tdmStoreCopyFlush = None
           self.states.useBias = useBiasBackup
           kernel["LdsOffsetBias"] = kernel["LdsOffsetBiasNonGSU"]
           kernel["ActivationFuncCall"] = afcBackup
@@ -22086,8 +22093,11 @@ class KernelWriterAssembly(KernelWriter):
                  or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))
         emittedGateModes = (True, False) if gateAppliesToFinalD else (False,)
         gateTrees = {}
-        # The buffer_store copy of the reduced tile keeps its cascade.
-        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic)
+        # The buffer_store copy of the reduced tile keeps its cascade. A workspace store takes the TDM block only where
+        # its descriptor's SGPRs fit here, and keeps buffer_store otherwise.
+        tdmWorkspace = kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic) \
+          and tdmStoreDescriptorFits(self)
+        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic, tdmWorkspace)
         modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 
         for emitGateResidual in emittedGateModes:
@@ -22099,7 +22109,7 @@ class KernelWriterAssembly(KernelWriter):
               isInsertActFunctionCallAddrCalc, toActModuleList, gateLabels,
               endLabel, vectorDataTypes, factorDims, globalWriteMode,
               hasMultipleGlobalWriteModes,
-              emitGateResidual=emitGateResidual)
+              emitGateResidual=emitGateResidual, tdmWorkspace=tdmWorkspace)
 
           betaBranchCheckModule = self.checkBetaBranchExceeds(
               kernel, modeBetas, betaModules, gateLabels, globalWriteMode)

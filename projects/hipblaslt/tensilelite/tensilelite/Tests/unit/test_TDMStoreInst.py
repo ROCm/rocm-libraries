@@ -672,13 +672,17 @@ def _emit_asm(gfx1250_iim, assembler, mi=None, **overrides):
 # The store blocks of a GlobalSplitU=1 kernel are labelled by write path: GSU1 stores D directly,
 # MB copies the GSU>1 partials to the workspace and OptNLL_MB is the store of the optimized NLL.
 _LABEL = re.compile(r"^label_GW_B(\d)_FD0_VW(\d+)_(\w+?)_(Then|NonEdge):")
+# The partial tiles of a StreamK kernel and the end of the global write follow the last store block.
+_CLOSE = re.compile(r"^label_GW_(Partials|End)\w*:")
 _STORE = re.compile(r"^\s*buffer_store\S* ")
 _STORE_D = re.compile(r"^\s*buffer_store\S* [^\n]*s\[sgprSrdD:")
 
 
 def _stores(asm):
   """{(path, beta): Then vector widths, slots of the TDM stores of the Then blocks, NonEdge label, TDM stores
-  and D buffer_stores of the NonEdge block, D buffer_store count, buffer_store count}."""
+  and D buffer_stores of the NonEdge block, D buffer_store count, buffer_store count}. A block ends at the next one
+  or at a label_GW_Partials* or label_GW_End* label, so the stores after those, such as a partial tile's, count in
+  no block."""
   paths = defaultdict(lambda: {"then": [], "tdm": [], "nonEdge": False, "nonEdgeTdm": 0, "nonEdgeBuffer": 0,
                                "buffer": 0, "stores": 0})
   block = part = None
@@ -690,6 +694,8 @@ def _stores(asm):
         block["then"].append(slot)
       else:
         block["nonEdge"] = True
+    elif _CLOSE.match(line):
+      block = part = None
     elif block is not None and "tensor_store_from_lds " in line:
       if part == "Then":
         block["tdm"].append(slot)
@@ -1034,8 +1040,9 @@ def test_complex_double_stride_fills_the_48_bit_field(gp_gfx1250, gfx1250_iim, a
 def test_dynamic_gsu_with_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, capsys, algorithm, aga):
   """GlobalSplitU=-1 with bias and ScaleAlphaVec, for every algorithm and AdaptiveGemmGSUA: the GSU == 1 branch,
   the OptNLL store and, with MultipleBufferSingleKernel and MbskPrefetchMethod 0, the TDM copy of the reduced tile
-  go through the TDM block, beside the buffer_store copy of the reduced tile; the partials and atomics of the
-  GSU > 1 branch keep buffer_store or buffer atomics. AtomicDest runs without the vectors, which develop rejects with it (the
+  go through the TDM block, beside the buffer_store copy of the reduced tile. The MultipleBuffer slice of the GSU > 1
+  branch goes through it as well without AdaptiveGemmGSUA, as one block; the other partials and atomics of that
+  branch keep buffer_store or buffer atomics. AtomicDest runs without the vectors, which develop rejects with it (the
   epilogue would run per GSU slice), and with the even AssertFree0ElementMultiple of packed bf16 atomics."""
   extra = {"AssertFree0ElementMultiple": 2} if algorithm == "AtomicDest" else \
     {"ProblemType": {"UseBias": 1, "UseScaleAlphaVec": 1}}
@@ -1058,9 +1065,13 @@ def test_dynamic_gsu_with_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, c
   assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in copies), copies
   partials = [path for path in stores if not path[0].startswith(("GSU1", "OptNLL", "MBSK"))]
   assert reduced or partials
-  assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in partials), partials
+  workspace = [path for path in partials if path[0] == "MB"] if sol.get("_TDMStoreWorkspace") else []
+  assert bool(workspace) == (algorithm == "MultipleBuffer" and not aga), (workspace, partials)
+  assert all(stores[path]["tdm"] == stores[path]["then"] and len(stores[path]["then"]) == 1 for path in workspace)
+  assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in partials if path not in workspace), partials
   assert sum(len(stores[path]["tdm"]) + stores[path]["nonEdgeTdm"] for path in stores) == asm.count("tensor_store_from_lds ")
-  assert reduced or any(stores[path]["stores"] for path in partials) or re.search(r"^\s*buffer_atomic\S* ", asm, re.M)
+  assert reduced or workspace or any(stores[path]["stores"] for path in partials) \
+    or re.search(r"^\s*buffer_atomic\S* ", asm, re.M)
 
 
 def test_mbsk_reduced_tile_with_the_switch_on(gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -1490,14 +1501,38 @@ def test_tdm_waits_survive_stinkytofu(gp_gfx1250, gfx1250_iim, assembler, capsys
   _checkStoreWaits(lines, persistent=streamk == 3)
 
 
+def _partialTileLines(lines):
+  """The indices of the lines of the StreamK partial-tile stores, from each label_GW_Partials* label to the
+  s_wait_tensorcnt after its tensor_store_from_lds, or to the end of the global write: a partial tile stages in LDS
+  and its flush waits for the store before the release that publishes the tile, so that wait, not the tile handoff,
+  fences its LDS writes."""
+  inside, stored, out = False, False, set()
+  for i, line in enumerate(lines):
+    if re.match(r"label_GW_Partials\w*:", line):
+      inside, stored = True, False
+    elif inside and re.match(r"label_GW_End\w*:", line):
+      inside = False
+    if inside:
+      out.add(i)
+      code = _code(line)
+      stored = stored or code.startswith("tensor_store_from_lds")
+      inside = not (stored and code.startswith("s_wait_tensorcnt"))
+  return out
+
+
 def _checkStoreWaits(lines, persistent):
-  """Each tensor_store_from_lds follows an s_wait_dscnt after the last staging ds_store, and is waited for before its
-  skip label exactly when the kernel is persistent."""
+  """Each tensor_store_from_lds follows an s_wait_dscnt after the last staging ds_store. The store of a TDM block is
+  waited for before its skip label exactly when the kernel is persistent; a StreamK partial tile's store is always
+  waited for, before the release that publishes the tile."""
   stores = [i for i, line in enumerate(lines) if _code(line).startswith("tensor_store_from_lds")]
   assert stores
+  partial = _partialTileLines(lines)
   for store in stores:
     staged = max(i for i in range(store) if _code(lines[i]).startswith("ds_store"))
     assert any(_code(line).startswith("s_wait_dscnt") for line in lines[staged + 1:store]), lines[staged:store + 1]
+    if store in partial:
+      assert _nextLine(lines, store, ("s_wait_tensorcnt",)) is not None, lines[store]
+      continue
     skip = _nextLine(lines, store, ("label_TDMStoreSkip",))
     assert skip is not None, lines[store]
     waited = any(_code(line).startswith("s_wait_tensorcnt") for line in lines[store + 1:skip])
@@ -1534,6 +1569,17 @@ _FLUSH_BARRIER = "every TDM store is done with the staged tile before the next t
 _MT128 = [16, 16, 32, 1, 1, 4, 4, 2, 2]
 
 
+def _endsProgram(lines, end):
+  """Whether the store section ending at `end` leaves the kernel: before the next label the code after its end label
+  branches to label_KernelEnd, as the StreamK parallel-reduction copy does."""
+  for line in lines[end + 1:]:
+    if line.startswith("label_"):
+      return False
+    if "label_KernelEnd" in line and _code(line).startswith(("s_branch", "s_setpc_b64")):
+      return True
+  return False
+
+
 @pytest.mark.parametrize("mi, policy", [(None, {"StreamK": 3}), (None, {"StreamK": 3, "StreamKForceDPOnly": 1}),
                                         (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]})],
                          ids=["sk3", "dp", "sk4", "sk3_cluster"])
@@ -1546,8 +1592,10 @@ def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, asse
   assert _FLUSH_BARRIER not in asm and "tensor_store_from_lds " in asm
   lines = asm.splitlines()
   ends = [i for i, line in enumerate(lines) if re.match(r"label_GW_End\w*:", line)]
-  # The GlobalSplitU MultipleBuffer section ends at its own label and stores with buffer_store only.
-  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])]
+  # Each store section ends at its own label. The StreamK parallel-reduction copy, a MultipleBuffer section with a TDM
+  # store, ends the program, so no handoff follows it.
+  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])
+          and not _endsProgram(lines, end)]
   assert ends
   for end in ends:
     handoff = next((i for i in range(end, len(lines)) if any(tag in lines[i] for tag in _HANDOFF)), None)
@@ -1569,7 +1617,8 @@ def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembl
   assert "tensor_store_from_lds " in asm
   lines = asm.splitlines()
   ends = [i for i, line in enumerate(lines) if re.match(r"label_GW_End\w*:", line)]
-  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])]
+  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])
+          and not _endsProgram(lines, end)]
   assert ends
   for end in ends:
     handoff = next((i for i in range(end, len(lines)) if any(tag in lines[i] for tag in _HANDOFF)), None)
@@ -1602,12 +1651,14 @@ def test_staged_tile_goes_after_the_epilogue_vectors(gp_gfx1250, gfx1250_iim, as
                                                      useBias, factorDim):
   """The bias and ScaleAlphaVec vectors, along M or N, keep LDS offset 0, as without TDMStoreInst, and the TDM
   block stages the D tile from a 256-byte boundary after them: its setup and the descriptors of the C load and
-  the D store add that offset."""
+  the D store add that offset. A StreamK kernel stages its fp32 workspace tile in the same reservation, which then
+  holds the larger of the two tiles."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StreamK=streamk,
                        ProblemType={"UseBias": useBias, "UseScaleAlphaVec": useBias})
   assert sol.get("Valid"), capsys.readouterr().out
   staged = tdmStorePitch(sol) * sol["MacroTile1"] * 2
-  assert tdmStoreLdsBytes(sol) == staged
+  assert tdmStoreLdsBytes(sol) == staged or sol.get("_TDMStoreWorkspace")
+  assert tdmStoreLdsBytes(sol) >= staged
   assert sol["LdsOffsetBias"] == sol["LdsOffsetBiasNonGSU"] == sol["LdsOffsetBiasGSU"] == 0
   offset = sol["_TDMStoreLdsOffset"]
   assert offset % 256 == 0 and offset >= 256 * 4 * 2

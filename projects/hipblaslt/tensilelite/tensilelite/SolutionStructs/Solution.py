@@ -96,7 +96,8 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
-from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
+from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, \
+  tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceVectorBypassReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
@@ -4188,6 +4189,11 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
+    # With TDMStoreInst the TDM block also stores the workspace writes it can take; the others keep buffer_store, so
+    # a workspace write never rejects a solution (Components/TDMStoreInst.py). Only such kernels carry the flag.
+    state.pop("_TDMStoreWorkspace", None)
+    if state["TDMStoreInst"] and tdmStoreWorkspaceBypassReason(state) is None:
+      state["_TDMStoreWorkspace"] = True
 
     tdmInst: int = state["TDMInst"]
     state["enableTDMA"] = bool(tdmInst & 0x01)
@@ -8349,6 +8355,12 @@ class Solution(collections.abc.Mapping):
         break
       state["_TDMStoreLdsPad"] = pad
       tdmStoreBytes = tdmStoreLdsBytes(state)
+    if state.get("_TDMStoreWorkspace", False) \
+       and state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes > state["MaxLDS"]:
+      # A staged workspace tile that does not fit leaves the workspace writes on buffer_store rather than reject the
+      # kernel, which then reserves the D tile alone.
+      del state["_TDMStoreWorkspace"]
+      tdmStoreBytes = tdmStoreLdsBytes(state)
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
     state["LdsBytesNoAmax"] = ldsNumBytes
@@ -8803,6 +8815,10 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
+    if tdmStoreWorkspaceVectorBypassReason(state):
+      # The workspace writes keep buffer_store when the block cannot stage their vectors; the LDS reserved for their
+      # staged tile stays unused.
+      del state["_TDMStoreWorkspace"]
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)

@@ -2128,6 +2128,15 @@ class StreamK(TileProcessingStrategy):
                     self._skWsOffsetIncrement(writer, kernel), "SK_Partials_CLS")
 
             elementsEdge = elements[edgeI]
+            tdmStoreLds = None
+            from .TDMStoreInst import emitTDMStorePartialsSetup, tdmStoreDescriptorFits, tdmStorePartialsVgprs
+            if kernel.get("_TDMStoreWorkspace", False) and tdmStoreDescriptorFits(writer):
+                # Each wave stages its own part of the partial tile in LDS and stores it with one tensor_store_from_lds;
+                # where the descriptor's SGPRs do not fit here, the partial tile keeps buffer_store.
+                assert not useCLS and not edge, "the TDM block stages a partial tile outside a CompactLoopStore loop"
+                tdmStoreLds = writer.vgprPool.checkOut(tdmStorePartialsVgprs(writer, kernel, gwvw, len(elementsEdge)),
+                                                       "tdmStorePartials")
+                module.add(emitTDMStorePartialsSetup(writer, kernel, tdmStoreLds, gwvw, len(elementsEdge)))
             for batchIdx in range(clsBPB if useCLS else numBatches):
                 elementStartIdx = batchIdx * numElementsPerBatch
                 elementStopIdx = min(elementStartIdx + numElementsPerBatch, len(elementsEdge))
@@ -2140,7 +2149,7 @@ class StreamK(TileProcessingStrategy):
                         elementsThisBatch, writer.vgprs.addrD, writer.vgprs.addrC, \
                         tmpVgpr, cvtVgprStruct, \
                         elementSgprs, tmpSgpr, codeAccVgprRead, \
-                        elementStartIdx, clsLoop=useCLS))
+                        elementStartIdx, clsLoop=useCLS, tdmStoreLds=tdmStoreLds))
 
             if useCLS:
                 self._skCLSLoopClose(writer, module, clsCounter, clsM0Base, clsLabel)
@@ -2148,6 +2157,11 @@ class StreamK(TileProcessingStrategy):
             # if self.canOptimizePreLoopLWVmcnt:
             #     kStr += PreLoopVmcntCaseStr
 
+            if tdmStoreLds is not None:
+                # TENSORcnt is 0 after the flush, before the release fence below publishes the partial tile.
+                from .TDMStoreInst import emitTDMStorePartialsFlush
+                module.add(emitTDMStorePartialsFlush(writer, kernel, gwvw, len(elementsEdge)))
+                writer.vgprPool.checkIn(tdmStoreLds)
             # Set flag
             module.add(memOrder.releaseFence(writer))
             if self.usesArrivalFixup(writer, kernel):
@@ -2358,7 +2372,7 @@ class StreamK(TileProcessingStrategy):
     def partialsWriteBatch(self, writer, kernel, ss, batchIdx, applyAlpha, beta, edge, gwvw, atomicW, \
             batchElements, addrD, addrC, \
             tmpVgpr, cvtVgprStruct, batchElementSgprs, tmpSgpr, codeAccVgprRead, \
-            elementStartIdx=0, clsLoop=False):
+            elementStartIdx=0, clsLoop=False, tdmStoreLds=None):
         module = Module("StreamK Common partialsWriteBatch")
 
         module.addComment0("optSingleColVgpr=%u optSharedColVgpr=%u optSGPRUsage=%s optSrdIncForRow=%u" % \
@@ -2517,6 +2531,12 @@ class StreamK(TileProcessingStrategy):
             if isMxf4SubtilePath(kernel):
                 writer.assertNotSpilledDTile(sumIdx, gwvw * (writer.states.bpeCinternal // writer.states.bpr),
                                              "writePartials WS store")
+            if tdmStoreLds is not None:
+                # TDM block: the element goes to LDS, and the flush stores the wave's part of the tile.
+                from .TDMStoreInst import emitTDMStorePartialElement
+                (storeCode if kernel["GroupLoadStore"] else module).add(
+                    emitTDMStorePartialElement(writer, kernel, tdmStoreLds, sumIdx, gwvw, elementStartIdx + elementIdx))
+                continue
             storeWidth = gwvw  # pitch must match store/load width gwvw, not StoreVectorWidth (differ on source kernels)
             # storeWidth = 2
             increment = (kernel["WavefrontSize"] * WaveNum) * storeWidth * writer.states.bpeCinternal

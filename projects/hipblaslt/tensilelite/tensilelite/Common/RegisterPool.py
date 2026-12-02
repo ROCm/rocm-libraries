@@ -32,11 +32,15 @@ from typing import List, Optional
 def ResourceOverflowException(Exception):
   pass
 
-def tmpGprStart(pool: RegisterPool, num: int, alignment: Optional[int]=None) -> int:
-  """Index allocTmpGpr(pool, num, alignment) would return, without changing the pool."""
+def tmpGprStart(pool: RegisterPool, num: int, alignment: Optional[int]=None, taken=()) -> int:
+  """Index allocTmpGpr(pool, num, alignment) would return, without changing the pool, with the registers of the
+  (start, num) pairs in taken counted as checked out, as earlier allocations still held would leave them."""
   if alignment is None:
     alignment = 1 if num == 1 else 2
   free = [reg.status == RegisterPool.Status.Available for reg in pool.getPool()]
+  for start, count in taken:
+    free.extend([True] * (start + count - len(free)))
+    free[start:start + count] = [False] * count
   size = len(free)
   # first aligned free run inside the pool
   for i in range(0, size - num + 1, alignment):
